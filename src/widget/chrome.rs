@@ -650,10 +650,16 @@ fn axis_tick_lists(
     (xticks, yticks)
 }
 
-/// Centre of silx's one-device-pixel grid line for the logical coordinate `v`:
-/// the vertex sits at `int(dataToPixel)` and a 1 px GL line on integer `X`
-/// rasterises onto pixel `X - 1` (GLPlotFrame.py:372, 758).
-fn grid_line_pos(v: f32, ppp: f32) -> f32 {
+/// Centre of the device pixel a one-pixel GL vertical line at logical `v`
+/// lights: pixel centres in `[x - 0.5, x + 0.5)` qualify, so a line exactly on a
+/// pixel boundary `X` lights column `X - 1` (`ceil(x) - 1`).
+fn vline_pos(v: f32, ppp: f32) -> f32 {
+    ((v * ppp).ceil() - 1.0 + 0.5) / ppp
+}
+
+/// The horizontal counterpart in screen coordinates (y down): GL's window y is
+/// flipped, so a line exactly on boundary `Y` lights row `Y` (`floor(y)`).
+fn hline_pos(v: f32, ppp: f32) -> f32 {
     ((v * ppp).floor() + 0.5) / ppp
 }
 
@@ -697,11 +703,11 @@ pub fn draw_grid_with_x_tick_mode(
     if grid_mode.minor() {
         for xv in minor_ticks(&t.x) {
             let px = tick_x(t, xv, ppp);
-            painter.vline(grid_line_pos(px, ppp), area.y_range(), minor_grid);
+            painter.vline(vline_pos(px, ppp), area.y_range(), minor_grid);
         }
         for yv in minor_ticks(&t.y) {
             let py = tick_y(t, yv, ppp);
-            painter.hline(area.x_range(), grid_line_pos(py, ppp), minor_grid);
+            painter.hline(area.x_range(), hline_pos(py, ppp), minor_grid);
         }
     }
 
@@ -711,11 +717,11 @@ pub fn draw_grid_with_x_tick_mode(
         // the viewport (silx draws it there, so nothing shows inside).
         for (xv, _) in xticks.iter().filter(|(v, _)| *v > t.x.min && *v < t.x.max) {
             let px = tick_x(t, *xv, ppp);
-            painter.vline(grid_line_pos(px, ppp), area.y_range(), grid);
+            painter.vline(vline_pos(px, ppp), area.y_range(), grid);
         }
         for (yv, _) in yticks.iter().filter(|(v, _)| *v > t.y.min && *v < t.y.max) {
             let py = tick_y(t, *yv, ppp);
-            painter.hline(area.x_range(), grid_line_pos(py, ppp), grid);
+            painter.hline(area.x_range(), hline_pos(py, ppp), grid);
         }
     }
 }
@@ -767,7 +773,7 @@ pub fn draw_axes_with_x_tick_mode(
     let mut x_cull = LabelCull::default();
     for (xv, label) in &xticks {
         let px = tick_x(t, *xv, ppp);
-        let mark_x = grid_line_pos(px, ppp);
+        let mark_x = vline_pos(px, ppp);
         painter.line_segment(
             [
                 pos2(mark_x, area.bottom() + axis.width),
@@ -787,7 +793,7 @@ pub fn draw_axes_with_x_tick_mode(
     }
     // Unlabeled (log sub-)ticks are half length.
     for xv in minor_ticks(&t.x) {
-        let mark_x = grid_line_pos(tick_x(t, xv, ppp), ppp);
+        let mark_x = vline_pos(tick_x(t, xv, ppp), ppp);
         painter.line_segment(
             [
                 pos2(mark_x, area.bottom() + axis.width),
@@ -797,7 +803,7 @@ pub fn draw_axes_with_x_tick_mode(
         );
     }
     for yv in minor_ticks(&t.y) {
-        let mark_y = grid_line_pos(tick_y(t, yv, ppp), ppp);
+        let mark_y = hline_pos(tick_y(t, yv, ppp), ppp);
         painter.line_segment(
             [
                 pos2(area.left() - axis.width, mark_y),
@@ -810,7 +816,7 @@ pub fn draw_axes_with_x_tick_mode(
     let mut y_cull = LabelCull::default();
     for (yv, label) in &yticks {
         let py = tick_y(t, *yv, ppp);
-        let mark_y = grid_line_pos(py, ppp);
+        let mark_y = hline_pos(py, ppp);
         painter.line_segment(
             [
                 pos2(area.left() - axis.width, mark_y),
@@ -844,7 +850,7 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
     let mut cull = LabelCull::default();
     for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
         let py = tick_y(t, yv, ppp);
-        let mark_y = grid_line_pos(py, ppp);
+        let mark_y = hline_pos(py, ppp);
         painter.line_segment(
             [
                 pos2(area.right() + axis.width, mark_y),
@@ -889,12 +895,12 @@ pub fn draw_extra_y_ticks(
 
     // Spine: the offset stacked axis has no plot-frame edge to sit on (unlike
     // y2, whose spine is the data-area frame), so draw one.
-    painter.vline(grid_line_pos(baseline_x, ppp), area.y_range(), axis);
+    painter.vline(vline_pos(baseline_x, ppp), area.y_range(), axis);
 
     let mut cull = LabelCull::default();
     for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
         let py = tick_y(t, yv, ppp);
-        let mark_y = grid_line_pos(py, ppp);
+        let mark_y = hline_pos(py, ppp);
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
         let size = galley.size();
         let keep = cull.admit(py - size.y * 0.5, py + size.y * 0.5);
@@ -2805,6 +2811,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A one-pixel GL line exactly on a pixel boundary lights the column before
+    /// it (vertical) or the row after it (horizontal, y down).
+    #[test]
+    fn axis_aligned_lines_follow_the_gl_tie_rule() {
+        assert_eq!(vline_pos(240.0, 1.0), 239.5);
+        assert_eq!(vline_pos(240.3, 1.0), 240.5);
+        assert_eq!(hline_pos(240.0, 1.0), 240.5);
+        assert_eq!(hline_pos(240.3, 1.0), 240.5);
+        assert_eq!(vline_pos(120.0, 2.0), 239.5 / 2.0);
     }
 
     /// A tick without a label (log sub-ticks) is half as long
