@@ -484,34 +484,6 @@ fn axis_ticks_with_mode(
     }
 }
 
-fn linear_minor_ticks(axis: &Axis, major: &[(f64, String)]) -> Vec<f64> {
-    if major.len() < 2 {
-        return Vec::new();
-    }
-    let major_step = (major[1].0 - major[0].0).abs();
-    if !major_step.is_finite() || major_step <= 0.0 {
-        return Vec::new();
-    }
-    let minor_step = major_step / 5.0;
-    let start = (axis.min / minor_step).ceil() as i64 - 1;
-    let end = (axis.max / minor_step).floor() as i64 + 1;
-    let major_eps = minor_step * 1e-6;
-    let mut ticks = Vec::new();
-    for i in start..=end {
-        let v = i as f64 * minor_step;
-        if v <= axis.min || v >= axis.max {
-            continue;
-        }
-        let major_multiple = ((v - major[0].0) / major_step).round();
-        let nearest_major = major[0].0 + major_multiple * major_step;
-        if (v - nearest_major).abs() <= major_eps {
-            continue;
-        }
-        ticks.push(v);
-    }
-    ticks
-}
-
 fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
     let Some((tick_min, tick_max, spacing, lo, hi)) = log10_tick_layout(axis.min, axis.max) else {
         return Vec::new();
@@ -536,9 +508,11 @@ fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
     ticks
 }
 
-fn minor_ticks(axis: &Axis, major: &[(f64, String)]) -> Vec<f64> {
+/// Unlabeled sub-ticks (the minor grid lines). silx emits them on log axes
+/// only (`_PlotAxis._ticksGenerator`); linear axes have none.
+fn minor_ticks(axis: &Axis) -> Vec<f64> {
     match axis.scale {
-        Scale::Linear => linear_minor_ticks(axis, major),
+        Scale::Linear => Vec::new(),
         Scale::Log10 => log_minor_ticks(axis),
     }
 }
@@ -678,11 +652,11 @@ pub fn draw_grid_with_x_tick_mode(
         x_time_offset,
     );
     if grid_mode.minor() {
-        for xv in minor_ticks(&t.x, &xticks) {
+        for xv in minor_ticks(&t.x) {
             let px = t.data_to_pixel(xv, t.y.min).x;
             painter.vline(px, area.y_range(), minor_grid);
         }
-        for yv in minor_ticks(&t.y, &yticks) {
+        for yv in minor_ticks(&t.y) {
             let py = t.data_to_pixel(t.x.min, yv).y;
             painter.hline(area.x_range(), py, minor_grid);
         }
@@ -2280,6 +2254,18 @@ mod tests {
         assert_eq!(format_axis_log_tick(1e9), "1e+09");
         assert_eq!(format_axis_log_tick(1e-6), "1e-06");
         assert_eq!(format_axis_log_tick(1e12), "1e+12");
+    }
+
+    #[test]
+    fn linear_axis_has_no_minor_ticks() {
+        // silx `_PlotAxis._ticksGenerator` emits sub-ticks only on log axes.
+        let linear = Axis {
+            min: 0.0,
+            max: 10.0,
+            scale: Scale::Linear,
+            inverted: false,
+        };
+        assert!(minor_ticks(&linear).is_empty());
     }
 
     #[test]
