@@ -19,7 +19,7 @@ use crate::core::backend::{
 use crate::core::marker::Marker;
 use crate::core::plot::{Plot, PlotId};
 use crate::core::shape::{Shape, ShapeKind};
-use crate::core::transform::{Margins, Scale, Transform, YAxis};
+use crate::core::transform::{Margins, OrthoMatrix, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
 use crate::render::gpu_curve::{CurveData, CurvePipeline, GpuCurve, gpu_color};
 use crate::render::gpu_image::{
@@ -175,26 +175,25 @@ impl WgpuResources {
     /// differs from the on-screen data area keeps the on-screen dash metric.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_to_rgba(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         target_format: wgpu::TextureFormat,
         plot_id: PlotId,
         size: (u32, u32),
         bg: [f32; 4],
-        ortho_left: [[f32; 4]; 4],
+        ortho_left: OrthoMatrix,
         axis_log_left: [f32; 2],
-        ortho_right: [[f32; 4]; 4],
+        ortho_right: OrthoMatrix,
         axis_log_right: [f32; 2],
-        ortho_extra: &[[[f32; 4]; 4]],
+        ortho_extra: &[OrthoMatrix],
         axis_log_extra: &[[f32; 2]],
     ) -> Result<Vec<u8>, crate::render::save::SaveError> {
         use crate::core::transform::YAxis;
         use crate::render::save::{padded_bytes_per_row, rows_to_rgba8};
 
-        let plot_data = self.plots.get(&plot_id).ok_or_else(|| {
-            crate::render::save::SaveError::Readback("no GPU data for plot_id".into())
-        })?;
+        let no_data = || crate::render::save::SaveError::Readback("no GPU data for plot_id".into());
+        let plot_data = self.plots.get_mut(&plot_id).ok_or_else(no_data)?;
 
         let (w, h) = size;
         let extent = wgpu::Extent3d {
@@ -219,7 +218,7 @@ impl WgpuResources {
         for image in &plot_data.images {
             image.write_uniforms(queue, ortho_left, axis_log_left);
         }
-        for curve in &plot_data.curves {
+        for curve in &mut plot_data.curves {
             let (ortho, axis_log) = match curve.y_axis {
                 YAxis::Left => (ortho_left, axis_log_left),
                 YAxis::Right => (ortho_right, axis_log_right),
@@ -230,8 +229,10 @@ impl WgpuResources {
                     _ => (ortho_left, axis_log_left),
                 },
             };
+            curve.sync_axis_log(queue, axis_log);
             curve.write_uniforms(queue, ortho, axis_log, viewport_px, 1.0);
         }
+        let plot_data = self.plots.get(&plot_id).ok_or_else(no_data)?;
 
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -1390,7 +1391,7 @@ impl egui_wgpu::CallbackTrait for ClearCallback {
 /// data→NDC transform. A no-op when no image has been set.
 pub(crate) struct ImageCallback {
     /// data→NDC orthographic matrix from the plot's `Transform`.
-    pub ortho: [[f32; 4]; 4],
+    pub ortho: OrthoMatrix,
     /// Per-axis log flag `[x, y]` (1.0 = log10), matching the transform.
     pub axis_log: [f32; 2],
     /// Which plot's GPU data to use.
@@ -1452,18 +1453,18 @@ fn draw_curve_unit(
 /// transform of each curve's bound Y axis. A no-op when no curve has been set.
 pub(crate) struct CurveCallback {
     /// Left (main) axis data→NDC matrix; used by `YAxis::Left` curves.
-    pub ortho_left: [[f32; 4]; 4],
+    pub ortho_left: OrthoMatrix,
     /// Per-axis log flag `[x, y]` for the left axis.
     pub axis_log_left: [f32; 2],
     /// Right (y2) axis data→NDC matrix; used by `YAxis::Right` curves. Equals
     /// `ortho_left` when the plot has no y2 axis.
-    pub ortho_right: [[f32; 4]; 4],
+    pub ortho_right: OrthoMatrix,
     /// Per-axis log flag `[x, y]` for the right axis.
     pub axis_log_right: [f32; 2],
     /// Per-extra-axis data→NDC matrices, indexed by `YAxis::Extra(n)`. A curve
     /// bound to an index past the end (or to an axis with no range) falls back
     /// to the left axis.
-    pub ortho_extra: Vec<[[f32; 4]; 4]>,
+    pub ortho_extra: Vec<OrthoMatrix>,
     /// Per-extra-axis log flag `[x, y]`, parallel to [`Self::ortho_extra`].
     pub axis_log_extra: Vec<[f32; 2]>,
     /// Data-area size in physical pixels, for the pixel-space line expansion.
@@ -1481,7 +1482,7 @@ pub(crate) struct CurveCallback {
 
 impl CurveCallback {
     /// Pick the (ortho, axis_log) pair matching a curve's bound axis.
-    fn matrices_for(&self, y_axis: crate::core::transform::YAxis) -> ([[f32; 4]; 4], [f32; 2]) {
+    fn matrices_for(&self, y_axis: crate::core::transform::YAxis) -> (OrthoMatrix, [f32; 2]) {
         use crate::core::transform::YAxis;
         match y_axis {
             YAxis::Left => (self.ortho_left, self.axis_log_left),
@@ -1514,8 +1515,9 @@ impl egui_wgpu::CallbackTrait for CurveCallback {
                 // Re-decimate to the current view first (a no-op once the view is
                 // steady), recompute the dash arc length for the view (a no-op for
                 // solid lines / a steady view), then stamp the per-frame uniforms.
-                curve.ensure_decimated(queue, x_min, x_max, self.decimate_columns);
                 let (ortho, axis_log) = self.matrices_for(curve.y_axis);
+                curve.sync_axis_log(queue, axis_log);
+                curve.ensure_decimated(queue, x_min, x_max, self.decimate_columns);
                 curve.ensure_arclen(queue, ortho, axis_log, self.viewport_px);
                 curve.write_uniforms(
                     queue,

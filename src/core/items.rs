@@ -352,11 +352,12 @@ pub enum Baseline {
 }
 
 impl Baseline {
-    /// The baseline y values for an `n`-vertex curve, broadcasting a scalar.
-    pub(crate) fn values(&self, n: usize) -> Vec<f32> {
+    /// The baseline y values for an `n`-vertex curve, broadcasting a scalar,
+    /// relative to the f64 origin `y_offset` (see `DataOffset`).
+    pub(crate) fn values(&self, n: usize, y_offset: f64) -> Vec<f32> {
         match self {
-            Baseline::Scalar(v) => vec![*v as f32; n],
-            Baseline::PerPoint(vs) => vs.iter().map(|&v| v as f32).collect(),
+            Baseline::Scalar(v) => vec![(*v - y_offset) as f32; n],
+            Baseline::PerPoint(vs) => vs.iter().map(|&v| (v - y_offset) as f32).collect(),
         }
     }
 }

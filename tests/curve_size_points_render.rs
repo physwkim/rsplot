@@ -197,3 +197,58 @@ fn dense_curve_interior_is_solid_by_default() {
         );
     }
 }
+
+#[test]
+fn lines_at_epoch_timestamps_land_on_their_data_position() {
+    // silx subtracts the data minimum in f64 and composes the offset into the
+    // matrix in f64 (GLPlotCurve.py:1194-1204). A raw f32 transform of x ~ 1.8e9
+    // misplaces a line by up to 0.17 px.
+    let l0 = 1.7954460e9_f64;
+    let span = 258_600.0;
+    let mut errs = Vec::new();
+    for k in 0..12 {
+        let xv = l0 + 20_000.0 + f64::from(k) * 19_000.5;
+        let xv = f64::from(xv as f32);
+        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        rsplot::install(&rs);
+        let mut plot = PlotWidget::new(&rs, 0);
+        let xs = [xv, xv];
+        let ys = [0.0, 1.0];
+        let mut c = CurveSpec::new(&xs, &ys, Color32::RED);
+        c.line_width = 1.0;
+        plot.add_curve_spec(c);
+        plot.set_show_colorbar(false);
+        plot.set_auto_reset_zoom(false);
+        plot.set_graph_x_limits(l0, l0 + span);
+        plot.set_graph_y_limits(0.0, 1.0, YAxis::Left);
+        let app = Rc::new(RefCell::new(plot));
+        let a2 = app.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(W as f32, H as f32))
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                a2.borrow_mut().show(ui);
+            });
+        h.step();
+        h.step();
+        let raw = h.render().unwrap().into_raw();
+        let p = app.borrow().data_to_pixel(xv, 0.5, YAxis::Left).unwrap();
+        let y = (p.y) as usize;
+        let (mut s, mut sx) = (0.0f64, 0.0f64);
+        for x in 0..W {
+            let i = (y * W + x) * 4;
+            let c = (f64::from(raw[i]) - f64::from(raw[i + 1])) / 255.0;
+            s += c;
+            sx += c * (x as f64 + 0.5);
+        }
+        let err = sx / s - f64::from(p.x);
+        errs.push(err);
+    }
+    let worst = errs.iter().fold(0.0f64, |m, e| m.max(e.abs()));
+    let mean = errs.iter().sum::<f64>() / errs.len() as f64;
+    eprintln!("ERRS {errs:+.3?} mean {mean:+.3}");
+    assert!(
+        worst < 0.1 && mean.abs() < 0.05,
+        "line centroids off by up to {worst:.3} px (mean {mean:+.3})"
+    );
+}

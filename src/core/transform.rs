@@ -256,25 +256,83 @@ impl Transform {
         RectTransform::from_to(from, self.area)
     }
 
-    /// Column-major transformed→NDC orthographic matrix for the wgpu shader.
-    /// Maps each axis's `Axis::effective_range` to NDC `[-1, 1]` at `z = 0`,
-    /// with the high edge of Y at `+1` (top) to match egui-wgpu's viewport.
-    /// Affine, so it expresses linear and inverted axes exactly; for a log axis
-    /// the producers must upload `log10`-mapped coordinates (`doc/design.md`
-    /// §4·§13 A3). Equivalent to pygfx's `OrthographicCamera::show_rect`.
-    pub fn ortho_matrix(&self) -> [[f32; 4]; 4] {
+    /// Column-major transformed→NDC orthographic matrix for the wgpu shader, in
+    /// f64. Maps each axis's `Axis::effective_range` to NDC `[-1, 1]` at
+    /// `z = 0`, with the high edge of Y at `+1` (top) to match egui-wgpu's
+    /// viewport. Affine, so it expresses linear and inverted axes exactly; for a
+    /// log axis the producers must upload `log10`-mapped coordinates
+    /// (`doc/design.md` §4·§13 A3). Equivalent to pygfx's
+    /// `OrthographicCamera::show_rect`. GPU items compose their
+    /// [`DataOffset`] into it before the single cast to f32.
+    pub fn ortho_matrix_f64(&self) -> OrthoMatrix {
         let (ex0, ex1) = self.x.effective_range();
         let (ey0, ey1) = self.y.effective_range();
-        let sx = (2.0 / (ex1 - ex0)) as f32;
-        let sy = (2.0 / (ey1 - ey0)) as f32;
-        let tx = (-(ex1 + ex0) / (ex1 - ex0)) as f32;
-        let ty = (-(ey1 + ey0) / (ey1 - ey0)) as f32;
+        let sx = 2.0 / (ex1 - ex0);
+        let sy = 2.0 / (ey1 - ey0);
+        let tx = -(ex1 + ex0) / (ex1 - ex0);
+        let ty = -(ey1 + ey0) / (ey1 - ey0);
         [
             [sx, 0.0, 0.0, 0.0],
             [0.0, sy, 0.0, 0.0],
             [0.0, 0.0, 1.0, 0.0],
             [tx, ty, 0.0, 1.0],
         ]
+    }
+
+    /// [`Self::ortho_matrix_f64`] rounded to f32, for consumers that need no
+    /// data offset.
+    pub fn ortho_matrix(&self) -> [[f32; 4]; 4] {
+        self.ortho_matrix_f64().map(|c| c.map(|v| v as f32))
+    }
+}
+
+/// Column-major data→NDC matrix in f64 (see [`Transform::ortho_matrix_f64`]).
+pub type OrthoMatrix = [[f64; 4]; 4];
+
+/// The one way data coordinates reach the GPU, as silx `GLPlotCurve.py:1194-1204`
+/// does it: a GPU item keeps an f64 origin, uploads f32 vertices *relative* to
+/// it ([`Self::relative`]) and draws with `ortho · translate(origin)` composed
+/// in f64 and cast to f32 once ([`Self::compose`]). A raw f32 cast of data near
+/// 1.8e9 (epoch seconds) would misplace vertices by tenths of a pixel.
+///
+/// A log axis takes `log10` of the raw coordinate in the shader, so its origin
+/// must be zero: [`Self::for_axes`] drops the origin of log axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DataOffset {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl DataOffset {
+    /// An origin; a non-finite component (empty or all-NaN data) becomes 0.
+    pub fn new(x: f64, y: f64) -> Self {
+        let fin = |v: f64| if v.is_finite() { v } else { 0.0 };
+        Self {
+            x: fin(x),
+            y: fin(y),
+        }
+    }
+
+    /// This origin with the components of log axes (`axis_log[i] > 0.5`) zeroed.
+    pub fn for_axes(self, axis_log: [f32; 2]) -> Self {
+        Self {
+            x: if axis_log[0] > 0.5 { 0.0 } else { self.x },
+            y: if axis_log[1] > 0.5 { 0.0 } else { self.y },
+        }
+    }
+
+    /// A data point relative to the origin, as the f32 vertex the shader reads.
+    pub fn relative(self, x: f64, y: f64) -> [f32; 2] {
+        [(x - self.x) as f32, (y - self.y) as f32]
+    }
+
+    /// `ortho · translate(origin)`, composed in f64 and cast to f32 once.
+    pub fn compose(self, ortho: &OrthoMatrix) -> [[f32; 4]; 4] {
+        let mut m = *ortho;
+        for r in 0..4 {
+            m[3][r] = ortho[0][r] * self.x + ortho[1][r] * self.y + ortho[3][r];
+        }
+        m.map(|c| c.map(|v| v as f32))
     }
 }
 
@@ -576,5 +634,39 @@ mod tests {
         // x_min now maps to +1 and x_max to -1 (flipped).
         assert!((ndc_x(0.0) - 1.0).abs() <= 1e-5);
         assert!((ndc_x(10.0) + 1.0).abs() <= 1e-5);
+    }
+
+    #[test]
+    fn data_offset_compose_matches_absolute_projection() {
+        let t = Transform::with_axes(
+            Axis::linear(1.795e9, 1.795e9 + 258_600.0),
+            Axis::linear(-3.0, 7.0),
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(480.0, 320.0)),
+        );
+        let ortho = t.ortho_matrix_f64();
+        let off = DataOffset::new(1.795e9 + 100.0, 0.5);
+        let m = off.compose(&ortho);
+        let (x, y) = (1.795e9 + 129_300.0, 2.0);
+        let [rx, ry] = off.relative(x, y);
+        let ndc_x = m[0][0] * rx + m[3][0];
+        let ndc_y = m[1][1] * ry + m[3][1];
+        let want_x = ortho[0][0] * x + ortho[3][0];
+        let want_y = ortho[1][1] * y + ortho[3][1];
+        // Half an NDC unit is 240 px: 1e-4 px is 4e-7 NDC.
+        assert!(
+            (f64::from(ndc_x) - want_x).abs() < 4e-7,
+            "{ndc_x} vs {want_x}"
+        );
+        assert!((f64::from(ndc_y) - want_y).abs() < 4e-7);
+    }
+
+    #[test]
+    fn data_offset_for_axes_zeroes_log_axes_only() {
+        let o = DataOffset::new(5.0, 7.0).for_axes([1.0, 0.0]);
+        assert_eq!((o.x, o.y), (0.0, 7.0));
+        assert_eq!(
+            DataOffset::new(f64::NAN, f64::INFINITY),
+            DataOffset::default()
+        );
     }
 }

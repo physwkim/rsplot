@@ -23,6 +23,7 @@ use std::num::NonZeroU64;
 use egui_wgpu::wgpu;
 
 use crate::core::colormap::{AutoscaleMode, Colormap};
+use crate::core::transform::{DataOffset, OrthoMatrix};
 
 /// How an image's data is resampled to screen pixels (silx image
 /// `interpolation`). [`Nearest`](InterpolationMode::Nearest) is the silx default
@@ -139,7 +140,7 @@ pub fn aggregate_blocks(
 }
 
 /// Identity ortho matrix; replaced every frame by the widget's transform.
-const IDENTITY: [[f32; 4]; 4] = [
+const IDENTITY: OrthoMatrix = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0],
@@ -702,7 +703,8 @@ struct ImageTile {
     bind_group: wgpu::BindGroup,
     params: wgpu::Buffer,
     data_texture: wgpu::Texture,
-    rect: [f32; 4],
+    /// Data-space rect in f64; made relative to the image origin per frame.
+    rect: [f64; 4],
     x0: u32,
     y0: u32,
     w: u32,
@@ -742,6 +744,10 @@ pub struct GpuImage {
     height: u32,
     kind: GpuImageKind,
     alpha: f32,
+    /// The image origin; tile rects and the ortho matrix are made relative to
+    /// it (zero on log axes) in [`Self::write_uniforms`], so the GPU only sees
+    /// small f32 values.
+    origin: DataOffset,
 }
 
 impl GpuImage {
@@ -765,10 +771,10 @@ impl GpuImage {
         // scale, so adjacent tiles abut exactly.
         let rect_of = |x0: u32, y0: u32, w: u32, h: u32| {
             [
-                (ox + sx * x0 as f64) as f32,
-                (oy + sy * y0 as f64) as f32,
-                (ox + sx * (x0 + w) as f64) as f32,
-                (oy + sy * (y0 + h) as f64) as f32,
+                ox + sx * x0 as f64,
+                oy + sy * y0 as f64,
+                ox + sx * (x0 + w) as f64,
+                oy + sy * (y0 + h) as f64,
             ]
         };
 
@@ -1041,6 +1047,7 @@ impl GpuImage {
             height: image.height,
             kind,
             alpha: image.alpha,
+            origin: DataOffset::new(ox, oy),
         };
         // Seed each tile's params; the per-frame transform overwrites `ortho`.
         gpu.write_uniforms(queue, IDENTITY, [0.0, 0.0]);
@@ -1122,10 +1129,16 @@ impl GpuImage {
     pub(crate) fn write_uniforms(
         &self,
         queue: &wgpu::Queue,
-        ortho: [[f32; 4]; 4],
+        ortho: OrthoMatrix,
         axis_log: [f32; 2],
     ) {
+        let offset = self.origin.for_axes(axis_log);
+        let ortho = offset.compose(&ortho);
         for tile in &self.tiles {
+            let r = tile.rect;
+            let [x0, y0] = offset.relative(r[0], r[1]);
+            let [x1, y1] = offset.relative(r[2], r[3]);
+            let rect = [x0, y0, x1, y1];
             match self.kind {
                 GpuImageKind::Scalar {
                     cmap_min,
@@ -1138,7 +1151,7 @@ impl GpuImage {
                 } => {
                     let params = ImageParams {
                         ortho,
-                        rect: tile.rect,
+                        rect,
                         axis_log,
                         alpha: self.alpha,
                         cmap_min,
@@ -1155,7 +1168,7 @@ impl GpuImage {
                 GpuImageKind::Rgba => {
                     let params = ImageRgbaParams {
                         ortho,
-                        rect: tile.rect,
+                        rect,
                         axis_log,
                         alpha: self.alpha,
                         _pad: 0.0,

@@ -1161,10 +1161,10 @@ pub fn render_plot_rgba(
     let area = Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32));
     let transform = plot.transform(area);
     let transform_right = plot.transform_y2(area);
-    let ortho_left = transform.ortho_matrix();
+    let ortho_left = transform.ortho_matrix_f64();
     let axis_log_left = axis_log_flags(&transform);
     let (ortho_right, axis_log_right) = match &transform_right {
-        Some(t) => (t.ortho_matrix(), axis_log_flags(t)),
+        Some(t) => (t.ortho_matrix_f64(), axis_log_flags(t)),
         None => (ortho_left, axis_log_left),
     };
     // Per-extra-axis matrices (parallel to plot.extra); curves on extra axes
@@ -1175,7 +1175,7 @@ pub fn render_plot_rgba(
     for i in 0..plot.extra.len() {
         match plot.transform_extra(i, area) {
             Some(t) => {
-                ortho_extra.push(t.ortho_matrix());
+                ortho_extra.push(t.ortho_matrix_f64());
                 axis_log_extra.push(axis_log_flags(&t));
             }
             None => {
@@ -1184,10 +1184,10 @@ pub fn render_plot_rgba(
             }
         }
     }
-    let renderer = render_state.renderer.read();
-    let res: &WgpuResources = renderer
+    let mut renderer = render_state.renderer.write();
+    let res: &mut WgpuResources = renderer
         .callback_resources
-        .get()
+        .get_mut()
         .expect("WgpuResources not installed — call rsplot::install() first");
     let bg = res.encode_color(plot.data_background);
     res.render_to_rgba(

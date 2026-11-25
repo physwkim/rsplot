@@ -24,10 +24,10 @@ use crate::core::items::{
 };
 
 use crate::core::decimate::min_max_decimate;
-use crate::core::transform::YAxis;
+use crate::core::transform::{DataOffset, OrthoMatrix, YAxis};
 
 /// Identity ortho matrix; replaced every frame by the widget's transform.
-const IDENTITY: [[f32; 4]; 4] = [
+const IDENTITY: OrthoMatrix = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0],
@@ -783,23 +783,56 @@ pub struct GpuCurve {
     /// for, or `None` when the buffer currently holds the full source. Lets
     /// [`Self::ensure_decimated`] skip work when the view is unchanged.
     decimate_key: Option<(u64, u64, u32)>,
+    /// Fill baseline and error-bar sources, kept so the vertices can be
+    /// re-packed when the active [`Self::offset`] changes.
+    src_baseline: Baseline,
+    src_x_error: Option<ErrorBars>,
+    src_y_error: Option<ErrorBars>,
+    /// The data minimum (f64) every vertex is stored relative to (silx
+    /// `offset`); fixed per upload.
+    origin: DataOffset,
+    /// The origin in effect: [`Self::origin`] with log axes zeroed (the shader
+    /// takes `log10` of the raw coordinate). The ortho matrix is composed with
+    /// this, so buffer vertices and matrix always agree.
+    offset: DataOffset,
+    /// The `axis_log` the buffers were last packed for.
+    axis_log: [f32; 2],
 }
 
 /// The `(ortho, axis_log, viewport_px)` a curve's dash arc length was last
 /// computed for; an unchanged value means the arc length can be reused.
-type ArclenKey = ([[f32; 4]; 4], [f32; 2], [f32; 2]);
+type ArclenKey = (OrthoMatrix, [f32; 2], [f32; 2]);
 
 /// Whether `xs` is monotonically non-decreasing.
 fn is_monotonic(xs: &[f64]) -> bool {
     xs.windows(2).all(|w| w[0] <= w[1])
 }
 
-/// Pack equal-length f64 x/y into the `[f32; 2]` positions the shader reads.
-fn pack(x: &[f64], y: &[f64]) -> Vec<[f32; 2]> {
+/// Pack equal-length f64 x/y into the `[f32; 2]` positions the shader reads,
+/// relative to `offset`.
+fn pack(x: &[f64], y: &[f64], offset: DataOffset) -> Vec<[f32; 2]> {
     x.iter()
         .zip(y)
-        .map(|(&x, &y)| [x as f32, y as f32])
+        .map(|(&x, &y)| offset.relative(x, y))
         .collect()
+}
+
+/// The f64 origin a curve's vertices are stored against: the data minimum
+/// including error bars, as silx `GLPlotCurve.py:1194-1204` (`xMin`, `yMin`).
+fn data_origin(
+    x: &[f64],
+    y: &[f64],
+    x_error: Option<&ErrorBars>,
+    y_error: Option<&ErrorBars>,
+) -> DataOffset {
+    let min_of = |v: &[f64], err: Option<&ErrorBars>| {
+        v.iter()
+            .enumerate()
+            .map(|(i, &c)| err.map_or(c, |e| c - e.magnitudes(i).0))
+            .filter(|c| c.is_finite())
+            .fold(f64::INFINITY, f64::min)
+    };
+    DataOffset::new(min_of(x, x_error), min_of(y, y_error))
 }
 
 /// Encode an sRGB `Color32` as the premultiplied RGBA the curve shaders write
@@ -834,21 +867,20 @@ fn pack_colors(colors: &[Color32], srgb_target: bool) -> Vec<[f32; 4]> {
 /// length matches the geometry the GPU rasterizes. The origin is the data-area
 /// center, but only distances between points are used, so the offset cancels.
 fn project_px(
-    x: f64,
-    y: f64,
+    point: [f32; 2],
     ortho: &[[f32; 4]; 4],
     axis_log: [f32; 2],
     half_vp: [f32; 2],
 ) -> [f32; 2] {
     let sx = if axis_log[0] > 0.5 {
-        (x as f32).ln() * INV_LN10
+        point[0].ln() * INV_LN10
     } else {
-        x as f32
+        point[0]
     };
     let sy = if axis_log[1] > 0.5 {
-        (y as f32).ln() * INV_LN10
+        point[1].ln() * INV_LN10
     } else {
-        y as f32
+        point[1]
     };
     let cx = ortho[0][0] * sx + ortho[1][0] * sy + ortho[3][0];
     let cy = ortho[0][1] * sx + ortho[1][1] * sy + ortho[3][1];
@@ -863,16 +895,18 @@ fn project_px(
 fn cumulative_arclen(
     x: &[f64],
     y: &[f64],
-    ortho: &[[f32; 4]; 4],
+    offset: DataOffset,
+    ortho: &OrthoMatrix,
     axis_log: [f32; 2],
     viewport_px: [f32; 2],
 ) -> Vec<f32> {
+    let ortho = offset.compose(ortho);
     let half_vp = [viewport_px[0] * 0.5, viewport_px[1] * 0.5];
     let mut out = Vec::with_capacity(x.len());
     let mut acc = 0.0f32;
     let mut prev: Option<[f32; 2]> = None;
     for (&px, &py) in x.iter().zip(y) {
-        let p = project_px(px, py, ortho, axis_log, half_vp);
+        let p = project_px(offset.relative(px, py), &ortho, axis_log, half_vp);
         if let Some(q) = prev {
             let (dx, dy) = (p[0] - q[0], p[1] - q[1]);
             acc += (dx * dx + dy * dy).sqrt();
@@ -906,12 +940,13 @@ fn errorbar_cap_half_px(pixels_per_point: f32) -> f32 {
 /// the transform and then adds `cap * cap_half_px`, so caps keep a fixed pixel
 /// size at any zoom. `cap` is a unit direction (-1, 0 or 1). Each point contributes a bar plus two
 /// end caps per active error axis. The result is transform-independent, so it is
-/// built once at upload, not per frame.
+/// built once at upload, not per frame. Anchors are relative to `offset`.
 fn build_errorbar_segments(
     x: &[f64],
     y: &[f64],
     x_error: Option<&ErrorBars>,
     y_error: Option<&ErrorBars>,
+    offset: DataOffset,
 ) -> Vec<[f32; 4]> {
     let cap = 1.0;
     let mut segs = Vec::new();
@@ -920,7 +955,7 @@ fn build_errorbar_segments(
         segs.push(b);
     };
     for i in 0..x.len() {
-        let (xi, yi) = (x[i] as f32, y[i] as f32);
+        let [xi, yi] = offset.relative(x[i], y[i]);
         if let Some(e) = y_error {
             let (lo, hi) = e.bounds(i);
             let (bot, top) = (yi - lo, yi + hi);
@@ -941,6 +976,34 @@ fn build_errorbar_segments(
     segs
 }
 
+/// The vertex data a curve uploads, all relative to one [`DataOffset`].
+struct Geometry {
+    positions: Vec<[f32; 2]>,
+    /// Fill baseline y per vertex; empty unless filled.
+    baseline: Vec<f32>,
+    segs: Vec<[f32; 4]>,
+}
+
+fn build_geometry(
+    x: &[f64],
+    y: &[f64],
+    fill: bool,
+    baseline: &Baseline,
+    x_error: Option<&ErrorBars>,
+    y_error: Option<&ErrorBars>,
+    offset: DataOffset,
+) -> Geometry {
+    Geometry {
+        positions: pack(x, y, offset),
+        baseline: if fill {
+            baseline.values(x.len(), offset.y)
+        } else {
+            Vec::new()
+        },
+        segs: build_errorbar_segments(x, y, x_error, y_error, offset),
+    }
+}
+
 impl GpuCurve {
     /// Upload `curve`'s vertices and build its params + bind group.
     pub fn new(
@@ -949,7 +1012,22 @@ impl GpuCurve {
         pipeline: &CurvePipeline,
         curve: &CurveData,
     ) -> Self {
-        let positions = pack(&curve.x, &curve.y);
+        let origin = data_origin(
+            &curve.x,
+            &curve.y,
+            curve.x_error.as_ref(),
+            curve.y_error.as_ref(),
+        );
+        let geometry = build_geometry(
+            &curve.x,
+            &curve.y,
+            curve.fill,
+            &curve.baseline,
+            curve.x_error.as_ref(),
+            curve.y_error.as_ref(),
+            origin,
+        );
+        let positions = geometry.positions;
 
         // max(1) keeps a zero-point curve from creating a zero-size buffer (also
         // satisfies the storage binding's nonzero min size); the draw is still
@@ -1065,11 +1143,8 @@ impl GpuCurve {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        if curve.fill {
-            let base = curve.baseline.values(curve.x.len());
-            if !base.is_empty() {
-                queue.write_buffer(&baseline_buf, 0, bytemuck::cast_slice(&base));
-            }
+        if !geometry.baseline.is_empty() {
+            queue.write_buffer(&baseline_buf, 0, bytemuck::cast_slice(&geometry.baseline));
         }
         let fill_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rsplot fill params"),
@@ -1099,12 +1174,7 @@ impl GpuCurve {
         // Error-bar segment buffer. Built from the active x/y errors; sized to
         // the built entry count (error-barred curves are not decimated by their
         // segment buffer) or a 1-element placeholder when there are no errors.
-        let segs = build_errorbar_segments(
-            &curve.x,
-            &curve.y,
-            curve.x_error.as_ref(),
-            curve.y_error.as_ref(),
-        );
+        let segs = geometry.segs;
         let errorbar_capacity = segs.len() as u32;
         let errorbar_count = (segs.len() / 2) as u32;
         let errorbar_segs = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1178,6 +1248,12 @@ impl GpuCurve {
             src_x: curve.x.clone(),
             src_y: curve.y.clone(),
             decimate_key: None,
+            src_baseline: curve.baseline.clone(),
+            src_x_error: curve.x_error.clone(),
+            src_y_error: curve.y_error.clone(),
+            origin,
+            offset: origin,
+            axis_log: [0.0, 0.0],
         };
         // Seed the params blocks; the per-frame transform/viewport overwrite them.
         gpu.write_uniforms(queue, IDENTITY, [0.0, 0.0], [1.0, 1.0], 1.0);
@@ -1237,16 +1313,34 @@ impl GpuCurve {
         if let Some(e) = &curve.y_error {
             e.check_len(curve.y.len());
         }
-        let segs = build_errorbar_segments(
+        let origin = data_origin(
             &curve.x,
             &curve.y,
             curve.x_error.as_ref(),
             curve.y_error.as_ref(),
         );
+        let offset = origin.for_axes(self.axis_log);
+        let Geometry {
+            positions,
+            baseline,
+            segs,
+        } = build_geometry(
+            &curve.x,
+            &curve.y,
+            curve.fill,
+            &curve.baseline,
+            curve.x_error.as_ref(),
+            curve.y_error.as_ref(),
+            offset,
+        );
         if segs.len() as u32 > self.errorbar_capacity {
             return false;
         }
-        let positions = pack(&curve.x, &curve.y);
+        self.origin = origin;
+        self.offset = offset;
+        self.src_baseline = curve.baseline.clone();
+        self.src_x_error = curve.x_error.clone();
+        self.src_y_error = curve.y_error.clone();
         if !positions.is_empty() {
             queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&positions));
         }
@@ -1259,11 +1353,8 @@ impl GpuCurve {
             }
         }
         self.fill = curve.fill;
-        if curve.fill {
-            let base = curve.baseline.values(curve.x.len());
-            if !base.is_empty() {
-                queue.write_buffer(&self.baseline_buf, 0, bytemuck::cast_slice(&base));
-            }
+        if !baseline.is_empty() {
+            queue.write_buffer(&self.baseline_buf, 0, bytemuck::cast_slice(&baseline));
         }
         self.errorbar_count = (segs.len() / 2) as u32;
         if !segs.is_empty() {
@@ -1285,6 +1376,39 @@ impl GpuCurve {
         self.decimate_key = None;
         self.arclen_key = None;
         true
+    }
+
+    /// Re-pack every vertex buffer when the active offset changes with
+    /// `axis_log` (log axes use a zero origin). Must run each frame before
+    /// [`Self::ensure_decimated`] and [`Self::write_uniforms`].
+    pub(crate) fn sync_axis_log(&mut self, queue: &wgpu::Queue, axis_log: [f32; 2]) {
+        self.axis_log = axis_log;
+        let offset = self.origin.for_axes(axis_log);
+        if offset == self.offset {
+            return;
+        }
+        self.offset = offset;
+        let g = build_geometry(
+            &self.src_x,
+            &self.src_y,
+            self.fill,
+            &self.src_baseline,
+            self.src_x_error.as_ref(),
+            self.src_y_error.as_ref(),
+            offset,
+        );
+        if !g.positions.is_empty() {
+            queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&g.positions));
+        }
+        if !g.baseline.is_empty() {
+            queue.write_buffer(&self.baseline_buf, 0, bytemuck::cast_slice(&g.baseline));
+        }
+        if !g.segs.is_empty() {
+            queue.write_buffer(&self.errorbar_segs, 0, bytemuck::cast_slice(&g.segs));
+        }
+        self.count = self.full_count;
+        self.decimate_key = None;
+        self.arclen_key = None;
     }
 
     /// Ensure the buffer holds the right vertices for the current view: a
@@ -1322,7 +1446,7 @@ impl GpuCurve {
         if !beneficial {
             // Restore the full source if a previous view had decimated it.
             if self.decimate_key.is_some() {
-                let positions = pack(&self.src_x, &self.src_y);
+                let positions = pack(&self.src_x, &self.src_y, self.offset);
                 if !positions.is_empty() {
                     queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&positions));
                 }
@@ -1338,7 +1462,7 @@ impl GpuCurve {
         }
 
         let (dx, dy) = min_max_decimate(&self.src_x, &self.src_y, x_min, x_max, bins);
-        let positions = pack(&dx, &dy);
+        let positions = pack(&dx, &dy, self.offset);
         if !positions.is_empty() {
             queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&positions));
         }
@@ -1354,7 +1478,7 @@ impl GpuCurve {
     pub(crate) fn ensure_arclen(
         &mut self,
         queue: &wgpu::Queue,
-        ortho: [[f32; 4]; 4],
+        ortho: OrthoMatrix,
         axis_log: [f32; 2],
         viewport_px: [f32; 2],
     ) {
@@ -1366,7 +1490,14 @@ impl GpuCurve {
             return; // view unchanged since the last computation
         }
         // Dashed curves never decimate, so the drawn points are the full source.
-        let lens = cumulative_arclen(&self.src_x, &self.src_y, &ortho, axis_log, viewport_px);
+        let lens = cumulative_arclen(
+            &self.src_x,
+            &self.src_y,
+            self.offset,
+            &ortho,
+            axis_log,
+            viewport_px,
+        );
         if !lens.is_empty() {
             queue.write_buffer(&self.arclen, 0, bytemuck::cast_slice(&lens));
         }
@@ -1381,11 +1512,12 @@ impl GpuCurve {
     pub(crate) fn write_uniforms(
         &self,
         queue: &wgpu::Queue,
-        ortho: [[f32; 4]; 4],
+        ortho: OrthoMatrix,
         axis_log: [f32; 2],
         viewport_px: [f32; 2],
         pixels_per_point: f32,
     ) {
+        let ortho = self.offset.compose(&ortho);
         let width_px = points_to_device_px(self.width, pixels_per_point);
         let (dash_cum, dash_offset) = self
             .line_style
@@ -1721,12 +1853,12 @@ mod tests {
         // of `data_to_pixel` distances (the on-screen length the dashes span).
         let area = Rect::from_min_max(pos2(50.0, 30.0), pos2(450.0, 230.0));
         let t = Transform::with_axes(Axis::linear(-2.0, 6.0), Axis::linear(1.0, 9.0), area);
-        let ortho = t.ortho_matrix();
+        let ortho = t.ortho_matrix_f64();
         let viewport = [area.width(), area.height()];
 
         let x = vec![-2.0, 0.0, 3.0, 6.0];
         let y = vec![1.0, 4.0, 2.0, 9.0];
-        let lens = cumulative_arclen(&x, &y, &ortho, [0.0, 0.0], viewport);
+        let lens = cumulative_arclen(&x, &y, DataOffset::default(), &ortho, [0.0, 0.0], viewport);
         assert_eq!(lens.len(), 4);
         assert_eq!(lens[0], 0.0);
         assert!(lens.windows(2).all(|w| w[1] >= w[0]), "non-decreasing");
@@ -1757,9 +1889,9 @@ mod tests {
 
     #[test]
     fn baseline_values_broadcasts_scalar_and_passes_through_per_point() {
-        assert_eq!(Baseline::Scalar(3.0).values(3), vec![3.0, 3.0, 3.0]);
+        assert_eq!(Baseline::Scalar(3.0).values(3, 0.0), vec![3.0, 3.0, 3.0]);
         assert_eq!(
-            Baseline::PerPoint(vec![1.0, 2.0, 3.0]).values(3),
+            Baseline::PerPoint(vec![1.0, 2.0, 3.0]).values(3, 0.0),
             vec![1.0, 2.0, 3.0]
         );
     }
@@ -1821,7 +1953,13 @@ mod tests {
         // One point at (2, 5) with a symmetric y error of 1.0 yields a vertical
         // bar (4 -> 6) plus a horizontal cap at each end (offset +/- cap px in x).
         let cap = 1.0;
-        let segs = build_errorbar_segments(&[2.0], &[5.0], None, Some(&ErrorBars::Symmetric(1.0)));
+        let segs = build_errorbar_segments(
+            &[2.0],
+            &[5.0],
+            None,
+            Some(&ErrorBars::Symmetric(1.0)),
+            DataOffset::default(),
+        );
         assert_eq!(
             segs,
             vec![
@@ -1849,6 +1987,7 @@ mod tests {
                 upper: vec![2.0],
             }),
             None,
+            DataOffset::default(),
         );
         assert_eq!(
             segs,
@@ -1868,9 +2007,15 @@ mod tests {
         let x = vec![0.0, 1.0, 2.0];
         let y = vec![0.0, 1.0, 2.0];
         // No errors -> no segments.
-        assert!(build_errorbar_segments(&x, &y, None, None).is_empty());
+        assert!(build_errorbar_segments(&x, &y, None, None, DataOffset::default()).is_empty());
         // One axis -> 3 segments (6 entries) per point.
-        let one = build_errorbar_segments(&x, &y, None, Some(&ErrorBars::Symmetric(1.0)));
+        let one = build_errorbar_segments(
+            &x,
+            &y,
+            None,
+            Some(&ErrorBars::Symmetric(1.0)),
+            DataOffset::default(),
+        );
         assert_eq!(one.len(), 3 * 2 * x.len());
         // Both axes -> 6 segments (12 entries) per point.
         let both = build_errorbar_segments(
@@ -1878,6 +2023,7 @@ mod tests {
             &y,
             Some(&ErrorBars::Symmetric(0.5)),
             Some(&ErrorBars::Symmetric(1.0)),
+            DataOffset::default(),
         );
         assert_eq!(both.len(), 6 * 2 * x.len());
     }

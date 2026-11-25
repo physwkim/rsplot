@@ -356,12 +356,12 @@ impl<'a> PlotView<'a> {
         // and the right ticks.
         let transform = plot.transform(area);
         let transform_right = plot.transform_y2(area);
-        let ortho_left = transform.ortho_matrix();
+        let ortho_left = transform.ortho_matrix_f64();
         let axis_log_left = axis_log_flags(&transform);
         // Right-axis matrices fall back to the left axis when there is no y2,
         // so a stray right-bound curve still draws against the main axis.
         let (ortho_right, axis_log_right) = match &transform_right {
-            Some(t) => (t.ortho_matrix(), axis_log_flags(t)),
+            Some(t) => (t.ortho_matrix_f64(), axis_log_flags(t)),
             None => (ortho_left, axis_log_left),
         };
         // Per-extra-axis transforms (parallel to plot.extra), reused below for
@@ -376,7 +376,7 @@ impl<'a> PlotView<'a> {
         for t in &extra_transforms {
             match t {
                 Some(t) => {
-                    ortho_extra.push(t.ortho_matrix());
+                    ortho_extra.push(t.ortho_matrix_f64());
                     axis_log_extra.push(axis_log_flags(t));
                 }
                 None => {
