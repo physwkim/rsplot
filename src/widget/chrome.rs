@@ -25,6 +25,7 @@ use crate::core::ticklayout::{
 use crate::core::transform::{Axis, AxisSide, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
 use crate::widget::interaction;
+use crate::widget::plot_font;
 
 /// Colors used to draw the chrome, derived from the active egui visuals so the
 /// chrome follows light/dark theme.
@@ -707,7 +708,7 @@ pub fn draw_axes_with_x_tick_mode(
 ) {
     let area = t.area;
     let axis = Stroke::new(1.0_f32, style.axis);
-    let font = FontId::proportional(11.0);
+    let font = plot_font::font_id(painter.ctx(), 11.0);
     let tick_len = 4.0;
 
     let (xticks, yticks) = axis_tick_lists(
@@ -773,7 +774,7 @@ pub fn draw_axes_with_x_tick_mode(
 pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_ticks: Option<usize>) {
     let area = t.area;
     let axis = Stroke::new(1.0_f32, style.axis);
-    let font = FontId::proportional(11.0);
+    let font = plot_font::font_id(painter.ctx(), 11.0);
     let tick_len = 4.0;
 
     let mut cull = LabelCull::default();
@@ -814,7 +815,7 @@ pub fn draw_extra_y_ticks(
 ) {
     let area = t.area;
     let axis = Stroke::new(1.0_f32, style.axis);
-    let font = FontId::proportional(11.0);
+    let font = plot_font::font_id(painter.ctx(), 11.0);
     let tick_len = 4.0;
 
     // Spine: the offset stacked axis has no plot-frame edge to sit on (unlike
@@ -869,7 +870,7 @@ pub fn draw_extra_y_ticks(
             pos2(label_x, area.center().y),
             angle,
             text,
-            FontId::proportional(12.0),
+            plot_font::font_id(painter.ctx(), 12.0),
             style.text,
             area.height(),
         );
@@ -901,8 +902,8 @@ pub fn draw_labels(
     with_y2: bool,
     style: &Style,
 ) {
-    let title_font = FontId::proportional(14.0);
-    let label_font = FontId::proportional(12.0);
+    let title_font = plot_font::font_id(painter.ctx(), 14.0);
+    let label_font = plot_font::font_id(painter.ctx(), 12.0);
 
     // A label longer than its gutter run is elided with '…' rather than drawn
     // full length: centered on the data area, an overlong title or axis label
@@ -1637,7 +1638,7 @@ fn draw_marker_label(
     bg: Option<Color32>,
 ) {
     // silx's default `QFont` is 10 pt (BackendOpenGL.py:1196).
-    let font = FontId::proportional(points_to_px(10.0));
+    let font = plot_font::font_id(painter.ctx(), points_to_px(10.0));
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let size = galley.size();
     let (ox, oy) = anchor.pixel_offset(pixel_padding);
@@ -2434,6 +2435,63 @@ mod tests {
             })
             .expect("label text drawn");
         assert_eq!(size, points_to_px(10.0));
+    }
+
+    /// silx draws every plot text in DejaVu Sans (BackendOpenGL.py:1187): tick
+    /// labels of all axes, axis labels, title and marker labels.
+    #[test]
+    fn plot_text_uses_the_dejavu_family() {
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        // egui activates an added font at the next pass.
+        for _ in 0..2 {
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let area = Rect::from_min_max(pos2(60.0, 40.0), pos2(460.0, 320.0));
+                let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+                let style = Style::from_visuals(&egui::Visuals::dark());
+                let p = ui.painter();
+                draw_axes(p, &t, &style, None, None);
+                draw_y2_ticks(p, &t, &style, None);
+                draw_extra_y_ticks(
+                    p,
+                    &t,
+                    AxisSide::Right,
+                    480.0,
+                    500.0,
+                    Some("e"),
+                    &style,
+                    None,
+                );
+                let labels = Labels {
+                    title: Some("t"),
+                    x: Some("x"),
+                    y: Some("y"),
+                    y2: Some("y2"),
+                };
+                draw_labels(p, area.expand(50.0), area, &labels, true, &style);
+                draw_marker_label(
+                    p,
+                    pos2(100.0, 100.0),
+                    TextAnchor::default(),
+                    (0.0, 0.0),
+                    "m",
+                    Color32::BLUE,
+                    None,
+                );
+            });
+            shapes = out.shapes;
+        }
+        let mut n = 0;
+        for s in &shapes {
+            if let egui::epaint::Shape::Text(t) = &s.shape {
+                n += 1;
+                assert_eq!(
+                    t.galley.job.sections[0].format.font_id.family,
+                    crate::widget::plot_font::family()
+                );
+            }
+        }
+        assert!(n >= 10, "{n} texts");
     }
 
     /// silx draws the grid with `glLineWidth(1)` (device pixels) through vertices

@@ -22,6 +22,7 @@ pub mod interaction;
 pub mod items_selection_dialog;
 pub mod limits_widget;
 pub mod mask_tools;
+pub(crate) mod plot_font;
 pub mod plot_widget;
 pub mod position_info;
 pub mod print_dialog;
