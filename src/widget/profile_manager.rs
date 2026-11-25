@@ -8,6 +8,7 @@
 //! `free_line_profile`, `line_profile_band`, ...); this module adds silx's
 //! origin/scale handling, titles and labels around them.
 
+use crate::core::scatter_viz::{GridMajorOrder, RegularGrid, scatter_line_profile};
 use crate::widget::high_level::{
     ProfileMethod, aligned_profile_values, free_line_profile, line_profile_band,
 };
@@ -26,6 +27,16 @@ pub enum ProfileRoiKind {
     ImageLine,
     /// `ProfileImageDirectedLineROI`.
     ImageDirectedLine,
+    /// `ProfileScatterHorizontalLineROI`.
+    ScatterHLine,
+    /// `ProfileScatterVerticalLineROI`.
+    ScatterVLine,
+    /// `ProfileScatterLineROI`.
+    ScatterLine,
+    /// `ProfileScatterHorizontalSliceROI`.
+    ScatterSliceH,
+    /// `ProfileScatterVerticalSliceROI`.
+    ScatterSliceV,
 }
 
 /// Where a profile ROI sits (silx ROI position / end points), in plot data
@@ -50,6 +61,8 @@ pub struct ProfileParams {
     pub method: ProfileMethod,
     /// Band width in pixels (silx `getProfileLineWidth`).
     pub line_width: u32,
+    /// Samples of a scatter profile (silx `getNPoints`).
+    pub n_points: usize,
 }
 
 impl Default for ProfileParams {
@@ -57,6 +70,7 @@ impl Default for ProfileParams {
         Self {
             method: ProfileMethod::Mean,
             line_width: 1,
+            n_points: 1024,
         }
     }
 }
@@ -85,6 +99,30 @@ pub struct ImageItem {
     pub origin: (f64, f64),
     /// Plot size of a pixel `(sx, sy)`.
     pub scale: (f64, f64),
+}
+
+/// A scatter item to profile (silx `items.Scatter`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScatterItem {
+    /// Point X.
+    pub x: Vec<f64>,
+    /// Point Y.
+    pub y: Vec<f64>,
+    /// Point values.
+    pub values: Vec<f64>,
+    /// The regular grid the slice ROIs index (silx `GRID_SHAPE` /
+    /// `GRID_MAJOR_ORDER`); `None` when the scatter is not a regular grid.
+    pub grid: Option<RegularGrid>,
+}
+
+/// The plot axis limits horizontal/vertical scatter lines span (silx
+/// `plot.getXAxis().getLimits()`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlotLimits {
+    /// X axis `(min, max)`.
+    pub x: (f64, f64),
+    /// Y axis `(min, max)`.
+    pub y: (f64, f64),
 }
 
 /// The plot axis labels `{xlabel}`/`{ylabel}` are filled from (silx
@@ -197,7 +235,9 @@ impl ProfileRoi {
     /// silx `_DefaultImageProfileRoiMixIn.computeProfile` /
     /// `ProfileImageDirectedLineROI.computeProfile`.
     pub fn compute_image(&self, img: &ImageItem, labels: &AxisLabels) -> Option<ProfileData> {
-        let ProfileParams { method, line_width } = self.params;
+        let ProfileParams {
+            method, line_width, ..
+        } = self.params;
         let width = line_width.max(1);
         let y_label = method_label(method).to_string();
         let curve = |coords, profile, title: String, x_label: String| {
@@ -252,6 +292,142 @@ impl ProfileRoi {
             _ => None,
         }
     }
+}
+
+/// Index of the first element closest to `value` (silx `argnearest`).
+fn argnearest(values: impl Iterator<Item = f64>, value: f64) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for (i, v) in values.enumerate() {
+        let d = (v - value).abs();
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+impl ProfileRoi {
+    /// silx `_DefaultScatterProfileRoiMixIn.computeProfile` and
+    /// `_DefaultScatterProfileSliceRoiMixIn.computeProfile`.
+    pub fn compute_scatter(
+        &self,
+        item: &ScatterItem,
+        labels: &AxisLabels,
+        limits: &PlotLimits,
+    ) -> Option<ProfileData> {
+        let relabel_all = |s: &str| relabel(s, &labels.x, &labels.y);
+        match (self.kind, self.geometry) {
+            (
+                ProfileRoiKind::ScatterSliceH | ProfileRoiKind::ScatterSliceV,
+                ProfileGeometry::Position(pos),
+            ) => {
+                let horizontal = self.kind == ProfileRoiKind::ScatterSliceH;
+                let (profile, title, x_label) = scatter_slice(item, horizontal, pos)?;
+                Some(ProfileData::Curve(CurveProfile {
+                    coords: (0..profile.len()).map(|i| i as f64).collect(),
+                    profile,
+                    title: title.into(),
+                    x_label: relabel_all(x_label),
+                    y_label: "Profile".into(),
+                }))
+            }
+            (kind, geometry) => {
+                let ((mut x0, mut y0), (mut x1, mut y1)) = match (kind, geometry) {
+                    (ProfileRoiKind::ScatterLine, ProfileGeometry::Segment { start, end }) => {
+                        (start, end)
+                    }
+                    (ProfileRoiKind::ScatterHLine, ProfileGeometry::Position(y)) => {
+                        ((limits.x.0, y), (limits.x.1, y))
+                    }
+                    (ProfileRoiKind::ScatterVLine, ProfileGeometry::Position(x)) => {
+                        ((x, limits.y.0), (x, limits.y.1))
+                    }
+                    _ => return None,
+                };
+                if x1 < x0 || (x1 == x0 && y1 < y0) {
+                    (x0, y0, x1, y1) = (x1, y1, x0, y0);
+                }
+                let sampled = scatter_line_profile(
+                    &item.x,
+                    &item.y,
+                    &item.values,
+                    (x0, y0),
+                    (x1, y1),
+                    self.params.n_points,
+                );
+                if sampled.values.iter().all(Option::is_none) {
+                    return None; // Profile outside the convex hull.
+                }
+                let (coords, _, axis) = sampled.dominant_axis_curve();
+                let x_label = match axis {
+                    crate::core::scatter_viz::ProfileAxis::X => "{xlabel}",
+                    crate::core::scatter_viz::ProfileAxis::Y => "{ylabel}",
+                };
+                Some(ProfileData::Curve(CurveProfile {
+                    coords,
+                    profile: sampled
+                        .values
+                        .iter()
+                        .map(|v| v.unwrap_or(f64::NAN))
+                        .collect(),
+                    title: relabel_all(&line_title_template(x0, y0, x1, y1)),
+                    x_label: relabel_all(x_label),
+                    y_label: "Profile".into(),
+                }))
+            }
+        }
+    }
+}
+
+/// silx `_DefaultScatterProfileSliceRoiMixIn._getSlice` + the values it picks:
+/// `(values, title, x label template)`, or `None` outside the grid bounds.
+fn scatter_slice(
+    item: &ScatterItem,
+    horizontal: bool,
+    position: f64,
+) -> Option<(Vec<f64>, &'static str, &'static str)> {
+    let grid = item.grid?;
+    if grid.order != GridMajorOrder::Row {
+        return None; // silx asserts `major_order == "row"`.
+    }
+    let (rows, cols) = grid.shape;
+    let axis_values = if horizontal { &item.y } else { &item.x };
+    let lo = axis_values.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = axis_values
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !(lo..=hi).contains(&position) {
+        return None;
+    }
+    let len = axis_values.len();
+    let picked: Vec<f64> = if horizontal {
+        // One value per grid row, taken in the middle column.
+        let actual = len / rows;
+        let index = argnearest(
+            axis_values.iter().skip(actual / 2).step_by(cols).copied(),
+            position,
+        )?;
+        let start = index * cols;
+        item.values.get(start..(start + cols).min(len))?.to_vec()
+    } else {
+        // One value per grid column, taken in the middle row.
+        let actual = len / cols;
+        let start = actual / 2 * cols;
+        let row = axis_values.get(start..(start + cols).min(len))?;
+        let index = argnearest(row.iter().copied(), position)?;
+        item.values
+            .iter()
+            .skip(index)
+            .step_by(cols)
+            .copied()
+            .collect()
+    };
+    Some(if horizontal {
+        (picked, "Horizontal slice", "{xlabel} index")
+    } else {
+        (picked, "Vertical slice", "{ylabel} index")
+    })
 }
 
 #[cfg(test)]
@@ -320,6 +496,7 @@ mod tests {
             params: ProfileParams {
                 method: m,
                 line_width: w,
+                ..ProfileParams::default()
             },
         }
     }
@@ -484,6 +661,346 @@ mod tests {
             18.939210891723633,
         ],
     };
+
+    const SC_LINE_X: Exp = Exp {
+        title: "Rows = 0.625 * Columns +0.375",
+        x_label: "Columns",
+        y_label: "Profile",
+        shape: None,
+        coords: &[
+            1.0,
+            1.8,
+            2.6,
+            3.4000000000000004,
+            4.2,
+            5.0,
+            5.800000000000001,
+            6.6000000000000005,
+            7.4,
+            8.2,
+            9.0,
+        ],
+        profile: &[
+            1.6898066720463543,
+            2.743135095442695,
+            3.385015035046157,
+            3.694312863577554,
+            4.011004704331253,
+            4.972288916007132,
+            6.513931152122302,
+            7.959262185192493,
+            9.245063712138363,
+            10.045381464606955,
+            10.8992867560238,
+        ],
+    };
+    const SC_LINE_Y_INVERTED: Exp = Exp {
+        title: "Rows = 6 * Columns -29",
+        x_label: "Rows",
+        y_label: "Profile",
+        shape: None,
+        coords: &[1.0, 1.75, 2.5, 3.25, 4.0, 4.75, 5.5, 6.25, 7.0],
+        profile: &[
+            6.688610172496001,
+            5.987625346867739,
+            5.796583965139764,
+            5.707003832907524,
+            5.885395124035865,
+            5.6475872236664735,
+            5.409779323297082,
+            5.185029289091503,
+            5.201626828027901,
+        ],
+    };
+    const SC_H: Exp = Exp {
+        title: "Rows = 4; Columns = [0, 10]",
+        x_label: "Columns",
+        y_label: "Profile",
+        shape: None,
+        coords: &[
+            0.0,
+            1.6666666666666667,
+            3.3333333333333335,
+            5.0,
+            6.666666666666667,
+            8.333333333333334,
+            10.0,
+        ],
+        profile: &[
+            f64::NAN,
+            1.4619851999802254,
+            2.8194950796084948,
+            4.837835077225142,
+            8.371277110660255,
+            11.290583366864277,
+            f64::NAN,
+        ],
+    };
+    const SC_V: Exp = Exp {
+        title: "Columns = 5; Rows = [0, 8]",
+        x_label: "Rows",
+        y_label: "Profile",
+        shape: None,
+        coords: &[
+            0.0,
+            1.3333333333333333,
+            2.6666666666666665,
+            4.0,
+            5.333333333333333,
+            6.666666666666666,
+            8.0,
+        ],
+        profile: &[
+            f64::NAN,
+            6.169829022141646,
+            5.334566541483902,
+            4.837835077225142,
+            4.0753752554268745,
+            3.5319988151844357,
+            f64::NAN,
+        ],
+    };
+    const SC_CROSS_H: Exp = Exp {
+        title: "Rows = 4; Columns = [0, 10]",
+        x_label: "Columns",
+        y_label: "Profile",
+        shape: None,
+        coords: &[0.0, 2.5, 5.0, 7.5, 10.0],
+        profile: &[
+            f64::NAN,
+            2.1617975566294714,
+            4.837835077225142,
+            10.117631558001488,
+            f64::NAN,
+        ],
+    };
+    const SC_CROSS_V: Exp = Exp {
+        title: "Columns = 5; Rows = [0, 8]",
+        x_label: "Rows",
+        y_label: "Profile",
+        shape: None,
+        coords: &[0.0, 2.0, 4.0, 6.0, 8.0],
+        profile: &[
+            f64::NAN,
+            5.593770654603375,
+            4.837835077225142,
+            3.7948218572032957,
+            f64::NAN,
+        ],
+    };
+    const SLICE_H: Exp = Exp {
+        title: "Horizontal slice",
+        x_label: "Columns index",
+        y_label: "Profile",
+        shape: None,
+        coords: &[0.0, 1.0, 2.0, 3.0],
+        profile: &[6.0, 26.0, 46.0, 66.0],
+    };
+    const SLICE_V: Exp = Exp {
+        title: "Vertical slice",
+        x_label: "Rows index",
+        y_label: "Profile",
+        shape: None,
+        coords: &[0.0, 1.0, 2.0, 3.0, 4.0],
+        profile: &[40.0, 43.0, 46.0, 49.0, 52.0],
+    };
+    const SLICE_CROSS_H: Exp = Exp {
+        title: "Horizontal slice",
+        x_label: "Columns index",
+        y_label: "Profile",
+        shape: None,
+        coords: &[0.0, 1.0, 2.0, 3.0],
+        profile: &[9.0, 29.0, 49.0, 69.0],
+    };
+    const SLICE_CROSS_V: Exp = Exp {
+        title: "Vertical slice",
+        x_label: "Rows index",
+        y_label: "Profile",
+        shape: None,
+        coords: &[0.0, 1.0, 2.0, 3.0, 4.0],
+        profile: &[20.0, 23.0, 26.0, 29.0, 32.0],
+    };
+
+    const SCATTER_X: &[f64] = &[
+        5.507979025745755,
+        7.081478226181048,
+        2.9090473891294435,
+        5.10827605197663,
+        8.929469543476547,
+        8.96293088933438,
+        1.2558531046383625,
+        2.0724287813818676,
+        0.5146720330082988,
+        4.408098436506364,
+        0.29876210878566956,
+        4.568332243947111,
+        6.491440476147607,
+        2.784872826479753,
+        6.7625490198013125,
+        5.908628174163509,
+        0.23981882377165364,
+        5.58854087990882,
+        2.592524469074654,
+        4.151011970100696,
+        2.835250817713187,
+        6.931379183129963,
+        4.404537176707395,
+        1.5686773847496327,
+        5.446490180318447,
+        7.80314764511367,
+        3.0636353237617975,
+        2.219578839321814,
+        3.8797125755564874,
+        9.363836498604304,
+        9.759954224729338,
+        6.723836759128137,
+        9.02834108538398,
+        8.457508712931793,
+        3.7799404132888914,
+        0.9221700887172424,
+        6.534109025235361,
+        5.578407623884509,
+        3.615647630625781,
+        2.250545048398319,
+    ];
+    const SCATTER_Y: &[f64] = &[
+        3.252159331009989,
+        3.7515219895933525,
+        2.15388462600849,
+        2.3343421938034608,
+        3.6614911945838235,
+        6.884271303575412,
+        4.690023235742571,
+        2.2679028994576784,
+        2.2238200529888106,
+        3.6369766041755742,
+        1.6432827568399002,
+        1.6110296883445852,
+        4.112280478539535,
+        0.6978349502464374,
+        3.868684258812692,
+        2.897409699102667,
+        5.661492974525369,
+        5.9739697848160365,
+        5.5287433748461146,
+        5.513443310039313,
+        2.9888009931914263,
+        5.34507843788214,
+        2.718789311654543,
+        4.582350958951,
+        2.606457264518996,
+        3.5611603941082564,
+        0.4922314466395141,
+        1.941403377474705,
+        7.772820849388541,
+        1.8446736348405919,
+        5.531820087578642,
+        5.203814865709917,
+        5.791513115499857,
+        3.8007088850754505,
+        4.7733101968149025,
+        0.5357553914626108,
+        0.5804971025778674,
+        1.5918082103766267,
+        1.2148879760683284,
+        0.8008347566515575,
+    ];
+
+    fn scatter() -> ScatterItem {
+        // numpy RandomState(3): uniform(0,10) x, uniform(0,8) y, then
+        // v = 1.5 x - 0.5 y + sin x (see the silx generator).
+        ScatterItem {
+            x: SCATTER_X.to_vec(),
+            y: SCATTER_Y.to_vec(),
+            values: SCATTER_X
+                .iter()
+                .zip(SCATTER_Y)
+                .map(|(x, y)| x * 1.5 - y * 0.5 + x.sin())
+                .collect(),
+            grid: None,
+        }
+    }
+
+    fn plot_limits() -> PlotLimits {
+        PlotLimits {
+            x: (0.0, 10.0),
+            y: (0.0, 8.0),
+        }
+    }
+
+    fn sroi(kind: ProfileRoiKind, geometry: ProfileGeometry, n: usize) -> ProfileRoi {
+        ProfileRoi {
+            params: ProfileParams {
+                n_points: n,
+                ..ProfileParams::default()
+            },
+            ..roi(kind, geometry, 1, Mean)
+        }
+    }
+
+    #[test]
+    fn scatter_lines_match_silx() {
+        let sc = scatter();
+        let run = |r: ProfileRoi| r.compute_scatter(&sc, &labels(), &plot_limits());
+        let p = ProfileGeometry::Position;
+        check(
+            run(sroi(ScatterLine, seg((1.0, 1.0), (9.0, 6.0)), 11)),
+            &SC_LINE_X,
+        );
+        check(
+            run(sroi(ScatterLine, seg((6.0, 7.0), (5.0, 1.0)), 9)),
+            &SC_LINE_Y_INVERTED,
+        );
+        check(run(sroi(ScatterHLine, p(4.0), 7)), &SC_H);
+        check(run(sroi(ScatterVLine, p(5.0), 7)), &SC_V);
+        check(run(sroi(ScatterHLine, p(4.0), 5)), &SC_CROSS_H);
+        check(run(sroi(ScatterVLine, p(5.0), 5)), &SC_CROSS_V);
+    }
+
+    #[test]
+    fn scatter_profile_outside_the_hull_is_none() {
+        let sc = scatter();
+        let r = sroi(ScatterHLine, ProfileGeometry::Position(100.0), 7);
+        assert_eq!(r.compute_scatter(&sc, &labels(), &plot_limits()), None);
+    }
+
+    fn grid() -> ScatterItem {
+        // 5 rows x 4 columns, x = 2 * col, y = 3 * row, v = 10 x + y.
+        let (mut x, mut y, mut v) = (vec![], vec![], vec![]);
+        for r in 0..5 {
+            for c in 0..4 {
+                x.push(2.0 * c as f64);
+                y.push(3.0 * r as f64);
+                v.push(20.0 * c as f64 + 3.0 * r as f64);
+            }
+        }
+        ScatterItem {
+            x,
+            y,
+            values: v,
+            grid: Some(RegularGrid {
+                shape: (5, 4),
+                order: GridMajorOrder::Row,
+            }),
+        }
+    }
+
+    #[test]
+    fn scatter_slices_match_silx() {
+        let g = grid();
+        let run = |k, pos| {
+            sroi(k, ProfileGeometry::Position(pos), 1).compute_scatter(
+                &g,
+                &labels(),
+                &plot_limits(),
+            )
+        };
+        check(run(ScatterSliceH, 6.0), &SLICE_H);
+        check(run(ScatterSliceV, 4.0), &SLICE_V);
+        check(run(ScatterSliceH, 9.0), &SLICE_CROSS_H);
+        check(run(ScatterSliceV, 2.0), &SLICE_CROSS_V);
+        assert_eq!(run(ScatterSliceH, 100.0), None);
+    }
 
     #[test]
     fn image_aligned_lines_match_silx() {
