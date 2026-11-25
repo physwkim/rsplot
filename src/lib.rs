@@ -131,7 +131,7 @@ pub use crate::widget::alpha_slider::{
 };
 pub use crate::widget::colorbar::{ColorBarOrientation, ColorBarWidget, TickDisplay};
 pub use crate::widget::colormap_dialog::ColormapDialog;
-pub use crate::widget::complex_image_view::{ComplexImageView, ComplexMode};
+pub use crate::widget::complex_image_view::{ComplexImageView, ComplexMode, ComplexViewEvent};
 pub use crate::widget::curves_roi_widget::{
     CurveRoiEdit, CurveRoiRow, CurvesRoiAction, CurvesRoiColumn, CurvesRoiWidget,
 };

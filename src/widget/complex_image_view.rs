@@ -89,13 +89,52 @@ pub fn phase_colormap() -> Colormap {
 /// non-phase scalar modes and fills only its unpinned bounds from the data
 /// (`getColormapRange`). An auto default tracks the data; a user-pinned range
 /// survives. Pure (no GPU), so the range derivation is unit-testable.
-fn scalar_mode_colormap(mode: ComplexMode, base: &Colormap, scalar: &[f32]) -> Colormap {
-    if mode == ComplexMode::Phase {
-        phase_colormap()
-    } else {
-        let data: Vec<f64> = scalar.iter().map(|&v| f64::from(v)).collect();
-        base.resolved(AutoscaleMode::MinMax, &data)
+fn scalar_mode_colormap(base: &Colormap, scalar: &[f32]) -> Colormap {
+    let data: Vec<f64> = scalar.iter().map(|&v| f64::from(v)).collect();
+    base.resolved(AutoscaleMode::MinMax, &data)
+}
+
+/// One colormap per [`ComplexMode`] (silx `ImageComplexData._colormaps`,
+/// items/complex.py:135-143): the phase modes default to the fixed hsv phase
+/// map, the scalar modes to gray autoscale; each can be replaced on its own.
+#[derive(Clone, Debug)]
+struct ModeColormaps([Colormap; 8]);
+
+impl ModeColormaps {
+    fn index(mode: ComplexMode) -> usize {
+        ComplexMode::ALL
+            .iter()
+            .position(|&m| m == mode)
+            .expect("ComplexMode::ALL lists every mode")
     }
+
+    fn get(&self, mode: ComplexMode) -> &Colormap {
+        &self.0[Self::index(mode)]
+    }
+
+    fn set(&mut self, mode: ComplexMode, colormap: Colormap) {
+        self.0[Self::index(mode)] = colormap;
+    }
+}
+
+impl Default for ModeColormaps {
+    fn default() -> Self {
+        Self(ComplexMode::ALL.map(|m| match m {
+            ComplexMode::Phase => phase_colormap(),
+            _ => Colormap::autoscale(ColormapName::Gray),
+        }))
+    }
+}
+
+/// What `ComplexImageView.sigDataChanged` / `sigVisualizationModeChanged`
+/// carry (ComplexImageView.py:272-280); read with
+/// [`ComplexImageView::drain_events`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ComplexViewEvent {
+    /// The data was replaced.
+    DataChanged,
+    /// The visualization mode changed to this one.
+    VisualizationModeChanged(ComplexMode),
 }
 
 /// Build the `AMPLITUDE_PHASE` RGBA composite for row-major complex `data`.
@@ -243,16 +282,17 @@ pub struct ComplexImageView {
     height: u32,
     data: Vec<(f32, f32)>,
     mode: ComplexMode,
-    /// The base colormap shared by every non-phase scalar mode (ABSOLUTE /
-    /// REAL / IMAGINARY / SQUARE_AMPLITUDE), matching silx's single
-    /// `ColormapMixIn` colormap object reused across those modes. Its
-    /// name/normalization/gamma persist across mode and data changes. Its range
-    /// follows silx `getColormapRange` per bound: an *auto* bound (the default
-    /// `Colormap::autoscale`, silx `vmin`/`vmax = None`) re-derives from each
-    /// scalar image, while a bound the user pinned via [`Self::set_colormap`] is
-    /// kept. [`ComplexMode::Phase`] ignores this and uses the fixed hsv phase
-    /// colormap.
-    colormap: Colormap,
+    /// One colormap per mode; settings persist across mode and data changes.
+    /// A range follows silx `getColormapRange` per bound: an *auto* bound
+    /// (`Colormap::autoscale`, silx `vmin`/`vmax = None`) re-derives from each
+    /// scalar image, a bound the user pinned is kept. The RGBA composite modes
+    /// do not use theirs.
+    colormaps: ModeColormaps,
+    /// Offset of the image (silx `setOrigin`), default `(0, 0)`.
+    origin: (f64, f64),
+    /// Pixel size (silx `setScale`), default `(1, 1)`.
+    scale: (f64, f64),
+    events: Vec<ComplexViewEvent>,
     /// Displayed max amplitude for [`ComplexMode::Log10AmplitudePhase`] (silx
     /// `smax`): `None` autoscales to the data max.
     max_amplitude: Option<f32>,
@@ -275,9 +315,10 @@ impl ComplexImageView {
             height: 0,
             data: Vec::new(),
             mode: ComplexMode::Absolute,
-            // silx's scalar-mode default colormap is the plot default: gray
-            // with autoscale (vmin/vmax = None), re-ranged per image.
-            colormap: Colormap::autoscale(ColormapName::Gray),
+            colormaps: ModeColormaps::default(),
+            origin: (0.0, 0.0),
+            scale: (1.0, 1.0),
+            events: Vec::new(),
             // silx default amplitude range: autoscale max, 2 log10 decades.
             max_amplitude: None,
             delta: DEFAULT_AMPLITUDE_DELTA,
@@ -307,6 +348,7 @@ impl ComplexImageView {
         self.height = height;
         self.data = data.to_vec();
         self.dirty = true;
+        self.events.push(ComplexViewEvent::DataChanged);
         Ok(())
     }
 
@@ -320,6 +362,39 @@ impl ComplexImageView {
     pub fn set_mode(&mut self, mode: ComplexMode) {
         if mode != self.mode {
             self.mode = mode;
+            self.dirty = true;
+            self.events
+                .push(ComplexViewEvent::VisualizationModeChanged(mode));
+        }
+    }
+
+    /// Take the pending [`ComplexViewEvent`]s, oldest first.
+    pub fn drain_events(&mut self) -> Vec<ComplexViewEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The image offset (silx `getOrigin`).
+    pub fn origin(&self) -> (f64, f64) {
+        self.origin
+    }
+
+    /// Set the image offset (silx `setOrigin`).
+    pub fn set_origin(&mut self, origin: (f64, f64)) {
+        if origin != self.origin {
+            self.origin = origin;
+            self.dirty = true;
+        }
+    }
+
+    /// The pixel size (silx `getScale`).
+    pub fn scale(&self) -> (f64, f64) {
+        self.scale
+    }
+
+    /// Set the pixel size (silx `setScale`).
+    pub fn set_scale(&mut self, scale: (f64, f64)) {
+        if scale != self.scale {
+            self.scale = scale;
             self.dirty = true;
         }
     }
@@ -384,8 +459,7 @@ impl ComplexImageView {
                         .clicked()
                         && self.mode != mode
                     {
-                        self.mode = mode;
-                        self.dirty = true;
+                        self.set_mode(mode);
                     }
                 }
             });
@@ -480,58 +554,72 @@ impl ComplexImageView {
     /// the pure [`scalar_mode_colormap`] with this view's mode and persistent
     /// base colormap.
     fn scalar_colormap(&self, scalar: &[f32]) -> Colormap {
-        scalar_mode_colormap(self.mode, &self.colormap, scalar)
+        scalar_mode_colormap(self.colormaps.get(self.mode), scalar)
     }
 
-    /// The base colormap shared by the non-phase scalar modes (silx
-    /// `getColormap`).
+    /// The colormap of the current mode (silx `getColormap()`).
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
+        self.colormaps.get(self.mode)
     }
 
-    /// Set the base colormap for the non-phase scalar modes (silx
-    /// `setColormap`); the setting persists across mode switches. The
-    /// name / normalization / gamma / NaN color are always honored. Each *auto*
-    /// bound (silx `vmin`/`vmax = None`) re-derives from each scalar image; a
-    /// bound pinned on `colormap` is kept across data and mode changes (silx
-    /// `getColormapRange`). Pass a [`Colormap::autoscale`] for the silx-default
-    /// tracking behavior, or a pinned `Colormap::new`/`viridis` to fix the
-    /// range. [`ComplexMode::Phase`] is unaffected (it uses the fixed hsv phase
-    /// colormap).
+    /// The colormap of `mode` (silx `getColormap(mode)`).
+    pub fn colormap_for_mode(&self, mode: ComplexMode) -> &Colormap {
+        self.colormaps.get(mode)
+    }
+
+    /// Set the colormap of the current mode (silx `setColormap`); each mode
+    /// keeps its own. Name / normalization / gamma / NaN color are honored;
+    /// each *auto* bound re-derives from each scalar image, a pinned one is
+    /// kept (silx `getColormapRange`). Unused by the RGBA composite modes.
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.colormap = colormap;
-        self.dirty = true;
+        self.set_colormap_for_mode(self.mode, colormap);
+    }
+
+    /// Set the colormap of a specific mode (silx `setColormap(cm, mode)`).
+    pub fn set_colormap_for_mode(&mut self, mode: ComplexMode, colormap: Colormap) {
+        self.colormaps.set(mode, colormap);
+        if mode == self.mode {
+            self.dirty = true;
+        }
     }
 
     /// Upload or replace the scalar image, preserving the zoom on update.
     fn set_scalar_image(&mut self, scalar: &[f32], colormap: Colormap) {
-        if let Some(handle) = self.image_handle {
-            let spec = ImageSpec::scalar(self.width, self.height, scalar, colormap.clone());
-            if self.plot.update_image_spec(handle, spec) {
-                return;
-            }
+        let spec = self.scalar_spec(scalar, colormap.clone());
+        if let Some(handle) = self.image_handle
+            && self.plot.update_image_spec(handle, spec)
+        {
+            return;
         }
-        let handle = self
-            .plot
-            .try_add_image(self.width, self.height, scalar, colormap)
-            .expect("scalar length validated by set_data");
-        self.image_handle = Some(handle);
+        let spec = self.scalar_spec(scalar, colormap);
+        self.image_handle = Some(self.plot.add_image_spec(spec));
     }
 
     /// Upload or replace the RGBA composite image, preserving the zoom on
     /// update.
     fn set_rgba_image(&mut self, rgba: &[[u8; 4]]) {
-        if let Some(handle) = self.image_handle {
-            let spec = ImageSpec::rgba(self.width, self.height, rgba);
-            if self.plot.update_image_spec(handle, spec) {
-                return;
-            }
+        let spec = self.rgba_spec(rgba);
+        if let Some(handle) = self.image_handle
+            && self.plot.update_image_spec(handle, spec)
+        {
+            return;
         }
-        let handle = self
-            .plot
-            .try_add_rgba_image(self.width, self.height, rgba)
-            .expect("rgba length validated by set_data");
-        self.image_handle = Some(handle);
+        let spec = self.rgba_spec(rgba);
+        self.image_handle = Some(self.plot.add_image_spec(spec));
+    }
+
+    fn scalar_spec<'a>(&self, scalar: &'a [f32], colormap: Colormap) -> ImageSpec<'a> {
+        let mut spec = ImageSpec::scalar(self.width, self.height, scalar, colormap);
+        spec.origin = self.origin;
+        spec.scale = self.scale;
+        spec
+    }
+
+    fn rgba_spec<'a>(&self, rgba: &'a [[u8; 4]]) -> ImageSpec<'a> {
+        let mut spec = ImageSpec::rgba(self.width, self.height, rgba);
+        spec.origin = self.origin;
+        spec.scale = self.scale;
+        spec
     }
 }
 
@@ -834,7 +922,7 @@ mod tests {
         // The persistent default (gray autoscale) re-ranges to each scalar
         // image (silx ColormapMixIn vmin/vmax = None).
         let base = Colormap::autoscale(ColormapName::Gray);
-        let cm = scalar_mode_colormap(ComplexMode::Absolute, &base, &[2.0, 8.0, 5.0]);
+        let cm = scalar_mode_colormap(&base, &[2.0, 8.0, 5.0]);
         assert_eq!((cm.vmin, cm.vmax), (2.0, 8.0));
         assert!(cm.is_autoscale(), "flags preserved for the next rebuild");
     }
@@ -844,21 +932,39 @@ mod tests {
         // A user who pins vmin/vmax via set_colormap keeps that range across
         // data changes — silx getColormapRange fills only the None bounds.
         let base = Colormap::new(ColormapName::Viridis, 0.0, 100.0);
-        let cm = scalar_mode_colormap(ComplexMode::Real, &base, &[3.0, 7.0]);
+        let cm = scalar_mode_colormap(&base, &[3.0, 7.0]);
         assert_eq!((cm.vmin, cm.vmax), (0.0, 100.0));
         // A different image does not move the pinned range either.
-        let cm2 = scalar_mode_colormap(ComplexMode::Real, &base, &[-50.0, 900.0]);
+        let cm2 = scalar_mode_colormap(&base, &[-50.0, 900.0]);
         assert_eq!((cm2.vmin, cm2.vmax), (0.0, 100.0));
     }
 
     #[test]
-    fn scalar_mode_phase_ignores_the_base_colormap() {
-        // Phase always uses the fixed [-pi, pi] hsv colormap regardless of base.
-        let base = Colormap::new(ColormapName::Viridis, 0.0, 1.0);
-        let cm = scalar_mode_colormap(ComplexMode::Phase, &base, &[100.0, 200.0]);
-        assert_eq!(cm.vmin, -std::f64::consts::PI);
-        assert_eq!(cm.vmax, std::f64::consts::PI);
-        assert_eq!(cm.lut, phase_colormap().lut);
+    fn each_mode_keeps_its_own_colormap() {
+        let mut cms = ModeColormaps::default();
+        // Phase defaults to the fixed hsv map over [-pi, pi]; the rest to gray.
+        let phase = cms.get(ComplexMode::Phase);
+        assert_eq!(
+            (phase.vmin, phase.vmax),
+            (-std::f64::consts::PI, std::f64::consts::PI)
+        );
+        assert_eq!(phase.lut, phase_colormap().lut);
+        assert!(cms.get(ComplexMode::Real).is_autoscale());
+        // Setting Real leaves Absolute and Phase alone.
+        cms.set(
+            ComplexMode::Real,
+            Colormap::new(ColormapName::Viridis, 0.0, 9.0),
+        );
+        assert_eq!(cms.get(ComplexMode::Real).vmax, 9.0);
+        assert!(cms.get(ComplexMode::Absolute).is_autoscale());
+        assert_eq!(cms.get(ComplexMode::Phase).lut, phase_colormap().lut);
+        // A colormap set for Phase is the one scalar_mode_colormap resolves.
+        cms.set(
+            ComplexMode::Phase,
+            Colormap::autoscale(ColormapName::Viridis),
+        );
+        let cm = scalar_mode_colormap(cms.get(ComplexMode::Phase), &[1.0, 5.0]);
+        assert_eq!((cm.vmin, cm.vmax), (1.0, 5.0));
     }
 
     #[test]
