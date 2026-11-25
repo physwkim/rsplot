@@ -72,6 +72,7 @@ icon_table!(
     "shape-horizontal",
     "shape-vertical",
     "shape-diagonal",
+    "shape-cross",
     "profile1D",
     "profile2D",
     "colorbar",

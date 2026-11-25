@@ -120,3 +120,17 @@ fn plot2d_profile_window_leaves_its_options_to_the_toolbar() {
     let (p, _h) = plot2d_harness();
     assert!(!p.borrow().profile_window().options_shown());
 }
+
+#[test]
+fn plot2d_profile_menu_offers_the_cross() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    h.get_by_label("Profile modes").click();
+    h.run();
+    h.get_by_label("Cross profile").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::Cross);
+}

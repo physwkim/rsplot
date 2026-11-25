@@ -59,6 +59,9 @@ pub enum ProfileMode {
     Vertical,
     /// Extract profile along a drawn line segment.
     Line,
+    /// Extract the row and the column through the dragged point (silx
+    /// `ProfileImageCrossROI`).
+    Cross,
     /// Extract profile averaged/summed over a drawn rectangle.
     Rectangle,
 }
@@ -904,6 +907,7 @@ fn profile_mode_icon(mode: ProfileMode) -> &'static str {
         ProfileMode::None | ProfileMode::Horizontal => "shape-horizontal",
         ProfileMode::Vertical => "shape-vertical",
         ProfileMode::Line => "shape-diagonal",
+        ProfileMode::Cross => "shape-cross",
         ProfileMode::Rectangle => "shape-rectangle",
     }
 }
@@ -6639,6 +6643,7 @@ impl PlotWidget {
                             (ProfileMode::Horizontal, "Horizontal profile"),
                             (ProfileMode::Vertical, "Vertical profile"),
                             (ProfileMode::Line, "Line profile"),
+                            (ProfileMode::Cross, "Cross profile"),
                         ] {
                             let icon = Some(profile_mode_icon(mode));
                             if icons::icon_or_text_button(ui, icon, text, current == mode, text)
@@ -10780,6 +10785,8 @@ fn image_view_profile_values(
     match mode {
         ProfileMode::None => None,
         ProfileMode::Line => line_profile_values(width, height, pixels, start, end).ok(),
+        // A cross has two curves; the single-series helper has no value for it.
+        ProfileMode::Cross => None,
         ProfileMode::Horizontal => {
             let row = end.1.floor();
             if row < 0.0 || row >= height as f64 {
@@ -10835,6 +10842,9 @@ fn profile_roi_from_drag(mode: ProfileMode, start: (f64, f64), end: (f64, f64)) 
     match mode {
         ProfileMode::None => None,
         ProfileMode::Line => Some(Roi::Line { start, end }),
+        ProfileMode::Cross => Some(Roi::Cross {
+            center: (end.0.floor(), end.1.floor()),
+        }),
         ProfileMode::Horizontal => {
             let row = end.1.floor();
             Some(Roi::HRange { y: (row, row) })
@@ -10916,6 +10926,11 @@ fn draw_profile_roi_overlay(
                 ],
                 stroke,
             );
+        }
+        Roi::Cross { center } => {
+            let c = t.data_to_pixel(center.0 + 0.5, center.1 + 0.5);
+            painter.hline(t.area.x_range(), c.y, stroke);
+            painter.vline(c.x, t.area.y_range(), stroke);
         }
         Roi::Rect { x, y } => {
             let r = egui::Rect::from_two_pos(t.data_to_pixel(x.0, y.0), t.data_to_pixel(x.1, y.1));
@@ -14024,7 +14039,7 @@ impl StackView {
                     ProfileMode::Vertical => {
                         self.stack_aligned_profile(end.0.floor(), line_width, false, method)
                     }
-                    ProfileMode::Rectangle | ProfileMode::None => None,
+                    ProfileMode::Rectangle | ProfileMode::Cross | ProfileMode::None => None,
                 };
                 let Some(profile) = profile else {
                     return false;
@@ -16383,6 +16398,10 @@ mod tests {
         assert_eq!(
             profile_roi_from_drag(ProfileMode::Vertical, (2.9, 0.0), (2.9, 4.0)),
             Some(Roi::VRange { x: (2.0, 2.0) })
+        );
+        assert_eq!(
+            profile_roi_from_drag(ProfileMode::Cross, (0.0, 0.0), (3.7, 2.2)),
+            Some(Roi::Cross { center: (3.0, 2.0) })
         );
         assert_eq!(
             profile_roi_from_drag(ProfileMode::Rectangle, (4.0, 5.0), (1.0, 2.0)),
