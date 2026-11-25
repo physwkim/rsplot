@@ -343,6 +343,34 @@ pub(crate) fn icon_button_with(
     response
 }
 
+/// The gap between two toolbar groups, drawn as silx's Qt Fusion toolbar
+/// handle: a 15px cell (with the 1px item spacing either side, 17px between
+/// buttons) holding two columns of six 1px dots, 3px apart, each with a light
+/// 1px shadow. Colours are measured from silx and scale with the panel.
+pub(crate) fn toolbar_separator(ui: &mut Ui) {
+    let size = vec2(15.0, TOOLBAR_ICON_PX + BUTTON_PAD.y);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let bg = ui.visuals().panel_fill;
+    let (dark, light) = (scaled(bg, 100, 130), scaled(bg, 1012, 1000));
+    let painter = ui.painter();
+    for dx in [8.0, 11.0] {
+        for k in 0..6 {
+            let at = rect.min + vec2(dx, 7.0 + 3.0 * k as f32);
+            for (off, color) in [
+                (vec2(1.0, 0.0), light),
+                (vec2(0.0, 1.0), light),
+                (vec2(1.0, 1.0), light),
+                (vec2(0.0, 0.0), dark),
+            ] {
+                painter.rect_filled(Rect::from_min_size(at + off, vec2(1.0, 1.0)), 0.0, color);
+            }
+        }
+    }
+}
+
 /// An icon button when silx shows an icon for this action, else the text
 /// button (silx has no icon file for it).
 pub(crate) fn icon_or_text_button(
@@ -483,6 +511,51 @@ mod tests {
             "{rects:?}"
         );
         assert!(frame_rects(false).1.is_empty());
+    }
+
+    #[test]
+    fn toolbar_separator_matches_the_silx_group_gap() {
+        // silx: last button of one toolbar ends, next toolbar's first button
+        // starts 17px later (1 spacing + 15 grip + 1 spacing); the grip is two
+        // columns (x+8, x+11 from the 15px cell) of six 1px dots 3px apart,
+        // starting 7px below the button top, each with a light 1px shadow.
+        let ctx = Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.panel_fill = Color32::from_gray(246);
+        ctx.set_visuals(vis);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut rects = (Rect::NOTHING, Rect::NOTHING);
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.horizontal(|ui| {
+                rects.0 = icon_button(ui, "remove", false, true, "t").rect;
+                toolbar_separator(ui);
+                rects.1 = icon_button(ui, "remove", false, true, "t").rect;
+            });
+        });
+        out.textures_delta.clear();
+        assert_eq!(rects.1.min.x - rects.0.max.x, 17.0);
+        let cell_x = rects.0.max.x + 1.0;
+        let dots: Vec<egui::Pos2> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == Color32::from_gray(189) => Some(r.rect.min),
+                _ => None,
+            })
+            .collect();
+        let want: Vec<egui::Pos2> = [8.0, 11.0]
+            .iter()
+            .flat_map(|dx| {
+                (0..6).map(move |k| egui::pos2(cell_x + dx, rects.0.min.y + 7.0 + 3.0 * k as f32))
+            })
+            .collect();
+        for w in &want {
+            assert!(dots.contains(w), "missing dot {w:?} in {dots:?}");
+        }
     }
 
     #[test]

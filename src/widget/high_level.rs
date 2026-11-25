@@ -6059,7 +6059,7 @@ impl PlotWidget {
         let mut extra = None;
         toolbar_row(ui, |ui| {
             self.show_toolbar_controls(ui, &mut out);
-            ui.separator();
+            icons::toolbar_separator(ui);
             extra = Some(add_contents(ui, self));
         });
         (
@@ -6247,7 +6247,7 @@ impl PlotWidget {
             out.zoom_back = true;
         }
 
-        ui.separator();
+        icons::toolbar_separator(ui);
 
         let mode = self.interaction_mode();
         if toolbar_icon_button(
@@ -6278,7 +6278,7 @@ impl PlotWidget {
         .response
         .on_hover_text("Choose which axes a box zoom affects");
 
-        ui.separator();
+        icons::toolbar_separator(ui);
 
         let mut x_inv = self.is_x_inverted();
         if toolbar_icon_button(ui, ToolbarIcon::InvertX, x_inv, "Invert X axis").clicked() {
@@ -6287,7 +6287,7 @@ impl PlotWidget {
             out.x_inverted_changed = true;
         }
 
-        ui.separator();
+        icons::toolbar_separator(ui);
 
         let mut x_log = self.is_x_logarithmic();
         if toolbar_icon_button(ui, ToolbarIcon::LogX, x_log, "Toggle X log scale").clicked() {
@@ -6303,7 +6303,7 @@ impl PlotWidget {
             out.y_log_changed = true;
         }
 
-        ui.separator();
+        icons::toolbar_separator(ui);
 
         let x_auto = self.plot().x_autoscale();
         if toolbar_icon_button(
@@ -6331,7 +6331,7 @@ impl PlotWidget {
             out.autoscale_y_changed = true;
         }
 
-        ui.separator();
+        icons::toolbar_separator(ui);
 
         let mut grid = self.graph_grid();
         if toolbar_icon_button(ui, ToolbarIcon::Grid, grid, "Toggle grid").clicked() {
@@ -6361,7 +6361,7 @@ impl PlotWidget {
             out.minor_grid_changed = true;
         }
 
-        ui.separator();
+        icons::toolbar_separator(ui);
 
         let mut cursor = self.graph_cursor();
         if toolbar_icon_button(ui, ToolbarIcon::Cursor, cursor, "Show cursor coordinates").clicked()
@@ -6373,7 +6373,7 @@ impl PlotWidget {
             out.cursor_changed = true;
         }
 
-        ui.separator();
+        icons::toolbar_separator(ui);
 
         let show_axis = self.plot().axes_displayed();
         if toolbar_icon_button(ui, ToolbarIcon::ShowAxis, show_axis, "Show/hide axes").clicked() {
@@ -6397,7 +6397,7 @@ impl PlotWidget {
             out.curve_style_changed = true;
         }
 
-        ui.separator();
+        icons::toolbar_separator(ui);
 
         if toolbar_icon_button(ui, ToolbarIcon::Save, false, "Save figure or curve data").clicked()
         {
