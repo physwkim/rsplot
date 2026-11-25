@@ -1715,6 +1715,111 @@ impl MouseButton {
     }
 }
 
+/// silx `ClickOrDrag.DRAG_THRESHOLD_SQUARE_DIST` (`Interaction.py:228`): a press
+/// becomes a drag once the pointer is 5 px away from it, and a click is lost.
+pub const DRAG_THRESHOLD_SQUARE_DIST: f32 = 5.0 * 5.0;
+
+/// One step of silx's `ClickOrDrag` machine (`Interaction.py:218-290`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GestureEvent {
+    /// A press and release without a drag, on a click button.
+    Click { button: MouseButton, pos: Pos2 },
+    /// The drag begins, at the press position.
+    BeginDrag { button: MouseButton, init: Pos2 },
+    /// The pointer is at `pos` during a drag.
+    Drag { button: MouseButton, pos: Pos2 },
+    /// The button was released during a drag.
+    EndDrag {
+        button: MouseButton,
+        init: Pos2,
+        end: Pos2,
+    },
+}
+
+/// silx `ClickOrDrag`: left and right click, left/middle/right drag. (silx's
+/// pan/zoom tools use left+middle for drag; the right button also drags in
+/// rsplot, to pan.)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClickOrDrag {
+    state: ClickOrDragState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum ClickOrDragState {
+    #[default]
+    Idle,
+    /// Pressed, not yet [`DRAG_THRESHOLD_SQUARE_DIST`] away from `init`.
+    Pressed {
+        button: MouseButton,
+        init: Pos2,
+    },
+    Dragging {
+        button: MouseButton,
+        init: Pos2,
+    },
+}
+
+impl ClickOrDrag {
+    /// The button of the gesture in progress, if any.
+    pub fn active_button(&self) -> Option<MouseButton> {
+        match self.state {
+            ClickOrDragState::Idle => None,
+            ClickOrDragState::Pressed { button, .. }
+            | ClickOrDragState::Dragging { button, .. } => Some(button),
+        }
+    }
+
+    /// Whether a drag (past the threshold) is in progress.
+    pub fn is_dragging(&self) -> bool {
+        matches!(self.state, ClickOrDragState::Dragging { .. })
+    }
+
+    /// A button went down at `pos`; ignored while another gesture is active.
+    pub fn press(&mut self, pos: Pos2, button: MouseButton) {
+        if self.state == ClickOrDragState::Idle {
+            self.state = ClickOrDragState::Pressed { button, init: pos };
+        }
+    }
+
+    /// The pointer moved to `pos`.
+    pub fn move_to(&mut self, pos: Pos2, out: &mut Vec<GestureEvent>) {
+        match self.state {
+            ClickOrDragState::Pressed { button, init }
+                if (pos - init).length_sq() >= DRAG_THRESHOLD_SQUARE_DIST =>
+            {
+                self.state = ClickOrDragState::Dragging { button, init };
+                out.push(GestureEvent::BeginDrag { button, init });
+                out.push(GestureEvent::Drag { button, pos });
+            }
+            ClickOrDragState::Dragging { button, .. } => {
+                out.push(GestureEvent::Drag { button, pos });
+            }
+            _ => {}
+        }
+    }
+
+    /// `button` went up at `pos`.
+    pub fn release(&mut self, pos: Pos2, button: MouseButton, out: &mut Vec<GestureEvent>) {
+        match self.state {
+            ClickOrDragState::Pressed { button: b, .. } if b == button => {
+                if button != MouseButton::Middle {
+                    out.push(GestureEvent::Click { button, pos });
+                }
+                self.state = ClickOrDragState::Idle;
+            }
+            ClickOrDragState::Dragging { button: b, init } if b == button => {
+                out.push(GestureEvent::EndDrag {
+                    button,
+                    init,
+                    end: pos,
+                });
+                self.state = ClickOrDragState::Idle;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// silx `_PlotInteractionWithClickEvents._DOUBLE_CLICK_TIMEOUT` (seconds).
 pub const DOUBLE_CLICK_TIMEOUT: f64 = 0.4;
 
@@ -2186,6 +2291,82 @@ mod tests {
         );
         assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
         assert_eq!(y2, Some((0.0, 100.0)));
+    }
+
+    fn run_gesture(steps: &[(&str, Pos2, MouseButton)]) -> Vec<GestureEvent> {
+        let mut machine = ClickOrDrag::default();
+        let mut out = Vec::new();
+        for &(what, pos, button) in steps {
+            match what {
+                "press" => machine.press(pos, button),
+                "move" => machine.move_to(pos, &mut out),
+                _ => machine.release(pos, button, &mut out),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn drag_begins_at_5_px_not_before() {
+        use MouseButton::Left;
+        let (a, near, far) = (pos2(10.0, 10.0), pos2(14.0, 10.0), pos2(15.0, 10.0));
+        // 4 px: still a click on release.
+        assert_eq!(
+            run_gesture(&[("press", a, Left), ("move", near, Left), ("up", near, Left)]),
+            [GestureEvent::Click {
+                button: Left,
+                pos: near
+            }]
+        );
+        // 5 px (square distance 25): the drag begins at the press position and
+        // the first drag step is at the current one; no click follows.
+        assert_eq!(
+            run_gesture(&[("press", a, Left), ("move", far, Left), ("up", far, Left)]),
+            [
+                GestureEvent::BeginDrag {
+                    button: Left,
+                    init: a
+                },
+                GestureEvent::Drag {
+                    button: Left,
+                    pos: far
+                },
+                GestureEvent::EndDrag {
+                    button: Left,
+                    init: a,
+                    end: far
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn click_is_left_or_right_only() {
+        use MouseButton::{Left, Middle, Right};
+        let a = pos2(1.0, 1.0);
+        for (button, clicks) in [(Left, true), (Right, true), (Middle, false)] {
+            let out = run_gesture(&[("press", a, button), ("up", a, button)]);
+            assert_eq!(!out.is_empty(), clicks, "{button:?}");
+        }
+    }
+
+    #[test]
+    fn a_second_button_is_ignored_while_one_is_active() {
+        use MouseButton::{Left, Right};
+        let a = pos2(1.0, 1.0);
+        let out = run_gesture(&[
+            ("press", a, Left),
+            ("press", a, Right),
+            ("up", a, Right),
+            ("up", a, Left),
+        ]);
+        assert_eq!(
+            out,
+            [GestureEvent::Click {
+                button: Left,
+                pos: a
+            }]
+        );
     }
 
     #[test]
