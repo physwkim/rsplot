@@ -984,8 +984,9 @@ impl Colormap {
     }
 
     /// Map a data value to its `[0, 1]` LUT coordinate under this colormap's
-    /// normalization — the CPU mirror of the `image.wgsl` fragment math, used
-    /// to place colorbar ticks at the same position the image colors them.
+    /// normalization — the f32 mirror of the `image.wgsl` fragment math, used
+    /// to place colorbar ticks at the same position the GPU colors them. CPU
+    /// binning (silx computes in double) goes through [`lut_index`](Self::lut_index).
     pub fn normalize(&self, v: f64) -> f32 {
         // Match the shader's domain guards for log/sqrt.
         match self.normalization {
@@ -1016,7 +1017,28 @@ impl Colormap {
     /// from silx.
     pub(crate) fn lut_index(&self, v: f64) -> usize {
         let len = self.lut.len();
-        ((self.normalize(v) * len as f32) as usize).min(len - 1)
+        match self.normalization {
+            Normalization::Log if v <= 0.0 => return 0,
+            Normalization::Sqrt if v < 0.0 => return 0,
+            _ => {}
+        }
+        let lo = self.normalization.transform(self.vmin);
+        let hi = self.normalization.transform(self.vmax);
+        if !(lo.is_finite() && hi.is_finite() && hi > lo) {
+            return 0;
+        }
+        let value = self.normalization.transform(v);
+        // silx `compute_cmap` (_colormap.pyx:340-360), all in double.
+        if value <= lo {
+            0
+        } else if value >= hi {
+            len - 1
+        } else if self.normalization == Normalization::Gamma {
+            let ratio = ((value - lo) / (hi - lo)).powf(f64::from(self.gamma));
+            ((ratio * len as f64) as usize).min(len - 1)
+        } else {
+            (((value - lo) * (len as f64 / (hi - lo))) as usize).min(len - 1)
+        }
     }
 
     /// `n` colors sampled regularly from the LUT — silx `Colormap.getNColors(n)`
@@ -1476,10 +1498,14 @@ mod tests {
             "{} n_colors(256)",
             name.label()
         );
-        // Odd k only: even k land exactly on an entry boundary (k/2), where the
-        // f32 ratio (the shader's precision) may round either way.
-        for k in (1..1021).step_by(2) {
-            let got = cm.color_at(k as f64 / 1020.0);
+        for k in 0..1021 {
+            // numpy.linspace(0, 1, 1021): k * step, the last point exactly 1.
+            let v = if k == 1020 {
+                1.0
+            } else {
+                k as f64 * (1.0 / 1020.0)
+            };
+            let got = cm.color_at(v);
             assert_eq!(
                 &got[..],
                 &apply[4 * k..4 * k + 4],
