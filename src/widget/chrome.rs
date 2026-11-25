@@ -750,7 +750,7 @@ pub fn draw_axes_with_x_tick_mode(
         let half_w = galley.size().x * 0.5;
         if x_cull.admit(px - half_w, px + half_w) {
             painter.galley(
-                pos2(px - half_w, area.bottom() + tick_len + 2.0),
+                pos2(px - half_w, area.bottom() + tick_len),
                 galley,
                 style.text,
             );
@@ -772,7 +772,7 @@ pub fn draw_axes_with_x_tick_mode(
         let size = galley.size();
         if y_cull.admit(py - size.y * 0.5, py + size.y * 0.5) {
             painter.galley(
-                pos2(area.left() - tick_len - 3.0 - size.x, py - size.y * 0.5),
+                pos2(area.left() - tick_len - size.x, py - size.y * 0.5),
                 galley,
                 style.text,
             );
@@ -806,7 +806,7 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
         let half_h = galley.size().y * 0.5;
         if cull.admit(py - half_h, py + half_h) {
             painter.galley(
-                pos2(area.right() + tick_len + 3.0, py - half_h),
+                pos2(area.right() + tick_len, py - half_h),
                 galley,
                 style.text,
             );
@@ -859,7 +859,7 @@ pub fn draw_extra_y_ticks(
                 );
                 if keep {
                     painter.galley(
-                        pos2(baseline_x + tick_len + 3.0, py - size.y * 0.5),
+                        pos2(baseline_x + tick_len, py - size.y * 0.5),
                         galley,
                         style.text,
                     );
@@ -875,7 +875,7 @@ pub fn draw_extra_y_ticks(
                 );
                 if keep {
                     painter.galley(
-                        pos2(baseline_x - tick_len - 3.0 - size.x, py - size.y * 0.5),
+                        pos2(baseline_x - tick_len - size.x, py - size.y * 0.5),
                         galley,
                         style.text,
                     );
@@ -2514,6 +2514,55 @@ mod tests {
             .collect();
         assert!(texts.len() >= 10, "{} texts", texts.len());
         texts
+    }
+
+    /// silx anchors a tick label at the tick end with no extra gap: the x label's
+    /// top, the y label's right edge, the y2 / right-extra label's left edge
+    /// (`_PlotAxis.getVerticesAndLabels`: `x = xPixel - xTickLength`, Text2D
+    /// alignment, no padding).
+    #[test]
+    fn tick_labels_start_at_the_tick_end() {
+        let area = Rect::from_min_max(pos2(100.0, 20.0), pos2(460.0, 320.0));
+        let texts = |draw: &dyn Fn(&Painter, &Transform, &Style)| {
+            let ctx = egui::Context::default();
+            let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+            let style = Style::from_visuals(&egui::Visuals::dark());
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw(ui.painter(), &t, &style)
+            });
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::epaint::Shape::Text(t) => Some((t.pos, t.galley.size())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let all = texts(&|p, t, s| draw_axes(p, t, s, None, None));
+        let x_labels: Vec<_> = all.iter().filter(|(p, _)| p.y > area.bottom()).collect();
+        let y_labels: Vec<_> = all.iter().filter(|(p, _)| p.y <= area.bottom()).collect();
+        assert!(!x_labels.is_empty() && !y_labels.is_empty());
+        for (p, _) in &x_labels {
+            assert_eq!(p.y, area.bottom() + TICK_LENGTH);
+        }
+        for (p, sz) in &y_labels {
+            assert_eq!(p.x + sz.x, area.left() - TICK_LENGTH);
+        }
+        let y2 = texts(&|p, t, s| draw_y2_ticks(p, t, s, None));
+        assert!(!y2.is_empty());
+        for (p, _) in &y2 {
+            assert_eq!(p.x, area.right() + TICK_LENGTH);
+        }
+        for (side, base) in [(AxisSide::Right, 480.0), (AxisSide::Left, 80.0)] {
+            let e = texts(&|p, t, s| draw_extra_y_ticks(p, t, side, base, base, None, s, None));
+            assert!(!e.is_empty());
+            for (p, sz) in &e {
+                match side {
+                    AxisSide::Right => assert_eq!(p.x, base + TICK_LENGTH),
+                    AxisSide::Left => assert_eq!(p.x + sz.x, base - TICK_LENGTH),
+                }
+            }
+        }
     }
 
     /// silx strokes the frame, axis and tick marks with `glLineWidth(1)` (device
