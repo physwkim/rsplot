@@ -137,17 +137,17 @@ pub use crate::widget::fit_widget::{
     FitModelChoice, FitWidget, format_param_value_error, format_reduced_chisq,
 };
 pub use crate::widget::high_level::{
-    CompareAlignment, CompareImages, CompareMode, CurveStats, CurveStyle, HistogramAlign,
-    ImageGeometry, ImageHistogramAxis, ImageProfileHistogram, ImageStats, ImageView, ItemStats,
-    LegendAction, LegendResponse, Plot1D, Plot2D, PlotDataError, PlotEvent, PlotItemKind,
-    PlotWidget, PlotWindow, PlotWithToolbarResponse, ProfileMethod, ProfileMode, ScatterPick,
-    ScatterView, ScatterVisualization, StackPerspective, StackProfile, StackProfileDimension,
-    StackView, ToolbarResponse, ValueStats, aligned_profile_values, compare_pixel_at,
-    default_dimension_label, dimension_axis_labels, histogram_edges, histogram_step_values,
-    horizontal_profile_values, line_profile_band, line_profile_values, pick_histogram,
-    rect_profile_values, revert_compute_edges, scatter_pick_pixels, scatter_position_info,
-    stack_aligned_profile, stack_frame, stack_frame_count, stack_line_profile,
-    vertical_profile_values,
+    ActiveCurveSelectionMode, CompareAlignment, CompareImages, CompareMode, CurveStats, CurveStyle,
+    HistogramAlign, ImageGeometry, ImageHistogramAxis, ImageProfileHistogram, ImageStats,
+    ImageView, ItemStats, LegendAction, LegendResponse, Plot1D, Plot2D, PlotDataError, PlotEvent,
+    PlotItemKind, PlotWidget, PlotWindow, PlotWithToolbarResponse, ProfileMethod, ProfileMode,
+    ScatterPick, ScatterView, ScatterVisualization, StackPerspective, StackProfile,
+    StackProfileDimension, StackView, ToolbarResponse, ValueStats, aligned_profile_values,
+    compare_pixel_at, default_dimension_label, dimension_axis_labels, histogram_edges,
+    histogram_step_values, horizontal_profile_values, line_profile_band, line_profile_values,
+    pick_histogram, rect_profile_values, revert_compute_edges, scatter_pick_pixels,
+    scatter_position_info, stack_aligned_profile, stack_frame, stack_frame_count,
+    stack_line_profile, vertical_profile_values,
 };
 pub use crate::widget::histogram_colorbar::{
     Handle as HistogramColorBarHandle, HistogramColorBar, HistogramColorBarResponse,

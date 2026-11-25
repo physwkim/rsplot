@@ -272,7 +272,70 @@ pub enum PlotItemKind {
     BoundingRect,
 }
 
+/// silx `PlotWidget.getActiveCurveSelectionMode`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActiveCurveSelectionMode {
+    /// A lone visible curve becomes active, and the active curve cannot be
+    /// cleared with `set_active_curve(None)`.
+    Legacy,
+    /// At most one active curve, none until one is set or clicked (default).
+    #[default]
+    AtMostOne,
+    /// No active curve at all.
+    None,
+}
+
+/// The kinds of item that can be active, one slot each (silx
+/// `PlotWidget._ACTIVE_ITEM_KINDS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveKind {
+    Curve,
+    Image,
+    Scatter,
+}
+
+/// The active item of each [`ActiveKind`].
+#[derive(Clone, Copy, Debug, Default)]
+struct ActiveItems {
+    curve: Option<ItemHandle>,
+    image: Option<ItemHandle>,
+    scatter: Option<ItemHandle>,
+}
+
+impl ActiveItems {
+    fn slot(&self, kind: ActiveKind) -> Option<ItemHandle> {
+        match kind {
+            ActiveKind::Curve => self.curve,
+            ActiveKind::Image => self.image,
+            ActiveKind::Scatter => self.scatter,
+        }
+    }
+
+    fn slot_mut(&mut self, kind: ActiveKind) -> &mut Option<ItemHandle> {
+        match kind {
+            ActiveKind::Curve => &mut self.curve,
+            ActiveKind::Image => &mut self.image,
+            ActiveKind::Scatter => &mut self.scatter,
+        }
+    }
+
+    fn contains(&self, handle: ItemHandle) -> bool {
+        [self.curve, self.image, self.scatter].contains(&Some(handle))
+    }
+}
+
 impl PlotItemKind {
+    /// The active slot an item of this kind fills, `None` for kinds that are
+    /// never active (histograms, markers, shapes, ...).
+    fn active_kind(self) -> Option<ActiveKind> {
+        match self {
+            Self::Curve => Some(ActiveKind::Curve),
+            Self::Image | Self::Mask => Some(ActiveKind::Image),
+            Self::Scatter => Some(ActiveKind::Scatter),
+            _ => None,
+        }
+    }
+
     /// silx `_DEFAULT_SELECTABLE`: `Curve` and `Scatter` are selectable, every
     /// other item class is not (items/core.py:171, curve.py:185, scatter.py:286).
     fn default_selectable(self) -> bool {
@@ -3689,17 +3752,19 @@ pub struct PlotWidget {
     default_colormap: Colormap,
     auto_reset_zoom: bool,
     interaction_mode: PlotInteractionMode,
-    active_item: Option<ItemHandle>,
+    /// The active item of each kind (silx `__activeItems`).
+    active: ActiveItems,
+    /// Active items, most recently activated first (silx `__history`).
+    history: Vec<ItemHandle>,
+    /// The most recently activated item (silx `getCurrentItem`).
+    current: Option<ItemHandle>,
+    curve_selection_mode: ActiveCurveSelectionMode,
     /// Per-field override style applied to the active curve when active-curve
     /// handling is enabled (silx `PlotWidget._activeCurveStyle`). Default is
     /// `line_width: Some(2.0)` with all other fields `None`, matching silx's
     /// `DEFAULT_PLOT_ACTIVE_CURVE_LINEWIDTH = 2` /
     /// `DEFAULT_PLOT_ACTIVE_CURVE_COLOR = None`.
     active_curve_style: CurveStyle,
-    /// Whether the active curve is rendered with [`Self::active_curve_style`]
-    /// applied (silx `PlotWidget.setActiveCurveHandling`). When `false`, every
-    /// curve renders with its own base style. Enabled by default.
-    active_curve_handling: bool,
     /// Plot-wide default curve line state (silx `PlotWidget._plotLines`,
     /// `isDefaultPlotLines` / `setDefaultPlotLines`). `true` → every curve drawn
     /// with a solid line, `false` → no line. silx initializes this to `True`.
@@ -3776,12 +3841,14 @@ impl PlotWidget {
             default_colormap: Colormap::new(ColormapName::Gray, 0.0, 1.0),
             auto_reset_zoom: true,
             interaction_mode: PlotInteractionMode::Zoom,
-            active_item: None,
+            active: ActiveItems::default(),
+            history: Vec::new(),
+            current: None,
+            curve_selection_mode: ActiveCurveSelectionMode::default(),
             active_curve_style: CurveStyle {
                 line_width: Some(2.0),
                 ..CurveStyle::default()
             },
-            active_curve_handling: true,
             // silx PlotWidget.__init__: setDefaultPlotPoints(DEFAULT_PLOT_CURVE_SYMBOL_MODE=False),
             // setDefaultPlotLines(True).
             default_plot_lines: true,
@@ -4281,9 +4348,7 @@ impl PlotWidget {
             selectable: kind.default_selectable(),
         });
         self.events.push(PlotEvent::ItemAdded { handle, kind });
-        if self.active_item.is_none() {
-            self.set_active_item(Some(handle));
-        }
+        self.auto_activate(handle, kind);
         self.recompute_data_bounds();
         self.apply_auto_limits();
     }
@@ -4459,8 +4524,8 @@ impl PlotWidget {
     /// (scatter is a distinct kind and is never highlighted, matching silx
     /// `_setActiveItem`).
     fn is_highlighted_curve(&self, handle: ItemHandle) -> bool {
-        self.active_curve_handling
-            && self.active_item == Some(handle)
+        self.is_active_curve_handling()
+            && self.active.curve == Some(handle)
             && self.item_kind(handle) == Some(PlotItemKind::Curve)
     }
 
@@ -4483,17 +4548,96 @@ impl PlotWidget {
             .update_curve(handle, curve_spec_from_data(&effective));
     }
 
+    /// Empty the slot of every active item that is no longer in the plot
+    /// (silx `removeItem`, PlotWidget.py:1052).
     fn clear_active_if_missing(&mut self) {
-        if self
-            .active_item
-            .is_some_and(|handle| !self.has_item(handle))
-        {
-            let previous = self.active_item.take();
-            self.events.push(PlotEvent::ActiveItemChanged {
-                previous,
-                current: None,
-            });
+        for kind in [ActiveKind::Curve, ActiveKind::Image, ActiveKind::Scatter] {
+            if self
+                .active
+                .slot(kind)
+                .is_some_and(|handle| !self.has_item(handle))
+            {
+                self.set_active_slot(kind, None);
+            }
         }
+    }
+
+    /// Fill an active slot for a newly added or updated item, by silx's
+    /// `addCurve` / `addImage` / `addScatter` rules.
+    fn auto_activate(&mut self, handle: ItemHandle, kind: PlotItemKind) {
+        let visible = |p: &Self, h: ItemHandle| p.backend.is_item_visible(h);
+        match kind {
+            PlotItemKind::Curve => {
+                let curves = self.handles_by_kind(PlotItemKind::Curve);
+                let visible_curves = curves.iter().filter(|&&h| visible(self, h)).count();
+                if self.curve_selection_mode == ActiveCurveSelectionMode::Legacy
+                    && self.active.curve.is_none()
+                    && visible_curves == 1
+                    && visible(self, handle)
+                {
+                    self.set_active_slot(ActiveKind::Curve, Some(handle));
+                }
+            }
+            PlotItemKind::Image => {
+                if self.handles_by_kind(PlotItemKind::Image).len() == 1
+                    || self.active.image == Some(handle)
+                {
+                    self.set_active_slot(ActiveKind::Image, Some(handle));
+                }
+            }
+            PlotItemKind::Scatter => {
+                let visible_scatters = self
+                    .handles_by_kind(PlotItemKind::Scatter)
+                    .into_iter()
+                    .filter(|&h| visible(self, h))
+                    .count();
+                if visible_scatters == 1 || self.active.scatter == Some(handle) {
+                    self.set_active_slot(ActiveKind::Scatter, Some(handle));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Fill or empty an active slot, with no mode gate (silx `_setActiveItem`):
+    /// the single owner of the slots, the history and the current item.
+    /// `false` when `item` is unknown or of another kind.
+    fn set_active_slot(&mut self, kind: ActiveKind, item: Option<ItemHandle>) -> bool {
+        if let Some(handle) = item
+            && self.item_kind(handle).and_then(PlotItemKind::active_kind) != Some(kind)
+        {
+            return false;
+        }
+        let previous = self.active.slot(kind);
+        if previous == item {
+            return true;
+        }
+        *self.active.slot_mut(kind) = item;
+        // Re-apply the highlight through the single owner (silx
+        // `_setActiveItem`: setHighlighted(False) on the old curve, True on
+        // the new); `sync_curve_highlight` no-ops on non-curve handles.
+        for handle in [previous, item].into_iter().flatten() {
+            self.sync_curve_highlight(handle);
+        }
+        // silx `__activeItemChanged`: drop this kind from the history, then
+        // the new item leads it and becomes current; with none, the most
+        // recent of the other kinds is current.
+        let mut history = std::mem::take(&mut self.history);
+        history.retain(|&h| {
+            self.item_kind(h)
+                .and_then(PlotItemKind::active_kind)
+                .is_some_and(|k| k != kind)
+        });
+        self.history = history;
+        if let Some(handle) = item {
+            self.history.insert(0, handle);
+        }
+        self.current = self.history.first().copied();
+        self.events.push(PlotEvent::ActiveItemChanged {
+            previous,
+            current: item,
+        });
+        true
     }
 
     /// Add a curve with default silx-like styling.
@@ -5688,45 +5832,66 @@ impl PlotWidget {
             .unwrap_or_else(|| format!("{} #{}", record.kind.as_str(), record.handle))
     }
 
-    /// Currently active item.
+    /// The most recently activated item across the curve, image and scatter
+    /// slots (silx `getCurrentItem`).
     pub fn active_item(&self) -> Option<ItemHandle> {
-        self.active_item
+        self.current
     }
 
-    /// Set the active item, emitting [`PlotEvent::ActiveItemChanged`] when it changes.
+    /// Make `item` the active item of its kind, or clear every active slot
+    /// with `None`. `false` when the item is unknown, of a kind that is never
+    /// active (histogram, marker, shape, ...), or refused by the curve
+    /// selection mode.
     pub fn set_active_item(&mut self, item: Option<ItemHandle>) -> bool {
-        if item.is_some_and(|handle| !self.has_item(handle)) {
-            return false;
-        }
-        if self.active_item == item {
+        let Some(handle) = item else {
+            for kind in [ActiveKind::Curve, ActiveKind::Image, ActiveKind::Scatter] {
+                self.set_active_slot(kind, None);
+            }
             return true;
+        };
+        match self.item_kind(handle).and_then(PlotItemKind::active_kind) {
+            Some(ActiveKind::Curve) => self.set_active_curve(item),
+            Some(kind) => self.set_active_slot(kind, item),
+            None => false,
         }
-        let previous = self.active_item;
-        self.active_item = item;
-        // Re-apply the highlight through the single owner now that the active
-        // item changed: revert the old curve to its base, apply the highlight
-        // to the new one (silx `_setActiveItem`: setHighlighted(False) on the
-        // old curve, setHighlighted(True) on the new). `sync_curve_highlight`
-        // no-ops on non-curve handles, so images/scatter are unaffected.
-        if let Some(previous) = previous {
-            self.sync_curve_highlight(previous);
-        }
-        if let Some(current) = item {
-            self.sync_curve_highlight(current);
-        }
-        self.events.push(PlotEvent::ActiveItemChanged {
-            previous,
-            current: item,
-        });
-        true
     }
 
-    /// Currently active curve-like item.
+    /// The active curve (silx `getActiveCurve`; `None` in `None` mode).
     pub fn active_curve(&self) -> Option<ItemHandle> {
-        self.active_item.filter(|handle| {
-            self.item_kind(*handle)
-                .is_some_and(PlotItemKind::is_curve_like)
-        })
+        self.active.curve
+    }
+
+    /// The active curve selection mode (silx `getActiveCurveSelectionMode`).
+    pub fn active_curve_selection_mode(&self) -> ActiveCurveSelectionMode {
+        self.curve_selection_mode
+    }
+
+    /// Set the active curve selection mode (silx
+    /// `setActiveCurveSelectionMode`): `None` drops the active curve and
+    /// `Legacy` activates a lone visible curve.
+    pub fn set_active_curve_selection_mode(&mut self, mode: ActiveCurveSelectionMode) {
+        if mode == self.curve_selection_mode {
+            return;
+        }
+        self.curve_selection_mode = mode;
+        match mode {
+            ActiveCurveSelectionMode::None => {
+                self.set_active_slot(ActiveKind::Curve, None);
+            }
+            ActiveCurveSelectionMode::Legacy if self.active.curve.is_none() => {
+                let curves = self.handles_by_kind(PlotItemKind::Curve);
+                if let [only] = curves.as_slice()
+                    && self.backend.is_item_visible(*only)
+                {
+                    self.set_active_slot(ActiveKind::Curve, Some(*only));
+                }
+            }
+            _ => {}
+        }
+        // The highlight follows the mode through `is_active_curve_handling`.
+        if let Some(handle) = self.active.curve {
+            self.sync_curve_highlight(handle);
+        }
     }
 
     /// The override style applied to the active curve when active-curve
@@ -5738,7 +5903,7 @@ impl PlotWidget {
     /// Whether the active curve is highlighted with the active-curve style
     /// (silx `PlotWidget.isActiveCurveHandling`).
     pub fn is_active_curve_handling(&self) -> bool {
-        self.active_curve_handling
+        self.curve_selection_mode != ActiveCurveSelectionMode::None
     }
 
     /// Set the override style applied to the active curve (silx
@@ -5751,14 +5916,14 @@ impl PlotWidget {
         }
     }
 
-    /// Enable or disable active-curve highlighting (silx
-    /// `PlotWidget.setActiveCurveHandling`), then re-sync the active curve:
-    /// enabling applies the highlight, disabling reverts it to its base style.
+    /// Enable `AtMostOne` selection or disable it (silx
+    /// `PlotWidget.setActiveCurveHandling`).
     pub fn set_active_curve_handling(&mut self, enabled: bool) {
-        self.active_curve_handling = enabled;
-        if let Some(handle) = self.active_curve() {
-            self.sync_curve_highlight(handle);
-        }
+        self.set_active_curve_selection_mode(if enabled {
+            ActiveCurveSelectionMode::AtMostOne
+        } else {
+            ActiveCurveSelectionMode::None
+        });
     }
 
     /// The current line style of the active curve-like item, if one is active
@@ -5991,36 +6156,26 @@ impl PlotWidget {
         changed
     }
 
-    /// Set the active curve-like item.
+    /// Make a curve the active one (silx `setActiveCurve`). `false` when the
+    /// mode is `None`, when `None` is asked in `Legacy` mode, or when `item` is
+    /// not a curve.
     pub fn set_active_curve(&mut self, item: Option<ItemHandle>) -> bool {
-        if item.is_some_and(|handle| {
-            !self
-                .item_kind(handle)
-                .is_some_and(PlotItemKind::is_curve_like)
-        }) {
-            return false;
+        match self.curve_selection_mode {
+            ActiveCurveSelectionMode::None => return false,
+            ActiveCurveSelectionMode::Legacy if item.is_none() => return false,
+            _ => {}
         }
-        self.set_active_item(item)
+        self.set_active_slot(ActiveKind::Curve, item)
     }
 
-    /// Currently active image-like item.
+    /// The active image (silx `getActiveImage`).
     pub fn active_image(&self) -> Option<ItemHandle> {
-        self.active_item.filter(|handle| {
-            self.item_kind(*handle)
-                .is_some_and(PlotItemKind::is_image_like)
-        })
+        self.active.image
     }
 
-    /// Set the active image-like item.
+    /// Make an image the active one, or none (silx `setActiveImage`).
     pub fn set_active_image(&mut self, item: Option<ItemHandle>) -> bool {
-        if item.is_some_and(|handle| {
-            !self
-                .item_kind(handle)
-                .is_some_and(PlotItemKind::is_image_like)
-        }) {
-            return false;
-        }
-        self.set_active_item(item)
+        self.set_active_slot(ActiveKind::Image, item)
     }
 
     /// Show or hide an item. Hidden items are excluded from all draw passes.
@@ -6090,7 +6245,7 @@ impl PlotWidget {
                     record.handle,
                     record.kind,
                     self.legend_label(record),
-                    self.active_item == Some(record.handle),
+                    self.active.contains(record.handle),
                     visible,
                     record.visual.clone(),
                 )
@@ -6320,7 +6475,7 @@ impl PlotWidget {
 
     /// Draw retained statistics for the active item.
     pub fn show_active_stats(&self, ui: &mut egui::Ui) -> bool {
-        self.active_item
+        self.current
             .is_some_and(|handle| self.show_stats(ui, handle))
     }
 
@@ -6347,7 +6502,7 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) -> bool {
-        let Some(handle) = self.active_item else {
+        let Some(handle) = self.current else {
             stats.recompute(&[], viewport);
             return false;
         };
@@ -6418,10 +6573,7 @@ impl PlotWidget {
         &self,
         widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
     ) -> bool {
-        match self
-            .active_item
-            .and_then(|handle| self.retained_data(handle))
-        {
+        match self.current.and_then(|handle| self.retained_data(handle)) {
             Some(data) => {
                 widget.set_rows(roi_stats_rows(self.rois(), data));
                 true
@@ -6460,10 +6612,7 @@ impl PlotWidget {
         &self,
         widget: &mut crate::widget::curves_roi_widget::CurvesRoiWidget,
     ) -> bool {
-        match self
-            .active_item
-            .and_then(|handle| self.retained_data(handle))
-        {
+        match self.current.and_then(|handle| self.retained_data(handle)) {
             Some(RetainedItemData::Curve { x, y }) => {
                 widget.set_rows(curve_roi_rows(self.rois(), x, y));
                 true
@@ -6519,7 +6668,8 @@ impl PlotWidget {
     /// fit target (silx `FitWidget` bound to the active curve). Returns `true`
     /// when the active item is a curve with retained data.
     pub fn set_active_fit_target(&self, fit: &mut crate::widget::fit_widget::FitWidget) -> bool {
-        self.active_item
+        self.active
+            .curve
             .is_some_and(|handle| self.set_fit_target(fit, handle))
     }
 
@@ -6595,7 +6745,7 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
-        match self.active_item.and_then(|handle| {
+        match self.current.and_then(|handle| {
             self.stats_input(handle).map(|input| {
                 let label = self
                     .item_record(handle)
@@ -7884,7 +8034,8 @@ impl PlotWidget {
     /// exact pixels the image was uploaded with (NaN-preserving).
     pub fn get_image_pixels_raw(&self) -> Option<Vec<f64>> {
         match self
-            .active_item
+            .active
+            .image
             .and_then(|handle| self.retained_data(handle))
         {
             Some(RetainedItemData::Image { data, .. }) => Some(data.clone()),
@@ -7903,7 +8054,7 @@ impl PlotWidget {
     /// the LUT / normalization / gamma). Returns the applied `(vmin, vmax)`, or
     /// `None` when the active item is not a scalar image with retained data.
     pub fn autoscale_active_image(&mut self, mode: AutoscaleMode) -> Option<(f64, f64)> {
-        let handle = self.active_item?;
+        let handle = self.active.image?;
         let (data, width, height, base, attrs) = match self.retained_data(handle)? {
             retained @ RetainedItemData::Image {
                 data,
@@ -7940,7 +8091,7 @@ impl PlotWidget {
     /// bare `Plot2D`/`Plot1D` updates its contrast live. Returns `true` when a
     /// scalar image with retained data was updated, `false` otherwise.
     pub fn set_active_image_levels(&mut self, vmin: f64, vmax: f64) -> bool {
-        let Some(handle) = self.active_item else {
+        let Some(handle) = self.active.image else {
             return false;
         };
         let (data, width, height, mut cm, attrs) = match self.retained_data(handle) {
@@ -8034,7 +8185,7 @@ impl PlotWidget {
     ///
     /// [`ActiveImageAlphaSlider`]: crate::widget::alpha_slider::ActiveImageAlphaSlider
     pub fn active_image_handle(&self) -> Option<ItemHandle> {
-        let handle = self.active_item?;
+        let handle = self.active.image?;
         matches!(
             self.retained_data(handle),
             Some(RetainedItemData::Image { .. })
@@ -8046,14 +8197,16 @@ impl PlotWidget {
     /// `getItem().getAlpha()` = `getActiveImage().getAlpha()`), or `None` when
     /// the active item is not a scalar image with retained data.
     pub fn active_image_alpha(&self) -> Option<f32> {
-        self.active_item.and_then(|handle| self.image_alpha(handle))
+        self.active
+            .image
+            .and_then(|handle| self.image_alpha(handle))
     }
 
     /// Set the active image's global opacity (silx `ActiveImageAlphaSlider`
     /// `getItem().setAlpha(value)`). Returns `true` when a scalar active image
     /// was updated, `false` otherwise. `alpha` is clamped to `[0, 1]`.
     pub fn set_active_image_alpha(&mut self, alpha: f32) -> bool {
-        match self.active_item {
+        match self.active.image {
             Some(handle) => self.set_image_alpha(handle, alpha),
             None => false,
         }
@@ -8097,7 +8250,7 @@ impl PlotWidget {
         let kernel_h = force_odd(kernel_h);
         let kernel_w = force_odd(kernel_w);
 
-        let handle = match self.active_item {
+        let handle = match self.active.image {
             Some(h) => h,
             None => return false,
         };
@@ -8278,7 +8431,7 @@ impl PlotWidget {
                     .as_ref()
                     .and_then(|curve| curve.symbol)
                     .is_some(),
-                active: self.active_item == Some(record.handle),
+                active: self.active.contains(record.handle),
             })
             .collect();
         let candidates = snapping_candidates(mode, &items);

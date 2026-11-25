@@ -70,5 +70,6 @@ fn click_skips_unselectable_items_and_setter_enables_them() {
     p.set_item_selectable(rect, true);
     let (x, y) = px(&p, 8.0, 2.0);
     assert_eq!(p.select_item_at(x, y), Some(rect));
-    assert_eq!(p.active_item(), Some(rect));
+    // A shape is picked but never becomes active: the curve stays current.
+    assert_eq!(p.active_item(), Some(curve));
 }

@@ -230,8 +230,11 @@ fn plot1d_roi_button_opens_the_curve_roi_table() {
     let (p, mut h) = plot1d_harness();
     let x: Vec<f64> = (0..10).map(f64::from).collect();
     let y: Vec<f64> = x.iter().map(|v| v * 2.0).collect();
-    p.borrow_mut()
-        .add_curve_with_legend(&x, &y, egui::Color32::BLUE, "c");
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &y, egui::Color32::BLUE, "c");
+        p.set_active_curve(Some(curve));
+    }
     p.borrow_mut()
         .add_managed_roi(rsplot::ManagedRoi::new(rsplot::Roi::VRange {
             x: (2.0, 5.0),
