@@ -1,0 +1,256 @@
+//! silx toolbar icons (`silx/resources/gui/icons/*.svg`, MIT, ESRF — see
+//! `assets/silx-icons/LICENSE`), rasterized with resvg into egui textures.
+//!
+//! Toolbar variant → silx icon (silx action):
+//! Select `normal` (pointer arrow) · Home `zoom-original` (ResetZoomAction) · Zoom `zoom` · Pan `pan` ·
+//! Cursor `crosshair` · Grid `plot-grid` · ShowAxis `axis` ·
+//! Aspect `shape-circle-solid` off / `shape-ellipse-solid` on ·
+//! LogX `plot-xlog` · LogY `plot-ylog` ·
+//! InvertX `plot-xright` normal / `plot-xleft` inverted ·
+//! InvertY `plot-yup` normal / `plot-ydown` inverted ·
+//! CurveStyle `plot-toggle-points` · ZoomIn `zoom-in` · ZoomOut `zoom-out` ·
+//! ZoomBack `zoom-back` · Save `document-save` · Copy `edit-copy` ·
+//! Print `document-print` · AutoscaleX `plot-xauto` · AutoscaleY `plot-yauto` ·
+//! MedianFilter `median-filter` · PixelHistogram `pixel-intensities`.
+//! No silx counterpart: MinorGrid (keeps its hand-painted glyph).
+//!
+//! States follow Qt/silx: checked is a background highlight drawn by the
+//! button, not the icon; disabled is [`IconMode::Disabled`], a port of Qt's
+//! `QCommonStyle::generatedIconPixmap(Disabled)`. Logical icon size is 24 px
+//! (Qt Fusion `PM_ToolBarIconSize` and `QToolBar().iconSize()`, verified on
+//! PySide6; silx toolbars never call `setIconSize`).
+//!
+//! Rasterized per (name, pixel size, dark) and cached in `ctx` memory; no
+//! global egui loader is installed. Dark mode mirrors silx's `_SvgIconEngine`,
+//! which adds `class="dark"` to the root so the icon's `.dark *` CSS applies.
+
+use egui::{Color32, ColorImage, Context, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
+
+macro_rules! icon_table {
+    ($($name:literal),* $(,)?) => {
+        const ICONS: &[(&str, &str)] = &[
+            $(($name, include_str!(concat!("../../assets/silx-icons/", $name, ".svg")))),*
+        ];
+    };
+}
+
+icon_table!(
+    "normal",
+    "zoom-original",
+    "zoom",
+    "pan",
+    "crosshair",
+    "plot-grid",
+    "axis",
+    "shape-circle-solid",
+    "shape-ellipse-solid",
+    "plot-xlog",
+    "plot-ylog",
+    "plot-xleft",
+    "plot-xright",
+    "plot-yup",
+    "plot-ydown",
+    "plot-toggle-points",
+    "zoom-in",
+    "zoom-out",
+    "zoom-back",
+    "document-save",
+    "edit-copy",
+    "document-print",
+    "plot-xauto",
+    "plot-yauto",
+    "median-filter",
+    "pixel-intensities",
+);
+
+fn svg_source(name: &str) -> Option<&'static str> {
+    ICONS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+}
+
+/// Rasterize `name` into a `px`×`px` premultiplied-alpha image.
+/// Icon rendering mode (Qt `QIcon::Mode`, the subset a toolbar needs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IconMode {
+    Normal,
+    Disabled,
+}
+
+/// Qt's `qGray`.
+fn qt_gray(r: u8, g: u8, b: u8) -> i32 {
+    (r as i32 * 11 + g as i32 * 16 + b as i32 * 5) / 32
+}
+
+/// One pixel of Qt's `QCommonStyle::generatedIconPixmap(Disabled)`: a
+/// black → `bg` → white ramp indexed by the pixel's gray. The ramp offset
+/// comes from the background's own intensity (weights 77/150/28, not
+/// `qGray`), raised for saturated backgrounds and lowered for dark ones.
+fn disabled_rgb(bg: [u8; 3], gray: i32) -> [u8; 3] {
+    let [r, g, b] = bg.map(i32::from);
+    let mut intensity = (77 * r + 150 * g + 28 * b) / 255;
+    let f = 191;
+    if (r - f > g && r - f > b) || (g - f > r && g - f > b) || (b - f > r && b - f > g) {
+        intensity = (intensity + 91).min(255);
+    } else if intensity <= 128 {
+        intensity -= 51;
+    }
+    let ci = (gray / 3 + (130 - intensity / 3)).clamp(0, 255) as usize;
+    let ramp = |c: u8| -> u8 {
+        let c = c as usize;
+        if ci < 128 {
+            ((c * (ci << 1)) >> 8) as u8
+        } else {
+            (c + ((ci - 128) << 1)).min(255) as u8
+        }
+    };
+    [ramp(bg[0]), ramp(bg[1]), ramp(bg[2])]
+}
+
+fn rasterize(name: &str, px: u32, dark: bool, mode: IconMode, bg: [u8; 3]) -> Option<ColorImage> {
+    let src = svg_source(name)?;
+    let src = if dark {
+        src.replacen("<svg", "<svg class=\"dark\"", 1)
+    } else {
+        src.to_owned()
+    };
+    let tree = resvg::usvg::Tree::from_str(&src, &resvg::usvg::Options::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
+    let size = tree.size();
+    let scale = (px as f32 / size.width()).min(px as f32 / size.height());
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let pixels = pixmap
+        .pixels()
+        .iter()
+        .map(|p| {
+            let c = p.demultiply();
+            let (r, g, b, a) = (c.red(), c.green(), c.blue(), c.alpha());
+            match mode {
+                IconMode::Normal => {
+                    Color32::from_rgba_premultiplied(p.red(), p.green(), p.blue(), p.alpha())
+                }
+                IconMode::Disabled => {
+                    let [r, g, b] = disabled_rgb(bg, qt_gray(r, g, b));
+                    Color32::from_rgba_unmultiplied(r, g, b, a)
+                }
+            }
+        })
+        .collect();
+    Some(ColorImage::new([px as usize, px as usize], pixels))
+}
+
+fn texture(
+    ctx: &Context,
+    name: &'static str,
+    px: u32,
+    dark: bool,
+    mode: IconMode,
+    bg: [u8; 3],
+) -> Option<TextureHandle> {
+    let id = egui::Id::new(("rsplot_silx_icon", name, px, dark, mode, bg));
+    if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        return Some(t);
+    }
+    let image = rasterize(name, px, dark, mode, bg)?;
+    let t = ctx.load_texture(
+        format!("silx-icon:{name}:{px}"),
+        image,
+        TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    Some(t)
+}
+
+/// Paint silx icon `name` centred in `rect`, as a square on the physical pixel
+/// grid so it is 1:1 at any pixels-per-point. Returns `false` if `name` is
+/// unknown or fails to rasterize (nothing painted).
+pub fn paint_icon(ui: &Ui, rect: Rect, name: &'static str, mode: IconMode) -> bool {
+    let ppp = ui.ctx().pixels_per_point();
+    let px = (rect.width().min(rect.height()) * ppp).floor().max(1.0) as u32;
+    let dark = ui.visuals().dark_mode;
+    let bg = ui.visuals().panel_fill.to_array();
+    let bg = [bg[0], bg[1], bg[2]];
+    let Some(tex) = texture(ui.ctx(), name, px, dark, mode, bg) else {
+        return false;
+    };
+    let side = px as f32 / ppp;
+    let min = rect.center() - vec2(side, side) * 0.5;
+    // Snap the top-left to the pixel grid.
+    let min = pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
+    ui.painter().image(
+        tex.id(),
+        Rect::from_min_size(min, vec2(side, side)),
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BG: [u8; 3] = [239, 239, 239];
+
+    #[test]
+    fn every_icon_rasterizes_at_both_densities_and_themes() {
+        for (name, _) in ICONS {
+            for px in [24u32, 48] {
+                for dark in [false, true] {
+                    let img = rasterize(name, px, dark, IconMode::Normal, BG)
+                        .unwrap_or_else(|| panic!("{name} failed at {px}px dark={dark}"));
+                    assert_eq!(img.size, [px as usize, px as usize]);
+                    assert!(
+                        img.pixels.iter().any(|p| p.a() > 0),
+                        "{name} {px}px dark={dark} is blank"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dark_variant_differs_for_css_icons() {
+        let light = rasterize("pan", 32, false, IconMode::Normal, BG).unwrap();
+        let dark = rasterize("pan", 32, true, IconMode::Normal, BG).unwrap();
+        assert_ne!(light.pixels, dark.pixels);
+    }
+
+    #[test]
+    fn disabled_differs_from_normal_and_keeps_alpha() {
+        for name in ["zoom-in", "normal"] {
+            let n = rasterize(name, 48, false, IconMode::Normal, BG).unwrap();
+            let d = rasterize(name, 48, false, IconMode::Disabled, BG).unwrap();
+            assert_ne!(n.pixels, d.pixels, "{name}");
+            let alpha = |i: &ColorImage| i.pixels.iter().map(|p| p.a()).collect::<Vec<_>>();
+            assert_eq!(alpha(&n), alpha(&d), "{name}");
+        }
+    }
+
+    #[test]
+    fn disabled_ramp_matches_qt() {
+        // Expected values measured against PySide6 Fusion (QIcon.Disabled).
+        // (bg, gray, expected)
+        let cases: [([u8; 3], i32, [u8; 3]); 9] = [
+            ([239; 3], 8, [98; 3]),
+            ([239; 3], 81, [145; 3]),
+            ([239; 3], 163, [196; 3]),
+            ([27; 3], 8, [51; 3]),
+            ([27; 3], 81, [101; 3]),
+            ([27; 3], 163, [155; 3]),
+            ([240, 20, 20], 8, [136, 11, 11]),
+            ([240, 20, 20], 81, [183, 15, 15]),
+            ([240, 20, 20], 163, [234, 19, 19]),
+        ];
+        for (bg, gray, want) in cases {
+            assert_eq!(disabled_rgb(bg, gray), want, "bg {bg:?} gray {gray}");
+        }
+    }
+
+    #[test]
+    fn unknown_name_is_none() {
+        assert!(rasterize("nope", 24, false, IconMode::Normal, BG).is_none());
+    }
+}

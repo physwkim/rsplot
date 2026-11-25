@@ -17,6 +17,7 @@ pub mod fit_widget;
 pub mod form;
 pub mod high_level;
 pub mod histogram_colorbar;
+pub mod icons;
 pub mod image_stack;
 pub mod interaction;
 pub mod items_selection_dialog;
