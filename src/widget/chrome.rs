@@ -581,10 +581,36 @@ impl LabelCull {
 /// Major ticks of one axis: data value and label.
 type TickList = Vec<(f64, String)>;
 
+/// silx lays the ticks out between the two frame lines, not the data edges:
+/// `margins.left - 0.5` to `width - margins.right + 0.5` device px
+/// (GLPlotFrame.py:907-913), one device px longer than the data area. Both the
+/// tick count (`_PlotAxis.py:452`) and the tick positions use that span. Returns
+/// its `(start, length)` in logical px for an area edge `lo` and length `len`.
+fn tick_span(lo: f32, len: f32, ppp: f32) -> (f32, f32) {
+    (lo - 0.5 / ppp, len + 1.0 / ppp)
+}
+
+/// Logical x of the tick for data value `v`, mapped onto [`tick_span`].
+fn tick_x(t: &Transform, v: f64, ppp: f32) -> f32 {
+    let a = t.area;
+    let frac = (t.data_to_pixel(v, t.y.min).x - a.left()) / a.width();
+    let (lo, len) = tick_span(a.left(), a.width(), ppp);
+    lo + frac * len
+}
+
+/// Logical y of the tick for data value `v`, mapped onto [`tick_span`].
+fn tick_y(t: &Transform, v: f64, ppp: f32) -> f32 {
+    let a = t.area;
+    let frac = (t.data_to_pixel(t.x.min, v).y - a.top()) / a.height();
+    let (lo, len) = tick_span(a.top(), a.height(), ppp);
+    lo + frac * len
+}
+
 /// The vertical tick count shared by the left, y2 and extra axes: the user cap,
-/// else silx's length-adaptive count (`_PlotAxis.py:452-461`).
-fn y_tick_count(y_max_ticks: Option<usize>, height: f32) -> usize {
-    y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(height)))
+/// else silx's length-adaptive count (`_PlotAxis.py:452-461`) over the
+/// [`tick_span`] length.
+fn y_tick_count(y_max_ticks: Option<usize>, height: f32, ppp: f32) -> usize {
+    y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(tick_span(0.0, height, ppp).1)))
 }
 
 /// The major tick lists `(x, y)` of both axes, shared by the grid and the axes
@@ -596,12 +622,13 @@ fn axis_tick_lists(
     x_tick_mode: TickMode,
     x_time_zone: TimeZone,
     x_time_offset: f64,
+    ppp: f32,
 ) -> (TickList, TickList) {
     let area = t.area;
     // With no explicit cap, the tick count adapts to each axis's logical length
     // (silx `_PlotAxis.py:452-461`): 1.3 labels per inch, no dpr factor.
     let x_ticks_n = x_max_ticks.unwrap_or_else(|| {
-        let len_px = f64::from(area.width());
+        let len_px = f64::from(tick_span(0.0, area.width(), ppp).1);
         // silx reduces the time axis to 1.0 label/inch (from 1.3) in the
         // microseconds regime — span <= ~2 s so `bestUnit == MICRO_SECONDS` —
         // before `calcTicksAdaptive` (`GLPlotFrame.py:451-457`). Only when the
@@ -617,7 +644,7 @@ fn axis_tick_lists(
             adaptive_n_ticks(len_px)
         }
     });
-    let y_ticks_n = y_tick_count(y_max_ticks, area.height());
+    let y_ticks_n = y_tick_count(y_max_ticks, area.height(), ppp);
     let xticks = axis_ticks_with_mode(&t.x, x_ticks_n, x_tick_mode, x_time_zone, x_time_offset);
     let yticks = axis_ticks_with_mode(&t.y, y_ticks_n, TickMode::Numeric, TimeZone::Utc, 0.0);
     (xticks, yticks)
@@ -665,14 +692,15 @@ pub fn draw_grid_with_x_tick_mode(
         x_tick_mode,
         x_time_zone,
         x_time_offset,
+        ppp,
     );
     if grid_mode.minor() {
         for xv in minor_ticks(&t.x) {
-            let px = t.data_to_pixel(xv, t.y.min).x;
+            let px = tick_x(t, xv, ppp);
             painter.vline(grid_line_pos(px, ppp), area.y_range(), minor_grid);
         }
         for yv in minor_ticks(&t.y) {
-            let py = t.data_to_pixel(t.x.min, yv).y;
+            let py = tick_y(t, yv, ppp);
             painter.hline(area.x_range(), grid_line_pos(py, ppp), minor_grid);
         }
     }
@@ -682,11 +710,11 @@ pub fn draw_grid_with_x_tick_mode(
         // A tick on the data-area edge has its grid line on the frame, outside
         // the viewport (silx draws it there, so nothing shows inside).
         for (xv, _) in xticks.iter().filter(|(v, _)| *v > t.x.min && *v < t.x.max) {
-            let px = t.data_to_pixel(*xv, t.y.min).x;
+            let px = tick_x(t, *xv, ppp);
             painter.vline(grid_line_pos(px, ppp), area.y_range(), grid);
         }
         for (yv, _) in yticks.iter().filter(|(v, _)| *v > t.y.min && *v < t.y.max) {
-            let py = t.data_to_pixel(t.x.min, *yv).y;
+            let py = tick_y(t, *yv, ppp);
             painter.hline(area.x_range(), grid_line_pos(py, ppp), grid);
         }
     }
@@ -723,6 +751,7 @@ pub fn draw_axes_with_x_tick_mode(
         x_tick_mode,
         x_time_zone,
         x_time_offset,
+        ppp,
     );
 
     // silx strokes the frame on the boundary just outside the data viewport
@@ -737,7 +766,7 @@ pub fn draw_axes_with_x_tick_mode(
     // X ticks + labels below the bottom edge.
     let mut x_cull = LabelCull::default();
     for (xv, label) in &xticks {
-        let px = t.data_to_pixel(*xv, t.y.min).x;
+        let px = tick_x(t, *xv, ppp);
         let mark_x = grid_line_pos(px, ppp);
         painter.line_segment(
             [
@@ -759,7 +788,7 @@ pub fn draw_axes_with_x_tick_mode(
     // Y ticks + labels left of the left edge.
     let mut y_cull = LabelCull::default();
     for (yv, label) in &yticks {
-        let py = t.data_to_pixel(t.x.min, *yv).y;
+        let py = tick_y(t, *yv, ppp);
         let mark_y = grid_line_pos(py, ppp);
         painter.line_segment(
             [
@@ -792,8 +821,8 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
     let tick_len = TICK_LENGTH;
 
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height())) {
-        let py = t.data_to_pixel(t.x.min, yv).y;
+    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
+        let py = tick_y(t, yv, ppp);
         let mark_y = grid_line_pos(py, ppp);
         painter.line_segment(
             [
@@ -842,8 +871,8 @@ pub fn draw_extra_y_ticks(
     painter.vline(grid_line_pos(baseline_x, ppp), area.y_range(), axis);
 
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height())) {
-        let py = t.data_to_pixel(t.x.min, yv).y;
+    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
+        let py = tick_y(t, yv, ppp);
         let mark_y = grid_line_pos(py, ppp);
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
         let size = galley.size();
@@ -2236,6 +2265,26 @@ mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
 
+    /// silx lays the x ticks over the frame-line span, data width + 1 device px
+    /// (GLPlotFrame.py:907-911, `_PlotAxis.py:452`): 481 px for 0..10 over 480 px
+    /// gives 7 ticks, step 1, and tick `v` sits at `left - 0.5 + v/10 * 481`.
+    #[test]
+    fn ticks_span_the_frame_lines_not_the_data_width() {
+        let t = Transform::new(
+            0.0,
+            10.0,
+            0.0,
+            10.0,
+            Rect::from_min_size(pos2(47.0, 20.0), egui::vec2(480.0, 300.0)),
+        );
+        let (xticks, _) =
+            axis_tick_lists(&t, None, None, TickMode::Numeric, TimeZone::Utc, 0.0, 1.0);
+        assert_eq!(xticks.len(), 11, "step 1 over 0..10");
+        assert!((tick_x(&t, 1.0, 1.0) - (46.5 + 48.1)).abs() < 1e-3);
+        assert!((tick_x(&t, 10.0, 1.0) - (527.5)).abs() < 1e-3);
+        assert!((tick_y(&t, 10.0, 2.0) - (20.0 - 0.25)).abs() < 1e-3);
+    }
+
     /// silx counts ticks from the logical length over the logical dpi (the dpr
     /// cancels, `_PlotAxis.py:452-461`): the same plot draws the same grid at
     /// any pixels_per_point.
@@ -2412,7 +2461,7 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height))).len()
+                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0)).len()
             };
             assert_eq!(
                 ticks_drawn(height, false, None),
