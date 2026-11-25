@@ -46,7 +46,7 @@ use crate::widget::position_info::{
 
 /// Live profile extraction mode (silx profile toolbar).
 ///
-/// Used with [`PlotWidget::show_profile_toolbar`] and
+/// Used with [`Plot2D::set_profile_mode`] and
 /// [`ImageView::profile_values`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProfileMode {
@@ -509,6 +509,9 @@ pub struct ToolbarResponse {
     /// Mask-tools button was clicked (silx mask dock's toggle action);
     /// `Plot2D` toggles its mask tools window.
     pub mask_clicked: bool,
+    /// The profile mode the profile button or its menu asked for (silx
+    /// `ProfileToolBar` multi-mode action); `Plot2D` applies it.
+    pub profile_mode: Option<ProfileMode>,
     /// Curve-style cycle button was clicked (silx `CurveStyleAction`).
     pub curve_style_changed: bool,
     /// Zoom-in button was clicked (silx `ZoomInAction`).
@@ -581,6 +584,7 @@ enum ToolbarItem {
     Colorbar,
     Colormap,
     Mask,
+    Profile,
     Copy,
     Save,
     Print,
@@ -591,6 +595,17 @@ enum ToolbarItem {
     ZoomAxes,
     MinorGrid,
     Cursor,
+}
+
+impl Default for ToolChecks {
+    fn default() -> Self {
+        Self {
+            colormap: false,
+            mask: false,
+            profile: ProfileMode::None,
+            profile_chosen: ProfileMode::Horizontal,
+        }
+    }
 }
 
 impl ToolbarItem {
@@ -606,10 +621,13 @@ impl ToolbarItem {
 
 /// Which tool-opening toolbar buttons are drawn checked: the tool itself is
 /// owned by the wrapper (`Plot2D`), which sets this before each toolbar draw.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct ToolChecks {
     colormap: bool,
     mask: bool,
+    /// The active profile mode, and the one the profile button toggles back to.
+    profile: ProfileMode,
+    profile_chosen: ProfileMode,
 }
 
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
@@ -661,14 +679,23 @@ impl ToolbarKind {
         }
     }
 
+    /// silx `Plot2D`'s trailing `ProfileToolBar`.
+    fn silx_profile_group(self) -> &'static [ToolbarItem] {
+        match self {
+            Self::Image => &[ToolbarItem::Profile],
+            Self::Window | Self::Curves => &[],
+        }
+    }
+
     /// Toolbar groups: silx's interaction, plot and output toolbars, then one
     /// group with every rsplot button silx does not show for this window.
     fn groups(self) -> Vec<Vec<ToolbarItem>> {
         use ToolbarItem::*;
-        let silx: [&[ToolbarItem]; 3] = [
+        let silx: [&[ToolbarItem]; 4] = [
             self.silx_interaction_group(),
             self.silx_plot_group(),
             &[Copy, Save, Print],
+            self.silx_profile_group(),
         ];
         let extras = [
             ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY, Grid,
@@ -677,7 +704,11 @@ impl ToolbarKind {
         .into_iter()
         .filter(|i| !silx.iter().any(|g| g.contains(i)))
         .collect();
-        let mut groups: Vec<Vec<ToolbarItem>> = silx.iter().map(|g| g.to_vec()).collect();
+        let mut groups: Vec<Vec<ToolbarItem>> = silx
+            .iter()
+            .filter(|g| !g.is_empty())
+            .map(|g| g.to_vec())
+            .collect();
         groups.push(extras);
         groups
     }
@@ -854,6 +885,17 @@ fn profile_mode_button(
 ) {
     if icons::icon_or_text_button(ui, icon, text, *mode == this, tooltip).clicked() {
         *mode = this;
+    }
+}
+
+/// The silx icon of the profile mode the profile button shows (silx
+/// `ProfileToolBar` multi-mode action).
+fn profile_mode_icon(mode: ProfileMode) -> &'static str {
+    match mode {
+        ProfileMode::None | ProfileMode::Horizontal => "shape-horizontal",
+        ProfileMode::Vertical => "shape-vertical",
+        ProfileMode::Line => "shape-diagonal",
+        ProfileMode::Rectangle => "shape-rectangle",
     }
 }
 
@@ -6233,65 +6275,6 @@ impl PlotWidget {
         (PlotWithToolbarResponse { toolbar, plot }, extra)
     }
 
-    /// Show a compact profile-mode toolbar with None / Horizontal / Vertical buttons.
-    ///
-    /// The selected mode is stored in egui temp-memory keyed by the plot id so it
-    /// persists across frames. Returns the current mode.
-    ///
-    /// Place it inside `show_toolbar_with` so it sits in the same toolbar row:
-    ///
-    /// ```ignore
-    /// let (_, mode) = plot.show_toolbar_with(ui, |ui, plot| {
-    ///     ui.separator();
-    ///     plot.show_profile_toolbar(ui)
-    /// });
-    /// ```
-    pub fn show_profile_toolbar(&self, ui: &mut egui::Ui) -> ProfileMode {
-        let id = egui::Id::new(self.backend().plot().id).with("profile_mode");
-        let mut mode = ui
-            .data(|d| d.get_temp::<ProfileMode>(id))
-            .unwrap_or_default();
-
-        ui.horizontal(|ui| {
-            profile_mode_button(ui, &mut mode, ProfileMode::None, None, "○", "No profile");
-            profile_mode_button(
-                ui,
-                &mut mode,
-                ProfileMode::Horizontal,
-                Some("shape-horizontal"),
-                "H",
-                "Horizontal profile (row slice)",
-            );
-            profile_mode_button(
-                ui,
-                &mut mode,
-                ProfileMode::Vertical,
-                Some("shape-vertical"),
-                "V",
-                "Vertical profile (column slice)",
-            );
-            profile_mode_button(
-                ui,
-                &mut mode,
-                ProfileMode::Line,
-                Some("shape-diagonal"),
-                "L",
-                "Line profile (draw line ROI)",
-            );
-            profile_mode_button(
-                ui,
-                &mut mode,
-                ProfileMode::Rectangle,
-                None,
-                "R",
-                "Rectangle profile (draw rect ROI)",
-            );
-        });
-
-        ui.data_mut(|d| d.insert_temp(id, mode));
-        mode
-    }
-
     fn show_toolbar_controls(&mut self, ui: &mut egui::Ui, out: &mut ToolbarResponse) {
         let groups = self.toolbar_kind.groups();
         if self.toolbar_compact {
@@ -6625,6 +6608,39 @@ impl PlotWidget {
                 {
                     out.colormap_clicked = true;
                 }
+            }
+            ToolbarItem::Profile => {
+                let current = self.tool_checked.profile;
+                let chosen = self.tool_checked.profile_chosen;
+                let active = current != ProfileMode::None;
+                if icons::icon_button(ui, profile_mode_icon(chosen), active, true, "Profile tool")
+                    .clicked()
+                {
+                    out.profile_mode = Some(if active { ProfileMode::None } else { chosen });
+                }
+                let arrow = icons::dropdown_arrow_button(
+                    ui,
+                    active,
+                    "Profile modes",
+                    "Choose the profile mode",
+                );
+                egui::Popup::menu(&arrow).show(|ui| {
+                    ui.horizontal(|ui| {
+                        for (mode, text) in [
+                            (ProfileMode::Horizontal, "Horizontal profile"),
+                            (ProfileMode::Vertical, "Vertical profile"),
+                            (ProfileMode::Line, "Line profile"),
+                        ] {
+                            let icon = Some(profile_mode_icon(mode));
+                            if icons::icon_or_text_button(ui, icon, text, current == mode, text)
+                                .clicked()
+                            {
+                                out.profile_mode = Some(mode);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
             }
             ToolbarItem::Mask => {
                 let open = self.tool_checked.mask;
@@ -8666,6 +8682,94 @@ impl DerefMut for Plot1D {
     }
 }
 
+/// The profile tool of [`Plot2D`] (silx `ProfileToolBar`): the drag that
+/// positions the profile ROI, its overlay and the window showing the result.
+struct ProfileTool {
+    mode: ProfileMode,
+    /// The mode the toolbar button toggles back to (silx multi-mode action).
+    chosen: ProfileMode,
+    window: crate::widget::profile_window::ProfileWindow,
+    /// Data-space `(col, row)` where the current drag began.
+    drag_start: Option<(f64, f64)>,
+    /// The ROI drawn on the plot: the last one a drag positioned.
+    current_roi: Option<Roi>,
+}
+
+impl ProfileTool {
+    fn new(render_state: &RenderState, window_id: PlotId) -> Self {
+        Self {
+            mode: ProfileMode::None,
+            chosen: ProfileMode::Horizontal,
+            window: crate::widget::profile_window::ProfileWindow::new(render_state, window_id),
+            drag_start: None,
+            current_roi: None,
+        }
+    }
+
+    fn set_mode(&mut self, mode: ProfileMode) {
+        self.mode = mode;
+        if mode == ProfileMode::None {
+            self.drag_start = None;
+            self.current_roi = None;
+            self.window.set_open(false);
+        } else {
+            self.chosen = mode;
+        }
+    }
+
+    /// A drag positions the profile ROI (silx moves the profile ROI by
+    /// dragging it); the last ROI stays drawn between drags. `image` is the
+    /// active image, or `None` while the tool is off or there is none.
+    fn show(
+        &mut self,
+        ui: &egui::Ui,
+        plot_response: &PlotResponse,
+        image: Option<(&[f32], u32, u32)>,
+        labels: (&str, &str),
+    ) {
+        if let Some((pixels, width, height)) = image {
+            let response = &plot_response.response;
+            let transform = &plot_response.transform;
+            if response.drag_started()
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                self.drag_start = Some(transform.pixel_to_data(p));
+            }
+            let roi = if response.dragged()
+                && let (Some(start), Some(p)) = (self.drag_start, response.interact_pointer_pos())
+            {
+                profile_roi_from_drag(self.mode, start, transform.pixel_to_data(p))
+            } else {
+                None
+            };
+            if response.drag_stopped() {
+                self.drag_start = None;
+            }
+            if let Some(roi) = roi {
+                self.window
+                    .update_profile(width, height, pixels, &roi, labels.0, labels.1);
+                self.window.set_open(true);
+                self.current_roi = Some(roi);
+            }
+            if let Some(roi) = self.current_roi.as_ref() {
+                let t = &plot_response.transform;
+                draw_profile_roi_overlay(
+                    &ui.painter_at(t.area),
+                    t,
+                    roi,
+                    (width, height),
+                    self.window.line_width(),
+                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                );
+            }
+        } else {
+            self.drag_start = None;
+            self.current_roi = None;
+        }
+        self.window.show(ui.ctx());
+    }
+}
+
 /// High-level 2D plot. Methods are inherited from [`PlotWidget`] via `Deref`.
 pub struct Plot2D {
     inner: PlotWidget,
@@ -8674,10 +8778,13 @@ pub struct Plot2D {
     mask_open: bool,
     /// Set when this frame's drawing changed the mask; read by `ImageView`.
     mask_changed: bool,
+    profile: ProfileTool,
 }
 
 impl Plot2D {
     /// Create a 2D plot with column/row labels, no grid, aspect lock, and Y-axis inverted.
+    ///
+    /// Uses plot ids `id` and `id + 1` (the profile window).
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_x_label("Columns");
@@ -8692,6 +8799,7 @@ impl Plot2D {
             mask_tools: crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
             mask_open: false,
             mask_changed: false,
+            profile: ProfileTool::new(render_state, id + 1),
         }
     }
 
@@ -8742,6 +8850,7 @@ impl Plot2D {
             }
         }
         let response = self.inner.show(ui);
+        self.show_profile(ui, &response);
         if self.mask_open && self.mask_tools.width != 0 {
             let before = self.mask_tools.mask.clone();
             self.mask_tools.handle_draw(ui, &response);
@@ -8754,6 +8863,73 @@ impl Plot2D {
             self.mask_tools = mask;
         }
         response
+    }
+
+    /// The active profile mode of the profile tool the toolbar's profile
+    /// button drives (silx `ProfileToolBar`).
+    pub fn profile_mode(&self) -> ProfileMode {
+        self.profile.mode
+    }
+
+    /// Set the profile mode. [`ProfileMode::None`] disables the tool, closes
+    /// its window and returns the plot to zoom; any other mode takes the
+    /// primary drag so it positions the profile instead of box-zooming.
+    pub fn set_profile_mode(&mut self, mode: ProfileMode) {
+        self.profile.set_mode(mode);
+        if mode == ProfileMode::None {
+            crate::widget::actions::mode::zoom_mode(&mut self.inner);
+        } else {
+            crate::widget::actions::mode::select_mode(&mut self.inner);
+        }
+    }
+
+    /// The window showing the extracted profile.
+    pub fn profile_window(&self) -> &crate::widget::profile_window::ProfileWindow {
+        &self.profile.window
+    }
+
+    /// Mutable access to the profile window.
+    pub fn profile_window_mut(&mut self) -> &mut crate::widget::profile_window::ProfileWindow {
+        &mut self.profile.window
+    }
+
+    /// The active image as `(pixels, width, height)`, or `None` without one.
+    fn active_image_pixels(&self) -> Option<(Vec<f32>, u32, u32)> {
+        let handle = self.inner.active_image_handle()?;
+        match self.inner.retained_data(handle)? {
+            RetainedItemData::Image {
+                data,
+                width,
+                height,
+                ..
+            } => Some((
+                data.iter().map(|&v| v as f32).collect(),
+                *width as u32,
+                *height as u32,
+            )),
+            _ => None,
+        }
+    }
+
+    /// Track the profile drag over the plot, draw its overlay and window.
+    fn show_profile(&mut self, ui: &egui::Ui, response: &PlotResponse) {
+        let image = if self.profile.mode == ProfileMode::None {
+            None
+        } else {
+            self.active_image_pixels()
+        };
+        let x_label = self.inner.graph_x_label().unwrap_or("Columns").to_string();
+        let y_label = self
+            .inner
+            .graph_y_label(YAxis::Left)
+            .unwrap_or("Rows")
+            .to_string();
+        self.profile.show(
+            ui,
+            response,
+            image.as_ref().map(|(p, w, h)| (p.as_slice(), *w, *h)),
+            (&x_label, &y_label),
+        );
     }
 
     /// Whether the colormap dialog the toolbar's colormap button opens is shown
@@ -8821,6 +8997,8 @@ impl Plot2D {
         ToolChecks {
             colormap: self.colormap_dialog.open,
             mask: self.mask_open,
+            profile: self.profile.mode,
+            profile_chosen: self.profile.chosen,
         }
     }
 
@@ -8831,6 +9009,9 @@ impl Plot2D {
         }
         if out.mask_clicked {
             self.mask_open = !self.mask_open;
+        }
+        if let Some(mode) = out.profile_mode {
+            self.set_profile_mode(mode);
         }
         if self.mask_open {
             let open_id = egui::Id::new(self.inner.plot().id).with("mask_tools_window");
@@ -10772,21 +10953,6 @@ pub struct ImageView {
     /// rectangle (silx `ImageView._radarView`, ImageView.py:486-490). Dragging
     /// it pans the image plot.
     radar: crate::widget::radar_view::RadarView,
-    /// Active profile-extraction mode of the profile tool (silx
-    /// `ImageView._ProfileToolBar`, ImageView.py:692-697). [`ProfileMode::None`]
-    /// disables the tool.
-    profile_mode: ProfileMode,
-    /// Popup window showing the extracted 1D profile (silx profile window).
-    profile_window: crate::widget::profile_window::ProfileWindow,
-    /// Data-space `(col, row)` where the current profile drag began, or `None`
-    /// when no drag is in progress.
-    profile_drag_start: Option<(f64, f64)>,
-    /// The profile ROI currently drawn as an overlay on the image (silx draws
-    /// the active profile ROI on the plot). Set from the last drag — the row
-    /// ([`ProfileMode::Horizontal`]) / column ([`ProfileMode::Vertical`]) the
-    /// drag positioned, or the dragged segment / rectangle; `None` when no
-    /// profile has been positioned yet or the tool is off.
-    profile_current_roi: Option<Roi>,
     /// Whether the side colorbar column is shown (silx `ColorBarAction`,
     /// ImageView's `ColorBarWidget` visibility). Defaults to `true`; when `false`
     /// the colorbar column is not reserved and the image fills its width.
@@ -10935,8 +11101,8 @@ fn image_value_at(
 impl ImageView {
     /// Create a new `ImageView`.
     ///
-    /// Plots use ids `image_id`, `image_id + 1` (histo_h), and `image_id + 2`
-    /// (histo_v) — choose a base id that does not collide with other plots in
+    /// Plots use ids `image_id` and `image_id + 1` (the image plot and its
+    /// profile window), `image_id + 2` (histo_h), and `image_id + 3` (histo_v) — choose a base id that does not collide with other plots in
     /// the same egui frame.
     pub fn new(render_state: &RenderState, image_id: PlotId) -> Self {
         let mut image_plot = Plot2D::new(render_state, image_id);
@@ -10957,7 +11123,7 @@ impl ImageView {
         // ImageView.py:464/477) so the profile peak does not touch the frame
         // edge. The "sum" axis is histo_h's Y and histo_v's X; the other axis is
         // synced to the image and overrides any margin there.
-        let mut histo_h = Plot1D::new(render_state, image_id + 1);
+        let mut histo_h = Plot1D::new(render_state, image_id + 2);
         histo_h.clear_graph_x_label();
         histo_h.clear_graph_y_label(YAxis::Left);
         histo_h.set_graph_grid(false);
@@ -10972,7 +11138,7 @@ impl ImageView {
             y_max: 0.1,
         });
 
-        let mut histo_v = Plot1D::new(render_state, image_id + 2);
+        let mut histo_v = Plot1D::new(render_state, image_id + 3);
         histo_v.clear_graph_x_label();
         histo_v.clear_graph_y_label(YAxis::Left);
         histo_v.set_graph_grid(false);
@@ -11007,13 +11173,6 @@ impl ImageView {
             position_info: crate::widget::position_info::PositionInfo::with_xy(),
             cursor: None,
             radar: crate::widget::radar_view::RadarView::default(),
-            profile_mode: ProfileMode::None,
-            profile_window: crate::widget::profile_window::ProfileWindow::new(
-                render_state,
-                image_id + 3,
-            ),
-            profile_drag_start: None,
-            profile_current_roi: None,
             show_colorbar: true,
             show_side_histograms: true,
             interactive_colorbar: false,
@@ -11113,7 +11272,8 @@ impl ImageView {
         self.rebuild_histograms();
         // If a profile is open, re-derive it from the new image (silx recompute
         // on item DATA change). No-op when no profile ROI has been drawn.
-        self.profile_window
+        self.image_plot
+            .profile_window_mut()
             .refresh_image(self.width, self.height, &self.pixels);
         Ok(())
     }
@@ -11257,7 +11417,6 @@ impl ImageView {
         // available again.
         let plot_id = self.image_plot.plot().id;
         let agg_active = self.aggregation != AggregationMode::None;
-        let profile_active = self.profile_mode != ProfileMode::None;
         let show_colorbar = self.show_colorbar;
         let mut colorbar_clicked = false;
         let _ = self.image_plot.show_toolbar_with(ui, |ui, _| {
@@ -11299,14 +11458,6 @@ impl ImageView {
             {
                 colorbar_clicked = true;
             }
-            Self::settings_window_button(
-                ui,
-                id.with("profile_open"),
-                Some("profile1D"),
-                "profile",
-                profile_active,
-                "Profile tool",
-            );
         });
         if colorbar_clicked {
             crate::widget::actions::control::image_colorbar_toggle(self);
@@ -11314,7 +11465,6 @@ impl ImageView {
         self.show_interp_window(ui);
         self.show_aggregation_window(ui);
         self.show_alpha_window(ui);
-        self.show_profile_tool_window(ui);
     }
 
     /// One toolbar toggle for a detached settings window: highlighted while the
@@ -11431,39 +11581,6 @@ impl ImageView {
         );
         if changed {
             self.upload_image();
-        }
-        if signals.close_requested {
-            ui.data_mut(|d| d.insert_temp(open_id, false));
-        }
-    }
-
-    /// The detached "Profile" window, opened from the toolbar's `profile`
-    /// button: pick the profile tool (none / horizontal / vertical / line /
-    /// rectangle). The extracted profile itself still shows in the separate
-    /// [`ProfileWindow`] (silx `ProfileToolBar` split button +
-    /// `ProfileWindow`).
-    fn show_profile_tool_window(&mut self, ui: &mut egui::Ui) {
-        let open_id = egui::Id::new(self.image_plot.plot().id).with("profile_open");
-        if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
-            return;
-        }
-        let mut mode = self.profile_mode;
-        let signals = crate::widget::detached::show_detached(
-            ui.ctx(),
-            open_id.with("win"),
-            "Profile",
-            egui::vec2(240.0, 170.0),
-            None,
-            |ui| {
-                ui.radio_value(&mut mode, ProfileMode::None, "none");
-                ui.radio_value(&mut mode, ProfileMode::Horizontal, "— horizontal (row)");
-                ui.radio_value(&mut mode, ProfileMode::Vertical, "| vertical (column)");
-                ui.radio_value(&mut mode, ProfileMode::Line, "/ line (drag)");
-                ui.radio_value(&mut mode, ProfileMode::Rectangle, "□ rectangle (drag)");
-            },
-        );
-        if mode != self.profile_mode {
-            self.set_profile_mode(mode);
         }
         if signals.close_requested {
             ui.data_mut(|d| d.insert_temp(open_id, false));
@@ -11626,127 +11743,18 @@ impl ImageView {
             self.cursor = Some(cursor);
         }
         self.position_info.ui(ui, self.cursor);
-
-        // Profile tool: a drag on the image plot extracts a profile via the
-        // existing helpers and shows it in the profile window (silx
-        // _ProfileToolBar, ImageView.py:692-697).
-        self.handle_profile_drag(&plot_response);
-        self.draw_profile_overlay(ui, &plot_response);
-        self.profile_window.show(ui.ctx());
-    }
-
-    /// Track a profile drag on the image plot and extract the profile on
-    /// release. The drag start/current pixels are mapped to data-space
-    /// `(col, row)` via the plot transform, then routed through
-    /// [`image_view_profile_values`]; the result feeds the profile window.
-    fn handle_profile_drag(&mut self, plot_response: &PlotResponse) {
-        if self.profile_mode == ProfileMode::None || self.pixels.is_empty() {
-            self.profile_drag_start = None;
-            self.profile_current_roi = None;
-            return;
-        }
-        let response = &plot_response.response;
-        let transform = &plot_response.transform;
-
-        // A drag positions the profile ROI (silx moves the profile line by
-        // dragging it — it does not track the bare hovered cursor): the row
-        // (horizontal) / column (vertical) under the drag, or the dragged
-        // segment / rectangle. Re-dragging moves it; the last ROI is retained
-        // between drags so the overlay and profile persist.
-        if response.drag_started()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            self.profile_drag_start = Some(transform.pixel_to_data(p));
-        }
-        let roi = if response.dragged()
-            && let (Some(start), Some(p)) =
-                (self.profile_drag_start, response.interact_pointer_pos())
-        {
-            let end = transform.pixel_to_data(p);
-            profile_roi_from_drag(self.profile_mode, start, end)
-        } else {
-            None
-        };
-        if response.drag_stopped() {
-            self.profile_drag_start = None;
-        }
-
-        // A fresh ROI this frame: keep it as the drawn overlay and re-derive the
-        // profile. ProfileWindow re-derives from the ROI using the same
-        // line/row/column helpers (single source of truth); the image plot's
-        // axis labels ("Columns"/"Rows") relabel the profile title (silx
-        // `_relabelAxes`). When no fresh ROI is produced (e.g. the cursor left
-        // the plot in row/column mode) the last overlay is retained.
-        if let Some(roi) = roi {
-            let x_label = self
-                .image_plot
-                .graph_x_label()
-                .unwrap_or("Columns")
-                .to_string();
-            let y_label = self
-                .image_plot
-                .graph_y_label(YAxis::Left)
-                .unwrap_or("Rows")
-                .to_string();
-            self.profile_window.update_profile(
-                self.width,
-                self.height,
-                &self.pixels,
-                &roi,
-                &x_label,
-                &y_label,
-            );
-            self.profile_window.set_open(true);
-            self.profile_current_roi = Some(roi);
-        }
-    }
-
-    /// Draw the active profile ROI as an overlay on the image (silx renders the
-    /// profile ROI on the plot), clipped to the data area so it does not spill
-    /// into the axis gutters.
-    fn draw_profile_overlay(&self, ui: &egui::Ui, plot_response: &PlotResponse) {
-        if self.profile_mode == ProfileMode::None {
-            return;
-        }
-        let Some(roi) = self.profile_current_roi.as_ref() else {
-            return;
-        };
-        let t = &plot_response.transform;
-        let painter = ui.painter_at(t.area);
-        draw_profile_roi_overlay(
-            &painter,
-            t,
-            roi,
-            (self.width, self.height),
-            self.profile_window.line_width(),
-            egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
-        );
     }
 
     /// The active profile-extraction mode of the profile tool (silx
     /// `_ProfileToolBar`, ImageView.py:692-697).
     pub fn profile_mode(&self) -> ProfileMode {
-        self.profile_mode
+        self.image_plot.profile_mode()
     }
 
     /// Set the active profile-extraction mode (silx `_ProfileToolBar` action
     /// toggle). [`ProfileMode::None`] disables the tool and closes the window.
     pub fn set_profile_mode(&mut self, mode: ProfileMode) {
-        self.profile_mode = mode;
-        if mode == ProfileMode::None {
-            self.profile_drag_start = None;
-            self.profile_current_roi = None;
-            self.profile_window.set_open(false);
-            // The profile no longer owns the primary drag: return the plot to
-            // box-zoom.
-            crate::widget::actions::mode::zoom_mode(&mut self.image_plot);
-        } else {
-            // A profile drag positions/moves the ROI, so the plot must not also
-            // box-zoom or pan on that same primary drag (silx switches the plot's
-            // interactive mode while a profile ROI tool is active). Select mode
-            // frees the primary drag for the profile without starting a box zoom.
-            crate::widget::actions::mode::select_mode(&mut self.image_plot);
-        }
+        self.image_plot.set_profile_mode(mode);
     }
 
     /// Extract the profile for `mode` directly from a drag between data-space
@@ -14379,7 +14387,7 @@ mod tests {
         for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
             let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
             // Colormap and Mask exist only where a wrapper owns the tool (Plot2D).
-            let want = if kind == ToolbarKind::Image { 26 } else { 24 };
+            let want = if kind == ToolbarKind::Image { 27 } else { 24 };
             assert_eq!(items.len(), want, "{kind:?}");
             items.sort_by_key(|i| *i as u8);
             items.dedup();

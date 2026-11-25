@@ -155,15 +155,13 @@ let row = plot.horizontal_profile(width, height, &pixels, row_index)?;
 let col = plot.vertical_profile(width, height, &pixels, column_index)?;
 ```
 
-`PlotWidget::show_profile_toolbar` (accessible from any `Plot2D` via `DerefMut`)
-shows compact None / Horizontal / Vertical toggle buttons. `Plot2D::profile_at_cursor`
-extracts the row or column under the cursor each frame:
+`Plot2D` owns the profile tool: its toolbar's profile button and mode menu set
+`Plot2D::profile_mode`, and a drag on the image fills `Plot2D::profile_window`.
+`Plot2D::profile_at_cursor` extracts the row or column under the cursor each frame:
 
 ```rust
-let (_, mode) = plot.show_toolbar_with(ui, |ui, plot| {
-    ui.separator();
-    plot.show_profile_toolbar(ui)
-});
+plot.show_toolbar(ui);
+let mode = plot.profile_mode();
 let response = plot.show(ui);
 if let Some((x, y)) = plot.profile_at_cursor(&response, &pixels, width, height, mode) {
     profile_plot.update_curve_data(handle, &CurveData::new(x, y, Color32::YELLOW));

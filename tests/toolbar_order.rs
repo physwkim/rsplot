@@ -137,6 +137,7 @@ fn plot2d_toolbar_follows_silx_plot2d() {
                 "Display/hide mask tools",
             ]),
             labels(&OUTPUT),
+            labels(&["Profile tool", "Profile modes"]),
             labels(&[
                 "Zoom in",
                 "Zoom out",

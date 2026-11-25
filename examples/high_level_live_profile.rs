@@ -93,12 +93,9 @@ impl eframe::App for LiveProfileApp {
         // Top half: image + profile toolbar.
         let (plot_resp, mode) = ui
             .allocate_ui(half_h, |ui| {
-                let (_, mode) = self.image_plot.show_toolbar_with(ui, |ui, plot| {
-                    ui.separator();
-                    plot.show_profile_toolbar(ui)
-                });
+                self.image_plot.show_toolbar(ui);
                 let resp = self.image_plot.show(ui);
-                (resp, mode)
+                (resp, self.image_plot.profile_mode())
             })
             .inner;
 

@@ -4,9 +4,9 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
-use rsplot::Plot2D;
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Plot2D, ProfileMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -75,4 +75,26 @@ fn plot2d_mask_follows_the_active_image_shape() {
         .unwrap();
     h.run();
     assert_eq!((p.borrow().mask().width, p.borrow().mask().height), (4, 3));
+}
+
+#[test]
+fn plot2d_profile_button_and_menu_select_the_mode() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
+    h.get_by_label("Profile modes").click();
+    h.run();
+    h.get_by_label("Line profile").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::Line);
+    // The button toggles the tool off, and back on to the chosen mode.
+    h.get_by_label("Profile tool").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
+    h.get_by_label("Profile tool").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::Line);
 }
