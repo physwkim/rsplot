@@ -711,6 +711,15 @@ fn profile_mode_button(
     }
 }
 
+/// The wrapped row every plot toolbar lives in; Qt Fusion's `QToolBar` puts
+/// its buttons 1px apart.
+fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 1.0;
+        ui.horizontal_wrapped(add);
+    });
+}
+
 fn toolbar_icon_button(
     ui: &mut egui::Ui,
     icon: ToolbarIcon,
@@ -5995,12 +6004,7 @@ impl PlotWidget {
     /// Draw an egui-native plot toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.horizontal_wrapped(|ui| {
-                self.show_toolbar_controls(ui, &mut out);
-            });
-        });
+        toolbar_row(ui, |ui| self.show_toolbar_controls(ui, &mut out));
         out
     }
 
@@ -6053,13 +6057,10 @@ impl PlotWidget {
     ) -> (ToolbarResponse, R) {
         let mut out = ToolbarResponse::default();
         let mut extra = None;
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.horizontal_wrapped(|ui| {
-                self.show_toolbar_controls(ui, &mut out);
-                ui.separator();
-                extra = Some(add_contents(ui, self));
-            });
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out);
+            ui.separator();
+            extra = Some(add_contents(ui, self));
         });
         (
             out,
@@ -14168,6 +14169,26 @@ fn roi_description(roi: &Roi) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn toolbar_button_pitch_is_silx_33() {
+        // silx (Qt Fusion QToolBar): 32px buttons 1px apart.
+        let xs = std::cell::RefCell::new(Vec::new());
+        let _ = icons::textured_meshes(|ui| {
+            toolbar_row(ui, |ui| {
+                for _ in 0..3 {
+                    xs.borrow_mut().push(
+                        icons::icon_button(ui, "remove", false, true, "t")
+                            .rect
+                            .min
+                            .x,
+                    );
+                }
+            });
+        });
+        let xs = xs.into_inner();
+        assert_eq!([xs[1] - xs[0], xs[2] - xs[1]], [33.0, 33.0]);
+    }
+
     /// Shapes a toolbar button paints: (textured meshes, hand-drawn strokes).
     fn toolbar_button_shapes(icon: ToolbarIcon) -> (usize, usize) {
         let ctx = egui::Context::default();
