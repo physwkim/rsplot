@@ -11331,6 +11331,47 @@ impl CompareImages {
         Ok(())
     }
 
+    /// Set image 1 alone, keeping image 2 and the colormap (silx `setImage1`).
+    pub fn set_image1(&mut self, shape: (u32, u32), data: &[f32]) -> Result<(), PlotDataError> {
+        validate_image_len(shape.0, shape.1, data.len())?;
+        (self.width_a, self.height_a) = shape;
+        self.data_a = data.to_vec();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Set image 2 alone, keeping image 1 and the colormap (silx `setImage2`).
+    pub fn set_image2(&mut self, shape: (u32, u32), data: &[f32]) -> Result<(), PlotDataError> {
+        validate_image_len(shape.0, shape.1, data.len())?;
+        (self.width_b, self.height_b) = shape;
+        self.data_b = data.to_vec();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Remove both images (silx `clear`, `setData(None, None)`).
+    pub fn clear(&mut self) {
+        (self.width_a, self.height_a, self.width_b, self.height_b) = (0, 0, 0, 0);
+        self.data_a.clear();
+        self.data_b.clear();
+        self.dirty = true;
+    }
+
+    /// Whether a composite image is currently displayed.
+    pub fn has_composite(&self) -> bool {
+        self.composite_handle.is_some()
+    }
+
+    /// Whether setting images resets the zoom (silx `isAutoResetZoom`).
+    pub fn auto_reset_zoom(&self) -> bool {
+        self.inner.auto_reset_zoom()
+    }
+
+    /// Set whether setting images resets the zoom (silx `setAutoResetZoom`).
+    pub fn set_auto_reset_zoom(&mut self, on: bool) {
+        self.inner.set_auto_reset_zoom(on);
+    }
+
     /// Current image-alignment mode (silx `getAlignmentMode`).
     pub fn alignment(&self) -> CompareAlignment {
         self.alignment
@@ -11534,7 +11575,16 @@ impl CompareImages {
 
     /// Render the comparison image in `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
-        if self.dirty && !self.data_a.is_empty() {
+        if self.dirty && self.data_a.is_empty() {
+            // Cleared (silx `setData(None, None)`): drop the composite.
+            if let Some(handle) = self.composite_handle.take() {
+                self.inner.remove(handle);
+            }
+            self.auto = None;
+            self.sync_keypoint_overlay();
+            self.dirty = false;
+        }
+        if self.dirty {
             // AUTO alignment runs the (expensive) SIFT registration here, only
             // when something changed, and caches it for build_composite /
             // raw_pixel_data. On too few keypoints silx falls back to the default

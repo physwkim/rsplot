@@ -1,0 +1,70 @@
+//! silx `CompareImages.setImage1` / `setImage2` / `clear` / `setAutoResetZoom`.
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::CompareImages;
+use rsplot::egui_wgpu::RendererOptions;
+
+fn view() -> CompareImages {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    CompareImages::new(&rs, 0)
+}
+
+#[test]
+fn each_image_is_set_on_its_own() {
+    let mut v = view();
+    v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
+    assert_eq!(v.raw_pixel_data(0.5, 0.5), (Some(1.0), None));
+    v.set_image2((2, 2), &[5.0, 6.0, 7.0, 8.0]).unwrap();
+    assert_eq!(v.raw_pixel_data(0.5, 0.5), (Some(1.0), Some(5.0)));
+    v.set_image1((2, 2), &[9.0, 9.0, 9.0, 9.0]).unwrap();
+    assert_eq!(v.raw_pixel_data(0.5, 0.5), (Some(9.0), Some(5.0)));
+}
+
+#[test]
+fn a_wrong_length_leaves_the_image_unchanged() {
+    let mut v = view();
+    v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
+    assert!(v.set_image1((2, 2), &[1.0]).is_err());
+    assert_eq!(v.raw_pixel_data(0.5, 0.5).0, Some(1.0));
+}
+
+#[test]
+fn clear_removes_both_images() {
+    let mut v = view();
+    v.set_image1((1, 1), &[1.0]).unwrap();
+    v.set_image2((1, 1), &[2.0]).unwrap();
+    v.clear();
+    assert_eq!(v.raw_pixel_data(0.5, 0.5), (None, None));
+}
+
+#[test]
+fn auto_reset_zoom_is_a_switch() {
+    let mut v = view();
+    assert!(v.auto_reset_zoom());
+    v.set_auto_reset_zoom(false);
+    assert!(!v.auto_reset_zoom());
+}
+
+#[test]
+fn clear_removes_the_displayed_composite() {
+    let mut v = view();
+    v.set_image1((1, 1), &[1.0]).unwrap();
+    v.set_image2((1, 1), &[2.0]).unwrap();
+    let ctx = rsplot::egui::Context::default();
+    let frame = |t: f64, v: &mut CompareImages| {
+        let raw = rsplot::egui::RawInput {
+            time: Some(t),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            v.show(ui);
+        });
+        out.textures_delta.clear();
+    };
+    frame(0.0, &mut v);
+    assert!(v.has_composite());
+    v.clear();
+    frame(0.1, &mut v);
+    assert!(!v.has_composite());
+}
