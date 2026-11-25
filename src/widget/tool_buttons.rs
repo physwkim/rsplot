@@ -18,6 +18,7 @@
 
 use crate::core::items::{DEFAULT_PLOT_SYMBOL_SIZE, Symbol};
 use crate::core::transform::Scale;
+use crate::widget::icons;
 
 /// silx `ProfileToolButton`: a dropdown toolbar button switching the profile
 /// dimension between **1D** (one profile on the visible image) and **2D** (one
@@ -287,32 +288,45 @@ impl AxisScaleToolButton {
         format!("{}-axis scale is {name}", self.axis_letter())
     }
 
-    /// Render the dropdown button (silx `InstantPopup` menu of scale actions).
-    /// Returns `Some(new_scale)` if the user changed it this frame (the silx
-    /// action `triggered` → `axis.setScale(...)` the host must apply), else
-    /// `None`. GPU/UI — not covered by the tests.
+    /// Render the button as silx's `InstantPopup` tool button: the face shows
+    /// the icon of the current scale ([`Self::icon_name`]) and a click opens
+    /// the menu of scale actions. Returns `Some(new_scale)` if the user changed
+    /// it this frame (the silx action `triggered` → `axis.setScale(...)` the
+    /// host must apply), else `None`. GPU/UI — only the painted icons are tested.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Scale> {
+        let face = icons::icon_button(
+            ui,
+            self.icon_name(self.scale),
+            false,
+            true,
+            &self.state_tooltip(self.scale),
+        );
         let mut changed = None;
-        let title = match self.scale {
-            Scale::Linear => "Lin",
-            Scale::Log10 => "Log",
-            Scale::Asinh => "Asinh",
-        };
-        ui.menu_button(title, |ui| {
-            for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
-                let resp = ui
-                    .selectable_label(self.scale == scale, self.action_label(scale))
-                    .on_hover_text(self.state_tooltip(scale));
-                if resp.clicked() {
-                    if self.set_scale(scale) {
-                        changed = Some(scale);
-                    }
-                    ui.close();
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    /// The menu of scale actions: each entry shows its icon and silx's label.
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<Scale> {
+        let mut changed = None;
+        for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, self.icon_name(scale), icons::IconMode::Normal);
+                    ui.selectable_label(self.scale == scale, self.action_label(scale))
+                        .on_hover_text(self.state_tooltip(scale))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_scale(scale) {
+                    changed = Some(scale);
                 }
+                ui.close();
             }
-        })
-        .response
-        .on_hover_text(self.state_tooltip(self.scale));
+        }
         changed
     }
 }
@@ -388,6 +402,23 @@ impl RulerToolButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_button_face_and_menu_entries_paint_icons() {
+        let mut b = AxisScaleToolButton::y_axis();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            3
+        );
+    }
 
     #[test]
     fn scale_icons_follow_silx_and_are_bundled() {
