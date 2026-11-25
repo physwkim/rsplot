@@ -1435,7 +1435,7 @@ impl egui_wgpu::CallbackTrait for ImageCallback {
 }
 
 /// Draw one curve completely, in silx `GLPlotCurve2D.render` order: fill, error
-/// bars, line (with its round caps), markers. Curves are drawn one after the
+/// bars, line, markers. Curves are drawn one after the
 /// other so a later curve covers an earlier one entirely.
 fn draw_curve_unit(
     curve: &GpuCurve,
@@ -1445,7 +1445,6 @@ fn draw_curve_unit(
     curve.draw_fill(render_pass, pipeline);
     curve.draw_errorbars(render_pass, pipeline);
     curve.draw(render_pass, pipeline);
-    curve.draw_caps(render_pass, pipeline);
     curve.draw_markers(render_pass, pipeline);
 }
 
