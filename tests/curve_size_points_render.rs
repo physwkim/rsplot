@@ -290,3 +290,39 @@ fn error_bars_are_black_not_the_curve_colour() {
         );
     }
 }
+
+/// Thickness of a dark line across the profile `at(i)` (i in `lo..=hi`).
+fn dark_thickness(s: &Shot, pts: impl Iterator<Item = (usize, usize)>) -> f32 {
+    pts.map(|(x, y)| s.dark(x, y)).sum()
+}
+
+/// Nine bars whose sub-pixel x-phases span the pixel: silx draws error bars as
+/// antialiased GL lines, so their thickness is the line width at every phase
+/// (a flat quad is 1 or 2 pixels wide instead).
+#[test]
+fn error_bar_thickness_is_the_line_width_at_every_subpixel_phase() {
+    let ppp = 1;
+    let xs: Vec<f64> = (0..9)
+        .map(|k| 0.1 + 0.09 * k as f64 + 0.0009 * k as f64)
+        .collect();
+    let s = shot(ppp, |p| {
+        for &x in &xs {
+            let (xv, yv) = ([x], [0.5]);
+            let mut c = CurveSpec::new(&xv, &yv, Color32::BLUE);
+            c.line_style = LineStyle::None;
+            c.y_error = Some(ErrorBars::Symmetric(0.2));
+            p.add_curve_spec(c);
+        }
+    });
+    let (_, cy) = s.at(0.5, 0.6);
+    let cy = cy as usize;
+    for &x in &xs {
+        let (cx, _) = s.at(x, 0.5);
+        let cx = cx as usize;
+        let t = dark_thickness(&s, (cx - 3..=cx + 3).map(|c| (c, cy)));
+        assert!(
+            (t - 4.0 / 3.0).abs() < 0.12,
+            "x {x}: bar thickness {t}, want 1.333"
+        );
+    }
+}

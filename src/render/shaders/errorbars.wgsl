@@ -1,5 +1,5 @@
 // Error-bar shader: draw per-point error bars (a bar plus two end caps) as
-// fixed-pixel-width line segments.
+// fixed-pixel-width antialiased line segments.
 //
 // Each segment is two consecutive `segs` entries; an entry `vec4(anchor_x,
 // anchor_y, cap_x, cap_y)` is a data anchor plus a unit cap direction. The
@@ -44,8 +44,13 @@ fn endpoint_px(e: vec4<f32>, half_vp: vec2<f32>) -> vec2<f32> {
     return to_ndc(e.xy) * half_vp + e.zw * params.cap_half_px;
 }
 
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) dist: f32,  // signed perpendicular distance from the segment axis, px
+};
+
 @vertex
-fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let seg = vid / 6u;
     let corner = vid % 6u;
 
@@ -78,12 +83,20 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
 
     let ep = endpoint[corner];
     let base = select(px0, px1, ep == 1u);
-    let pos_px = base + normal * (params.half_width_px * side[corner]);
+    // Expand the quad by 1 px beyond half_width_px for the AA feather zone.
+    let expanded_half_w = params.half_width_px + 1.0;
+    let pos_px = base + normal * (expanded_half_w * side[corner]);
 
-    return vec4<f32>(pos_px / half_vp, 0.0, 1.0);
+    var out: VsOut;
+    out.pos = vec4<f32>(pos_px / half_vp, 0.0, 1.0);
+    out.dist = expanded_half_w * side[corner];
+    return out;
 }
 
 @fragment
-fn fs_main() -> @location(0) vec4<f32> {
-    return params.color;
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // GL_LINE_SMOOTH coverage, as curve.wgsl: a 1 px linear ramp centred on the
+    // nominal edge, so a bar's column sum is its width at any sub-pixel phase.
+    let aa = clamp(params.half_width_px + 0.5 - abs(in.dist), 0.0, 1.0);
+    return params.color * aa;
 }
