@@ -1,5 +1,6 @@
 // Error-bar shader: draw per-point error bars (a bar plus two end caps) as
-// fixed-pixel-width antialiased line segments.
+// fixed-pixel-width antialiased line segments; bars ramp like GL_LINE_SMOOTH,
+// caps like silx's H_LINE / V_LINE markers.
 //
 // Each segment is two consecutive `segs` entries; an entry `vec4(anchor_x,
 // anchor_y, cap_x, cap_y)` is a data anchor plus a unit cap direction. The
@@ -47,6 +48,7 @@ fn endpoint_px(e: vec4<f32>, half_vp: vec2<f32>) -> vec2<f32> {
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) dist: f32,  // signed perpendicular distance from the segment axis, px
+    @location(1) @interpolate(flat) is_cap: f32,  // 1.0 for an end cap, 0.0 for a bar
 };
 
 @vertex
@@ -90,6 +92,8 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     var out: VsOut;
     out.pos = vec4<f32>(pos_px / half_vp, 0.0, 1.0);
     out.dist = expanded_half_w * side[corner];
+    // Bars have no cap offset at either end; caps have one at both.
+    out.is_cap = select(0.0, 1.0, any(segs[i0].zw != vec2<f32>(0.0)));
     return out;
 }
 
@@ -97,6 +101,8 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // GL_LINE_SMOOTH coverage, as curve.wgsl: a 1 px linear ramp centred on the
     // nominal edge, so a bar's column sum is its width at any sub-pixel phase.
-    let aa = clamp(params.half_width_px + 0.5 - abs(in.dist), 0.0, 1.0);
-    return params.color * aa;
+    let bar = clamp(params.half_width_px + 0.5 - abs(in.dist), 0.0, 1.0);
+    // Caps are silx H_LINE / V_LINE markers: smoothstep(1.5, 0.5, |d|), 2 px thick.
+    let cap = smoothstep(1.5, 0.5, abs(in.dist));
+    return params.color * select(bar, cap, in.is_cap > 0.5);
 }

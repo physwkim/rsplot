@@ -326,3 +326,25 @@ fn error_bar_thickness_is_the_line_width_at_every_subpixel_phase() {
         );
     }
 }
+
+/// silx draws the caps as H_LINE markers, whose coverage is
+/// `smoothstep(1.5, 0.5, |dy|)`: 2 px thick at every phase.
+#[test]
+fn error_bar_cap_thickness_is_two_pixels_at_every_subpixel_phase() {
+    let ys: Vec<f64> = (0..8).map(|k| 0.5 + 0.0011 * k as f64).collect();
+    let s = shot(1, |p| {
+        for (k, &y) in ys.iter().enumerate() {
+            let (xv, yv) = ([0.1 + 0.1 * k as f64], [y]);
+            let mut c = CurveSpec::new(&xv, &yv, Color32::BLUE);
+            c.line_style = LineStyle::None;
+            c.y_error = Some(ErrorBars::Symmetric(0.2));
+            p.add_curve_spec(c);
+        }
+    });
+    for (k, &y) in ys.iter().enumerate() {
+        let (cx, cy) = s.at(0.1 + 0.1 * k as f64, y + 0.2);
+        let (cx, cy) = (cx as usize + 2, cy as usize);
+        let t = dark_thickness(&s, (cy - 4..=cy + 4).map(|r| (cx, r)));
+        assert!((t - 2.0).abs() < 0.12, "y {y}: cap thickness {t}, want 2.0");
+    }
+}
