@@ -317,6 +317,9 @@ pub struct PlotView<'a> {
     /// The topmost draggable non-marker item under a pixel (silx
     /// `_pickTopMost(x, y, isDraggable)`), e.g. a draggable image.
     draggable_item: Option<&'a dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>>,
+    /// silx `DrawSelectMode`: items keep their own interaction and a press that
+    /// lands on one is not the draw's. Only used by [`Self::show_with_draw`].
+    select_draw: bool,
 }
 
 impl<'a> PlotView<'a> {
@@ -366,6 +369,16 @@ impl<'a> PlotView<'a> {
         pick: &'a dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>,
     ) -> Self {
         self.draggable_item = Some(pick);
+        self
+    }
+
+    /// Combine item interaction with [`Self::show_with_draw`] (silx
+    /// `DrawSelectMode`, `ItemsInteractionForCombo`): a left press on a draggable
+    /// marker, an ROI handle or a selectable / draggable item (see
+    /// [`Self::with_item_hit`], [`Self::with_marker_selectable`],
+    /// [`Self::with_draggable_item`]) goes to that item and never to the draw.
+    pub fn with_select_draw(mut self) -> Self {
+        self.select_draw = true;
         self
     }
 
@@ -808,14 +821,38 @@ impl<'a> PlotView<'a> {
         draw: &mut interaction::DrawState,
         style: interaction::SelectionStyle,
     ) -> DrawResponse {
-        let mut plot_response =
-            PlotView::new().show_with_interaction(ui, plot, PlotInteractionMode::Draw);
+        let select_draw = self.select_draw;
+        let (item_hit, marker_selectable, draggable_item) =
+            (self.item_hit, self.marker_selectable, self.draggable_item);
+        let mode = if select_draw {
+            PlotInteractionMode::Select
+        } else {
+            PlotInteractionMode::Draw
+        };
+        let mut plot_response = self.show_with_interaction(ui, plot, mode);
         let response = &plot_response.response;
         let transform = plot_response.transform;
 
         // Feed pointer events to the draw state machine via the shared helper
         // (the same press/move/release/hover logic the RoiCreate mode uses).
-        let event = feed_draw_state(draw, response, &transform);
+        // The grab frame has already moved a grabbed marker / ROI, so hit-testing
+        // them again at the press would miss; the grab itself is the answer.
+        let grabbed =
+            plot_response.marker_drag_started.is_some() || plot_response.roi_changed.is_some();
+        let on_item = |p: Pos2| {
+            grabbed
+                || interaction::marker_at(&plot.markers, &transform, p).is_some()
+                || interaction::roi_grab_at(&plot.rois, &transform, p, ROI_GRAB_PX).is_some()
+                || item_hit.is_some_and(|f| f(p))
+                || marker_selectable.is_some_and(|f| f(p))
+                || draggable_item.is_some_and(|f| f(p).is_some())
+        };
+        let event = feed_draw_state_yielding(
+            draw,
+            response,
+            &transform,
+            select_draw.then_some(&on_item as &dyn Fn(Pos2) -> bool),
+        );
 
         // Paint the in-progress preview overlay (the rubber band).
         paint_draw_preview(ui.painter(), &transform, draw, event.as_ref(), style);
@@ -1168,9 +1205,42 @@ pub(crate) fn feed_draw_state(
     response: &egui::Response,
     transform: &Transform,
 ) -> Option<interaction::DrawEvent> {
+    feed_draw_state_yielding(draw, response, transform, None)
+}
+
+/// [`feed_draw_state`] where a left press on an item (`on_item`) belongs to the
+/// item, not the draw (silx `DrawSelectMode`).
+fn feed_draw_state_yielding(
+    draw: &mut interaction::DrawState,
+    response: &egui::Response,
+    transform: &Transform,
+    on_item: Option<&dyn Fn(Pos2) -> bool>,
+) -> Option<interaction::DrawEvent> {
     use interaction::MouseButton::Left;
     let gesture = pointer_gesture(response);
     let mut event = None;
+    // silx `ItemsInteractionForCombo.Idle.onPress`: a left press on an item takes
+    // the whole gesture (to its release) away from the draw.
+    let blocked_id = response.id.with("draw-blocked");
+    let press = gesture
+        .drag_started_by(Left)
+        .or_else(|| gesture.clicked_by(Left));
+    let mut blocked = response
+        .ctx
+        .data_mut(|d| d.get_temp::<bool>(blocked_id))
+        .unwrap_or(false);
+    if let Some(p) = press
+        && let Some(on_item) = on_item
+    {
+        blocked = on_item(p);
+    }
+    let ends = gesture.drag_stopped_by(Left) || gesture.clicked_by(Left).is_some();
+    response
+        .ctx
+        .data_mut(|d| d.insert_temp(blocked_id, blocked && !ends));
+    if blocked {
+        return None;
+    }
     if let Some(p) = response.interact_pointer_pos() {
         let input = interaction::DrawInput::from_pixel(transform, p);
         let click = gesture.clicked_by(Left);
@@ -3113,6 +3183,55 @@ mod tests {
         );
         assert_eq!(r2.marker_moved, None, "the marker drag was cancelled");
         assert_eq!(plot.limits, limits, "the held button does not pan");
+    }
+
+    #[test]
+    fn select_draw_gives_a_press_on_an_item_to_the_item() {
+        // silx DrawSelectMode: a press on a draggable marker is the marker's; a
+        // press elsewhere still draws.
+        use crate::core::marker::Marker;
+        let screen = egui::vec2(200.0, 200.0);
+        let run = |on_marker: bool| {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let mut draw = interaction::DrawState::new(interaction::DrawMode::Line);
+            let frame =
+                |ctx: &egui::Context, plot: &mut Plot, draw: &mut interaction::DrawState, raw| {
+                    let mut out = None;
+                    let _ = ctx.run_headless(raw, |ui| {
+                        out = Some(PlotView::new().with_select_draw().show_with_draw(
+                            ui,
+                            plot,
+                            draw,
+                            interaction::SelectionStyle::default(),
+                        ));
+                    });
+                    out.unwrap()
+                };
+            let d0 = frame(&ctx, &mut plot, &mut draw, screen_input(screen));
+            let c = d0.plot.transform.area.center();
+            let (mx, my) = d0.plot.transform.pixel_to_data(c);
+            let mut marker = Marker::point(mx, my);
+            marker.is_draggable = true;
+            plot.add_marker(marker);
+            plot.marker_handles.push(7);
+            let start = if on_marker {
+                c
+            } else {
+                c + egui::vec2(50.0, 50.0)
+            };
+            let _ = frame(&ctx, &mut plot, &mut draw, press_at(screen, start));
+            let d = frame(
+                &ctx,
+                &mut plot,
+                &mut draw,
+                move_to(screen, start + egui::vec2(12.0, 9.0)),
+            );
+            (d.plot.marker_drag_started, draw.is_active())
+        };
+        assert_eq!(run(true), (Some(7), false));
+        assert_eq!(run(false), (None, true));
     }
 
     #[test]
