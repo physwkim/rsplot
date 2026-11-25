@@ -1185,11 +1185,17 @@ impl Plot {
     /// Build the transform for the secondary right (y2) axis, sharing the left
     /// transform's X axis exactly (including any aspect expansion) so curves on
     /// both axes stay aligned in X. `None` when the plot has no y2 axis. The y2
-    /// axis is linear, non-inverted (`doc/design.md` §13 A5).
+    /// axis takes its scale and inversion from the left Y axis (silx
+    /// `GLPlotFrame.isYAxisInverted`, `BackendOpenGL.setYAxisScale`).
     pub fn transform_y2(&self, area: Rect) -> Option<Transform> {
         let (y2_min, y2_max) = self.y2?;
         let left = self.transform(area);
-        let y2 = Axis::linear(y2_min, y2_max);
+        let y2 = Axis {
+            min: y2_min,
+            max: y2_max,
+            scale: self.y_scale,
+            inverted: self.y_inverted,
+        };
         Some(Transform::with_axes(left.x, y2, area))
     }
 
@@ -1228,7 +1234,7 @@ impl Plot {
             min,
             max,
             scale: ax.scale,
-            inverted: false,
+            inverted: self.y_inverted,
         };
         Some(Transform::with_axes(left.x, y, area))
     }
@@ -1515,6 +1521,40 @@ mod tests {
         let top = right.data_to_pixel(0.0, 1.0).y;
         assert!((bottom - area().bottom()).abs() <= 1e-3, "{bottom}");
         assert!((top - area().top()).abs() <= 1e-3, "{top}");
+    }
+
+    #[test]
+    fn transform_y2_follows_the_left_axis_inversion_and_scale() {
+        // silx GLPlotFrame shares one `isYAxisInverted` (:707, :752, :796) and
+        // BackendOpenGL.setYAxisScale (:1580-1589) sets both Y axes' scale.
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 1.0, 1000.0);
+        plot.y2 = Some((1.0, 1000.0));
+        plot.y_inverted = true;
+        let t = plot.transform_y2(area()).expect("y2 transform");
+        assert!(
+            (t.data_to_pixel(0.0, 1.0).y - area().top()).abs() < 1e-3,
+            "inverted"
+        );
+        plot.y_inverted = false;
+        plot.y_scale = Scale::Log10;
+        let t = plot.transform_y2(area()).expect("y2 transform");
+        let expected = area().bottom() + (area().top() - area().bottom()) / 3.0;
+        assert!(
+            (t.data_to_pixel(0.0, 10.0).y - expected).abs() < 1e-2,
+            "log"
+        );
+    }
+
+    #[test]
+    fn transform_extra_follows_the_left_axis_inversion() {
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 1.0);
+        plot.y_inverted = true;
+        let i = plot.add_extra_axis(AxisSide::Right);
+        plot.extra_axis_mut(i).unwrap().range = Some((-1.0, 1.0));
+        let t = plot.transform_extra(i, area()).expect("extra transform");
+        assert!((t.data_to_pixel(0.0, -1.0).y - area().top()).abs() < 1e-3);
     }
 
     #[test]
