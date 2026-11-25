@@ -106,6 +106,10 @@ pub struct ExtraAxisSlot {
     pub label_x: f32,
 }
 
+/// Tick mark length, logical px: silx's 5 * devicePixelRatio device px
+/// (GLPlotFrame.py:70, _PlotAxis.py:224).
+const TICK_LENGTH: f32 = 5.0;
+
 // Fixed-pixel gutters. Left holds Y tick labels; bottom holds X tick labels;
 // top/right are breathing room. With a colorbar the right gutter also holds the
 // strip and its value labels.
@@ -707,9 +711,10 @@ pub fn draw_axes_with_x_tick_mode(
     x_time_offset: f64,
 ) {
     let area = t.area;
-    let axis = Stroke::new(1.0_f32, style.axis);
+    let ppp = painter.ctx().pixels_per_point();
+    let axis = Stroke::new(1.0 / ppp, style.axis);
     let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
-    let tick_len = 4.0;
+    let tick_len = TICK_LENGTH;
 
     let (xticks, yticks) = axis_tick_lists(
         t,
@@ -733,8 +738,12 @@ pub fn draw_axes_with_x_tick_mode(
     let mut x_cull = LabelCull::default();
     for (xv, label) in &xticks {
         let px = t.data_to_pixel(*xv, t.y.min).x;
+        let mark_x = grid_line_pos(px, ppp);
         painter.line_segment(
-            [pos2(px, area.bottom()), pos2(px, area.bottom() + tick_len)],
+            [
+                pos2(mark_x, area.bottom()),
+                pos2(mark_x, area.bottom() + tick_len),
+            ],
             axis,
         );
         let galley = painter.layout_no_wrap(label.clone(), font.clone(), style.text);
@@ -751,8 +760,12 @@ pub fn draw_axes_with_x_tick_mode(
     let mut y_cull = LabelCull::default();
     for (yv, label) in &yticks {
         let py = t.data_to_pixel(t.x.min, *yv).y;
+        let mark_y = grid_line_pos(py, ppp);
         painter.line_segment(
-            [pos2(area.left() - tick_len, py), pos2(area.left(), py)],
+            [
+                pos2(area.left() - tick_len, mark_y),
+                pos2(area.left(), mark_y),
+            ],
             axis,
         );
         let galley = painter.layout_no_wrap(label.clone(), font.clone(), style.text);
@@ -773,15 +786,20 @@ pub fn draw_axes_with_x_tick_mode(
 /// (`doc/design.md` §13 A5).
 pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_ticks: Option<usize>) {
     let area = t.area;
-    let axis = Stroke::new(1.0_f32, style.axis);
+    let ppp = painter.ctx().pixels_per_point();
+    let axis = Stroke::new(1.0 / ppp, style.axis);
     let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
-    let tick_len = 4.0;
+    let tick_len = TICK_LENGTH;
 
     let mut cull = LabelCull::default();
     for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height())) {
         let py = t.data_to_pixel(t.x.min, yv).y;
+        let mark_y = grid_line_pos(py, ppp);
         painter.line_segment(
-            [pos2(area.right(), py), pos2(area.right() + tick_len, py)],
+            [
+                pos2(area.right(), mark_y),
+                pos2(area.right() + tick_len, mark_y),
+            ],
             axis,
         );
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
@@ -814,24 +832,29 @@ pub fn draw_extra_y_ticks(
     y_max_ticks: Option<usize>,
 ) {
     let area = t.area;
-    let axis = Stroke::new(1.0_f32, style.axis);
+    let ppp = painter.ctx().pixels_per_point();
+    let axis = Stroke::new(1.0 / ppp, style.axis);
     let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
-    let tick_len = 4.0;
+    let tick_len = TICK_LENGTH;
 
     // Spine: the offset stacked axis has no plot-frame edge to sit on (unlike
     // y2, whose spine is the data-area frame), so draw one.
-    painter.vline(baseline_x, area.y_range(), axis);
+    painter.vline(grid_line_pos(baseline_x, ppp), area.y_range(), axis);
 
     let mut cull = LabelCull::default();
     for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height())) {
         let py = t.data_to_pixel(t.x.min, yv).y;
+        let mark_y = grid_line_pos(py, ppp);
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
         let size = galley.size();
         let keep = cull.admit(py - size.y * 0.5, py + size.y * 0.5);
         match side {
             AxisSide::Right => {
                 painter.line_segment(
-                    [pos2(baseline_x, py), pos2(baseline_x + tick_len, py)],
+                    [
+                        pos2(baseline_x, mark_y),
+                        pos2(baseline_x + tick_len, mark_y),
+                    ],
                     axis,
                 );
                 if keep {
@@ -844,7 +867,10 @@ pub fn draw_extra_y_ticks(
             }
             AxisSide::Left => {
                 painter.line_segment(
-                    [pos2(baseline_x - tick_len, py), pos2(baseline_x, py)],
+                    [
+                        pos2(baseline_x - tick_len, mark_y),
+                        pos2(baseline_x, mark_y),
+                    ],
                     axis,
                 );
                 if keep {
@@ -2488,6 +2514,54 @@ mod tests {
             .collect();
         assert!(texts.len() >= 10, "{} texts", texts.len());
         texts
+    }
+
+    /// silx strokes the frame, axis and tick marks with `glLineWidth(1)` (device
+    /// pixels, GLPlotFrame.py:372); a tick is 5 * devicePixelRatio device pixels
+    /// long, i.e. 5 logical px (GLPlotFrame.py:70, _PlotAxis.py:224), and sits on
+    /// the truncated tick pixel like the grid.
+    #[test]
+    fn frame_and_tick_marks_are_one_device_pixel_and_five_logical_long() {
+        let ppp = 2.0;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(raw.viewport_id)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        let out = ctx.run_headless(raw, |ui| {
+            let area = Rect::from_min_max(pos2(60.3, 20.3), pos2(460.3, 320.3));
+            let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+            let style = Style::from_visuals(&egui::Visuals::dark());
+            let p = ui.painter();
+            draw_axes(p, &t, &style, None, None);
+            draw_y2_ticks(p, &t, &style, None);
+            draw_extra_y_ticks(p, &t, AxisSide::Right, 480.3, 500.0, None, &style, None);
+        });
+        let (mut ticks, mut frames) = (0, 0);
+        for s in &out.shapes {
+            match &s.shape {
+                egui::epaint::Shape::Rect(r) => {
+                    frames += 1;
+                    assert_eq!(r.stroke.width, 1.0 / ppp);
+                }
+                egui::epaint::Shape::LineSegment { points, stroke } => {
+                    assert_eq!(stroke.width, 1.0 / ppp);
+                    let d = points[1] - points[0];
+                    if d.x == 0.0 && d.y > 100.0 {
+                        continue; // the extra axis' spine
+                    }
+                    ticks += 1;
+                    assert_eq!(d.length(), 5.0, "{points:?}");
+                    // Along the axis the mark is on `floor(v) + 0.5` device px.
+                    let along = if d.x == 0.0 { points[0].x } else { points[0].y };
+                    assert_eq!((along * ppp).fract(), 0.5, "{points:?}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(frames, 1);
+        assert!(ticks >= 12, "{ticks} tick marks");
     }
 
     /// silx draws every plot text in DejaVu Sans (BackendOpenGL.py:1187): tick
