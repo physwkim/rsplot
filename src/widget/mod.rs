@@ -7,6 +7,7 @@
 
 pub mod actions;
 pub mod alpha_slider;
+pub mod background_widget;
 pub mod chrome;
 pub mod colorbar;
 pub mod colormap_dialog;

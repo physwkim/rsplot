@@ -1,0 +1,303 @@
+//! Strip/SNIP background configuration (silx `gui/fit/BackgroundWidget.py`).
+
+use crate::core::background::{
+    BackgroundAlgorithm, BackgroundCurves, BackgroundParams, compute_backgrounds,
+};
+
+/// Parameter panel plus a live preview of the strip and SNIP backgrounds
+/// (silx `BackgroundWidget`).
+#[derive(Default)]
+pub struct BackgroundWidget {
+    params: BackgroundParams,
+    data: Option<(Vec<f64>, Vec<f64>)>,
+    xlimits: Option<(f64, f64)>,
+    curves: Option<BackgroundCurves>,
+}
+
+impl BackgroundWidget {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn parameters(&self) -> BackgroundParams {
+        self.params
+    }
+
+    pub fn set_parameters(&mut self, p: BackgroundParams) {
+        self.params = p;
+        self.update();
+    }
+
+    /// silx `setData(x, y, xmin, xmax)`; `xlimits` is the X range to display.
+    pub fn set_data(&mut self, x: Vec<f64>, y: Vec<f64>, xlimits: Option<(f64, f64)>) {
+        self.data = Some((x, y));
+        self.xlimits = xlimits;
+        self.update();
+    }
+
+    pub fn curves(&self) -> Option<&BackgroundCurves> {
+        self.curves.as_ref()
+    }
+
+    fn update(&mut self) {
+        self.curves = self
+            .data
+            .as_ref()
+            .map(|(x, y)| compute_backgrounds(x, y, &self.params));
+    }
+
+    /// Draw the panel and preview; returns whether a parameter changed.
+    pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut p = self.params;
+        egui::Grid::new("background_params").show(ui, |ui| {
+            ui.label("Background algorithm");
+            egui::ComboBox::from_id_salt("background_algorithm")
+                .selected_text(match p.algorithm {
+                    BackgroundAlgorithm::Strip => "Strip",
+                    BackgroundAlgorithm::Snip => "Snip",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut p.algorithm, BackgroundAlgorithm::Strip, "Strip");
+                    ui.selectable_value(&mut p.algorithm, BackgroundAlgorithm::Snip, "Snip");
+                });
+            ui.end_row();
+            let strip = p.algorithm == BackgroundAlgorithm::Strip;
+            ui.label("Strip Width");
+            ui.add_enabled(
+                strip,
+                egui::DragValue::new(&mut p.strip_width).range(1..=100),
+            );
+            ui.end_row();
+            ui.label("Strip Iterations");
+            ui.add_enabled(
+                strip,
+                egui::DragValue::new(&mut p.strip_iterations).range(0..=u32::MAX as usize),
+            );
+            ui.end_row();
+            ui.label("Snip Width");
+            ui.add_enabled(
+                !strip,
+                egui::DragValue::new(&mut p.snip_width).range(0..=300),
+            );
+            ui.end_row();
+            ui.checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)");
+            ui.add_enabled(
+                p.smoothing,
+                egui::DragValue::new(&mut p.smoothing_width).range(3..=usize::MAX / 2),
+            );
+            ui.end_row();
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut p.anchors_enabled, "Use anchors")
+                .on_hover_text("Define X coordinates of points that must remain fixed");
+            for a in &mut p.anchors {
+                ui.add_enabled(
+                    p.anchors_enabled,
+                    egui::DragValue::new(a).range(0..=16384 * 4),
+                );
+            }
+        });
+        let changed = p != self.params;
+        if changed {
+            self.set_parameters(p);
+        }
+        self.preview(ui);
+        changed
+    }
+
+    /// Input data, strip (red) and SNIP (blue) curves on a shared auto range.
+    fn preview(&self, ui: &mut egui::Ui) {
+        let size = egui::vec2(ui.available_width().max(200.0), 220.0);
+        let (resp, painter) = ui.allocate_painter(size, egui::Sense::hover());
+        painter.rect_filled(resp.rect, 0.0, egui::Color32::WHITE);
+        let (Some((x, y)), Some(c)) = (&self.data, &self.curves) else {
+            return;
+        };
+        let (x0, x1) = self.xlimits.unwrap_or_else(|| {
+            (
+                x.iter().copied().fold(f64::INFINITY, f64::min),
+                x.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            )
+        });
+        let all = y
+            .iter()
+            .chain(&c.strip)
+            .chain(&c.snip)
+            .copied()
+            .filter(|v| v.is_finite());
+        let (y0, y1) = all.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+            (a.min(v), b.max(v))
+        });
+        if x1.partial_cmp(&x0) != Some(std::cmp::Ordering::Greater)
+            || y1.is_nan()
+            || y0.is_nan()
+            || y1 < y0
+        {
+            return;
+        }
+        let ys = if y1 > y0 { y1 - y0 } else { 1.0 };
+        let r = resp.rect.shrink(4.0);
+        let map = |xv: f64, yv: f64| {
+            egui::pos2(
+                r.left() + ((xv - x0) / (x1 - x0)) as f32 * r.width(),
+                r.bottom() - ((yv - y0) / ys) as f32 * r.height(),
+            )
+        };
+        for (curve, color) in [
+            (y, egui::Color32::BLACK),
+            (&c.strip, egui::Color32::from_rgb(200, 0, 0)),
+            (&c.snip, egui::Color32::from_rgb(0, 0, 200)),
+        ] {
+            let pts: Vec<egui::Pos2> = x.iter().zip(curve).map(|(&a, &b)| map(a, b)).collect();
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.0, color)));
+        }
+    }
+}
+
+/// Modal-style dialog around [`BackgroundWidget`] (silx `BackgroundDialog`).
+#[derive(Default)]
+pub struct BackgroundDialog {
+    widget: BackgroundWidget,
+    open: bool,
+    output: Option<BackgroundParams>,
+}
+
+/// How a [`BackgroundDialog`] was closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BackgroundDialogResult {
+    Accepted(BackgroundParams),
+    Rejected,
+}
+
+impl BackgroundDialog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn widget_mut(&mut self) -> &mut BackgroundWidget {
+        &mut self.widget
+    }
+
+    pub fn open(&mut self) {
+        self.open = true;
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Parameters of the last accepted run (silx `output`).
+    pub fn output(&self) -> Option<BackgroundParams> {
+        self.output
+    }
+
+    pub fn accept(&mut self) {
+        self.output = Some(self.widget.parameters());
+        self.open = false;
+    }
+
+    pub fn reject(&mut self) {
+        self.open = false;
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<BackgroundDialogResult> {
+        if !self.open {
+            return None;
+        }
+        let mut result = None;
+        egui::Window::new("Strip and Snip Configuration Window")
+            .collapsible(false)
+            .show(ctx, |ui| {
+                self.widget.show(ui);
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        result = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        result = Some(false);
+                    }
+                });
+            });
+        match result {
+            Some(true) => {
+                self.accept();
+                Some(BackgroundDialogResult::Accepted(self.widget.parameters()))
+            }
+            Some(false) => {
+                self.reject();
+                Some(BackgroundDialogResult::Rejected)
+            }
+            None => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::HeadlessRun;
+
+    fn curve() -> (Vec<f64>, Vec<f64>) {
+        let x: Vec<f64> = (0..60).map(f64::from).collect();
+        let y = x
+            .iter()
+            .map(|&v| 50.0 * (-(v - 30.0).powi(2) / 20.0).exp() + 10.0)
+            .collect();
+        (x, y)
+    }
+
+    #[test]
+    fn set_data_computes_the_preview_curves() {
+        let mut w = BackgroundWidget::new();
+        assert!(w.curves().is_none());
+        let (x, y) = curve();
+        w.set_data(x, y, None);
+        assert_eq!(w.curves().unwrap().strip.len(), 60);
+    }
+
+    #[test]
+    fn set_parameters_recomputes_the_preview() {
+        let mut w = BackgroundWidget::new();
+        let (x, y) = curve();
+        w.set_data(x, y.clone(), None);
+        let flat = w.curves().unwrap().strip.clone();
+        assert_eq!(flat, y, "zero iterations leave the data untouched");
+        w.set_parameters(BackgroundParams {
+            strip_width: 2,
+            strip_iterations: 300,
+            ..Default::default()
+        });
+        assert!(w.curves().unwrap().strip[30] < y[30] - 20.0);
+        assert_eq!(w.parameters().strip_iterations, 300);
+    }
+
+    #[test]
+    fn dialog_output_is_set_only_by_accept() {
+        let mut d = BackgroundDialog::new();
+        d.open();
+        d.widget_mut().set_parameters(BackgroundParams {
+            algorithm: BackgroundAlgorithm::Snip,
+            snip_width: 7,
+            ..Default::default()
+        });
+        d.reject();
+        assert!(d.output().is_none() && !d.is_open());
+        d.open();
+        d.accept();
+        assert_eq!(d.output().unwrap().snip_width, 7);
+        assert!(!d.is_open());
+    }
+
+    #[test]
+    fn show_renders_headless() {
+        let ctx = egui::Context::default();
+        let mut d = BackgroundDialog::new();
+        let (x, y) = curve();
+        d.widget_mut().set_data(x, y, Some((0.0, 59.0)));
+        d.open();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            assert!(d.show(ui.ctx()).is_none());
+        });
+        assert!(d.is_open());
+    }
+}

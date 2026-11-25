@@ -26,8 +26,9 @@ pub use crate::core::backend::{
     ShapeSpec, TriangleSpec,
 };
 pub use crate::core::background::{
-    Background, DEFAULT_SNIP_WIDTH, DEFAULT_STRIP_ITERATIONS, DEFAULT_STRIP_THRESHOLD_FACTOR,
-    DEFAULT_STRIP_WIDTH, poly_eval, polyfit, snip_background, strip_background,
+    Background, BackgroundAlgorithm, BackgroundCurves, BackgroundParams, DEFAULT_SNIP_WIDTH,
+    DEFAULT_STRIP_ITERATIONS, DEFAULT_STRIP_THRESHOLD_FACTOR, DEFAULT_STRIP_WIDTH,
+    compute_backgrounds, poly_eval, polyfit, snip_background, strip_background,
 };
 pub use crate::core::calibration::Calibration;
 pub use crate::core::colormap::{
@@ -131,6 +132,9 @@ pub use crate::widget::actions::io::{
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{
     ActiveImageAlphaSlider, AlphaSlider, AlphaSliderOrientation, NamedItemAlphaSlider,
+};
+pub use crate::widget::background_widget::{
+    BackgroundDialog, BackgroundDialogResult, BackgroundWidget,
 };
 pub use crate::widget::colorbar::{ColorBarOrientation, ColorBarWidget, TickDisplay};
 pub use crate::widget::colormap_dialog::ColormapDialog;
