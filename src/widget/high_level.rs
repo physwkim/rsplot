@@ -8719,6 +8719,12 @@ pub struct Plot1D {
     fit: crate::widget::fit_widget::FitWidget,
     /// The curve the fit window fits (silx `FitAction` fitted item).
     fit_item: Option<ItemHandle>,
+    /// The item picker silx `FitAction._initFit` shows when no curve is
+    /// unambiguous, with the plot item behind each of its rows.
+    fit_picker: Option<(
+        crate::widget::items_selection_dialog::ItemsSelectionDialog,
+        Vec<ItemHandle>,
+    )>,
 }
 
 /// The plot a `Plot1D` is built on: curve labels, major grid, silx's
@@ -8744,6 +8750,7 @@ impl Plot1D {
             curves_roi_open: false,
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
             fit_item: None,
+            fit_picker: None,
         }
     }
 
@@ -8756,11 +8763,80 @@ impl Plot1D {
     pub fn set_fit_open(&mut self, open: bool) {
         if open && !self.fit.is_open() {
             self.fit_item = self.initial_fit_item();
-            if let Some(item) = self.fit_item {
-                self.inner.set_fit_target(&mut self.fit, item);
+            match self.fit_item {
+                Some(item) => {
+                    self.inner.set_fit_target(&mut self.fit, item);
+                }
+                None => {
+                    self.open_fit_picker();
+                    return;
+                }
             }
         }
         self.fit.set_open(open);
+    }
+
+    /// Ask which curve or histogram to fit (silx `ItemsSelectionDialog`
+    /// titled "Select item to be fitted", single selection).
+    fn open_fit_picker(&mut self) {
+        use crate::widget::items_selection_dialog::{
+            ItemsSelectionDialog, SelectableItem, SelectionMode,
+        };
+        let kinds = [PlotItemKind::Curve, PlotItemKind::Histogram];
+        let mut handles = Vec::new();
+        let mut rows = Vec::new();
+        for kind in kinds {
+            for handle in self.inner.handles_by_kind(kind) {
+                let legend = self.inner.item_legend(handle).unwrap_or("").to_owned();
+                rows.push(SelectableItem::new(legend, kind, false));
+                handles.push(handle);
+            }
+        }
+        let mut dialog = ItemsSelectionDialog::new(rows);
+        dialog.set_selection_mode(SelectionMode::Single);
+        dialog.set_available_kinds(&kinds);
+        self.fit_picker = Some((dialog, handles));
+    }
+
+    /// Whether the fit's item picker is shown.
+    pub fn fit_picker_open(&self) -> bool {
+        self.fit_picker.is_some()
+    }
+
+    /// The fit's item picker, while it is shown.
+    pub fn fit_picker_mut(
+        &mut self,
+    ) -> Option<&mut crate::widget::items_selection_dialog::ItemsSelectionDialog> {
+        self.fit_picker.as_mut().map(|(dialog, _)| dialog)
+    }
+
+    /// Close the picker without fitting (silx: Cancel hides the fit window).
+    pub fn cancel_fit_picker(&mut self) {
+        self.fit_picker = None;
+    }
+
+    /// Close the picker and open the fit on the single selected item.
+    pub fn accept_fit_picker(&mut self) {
+        let Some((dialog, handles)) = self.fit_picker.take() else {
+            return;
+        };
+        let selected: Vec<usize> = dialog
+            .items()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| item.selected.then_some(i))
+            .collect();
+        if let [index] = selected.as_slice() {
+            let item = handles[*index];
+            self.fit_item = Some(item);
+            self.inner.set_fit_target(&mut self.fit, item);
+            self.fit.set_open(true);
+        }
+    }
+
+    /// The item the fit window fits.
+    pub fn fit_target(&self) -> Option<ItemHandle> {
+        self.fit_item
     }
 
     /// The fit window this plot owns (silx `getFitAction` tool window).
@@ -9015,6 +9091,33 @@ impl Plot1D {
         }
     }
 
+    fn show_fit_picker(&mut self, ctx: &egui::Context) {
+        let id = egui::Id::new(self.inner.plot().id).with("fit_picker_window");
+        let (mut ok, mut cancel) = (false, false);
+        let picker = &mut self.fit_picker;
+        let signals = crate::widget::detached::show_detached(
+            ctx,
+            id,
+            "Select item to be fitted",
+            egui::vec2(320.0, 260.0),
+            None,
+            |ui| {
+                if let Some((dialog, _)) = picker {
+                    dialog.ui(ui);
+                }
+                ui.horizontal(|ui| {
+                    ok |= ui.button("OK").clicked();
+                    cancel |= ui.button("Cancel").clicked();
+                });
+            },
+        );
+        if ok {
+            self.accept_fit_picker();
+        } else if cancel || signals.close_requested {
+            self.cancel_fit_picker();
+        }
+    }
+
     /// Keep the open fit on the active curve and the visible X window, and
     /// mirror its result on the plot (silx `FitAction` with
     /// `setFittedItemUpdatedFromActiveCurve` and `setXRangeUpdatedOnZoom`).
@@ -9050,6 +9153,9 @@ impl Plot1D {
         if self.fit.is_open() {
             self.sync_fit();
             self.fit.show(ui.ctx());
+        }
+        if self.fit_picker.is_some() {
+            self.show_fit_picker(ui.ctx());
         }
         if self.curves_roi_open {
             self.inner.feed_curves_roi_stats(&mut self.curves_roi);

@@ -327,3 +327,39 @@ fn plot1d_roi_window_buttons_add_delete_reset_save_load() {
     h.run();
     assert_eq!(roi_names(&p), ["ICR"]);
 }
+
+/// silx `FitAction._initFit`: with several curves and none active the fit asks
+/// which one to fit; Cancel leaves the fit closed, OK fits the chosen curve.
+#[test]
+fn plot1d_fit_asks_which_curve_when_several_and_none_active() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    let (a, b) = {
+        let mut p = p.borrow_mut();
+        let a = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+        (a, b)
+    };
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(!p.borrow().fit_open());
+    assert!(p.borrow().fit_picker_open());
+    p.borrow_mut().cancel_fit_picker();
+    assert!(!p.borrow().fit_picker_open() && !p.borrow().fit_open());
+
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    {
+        let mut p = p.borrow_mut();
+        let dialog = p.fit_picker_mut().unwrap();
+        let index = dialog.items().iter().position(|i| i.label == "b").unwrap();
+        dialog.set_selected(index, true);
+        p.accept_fit_picker();
+    }
+    h.run();
+    assert!(p.borrow().fit_open() && !p.borrow().fit_picker_open());
+    assert_eq!(p.borrow().fit_target(), Some(b));
+    let _ = a;
+}
