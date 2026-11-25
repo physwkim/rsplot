@@ -626,6 +626,87 @@ mod tests {
         approx(e.direction().dot(e.position().normalized()), -1.0);
     }
 
+    // Values from silx `scene.camera.Camera` (fovy 30, near 1, far 100,
+    // position (0, 0, 12), size 320x240).
+    #[test]
+    fn camera_matches_silx_reset_rotate_and_orbit() {
+        let mut cam = Camera::new(
+            30.0,
+            1.0,
+            100.0,
+            (320.0, 240.0),
+            Vec3::new(0.0, 0.0, 12.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        cam.reset_camera((Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0)));
+        approx_vec(cam.extrinsic.position(), Vec3::new(0.5, 1.0, 8.728327));
+        approx_vec(cam.extrinsic.direction(), Vec3::new(0.0, 0.0, -1.0));
+        let Projection::Perspective(p) = &cam.intrinsic else {
+            panic!()
+        };
+        let exp = [
+            2.799_038,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            3.732_051,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            -3.863_703,
+            -26.057_283,
+            0.0,
+            0.0,
+            -1.0,
+            0.0,
+        ];
+        let m = p.matrix();
+        for (a, b) in m.rows.iter().flatten().zip(exp) {
+            assert!((a - b).abs() < 1e-3, "{a} != {b}");
+        }
+
+        let faces = [
+            (CameraFace::Front, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+            (CameraFace::Back, [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            (CameraFace::Top, [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
+            (CameraFace::Bottom, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            (CameraFace::Right, [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            (CameraFace::Left, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            (
+                CameraFace::Side,
+                [-0.57735, -0.57735, -0.57735],
+                [-0.408248, 0.816497, -0.408248],
+            ),
+        ];
+        for (face, d, u) in faces {
+            cam.extrinsic.reset(face);
+            approx_vec(cam.extrinsic.direction(), Vec3::new(d[0], d[1], d[2]));
+            approx_vec(cam.extrinsic.up(), Vec3::new(u[0], u[1], u[2]));
+        }
+
+        cam.extrinsic.reset(CameraFace::Front);
+        cam.extrinsic.set_position(Vec3::new(0.0, 0.0, 12.0));
+        cam.extrinsic.rotate(CameraDirection::Up, 20.0);
+        approx_vec(
+            cam.extrinsic.direction(),
+            Vec3::new(0.0, 0.34202, -0.939693),
+        );
+        approx_vec(cam.extrinsic.up(), Vec3::new(0.0, 0.939693, 0.34202));
+        cam.extrinsic
+            .orbit(CameraDirection::Left, Vec3::new(1.0, 1.0, 1.0), 15.0);
+        approx_vec(
+            cam.extrinsic.position(),
+            Vec3::new(-2.729761, 0.212971, 11.414867),
+        );
+        approx_vec(
+            cam.extrinsic.direction(),
+            Vec3::new(0.258819, 0.330366, -0.907673),
+        );
+    }
+
     #[test]
     fn reset_top_looks_down() {
         let mut e = CameraExtrinsic::new(
