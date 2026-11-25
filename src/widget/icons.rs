@@ -253,6 +253,46 @@ pub(crate) fn icon_button_sized(
     )
 }
 
+/// Scales each channel by `num/den` (Qt `QColor::darker(den/num*100)` /
+/// `lighter`, which for the gray panels measured here is the same).
+fn scaled(c: Color32, num: u32, den: u32) -> Color32 {
+    let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
+    Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
+}
+
+/// Qt Fusion's tool-button frame, from values measured on silx (window 239):
+/// a 1px outline (`darker(140)`) on the button rect, filled `darker(109)` with
+/// an inner `darker(107)` line when checked or pressed, `lighter(105)` when
+/// only hovered; nothing otherwise and nothing for a disabled button.
+fn paint_frame(ui: &Ui, rect: Rect, checked: bool, hovered: bool, pressed: bool) {
+    let bg = ui.visuals().panel_fill;
+    let sunken = checked || pressed;
+    if !sunken && !hovered {
+        return;
+    }
+    let fill = if sunken {
+        scaled(bg, 100, 109)
+    } else {
+        scaled(bg, 105, 100)
+    };
+    let painter = ui.painter();
+    painter.add(egui::epaint::RectShape::new(
+        rect,
+        2.0,
+        fill,
+        egui::Stroke::new(1.0, scaled(bg, 100, 140)),
+        egui::StrokeKind::Inside,
+    ));
+    if sunken {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            1.0,
+            egui::Stroke::new(1.0, scaled(bg, 100, 107)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 /// The shared button frame: size, hover/checked highlight, disabled mode and
 /// tooltip. `paint` draws the content into the icon rect (mode, foreground).
 pub(crate) fn icon_button_with(
@@ -278,17 +318,13 @@ pub(crate) fn icon_button_with(
     });
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, checked);
-        if checked || response.hovered() || response.has_focus() {
-            let button_rect = rect.shrink(1.0);
-            ui.painter()
-                .rect_filled(button_rect, 2.0, visuals.weak_bg_fill);
-            ui.painter().rect_stroke(
-                button_rect,
-                2.0,
-                visuals.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
+        paint_frame(
+            ui,
+            rect,
+            checked,
+            enabled && response.hovered(),
+            response.is_pointer_button_down_on(),
+        );
         let (mode, color) = if enabled {
             (IconMode::Normal, visuals.fg_stroke.color)
         } else {
@@ -404,6 +440,49 @@ mod tests {
         for (bg, gray, want) in cases {
             assert_eq!(disabled_rgb(bg, gray), want, "bg {bg:?} gray {gray}");
         }
+    }
+
+    /// Rect shapes (rect, fill, stroke colour) one icon button paints over a
+    /// 239-gray panel, as Qt's Fusion palette has it.
+    fn frame_rects(checked: bool) -> (Rect, Vec<(Rect, Color32, Color32)>) {
+        let ctx = Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.panel_fill = Color32::from_gray(239);
+        ctx.set_visuals(vis);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut button = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            button = icon_button(ui, "remove", checked, true, "t").rect;
+        });
+        out.textures_delta.clear();
+        let rects = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) => Some((r.rect, r.fill, r.stroke.color)),
+                _ => None,
+            })
+            .collect();
+        (button, rects)
+    }
+
+    #[test]
+    fn checked_button_frame_is_fusion_sunken() {
+        // Measured on silx/Qt Fusion over window 239: 1px outline 171 on the
+        // button rect, fill 219, inner 1px line 223.
+        let (button, rects) = frame_rects(true);
+        let gray = Color32::from_gray;
+        assert!(rects.contains(&(button, gray(219), gray(171))), "{rects:?}");
+        assert!(
+            rects
+                .iter()
+                .any(|(r, _, stroke)| *r == button.shrink(1.0) && *stroke == gray(223)),
+            "{rects:?}"
+        );
+        assert!(frame_rects(false).1.is_empty());
     }
 
     #[test]
