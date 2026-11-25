@@ -22,7 +22,8 @@ struct MeshParams {
     fog_info: vec4<f32>,
     fog_color: vec4<f32>,
     // x = Phong shininess exponent (0 disables specular, the silx
-    // DirectionalLight default, function.py:296-300); yzw unused.
+    // DirectionalLight default, function.py:296-300); y = light on/off (off:
+    // silx `fragmentShaderFunctionNoop`, the colour is returned unlit); zw unused.
     light: vec4<f32>,
 };
 
@@ -71,6 +72,9 @@ fn apply_fog(color: vec4<f32>, cam_z: f32) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if (params.light.y == 0.0) {
+        return apply_fog(in.color, in.pos_cam.z);
+    }
     let n = normalize(in.normal_cam);
     // One-sided Lambert term (silx `max(0.0, dot(normal, -lightDir))`).
     let n_dot_l = max(0.0, dot(n, -LIGHT_DIR));

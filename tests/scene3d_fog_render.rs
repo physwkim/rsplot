@@ -67,6 +67,7 @@ fn linear_fog_fades_far_geometry_toward_background() {
     let shading = Scene3dShading {
         fog: Some(Scene3dFog::linear(&cam, bounds, Color32::BLACK)),
         shininess: 0.0,
+        lighting: true,
     };
     let fogged =
         snapshot_scene3d_with(&rs, 7, &cam, Color32::BLACK, SIZE, shading, None).expect("snapshot");
@@ -109,6 +110,7 @@ fn specular_term_activates_with_shininess() {
     let shading = Scene3dShading {
         fog: None,
         shininess: 32.0,
+        lighting: true,
     };
     let shiny =
         snapshot_scene3d_with(&rs, 8, &cam, Color32::BLACK, SIZE, shading, None).expect("snapshot");
@@ -116,5 +118,39 @@ fn specular_term_activates_with_shininess() {
     assert!(
         r1 > 200 && g1 > 200 && b1 > 200,
         "specular highlight should saturate the centre, got ({r1},{g1},{b1})"
+    );
+}
+
+#[test]
+fn light_off_draws_meshes_unlit() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    install_scene3d(&rs);
+
+    // A mesh whose normal points away from the headlight: lit it is reduced to
+    // the ambient 0.3; with the light off (silx `setLightMode(None)`) it keeps
+    // its own colour.
+    let mut g = Scene3dGeometry::new();
+    g.add_mesh_triangle(
+        [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.5, 0.0]],
+        Color32::from_rgb(200, 200, 200),
+        [[0.0, 0.0, -1.0]; 3],
+    );
+    set_scene3d(&rs, 9, &g);
+    let cam = camera();
+    let shade = |lighting| {
+        let shading = Scene3dShading {
+            fog: None,
+            shininess: 0.0,
+            lighting,
+        };
+        let img = snapshot_scene3d_with(&rs, 9, &cam, Color32::BLACK, SIZE, shading, None)
+            .expect("snapshot");
+        centre_pixel(&img).0
+    };
+    let (lit, unlit) = (shade(true), shade(false));
+    assert!(unlit > 190, "unlit keeps its colour, got {unlit}");
+    assert!(
+        u32::from(lit) * 4 < u32::from(unlit) * 3,
+        "lit away-facing mesh is dark: {lit} vs {unlit}"
     );
 }
