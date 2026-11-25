@@ -1146,7 +1146,7 @@ fn apply_interaction(
             // and with every axis disabled the wheel does not zoom at all.
             let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
             let enabled = interaction::wheel_enabled_axes(
-                plot.keep_aspect,
+                plot.keeps_data_aspect(),
                 shift,
                 alt,
                 plot.zoom_x_enabled(),
@@ -1293,7 +1293,7 @@ fn apply_interaction(
                     // flags are ignored so the aspect ratio stays intact.
                     let boxed = interaction::box_zoom(ax, ay, bx, by);
                     let current = (view.x.min, view.x.max, view.y.min, view.y.max);
-                    let next = if plot.keep_aspect {
+                    let next = if plot.keeps_data_aspect() {
                         boxed
                     } else {
                         interaction::constrain_zoom_axes(
@@ -2938,6 +2938,36 @@ mod tests {
             before,
             plot.limits
         );
+    }
+
+    #[test]
+    fn box_zoom_log_axis_with_aspect_flag_keeps_disabled_axis() {
+        // The aspect lock is off on a log axis (silx isKeepDataAspectRatio),
+        // so the disabled-axes substitution applies despite the raw flag.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (1.0, 100.0, 1.0, 100.0);
+        plot.x_scale = Scale::Log10;
+        plot.set_zoom_enabled_axes(true, false);
+        plot.keep_aspect = true;
+        let before = plot.limits;
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+
+        let (x0, x1, y0, y1) = plot.limits;
+        assert!(
+            x1 / x0 < before.1 / before.0,
+            "x narrowed: {:?}",
+            plot.limits
+        );
+        assert_eq!((y0, y1), (before.2, before.3), "disabled Y kept");
     }
 
     #[test]

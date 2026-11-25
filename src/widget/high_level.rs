@@ -43,6 +43,7 @@ use crate::widget::position_info::{
     PICK_OFFSET, SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode,
     pick_filled_histogram, pick_polyline_indices, snapping_candidates,
 };
+use crate::widget::tool_buttons::AxisScaleToolButton;
 
 /// Live profile extraction mode (silx profile toolbar).
 ///
@@ -95,7 +96,7 @@ impl Default for MedianFilterParams {
 }
 
 /// Data validation failures returned by helper APIs that build derived items.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PlotDataError {
     /// A row-major image-like buffer did not have `width * height` values.
     ImageDataLength { expected: usize, actual: usize },
@@ -105,6 +106,9 @@ pub enum PlotDataError {
     ProfileRow { row: u32, height: u32 },
     /// Requested profile column is outside the image width.
     ProfileColumn { column: u32, width: u32 },
+    /// An extent or bounding box needs finite bounds with `min <= max` (silx
+    /// `_BaseExtent.setRange` / `BoundingRect.setBounds`).
+    InvalidRange { min: f64, max: f64 },
 }
 
 impl fmt::Display for PlotDataError {
@@ -129,6 +133,9 @@ impl fmt::Display for PlotDataError {
             }
             Self::ProfileColumn { column, width } => {
                 write!(f, "profile column {column} is outside image width {width}")
+            }
+            Self::InvalidRange { min, max } => {
+                write!(f, "range [{min}, {max}] is not finite with min <= max")
             }
         }
     }
@@ -257,6 +264,12 @@ pub enum PlotItemKind {
     Triangles,
     Shape,
     Marker,
+    /// Invisible item widening the X autoscale range (silx `XAxisExtent`).
+    XAxisExtent,
+    /// Invisible item widening a Y autoscale range (silx `YAxisExtent`).
+    YAxisExtent,
+    /// Invisible box widening both autoscale ranges (silx `BoundingRect`).
+    BoundingRect,
 }
 
 impl PlotItemKind {
@@ -271,6 +284,9 @@ impl PlotItemKind {
             Self::Triangles => "triangles",
             Self::Shape => "shape",
             Self::Marker => "marker",
+            Self::XAxisExtent => "xaxisextent",
+            Self::YAxisExtent => "yaxisextent",
+            Self::BoundingRect => "boundingrect",
         }
     }
 
@@ -798,6 +814,18 @@ impl ToolbarIcon {
         )
     }
 
+    /// The icon of an X/Y scale button for the axis scale (silx
+    /// `XAxisScaleToolButton` / `YAxisScaleToolButton`), taken from
+    /// [`AxisScaleToolButton`]. `None` for any other variant.
+    fn scale_icon(self, scale: Scale) -> Option<&'static str> {
+        let button = match self {
+            Self::ScaleX => AxisScaleToolButton::x_axis(),
+            Self::ScaleY => AxisScaleToolButton::y_axis(),
+            _ => return None,
+        };
+        Some(button.icon_name(scale))
+    }
+
     /// The silx icon the matching silx action uses; `state` is the action's
     /// state for the variants whose icon follows it (aspect kept, axis
     /// inverted). `None` for the variant silx has no icon for (`MinorGrid`).
@@ -814,10 +842,8 @@ impl ToolbarIcon {
             Self::Aspect => "shape-circle-solid",
             Self::LogX => "plot-xlog",
             Self::LogY => "plot-ylog",
-            Self::ScaleX if state => "xscale-log",
-            Self::ScaleX => "xscale-linear",
-            Self::ScaleY if state => "yscale-log",
-            Self::ScaleY => "yscale-linear",
+            // Scale buttons follow a three-state scale: see `scale_icon`.
+            Self::ScaleX | Self::ScaleY => return None,
             Self::InvertX if state => "plot-xleft",
             Self::InvertX => "plot-xright",
             Self::InvertY if state => "plot-ydown",
@@ -949,6 +975,31 @@ fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         ui.spacing_mut().item_spacing.x = 1.0;
         ui.horizontal_wrapped(add);
     });
+}
+
+/// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`: the icon follows
+/// the axis scale and a click opens a menu of the three scales. Returns the
+/// scale picked this frame.
+fn scale_toolbar_button(ui: &mut egui::Ui, icon: ToolbarIcon, current: Scale) -> Option<Scale> {
+    let helper = match icon {
+        ToolbarIcon::ScaleY => AxisScaleToolButton::y_axis(),
+        _ => AxisScaleToolButton::x_axis(),
+    };
+    let name = icon.scale_icon(current)?;
+    let response = icons::icon_button(ui, name, false, true, &helper.state_tooltip(current));
+    let mut picked = None;
+    egui::Popup::menu(&response).show(|ui| {
+        for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
+            if ui
+                .selectable_label(scale == current, helper.action_label(scale))
+                .clicked()
+            {
+                picked = Some(scale);
+                ui.close();
+            }
+        }
+    });
+    picked.filter(|&scale| scale != current)
 }
 
 fn toolbar_icon_button(
@@ -2443,6 +2494,9 @@ fn fallback_legend_color(kind: PlotItemKind) -> Color32 {
         PlotItemKind::Mask => Color32::from_rgba_unmultiplied(255, 80, 80, 160),
         PlotItemKind::Triangles => Color32::LIGHT_BLUE,
         PlotItemKind::Shape => Color32::WHITE,
+        PlotItemKind::XAxisExtent | PlotItemKind::YAxisExtent | PlotItemKind::BoundingRect => {
+            Color32::TRANSPARENT
+        }
         PlotItemKind::Marker => Color32::YELLOW,
     }
 }
@@ -2491,6 +2545,15 @@ fn shape_spec_legend_visual(spec: &ShapeSpec<'_>) -> LegendVisual {
 
 fn marker_spec_legend_visual(spec: &MarkerSpec<'_>) -> LegendVisual {
     LegendVisual::new(spec.color)
+}
+
+/// silx `_BaseExtent.setRange` / `BoundingRect.setBounds` validation.
+fn check_extent(min: f64, max: f64) -> Result<(), PlotDataError> {
+    if min.is_finite() && max.is_finite() && min <= max {
+        Ok(())
+    } else {
+        Err(PlotDataError::InvalidRange { min, max })
+    }
 }
 
 fn xy_bounds(x: &[f64], y: &[f64], axis: YAxis) -> DataBounds {
@@ -2858,6 +2921,86 @@ struct ItemRecord {
     /// render/bounds/legend-visual path may read it — what is drawn is decided
     /// solely by [`CurveData::line_style`]. `None` means "nothing stashed".
     hidden_line_style: Option<LineStyle>,
+    /// Source of an invisible bounds item's contribution (silx `XAxisExtent`,
+    /// `YAxisExtent`, `BoundingRect`). Kept as the raw request, not as bounds,
+    /// because the log-axis clamping depends on the current axis scales; the
+    /// record's `bounds` are ignored for these kinds. `None` for every other
+    /// item.
+    invisible: Option<InvisibleBounds>,
+}
+
+/// What an invisible item asks the autoscale to include (silx
+/// `items/shape.py:160-325`).
+#[derive(Clone, Copy, Debug)]
+enum InvisibleBounds {
+    XExtent {
+        min: f64,
+        max: f64,
+    },
+    YExtent {
+        min: f64,
+        max: f64,
+        axis: YAxis,
+    },
+    Rect {
+        x: (f64, f64),
+        y: (f64, f64),
+        axis: YAxis,
+    },
+}
+
+impl InvisibleBounds {
+    /// silx `_getBounds`: on a log axis a range wholly `<= 0` contributes
+    /// nothing and a non-positive lower bound snaps to the upper one.
+    fn log_clamp(min: f64, max: f64, log: bool) -> Option<(f64, f64)> {
+        if !log {
+            return Some((min, max));
+        }
+        if max <= 0.0 {
+            return None;
+        }
+        Some((if min <= 0.0 { max } else { min }, max))
+    }
+
+    fn data_bounds(&self, x_log: bool, y_log: bool) -> DataBounds {
+        let mut out = DataBounds::default();
+        let put_y = |out: &mut DataBounds, lo: f64, hi: f64, axis: YAxis| {
+            if let Some(b) = Bounds1D::new(lo, hi) {
+                // Reuse the per-axis slot routing of `DataBounds::include`
+                // with a throwaway x so only the y slot is kept.
+                let mut tmp = DataBounds::default();
+                tmp.include(b, b, axis);
+                tmp.x = None;
+                out.include_bounds(&tmp);
+            }
+        };
+        match *self {
+            Self::XExtent { min, max } => {
+                if let Some((lo, hi)) = Self::log_clamp(min, max, x_log)
+                    && let Some(b) = Bounds1D::new(lo, hi)
+                {
+                    out.x = Some(b);
+                }
+            }
+            Self::YExtent { min, max, axis } => {
+                if let Some((lo, hi)) = Self::log_clamp(min, max, y_log) {
+                    put_y(&mut out, lo, hi, axis);
+                }
+            }
+            Self::Rect { x, y, axis } => {
+                if let (Some((x0, x1)), Some((y0, y1))) = (
+                    Self::log_clamp(x.0, x.1, x_log),
+                    Self::log_clamp(y.0, y.1, y_log),
+                ) {
+                    if let Some(b) = Bounds1D::new(x0, x1) {
+                        out.x = Some(b);
+                    }
+                    put_y(&mut out, y0, y1, axis);
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -3308,7 +3451,10 @@ fn draw_legend_swatch(
                 egui::Stroke::new(1.0_f32, visual.color),
             ));
         }
-        PlotItemKind::Shape => {
+        PlotItemKind::Shape
+        | PlotItemKind::XAxisExtent
+        | PlotItemKind::YAxisExtent
+        | PlotItemKind::BoundingRect => {
             let shape = rect.shrink2(egui::vec2(12.0, 3.0));
             painter.rect_stroke(
                 shape,
@@ -3928,19 +4074,41 @@ impl PlotWidget {
     }
 
     /// Pick the front-most item under `pos`, returning its handle and the
-    /// [`PickResult`] describing what was hit (silx picking). Single owner for
-    /// both legend/active-item selection and the item-click/hover signals:
-    /// walks `items_back_to_front` in reverse so the top-drawn item wins.
+    /// [`PickResult`] describing what was hit (silx `_pickTopMost`). Single
+    /// owner for both legend/active-item selection and the item-click/hover
+    /// signals.
     fn pick_topmost(&self, pos: egui::Pos2) -> Option<(ItemHandle, PickResult)> {
+        self.pick_items_where(pos.x, pos.y, |_| true)
+            .into_iter()
+            .next()
+    }
+
+    /// Every visible item under the pixel `(x, y)`, front to back (silx
+    /// `PlotWidget.pickItems`, PlotWidget.py:3646).
+    pub fn pick_items(&self, x: f32, y: f32) -> Vec<(ItemHandle, PickResult)> {
+        self.pick_items_where(x, y, |_| true)
+    }
+
+    /// [`pick_items`](Self::pick_items) restricted to the items `condition`
+    /// accepts (silx `pickItems(condition=...)`).
+    pub fn pick_items_where(
+        &self,
+        x: f32,
+        y: f32,
+        condition: impl Fn(ItemHandle) -> bool,
+    ) -> Vec<(ItemHandle, PickResult)> {
+        let pos = egui::pos2(x, y);
         self.backend
             .items_back_to_front()
             .into_iter()
             .rev()
-            .find_map(|handle| {
+            .filter(|&handle| self.backend.is_item_visible(handle) && condition(handle))
+            .filter_map(|handle| {
                 self.backend
                     .pick_item(pos, handle)
                     .map(|pick| (handle, pick))
             })
+            .collect()
     }
 
     fn pick_topmost_item(&self, pos: egui::Pos2) -> Option<ItemHandle> {
@@ -4073,6 +4241,7 @@ impl PlotWidget {
             curve_data: None,
             hidden_symbol: None,
             hidden_line_style: None,
+            invisible: None,
         });
         self.events.push(PlotEvent::ItemAdded { handle, kind });
         if self.active_item.is_none() {
@@ -4117,6 +4286,7 @@ impl PlotWidget {
                 curve_data: None,
                 hidden_symbol: None,
                 hidden_line_style: None,
+                invisible: None,
             });
             self.events.push(PlotEvent::ItemAdded { handle, kind });
         }
@@ -4127,7 +4297,16 @@ impl PlotWidget {
     fn recompute_data_bounds(&mut self) {
         let mut bounds = DataBounds::default();
         let y_log = self.is_y_logarithmic();
+        let x_log = self.is_x_logarithmic();
         for record in &self.item_records {
+            // Invisible bounds items count only while visible (silx: a hidden
+            // item's bounds are ignored by the autoscale).
+            if let Some(invisible) = &record.invisible {
+                if self.backend.is_item_visible(record.handle) {
+                    bounds.include_bounds(&invisible.data_bounds(x_log, y_log));
+                }
+                continue;
+            }
             // silx Histogram._getBounds (items/histogram.py:239-246): a linear
             // y axis includes 0; a log y axis keeps the positive values only.
             if record.kind == PlotItemKind::Histogram && !y_log {
@@ -4871,6 +5050,138 @@ impl PlotWidget {
             line_width: 1.0,
             gap_color: None,
         })
+    }
+
+    /// Add an invisible item that backs the autoscale with a horizontal extent
+    /// (silx `XAxisExtent`). The backend item is an empty polyline: it draws and
+    /// picks nothing but owns the handle and the visibility flag.
+    pub fn add_x_axis_extent(&mut self, min: f64, max: f64) -> Result<ItemHandle, PlotDataError> {
+        check_extent(min, max)?;
+        Ok(self.add_invisible(
+            PlotItemKind::XAxisExtent,
+            InvisibleBounds::XExtent { min, max },
+        ))
+    }
+
+    /// Add an invisible vertical extent on `axis` (silx `YAxisExtent`).
+    pub fn add_y_axis_extent(
+        &mut self,
+        min: f64,
+        max: f64,
+        axis: YAxis,
+    ) -> Result<ItemHandle, PlotDataError> {
+        check_extent(min, max)?;
+        Ok(self.add_invisible(
+            PlotItemKind::YAxisExtent,
+            InvisibleBounds::YExtent { min, max, axis },
+        ))
+    }
+
+    /// Add an invisible bounding box on `axis` (silx `BoundingRect`).
+    pub fn add_bounding_rect(
+        &mut self,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+        axis: YAxis,
+    ) -> Result<ItemHandle, PlotDataError> {
+        check_extent(xmin, xmax)?;
+        check_extent(ymin, ymax)?;
+        Ok(self.add_invisible(
+            PlotItemKind::BoundingRect,
+            InvisibleBounds::Rect {
+                x: (xmin, xmax),
+                y: (ymin, ymax),
+                axis,
+            },
+        ))
+    }
+
+    fn add_invisible(&mut self, kind: PlotItemKind, invisible: InvisibleBounds) -> ItemHandle {
+        let handle = self.backend.add_shape(ShapeSpec {
+            x: &[],
+            y: &[],
+            kind: ShapeKind::Polyline,
+            color: Color32::TRANSPARENT,
+            fill: false,
+            overlay: false,
+            line_style: LineStyle::Solid,
+            line_width: 1.0,
+            gap_color: None,
+        });
+        self.record_item(
+            handle,
+            kind,
+            DataBounds::default(),
+            None,
+            LegendVisual {
+                color: Color32::TRANSPARENT,
+                secondary: None,
+                line_style: LineStyle::Solid,
+                symbol: None,
+            },
+        );
+        if let Some(record) = self.item_record_mut(handle) {
+            record.invisible = Some(invisible);
+        }
+        self.recompute_data_bounds();
+        self.apply_auto_limits();
+        handle
+    }
+
+    /// Set the range of an X/Y extent item (silx `_BaseExtent.setRange`).
+    /// `Ok(false)` when `handle` is not an extent item.
+    pub fn set_axis_extent_range(
+        &mut self,
+        handle: ItemHandle,
+        min: f64,
+        max: f64,
+    ) -> Result<bool, PlotDataError> {
+        check_extent(min, max)?;
+        let Some(record) = self.item_record_mut(handle) else {
+            return Ok(false);
+        };
+        match &mut record.invisible {
+            Some(InvisibleBounds::XExtent { min: lo, max: hi })
+            | Some(InvisibleBounds::YExtent {
+                min: lo, max: hi, ..
+            }) => {
+                *lo = min;
+                *hi = max;
+            }
+            _ => return Ok(false),
+        }
+        self.recompute_data_bounds();
+        self.apply_auto_limits();
+        Ok(true)
+    }
+
+    /// Set the box of a bounding-rect item (silx `BoundingRect.setBounds`).
+    /// `Ok(false)` when `handle` is not a bounding rect.
+    pub fn set_bounding_rect(
+        &mut self,
+        handle: ItemHandle,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+    ) -> Result<bool, PlotDataError> {
+        check_extent(xmin, xmax)?;
+        check_extent(ymin, ymax)?;
+        let Some(record) = self.item_record_mut(handle) else {
+            return Ok(false);
+        };
+        match &mut record.invisible {
+            Some(InvisibleBounds::Rect { x, y, .. }) => {
+                *x = (xmin, xmax);
+                *y = (ymin, ymax);
+            }
+            _ => return Ok(false),
+        }
+        self.recompute_data_bounds();
+        self.apply_auto_limits();
+        Ok(true)
     }
 
     /// Add a point or line marker.
@@ -5664,7 +5975,17 @@ impl PlotWidget {
     /// Show or hide an item. Hidden items are excluded from all draw passes.
     /// Returns `false` if the handle is unknown.
     pub fn set_item_visible(&mut self, handle: ItemHandle, visible: bool) -> bool {
-        self.backend.set_item_visible(handle, visible)
+        let changed = self.backend.set_item_visible(handle, visible);
+        // Hiding an invisible bounds item changes the autoscale range.
+        if changed
+            && self
+                .item_record(handle)
+                .is_some_and(|record| record.invisible.is_some())
+        {
+            self.recompute_data_bounds();
+            self.apply_auto_limits();
+        }
+        changed
     }
 
     /// Whether an item is currently visible.
@@ -5747,7 +6068,7 @@ impl PlotWidget {
                         }
                     }
                     if result.eye_clicked {
-                        self.backend.set_item_visible(handle, !visible);
+                        self.set_item_visible(handle, !visible);
                         out.visibility_changed = Some(handle);
                     }
                     // Right-click context menu (silx LegendListContextMenu).
@@ -6556,33 +6877,35 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::LogX => {
-                let mut x_log = self.is_x_logarithmic();
-                if toolbar_icon_button(
-                    ui,
-                    self.toolbar_kind.log_icons().0,
-                    x_log,
-                    "Toggle X log scale",
-                )
-                .clicked()
-                {
-                    x_log = !x_log;
-                    self.set_x_log(x_log);
-                    out.x_log_changed = true;
+                let icon = self.toolbar_kind.log_icons().0;
+                if icon == ToolbarIcon::ScaleX {
+                    if let Some(scale) = scale_toolbar_button(ui, icon, self.x_scale()) {
+                        self.set_x_scale(scale);
+                        out.x_log_changed = true;
+                    }
+                } else {
+                    let mut x_log = self.is_x_logarithmic();
+                    if toolbar_icon_button(ui, icon, x_log, "Toggle X log scale").clicked() {
+                        x_log = !x_log;
+                        self.set_x_log(x_log);
+                        out.x_log_changed = true;
+                    }
                 }
             }
             ToolbarItem::LogY => {
-                let mut y_log = self.is_y_logarithmic();
-                if toolbar_icon_button(
-                    ui,
-                    self.toolbar_kind.log_icons().1,
-                    y_log,
-                    "Toggle Y log scale",
-                )
-                .clicked()
-                {
-                    y_log = !y_log;
-                    self.set_y_log(y_log);
-                    out.y_log_changed = true;
+                let icon = self.toolbar_kind.log_icons().1;
+                if icon == ToolbarIcon::ScaleY {
+                    if let Some(scale) = scale_toolbar_button(ui, icon, self.y_scale()) {
+                        self.set_y_scale(scale);
+                        out.y_log_changed = true;
+                    }
+                } else {
+                    let mut y_log = self.is_y_logarithmic();
+                    if toolbar_icon_button(ui, icon, y_log, "Toggle Y log scale").clicked() {
+                        y_log = !y_log;
+                        self.set_y_log(y_log);
+                        out.y_log_changed = true;
+                    }
                 }
             }
             ToolbarItem::AutoscaleX => {
@@ -7013,6 +7336,8 @@ impl PlotWidget {
             return;
         }
         self.backend.set_x_scale(scale);
+        // Invisible extents clamp against the X scale (silx `_getBounds`).
+        self.recompute_data_bounds();
         let on = scale == Scale::Log10;
         if !on {
             return;
@@ -7236,7 +7561,7 @@ impl PlotWidget {
     }
 
     pub fn is_keep_data_aspect_ratio(&self) -> bool {
-        self.backend.plot().keep_aspect
+        self.backend.plot().keeps_data_aspect()
     }
 
     pub fn set_axes_margins(&mut self, margins: Margins) {
@@ -8713,7 +9038,18 @@ impl PlotWidget {
         let y_log = self.backend.plot().y_scale == Scale::Log10;
         let mut merged: Option<(f64, f64)> = None;
         for record in &self.item_records {
-            if let Some((lo, hi)) = record_log_range(record, x_log, y_log, want_x) {
+            let range = match &record.invisible {
+                // Invisible bounds items carry their own log-aware bounds and
+                // count only while visible.
+                Some(invisible) => self
+                    .backend
+                    .is_item_visible(record.handle)
+                    .then(|| invisible.data_bounds(x_log, y_log))
+                    .and_then(|b| if want_x { b.x } else { b.y_left })
+                    .map(|b| (b.min, b.max)),
+                None => record_log_range(record, x_log, y_log, want_x),
+            };
+            if let Some((lo, hi)) = range {
                 merged = Some(match merged {
                     None => (lo, hi),
                     Some((mlo, mhi)) => (mlo.min(lo), mhi.max(hi)),
@@ -15064,10 +15400,15 @@ mod tests {
     fn log_toggles_use_silx_scale_icons_outside_plot_window() {
         // silx's X/Y scale buttons swap xscale-linear/-log with the scale;
         // only PlotWindow's own log actions use the plot-xlog/-ylog icons.
-        assert_eq!(ToolbarIcon::ScaleX.silx_icon(false), Some("xscale-linear"));
-        assert_eq!(ToolbarIcon::ScaleX.silx_icon(true), Some("xscale-log"));
-        assert_eq!(ToolbarIcon::ScaleY.silx_icon(false), Some("yscale-linear"));
-        assert_eq!(ToolbarIcon::ScaleY.silx_icon(true), Some("yscale-log"));
+        for (scale, x, y) in [
+            (Scale::Linear, "xscale-linear", "yscale-linear"),
+            (Scale::Log10, "xscale-log", "yscale-log"),
+            (Scale::Asinh, "xscale-asinh", "yscale-asinh"),
+        ] {
+            assert_eq!(ToolbarIcon::ScaleX.scale_icon(scale), Some(x));
+            assert_eq!(ToolbarIcon::ScaleY.scale_icon(scale), Some(y));
+        }
+        assert_eq!(ToolbarIcon::Grid.scale_icon(Scale::Asinh), None);
         assert!(!ToolbarIcon::ScaleX.is_checkable());
         for kind in [ToolbarKind::Curves, ToolbarKind::Image] {
             assert_eq!(kind.log_icons(), (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY));
