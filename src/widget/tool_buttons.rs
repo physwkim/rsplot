@@ -16,7 +16,7 @@
 //! method that renders the popup. The `ui` method is GPU/UI and so is reported
 //! unverified; the state core is unit-tested.
 
-use crate::core::items::Symbol;
+use crate::core::items::{DEFAULT_PLOT_SYMBOL_SIZE, Symbol};
 use crate::core::transform::Scale;
 
 /// silx `ProfileToolButton`: a dropdown toolbar button switching the profile
@@ -128,7 +128,6 @@ impl Default for SymbolToolButton {
     fn default() -> Self {
         Self {
             symbol: Symbol::Circle,
-            // silx `config.DEFAULT_PLOT_SYMBOL_SIZE` (`_config.py:137`).
             size: Self::DEFAULT_SIZE,
         }
     }
@@ -139,8 +138,8 @@ impl SymbolToolButton {
     pub const MIN_SIZE: f32 = 1.0;
     /// Largest selectable symbol size (silx slider `setRange(1, 20)`).
     pub const MAX_SIZE: f32 = 20.0;
-    /// Default symbol size (silx `config.DEFAULT_PLOT_SYMBOL_SIZE` = 6.0).
-    pub const DEFAULT_SIZE: f32 = 6.0;
+    /// Default symbol size, the slider's initial value (silx PlotToolButtons.py:567).
+    pub const DEFAULT_SIZE: f32 = DEFAULT_PLOT_SYMBOL_SIZE;
 
     /// A button defaulting to a circle at the silx default size.
     pub fn new() -> Self {

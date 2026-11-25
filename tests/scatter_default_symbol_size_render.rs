@@ -1,0 +1,52 @@
+//! silx config.DEFAULT_PLOT_SYMBOL_SIZE is 6 pt (items/core.py:778), which
+//! `add_scatter` must use: a 6 pt circle is 8 logical px across.
+//! Needs a GPU (real or software).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui::{self, Color32};
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{PlotWidget, YAxis};
+
+const W: usize = 400;
+const H: usize = 300;
+
+#[test]
+fn add_scatter_default_symbol_size_is_silx_6_pt() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.add_scatter(&[0.5], &[0.5], Color32::RED);
+    plot.set_show_colorbar(false);
+    plot.set_auto_reset_zoom(false);
+    plot.set_graph_x_limits(0.0, 1.0);
+    plot.set_graph_y_limits(0.0, 1.0, YAxis::Left);
+    let app = Rc::new(RefCell::new(plot));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui);
+        });
+    harness.step();
+    harness.step();
+    let image = harness.render().expect("headless wgpu render");
+    let raw = image.as_raw();
+    let c = app.borrow().data_to_pixel(0.5, 0.5, YAxis::Left).unwrap();
+    let row = c.y.round() as usize;
+    let width = (0..W)
+        .filter(|&x| {
+            let i = (row * W + x) * 4;
+            raw[i] > 150 && raw[i + 1] < 100 && raw[i + 2] < 100
+        })
+        .count();
+    assert!(
+        (7..=8).contains(&width),
+        "6 pt circle spans {width} px, want 8"
+    );
+}

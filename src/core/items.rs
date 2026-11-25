@@ -69,6 +69,10 @@ impl LineStyle {
     }
 }
 
+/// Default symbol size in points of curves, scatters and the symbol toolbar
+/// (silx `config.DEFAULT_PLOT_SYMBOL_SIZE`).
+pub const DEFAULT_PLOT_SYMBOL_SIZE: f32 = 6.0;
+
 /// Marker symbol drawn at each curve vertex (silx `addCurve` `symbol`). The
 /// catalog mirrors silx's full GL-backend symbol set (`silx.gui.plot.items.core`
 /// `SymbolMixIn._SUPPORTED_SYMBOLS`), including the `'♥'` [`Symbol::Heart`]

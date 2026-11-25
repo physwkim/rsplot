@@ -22,7 +22,7 @@ use std::num::NonZeroU64;
 use egui::Color32;
 use egui_wgpu::wgpu;
 
-use crate::core::items::{Baseline, ErrorBars, LineStyle, Symbol};
+use crate::core::items::{Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol};
 
 use crate::core::decimate::min_max_decimate;
 use crate::core::transform::YAxis;
@@ -245,7 +245,7 @@ impl CurveData {
             y_error: None,
             width: 1.0,
             symbol: None,
-            marker_size: 7.0,
+            marker_size: DEFAULT_PLOT_SYMBOL_SIZE,
             y_axis: YAxis::Left,
         }
     }
@@ -1692,7 +1692,7 @@ mod tests {
         let c = CurveData::new(vec![0.0, 1.0], vec![0.0, 1.0], Color32::WHITE);
         assert_eq!(c.width, 1.0);
         assert_eq!(c.symbol, None);
-        assert_eq!(c.marker_size, 7.0);
+        assert_eq!(c.marker_size, 6.0);
         assert_eq!(c.y_axis, YAxis::Left);
         assert_eq!(c.colors, None);
 

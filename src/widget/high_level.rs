@@ -4520,7 +4520,13 @@ impl PlotWidget {
 
     /// Add a scatter item: markers at every `(x, y)` point, with no connecting line.
     pub fn add_scatter(&mut self, x: &[f64], y: &[f64], color: Color32) -> ItemHandle {
-        self.add_scatter_with_symbol(x, y, color, Symbol::Circle, 7.0)
+        self.add_scatter_with_symbol(
+            x,
+            y,
+            color,
+            Symbol::Circle,
+            crate::core::items::DEFAULT_PLOT_SYMBOL_SIZE,
+        )
     }
 
     /// Add a scatter item and assign a legend label.
@@ -8907,7 +8913,7 @@ impl Plot2D {
     pub fn symbol_tool_button(&mut self, ui: &mut egui::Ui) {
         let plot_id = self.backend().plot().id;
         let size_id = egui::Id::new(plot_id).with("symbol_tool_size");
-        let mut size = ui.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(7.0);
+        let mut size = symbol_tool_size(ui.data(|d| d.get_temp::<f32>(size_id)));
 
         ui.menu_button("Symbol", |ui| {
             ui.horizontal(|ui| {
@@ -12225,6 +12231,11 @@ pub struct ScatterPick {
     pub value: f64,
 }
 
+/// The size the symbol toolbar button shows: the pending pick, else the default.
+fn symbol_tool_size(stored: Option<f32>) -> f32 {
+    stored.unwrap_or(crate::core::items::DEFAULT_PLOT_SYMBOL_SIZE)
+}
+
 /// Pixel snap radius for the scatter position-info pick (silx picks points
 /// whose symbol overlaps the cursor); sized to the default marker symbol.
 const SCATTER_PICK_RADIUS_PX: f32 = crate::core::marker::DEFAULT_MARKER_SIZE;
@@ -14441,6 +14452,12 @@ fn roi_description(roi: &Roi) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn symbol_tool_size_falls_back_to_silx_default() {
+        assert_eq!(symbol_tool_size(None), 6.0);
+        assert_eq!(symbol_tool_size(Some(12.0)), 12.0);
+    }
+
     use super::*;
 
     /// A row-major `[2, 3, 4]` volume whose element `(i, j, k)` encodes its own

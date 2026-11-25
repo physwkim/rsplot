@@ -11,7 +11,7 @@ use std::path::Path;
 use egui::{Color32, Pos2, Rect};
 
 use crate::core::colormap::Colormap;
-use crate::core::items::{Baseline, ErrorBars, LineStyle, Symbol};
+use crate::core::items::{Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol};
 use crate::core::marker::MarkerConstraint;
 use crate::core::shape::ShapeKind;
 use crate::core::transform::{Margins, YAxis};
@@ -73,7 +73,7 @@ impl<'a> CurveSpec<'a> {
             y_error: None,
             fill: false,
             alpha: 1.0,
-            symbol_size: 7.0,
+            symbol_size: DEFAULT_PLOT_SYMBOL_SIZE,
             baseline: Baseline::Scalar(0.0),
             x_label: None,
             y_label: None,
@@ -297,4 +297,16 @@ pub trait Backend {
         format: SaveFormat,
         dpi: u32,
     ) -> Result<(), Self::SaveError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curve_spec_default_symbol_size_is_silx_6() {
+        // silx config.DEFAULT_PLOT_SYMBOL_SIZE = 6.0 (items/core.py:778).
+        let spec = CurveSpec::new(&[0.0], &[0.0], Color32::RED);
+        assert_eq!(spec.symbol_size, 6.0);
+    }
 }
