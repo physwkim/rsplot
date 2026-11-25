@@ -2,8 +2,8 @@
 //
 // A non-instanced draw of 6 * point-count vertices builds one screen-space quad
 // per point (read from the same storage buffer as the line). The quad spans
-// local coords uv ∈ [-1, 1]²; the fragment shader fills the symbol's signed
-// region and discards the rest. Sizes are in physical pixels, uniform under any
+// local coords uv ∈ [-1, 1]²; the fragment shader outputs the symbol's
+// coverage (silx `alphaSymbol`) and discards zero-coverage pixels. Sizes are in physical pixels, uniform under any
 // data aspect ratio or zoom (doc/design.md §13 B2).
 
 struct Params {
@@ -84,7 +84,13 @@ fn edge(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
-fn inside(uv: vec2<f32>) -> bool {
+// silx's `alphaSymbol` (GLPlotCurve.py:612-745): per-pixel coverage in [0, 1].
+// Symbols not yet ported return a hard 0/1.
+fn hard(inside: bool) -> f32 {
+    return select(0.0, 1.0, inside);
+}
+
+fn alpha_symbol(uv: vec2<f32>) -> f32 {
     // Bar half-thickness for cross/plus symbols.
     let th = 0.32;
     // Pixel-space offset from the marker center: silx's symbol shaders test
@@ -94,18 +100,18 @@ fn inside(uv: vec2<f32>) -> bool {
     let pix = uv * params.half_size_px;
     switch params.symbol {
         case 0u: { // circle
-            return dot(uv, uv) <= 1.0;
+            return clamp(params.half_size_px * (1.0 - length(uv)), 0.0, 1.0);
         }
         case 1u: { // square (fills the whole quad)
-            return true;
+            return 1.0;
         }
         case 2u: { // cross (X): near either diagonal
             let d1 = abs(uv.x - uv.y) * 0.70710677;
             let d2 = abs(uv.x + uv.y) * 0.70710677;
-            return min(d1, d2) <= th;
+            return hard(min(d1, d2) <= th);
         }
         case 3u: { // plus (+): horizontal or vertical bar
-            return abs(uv.x) <= th || abs(uv.y) <= th;
+            return hard(abs(uv.x) <= th || abs(uv.y) <= th);
         }
         case 4u: { // upward triangle
             let a = vec2<f32>(0.0, -1.0);
@@ -114,47 +120,47 @@ fn inside(uv: vec2<f32>) -> bool {
             let e1 = edge(uv, a, b);
             let e2 = edge(uv, b, c);
             let e3 = edge(uv, c, a);
-            return (e1 >= 0.0 && e2 >= 0.0 && e3 >= 0.0)
-                || (e1 <= 0.0 && e2 <= 0.0 && e3 <= 0.0);
+            return hard((e1 >= 0.0 && e2 >= 0.0 && e3 >= 0.0)
+                || (e1 <= 0.0 && e2 <= 0.0 && e3 <= 0.0));
         }
         case 5u: { // diamond (rotated square): silx |cx| + |cy| < 0.5
-            return abs(uv.x) + abs(uv.y) <= 1.0;
+            return clamp(params.half_size_px * (1.0 - abs(uv.x) - abs(uv.y)), 0.0, 1.0);
         }
         case 6u: { // point: a small filled circle (size shrunk on the CPU side)
-            return dot(uv, uv) <= 1.0;
+            return clamp(params.half_size_px * (1.0 - length(uv)), 0.0, 1.0);
         }
         case 7u: { // pixel: a single-pixel square (size set to 1px on the CPU side)
-            return true;
+            return 1.0;
         }
         case 8u: { // vertical line: thin vertical stroke (silx |pix.x| <= 1)
-            return abs(pix.x) <= 1.0;
+            return hard(abs(pix.x) <= 1.0);
         }
         case 9u: { // horizontal line: thin horizontal stroke (silx |pix.y| <= 1)
-            return abs(pix.y) <= 1.0;
+            return hard(abs(pix.y) <= 1.0);
         }
         case 10u: { // tick left: horizontal stroke on the left half (silx pix.x <= 0.5)
-            return pix.x <= 0.5 && abs(pix.y) <= 1.0;
+            return hard(pix.x <= 0.5 && abs(pix.y) <= 1.0);
         }
         case 11u: { // tick right: horizontal stroke on the right half (silx pix.x >= -0.5)
-            return pix.x >= -0.5 && abs(pix.y) <= 1.0;
+            return hard(pix.x >= -0.5 && abs(pix.y) <= 1.0);
         }
         case 12u: { // tick up: vertical stroke on the upper half (silx pix.y <= 0.5)
-            return pix.y <= 0.5 && abs(pix.x) <= 1.0;
+            return hard(pix.y <= 0.5 && abs(pix.x) <= 1.0);
         }
         case 13u: { // tick down: vertical stroke on the lower half (silx pix.y >= -0.5)
-            return pix.y >= -0.5 && abs(pix.x) <= 1.0;
+            return hard(pix.y >= -0.5 && abs(pix.x) <= 1.0);
         }
         case 14u: { // caret left: open wedge, silx |pix.x| - |pix.y| >= -0.1, pix.x > 0.5
-            return pix.x > 0.5 && (abs(pix.x) - abs(pix.y)) >= -0.1;
+            return hard(pix.x > 0.5 && (abs(pix.x) - abs(pix.y)) >= -0.1);
         }
         case 15u: { // caret right: silx |pix.x| - |pix.y| >= -0.1, pix.x < 0.5
-            return pix.x < 0.5 && (abs(pix.x) - abs(pix.y)) >= -0.1;
+            return hard(pix.x < 0.5 && (abs(pix.x) - abs(pix.y)) >= -0.1);
         }
         case 16u: { // caret up: silx |pix.y| - |pix.x| >= -0.1, pix.y > 0.5
-            return pix.y > 0.5 && (abs(pix.y) - abs(pix.x)) >= -0.1;
+            return hard(pix.y > 0.5 && (abs(pix.y) - abs(pix.x)) >= -0.1);
         }
         case 17u: { // caret down: silx |pix.y| - |pix.x| >= -0.1, pix.y < 0.5
-            return pix.y < 0.5 && (abs(pix.y) - abs(pix.x)) >= -0.1;
+            return hard(pix.y < 0.5 && (abs(pix.y) - abs(pix.x)) >= -0.1);
         }
         case 18u: { // heart: silx cardioid SDF (GLPlotCurve.py HEART fragment).
             // silx works in `coord = (gl_PointCoord - 0.5) * 2`, which is exactly
@@ -168,20 +174,21 @@ fn inside(uv: vec2<f32>) -> bool {
             let r = length(p);
             let h = abs(a);
             let d = (13.0 * h - 22.0 * h * h + 10.0 * h * h * h) / (6.0 - 5.0 * h);
-            return (r - d) <= 0.05;
+            return hard((r - d) <= 0.05);
         }
         default: {
-            return dot(uv, uv) <= 1.0;
+            return hard(dot(uv, uv) <= 1.0);
         }
     }
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    if (!inside(in.uv)) {
+    let a = alpha_symbol(in.uv);
+    if (a <= 0.0) {
         discard;
     }
     // Per-point scatter color when set (silx Scatter colormap RGBA, with any
     // per-point alpha already baked in on the CPU side), else the uniform color.
-    return select(params.color, in.color, params.use_vertex_color > 0.5);
+    return a * select(params.color, in.color, params.use_vertex_color > 0.5);
 }
