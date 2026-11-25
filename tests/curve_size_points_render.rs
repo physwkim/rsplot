@@ -1,0 +1,159 @@
+//! Curve sizes are silx points: `size / 72 * dpi` with dpi = 96 * pixels_per_point
+//! (GLPlotCurve.py:426, 490, 897), so the same spec spans 1x and 2x as many
+//! framebuffer pixels at pixels_per_point 2. Needs a GPU (real or software).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui::{self, Color32};
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{CurveSpec, ErrorBars, LineStyle, PlotWidget, Symbol, YAxis};
+
+const W: usize = 400;
+const H: usize = 300;
+
+struct Shot {
+    raw: Vec<u8>,
+    ppp: usize,
+    plot: Rc<RefCell<PlotWidget>>,
+}
+
+impl Shot {
+    /// Red coverage (0..1) of the framebuffer pixel at `(x, y)`.
+    fn cov(&self, x: usize, y: usize) -> f32 {
+        let i = (y * W * self.ppp + x) * 4;
+        (f32::from(self.raw[i]) - f32::from(self.raw[i + 1])) / 255.0
+    }
+    /// Framebuffer position of a data point.
+    fn at(&self, x: f64, y: f64) -> (f32, f32) {
+        let p = self.plot.borrow().data_to_pixel(x, y, YAxis::Left).unwrap();
+        (p.x * self.ppp as f32, p.y * self.ppp as f32)
+    }
+    /// Coverage summed down the column `x`, over `±reach` framebuffer rows of `cy`.
+    fn column_sum(&self, x: usize, cy: usize, reach: usize) -> f32 {
+        (cy - reach..=cy + reach).map(|y| self.cov(x, y)).sum()
+    }
+    /// Coverage summed along row `y`, over `±reach` framebuffer columns of `cx`.
+    fn row_sum(&self, y: usize, cx: usize, reach: usize) -> f32 {
+        (cx - reach..=cx + reach).map(|x| self.cov(x, y)).sum()
+    }
+}
+
+fn shot(ppp: usize, build: impl FnOnce(&mut PlotWidget)) -> Shot {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    build(&mut plot);
+    plot.set_show_colorbar(false);
+    plot.set_auto_reset_zoom(false);
+    plot.set_graph_x_limits(0.0, 1.0);
+    plot.set_graph_y_limits(0.0, 1.0, YAxis::Left);
+    let app = Rc::new(RefCell::new(plot));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(ppp as f32)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui);
+        });
+    harness.step();
+    harness.step();
+    let raw = harness.render().expect("headless wgpu render").into_raw();
+    Shot {
+        raw,
+        ppp,
+        plot: app,
+    }
+}
+
+#[test]
+fn line_width_is_points_scaled_by_pixels_per_point() {
+    for ppp in [1, 2] {
+        let s = shot(ppp, |p| {
+            let mut c = CurveSpec::new(&[0.1, 0.9], &[0.5, 0.5], Color32::RED);
+            c.line_width = 3.0;
+            p.add_curve_spec(c);
+        });
+        let (cx, cy) = s.at(0.5, 0.5);
+        let sum = s.column_sum(cx as usize, cy as usize, 20);
+        let want = 4.0 * ppp as f32; // 3 pt = 4 logical px
+        assert!(
+            (sum - want).abs() < 0.3,
+            "ppp {ppp}: width {sum}, want {want}"
+        );
+    }
+}
+
+#[test]
+fn marker_size_is_points_scaled_by_pixels_per_point() {
+    for ppp in [1, 2] {
+        let s = shot(ppp, |p| {
+            let mut c = CurveSpec::new(&[0.5], &[0.5], Color32::RED);
+            c.line_style = LineStyle::None;
+            c.symbol = Some(Symbol::Square);
+            c.symbol_size = 6.0;
+            p.add_curve_spec(c);
+        });
+        let (cx, cy) = s.at(0.5, 0.5);
+        let sum = s.row_sum(cy as usize, cx as usize, 20);
+        let want = 8.0 * ppp as f32; // 6 pt = 8 logical px
+        assert!(
+            (sum - want).abs() < 1.5,
+            "ppp {ppp}: marker {sum}, want {want}"
+        );
+    }
+}
+
+#[test]
+fn errorbar_width_and_caps_are_points_scaled_by_pixels_per_point() {
+    for ppp in [1, 2] {
+        let s = shot(ppp, |p| {
+            let mut c = CurveSpec::new(&[0.5], &[0.5], Color32::RED);
+            c.line_style = LineStyle::None;
+            c.y_error = Some(ErrorBars::Symmetric(0.2));
+            p.add_curve_spec(c);
+        });
+        let (cx, cy) = s.at(0.5, 0.5);
+        // Bar: 1 pt = 1.33 logical px wide.
+        let bar = s.row_sum(cy as usize, cx as usize, 20);
+        let want_bar = 4.0 / 3.0 * ppp as f32;
+        assert!(
+            (bar - want_bar).abs() < 0.7,
+            "ppp {ppp}: bar {bar}, want {want_bar}"
+        );
+        // Cap: a 7 pt marker, odd-rounded in framebuffer px (9 at 1x, 19 at 2x).
+        let (_, top) = s.at(0.5, 0.7);
+        let cap = (0..=3)
+            .map(|d| s.row_sum(top as usize + d - 1, cx as usize, 30))
+            .fold(0.0_f32, f32::max);
+        let want_cap = if ppp == 1 { 9.0 } else { 19.0 };
+        assert!(
+            (cap - want_cap).abs() < 1.5,
+            "ppp {ppp}: cap {cap}, want {want_cap}"
+        );
+    }
+}
+
+#[test]
+fn dash_pattern_scales_with_width_in_points() {
+    for ppp in [1, 2] {
+        let s = shot(ppp, |p| {
+            let mut c = CurveSpec::new(&[0.1, 0.9], &[0.5, 0.5], Color32::RED);
+            c.line_width = 3.0;
+            c.line_style = LineStyle::Dashed;
+            p.add_curve_spec(c);
+        });
+        let (x0, cy) = s.at(0.1, 0.5);
+        // First "on" span, from the line start: 5 dash units of 3 pt = 4 logical px.
+        let (x, y) = (x0 as usize + 1, cy as usize);
+        let on = (x..).take_while(|&c| s.cov(c, y) > 0.5).count() as f32 + 1.0;
+        let want = 20.0 * ppp as f32;
+        assert!(
+            (on - want).abs() < 2.0 * ppp as f32,
+            "ppp {ppp}: on {on}, want {want}"
+        );
+    }
+}

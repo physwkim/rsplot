@@ -230,7 +230,7 @@ impl WgpuResources {
                     _ => (ortho_left, axis_log_left),
                 },
             };
-            curve.write_uniforms(queue, ortho, axis_log, viewport_px);
+            curve.write_uniforms(queue, ortho, axis_log, viewport_px, 1.0);
         }
 
         let mut encoder =
@@ -1501,7 +1501,7 @@ impl egui_wgpu::CallbackTrait for CurveCallback {
         &self,
         _device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        screen_descriptor: &egui_wgpu::ScreenDescriptor,
         _egui_encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
@@ -1517,7 +1517,13 @@ impl egui_wgpu::CallbackTrait for CurveCallback {
                 curve.ensure_decimated(queue, x_min, x_max, self.decimate_columns);
                 let (ortho, axis_log) = self.matrices_for(curve.y_axis);
                 curve.ensure_arclen(queue, ortho, axis_log, self.viewport_px);
-                curve.write_uniforms(queue, ortho, axis_log, self.viewport_px);
+                curve.write_uniforms(
+                    queue,
+                    ortho,
+                    axis_log,
+                    self.viewport_px,
+                    screen_descriptor.pixels_per_point,
+                );
             }
         }
         Vec::new()

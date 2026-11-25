@@ -1,6 +1,6 @@
 //! A solid curve's edge falls off over 1 px linearly, as silx's GL_LINE_SMOOTH
 //! does, so a column through a horizontal line sums to exactly its width in
-//! pixels (a wider ramp would add its extra feather to the sum). Needs a GPU.
+//! pixels (points at 96 dpi) (a wider ramp would add its extra feather to the sum). Needs a GPU.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -58,9 +58,10 @@ fn line_edge_is_a_one_pixel_linear_ramp() {
     for width in [2.0_f32, 3.0] {
         for y in [0.5, 0.503, 0.507, 0.51] {
             let sum = column_coverage(width, y);
+            let want = width * 4.0 / 3.0; // points at 96 dpi
             assert!(
-                (sum - width).abs() < 0.2,
-                "width {width} at y {y}: column coverage {sum}"
+                (sum - want).abs() < 0.2,
+                "width {width} pt at y {y}: column coverage {sum}, want {want}"
             );
         }
     }

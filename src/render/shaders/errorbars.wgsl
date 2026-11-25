@@ -2,9 +2,9 @@
 // fixed-pixel-width line segments.
 //
 // Each segment is two consecutive `segs` entries; an entry `vec4(anchor_x,
-// anchor_y, offset_px_x, offset_px_y)` is a data anchor plus a pixel-space
-// offset. The anchor is mapped through the shared data->NDC ortho matrix to
-// pixel space, then the pixel offset is added, so the caps keep a constant
+// anchor_y, cap_x, cap_y)` is a data anchor plus a unit cap direction. The
+// anchor is mapped through the shared data->NDC ortho matrix to pixel space,
+// then `cap * cap_half_px` is added, so the caps keep a constant
 // pixel size at any zoom. A non-instanced draw of 6 * (segment count) vertices
 // builds two triangles per segment, exactly like the line (doc/design.md §13 B1).
 
@@ -14,6 +14,7 @@ struct Params {
     axis_log: vec2<f32>,     // 1.0 if that axis is log10, else 0.0
     viewport_px: vec2<f32>,  // data-area size in physical pixels
     half_width_px: f32,      // half the error-bar line width, in physical pixels
+    cap_half_px: f32,        // half the end-cap length, in physical pixels
 };
 
 @group(0) @binding(0) var<storage, read> params: Params;
@@ -38,9 +39,9 @@ fn to_ndc(p: vec2<f32>) -> vec2<f32> {
 }
 
 // Pixel-space position of one segment endpoint: the data anchor mapped to pixels
-// plus the endpoint's pixel offset (so caps keep a constant pixel size).
+// plus the endpoint's cap offset (so caps keep a constant pixel size).
 fn endpoint_px(e: vec4<f32>, half_vp: vec2<f32>) -> vec2<f32> {
-    return to_ndc(e.xy) * half_vp + e.zw;
+    return to_ndc(e.xy) * half_vp + e.zw * params.cap_half_px;
 }
 
 @vertex
