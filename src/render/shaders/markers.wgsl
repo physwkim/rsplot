@@ -71,7 +71,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
     var out: VsOut;
     out.pos = vec4<f32>(pos_px / half_vp, 0.0, 1.0);
-    out.uv = corner;
+    // silx's symbol shaders read `gl_PointCoord`, whose y grows downward; the
+    // clip-space corner's y grows upward, so flip it. Every asymmetric glyph
+    // below (ticks, carets, heart, triangle) is written in that y-down frame.
+    out.uv = vec2<f32>(corner.x, -corner.y);
     out.color = vcolors[ci];
     return out;
 }
@@ -105,9 +108,9 @@ fn inside(uv: vec2<f32>) -> bool {
             return abs(uv.x) <= th || abs(uv.y) <= th;
         }
         case 4u: { // upward triangle
-            let a = vec2<f32>(0.0, 1.0);
-            let b = vec2<f32>(-0.866, -0.5);
-            let c = vec2<f32>(0.866, -0.5);
+            let a = vec2<f32>(0.0, -1.0);
+            let b = vec2<f32>(-0.866, 0.5);
+            let c = vec2<f32>(0.866, 0.5);
             let e1 = edge(uv, a, b);
             let e2 = edge(uv, b, c);
             let e3 = edge(uv, c, a);
