@@ -511,7 +511,7 @@ static JET_SEGMENTS: Segments = Segments {
     ],
 };
 
-/// matplotlib `hsv` segment data (`matplotlib._cm._hsv_data`): the full-saturation
+/// matplotlib 3.11 `hsv` segment data (`matplotlib._cm._hsv_data`; the older table differs): the full-saturation
 /// hue wheel, red → yellow → green → cyan → blue → magenta → red.
 static HSV_SEGMENTS: Segments = Segments {
     red: &[
@@ -530,21 +530,19 @@ static HSV_SEGMENTS: Segments = Segments {
         seg(0.0, 0.0),
         seg(0.158730, 0.937500),
         seg(0.174603, 1.0),
-        seg(0.682540, 1.0),
-        seg(0.698413, 0.937500),
-        seg(0.841270, 0.031250),
-        seg(0.857143, 0.0),
+        seg(0.507937, 1.0),
+        seg(0.666667, 0.062500),
+        seg(0.682540, 0.0),
         seg(1.0, 0.0),
     ],
     blue: &[
         seg(0.0, 0.0),
         seg(0.333333, 0.0),
-        seg(0.349206, 0.031250),
-        seg(0.507937, 0.968750),
-        seg(0.523810, 1.0),
+        seg(0.349206, 0.062500),
+        seg(0.507937, 1.0),
         seg(0.841270, 1.0),
-        seg(0.857143, 0.968750),
-        seg(1.0, 0.062500),
+        seg(0.857143, 0.937500),
+        seg(1.0, 0.093750),
     ],
 };
 
@@ -1388,6 +1386,69 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    /// Every silx name rsplot carries must equal the 256x4 table silx draws with
+    /// (`colors._getColormap(name)`), byte for byte. Fixtures dumped from silx.
+    #[test]
+    fn luts_match_silx_byte_for_byte() {
+        let cases: [(ColormapName, &[u8]); 12] = [
+            (
+                ColormapName::Gray,
+                include_bytes!("../../tests/fixtures/silx_luts/gray.bin"),
+            ),
+            (
+                ColormapName::Red,
+                include_bytes!("../../tests/fixtures/silx_luts/red.bin"),
+            ),
+            (
+                ColormapName::Green,
+                include_bytes!("../../tests/fixtures/silx_luts/green.bin"),
+            ),
+            (
+                ColormapName::Blue,
+                include_bytes!("../../tests/fixtures/silx_luts/blue.bin"),
+            ),
+            (
+                ColormapName::Temperature,
+                include_bytes!("../../tests/fixtures/silx_luts/temperature.bin"),
+            ),
+            (
+                ColormapName::Jet,
+                include_bytes!("../../tests/fixtures/silx_luts/jet.bin"),
+            ),
+            (
+                ColormapName::Hsv,
+                include_bytes!("../../tests/fixtures/silx_luts/hsv.bin"),
+            ),
+            (
+                ColormapName::Viridis,
+                include_bytes!("../../tests/fixtures/silx_luts/viridis.bin"),
+            ),
+            (
+                ColormapName::Cividis,
+                include_bytes!("../../tests/fixtures/silx_luts/cividis.bin"),
+            ),
+            (
+                ColormapName::Magma,
+                include_bytes!("../../tests/fixtures/silx_luts/magma.bin"),
+            ),
+            (
+                ColormapName::Inferno,
+                include_bytes!("../../tests/fixtures/silx_luts/inferno.bin"),
+            ),
+            (
+                ColormapName::Plasma,
+                include_bytes!("../../tests/fixtures/silx_luts/plasma.bin"),
+            ),
+        ];
+        for (name, bytes) in cases {
+            let lut = name.build_lut();
+            let diff: Vec<usize> = (0..256)
+                .filter(|&i| lut[i] != bytes[4 * i..4 * i + 4])
+                .collect();
+            assert!(diff.is_empty(), "{name:?} differs at {diff:?}");
+        }
+    }
+
     /// Entries of silx's resource LUTs (`colormaps/<name>.npy` quantised with
     /// `clip(x*256, 0, 255)` truncated) at indices where `colorous` differs.
     #[test]
@@ -1852,7 +1913,7 @@ mod tests {
         // matplotlib hsv starts pure red, ends near pure red (wraps the wheel).
         let hsv = Colormap::new(ColormapName::Hsv, 0.0, 1.0).lut;
         assert_eq!(hsv[0], [255, 0, 0, 255]);
-        assert_eq!(hsv[255], [255, 0, 16, 255]); // blue 0.0625 -> 16
+        assert_eq!(hsv[255], [255, 0, 24, 255]); // blue 0.09375 -> 24
     }
 
     // --- Reversed LUT ----------------------------------------------------
