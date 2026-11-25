@@ -11212,7 +11212,10 @@ pub struct CompareImages {
     data_b: Vec<f32>,
     colormap: Colormap,
     composite_handle: Option<ItemHandle>,
-    split: f32,
+    /// Fraction of the width shown as A in [`CompareMode::HalfHalf`] (silx `__vline`).
+    vline_split: f32,
+    /// Fraction of the height shown as A in [`CompareMode::SplitHorizontal`] (silx `__hline`).
+    hline_split: f32,
     mode: CompareMode,
     /// Alignment of A and B on the common display grid (silx `AlignmentMode`).
     alignment: CompareAlignment,
@@ -11273,7 +11276,8 @@ impl CompareImages {
             // pinned colormap to `set_images` to fix the range instead.
             colormap: Colormap::autoscale(ColormapName::Gray),
             composite_handle: None,
-            split: 0.5,
+            vline_split: 0.5,
+            hline_split: 0.5,
             mode: CompareMode::HalfHalf,
             alignment: CompareAlignment::default(),
             dirty: false,
@@ -11426,18 +11430,43 @@ impl CompareImages {
             .unwrap_or(&[])
     }
 
-    /// Current split position in [0, 1] — fraction of the width shown as A.
-    pub fn split(&self) -> f32 {
-        self.split
+    /// Vertical-line position in [0, 1]: the fraction of the width shown as A
+    /// in [`CompareMode::HalfHalf`] (silx `__vline`).
+    pub fn vline_split(&self) -> f32 {
+        self.vline_split
     }
 
-    /// Set the split position.
-    pub fn set_split(&mut self, split: f32) {
+    /// Set the vertical-line position, clamped to [0, 1].
+    pub fn set_vline_split(&mut self, split: f32) {
         let clamped = split.clamp(0.0, 1.0);
-        if (clamped - self.split).abs() > 1e-6 {
-            self.split = clamped;
+        if (clamped - self.vline_split).abs() > 1e-6 {
+            self.vline_split = clamped;
             self.dirty = true;
         }
+    }
+
+    /// Horizontal-line position in [0, 1]: the fraction of the height shown as
+    /// A in [`CompareMode::SplitHorizontal`] (silx `__hline`).
+    pub fn hline_split(&self) -> f32 {
+        self.hline_split
+    }
+
+    /// Set the horizontal-line position, clamped to [0, 1].
+    pub fn set_hline_split(&mut self, split: f32) {
+        let clamped = split.clamp(0.0, 1.0);
+        if (clamped - self.hline_split).abs() > 1e-6 {
+            self.hline_split = clamped;
+            self.dirty = true;
+        }
+    }
+
+    /// Centre both lines on the images (silx `centerLines`).
+    pub fn center_lines(&mut self) {
+        if self.data_a.is_empty() {
+            return;
+        }
+        self.set_vline_split(0.5);
+        self.set_hline_split(0.5);
     }
 
     /// Current visualization mode.
@@ -11465,7 +11494,8 @@ impl CompareImages {
         // to `self` after the row.
         let mut mode = self.mode;
         let mut alignment = self.alignment;
-        let mut split = self.split;
+        let mut vline = self.vline_split;
+        let mut hline = self.hline_split;
         let mut split_changed = false;
         let mut keypoints = self.keypoints_visible;
         let has_data = !self.data_a.is_empty();
@@ -11508,7 +11538,17 @@ impl CompareImages {
             if is_split && has_data {
                 ui.add_space(4.0);
                 if ui
-                    .add(egui::Slider::new(&mut split, 0.0..=1.0).text("split"))
+                    .add(
+                        egui::Slider::new(
+                            if mode == CompareMode::HalfHalf {
+                                &mut vline
+                            } else {
+                                &mut hline
+                            },
+                            0.0..=1.0,
+                        )
+                        .text("split"),
+                    )
                     .changed()
                 {
                     split_changed = true;
@@ -11563,7 +11603,8 @@ impl CompareImages {
             self.dirty = true;
         }
         if split_changed {
-            self.split = split;
+            self.vline_split = vline;
+            self.hline_split = hline;
             self.dirty = true;
         }
         if keypoints != self.keypoints_visible {
@@ -11633,7 +11674,7 @@ impl CompareImages {
     /// [`CompareMode::SplitHorizontal`], none for the other modes (or with no
     /// data). The marker is recreated when its orientation must change and
     /// repositioned to the split fraction every frame the user is *not* dragging
-    /// it, so a programmatic [`Self::set_split`] or the toolbar slider move it too.
+    /// it, so a programmatic [`Self::set_vline_split`] / [`Self::set_hline_split`] or the toolbar slider move it too.
     fn sync_separator(&mut self) {
         let want = if self.data_a.is_empty() {
             None
@@ -11689,15 +11730,15 @@ impl CompareImages {
     /// geometry), so the line lands on the composite's split column/row.
     fn separator_position(&self, horizontal: bool) -> (f64, f64) {
         if horizontal {
-            (0.0, self.split as f64 * self.composite_h as f64)
+            (0.0, self.hline_split as f64 * self.composite_h as f64)
         } else {
-            (self.split as f64 * self.composite_w as f64, 0.0)
+            (self.vline_split as f64 * self.composite_w as f64, 0.0)
         }
     }
 
     /// Fold a separator drag back into `split` (silx `__plotSlot` ->
     /// `__separatorMoved`): the dragged data position divided by the composite
-    /// extent gives the new fraction. [`Self::set_split`] clamps it to `[0, 1]`,
+    /// extent gives the new fraction. [`Self::set_vline_split`] / [`Self::set_hline_split`] clamps it to `[0, 1]`,
     /// so a drag past the image edge collapses to a full-A / full-B view.
     fn read_separator_drag(&mut self, response: &PlotResponse) {
         let Some(sep) = self.separator else { return };
@@ -11707,13 +11748,12 @@ impl CompareImages {
         if (response.marker_moved == Some(sep) || response.marker_drag_finished == Some(sep))
             && let Some((x, y)) = self.inner.marker_position(sep)
         {
-            let (pos, extent) = if self.separator_horizontal {
-                (y, self.composite_h)
-            } else {
-                (x, self.composite_w)
-            };
-            if extent > 0 {
-                self.set_split((pos / extent as f64) as f32);
+            if self.separator_horizontal {
+                if self.composite_h > 0 {
+                    self.set_hline_split((y / self.composite_h as f64) as f32);
+                }
+            } else if self.composite_w > 0 {
+                self.set_vline_split((x / self.composite_w as f64) as f32);
             }
         }
         if response.marker_drag_finished == Some(sep) {
@@ -11883,13 +11923,13 @@ impl CompareImages {
             CompareMode::HalfHalf => {
                 let rgba_a = colormap_to_rgba(cw, &data1, &colormap);
                 let rgba_b = colormap_to_rgba(cw, &data2, &colormap);
-                let split_col = (self.split * cw as f32).round() as usize;
+                let split_col = (self.vline_split * cw as f32).round() as usize;
                 split_composite(&rgba_a, &rgba_b, w, h, split_col, false)
             }
             CompareMode::SplitHorizontal => {
                 let rgba_a = colormap_to_rgba(cw, &data1, &colormap);
                 let rgba_b = colormap_to_rgba(cw, &data2, &colormap);
-                let split_row = (self.split * ch as f32).round() as usize;
+                let split_row = (self.hline_split * ch as f32).round() as usize;
                 split_composite(&rgba_a, &rgba_b, w, h, split_row, true)
             }
             CompareMode::Subtract => data1
