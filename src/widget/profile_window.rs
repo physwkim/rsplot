@@ -790,6 +790,29 @@ impl ProfileWindow {
         self.set_curves(vec![ProfileCurve { label, color, x, y }]);
     }
 
+    /// Display several precomputed curves `(legend, colour, x, y)` under one
+    /// title and pair of axis labels (silx `ProfileWindow._setRgbaProfile`).
+    pub fn set_profile_curves(
+        &mut self,
+        curves: Vec<(&'static str, Color32, Vec<f64>, Vec<f64>)>,
+        labels: &ProfileLabels,
+    ) {
+        if curves.first().is_none_or(|c| c.2.is_empty()) {
+            return;
+        }
+        self.source = None;
+        self.plot.set_graph_title(labels.title.clone());
+        self.plot.set_graph_x_label(labels.x_label.clone());
+        self.plot
+            .set_graph_y_label(labels.y_label.clone(), YAxis::Left);
+        self.set_curves(
+            curves
+                .into_iter()
+                .map(|(label, color, x, y)| ProfileCurve { label, color, x, y })
+                .collect(),
+        );
+    }
+
     /// Push `curves` into the backing [`Plot1D`] and auto-scale, the shared body
     /// of [`Self::update_profile`] and [`Self::set_profile_curve`]. An empty list
     /// leaves the current profile untouched (so a no-op extraction does not blank

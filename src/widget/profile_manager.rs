@@ -116,6 +116,63 @@ pub struct ImageItem {
     pub origin: (f64, f64),
     /// Plot size of a pixel `(sx, sy)`.
     pub scale: (f64, f64),
+    /// The colour channels of an RGB(A) image, whose `data` is then its
+    /// intensity (silx `ImageRgba`).
+    pub rgba: Option<RgbaChannels>,
+}
+
+/// The channels of an RGB(A) image, row-major like [`ImageItem::data`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RgbaChannels {
+    /// Red.
+    pub r: Vec<f32>,
+    /// Green.
+    pub g: Vec<f32>,
+    /// Blue.
+    pub b: Vec<f32>,
+    /// Alpha, absent for an RGB image.
+    pub a: Option<Vec<f32>>,
+}
+
+impl ImageItem {
+    /// An RGB(A) image from interleaved 8-bit `pixels` (`channels` 3 or 4).
+    /// `data` is silx `ImageRgba._getValueData`: ITU-R BT.601 intensity scaled
+    /// by alpha (an RGB image counts as opaque).
+    pub fn from_rgba(
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        channels: usize,
+        origin: (f64, f64),
+        scale: (f64, f64),
+    ) -> Option<Self> {
+        let n = width as usize * height as usize;
+        if !(channels == 3 || channels == 4) || pixels.len() != n * channels {
+            return None;
+        }
+        let plane = |c: usize| -> Vec<f32> {
+            pixels
+                .chunks_exact(channels)
+                .map(|p| f32::from(p[c]))
+                .collect()
+        };
+        let (r, g, b) = (plane(0), plane(1), plane(2));
+        let a = (channels == 4).then(|| plane(3));
+        let data = (0..n)
+            .map(|i| {
+                let intensity = r[i] * 0.299 + g[i] * 0.587 + b[i] * 0.114;
+                intensity * (a.as_ref().map_or(255.0, |a| a[i]) / 255.0)
+            })
+            .collect();
+        Some(Self {
+            width,
+            height,
+            data,
+            origin,
+            scale,
+            rgba: Some(RgbaChannels { r, g, b, a }),
+        })
+    }
 }
 
 /// An image-stack item to profile (silx `items.ImageStack`).
@@ -200,6 +257,24 @@ pub enum ProfileData {
     Curve(CurveProfile),
     /// Drawn as an image (silx `ImageProfileData`, a stack's 2D profile).
     Image(ImageProfile),
+    /// Intensity and colour channels of an RGB(A) image (silx
+    /// `RgbaProfileData`).
+    Rgba(RgbaProfile),
+}
+
+/// A profile of an RGB(A) image: the intensity curve plus one per channel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RgbaProfile {
+    /// The intensity profile, with the title and labels.
+    pub curve: CurveProfile,
+    /// Red channel profile.
+    pub r: Vec<f64>,
+    /// Green channel profile.
+    pub g: Vec<f64>,
+    /// Blue channel profile.
+    pub b: Vec<f64>,
+    /// Alpha channel profile, absent for an RGB image.
+    pub a: Option<Vec<f64>>,
 }
 
 /// A profile of every frame of a stack, drawn as an image.
@@ -288,6 +363,36 @@ impl ProfileRoi {
     /// silx `_DefaultImageProfileRoiMixIn.computeProfile` /
     /// `ProfileImageDirectedLineROI.computeProfile`.
     pub fn compute_image(&self, img: &ImageItem, labels: &AxisLabels) -> Option<ProfileData> {
+        let Some(ProfileData::Curve(curve)) = self.compute_image_data(img, labels) else {
+            return None;
+        };
+        let Some(ch) = &img.rgba else {
+            return Some(ProfileData::Curve(curve));
+        };
+        let channel = |data: &Vec<f32>| {
+            let plane = ImageItem {
+                data: data.clone(),
+                rgba: None,
+                ..img.clone()
+            };
+            match self.compute_image_data(&plane, labels) {
+                Some(ProfileData::Curve(c)) => Some(c.profile),
+                _ => None,
+            }
+        };
+        Some(ProfileData::Rgba(RgbaProfile {
+            r: channel(&ch.r)?,
+            g: channel(&ch.g)?,
+            b: channel(&ch.b)?,
+            a: match &ch.a {
+                Some(a) => Some(channel(a)?),
+                None => None,
+            },
+            curve,
+        }))
+    }
+
+    fn compute_image_data(&self, img: &ImageItem, labels: &AxisLabels) -> Option<ProfileData> {
         let ProfileParams {
             method, line_width, ..
         } = self.params;
@@ -568,6 +673,7 @@ impl StackItem {
             data,
             origin: self.origin,
             scale: self.scale,
+            rgba: None,
         })
     }
 }
@@ -1075,6 +1181,7 @@ pub fn wanted_windows(
             let kind = match manager.profile(id)? {
                 ProfileData::Curve(_) => WindowKind::Curve,
                 ProfileData::Image(_) => WindowKind::Image,
+                ProfileData::Rgba(_) => WindowKind::Curve,
             };
             Some((id, kind))
         })
@@ -1176,6 +1283,31 @@ impl ProfileWindows {
                         y_label: c.y_label.clone(),
                     },
                 ),
+                (Some(RoiWindow::Curve(w)), Some(ProfileData::Rgba(r))) => {
+                    let c = &r.curve;
+                    let mut curves = vec![
+                        (
+                            "level",
+                            egui::Color32::BLACK,
+                            c.coords.clone(),
+                            c.profile.clone(),
+                        ),
+                        ("red", egui::Color32::RED, c.coords.clone(), r.r.clone()),
+                        ("green", egui::Color32::GREEN, c.coords.clone(), r.g.clone()),
+                        ("blue", egui::Color32::BLUE, c.coords.clone(), r.b.clone()),
+                    ];
+                    if let Some(a) = &r.a {
+                        curves.push(("alpha", egui::Color32::GRAY, c.coords.clone(), a.clone()));
+                    }
+                    w.set_profile_curves(
+                        curves,
+                        &ProfileLabels {
+                            title: c.title.clone(),
+                            x_label: c.x_label.clone(),
+                            y_label: c.y_label.clone(),
+                        },
+                    );
+                }
                 (Some(RoiWindow::Image(w)), Some(ProfileData::Image(i))) => {
                     w.set_profile(
                         &StackProfile {
@@ -1268,6 +1400,7 @@ mod tests {
                 i.profile,
                 Some(i.shape),
             ),
+            Some(ProfileData::Rgba(_)) => panic!("unexpected rgba profile"),
             None => panic!("no profile"),
         };
         assert_eq!(shape, exp.shape);
@@ -1287,6 +1420,7 @@ mod tests {
                 .collect(),
             origin: (10.0, 20.0),
             scale: (2.0, 3.0),
+            rgba: None,
         }
     }
 
@@ -2157,6 +2291,217 @@ mod tests {
             ManagedGeometry::Position(29.0),
         );
         assert!(m.is_incompatible(st) && m.profile(st).is_none());
+    }
+
+    const RGBA_H: RgbaExp = RgbaExp {
+        title: "Rows = [26, 31]; width = 2",
+        x_label: "Columns",
+        y_label: "Mean",
+        coords: &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0],
+        profile: &[
+            16.905324935913086,
+            24.992597579956055,
+            34.405364990234375,
+            45.14361572265625,
+            57.207366943359375,
+            70.59660339355469,
+        ],
+        r: &[17.5, 30.5, 43.5, 56.5, 69.5, 82.5],
+        g: &[46.5, 59.5, 72.5, 85.5, 98.5, 111.5],
+        b: &[75.5, 88.5, 101.5, 114.5, 127.5, 140.5],
+        a: Some(&[104.5, 117.5, 130.5, 143.5, 156.5, 169.5]),
+    };
+    const RGBA_LINE: RgbaExp = RgbaExp {
+        title: "Rows = 1 * Columns +11; width = 1",
+        x_label: "Columns",
+        y_label: "Sum",
+        coords: &[
+            11.0,
+            12.428571701049805,
+            13.857142448425293,
+            15.285714149475098,
+            16.714284896850586,
+            18.14285659790039,
+            19.571428298950195,
+            21.0,
+        ],
+        profile: &[
+            8.601905822753906,
+            14.969465255737305,
+            22.436368942260742,
+            31.0941219329834,
+            41.02228546142578,
+            52.34894561767578,
+            64.73834991455078,
+            78.35520935058594,
+        ],
+        r: &[
+            1.1666667461395264,
+            13.785715103149414,
+            26.404762268066406,
+            39.02381134033203,
+            51.642860412597656,
+            64.26190948486328,
+            76.8809585571289,
+            89.5,
+        ],
+        g: &[
+            30.16666603088379,
+            42.78571319580078,
+            55.404762268066406,
+            68.0238037109375,
+            80.64285278320312,
+            93.26190948486328,
+            105.88094329833984,
+            118.5,
+        ],
+        b: &[
+            59.166664123535156,
+            71.78571319580078,
+            84.4047622680664,
+            97.0238037109375,
+            109.64285278320312,
+            122.26190948486328,
+            134.88096618652344,
+            147.5,
+        ],
+        a: Some(&[
+            88.16666412353516,
+            100.78571319580078,
+            113.4047622680664,
+            126.0238037109375,
+            138.64285278320312,
+            151.2619171142578,
+            163.88096618652344,
+            176.5,
+        ]),
+    };
+    const RGB_H: RgbaExp = RgbaExp {
+        title: "Rows = [26, 31]; width = 2",
+        x_label: "Columns",
+        y_label: "Mean",
+        coords: &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0],
+        profile: &[
+            41.13500213623047,
+            54.1349983215332,
+            67.13500213623047,
+            80.13499450683594,
+            93.13500213623047,
+            106.13499450683594,
+        ],
+        r: &[17.5, 30.5, 43.5, 56.5, 69.5, 82.5],
+        g: &[46.5, 59.5, 72.5, 85.5, 98.5, 111.5],
+        b: &[75.5, 88.5, 101.5, 114.5, 127.5, 140.5],
+        a: None,
+    };
+    const RGB_LINE: RgbaExp = RgbaExp {
+        title: "Rows = 1 * Columns +11; width = 1",
+        x_label: "Columns",
+        y_label: "Sum",
+        coords: &[
+            11.0,
+            12.428571701049805,
+            13.857142448425293,
+            15.285714149475098,
+            16.714284896850586,
+            18.14285659790039,
+            19.571428298950195,
+            21.0,
+        ],
+        profile: &[
+            24.801666259765625,
+            37.42071533203125,
+            50.03976821899414,
+            62.658809661865234,
+            75.27786254882812,
+            87.89691162109375,
+            100.51596069335938,
+            113.13499450683594,
+        ],
+        r: &[
+            1.1666667461395264,
+            13.785715103149414,
+            26.404762268066406,
+            39.02381134033203,
+            51.642860412597656,
+            64.26190948486328,
+            76.8809585571289,
+            89.5,
+        ],
+        g: &[
+            30.16666603088379,
+            42.78571319580078,
+            55.404762268066406,
+            68.0238037109375,
+            80.64285278320312,
+            93.26190948486328,
+            105.88094329833984,
+            118.5,
+        ],
+        b: &[
+            59.166664123535156,
+            71.78571319580078,
+            84.4047622680664,
+            97.0238037109375,
+            109.64285278320312,
+            122.26190948486328,
+            134.88096618652344,
+            147.5,
+        ],
+        a: None,
+    };
+
+    struct RgbaExp {
+        title: &'static str,
+        x_label: &'static str,
+        y_label: &'static str,
+        coords: &'static [f64],
+        profile: &'static [f64],
+        r: &'static [f64],
+        g: &'static [f64],
+        b: &'static [f64],
+        a: Option<&'static [f64]>,
+    }
+
+    fn rgba_image(channels: usize) -> ImageItem {
+        let px: Vec<u8> = (0..5)
+            .flat_map(|i| {
+                (0..6).flat_map(move |j| {
+                    (0..channels).map(move |c| ((i * 7 + j * 13 + c * 29) % 256) as u8)
+                })
+            })
+            .collect();
+        ImageItem::from_rgba(6, 5, &px, channels, (10.0, 20.0), (2.0, 3.0)).unwrap()
+    }
+
+    fn check_rgba(got: Option<ProfileData>, exp: &RgbaExp) {
+        let Some(ProfileData::Rgba(r)) = got else {
+            panic!("no rgba profile");
+        };
+        assert_eq!(r.curve.title, exp.title);
+        assert_eq!(r.curve.x_label, exp.x_label);
+        assert_eq!(r.curve.y_label, exp.y_label);
+        close(&r.curve.coords, exp.coords, "coords");
+        close(&r.curve.profile, exp.profile, "luminosity");
+        close(&r.r, exp.r, "r");
+        close(&r.g, exp.g, "g");
+        close(&r.b, exp.b, "b");
+        match (&r.a, exp.a) {
+            (Some(a), Some(e)) => close(a, e, "a"),
+            (None, None) => {}
+            _ => panic!("alpha presence differs from silx"),
+        }
+    }
+
+    #[test]
+    fn rgba_image_profiles_have_luminosity_and_channels_as_silx() {
+        let (rgba, rgb) = (rgba_image(4), rgba_image(3));
+        let h = roi(ImageHLine, ProfileGeometry::Position(31.0), 2, Mean);
+        let line = roi(ImageLine, seg((11.0, 22.0), (21.0, 32.0)), 1, Sum);
+        check_rgba(h.compute_image(&rgba, &labels()), &RGBA_H);
+        check_rgba(line.compute_image(&rgba, &labels()), &RGBA_LINE);
+        check_rgba(h.compute_image(&rgb, &labels()), &RGB_H);
+        check_rgba(line.compute_image(&rgb, &labels()), &RGB_LINE);
     }
 
     #[test]
