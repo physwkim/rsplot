@@ -304,7 +304,7 @@ pub fn format_coord(coord: ComCoord) -> String {
 /// exponential switching (decimal exponent `<= -4` or `> 16`). This is what
 /// `str(tuple)` prints for each coordinate component (statshandler.py:84);
 /// `nan`, `inf`, `-inf` use CPython's spellings.
-fn python_repr_float(v: f64) -> String {
+pub(crate) fn python_repr_float(v: f64) -> String {
     if v.is_nan() {
         return "nan".to_owned();
     }

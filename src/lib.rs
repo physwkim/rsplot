@@ -129,7 +129,7 @@ pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zo
 pub use crate::widget::alpha_slider::{
     ActiveImageAlphaSlider, AlphaSlider, AlphaSliderOrientation, NamedItemAlphaSlider,
 };
-pub use crate::widget::colorbar::{ColorBarOrientation, ColorBarWidget};
+pub use crate::widget::colorbar::{ColorBarOrientation, ColorBarWidget, TickDisplay};
 pub use crate::widget::colormap_dialog::ColormapDialog;
 pub use crate::widget::complex_image_view::{ComplexImageView, ComplexMode};
 pub use crate::widget::curves_roi_widget::{CurveRoiRow, CurvesRoiAction, CurvesRoiWidget};
