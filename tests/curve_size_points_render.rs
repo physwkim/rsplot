@@ -147,12 +147,12 @@ fn dash_pattern_scales_with_width_in_points() {
             p.add_curve_spec(c);
         });
         let (x0, cy) = s.at(0.1, 0.5);
-        // First "on" span, from the line start: 5 dash units of 3 pt = 4 logical px.
+        // First "on" span, from the line start: silx's 3.7 dash units of 3 pt = 4 logical px.
         let (x, y) = (x0 as usize + 1, cy as usize);
         let on = (x..).take_while(|&c| s.cov(c, y) > 0.5).count() as f32 + 1.0;
-        let want = 20.0 * ppp as f32;
+        let want = 14.8 * ppp as f32;
         assert!(
-            (on - want).abs() < 2.0 * ppp as f32,
+            (on - want).abs() < 1.5 * ppp as f32,
             "ppp {ppp}: on {on}, want {want}"
         );
     }

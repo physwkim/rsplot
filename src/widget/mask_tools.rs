@@ -7,7 +7,9 @@ use crate::widget::high_level::Plot2D;
 use crate::widget::interaction::{
     DrawEvent, DrawMode, DrawParams, DrawState, FillMode, SelectionStyle,
 };
-use crate::widget::plot_widget::{PlotResponse, feed_draw_state, paint_draw_preview};
+use crate::widget::plot_widget::{
+    PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
+};
 
 /// Drawing tools mirroring silx `_BaseMaskToolsWidget` draw modes
 /// (rectangle, ellipse, polygon, pencil/eraser).
@@ -1011,12 +1013,10 @@ impl MaskToolsWidget {
             egui::Order::Foreground,
             egui::Id::new("mask-brush-preview"),
         ));
-        painter.with_clip_rect(area).add(egui::Shape::dashed_line(
-            &outline,
-            egui::Stroke::new(1.5_f32, self.color),
-            6.0,
-            4.0,
-        ));
+        let painter = painter.with_clip_rect(area);
+        for shape in preview_outline_shapes(&outline, self.color) {
+            painter.add(shape);
+        }
     }
 
     /// Paint the in-progress shape-draw rubber band (rectangle / ellipse /

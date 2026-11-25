@@ -767,12 +767,26 @@ fn draw_selection_polygon(
     }
 
     // Dashed outline (silx linestyle="--").
-    let stroke = Stroke::new(1.5_f32, style.color);
     let mut outline = pix.to_vec();
     if closed && outline.len() >= 2 {
         outline.push(outline[0]);
     }
-    painter.add(egui::Shape::dashed_line(&outline, stroke, 6.0, 4.0));
+    for shape in preview_outline_shapes(&outline, style.color) {
+        painter.add(shape);
+    }
+}
+
+/// The dashed outline silx draws for selection-area and brush previews:
+/// `linestyle="--"`, `linewidth=1` (`PlotInteraction.py:120-130`,
+/// `PlotWidget.addShape` defaults, `:1715-1716`), so the pattern is
+/// [`crate::core::items::LineStyle::Dashed`] at one point of width.
+pub(crate) fn preview_outline_shapes(path: &[Pos2], color: egui::Color32) -> Vec<egui::Shape> {
+    let width = crate::core::items::points_to_px(1.0);
+    let stroke = Stroke::new(width, color);
+    let (dashes, gaps, offset) = crate::core::items::LineStyle::Dashed
+        .painter_dashes(width)
+        .expect("Dashed is a dashed style");
+    egui::Shape::dashed_line_with_offset(path, stroke, &dashes, &gaps, offset)
 }
 
 /// Paint silx's polygon "first_point" close target: an unfilled dashed box of
@@ -1665,6 +1679,29 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: Option<(f64, f64)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_outline_is_silx_dashed_at_one_point_width() {
+        use crate::core::items::points_to_px;
+        let path = [egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0)];
+        let shapes = super::preview_outline_shapes(&path, egui::Color32::RED);
+        let u = points_to_px(1.0);
+        let egui::Shape::LineSegment { points, stroke } = &shapes[0] else {
+            panic!("first dash: {:?}", shapes[0]);
+        };
+        assert!((stroke.width - u).abs() < 1e-4, "width {}", stroke.width);
+        let on = points[1].x - points[0].x;
+        assert!((on - 3.7 * u).abs() < 1e-3, "on {on}, want {}", 3.7 * u);
+        let next = match &shapes[1] {
+            egui::Shape::LineSegment { points, .. } => points[0].x,
+            s => panic!("{s:?}"),
+        };
+        assert!(
+            (next - points[1].x - 1.6 * u).abs() < 1e-3,
+            "gap {}",
+            next - points[1].x
+        );
+    }
+
     use super::*;
     use crate::core::plot::Plot;
     use crate::test_util::HeadlessRun;

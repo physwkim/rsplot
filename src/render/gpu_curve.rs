@@ -107,36 +107,14 @@ impl LineStyle {
     /// encode up to two on/off pairs: a fragment at phase `p` is "on" when
     /// `p < cum[0]` or `cum[1] <= p < cum[2]`; `cum[3]` is the period.
     fn dash_spec(&self, unit_px: f32) -> Option<([f32; 4], f32)> {
-        // Predefined patterns scale with the line width (silx GLPlotCurve.py:426).
-        let u = unit_px;
-        let from_intervals = |intervals: [f32; 4], offset: f32| -> Option<([f32; 4], f32)> {
-            let cum = [
-                intervals[0],
-                intervals[0] + intervals[1],
-                intervals[0] + intervals[1] + intervals[2],
-                intervals[0] + intervals[1] + intervals[2] + intervals[3],
-            ];
-            // A zero (or negative) period would make the modulo ill-defined;
-            // treat it as solid.
-            if cum[3] > 0.0 {
-                Some((cum, offset))
-            } else {
-                None
-            }
-        };
-        match self {
-            LineStyle::None | LineStyle::Solid => None,
-            // on, off
-            LineStyle::Dashed => from_intervals([5.0 * u, 4.0 * u, 0.0, 0.0], 0.0),
-            // dot, gap, dot, gap (single dot per period via the empty 2nd pair)
-            LineStyle::Dotted => from_intervals([1.5 * u, 2.5 * u, 0.0, 0.0], 0.0),
-            // dash, gap, dot, gap
-            LineStyle::DashDot => from_intervals([6.0 * u, 3.0 * u, 1.5 * u, 3.0 * u], 0.0),
-            LineStyle::Custom { offset, pattern } => {
-                let g = |i: usize| pattern.get(i).copied().unwrap_or(0.0);
-                from_intervals([g(0), g(1), g(2), g(3)], *offset)
-            }
-        }
+        let (offset, p) = self.dash_lengths(unit_px)?;
+        let cum = [
+            p[0],
+            p[0] + p[1],
+            p[0] + p[1] + p[2],
+            p[0] + p[1] + p[2] + p[3],
+        ];
+        Some((cum, offset))
     }
 }
 
@@ -1691,21 +1669,27 @@ mod tests {
 
     #[test]
     fn dash_spec_boundaries_and_period() {
-        // Dashed at width 1: on=5, off=4 -> cumulative [5, 9, 9, 9], period 9.
+        // Dashed at unit 1: silx (3.7, 1.6, 3.7, 1.6) -> cumulative [3.7, 5.3, 9.0, 10.6].
         let (cum, off) = LineStyle::Dashed.dash_spec(1.0).expect("dashed");
-        assert_eq!(cum, [5.0, 9.0, 9.0, 9.0]);
+        for (a, b) in cum.iter().zip([3.7, 5.3, 9.0, 10.6]) {
+            assert!((a - b).abs() < 1e-5, "{cum:?}");
+        }
         assert_eq!(off, 0.0);
 
-        // Dash-dot at width 1: dash 6, gap 3, dot 1.5, gap 3.
+        // Dash-dot: silx (6.4, 1.6, 1, 1.6).
         let (cum, _) = LineStyle::DashDot.dash_spec(1.0).expect("dashdot");
-        assert_eq!(cum, [6.0, 9.0, 10.5, 13.5]);
+        for (a, b) in cum.iter().zip([6.4, 8.0, 9.0, 10.6]) {
+            assert!((a - b).abs() < 1e-5, "{cum:?}");
+        }
     }
 
     #[test]
     fn dash_spec_scales_with_width() {
-        // Predefined patterns scale with max(width, 1): width 2 doubles them.
+        // Patterns scale with the unit (no minimum): unit 2 doubles them.
         let (cum, _) = LineStyle::Dashed.dash_spec(2.0).expect("dashed");
-        assert_eq!(cum, [10.0, 18.0, 18.0, 18.0]);
+        for (a, b) in cum.iter().zip([7.4, 10.6, 18.0, 21.2]) {
+            assert!((a - b).abs() < 1e-4, "{cum:?}");
+        }
     }
 
     #[test]
@@ -1714,9 +1698,10 @@ mod tests {
             offset: 2.0,
             pattern: vec![3.0, 1.0],
         };
-        let (cum, off) = style.dash_spec(1.0).expect("custom");
-        assert_eq!(cum, [3.0, 4.0, 4.0, 4.0]);
-        assert_eq!(off, 2.0);
+        // A 2-length pattern is doubled, and the offset scales like the lengths.
+        let (cum, off) = style.dash_spec(2.0).expect("custom");
+        assert_eq!(cum, [6.0, 8.0, 14.0, 16.0]);
+        assert_eq!(off, 4.0);
 
         // A degenerate (empty / zero-period) custom pattern is treated as solid.
         let empty = LineStyle::Custom {
