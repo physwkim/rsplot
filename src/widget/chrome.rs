@@ -1683,6 +1683,9 @@ fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, col
 /// galley's rect is positioned so the named anchor ([`TextAnchor::rect_offset`])
 /// lands on that shifted point. The painter call itself is GPU/UI and so is not
 /// covered by those tests.
+/// silx `BackendOpenGL._TEXT_MARKER_PADDING`: the marker-label quad's padding.
+const MARKER_TEXT_PADDING: f32 = 4.0;
+
 fn draw_marker_label(
     painter: &Painter,
     attach: Pos2,
@@ -1696,16 +1699,19 @@ fn draw_marker_label(
     let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let size = galley.size();
-    let (ox, oy) = anchor.pixel_offset(pixel_padding);
+    // silx's offsets are device px (BackendOpenGL.py:491) and its `Text2D` quad
+    // extends `int(4 * dpr)` device px past the glyphs on every side
+    // (GLText.py render, `_TEXT_MARKER_PADDING`), so the glyphs sit that far
+    // inside the aligned quad.
+    let ppp = painter.ctx().pixels_per_point();
+    let quad_pad = (MARKER_TEXT_PADDING * ppp).trunc() / ppp;
+    let (ox, oy) = anchor.pixel_offset((pixel_padding.0 / ppp, pixel_padding.1 / ppp));
+    let (px, py) = anchor.pixel_offset((quad_pad, quad_pad));
     let (rx, ry) = anchor.rect_offset((size.x, size.y));
-    let top_left = attach + vec2(ox + rx, oy + ry);
+    let top_left = attach + vec2(ox + px + rx, oy + py + ry);
     let rect = Rect::from_min_size(top_left, size);
     if let Some(bg) = bg {
-        painter.rect_filled(
-            rect.expand2(vec2(3.0, 1.0)),
-            egui::CornerRadius::same(2),
-            bg,
-        );
+        painter.rect_filled(rect.expand(quad_pad), egui::CornerRadius::same(2), bg);
     }
     painter.galley(rect.min, galley, color);
 }
@@ -1761,16 +1767,12 @@ pub fn draw_markers(
                     draw_marker_symbol(painter, pos, symbol, size, m.color);
                 }
                 if let Some(text) = &m.text {
-                    // silx point pixel_offset is a fixed (10, 3); widen the X
-                    // pad by the symbol radius so the label clears larger glyphs.
+                    // silx GL offsets the label a fixed 3 device px, symbol or not.
                     draw_marker_label(
                         painter,
                         pos,
                         m.text_anchor,
-                        (
-                            symbol.map_or(0.0, |s| s.render_size_px(size)) * 0.5 + 3.0,
-                            3.0,
-                        ),
+                        (3.0, 3.0),
                         text,
                         m.color,
                         m.bgcolor,
@@ -1798,7 +1800,7 @@ pub fn draw_markers(
                         painter,
                         pos2(px, area.top()),
                         m.text_anchor,
-                        (5.0, 3.0),
+                        (3.0, 3.0),
                         text,
                         m.color,
                         m.bgcolor,
@@ -2570,29 +2572,43 @@ mod tests {
         texts
     }
 
-    /// A point marker without a symbol draws only its text, placed at silx's
-    /// fixed 3 px offset from the point (BackendOpenGL.py:491, 710-727).
+    /// A point marker without a symbol draws only its text. silx puts a
+    /// `Text2D` quad at the point + 3 device px (BackendOpenGL.py:491, 710-727)
+    /// and the glyphs sit `int(4 * dpr)` device px inside that quad
+    /// (GLText.py `Text2D.render`, `_TEXT_MARKER_PADDING`).
     #[test]
     fn symbol_less_point_marker_draws_only_its_text() {
-        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
-        let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
-        let marker = Marker::point(5.0, 5.0).with_symbol(None).with_text("label");
-        let ctx = egui::Context::default();
-        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-            draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
-        });
-        let at = t.data_to_pixel(5.0, 5.0);
-        let mut texts = 0;
-        for s in &out.shapes {
-            match &s.shape {
-                egui::epaint::Shape::Text(tx) => {
-                    texts += 1;
-                    assert_eq!(tx.pos.x, snap_pos(at, 1.0).x + 3.0);
+        for ppp in [1.0_f32, 2.0] {
+            let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+            let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
+            let marker = Marker::point(5.0, 5.0).with_symbol(None).with_text("label");
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let out = ctx.run_headless(raw, |ui| {
+                draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+            });
+            let at = snap_pos(t.data_to_pixel(5.0, 5.0), ppp);
+            let want = at + vec2(1.0, 1.0) * (3.0 + 4.0 * ppp) / ppp;
+            let mut texts = 0;
+            for s in &out.shapes {
+                match &s.shape {
+                    egui::epaint::Shape::Text(tx) => {
+                        texts += 1;
+                        assert!(
+                            (tx.pos - want).length() < 1e-4,
+                            "ppp {ppp}: {:?} vs {want:?}",
+                            tx.pos
+                        );
+                    }
+                    other => panic!("non-text shape {other:?}"),
                 }
-                other => panic!("non-text shape {other:?}"),
             }
+            assert_eq!(texts, 1);
         }
-        assert_eq!(texts, 1);
     }
 
     /// silx anchors a tick label at the tick end with no extra gap: the x label's
