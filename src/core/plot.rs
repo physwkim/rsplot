@@ -313,22 +313,20 @@ pub struct DataMargins {
 }
 
 impl DataMargins {
-    /// Expand `(lo, hi)` on a single axis by the low/high ratios, in log space
-    /// when `is_log` (silx `addMarginsToLimits`). For a log axis with a
-    /// non-positive bound the margin is skipped (silx "Do not apply margins if
-    /// limits < 0").
-    fn expand_axis(lo: f64, hi: f64, low_ratio: f64, high_ratio: f64, is_log: bool) -> (f64, f64) {
-        if !is_log {
-            let range = hi - lo;
-            (lo - low_ratio * range, hi + high_ratio * range)
-        } else if lo > 0.0 && hi > 0.0 {
-            let lo_log = lo.log10();
-            let hi_log = hi.log10();
-            let range_log = hi_log - lo_log;
-            (
-                10f64.powf(lo_log - low_ratio * range_log),
-                10f64.powf(hi_log + high_ratio * range_log),
-            )
+    /// Expand `(lo, hi)` on a single axis by the low/high ratios in the axis
+    /// scale space, mirroring silx `_addMargins` (`_utils/__init__.py`): limits
+    /// invalid on the scale (a non-positive log bound) and results outside its
+    /// safe range leave the limits unchanged.
+    fn expand_axis(lo: f64, hi: f64, low_ratio: f64, high_ratio: f64, scale: Scale) -> (f64, f64) {
+        if !scale.is_valid(lo) || !scale.is_valid(hi) {
+            return (lo, hi);
+        }
+        let (s_lo, s_hi) = (scale.apply(lo), scale.apply(hi));
+        let range = s_hi - s_lo;
+        let new_lo = scale.revert(s_lo - low_ratio * range);
+        let new_hi = scale.revert(s_hi + high_ratio * range);
+        if scale.in_safe_range(new_lo) && scale.in_safe_range(new_hi) {
+            (new_lo, new_hi)
         } else {
             (lo, hi)
         }
@@ -1370,9 +1368,9 @@ impl Plot {
 
         // Then the data margins (setLimits margins=True; addMarginsToLimits
         // respects log axes, and y2 reuses the Y margin ratios).
-        (x_min, x_max) = DataMargins::expand_axis(x_min, x_max, m.x_min, m.x_max, x_is_log);
-        (y_min, y_max) = DataMargins::expand_axis(y_min, y_max, m.y_min, m.y_max, y_is_log);
-        (y2_min, y2_max) = DataMargins::expand_axis(y2_min, y2_max, m.y_min, m.y_max, y_is_log);
+        (x_min, x_max) = DataMargins::expand_axis(x_min, x_max, m.x_min, m.x_max, self.x_scale);
+        (y_min, y_max) = DataMargins::expand_axis(y_min, y_max, m.y_min, m.y_max, self.y_scale);
+        (y2_min, y2_max) = DataMargins::expand_axis(y2_min, y2_max, m.y_min, m.y_max, self.y_scale);
 
         self.limits = (x_min, x_max, y_min, y_max);
         if self.y2.is_some() || data.y2.is_some() {
@@ -1553,7 +1551,7 @@ impl Plot {
                 // PlotWidget.py:2705-2712): a single-point `(v, v)` range
                 // becomes a ±10% window instead of a degenerate span.
                 let (lo, hi) = clamp_axis_limits(lo, hi, is_log);
-                ax.range = Some(DataMargins::expand_axis(lo, hi, m.y_min, m.y_max, is_log));
+                ax.range = Some(DataMargins::expand_axis(lo, hi, m.y_min, m.y_max, ax.scale));
             }
         }
     }
@@ -2326,11 +2324,29 @@ mod tests {
     }
 
     #[test]
+    fn data_margins_asinh_expand_in_asinh_space() {
+        // Expected values from silx `_addMargins("asinh", ...)`.
+        let (lo, hi) = DataMargins::expand_axis(-100.0, 100.0, 0.1, 0.2, Scale::Asinh);
+        assert!((lo - -288.5477707810609).abs() < 1e-9, "{lo}");
+        assert!((hi - 832.5820459107742).abs() < 1e-9, "{hi}");
+        let (lo, hi) = DataMargins::expand_axis(0.0, 1e6, 0.05, 0.05, Scale::Asinh);
+        assert!((lo - -0.7907550659979667).abs() < 1e-9, "{lo}");
+        assert!((hi - 2065625.0885502477).abs() < 1e-3, "{hi}");
+    }
+
+    #[test]
+    fn data_margins_log_expand_in_log_space() {
+        let (lo, hi) = DataMargins::expand_axis(1.0, 100.0, 0.1, 0.2, Scale::Log10);
+        assert!((lo - 0.6309573444801932).abs() < 1e-12, "{lo}");
+        assert!((hi - 251.18864315095797).abs() < 1e-9, "{hi}");
+    }
+
+    #[test]
     fn data_margins_log_skips_nonpositive_bound() {
         // Boundary: log axis with a non-positive lower bound -> margin skipped
         // (silx "Do not apply margins if limits < 0"), but the bound itself is
         // still the refit value.
-        let (lo, hi) = DataMargins::expand_axis(0.0, 100.0, 0.1, 0.1, true);
+        let (lo, hi) = DataMargins::expand_axis(0.0, 100.0, 0.1, 0.1, Scale::Log10);
         assert_eq!((lo, hi), (0.0, 100.0));
     }
 
