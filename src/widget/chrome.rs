@@ -1503,6 +1503,9 @@ fn draw_styled_line(
 /// backend analogue of [`crate::widget::high_level`]'s legend-icon painter,
 /// which uses fixed-size geometry instead.
 fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, color: Color32) {
+    // `size` is in points; `render_size_px` applies silx's per-symbol overrides
+    // and the points-to-pixels conversion.
+    let size = symbol.render_size_px(size);
     let r = (size * 0.5).max(1.0);
     let stroke = Stroke::new((size * 0.18).max(1.0), color);
     // Apex-then-arms helper for the open carets (mirrors the legend painter).
@@ -1515,11 +1518,11 @@ fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, col
             painter.add(egui::Shape::circle_filled(c, r, color));
         }
         Symbol::Point => {
-            painter.add(egui::Shape::circle_filled(c, (r * 0.4).max(1.5), color));
+            painter.add(egui::Shape::circle_filled(c, r, color));
         }
         Symbol::Pixel => {
             painter.add(egui::Shape::rect_filled(
-                Rect::from_center_size(c, vec2(1.0, 1.0)),
+                Rect::from_center_size(c, vec2(size, size)),
                 egui::CornerRadius::ZERO,
                 color,
             ));
@@ -1687,7 +1690,7 @@ pub fn draw_markers(
                         painter,
                         pos,
                         m.text_anchor,
-                        (size * 0.5 + 3.0, 3.0),
+                        (symbol.render_size_px(size) * 0.5 + 3.0, 3.0),
                         text,
                         m.color,
                         m.bgcolor,

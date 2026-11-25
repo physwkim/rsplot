@@ -386,8 +386,8 @@ impl Marker {
     pub fn pick(&self, transform: &Transform, cursor: Pos2) -> bool {
         let tolerance = MARKER_PICK_TOLERANCE_PX + self.line_width.max(1.0) * 0.5;
         match self.kind {
-            MarkerKind::Point { x, y, size, .. } => {
-                let radius = size.max(1.0) * 0.5 + MARKER_PICK_TOLERANCE_PX;
+            MarkerKind::Point { x, y, symbol, size } => {
+                let radius = symbol.render_size_px(size).max(1.0) * 0.5 + MARKER_PICK_TOLERANCE_PX;
                 transform.data_to_pixel(x, y).distance(cursor) <= radius
             }
             MarkerKind::VLine { x } => {
@@ -744,6 +744,20 @@ mod tests {
         assert!(m.pick(&t(), pos2(50.0 + 9.0, 50.0)));
         // 12px away (outside the radius): miss.
         assert!(!m.pick(&t(), pos2(50.0 + 12.0, 50.0)));
+    }
+
+    #[test]
+    fn pick_point_radius_converts_points_to_pixels() {
+        // 12 pt circle -> 16 px extent -> radius 8 + tolerance 5 = 13 px.
+        let m = Marker::point(5.0, 5.0).with_symbol_size(12.0);
+        assert!(m.pick(&t(), pos2(50.0 + 12.5, 50.0)));
+        assert!(!m.pick(&t(), pos2(50.0 + 13.5, 50.0)));
+        // A `.` point shrinks to ceil(6)+1 = 7 pt -> 9.33 px -> radius 4.67 + 5.
+        let p = Marker::point(5.0, 5.0)
+            .with_symbol(Symbol::Point)
+            .with_symbol_size(12.0);
+        assert!(p.pick(&t(), pos2(50.0 + 9.5, 50.0)));
+        assert!(!p.pick(&t(), pos2(50.0 + 10.0, 50.0)));
     }
 
     #[test]

@@ -119,6 +119,15 @@ pub enum Symbol {
     Heart,
 }
 
+/// Logical pixels per typographic point: silx's `size / 72 * dpi` with rsplot's
+/// fixed 96 dpi logical screen (it has no physical DPI).
+const LOGICAL_DPI: f32 = 96.0;
+
+/// Convert a size in points to logical pixels (silx `size / 72 * dpi`).
+pub(crate) fn points_to_px(points: f32) -> f32 {
+    points / 72.0 * LOGICAL_DPI
+}
+
 impl Symbol {
     /// Shader symbol code (must match the `switch` in `markers.wgsl`).
     pub(crate) fn code(self) -> u32 {
@@ -145,28 +154,37 @@ impl Symbol {
         }
     }
 
-    /// The physical-pixel size (full extent) this symbol is actually drawn at,
-    /// given the curve's requested `marker_size`. Mirrors the size overrides in
-    /// silx `GLPlotCurve.SymbolPoints.render`:
+    /// The logical-pixel size (full extent) this symbol is drawn at, given the
+    /// requested `marker_size` **in points**. Mirrors silx
+    /// `GLPlotCurve.SymbolPoints.render` (GLPlotCurve.py:891-897): the per-symbol
+    /// override first, then [`points_to_px`]:
     ///
-    /// - [`Symbol::Pixel`] is always a single pixel.
-    /// - [`Symbol::Point`] shrinks to `ceil(0.5 * size) + 1`, the small dot
+    /// - [`Symbol::Pixel`] is a 1 pt symbol.
+    /// - [`Symbol::Point`] shrinks to `ceil(0.5 * size) + 1` pt, the small dot
     ///   matplotlib draws for `'.'`.
-    /// - The 1-pixel strokes ([`Symbol::Plus`], the lines, and the ticks) round to
-    ///   the nearest odd pixel so the stroke straddles a pixel center.
-    /// - Every other symbol keeps `marker_size` unchanged.
+    /// - The 1-px strokes ([`Symbol::Plus`], the lines, and the ticks) round the
+    ///   converted size down to an even number plus one, so the stroke straddles
+    ///   a pixel center.
+    ///
+    /// The only place symbol sizes become pixels: every drawing and picking
+    /// consumer goes through here (or [`points_to_px`] for silx's override-free
+    /// pick offset).
     pub(crate) fn render_size_px(self, marker_size: f32) -> f32 {
-        match self {
+        let pt = match self {
             Symbol::Pixel => 1.0,
             Symbol::Point => (0.5 * marker_size).ceil() + 1.0,
+            _ => marker_size,
+        };
+        let px = points_to_px(pt);
+        match self {
             Symbol::Plus
             | Symbol::VerticalLine
             | Symbol::HorizontalLine
             | Symbol::TickLeft
             | Symbol::TickRight
             | Symbol::TickUp
-            | Symbol::TickDown => (marker_size / 2.0).floor() * 2.0 + 1.0,
-            _ => marker_size,
+            | Symbol::TickDown => (px / 2.0).floor() * 2.0 + 1.0,
+            _ => px,
         }
     }
 
@@ -721,17 +739,18 @@ mod tests {
 
     #[test]
     fn render_size_px_overrides_per_symbol() {
-        // Pixel is always a single pixel regardless of the requested size.
-        assert_eq!(Symbol::Pixel.render_size_px(7.0), 1.0);
-        assert_eq!(Symbol::Pixel.render_size_px(20.0), 1.0);
+        // Sizes are points; 96 dpi logical -> x96/72 (silx `size / 72 * dpi`).
+        let px = points_to_px;
+        // Pixel is a 1 pt symbol regardless of the requested size.
+        assert_eq!(Symbol::Pixel.render_size_px(7.0), px(1.0));
+        assert_eq!(Symbol::Pixel.render_size_px(20.0), px(1.0));
 
-        // Point shrinks to ceil(0.5 * size) + 1: 7 -> ceil(3.5)+1 = 5;
-        // 8 -> ceil(4)+1 = 5 (the .5 boundary rounds up).
-        assert_eq!(Symbol::Point.render_size_px(7.0), 5.0);
-        assert_eq!(Symbol::Point.render_size_px(8.0), 5.0);
+        // Point shrinks to ceil(0.5 * size) + 1 points *before* the conversion.
+        assert_eq!(Symbol::Point.render_size_px(7.0), px(5.0));
+        assert_eq!(Symbol::Point.render_size_px(8.0), px(5.0));
 
-        // The 1px strokes round to the nearest odd pixel: an odd size is kept,
-        // an even size becomes the next odd one up.
+        // The 1px strokes round the converted size to the next odd integer:
+        // 7 pt -> 9.33 px -> 9; 8 pt -> 10.67 px -> 11.
         for s in [
             Symbol::Plus,
             Symbol::VerticalLine,
@@ -741,11 +760,11 @@ mod tests {
             Symbol::TickUp,
             Symbol::TickDown,
         ] {
-            assert_eq!(s.render_size_px(7.0), 7.0, "odd stays odd");
-            assert_eq!(s.render_size_px(8.0), 9.0, "even rounds to next odd");
+            assert_eq!(s.render_size_px(7.0), 9.0);
+            assert_eq!(s.render_size_px(8.0), 11.0);
         }
 
-        // Every other symbol keeps the requested size unchanged.
+        // Every other symbol is the plain points-to-pixels conversion.
         for s in [
             Symbol::Circle,
             Symbol::Square,
@@ -757,9 +776,14 @@ mod tests {
             Symbol::CaretUp,
             Symbol::CaretDown,
         ] {
-            assert_eq!(s.render_size_px(7.0), 7.0);
-            assert_eq!(s.render_size_px(8.0), 8.0);
+            assert_eq!(s.render_size_px(7.0), px(7.0));
+            assert_eq!(s.render_size_px(8.0), px(8.0));
         }
+    }
+
+    #[test]
+    fn points_to_px_is_96_dpi() {
+        assert_eq!(points_to_px(72.0), 96.0);
     }
 
     #[test]

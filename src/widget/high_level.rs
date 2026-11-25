@@ -19,7 +19,7 @@ use crate::core::backend::{
 };
 use crate::core::calibration::Calibration;
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
-use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
+use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol, points_to_px};
 use crate::core::marker::{Marker, MarkerConstraint, MarkerKind};
 use crate::core::plot::{DataMargins, DataRange, GraphGrid, Plot, PlotId};
 use crate::core::roi::{
@@ -7817,7 +7817,7 @@ impl PlotWidget {
                     // lineWidth / 2) (silx __pickCurves, BackendOpenGL.py:1290-1304).
                     let mut offset = PICK_OFFSET;
                     if has_symbol {
-                        offset = offset.max(f64::from(curve.marker_size) / 2.0);
+                        offset = offset.max(f64::from(points_to_px(curve.marker_size)) / 2.0);
                     }
                     if has_line {
                         offset = offset.max(f64::from(curve.width) / 2.0);
