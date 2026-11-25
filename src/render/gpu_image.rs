@@ -23,7 +23,7 @@ use std::num::NonZeroU64;
 use egui_wgpu::wgpu;
 
 use crate::core::colormap::{AutoscaleMode, Colormap};
-use crate::core::transform::{DataOffset, OrthoMatrix, Scale, log_flags};
+use crate::core::transform::{DataOffset, OrthoMatrix, Scale, scale_codes};
 
 /// How an image's data is resampled to screen pixels (silx image
 /// `interpolation`). [`Nearest`](InterpolationMode::Nearest) is the silx default
@@ -211,8 +211,8 @@ fn srgb_u8_to_linear_rgba(c: [u8; 4]) -> [f32; 4] {
 struct ImageParams {
     ortho: [[f32; 4]; 4],
     rect: [f32; 4],
-    /// 1.0 if that axis is log10, else 0.0 (x, y).
-    axis_log: [f32; 2],
+    /// Per-axis scale code (x, y): 0 linear, 1 log10, 2 asinh.
+    axis_scale: [u32; 2],
     alpha: f32,
     /// Normalization transform applied to `vmin` (the LUT-coordinate origin).
     cmap_min: f32,
@@ -246,8 +246,8 @@ struct ImageParams {
 struct ImageRgbaParams {
     ortho: [[f32; 4]; 4],
     rect: [f32; 4],
-    /// 1.0 if that axis is log10, else 0.0 (x, y).
-    axis_log: [f32; 2],
+    /// Per-axis scale code (x, y): 0 linear, 1 log10, 2 asinh.
+    axis_scale: [u32; 2],
     alpha: f32,
     _pad: f32,
 }
@@ -417,11 +417,23 @@ impl ImagePipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot image"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/image.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/image.wgsl")
+                )
+                .into(),
+            ),
         });
         let rgba_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot image rgba"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/image_rgba.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/image_rgba.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let bind_group_layout =
@@ -1152,7 +1164,7 @@ impl GpuImage {
                     let params = ImageParams {
                         ortho,
                         rect,
-                        axis_log: log_flags(axis_scale),
+                        axis_scale: scale_codes(axis_scale),
                         alpha: self.alpha,
                         cmap_min,
                         cmap_one_over_range,
@@ -1169,7 +1181,7 @@ impl GpuImage {
                     let params = ImageRgbaParams {
                         ortho,
                         rect,
-                        axis_log: log_flags(axis_scale),
+                        axis_scale: scale_codes(axis_scale),
                         alpha: self.alpha,
                         _pad: 0.0,
                     };

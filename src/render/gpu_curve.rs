@@ -24,7 +24,7 @@ use crate::core::items::{
 };
 
 use crate::core::decimate::min_max_decimate;
-use crate::core::transform::{DataOffset, OrthoMatrix, Scale, YAxis, log_flags};
+use crate::core::transform::{DataOffset, OrthoMatrix, Scale, YAxis, scale_codes};
 
 /// Identity ortho matrix; replaced every frame by the widget's transform.
 const IDENTITY: OrthoMatrix = [
@@ -79,8 +79,8 @@ struct CurveParams {
     /// phase `p` is "on" when `p < .x` or `.y <= p < .z`; `.w` is the period.
     /// All zero means a solid line (no dashing).
     dash_cum: [f32; 4],
-    /// 1.0 if that axis is log10, else 0.0 (x, y).
-    axis_log: [f32; 2],
+    /// Per-axis scale code (x, y): 0 linear, 1 log10, 2 asinh.
+    axis_scale: [u32; 2],
     /// Data-area size in physical pixels (for the pixel-space quad expansion).
     viewport_px: [f32; 2],
     /// Half the line width, in physical pixels.
@@ -126,7 +126,7 @@ impl LineStyle {
 struct FillParams {
     ortho: [[f32; 4]; 4],
     color: [f32; 4],
-    axis_log: [f32; 2],
+    axis_scale: [u32; 2],
     _pad: [f32; 2],
 }
 
@@ -138,7 +138,7 @@ struct FillParams {
 struct ErrorBarParams {
     ortho: [[f32; 4]; 4],
     color: [f32; 4],
-    axis_log: [f32; 2],
+    axis_scale: [u32; 2],
     viewport_px: [f32; 2],
     /// Half the error-bar line width, in physical pixels.
     half_width_px: f32,
@@ -157,7 +157,7 @@ struct ErrorBarParams {
 struct MarkerParams {
     ortho: [[f32; 4]; 4],
     color: [f32; 4],
-    axis_log: [f32; 2],
+    axis_scale: [u32; 2],
     viewport_px: [f32; 2],
     /// Half the marker size, in physical pixels.
     half_size_px: f32,
@@ -344,19 +344,43 @@ impl CurvePipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot curve"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/curve.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/curve.wgsl")
+                )
+                .into(),
+            ),
         });
         let marker_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot markers"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/markers.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/markers.wgsl")
+                )
+                .into(),
+            ),
         });
         let fill_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot fill"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/fill.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/fill.wgsl")
+                )
+                .into(),
+            ),
         });
         let errorbar_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot errorbars"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/errorbars.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/errorbars.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let bind_group_layout =
@@ -872,16 +896,11 @@ fn project_px(
     axis_scale: [Scale; 2],
     half_vp: [f32; 2],
 ) -> [f32; 2] {
-    let sx = if axis_scale[0] == Scale::Log10 {
-        point[0].ln() * INV_LN10
-    } else {
-        point[0]
-    };
-    let sy = if axis_scale[1] == Scale::Log10 {
-        point[1].ln() * INV_LN10
-    } else {
-        point[1]
-    };
+    let [sx, sy] = [0, 1].map(|i| match axis_scale[i] {
+        Scale::Linear => point[i],
+        Scale::Log10 => point[i].ln() * INV_LN10,
+        Scale::Asinh => point[i].asinh(),
+    });
     let cx = ortho[0][0] * sx + ortho[1][0] * sy + ortho[3][0];
     let cy = ortho[0][1] * sx + ortho[1][1] * sy + ortho[3][1];
     let cw = ortho[0][3] * sx + ortho[1][3] * sy + ortho[3][3];
@@ -1528,7 +1547,7 @@ impl GpuCurve {
             color: self.color,
             gap_color: self.gap_color.unwrap_or([0.0; 4]),
             dash_cum,
-            axis_log: log_flags(axis_scale),
+            axis_scale: scale_codes(axis_scale),
             viewport_px,
             half_width_px: 0.5 * width_px,
             use_vertex_color: if self.vertex_color { 1.0 } else { 0.0 },
@@ -1549,7 +1568,7 @@ impl GpuCurve {
         let marker = MarkerParams {
             ortho,
             color: self.color,
-            axis_log: log_flags(axis_scale),
+            axis_scale: scale_codes(axis_scale),
             viewport_px,
             half_size_px: 0.5 * render_size,
             symbol: self.symbol.map_or(0, Symbol::code),
@@ -1564,7 +1583,7 @@ impl GpuCurve {
         let fill = FillParams {
             ortho,
             color: self.color,
-            axis_log: log_flags(axis_scale),
+            axis_scale: scale_codes(axis_scale),
             _pad: [0.0; 2],
         };
         queue.write_buffer(&self.fill_params, 0, bytemuck::bytes_of(&fill));
@@ -1575,7 +1594,7 @@ impl GpuCurve {
         let errorbar = ErrorBarParams {
             ortho,
             color: [0.0, 0.0, 0.0, 1.0],
-            axis_log: log_flags(axis_scale),
+            axis_scale: scale_codes(axis_scale),
             viewport_px,
             half_width_px: 0.5 * points_to_device_px(ERRORBAR_WIDTH_PT, pixels_per_point),
             cap_half_px: errorbar_cap_half_px(pixels_per_point),

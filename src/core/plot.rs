@@ -464,16 +464,17 @@ pub struct Plot {
     /// zoom, the toolbar Home/Zoom buttons, and the context menu still work); the
     /// whole wheel handler — including the momentum settle guard — is then skipped.
     pub scroll_zoom: bool,
-    /// X-axis scale (linear or log10) (`doc/design.md` §13 A3).
+    /// X-axis scale (linear, log10 or asinh) (`doc/design.md` §13 A3).
     pub x_scale: Scale,
-    /// Y-axis scale (linear or log10).
+    /// Y-axis scale (linear, log10 or asinh).
     pub y_scale: Scale,
     /// Reverse the X-axis on-screen direction (`doc/design.md` §13 A2).
     pub x_inverted: bool,
     /// Reverse the Y-axis on-screen direction.
     pub y_inverted: bool,
     /// Keep data square on screen by expanding the tighter axis' display range
-    /// (silx `setKeepDataAspectRatio`). Only honored when both axes are linear
+    /// (silx `setKeepDataAspectRatio`). Only a request: read
+    /// [`Plot::keeps_data_aspect`], which also needs both axes linear
     /// (`doc/design.md` §13 A4).
     pub keep_aspect: bool,
     /// Secondary right Y axis limits `(y2_min, y2_max)`, or `None` for no y2
@@ -1408,6 +1409,13 @@ impl Plot {
         // guard after calling this; `zoom_back` arms its own.
     }
 
+    /// Whether the aspect lock is in effect: the flag, and both axes linear
+    /// (silx `BackendOpenGL.isKeepDataAspectRatio`, any non-linear scale
+    /// disables it). The `keep_aspect` field is only the request.
+    pub fn keeps_data_aspect(&self) -> bool {
+        self.keep_aspect && self.x_scale == Scale::Linear && self.y_scale == Scale::Linear
+    }
+
     /// Build the data↔screen transform for the given data-area rect, honoring
     /// the per-axis scale, inversion, and (linear-only) aspect-ratio lock.
     ///
@@ -1415,8 +1423,7 @@ impl Plot {
     /// it is the same view used for rendering, chrome, and pointer mapping —
     /// and resizing never compounds the expansion (`doc/design.md` §13 A4).
     pub fn transform(&self, area: Rect) -> Transform {
-        let linear = self.x_scale == Scale::Linear && self.y_scale == Scale::Linear;
-        let (x_min, x_max, y_min, y_max) = if self.keep_aspect && linear {
+        let (x_min, x_max, y_min, y_max) = if self.keeps_data_aspect() {
             keep_aspect_limits(self.limits, area)
         } else {
             self.limits
@@ -2360,6 +2367,31 @@ mod tests {
         // Only y2 refit.
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
         assert_eq!(plot.y2, Some((100.0, 200.0)));
+    }
+
+    #[test]
+    fn keep_aspect_is_off_for_any_non_linear_axis() {
+        // silx BackendOpenGL.isKeepDataAspectRatio (line 1619): False when any
+        // axis scale is not linear, whatever the flag says.
+        for (xs, ys, on) in [
+            (Scale::Linear, Scale::Linear, true),
+            (Scale::Linear, Scale::Asinh, false),
+            (Scale::Asinh, Scale::Linear, false),
+            (Scale::Log10, Scale::Linear, false),
+        ] {
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.keep_aspect = true;
+            plot.x_scale = xs;
+            plot.y_scale = ys;
+            assert_eq!(plot.keeps_data_aspect(), on, "{xs:?} {ys:?}");
+            let t = plot.transform(area());
+            assert_eq!(
+                (t.x.min, t.x.max) != (0.0, 10.0) || (t.y.min, t.y.max) != (0.0, 10.0),
+                on,
+                "{xs:?} {ys:?}"
+            );
+        }
     }
 
     #[test]

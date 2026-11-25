@@ -57,10 +57,14 @@ impl Scale {
         }
     }
 
-    /// The per-axis flag the shaders read: 1.0 for a log10 axis, else 0.0.
-    /// (The shaders only know log10 until they gain an asinh branch.)
-    pub fn shader_log_flag(self) -> f32 {
-        f32::from(self == Scale::Log10)
+    /// The code the shaders read for this scale (`axis_scale.wgsl`, silx
+    /// `GLPlotImage._SHADER_AXIS_SCALES`): 0 linear, 1 log10, 2 asinh.
+    pub fn shader_code(self) -> u32 {
+        match self {
+            Scale::Linear => 0,
+            Scale::Log10 => 1,
+            Scale::Asinh => 2,
+        }
     }
 
     /// Whether `v` can be placed on this scale (silx `axis_scale.isValid`).
@@ -342,9 +346,9 @@ pub struct DataOffset {
     pub y: f64,
 }
 
-/// The shader flags `[x, y]` (1.0 = log10) for a pair of axis scales.
-pub fn log_flags(scales: [Scale; 2]) -> [f32; 2] {
-    scales.map(Scale::shader_log_flag)
+/// The shader codes `[x, y]` for a pair of axis scales.
+pub fn scale_codes(scales: [Scale; 2]) -> [u32; 2] {
+    scales.map(Scale::shader_code)
 }
 
 impl DataOffset {
