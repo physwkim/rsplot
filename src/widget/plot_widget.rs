@@ -1576,8 +1576,11 @@ fn apply_interaction(
         // `press_anchor`), so a precise click on a point handle anchors the
         // edge grab even though egui only recognizes the drag after the cursor
         // has drifted off the handle.
-        let grabbed =
-            interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX).map(|(roi, grab)| RoiDrag {
+        // A non-editable ROI has no handles and cannot be dragged (silx
+        // `setEditable(False)`).
+        let grabbed = interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX)
+            .filter(|&(roi, _)| plot.rois[roi].editable)
+            .map(|(roi, grab)| RoiDrag {
                 roi,
                 grab,
                 last_data: view.pixel_to_data(p),
@@ -1842,7 +1845,10 @@ fn apply_interaction(
     if response.secondary_clicked()
         && let Some(p) = response.interact_pointer_pos()
     {
-        let target = interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX).map(|(i, _)| i);
+        // silx offers the ROI menu only for an editable ROI (tools/roi.py:603).
+        let target = interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX)
+            .map(|(i, _)| i)
+            .filter(|&i| plot.rois[i].editable);
         ui.data_mut(|d| d.insert_temp(roi_menu_id, target));
     }
 
@@ -3738,6 +3744,40 @@ mod tests {
         assert!((bb.center().y - c.y).abs() < 1e-3, "cy {bb:?} vs {c:?}");
         assert!((bb.width() - 2.0 * off).abs() < 1e-3, "w {}", bb.width());
         assert!((bb.height() - 2.0 * off).abs() < 1e-3, "h {}", bb.height());
+    }
+
+    #[test]
+    fn select_mode_body_drag_leaves_a_non_editable_roi_alone() {
+        // silx `setEditable(False)` (_roi_base.py:414): no handles, no drag.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut m = ManagedRoi::new(crate::core::roi::Roi::Rect {
+            x: (1.0, 9.0),
+            y: (1.0, 9.0),
+        });
+        m.editable = false;
+        let before = m.roi.clone();
+        plot.add_roi(m);
+        let mode = PlotInteractionMode::Select;
+        let screen = egui::vec2(200.0, 200.0);
+        let (_, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let c = area.center();
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, c));
+        let _ = run_mode_frame(
+            &ctx,
+            &mut plot,
+            mode,
+            move_to(screen, c + egui::vec2(8.0, 8.0)),
+        );
+        let (resp, _) = run_mode_frame(
+            &ctx,
+            &mut plot,
+            mode,
+            move_to(screen, c + egui::vec2(18.0, -2.0)),
+        );
+        assert_eq!(resp.roi_changed, None);
+        assert_eq!(plot.rois[0].roi, before);
     }
 
     #[test]

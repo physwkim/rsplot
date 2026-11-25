@@ -88,6 +88,8 @@ impl RoiManagerWidget {
                         }
                         ui.checkbox(&mut r.visible, "")
                             .on_hover_text("Show this ROI");
+                        ui.checkbox(&mut r.editable, "")
+                            .on_hover_text("Allow editing this ROI");
                         ui.label(roi_kind(&r.roi))
                             .on_hover_text(roi_description(&r.roi));
                         // Per-ROI color (defaults to the plot's ROI color).
