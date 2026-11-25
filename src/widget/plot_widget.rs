@@ -109,7 +109,8 @@ struct Interaction {
     /// (click / double-click / move), or `None`.
     pointer_event: Option<interaction::PlotPointerEvent>,
 }
-use crate::render::backend_wgpu::{ClearCallback, CurveCallback, ImageCallback};
+use crate::core::plot::BaseEntry;
+use crate::render::backend_wgpu::{ClearCallback, DataCallback};
 use crate::widget::{chrome, interaction};
 
 /// Primary pointer behavior used by [`PlotView`].
@@ -427,14 +428,6 @@ impl<'a> PlotView<'a> {
                 plot.x_time_offset(),
             );
         }
-        painter.add(egui_wgpu::Callback::new_paint_callback(
-            area,
-            ImageCallback {
-                ortho: ortho_left,
-                axis_log: axis_log_left,
-                plot_id: plot.id,
-            },
-        ));
         // Decimation is opt-in (`Plot::decimate_curves`) and needs a linear
         // x-axis (equal data-x bins map to equal pixel columns); 0 disables it
         // and draws every vertex, as silx does.
@@ -443,26 +436,75 @@ impl<'a> PlotView<'a> {
         } else {
             0
         };
-        painter.add(egui_wgpu::Callback::new_paint_callback(
-            area,
-            CurveCallback {
-                ortho_left,
-                axis_log_left,
-                ortho_right,
-                axis_log_right,
-                ortho_extra,
-                axis_log_extra,
-                viewport_px,
-                x_window: (transform.x.min, transform.x.max),
-                decimate_columns,
-                plot_id: plot.id,
-            },
-        ));
-
-        // Per-vertex-colored triangle meshes (silx addTriangles) sit in the data
-        // layer: over the wgpu image/curve, under the chrome grid and frame.
-        if !plot.triangles.is_empty() {
-            chrome::draw_triangles(painter, &transform, &plot.triangles);
+        // Base layer (silx `_renderItems(overlay=False)`): images, curves,
+        // triangles and non-overlay shapes/lines in one back-to-front list by
+        // z, then insertion order, all under the frame. Consecutive GPU items
+        // share one callback; painter items between them are emitted in place.
+        let data_callback = |range: std::ops::Range<usize>| {
+            egui_wgpu::Callback::new_paint_callback(
+                area,
+                DataCallback {
+                    range,
+                    ortho_left,
+                    axis_log_left,
+                    ortho_right,
+                    axis_log_right,
+                    ortho_extra: ortho_extra.clone(),
+                    axis_log_extra: axis_log_extra.clone(),
+                    viewport_px,
+                    x_window: (transform.x.min, transform.x.max),
+                    decimate_columns,
+                    plot_id: plot.id,
+                },
+            )
+        };
+        let base = plot.base_draw_list();
+        if plot.gpu_stack.is_empty() {
+            // GPU items uploaded without a backend carry no stacking keys:
+            // draw them all, first.
+            painter.add(data_callback(0..usize::MAX));
+        }
+        let mut gpu_run: Option<std::ops::Range<usize>> = None;
+        for entry in &base {
+            if let BaseEntry::Gpu(slot) = *entry {
+                match &mut gpu_run {
+                    Some(run) => run.end = slot + 1,
+                    None => gpu_run = Some(slot..slot + 1),
+                }
+                continue;
+            }
+            if let Some(run) = gpu_run.take() {
+                painter.add(data_callback(run));
+            }
+            match *entry {
+                BaseEntry::Triangles(i) => {
+                    chrome::draw_triangles(
+                        painter,
+                        &transform,
+                        std::slice::from_ref(&plot.triangles[i]),
+                    );
+                }
+                BaseEntry::Shape(i) => {
+                    chrome::draw_shapes(
+                        painter,
+                        &transform,
+                        std::slice::from_ref(&plot.shapes[i]),
+                        false,
+                    );
+                }
+                BaseEntry::Line(i) => {
+                    chrome::draw_lines(
+                        painter,
+                        &transform,
+                        std::slice::from_ref(&plot.lines()[i]),
+                        false,
+                    );
+                }
+                BaseEntry::Gpu(_) => unreachable!("GPU entries are grouped into runs above"),
+            }
+        }
+        if let Some(run) = gpu_run.take() {
+            painter.add(data_callback(run));
         }
 
         // Chrome (egui), drawn on top of / in the gutters around the data layer.
@@ -541,18 +583,6 @@ impl<'a> PlotView<'a> {
                 with_y2,
                 &style,
             );
-        }
-
-        // Non-overlay shapes/lines (silx `isOverlay() == False`) belong to the
-        // base data layer: drawn above the grid/chrome but UNDER the overlay
-        // items (ROIs, overlay shapes/lines, markers, crosshair), mirroring
-        // silx's base render vs `_drawOverlays` split (items/shape.py:54-73;
-        // `Line` is also an `_OverlayItem`). Bound to the main (left) axes.
-        if plot.shapes.iter().any(|s| !s.is_overlay) {
-            chrome::draw_shapes(painter, &transform, &plot.shapes, false);
-        }
-        if plot.lines().iter().any(|l| !l.is_overlay) {
-            chrome::draw_lines(painter, &transform, plot.lines(), false);
         }
 
         // Overlay layer (silx `_renderItems(overlay=True)`): shapes, lines,
@@ -1749,6 +1779,48 @@ mod tests {
             captured = Some((resp, area));
         });
         captured.expect("ui ran")
+    }
+
+    /// silx stacks base shapes with images and curves by z, then insertion
+    /// order, all under the frame: a shape added between two GPU items of equal
+    /// z paints between their two GPU callbacks.
+    #[test]
+    fn base_shape_paints_between_gpu_runs() {
+        use crate::core::shape::{DrawSeq, Shape};
+        let blue = egui::Color32::from_rgb(1, 2, 250);
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        // Two GPU items of equal z, added first and third.
+        plot.gpu_stack = vec![DrawSeq::stamped(0), DrawSeq::stamped(2)];
+        plot.add_shape(
+            Shape::rectangle(1.0, 1.0, 5.0, 5.0)
+                .with_color(blue)
+                .with_overlay(false),
+        );
+        // Added between the two GPU items.
+        plot.shapes[0].seq = DrawSeq::stamped(1);
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            PlotView::new().show(ui, &mut plot);
+        });
+        let kinds: Vec<&str> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Callback(_) => Some("gpu"),
+                egui::epaint::Shape::Path(p)
+                    if matches!(&p.stroke.color, egui::epaint::ColorMode::Solid(c) if *c == blue) =>
+                {
+                    Some("shape")
+                }
+                egui::epaint::Shape::LineSegment { stroke, .. } if stroke.color == blue => {
+                    Some("shape")
+                }
+                _ => None,
+            })
+            .collect();
+        // Clear callback, first GPU item, shape, second GPU item.
+        assert_eq!(kinds, vec!["gpu", "gpu", "shape", "gpu"]);
     }
 
     #[test]

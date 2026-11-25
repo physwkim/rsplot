@@ -43,6 +43,11 @@ impl DrawSeq {
         self.z
     }
 
+    pub(crate) fn with_z(mut self, z: f32) -> Self {
+        self.z = z;
+        self
+    }
+
     pub(crate) fn set_z(&mut self, z: f32) {
         self.z = z;
     }

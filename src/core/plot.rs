@@ -465,6 +465,13 @@ pub struct Plot {
     /// Per-vertex-colored filled triangle meshes drawn in the data layer (silx
     /// `addTriangles`). Drawn every frame under the chrome.
     pub triangles: Vec<Triangles>,
+    /// Stacking keys parallel to [`Self::triangles`] (missing entries stack as
+    /// z 0 below everything stamped).
+    pub(crate) triangle_stack: Vec<DrawSeq>,
+    /// Stacking keys of the backend's GPU items (images and curves) in GPU draw
+    /// order, so [`Self::base_draw_list`] can interleave them with shapes.
+    /// Empty when no backend manages the GPU items.
+    pub(crate) gpu_stack: Vec<DrawSeq>,
     /// Graph title, drawn centered above the data area (silx `setGraphTitle`,
     /// `BackendBase.setGraphTitle`). `None` reserves no top space for it.
     pub title: Option<String>,
@@ -597,6 +604,17 @@ pub struct Plot {
 /// `(xmin, xmax, ymin, ymax, y2min, y2max)` tuple.
 type LimitsHistoryEntry = ((f64, f64, f64, f64), Option<(f64, f64)>);
 
+/// One entry of the base layer's back-to-front list
+/// ([`Plot::base_draw_list`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BaseEntry {
+    /// Position in the backend's GPU draw order (an image or a curve).
+    Gpu(usize),
+    Triangles(usize),
+    Shape(usize),
+    Line(usize),
+}
+
 /// A list of stacked overlay items (shapes, markers, ROIs, lines). Reads like a
 /// slice and keeps `remove` / `retain` / `clear`, but has no public `push` or
 /// `insert`: items enter only through `Plot::add_*`, which stamp their
@@ -714,6 +732,8 @@ impl Plot {
             x_time_offset: 0.0,
             lines: StackList::new(),
             next_seq: 0,
+            triangle_stack: Vec::new(),
+            gpu_stack: Vec::new(),
             pan_with_arrow_keys: true,
             zoom_x_enabled: true,
             zoom_y_enabled: true,
@@ -1046,6 +1066,39 @@ impl Plot {
         roi.seq = self.next_draw_seq();
         self.rois.push(roi);
         self.rois.len() - 1
+    }
+
+    /// The base layer's items back to front (silx `_renderItems(overlay=False)`):
+    /// GPU items, triangles and non-overlay shapes and lines, ordered by z and
+    /// then insertion order. Overlay items are drawn after the frame.
+    pub(crate) fn base_draw_list(&self) -> Vec<BaseEntry> {
+        let mut entries: Vec<(DrawSeq, BaseEntry)> = Vec::new();
+        entries.extend(
+            self.gpu_stack
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (*k, BaseEntry::Gpu(i))),
+        );
+        entries.extend((0..self.triangles.len()).map(|i| {
+            let key = self.triangle_stack.get(i).copied().unwrap_or_default();
+            (key, BaseEntry::Triangles(i))
+        }));
+        entries.extend(
+            self.shapes
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.is_overlay)
+                .map(|(i, s)| (s.seq, BaseEntry::Shape(i))),
+        );
+        entries.extend(
+            self.lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| !l.is_overlay)
+                .map(|(i, l)| (l.seq, BaseEntry::Line(i))),
+        );
+        entries.sort_by(|a, b| a.0.cmp_stack(b.0));
+        entries.into_iter().map(|(_, e)| e).collect()
     }
 
     /// The next insertion-order stamp. One counter serves every item kind, so
@@ -2474,5 +2527,19 @@ mod tests {
         // Reservation must not synthesise label text.
         assert!(plot.displayed_x_label().is_none());
         assert!(plot.displayed_y_label().is_none());
+    }
+    /// silx sorts the base layer by z first: a z=0 shape added after a z=1
+    /// curve still draws under it, but after an equal-z image added before it.
+    #[test]
+    fn base_draw_list_sorts_by_z_then_insertion() {
+        let mut plot = Plot::new(0);
+        let image = plot.next_draw_seq();
+        let curve = plot.next_draw_seq().with_z(1.0);
+        plot.gpu_stack = vec![image, curve];
+        plot.add_shape(Shape::rectangle(0.0, 0.0, 1.0, 1.0).with_overlay(false));
+        assert_eq!(
+            plot.base_draw_list(),
+            vec![BaseEntry::Gpu(0), BaseEntry::Shape(0), BaseEntry::Gpu(1)]
+        );
     }
 }
