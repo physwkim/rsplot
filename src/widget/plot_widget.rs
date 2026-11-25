@@ -284,6 +284,9 @@ pub struct PlotView<'a> {
     /// Whether a selectable marker lies under a pixel. Over one that cannot be
     /// dragged the pointing-hand cursor shows (silx `_setCursorForMarker`).
     marker_selectable: Option<&'a dyn Fn(Pos2) -> bool>,
+    /// The plot-wide cursor (silx `setGraphCursorShape`); `None` is silx's
+    /// `unsetCursor`. Item hover cursors override it.
+    graph_cursor: Option<interaction::CursorShape>,
 }
 
 impl<'a> PlotView<'a> {
@@ -316,6 +319,14 @@ impl<'a> PlotView<'a> {
         self
     }
 
+    /// Set the cursor shown over the whole plot widget (silx
+    /// `PlotWidget.setGraphCursorShape`); a marker or ROI hover cursor still
+    /// takes precedence, as in silx where the interaction resets it per hover.
+    pub fn with_graph_cursor(mut self, cursor: Option<interaction::CursorShape>) -> Self {
+        self.graph_cursor = cursor;
+        self
+    }
+
     /// Render the plot with the default zoom interaction mode, filling the
     /// available space. Returns the egui response and the display transform used
     /// this frame.
@@ -345,6 +356,11 @@ impl<'a> PlotView<'a> {
         };
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         cancel_on_mode_change(&response, interaction_mode);
+        if let Some(shape) = self.graph_cursor
+            && response.hovered()
+        {
+            ui.ctx().set_cursor_icon(shape.to_egui());
+        }
 
         // Chrome gutters depend only on which axes/colorbar/labels show, not on
         // limits.
@@ -2896,6 +2912,32 @@ mod tests {
         };
         assert_eq!(cursor(true), egui::CursorIcon::PointingHand);
         assert_eq!(cursor(false), egui::CursorIcon::Default);
+    }
+
+    #[test]
+    fn graph_cursor_shape_applies_over_the_plot() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r, area) = run_mode_frame(
+            &ctx,
+            &mut plot,
+            PlotInteractionMode::Select,
+            screen_input(screen),
+        );
+        let mut cursor = |shape: Option<interaction::CursorShape>| {
+            let out = ctx.run_headless(move_to(screen, area.center()), |ui| {
+                let _ = PlotView::new()
+                    .with_graph_cursor(shape)
+                    .show_with_interaction(ui, &mut plot, PlotInteractionMode::Select);
+            });
+            out.platform_output.cursor_icon
+        };
+        assert_eq!(
+            cursor(Some(interaction::CursorShape::SizeAll)),
+            egui::CursorIcon::Move
+        );
+        assert_eq!(cursor(None), egui::CursorIcon::Default);
     }
 
     #[test]
