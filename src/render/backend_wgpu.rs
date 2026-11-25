@@ -257,26 +257,13 @@ impl WgpuResources {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            // The render pass viewport defaults to the full target. Fills, then
-            // error bars, then lines, then markers, mirroring the on-screen draw
-            // order.
+            // The render pass viewport defaults to the full target; curves
+            // draw in order, as on screen.
             for image in &plot_data.images {
                 image.draw(&mut rp, &self.image_pipeline);
             }
             for curve in &plot_data.curves {
-                curve.draw_fill(&mut rp, &self.curve_pipeline);
-            }
-            for curve in &plot_data.curves {
-                curve.draw_errorbars(&mut rp, &self.curve_pipeline);
-            }
-            for curve in &plot_data.curves {
-                curve.draw(&mut rp, &self.curve_pipeline);
-            }
-            for curve in &plot_data.curves {
-                curve.draw_caps(&mut rp, &self.curve_pipeline);
-            }
-            for curve in &plot_data.curves {
-                curve.draw_markers(&mut rp, &self.curve_pipeline);
+                draw_curve_unit(curve, &mut rp, &self.curve_pipeline);
             }
         }
 
@@ -1447,6 +1434,21 @@ impl egui_wgpu::CallbackTrait for ImageCallback {
     }
 }
 
+/// Draw one curve completely, in silx `GLPlotCurve2D.render` order: fill, error
+/// bars, line (with its round caps), markers. Curves are drawn one after the
+/// other so a later curve covers an earlier one entirely.
+fn draw_curve_unit(
+    curve: &GpuCurve,
+    render_pass: &mut wgpu::RenderPass<'_>,
+    pipeline: &CurvePipeline,
+) {
+    curve.draw_fill(render_pass, pipeline);
+    curve.draw_errorbars(render_pass, pipeline);
+    curve.draw(render_pass, pipeline);
+    curve.draw_caps(render_pass, pipeline);
+    curve.draw_markers(render_pass, pipeline);
+}
+
 /// Paint callback that draws the plot's curves with the per-frame data→NDC
 /// transform of each curve's bound Y axis. A no-op when no curve has been set.
 pub(crate) struct CurveCallback {
@@ -1531,24 +1533,9 @@ impl egui_wgpu::CallbackTrait for CurveCallback {
         let res: &WgpuResources = resources
             .get()
             .expect("WgpuResources not installed — call rsplot::install() at startup");
-        // Fills first (behind), then error bars, then lines, then markers, so
-        // each stroke sits on top of its own fill, the line sits on top of its
-        // error bars, and markers sit on top of every line.
         if let Some(plot_data) = res.plots.get(&self.plot_id) {
             for curve in &plot_data.curves {
-                curve.draw_fill(render_pass, &res.curve_pipeline);
-            }
-            for curve in &plot_data.curves {
-                curve.draw_errorbars(render_pass, &res.curve_pipeline);
-            }
-            for curve in &plot_data.curves {
-                curve.draw(render_pass, &res.curve_pipeline);
-            }
-            for curve in &plot_data.curves {
-                curve.draw_caps(render_pass, &res.curve_pipeline);
-            }
-            for curve in &plot_data.curves {
-                curve.draw_markers(render_pass, &res.curve_pipeline);
+                draw_curve_unit(curve, render_pass, &res.curve_pipeline);
             }
         }
     }
