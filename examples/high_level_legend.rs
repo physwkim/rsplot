@@ -238,6 +238,10 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::ActiveItemChanged { previous, current } => {
             format!("active {previous:?} -> {current:?}")
         }
+        PlotEvent::CurrentItemChanged { previous, current } => {
+            format!("current {previous:?} -> {current:?}")
+        }
+        PlotEvent::SelectedItemsChanged => "selected items changed".to_string(),
         PlotEvent::LimitsChanged { x, y, y2 } => {
             format!("limits x{x:?} y{y:?} y2{y2:?}")
         }

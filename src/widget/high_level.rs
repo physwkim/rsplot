@@ -404,6 +404,13 @@ pub enum PlotEvent {
         previous: Option<ItemHandle>,
         current: Option<ItemHandle>,
     },
+    /// The current item changed (silx `sigCurrentItemChanged`).
+    CurrentItemChanged {
+        previous: Option<ItemHandle>,
+        current: Option<ItemHandle>,
+    },
+    /// The selected items changed (silx `sigSelectedItemsChanged`).
+    SelectedItemsChanged,
     /// The display limits changed (pan, zoom, or programmatic update), carrying
     /// the new ranges (silx `limitsChanged`, `PlotEvents.py:176-184`): `x` and
     /// `y` are the left axes' `(min, max)`, `y2` the right axis' `(min, max)` or
@@ -4560,6 +4567,10 @@ impl PlotWidget {
                 self.set_active_slot(kind, None);
             }
         }
+        if self.current.is_some_and(|handle| !self.has_item(handle)) {
+            let before = self.selected_items();
+            self.set_current(None, before);
+        }
     }
 
     /// Fill an active slot for a newly added or updated item, by silx's
@@ -4622,6 +4633,7 @@ impl PlotWidget {
         // silx `__activeItemChanged`: drop this kind from the history, then
         // the new item leads it and becomes current; with none, the most
         // recent of the other kinds is current.
+        let selected = self.selected_items();
         let mut history = std::mem::take(&mut self.history);
         history.retain(|&h| {
             self.item_kind(h)
@@ -4632,11 +4644,73 @@ impl PlotWidget {
         if let Some(handle) = item {
             self.history.insert(0, handle);
         }
-        self.current = self.history.first().copied();
+        self.set_current(self.history.first().copied(), selected);
         self.events.push(PlotEvent::ActiveItemChanged {
             previous,
             current: item,
         });
+        true
+    }
+
+    /// Set the current item and queue silx's `sigCurrentItemChanged` /
+    /// `sigSelectedItemsChanged` against the selection `before` the change.
+    fn set_current(&mut self, current: Option<ItemHandle>, before: Vec<ItemHandle>) {
+        let previous = std::mem::replace(&mut self.current, current);
+        if previous != current {
+            self.events
+                .push(PlotEvent::CurrentItemChanged { previous, current });
+        }
+        if before != self.selected_items() {
+            self.events.push(PlotEvent::SelectedItemsChanged);
+        }
+    }
+
+    /// The selected items: the active-item history, most recent first, with a
+    /// current item that is not in it in front (silx `getSelectedItems`).
+    pub fn selected_items(&self) -> Vec<ItemHandle> {
+        let mut items = self.history.clone();
+        if let Some(current) = self.current
+            && !items.contains(&current)
+        {
+            items.insert(0, current);
+        }
+        items
+    }
+
+    /// The current item (silx `getCurrentItem`).
+    pub fn current_item(&self) -> Option<ItemHandle> {
+        self.current
+    }
+
+    /// Set the current item (silx `setCurrentItem`): an item of an active kind
+    /// also becomes that kind's active item, `None` clears every active slot.
+    /// `false` when `item` is not in the plot.
+    pub fn set_current_item(&mut self, item: Option<ItemHandle>) -> bool {
+        if item.is_some_and(|h| !self.has_item(h)) {
+            return false;
+        }
+        if self.current == item {
+            return true;
+        }
+        let Some(handle) = item else {
+            for kind in [ActiveKind::Curve, ActiveKind::Image, ActiveKind::Scatter] {
+                self.set_active_slot(kind, None);
+            }
+            let remaining = self.selected_items();
+            self.set_current(None, remaining);
+            return true;
+        };
+        let before = self.selected_items();
+        let kind = self.item_kind(handle).and_then(PlotItemKind::active_kind);
+        let mut history = std::mem::take(&mut self.history);
+        history.retain(|&h| self.item_kind(h).and_then(PlotItemKind::active_kind) != kind);
+        self.history = history;
+        self.set_current(Some(handle), before);
+        if let Some(kind) = kind
+            && self.active.slot(kind) != Some(handle)
+        {
+            self.set_active_slot(kind, Some(handle));
+        }
         true
     }
 
