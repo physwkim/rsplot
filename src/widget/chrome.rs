@@ -708,8 +708,10 @@ pub fn draw_axes_with_x_tick_mode(
         x_time_offset,
     );
 
+    // silx strokes the frame on the boundary just outside the data viewport
+    // (GLPlotFrame.py:907-913), never over the outermost data pixels.
     painter.rect_stroke(
-        area,
+        area.expand(axis.width),
         egui::CornerRadius::ZERO,
         axis,
         egui::StrokeKind::Inside,
