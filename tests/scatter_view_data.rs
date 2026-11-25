@@ -85,3 +85,35 @@ fn set_colormap_replaces_the_value_colormap() {
     let c = v.colormap().unwrap();
     assert_eq!((c.vmin, c.vmax), (0.25, 0.75));
 }
+
+#[test]
+fn value_histogram_bins_the_scatter_values() {
+    let mut v = view();
+    assert!(v.value_histogram(None).is_none());
+    v.set_data(
+        &[0.0, 1.0, 2.0, 3.0],
+        &[0.0; 4],
+        &[0.0, 1.0, 2.0, 3.0],
+        cm(),
+    )
+    .unwrap();
+    let h = v.value_histogram(Some(3)).expect("histogram");
+    assert_eq!(h.counts.iter().sum::<u64>(), 4);
+    assert_eq!(h.counts.len(), 3);
+}
+
+#[test]
+fn the_toolbar_draws_with_the_histogram_button() {
+    let mut v = view();
+    v.set_data(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0], cm())
+        .unwrap();
+    let ctx = rsplot::egui::Context::default();
+    let raw = rsplot::egui::RawInput {
+        time: Some(0.0),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw, |ui| {
+        v.show_toolbar(ui);
+    });
+    out.textures_delta.clear();
+}
