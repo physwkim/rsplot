@@ -177,7 +177,7 @@ pub use crate::widget::position_info::{
     SnappingMode, format_value, snap_to_nearest, snapping_candidates,
 };
 pub use crate::widget::print_preview::{
-    CommentPosition, PrintPreview, compose_page, resize_item_rect,
+    CommentPosition, PagePreset, PrintPreview, compose_page, resize_item_rect,
 };
 pub use crate::widget::profile_window::{ProfileLabels, ProfileWindow};
 pub use crate::widget::radar_view::{
