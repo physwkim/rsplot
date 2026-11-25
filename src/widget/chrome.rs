@@ -1766,6 +1766,53 @@ pub fn draw_triangles(painter: &Painter, t: &Transform, triangles: &[Triangles])
     }
 }
 
+/// Hatch the interior of the polygon `pts` the way silx's OpenGL backend does
+/// for `fill=True` (`FilledShape2D`, `hatchStep = 20`): 1-px diagonal lines on
+/// the physical pixels where `gl_FragCoord.x - gl_FragCoord.y` is a multiple of
+/// 20, with the window origin at the bottom-left of the viewport. Concave
+/// polygons work: each line is cut at the polygon's edge crossings (even-odd).
+fn hatch_polygon(painter: &Painter, pts: &[Pos2], color: Color32) {
+    const HATCH_STEP: i64 = 20;
+    let ppp = painter.ctx().pixels_per_point();
+    let height_px = (painter.ctx().content_rect().height() * ppp).round() as i64;
+    // Physical-pixel coordinates; a pixel (col, row) is hatched when
+    // col + row == n * STEP + height_px - 1, i.e. the line x + y = K + 1 in
+    // pixel-centre coordinates.
+    let px: Vec<Pos2> = pts.iter().map(|p| pos2(p.x * ppp, p.y * ppp)).collect();
+    let (lo, hi) = px
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p.x + p.y), hi.max(p.x + p.y))
+        });
+    let phase = (height_px - 1).rem_euclid(HATCH_STEP);
+    let first = ((lo as i64 - phase).div_euclid(HATCH_STEP)) * HATCH_STEP + phase;
+    let stroke = Stroke::new(1.0 / ppp, color);
+    let mut k = first;
+    while (k as f32) <= hi {
+        let sum = k as f32 + 1.0;
+        let mut xs: Vec<f32> = Vec::new();
+        for (i, a) in px.iter().enumerate() {
+            let b = px[(i + 1) % px.len()];
+            let (da, db) = (a.x + a.y - sum, b.x + b.y - sum);
+            if (da < 0.0) != (db < 0.0) {
+                let t = da / (da - db);
+                xs.push(a.x + t * (b.x - a.x));
+            }
+        }
+        xs.sort_by(f32::total_cmp);
+        for &[x0, x1] in xs.as_chunks::<2>().0 {
+            painter.line_segment(
+                [
+                    pos2(x0 / ppp, (sum - x0) / ppp),
+                    pos2(x1 / ppp, (sum - x1) / ppp),
+                ],
+                stroke,
+            );
+        }
+        k += HATCH_STEP;
+    }
+}
+
 /// Fill a (possibly concave) simple polygon with a solid `color` by drawing its
 /// ear-clipping triangulation as a [`egui::Mesh`].
 ///
@@ -1812,7 +1859,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
                     continue;
                 }
                 if s.fill {
-                    fill_polygon(&painter, &pts, s.color);
+                    hatch_polygon(&painter, &pts, s.color);
                 }
                 // Close the outline back to the first vertex.
                 let mut path = pts;

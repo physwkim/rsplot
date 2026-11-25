@@ -33,11 +33,10 @@ pub enum ShapeKind {
 
 /// A shape drawn over the data area (silx `BackendBase.addShape`).
 ///
-/// `fill` is honored for [`ShapeKind::Polygon`] / [`ShapeKind::Rectangle`].
-/// Concave polygons fill correctly: the widget chrome fills the polygon's
-/// ear-clipping triangulation ([`triangulate_simple_polygon`]) as a mesh rather
-/// than using egui's convex-only `Shape::convex_polygon`, matching silx's
-/// matplotlib / pygfx backends. The outline (and all line kinds) honor
+/// `fill` is honored for [`ShapeKind::Polygon`] / [`ShapeKind::Rectangle`] and
+/// draws silx's OpenGL hatch (1-px diagonal lines every 20 px inside the
+/// outline), not a solid fill. Concave polygons hatch correctly (the lines are
+/// cut at the outline's edge crossings). The outline (and all line kinds) honor
 /// `line_style` / `line_width`, with `gap_color` filling dash gaps (silx
 /// `gapcolor`).
 #[derive(Clone, Debug, PartialEq)]
