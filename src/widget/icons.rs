@@ -348,6 +348,50 @@ pub(crate) fn icon_button_with(
     response
 }
 
+/// The arrow part of a Qt `MenuButtonPopup` tool button (silx `ZoomModeAction`
+/// with its axes menu): a 12px-wide frame glued to the right of the button
+/// just drawn, same height, with Fusion's down arrow (text colour at alpha
+/// 160). `checked` follows the main button.
+pub(crate) fn dropdown_arrow_button(
+    ui: &mut Ui,
+    checked: bool,
+    label: &str,
+    tooltip: &str,
+) -> egui::Response {
+    let top = ui.cursor().top();
+    let left = ui.min_rect().right();
+    let rect = Rect::from_min_size(
+        egui::pos2(left, top),
+        vec2(12.0, TOOLBAR_ICON_PX + BUTTON_PAD.y),
+    );
+    let response = ui
+        .allocate_rect(rect, egui::Sense::click())
+        .on_hover_text(tooltip);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, checked, label));
+    if ui.is_rect_visible(rect) {
+        paint_frame(
+            ui,
+            rect,
+            checked,
+            response.hovered(),
+            response.is_pointer_button_down_on(),
+        );
+        let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
+        let (cx, y) = (rect.center().x, rect.min.y + 13.0);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(cx - 4.0, y),
+                egui::pos2(cx + 4.0, y),
+                egui::pos2(cx, y + 4.5),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    response
+}
+
 /// The gap between two toolbar groups, drawn as silx's Qt Fusion toolbar
 /// handle: a 15px cell (with the 1px item spacing either side, 17px between
 /// buttons) holding two columns of six 1px dots, 3px apart, each with a light

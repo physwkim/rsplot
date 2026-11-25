@@ -17,8 +17,8 @@ enum Kind {
     Image,
 }
 
-/// Button labels left to right, split where the gap is a group handle.
-fn groups(kind: Kind) -> Vec<Vec<String>> {
+/// Button labels and rects (logical pt) left to right.
+fn buttons(kind: Kind) -> Vec<(String, egui::Rect)> {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     enum P {
@@ -56,6 +56,12 @@ fn groups(kind: Kind) -> Vec<Vec<String>> {
         .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
         .collect();
     buttons.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    buttons
+}
+
+/// Button labels left to right, split where the gap is a group handle.
+fn groups(kind: Kind) -> Vec<Vec<String>> {
+    let buttons = buttons(kind);
     let mut out: Vec<Vec<String>> = vec![vec![]];
     let mut prev_max = None;
     for (label, rect) in buttons {
@@ -180,4 +186,29 @@ fn plot_widget_toolbar_follows_silx_plot_window() {
             ]),
         ]
     );
+}
+
+#[test]
+fn plot1d_zoom_axes_is_the_zoom_buttons_dropdown() {
+    // silx `ZoomModeAction` (MenuButtonPopup): a 32px face and a 12px arrow
+    // part side by side, then the next toolbar button 1px later.
+    let b = buttons(Kind::Curves);
+    let rect = |label: &str| b.iter().find(|(l, _)| l == label).unwrap().1;
+    let (zoom, arrow, pan) = (rect("Box zoom"), rect("Zoom axes"), rect("Pan"));
+    assert_eq!(zoom.size(), egui::vec2(32.0, 31.0));
+    assert_eq!(arrow.size(), egui::vec2(12.0, 31.0));
+    assert_eq!(arrow.min.x - zoom.max.x, 0.0);
+    assert_eq!(arrow.min.y, zoom.min.y);
+    assert_eq!(pan.min.x - arrow.max.x, 1.0);
+}
+
+#[test]
+fn plot2d_zoom_axes_stays_a_button_in_the_extras_group() {
+    let b = buttons(Kind::Image);
+    let (zoom, zoom_axes) = (
+        b.iter().find(|(l, _)| l == "Box zoom").unwrap().1,
+        b.iter().find(|(l, _)| l == "Zoom axes").unwrap().1,
+    );
+    assert!(zoom_axes.min.x > zoom.max.x + 100.0);
+    assert!(zoom_axes.width() > 32.0);
 }
