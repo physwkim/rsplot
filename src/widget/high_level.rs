@@ -11353,6 +11353,26 @@ impl CompareImages {
         Ok(())
     }
 
+    /// Set image 1 from RGBA bytes (silx `setImage1` with a `[h, w, 4]` array).
+    /// The image is compared by its luminosity, `0.21 R + 0.72 G + 0.07 B`
+    /// scaled to `0..1`, with alpha ignored (silx `__luminosityImage`).
+    pub fn set_image1_rgba(
+        &mut self,
+        shape: (u32, u32),
+        pixels: &[[u8; 4]],
+    ) -> Result<(), PlotDataError> {
+        self.set_image1(shape, &rgba_luminosity(pixels))
+    }
+
+    /// Set image 2 from RGBA bytes; see [`Self::set_image1_rgba`].
+    pub fn set_image2_rgba(
+        &mut self,
+        shape: (u32, u32),
+        pixels: &[[u8; 4]],
+    ) -> Result<(), PlotDataError> {
+        self.set_image2(shape, &rgba_luminosity(pixels))
+    }
+
     /// Remove both images (silx `clear`, `setData(None, None)`).
     pub fn clear(&mut self) {
         (self.width_a, self.height_a, self.width_b, self.height_b) = (0, 0, 0, 0);
@@ -11951,6 +11971,17 @@ impl CompareImages {
         };
         (pixels, cw, ch)
     }
+}
+
+/// silx `CompareImages.__luminosityImage` for uint8 RGB(A) pixels.
+fn rgba_luminosity(pixels: &[[u8; 4]]) -> Vec<f32> {
+    pixels
+        .iter()
+        .map(|p| {
+            (0.21 * f64::from(p[0]) + 0.72 * f64::from(p[1]) + 0.07 * f64::from(p[2])) as f32
+                / 255.0
+        })
+        .collect()
 }
 
 /// The raw value of an image pixel at data position `(x, y)`, or `None` when

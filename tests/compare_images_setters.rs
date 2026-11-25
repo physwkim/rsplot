@@ -68,3 +68,15 @@ fn clear_removes_the_displayed_composite() {
     frame(0.1, &mut v);
     assert!(!v.has_composite());
 }
+
+#[test]
+fn rgba_images_compare_by_luminosity() {
+    // silx __luminosityImage: 0.21 R + 0.72 G + 0.07 B, uint8 scaled to 0..1.
+    let mut v = view();
+    v.set_image1_rgba((1, 1), &[[255, 0, 0, 255]]).unwrap();
+    v.set_image2_rgba((1, 1), &[[0, 255, 0, 10]]).unwrap();
+    let (a, b) = v.raw_pixel_data(0.5, 0.5);
+    assert!((a.unwrap() - 0.21).abs() < 1e-6);
+    assert!((b.unwrap() - 0.72).abs() < 1e-6);
+    assert!(v.set_image1_rgba((2, 1), &[[0; 4]]).is_err());
+}
