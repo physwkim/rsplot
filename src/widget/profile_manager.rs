@@ -535,6 +535,496 @@ fn scatter_slice(
     })
 }
 
+/// The item a [`ProfileManager`] profiles (silx `ProfileManager.setPlotItem`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProfileItem {
+    /// An image.
+    Image(ImageItem),
+    /// A scatter.
+    Scatter(ScatterItem),
+    /// An image stack.
+    Stack(StackItem),
+}
+
+impl ProfileRoiKind {
+    fn accepts(self, item: &ProfileItem) -> bool {
+        use ProfileRoiKind::*;
+        matches!(
+            (self, item),
+            (
+                ImageHLine | ImageVLine | ImageLine | ImageDirectedLine,
+                ProfileItem::Image(_)
+            ) | (
+                ScatterHLine | ScatterVLine | ScatterLine | ScatterSliceH | ScatterSliceV,
+                ProfileItem::Scatter(_)
+            ) | (StackHLine | StackVLine | StackLine, ProfileItem::Stack(_))
+        )
+    }
+}
+
+/// Handle of a ROI in a [`ProfileManager`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ProfileRoiId(u64);
+
+/// What a [`ProfileManager`] can add (silx `rois.Profile*ROI`): a plain
+/// profile ROI or a cross (silx `_ProfileCrossROI`) owning an horizontal and a
+/// vertical line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagedKind {
+    /// One profile ROI.
+    Roi(ProfileRoiKind),
+    /// `ProfileImageCrossROI`.
+    ImageCross,
+    /// `ProfileScatterCrossROI`.
+    ScatterCross,
+    /// `ProfileScatterCrossSliceROI`.
+    ScatterSliceCross,
+    /// `ProfileImageStackCrossROI`.
+    StackCross,
+}
+
+impl ManagedKind {
+    /// The `(horizontal, vertical)` kinds of a cross.
+    fn cross_lines(self) -> Option<(ProfileRoiKind, ProfileRoiKind)> {
+        use ProfileRoiKind::*;
+        match self {
+            ManagedKind::ImageCross => Some((ImageHLine, ImageVLine)),
+            ManagedKind::ScatterCross => Some((ScatterHLine, ScatterVLine)),
+            ManagedKind::ScatterSliceCross => Some((ScatterSliceH, ScatterSliceV)),
+            ManagedKind::StackCross => Some((StackHLine, StackVLine)),
+            ManagedKind::Roi(_) => None,
+        }
+    }
+}
+
+/// Where a managed ROI sits. A cross has one position; its lines do not store
+/// one, they read it from the cross (so they cannot disagree).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ManagedGeometry {
+    /// A line ROI's position, or a cross's `(x, y)`.
+    Position(f64),
+    /// A segment's end points.
+    Segment {
+        /// First end point.
+        start: (f64, f64),
+        /// Second end point.
+        end: (f64, f64),
+    },
+    /// A cross's `(x, y)`.
+    Cross(f64, f64),
+}
+
+/// Error of the editor setters (silx `setNPoints` raising `ValueError`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnsupportedNPoints(pub i64);
+
+/// Parameters remembered across ROIs (silx `_StoreLastParamBehavior`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct StoredParams {
+    method: Option<ProfileMethod>,
+    line_width: Option<u32>,
+    n_points: Option<usize>,
+    profile_type: Option<StackProfileDimension>,
+}
+
+#[derive(Clone, Debug)]
+struct Entry {
+    kind: ManagedKind,
+    geometry: ManagedGeometry,
+    params: ProfileParams,
+    name: String,
+    color: [u8; 4],
+    focus_proxy: Option<ProfileRoiId>,
+    children: Vec<ProfileRoiId>,
+    data: Option<ProfileData>,
+    incompatible: bool,
+}
+
+/// silx `ProfileManager`: the profile ROIs of one plot, what each profiles,
+/// and the parameters they share. Windows are the host's: it shows one per
+/// ROI that has a [`profile`](Self::profile).
+#[derive(Clone, Debug)]
+pub struct ProfileManager {
+    entries: Vec<(ProfileRoiId, Entry)>,
+    next_id: u64,
+    item: Option<ProfileItem>,
+    labels: AxisLabels,
+    limits: PlotLimits,
+    single_profile: bool,
+    stored: StoredParams,
+    colormap: Option<crate::core::colormap::ColormapName>,
+}
+
+impl Default for ProfileManager {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            next_id: 0,
+            item: None,
+            labels: AxisLabels::default(),
+            limits: PlotLimits {
+                x: (0.0, 1.0),
+                y: (0.0, 1.0),
+            },
+            single_profile: true,
+            stored: StoredParams::default(),
+            colormap: None,
+        }
+    }
+}
+
+impl ProfileManager {
+    /// A manager with silx's defaults (single profile).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn entry(&self, id: ProfileRoiId) -> Option<&Entry> {
+        self.entries.iter().find(|(i, _)| *i == id).map(|(_, e)| e)
+    }
+
+    fn entry_mut(&mut self, id: ProfileRoiId) -> Option<&mut Entry> {
+        self.entries
+            .iter_mut()
+            .find(|(i, _)| *i == id)
+            .map(|(_, e)| e)
+    }
+
+    /// All ROIs in creation order (silx `getRois`).
+    pub fn rois(&self) -> Vec<ProfileRoiId> {
+        self.entries.iter().map(|(i, _)| *i).collect()
+    }
+
+    /// Only one root ROI at a time (silx `isSingleProfile`).
+    pub fn is_single_profile(&self) -> bool {
+        self.single_profile
+    }
+
+    /// silx `setSingleProfile`.
+    pub fn set_single_profile(&mut self, single: bool) {
+        self.single_profile = single;
+    }
+
+    /// Set the profiled item (`None` clears it), then recompute every profile
+    /// (silx `setPlotItem`).
+    pub fn set_item(&mut self, item: Option<ProfileItem>) {
+        self.item = item;
+        self.update_all();
+    }
+
+    /// The item changed in place — data, mask, position or scale (silx
+    /// `_pendingRunners` on `ItemChangedType.DATA`/…).
+    pub fn item_changed(&mut self, item: ProfileItem) {
+        self.set_item(Some(item));
+    }
+
+    /// The plot axis labels and limits changed (silx `requestUpdateAllProfile`
+    /// on `sigPlotSignal` limits).
+    pub fn set_plot(&mut self, labels: AxisLabels, limits: PlotLimits) {
+        self.labels = labels;
+        self.limits = limits;
+        self.update_all();
+    }
+
+    /// The colormap of the profiled item, which picks new ROIs' colour (silx
+    /// `colors.cursorColorForColormap`).
+    pub fn set_colormap(&mut self, colormap: Option<crate::core::colormap::ColormapName>) {
+        self.colormap = colormap;
+    }
+
+    fn default_color(&self) -> [u8; 4] {
+        self.colormap
+            .map_or([255, 192, 203, 255], |c| c.cursor_color())
+    }
+
+    /// Add a ROI (silx `__addProfile`): in single-profile mode this first
+    /// clears the other root ROIs; the remembered parameters are applied.
+    /// Returns the ROI, a cross returning the cross.
+    pub fn add_roi(&mut self, kind: ManagedKind, geometry: ManagedGeometry) -> ProfileRoiId {
+        if self.single_profile {
+            self.clear_profile();
+        }
+        let mut params = ProfileParams::default();
+        if let Some(m) = self.stored.method {
+            params.method = m;
+        }
+        if let Some(w) = self.stored.line_width {
+            params.line_width = w;
+        }
+        if let Some(n) = self.stored.n_points {
+            params.n_points = n;
+        }
+        if let Some(t) = self.stored.profile_type {
+            params.profile_type = t;
+        }
+        let color = self.default_color();
+        let root = self.push(kind, geometry, params, color, None);
+        if let Some((h, v)) = kind.cross_lines() {
+            for (k, name) in [(h, "horizontal"), (v, "vertical")] {
+                let child = self.push(ManagedKind::Roi(k), geometry, params, color, Some(root));
+                self.entry_mut(child).expect("just added").name = name.into();
+                self.entry_mut(root)
+                    .expect("just added")
+                    .children
+                    .push(child);
+            }
+        }
+        self.update_all();
+        root
+    }
+
+    fn push(
+        &mut self,
+        kind: ManagedKind,
+        geometry: ManagedGeometry,
+        params: ProfileParams,
+        color: [u8; 4],
+        focus_proxy: Option<ProfileRoiId>,
+    ) -> ProfileRoiId {
+        let id = ProfileRoiId(self.next_id);
+        self.next_id += 1;
+        self.entries.push((
+            id,
+            Entry {
+                kind,
+                geometry,
+                params,
+                name: String::new(),
+                color,
+                focus_proxy,
+                children: Vec::new(),
+                data: None,
+                incompatible: false,
+            },
+        ));
+        id
+    }
+
+    /// Remove every root ROI (silx `clearProfile`).
+    pub fn clear_profile(&mut self) {
+        for id in self.rois() {
+            if self.entry(id).is_some_and(|e| e.focus_proxy.is_none()) {
+                self.remove_roi(id);
+            }
+        }
+    }
+
+    /// Remove a ROI. Removing a cross removes its lines; removing one line of
+    /// a cross removes the cross and leaves the other line as a root ROI with
+    /// the cross's name (silx `_ProfileCrossROI.__removeSubRoi`).
+    pub fn remove_roi(&mut self, id: ProfileRoiId) {
+        let Some(e) = self.entry(id) else { return };
+        let (children, proxy) = (e.children.clone(), e.focus_proxy);
+        self.entries.retain(|(i, _)| *i != id);
+        for c in children {
+            self.entries.retain(|(i, _)| *i != c);
+        }
+        let Some((cross, c)) = proxy.and_then(|p| Some((p, self.entry(p)?.clone()))) else {
+            return;
+        };
+        let released: Vec<_> = c
+            .children
+            .iter()
+            .filter(|s| **s != id)
+            .filter_map(|s| Some((*s, self.params(*s)?, self.geometry(*s)?)))
+            .collect();
+        self.entries.retain(|(i, _)| *i != cross);
+        for (sibling, params, geometry) in released {
+            if let Some(s) = self.entry_mut(sibling) {
+                s.focus_proxy = None;
+                s.name = c.name.clone();
+                s.params = params;
+                s.geometry = geometry;
+            }
+        }
+    }
+
+    /// A ROI's geometry; a cross's lines read the cross position.
+    pub fn geometry(&self, id: ProfileRoiId) -> Option<ManagedGeometry> {
+        let e = self.entry(id)?;
+        let Some(cross) = e.focus_proxy.and_then(|p| self.entry(p)) else {
+            return Some(e.geometry);
+        };
+        let ManagedGeometry::Cross(x, y) = cross.geometry else {
+            return Some(e.geometry);
+        };
+        let ManagedKind::Roi(kind) = e.kind else {
+            return Some(e.geometry);
+        };
+        let horizontal = matches!(
+            kind,
+            ProfileRoiKind::ImageHLine
+                | ProfileRoiKind::ScatterHLine
+                | ProfileRoiKind::ScatterSliceH
+                | ProfileRoiKind::StackHLine
+        );
+        Some(ManagedGeometry::Position(if horizontal { y } else { x }))
+    }
+
+    /// A ROI's parameters; a cross's lines share the cross's.
+    pub fn params(&self, id: ProfileRoiId) -> Option<ProfileParams> {
+        let e = self.entry(id)?;
+        Some(
+            e.focus_proxy
+                .and_then(|p| self.entry(p))
+                .map_or(e.params, |c| c.params),
+        )
+    }
+
+    /// Move a ROI. Moving a cross line moves the cross, so the other line
+    /// follows.
+    pub fn set_geometry(&mut self, id: ProfileRoiId, geometry: ManagedGeometry) {
+        let Some(e) = self.entry(id) else { return };
+        let (proxy, kind) = (e.focus_proxy, e.kind);
+        match (proxy, geometry, kind) {
+            (Some(cross), ManagedGeometry::Position(v), ManagedKind::Roi(k)) => {
+                let horizontal = matches!(
+                    k,
+                    ProfileRoiKind::ImageHLine
+                        | ProfileRoiKind::ScatterHLine
+                        | ProfileRoiKind::ScatterSliceH
+                        | ProfileRoiKind::StackHLine
+                );
+                if let Some(ManagedGeometry::Cross(x, y)) = self.entry(cross).map(|c| c.geometry) {
+                    let g = if horizontal {
+                        ManagedGeometry::Cross(x, v)
+                    } else {
+                        ManagedGeometry::Cross(v, y)
+                    };
+                    self.entry_mut(cross).expect("cross exists").geometry = g;
+                }
+            }
+            _ => self.entry_mut(id).expect("checked").geometry = geometry,
+        }
+        self.update_all();
+    }
+
+    /// The id whose parameters an edit of `id` changes: the cross for a line
+    /// of a cross.
+    fn param_owner(&self, id: ProfileRoiId) -> Option<ProfileRoiId> {
+        let e = self.entry(id)?;
+        Some(e.focus_proxy.unwrap_or(id))
+    }
+
+    fn edit_params(&mut self, id: ProfileRoiId, f: impl FnOnce(&mut ProfileParams)) {
+        if let Some(owner) = self.param_owner(id) {
+            if let Some(e) = self.entry_mut(owner) {
+                f(&mut e.params);
+            }
+            self.update_all();
+        }
+    }
+
+    /// silx `setProfileMethod`.
+    pub fn set_method(&mut self, id: ProfileRoiId, method: ProfileMethod) {
+        self.stored.method = Some(method);
+        self.edit_params(id, |p| p.method = method);
+    }
+
+    /// silx `setProfileLineWidth` (widths below 1 count as 1).
+    pub fn set_line_width(&mut self, id: ProfileRoiId, width: u32) {
+        let width = width.max(1);
+        self.stored.line_width = Some(width);
+        self.edit_params(id, |p| p.line_width = width);
+    }
+
+    /// silx `setNPoints`: fewer than one point is an error.
+    pub fn set_n_points(&mut self, id: ProfileRoiId, n: i64) -> Result<(), UnsupportedNPoints> {
+        if n < 1 {
+            return Err(UnsupportedNPoints(n));
+        }
+        self.stored.n_points = Some(n as usize);
+        self.edit_params(id, |p| p.n_points = n as usize);
+        Ok(())
+    }
+
+    /// silx `setProfileType` (stack ROIs).
+    pub fn set_profile_type(&mut self, id: ProfileRoiId, kind: StackProfileDimension) {
+        self.stored.profile_type = Some(kind);
+        self.edit_params(id, |p| p.profile_type = kind);
+    }
+
+    /// A ROI's display name (silx `getName`).
+    pub fn name(&self, id: ProfileRoiId) -> Option<&str> {
+        self.entry(id).map(|e| e.name.as_str())
+    }
+
+    /// A ROI's colour; the lines of a cross share it.
+    pub fn color(&self, id: ProfileRoiId) -> Option<[u8; 4]> {
+        self.entry(id).map(|e| e.color)
+    }
+
+    /// The cross a line belongs to (silx `getFocusProxy`).
+    pub fn focus_proxy(&self, id: ProfileRoiId) -> Option<ProfileRoiId> {
+        self.entry(id)?.focus_proxy
+    }
+
+    /// The lines of a cross.
+    pub fn children(&self, id: ProfileRoiId) -> Vec<ProfileRoiId> {
+        self.entry(id)
+            .map(|e| e.children.clone())
+            .unwrap_or_default()
+    }
+
+    /// The computed profile of a ROI.
+    pub fn profile(&self, id: ProfileRoiId) -> Option<&ProfileData> {
+        self.entry(id)?.data.as_ref()
+    }
+
+    /// The ROI cannot profile the current item (silx
+    /// `setProfileWindowIncompatible`: the window is cleared).
+    pub fn is_incompatible(&self, id: ProfileRoiId) -> bool {
+        self.entry(id).is_some_and(|e| e.incompatible)
+    }
+
+    /// Recompute every ROI's profile (silx `requestUpdateAllProfile`).
+    pub fn update_all(&mut self) {
+        for id in self.rois() {
+            self.update_profile(id);
+        }
+    }
+
+    /// silx `requestUpdateProfile`.
+    fn update_profile(&mut self, id: ProfileRoiId) {
+        let (Some(e), Some(geometry), Some(params)) =
+            (self.entry(id), self.geometry(id), self.params(id))
+        else {
+            return;
+        };
+        let ManagedKind::Roi(kind) = e.kind else {
+            return; // A cross profiles through its lines.
+        };
+        let (incompatible, data) = match &self.item {
+            Some(item) if kind.accepts(item) => {
+                let g = match geometry {
+                    ManagedGeometry::Position(p) => ProfileGeometry::Position(p),
+                    ManagedGeometry::Segment { start, end } => {
+                        ProfileGeometry::Segment { start, end }
+                    }
+                    ManagedGeometry::Cross(..) => return,
+                };
+                let roi = ProfileRoi {
+                    kind,
+                    geometry: g,
+                    params,
+                };
+                let data = match item {
+                    ProfileItem::Image(i) => roi.compute_image(i, &self.labels),
+                    ProfileItem::Scatter(s) => roi.compute_scatter(s, &self.labels, &self.limits),
+                    ProfileItem::Stack(s) => roi.compute_stack(s, &self.labels),
+                };
+                (false, data)
+            }
+            Some(_) => (true, None),
+            None => (false, None),
+        };
+        if let Some(e) = self.entry_mut(id) {
+            e.incompatible = incompatible;
+            e.data = data;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1239,6 +1729,180 @@ mod tests {
         let diag = seg((12.5, 25.0), (26.0, 38.0));
         check(run(StackLine, diag, 1, Mean, two), &STK_LINE_2D);
         check(run(StackLine, diag, 1, Mean, one), &STK_LINE_1D);
+    }
+
+    const IMG_CROSS_H: Exp = Exp {
+        title: "Rows = [26, 31]; width = 2",
+        x_label: "Columns",
+        y_label: "Sum",
+        shape: None,
+        coords: &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0],
+        profile: &[
+            33.25, 15.25, 20.25, 25.25, 30.25, 12.25, 17.25, 22.25, 27.25,
+        ],
+    };
+    const IMG_CROSS_V: Exp = Exp {
+        title: "Columns = [20, 23]; width = 2",
+        x_label: "Rows",
+        y_label: "Sum",
+        shape: None,
+        coords: &[20.0, 23.0, 26.0, 29.0, 32.0, 35.0, 38.0],
+        profile: &[16.0, 15.5, 15.0, 14.5, 37.0, 13.5, 36.0],
+    };
+
+    fn image_manager() -> ProfileManager {
+        let mut m = ProfileManager::new();
+        m.set_plot(labels(), plot_limits());
+        m.set_item(Some(ProfileItem::Image(image())));
+        m
+    }
+
+    #[test]
+    fn single_profile_replaces_the_previous_root_roi() {
+        let mut m = image_manager();
+        let a = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        let b = m.add_roi(
+            ManagedKind::Roi(ImageVLine),
+            ManagedGeometry::Position(22.0),
+        );
+        assert_eq!(m.rois(), vec![b]);
+        assert!(m.profile(a).is_none());
+        m.set_single_profile(false);
+        let c = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        assert_eq!(m.rois(), vec![b, c]);
+    }
+
+    #[test]
+    fn a_cross_profiles_through_its_two_lines_at_one_position() {
+        let mut m = image_manager();
+        let cross = m.add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
+        m.set_line_width(cross, 2);
+        m.set_method(cross, Sum);
+        let [h, v] = m.children(cross)[..] else {
+            panic!("a cross has two lines");
+        };
+        check(m.profile(h).cloned(), &IMG_CROSS_H);
+        check(m.profile(v).cloned(), &IMG_CROSS_V);
+        // Moving a line moves the cross, and the other line follows.
+        m.set_geometry(h, ManagedGeometry::Position(33.5));
+        assert_eq!(m.geometry(v), Some(ManagedGeometry::Position(22.0)));
+        assert_eq!(m.geometry(cross), Some(ManagedGeometry::Cross(22.0, 33.5)));
+        m.set_geometry(cross, ManagedGeometry::Cross(15.0, 29.0));
+        assert_eq!(m.geometry(v), Some(ManagedGeometry::Position(15.0)));
+        assert_eq!(m.geometry(h), Some(ManagedGeometry::Position(29.0)));
+    }
+
+    #[test]
+    fn removing_a_cross_line_removes_the_cross_and_releases_the_other() {
+        let mut m = image_manager();
+        let cross = m.add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
+        m.set_line_width(cross, 3);
+        let [h, v] = m.children(cross)[..] else {
+            panic!("a cross has two lines");
+        };
+        m.remove_roi(h);
+        assert_eq!(m.rois(), vec![v]);
+        assert_eq!(m.focus_proxy(v), None);
+        assert_eq!(m.geometry(v), Some(ManagedGeometry::Position(22.0)));
+        assert_eq!(m.params(v).map(|p| p.line_width), Some(3));
+        let cross = m.add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
+        m.remove_roi(cross);
+        assert!(m.rois().is_empty());
+    }
+
+    #[test]
+    fn an_roi_on_the_wrong_kind_of_item_is_incompatible_and_cleared() {
+        let mut m = image_manager();
+        let id = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        assert!(m.profile(id).is_some());
+        m.set_item(Some(ProfileItem::Scatter(scatter())));
+        assert!(m.is_incompatible(id));
+        assert!(m.profile(id).is_none());
+        m.set_item(Some(ProfileItem::Image(image())));
+        assert!(!m.is_incompatible(id) && m.profile(id).is_some());
+    }
+
+    #[test]
+    fn profiles_follow_the_item_and_the_plot_limits() {
+        let mut m = ProfileManager::new();
+        m.set_plot(labels(), plot_limits());
+        m.set_item(Some(ProfileItem::Scatter(scatter())));
+        let id = m.add_roi(
+            ManagedKind::Roi(ScatterHLine),
+            ManagedGeometry::Position(4.0),
+        );
+        m.set_n_points(id, 7).unwrap();
+        check(m.profile(id).cloned(), &SC_H);
+        let mut wider = plot_limits();
+        wider.x = (0.0, 20.0);
+        m.set_plot(labels(), wider);
+        let Some(ProfileData::Curve(c)) = m.profile(id) else {
+            panic!("no profile");
+        };
+        assert_eq!(c.title, "Rows = 4; Columns = [0, 20]");
+    }
+
+    #[test]
+    fn last_used_parameters_are_applied_to_new_rois() {
+        let mut m = image_manager();
+        let a = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        m.set_method(a, Sum);
+        m.set_line_width(a, 4);
+        m.set_n_points(a, 33).unwrap();
+        m.set_profile_type(a, StackProfileDimension::TwoD);
+        let b = m.add_roi(
+            ManagedKind::Roi(ImageVLine),
+            ManagedGeometry::Position(22.0),
+        );
+        assert_eq!(
+            m.params(b),
+            Some(ProfileParams {
+                method: Sum,
+                line_width: 4,
+                n_points: 33,
+                profile_type: StackProfileDimension::TwoD,
+            })
+        );
+    }
+
+    #[test]
+    fn fewer_than_one_point_is_rejected() {
+        let mut m = image_manager();
+        let a = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        assert_eq!(m.set_n_points(a, 0), Err(UnsupportedNPoints(0)));
+        assert_eq!(m.params(a).map(|p| p.n_points), Some(1024));
+    }
+
+    #[test]
+    fn new_rois_take_the_cursor_colour_of_the_item_colormap() {
+        use crate::core::colormap::ColormapName;
+        let mut m = image_manager();
+        let a = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        assert_eq!(m.color(a), Some([255, 192, 203, 255]));
+        m.set_colormap(Some(ColormapName::Magma));
+        let b = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        assert_eq!(m.color(b), Some([0, 255, 0, 255]));
     }
 
     #[test]
