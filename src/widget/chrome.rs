@@ -1145,7 +1145,7 @@ fn draw_roi_handles(
         None => roi.handles(),
     };
     for handle in handles {
-        let p = t.data_to_pixel(handle.pos[0], handle.pos[1]);
+        let p = overlay_px(painter, t, handle.pos[0], handle.pos[1]);
         match handle.kind {
             HandleKind::Translate | HandleKind::Center => {
                 // '+' glyph (silx translate handle symbol).
@@ -1208,7 +1208,7 @@ pub fn draw_roi(
     // A representative anchor (in screen pixels) used to place the name label.
     let label_anchor: Option<Pos2> = match roi {
         Roi::Point { x, y } => {
-            let p = t.data_to_pixel(*x, *y);
+            let p = overlay_px(painter, t, *x, *y);
             if let Some(fc) = fill {
                 painter.circle_filled(p, 5.0, fc);
             }
@@ -1217,7 +1217,7 @@ pub fn draw_roi(
         }
         Roi::Cross { center } => {
             // Full-span cross-hairs through the center (silx CrossROI markers).
-            let p = t.data_to_pixel(center.0, center.1);
+            let p = overlay_px(painter, t, center.0, center.1);
             let area = t.area;
             draw_styled_line(
                 painter,
@@ -1238,15 +1238,15 @@ pub fn draw_roi(
             Some(p)
         }
         Roi::Line { start, end } => {
-            let a = t.data_to_pixel(start.0, start.1);
-            let b = t.data_to_pixel(end.0, end.1);
+            let a = overlay_px(painter, t, start.0, start.1);
+            let b = overlay_px(painter, t, end.0, end.1);
             draw_styled_line(painter, vec![a, b], color, width, &line_style, gap_color);
             Some(a)
         }
         // Single full-span horizontal/vertical line (silx Horizontal/VerticalLineROI).
         Roi::HLine { y } => {
             let area = t.area;
-            let py = t.data_to_pixel(t.x.min, *y).y;
+            let py = overlay_px(painter, t, t.x.min, *y).y;
             draw_styled_line(
                 painter,
                 vec![pos2(area.left(), py), pos2(area.right(), py)],
@@ -1259,7 +1259,7 @@ pub fn draw_roi(
         }
         Roi::VLine { x } => {
             let area = t.area;
-            let px = t.data_to_pixel(*x, t.y.min).x;
+            let px = overlay_px(painter, t, *x, t.y.min).x;
             draw_styled_line(
                 painter,
                 vec![pos2(px, area.top()), pos2(px, area.bottom())],
@@ -1273,7 +1273,7 @@ pub fn draw_roi(
         Roi::Polygon { vertices } if !vertices.is_empty() => {
             let pts: Vec<Pos2> = vertices
                 .iter()
-                .map(|&(x, y)| t.data_to_pixel(x, y))
+                .map(|&(x, y)| overlay_px(painter, t, x, y))
                 .collect();
             if let Some(fc) = fill {
                 fill_polygon(painter, &pts, fc);
@@ -1286,8 +1286,8 @@ pub fn draw_roi(
         Roi::Circle { center, radius } => {
             // Center pixel and an X-axis perimeter pixel give the screen radius
             // (the transform may differ per axis, so derive from data points).
-            let c = t.data_to_pixel(center.0, center.1);
-            let edge = t.data_to_pixel(center.0 + radius, center.1);
+            let c = overlay_px(painter, t, center.0, center.1);
+            let edge = overlay_px(painter, t, center.0 + radius, center.1);
             let rpx = (edge.x - c.x).abs();
             if let Some(fc) = fill {
                 painter.circle_filled(c, rpx, fc);
@@ -1324,7 +1324,7 @@ pub fn draw_roi(
                     let (ca, sa) = (a.cos(), a.sin());
                     let dx = r0 * ca * coso - r1 * sa * sino;
                     let dy = r0 * ca * sino + r1 * sa * coso;
-                    t.data_to_pixel(center.0 + dx, center.1 + dy)
+                    overlay_px(painter, t, center.0 + dx, center.1 + dy)
                 })
                 .collect();
             if let Some(fc) = fill {
@@ -1335,7 +1335,7 @@ pub fn draw_roi(
                 .iter()
                 .copied()
                 .min_by(|a, b| a.y.total_cmp(&b.y))
-                .unwrap_or_else(|| t.data_to_pixel(center.0, center.1));
+                .unwrap_or_else(|| overlay_px(painter, t, center.0, center.1));
             outline(pts);
             Some(anchor)
         }
@@ -1356,11 +1356,11 @@ pub fn draw_roi(
             let outer = arc_outer_radius(*radius, *weight);
             let pts: Vec<Pos2> = arc_outline(*center, inner, outer, *start_angle, *end_angle)
                 .into_iter()
-                .map(|(x, y)| t.data_to_pixel(x, y))
+                .map(|(x, y)| overlay_px(painter, t, x, y))
                 .collect();
             outline(pts);
             // Label anchor at the top of the outer circle.
-            Some(t.data_to_pixel(center.0, center.1 + outer))
+            Some(overlay_px(painter, t, center.0, center.1 + outer))
         }
         Roi::Band {
             begin,
@@ -1375,20 +1375,22 @@ pub fn draw_roi(
                     roi.band_unbounded_segments((t.x.min, t.x.max), (t.y.min, t.y.max))
                 {
                     for seg in segs {
-                        let line: Vec<Pos2> =
-                            seg.iter().map(|&(x, y)| t.data_to_pixel(x, y)).collect();
+                        let line: Vec<Pos2> = seg
+                            .iter()
+                            .map(|&(x, y)| overlay_px(painter, t, x, y))
+                            .collect();
                         draw_styled_line(painter, line, color, width, &line_style, gap_color);
                     }
                 }
                 // Label anchor at the begin handle.
-                Some(t.data_to_pixel(begin.0, begin.1))
+                Some(overlay_px(painter, t, begin.0, begin.1))
             } else {
                 // BoundedMode (default): the four band corners form a convex
                 // quadrilateral (rotated rect).
                 let corners = band_corners_data(*begin, *end, *bw);
                 let pts: Vec<Pos2> = corners
                     .iter()
-                    .map(|&(x, y)| t.data_to_pixel(x, y))
+                    .map(|&(x, y)| overlay_px(painter, t, x, y))
                     .collect();
                 if let Some(fc) = fill {
                     painter.add(egui::Shape::convex_polygon(pts.clone(), fc, Stroke::NONE));
@@ -1639,6 +1641,29 @@ fn draw_marker_label(
     painter.galley(rect.min, galley, color);
 }
 
+/// silx `GLPlotFrame.dataToPixel` truncates to an integer device pixel
+/// (GLPlotFrame.py:758); markers are placed at that pixel, not at the exact
+/// data position.
+fn snap_device_px(v: f32, ppp: f32) -> f32 {
+    (v * ppp).floor() / ppp
+}
+
+/// [`snap_device_px`] on both axes: the one rule for every overlay item
+/// (markers, shapes, ROIs, lines). Curves, images and triangles go through the
+/// GPU matrix in silx and stay unsnapped.
+fn snap_pos(p: Pos2, ppp: f32) -> Pos2 {
+    pos2(snap_device_px(p.x, ppp), snap_device_px(p.y, ppp))
+}
+
+fn snap_all(pts: Vec<Pos2>, painter: &Painter) -> Vec<Pos2> {
+    let ppp = painter.ctx().pixels_per_point();
+    pts.into_iter().map(|p| snap_pos(p, ppp)).collect()
+}
+
+fn overlay_px(painter: &Painter, t: &Transform, x: f64, y: f64) -> Pos2 {
+    snap_pos(t.data_to_pixel(x, y), painter.ctx().pixels_per_point())
+}
+
 /// Draw each marker over the data area (silx `addMarker`): point markers as a
 /// symbol, vertical/horizontal markers as a full-span line in the marker's line
 /// style, each with optional label text. A marker bound to the right (y2) axis
@@ -1649,6 +1674,7 @@ pub fn draw_markers(
     t_right: Option<&Transform>,
     markers: &[Marker],
 ) {
+    let ppp = painter.ctx().pixels_per_point();
     for m in markers {
         let t = match (m.y_axis, t_right) {
             (YAxis::Right, Some(tr)) => tr,
@@ -1661,6 +1687,7 @@ pub fn draw_markers(
                 if !area.contains(pos) {
                     continue;
                 }
+                let pos = snap_pos(pos, ppp);
                 draw_marker_symbol(painter, pos, symbol, size, m.color);
                 if let Some(text) = &m.text {
                     // silx point pixel_offset is a fixed (10, 3); widen the X
@@ -1681,6 +1708,7 @@ pub fn draw_markers(
                 if px < area.left() || px > area.right() {
                     continue;
                 }
+                let px = snap_device_px(px, ppp);
                 draw_styled_line(
                     painter,
                     vec![pos2(px, area.top()), pos2(px, area.bottom())],
@@ -1708,6 +1736,7 @@ pub fn draw_markers(
                 if py < area.top() || py > area.bottom() {
                     continue;
                 }
+                let py = snap_device_px(py, ppp);
                 draw_styled_line(
                     painter,
                     vec![pos2(area.left(), py), pos2(area.right(), py)],
@@ -1836,7 +1865,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
     for s in shapes.iter().filter(|s| s.is_overlay == overlay) {
         match s.kind {
             ShapeKind::Polygon | ShapeKind::Rectangle => {
-                let pts = s.screen_points(t);
+                let pts = snap_all(s.screen_points(t), &painter);
                 if pts.len() < 2 {
                     continue;
                 }
@@ -1858,7 +1887,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             ShapeKind::Polyline => {
                 draw_styled_line(
                     &painter,
-                    s.screen_points(t),
+                    snap_all(s.screen_points(t), &painter),
                     s.color,
                     s.line_width,
                     &s.line_style,
@@ -1867,7 +1896,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             }
             ShapeKind::HLine => {
                 for &yv in &s.y {
-                    let py = t.data_to_pixel(t.x.min, yv).y;
+                    let py = overlay_px(&painter, t, t.x.min, yv).y;
                     if py < area.top() || py > area.bottom() {
                         continue;
                     }
@@ -1883,7 +1912,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             }
             ShapeKind::VLine => {
                 for &xv in &s.x {
-                    let px = t.data_to_pixel(xv, t.y.min).x;
+                    let px = overlay_px(&painter, t, xv, t.y.min).x;
                     if px < area.left() || px > area.right() {
                         continue;
                     }
@@ -1926,8 +1955,8 @@ pub fn draw_lines(painter: &Painter, t: &Transform, lines: &[Line], overlay: boo
     for line in lines.iter().filter(|l| l.is_overlay == overlay) {
         if let Some((a, b)) = line.clipped_segment(bounds) {
             // `a`/`b` are data coordinates; map to pixels.
-            let pa = t.data_to_pixel(a.x as f64, a.y as f64);
-            let pb = t.data_to_pixel(b.x as f64, b.y as f64);
+            let pa = overlay_px(&painter, t, a.x as f64, a.y as f64);
+            let pb = overlay_px(&painter, t, b.x as f64, b.y as f64);
             draw_styled_line(
                 &painter,
                 vec![pa, pb],
