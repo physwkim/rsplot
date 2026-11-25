@@ -14433,12 +14433,17 @@ impl ScatterView {
     ///
     /// `mask` must have exactly one entry per scatter point — the current
     /// [`selection_mask`](Self::selection_mask) length (the last
-    /// [`Self::set_data`] point count). On success the new mask is committed to
+    /// [`Self::set_data`] point count) — except while the scatter has no
+    /// points, when any length is accepted (silx
+    /// `ScatterMaskToolsWidget.setSelectionMask`). On success the new mask is committed to
     /// the undo history and its point count returned; a length mismatch returns
     /// [`PlotDataError`] and leaves the mask unchanged (silx raises `ValueError`
     /// on a shape mismatch).
     pub fn set_selection_mask(&mut self, mask: &[u8]) -> Result<usize, PlotDataError> {
-        if mask.len() != self.mask.mask.len() {
+        if self.mask.mask.is_empty() {
+            // silx accepts any mask while the scatter has no points.
+            self.mask.reset_len(mask.len());
+        } else if mask.len() != self.mask.mask.len() {
             return Err(PlotDataError::ImageDataLength {
                 expected: self.mask.mask.len(),
                 actual: mask.len(),
