@@ -9320,6 +9320,7 @@ impl ProfileTool {
                     (width, height),
                     self.window.line_width(),
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                    self.mode == ProfileMode::DirectedLine,
                 );
             }
         } else {
@@ -11406,6 +11407,7 @@ fn draw_profile_roi_overlay(
     dims: (u32, u32),
     line_width: u32,
     stroke: egui::Stroke,
+    directed: bool,
 ) {
     let band_fill = egui::Color32::from_rgba_unmultiplied(
         stroke.color.r(),
@@ -11446,13 +11448,12 @@ fn draw_profile_roi_overlay(
             painter.vline((left + right) * 0.5, t.area.y_range(), stroke);
         }
         Roi::Line { start, end } => {
-            painter.line_segment(
-                [
-                    t.data_to_pixel(start.0, start.1),
-                    t.data_to_pixel(end.0, end.1),
-                ],
-                stroke,
-            );
+            let start_px = t.data_to_pixel(start.0, start.1);
+            painter.line_segment([start_px, t.data_to_pixel(end.0, end.1)], stroke);
+            if directed {
+                // silx `ProfileImageDirectedLineROI._handleStart.setSymbol("o")`.
+                painter.circle_filled(start_px, 4.0, stroke.color);
+            }
         }
         Roi::Cross { center } => {
             let c = t.data_to_pixel(center.0 + 0.5, center.1 + 0.5);
@@ -13201,6 +13202,7 @@ impl ScatterView {
             (0, 0),
             1,
             egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+            false,
         );
     }
 
@@ -14641,6 +14643,7 @@ impl StackView {
             (self.width, self.height),
             self.profile_window.line_width(),
             egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+            self.profile_mode == ProfileMode::DirectedLine,
         );
     }
 
@@ -18203,5 +18206,41 @@ mod tests {
             align_tooltip(&t),
             "Translation x: 4.000px\nTranslation y: -2.000px\nRotation: 90.000deg"
         );
+    }
+
+    /// silx `ProfileImageDirectedLineROI` draws its start handle as a circle
+    /// ("o"); a plain line profile draws no handle there.
+    #[test]
+    fn directed_profile_overlay_marks_the_start_with_a_circle() {
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
+        let roi = Roi::Line {
+            start: (2.0, 3.0),
+            end: (8.0, 7.0),
+        };
+        let circles = |directed: bool| {
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                draw_profile_roi_overlay(
+                    ui.painter(),
+                    &t,
+                    &roi,
+                    (10, 10),
+                    1,
+                    egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                    directed,
+                );
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Circle(c) => Some(c.center),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(circles(true), [t.data_to_pixel(2.0, 3.0)]);
+        assert!(circles(false).is_empty());
     }
 }
