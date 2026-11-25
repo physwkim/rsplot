@@ -265,6 +265,26 @@ impl H5DatasetPicker {
     }
 }
 
+/// Multiple-mask mode (silx `setMultipleMasks`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MultipleMasks {
+    /// Up to 255 non-overlapping levels (silx `'exclusive'`, the default).
+    #[default]
+    Exclusive,
+    /// One binary level; the level slider and Clear All are hidden (`'single'`).
+    Single,
+}
+
+/// What `sigMaskChanged` / `sigMaskSaved` / `sigMaskLoaded` carry (silx
+/// `_BaseMaskToolsWidget.py:381-384`); read them with
+/// [`MaskToolsWidget::drain_events`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MaskEvent {
+    Changed,
+    Saved(std::path::PathBuf),
+    Loaded(std::path::PathBuf),
+}
+
 pub struct MaskToolsWidget {
     /// Per-pixel mask level in image (row, col) order: `0` is unmasked,
     /// `1..=255` is a mask level.
@@ -351,6 +371,15 @@ pub struct MaskToolsWidget {
     /// modal rendered by [`show_toolbar`](Self::show_toolbar) across frames, so
     /// the request is parked here meanwhile. `None` when no HDF5 pick is pending.
     pending_h5: Option<H5DatasetPicker>,
+
+    multiple_masks: MultipleMasks,
+    /// False while the active image is missing or hidden (silx `setEnabled`,
+    /// MaskToolsWidget.py:511,586); the toolbar greys out and draws are ignored.
+    enabled: bool,
+    /// Directory the load/save dialogs open in (silx `setMaskFileDirectory`).
+    mask_file_dir: Option<std::path::PathBuf>,
+    /// Pending signals; behind a lock because the `save_*` methods take `&self`.
+    events: std::sync::Mutex<Vec<MaskEvent>>,
 }
 
 impl MaskToolsWidget {
@@ -390,7 +419,107 @@ impl MaskToolsWidget {
             stroke_do_mask: None,
             shape_draw: None,
             pending_h5: None,
+            multiple_masks: MultipleMasks::Exclusive,
+            enabled: true,
+            mask_file_dir: None,
+            events: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    fn push_event(&self, event: MaskEvent) {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(event);
+    }
+
+    /// Mark the mask content changed: re-upload it and signal
+    /// [`MaskEvent::Changed`]. Overlay-only edits (colour, transparency,
+    /// placement) set `is_dirty` directly and signal nothing.
+    fn mask_changed(&mut self) {
+        self.is_dirty = true;
+        self.push_event(MaskEvent::Changed);
+    }
+
+    /// Take the pending [`MaskEvent`]s, oldest first.
+    pub fn drain_events(&self) -> Vec<MaskEvent> {
+        std::mem::take(&mut *self.events.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The current multiple-mask mode.
+    pub fn multiple_masks(&self) -> MultipleMasks {
+        self.multiple_masks
+    }
+
+    /// Set the multiple-mask mode (silx `setMultipleMasks`). `Single` edits
+    /// level 1 only.
+    pub fn set_multiple_masks(&mut self, mode: MultipleMasks) {
+        self.multiple_masks = mode;
+        if mode == MultipleMasks::Single {
+            self.level = 1;
+        }
+    }
+
+    /// The mask, row-major, `height` rows of `width` (silx `getSelectionMask`).
+    pub fn selection_mask(&self) -> &[u8] {
+        &self.mask
+    }
+
+    /// Replace the mask (silx `setSelectionMask`): `None` resets it; a mask of
+    /// another size is cropped or padded to the image; `Single` mode keeps
+    /// only zero/non-zero. Returns the resulting `(height, width)`, or `None`
+    /// when `mask.len() != height * width`.
+    pub fn set_selection_mask(
+        &mut self,
+        mask: Option<&[u8]>,
+        height: u32,
+        width: u32,
+    ) -> Option<(u32, u32)> {
+        let Some(mask) = mask else {
+            self.clear_all();
+            self.commit();
+            return Some((self.height, self.width));
+        };
+        if mask.len() != height as usize * width as usize {
+            return None;
+        }
+        let mut data = mask.to_vec();
+        if self.multiple_masks == MultipleMasks::Single {
+            for c in &mut data {
+                *c = u8::from(*c != 0);
+            }
+        }
+        if data == self.mask && (height, width) == (self.height, self.width) {
+            return Some((height, width));
+        }
+        self.apply_loaded_mask(height, width, data);
+        Some((self.height, self.width))
+    }
+
+    /// Whether the tools are usable (an image is present and visible).
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Enable or disable the tools; disabling drops the active tool (silx
+    /// `setEnabled` + `_updateInteractiveMode`).
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.active_tool = MaskTool::None;
+            self.end_pencil_stroke();
+            self.cancel_shape_draw();
+        }
+    }
+
+    /// The directory the load/save dialogs start in.
+    pub fn mask_file_directory(&self) -> Option<&std::path::Path> {
+        self.mask_file_dir.as_deref()
+    }
+
+    /// Set that directory (silx `setMaskFileDirectory`).
+    pub fn set_mask_file_directory(&mut self, dir: Option<std::path::PathBuf>) {
+        self.mask_file_dir = dir;
     }
 
     /// Reset the mask to the given dimensions and clear it.
@@ -428,7 +557,7 @@ impl MaskToolsWidget {
         self.height = height;
         self.mask = vec![0; (width * height) as usize];
         self.history.reset(&self.mask);
-        self.is_dirty = true;
+        self.mask_changed();
         // The previous stroke anchor refers to the old geometry; drop it so the
         // next stroke does not interpolate from a stale cell, and release the
         // stroke's captured mask/unmask direction.
@@ -448,7 +577,7 @@ impl MaskToolsWidget {
                 *cell = 0;
             }
         }
-        self.is_dirty = true;
+        self.mask_changed();
     }
 
     /// Clear every mask level (reset the whole mask to `0`).
@@ -456,7 +585,7 @@ impl MaskToolsWidget {
     /// Mirrors silx `resetSelectionMask` (`reset()` to zeros).
     pub fn clear_all(&mut self) {
         self.mask.fill(0);
-        self.is_dirty = true;
+        self.mask_changed();
     }
 
     /// Invert the current mask level over the image.
@@ -474,7 +603,7 @@ impl MaskToolsWidget {
                 *cell = 0;
             }
         }
-        self.is_dirty = true;
+        self.mask_changed();
     }
 
     /// Commit the current mask to the undo history.
@@ -492,7 +621,7 @@ impl MaskToolsWidget {
     pub fn undo(&mut self) -> bool {
         if let Some(snapshot) = self.history.undo() {
             self.mask = snapshot;
-            self.is_dirty = true;
+            self.mask_changed();
             true
         } else {
             false
@@ -505,7 +634,7 @@ impl MaskToolsWidget {
     pub fn redo(&mut self) -> bool {
         if let Some(snapshot) = self.history.redo() {
             self.mask = snapshot;
-            self.is_dirty = true;
+            self.mask_changed();
             true
         } else {
             false
@@ -721,6 +850,11 @@ impl MaskToolsWidget {
 
     /// Show the masking tools toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) {
+        let enabled = self.enabled;
+        ui.add_enabled_ui(enabled, |ui| self.show_toolbar_enabled(ui));
+    }
+
+    fn show_toolbar_enabled(&mut self, ui: &mut egui::Ui) {
         // silx single-key actions (`_BaseMaskToolsWidget.py:664,754,767`):
         // P pencil, S polygon, Delete clear. Rectangle/ellipse share `R` in silx,
         // which Qt treats as ambiguous and never fires, so `R` is not bound.
@@ -797,7 +931,9 @@ impl MaskToolsWidget {
             // it overflows the window when it starts mid-row; each slider
             // therefore begins its own row.
             ui.end_row();
-            ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+            if self.multiple_masks == MultipleMasks::Exclusive {
+                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+            }
 
             // Per-level overlay color override (silx `getCurrentMaskColor` /
             // `setMaskColors` / `resetMaskColors`,
@@ -881,7 +1017,7 @@ impl MaskToolsWidget {
                 self.clear();
                 self.commit();
             }
-            if ui.button("Clear All").clicked() {
+            if self.multiple_masks == MultipleMasks::Exclusive && ui.button("Clear All").clicked() {
                 self.clear_all();
                 self.commit();
             }
@@ -1069,6 +1205,9 @@ impl MaskToolsWidget {
     /// [`crate::PlotInteractionMode::MaskDraw`] so the
     /// primary drag is reserved for drawing rather than pan / zoom / box-select.
     pub fn handle_draw(&mut self, ui: &egui::Ui, plot_response: &PlotResponse) {
+        if !self.enabled {
+            return;
+        }
         match self.active_tool {
             MaskTool::Pencil | MaskTool::Eraser => {
                 // Leaving a shape tool: drop any in-progress shape so it does not
@@ -1246,7 +1385,7 @@ impl MaskToolsWidget {
                 self.set_or_clear(idx, level, mask);
             }
         }
-        self.is_dirty = true;
+        self.mask_changed();
     }
 
     /// Mask or unmask the interior of a polygon at the current level.
@@ -1260,7 +1399,7 @@ impl MaskToolsWidget {
                 self.set_or_clear(idx, level, mask);
             }
         }
-        self.is_dirty = true;
+        self.mask_changed();
     }
 
     /// Mask or unmask the given `(row, col)` points at the current level.
@@ -1277,7 +1416,7 @@ impl MaskToolsWidget {
                 self.set_or_clear(idx, level, mask);
             }
         }
-        self.is_dirty = true;
+        self.mask_changed();
     }
 
     /// Mask or unmask a disk of the given radius at the current level.
@@ -1358,7 +1497,7 @@ impl MaskToolsWidget {
                 self.set_or_clear(idx, level, mask);
             }
         }
-        self.is_dirty = true;
+        self.mask_changed();
     }
 
     /// Mask/unmask pixels whose `data` value is below `threshold`.
@@ -1483,7 +1622,7 @@ impl MaskToolsWidget {
             self.mask = data;
         }
         self.commit();
-        self.is_dirty = true;
+        self.mask_changed();
         resized
     }
 
@@ -1569,10 +1708,13 @@ impl MaskToolsWidget {
     ///
     /// File wrapper over [`write_npy`](Self::write_npy); see it for the format.
     pub fn save_npy(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
+        let path = path.as_ref();
         let file = std::fs::File::create(path)?;
         let mut writer = io::BufWriter::new(file);
         self.write_npy(&mut writer)?;
-        writer.flush()
+        writer.flush()?;
+        self.push_event(MaskEvent::Saved(path.to_path_buf()));
+        Ok(())
     }
 
     /// Load a mask from a `.npy` file, cropping/padding to the current image.
@@ -1580,9 +1722,12 @@ impl MaskToolsWidget {
     /// File wrapper over [`read_npy`](Self::read_npy); returns `Ok(true)` when
     /// the loaded shape differed from the current image (resize occurred).
     pub fn load_npy(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+        let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
-        self.read_npy(reader)
+        let resized = self.read_npy(reader)?;
+        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        Ok(resized)
     }
 
     /// Save the current mask to a `.npy` file at the given in-app path string
@@ -1611,10 +1756,13 @@ impl MaskToolsWidget {
     ///
     /// File wrapper over [`write_edf`](Self::write_edf); see it for the format.
     pub fn save_edf(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
+        let path = path.as_ref();
         let file = std::fs::File::create(path)?;
         let mut writer = io::BufWriter::new(file);
         self.write_edf(&mut writer)?;
-        writer.flush()
+        writer.flush()?;
+        self.push_event(MaskEvent::Saved(path.to_path_buf()));
+        Ok(())
     }
 
     /// Load a mask from an `.edf` file, cropping/padding to the current image.
@@ -1622,9 +1770,12 @@ impl MaskToolsWidget {
     /// File wrapper over [`read_edf`](Self::read_edf); returns `Ok(true)` when
     /// the loaded shape differed from the current image (resize occurred).
     pub fn load_edf(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+        let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
-        self.read_edf(reader)
+        let resized = self.read_edf(reader)?;
+        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        Ok(resized)
     }
 
     /// Save the current mask to an `.edf` file at the given in-app path string
@@ -1653,10 +1804,13 @@ impl MaskToolsWidget {
     ///
     /// File wrapper over [`write_tiff`](Self::write_tiff); see it for the format.
     pub fn save_tiff(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
+        let path = path.as_ref();
         let file = std::fs::File::create(path)?;
         let mut writer = io::BufWriter::new(file);
         self.write_tiff(&mut writer)?;
-        writer.flush()
+        writer.flush()?;
+        self.push_event(MaskEvent::Saved(path.to_path_buf()));
+        Ok(())
     }
 
     /// Load a mask from a `.tif`/`.tiff` file, cropping/padding to the current
@@ -1665,9 +1819,12 @@ impl MaskToolsWidget {
     /// File wrapper over [`read_tiff`](Self::read_tiff); returns `Ok(true)` when
     /// the loaded shape differed from the current image (resize occurred).
     pub fn load_tiff(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+        let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
-        self.read_tiff(reader)
+        let resized = self.read_tiff(reader)?;
+        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        Ok(resized)
     }
 
     /// Save the current mask to a TIFF file at the given in-app path string
@@ -1697,10 +1854,13 @@ impl MaskToolsWidget {
     /// File wrapper over [`write_msk`](Self::write_msk); see it for the (binary)
     /// format.
     pub fn save_msk(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
+        let path = path.as_ref();
         let file = std::fs::File::create(path)?;
         let mut writer = io::BufWriter::new(file);
         self.write_msk(&mut writer)?;
-        writer.flush()
+        writer.flush()?;
+        self.push_event(MaskEvent::Saved(path.to_path_buf()));
+        Ok(())
     }
 
     /// Load a mask from a fit2d `.msk` file, cropping/padding to the current image.
@@ -1708,9 +1868,12 @@ impl MaskToolsWidget {
     /// File wrapper over [`read_msk`](Self::read_msk); returns `Ok(true)` when the
     /// loaded shape differed from the current image (resize occurred).
     pub fn load_msk(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
+        let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
-        self.read_msk(reader)
+        let resized = self.read_msk(reader)?;
+        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        Ok(resized)
     }
 
     /// Save the current mask to a fit2d `.msk` file at the given in-app path string
@@ -1744,13 +1907,7 @@ impl MaskToolsWidget {
     /// is appended to (its other datasets preserved, the `mask` dataset
     /// overwritten), a missing file is created.
     pub fn save_h5(&self, path: impl AsRef<std::path::Path>) -> io::Result<()> {
-        crate::render::save::write_mask_hdf5(
-            path.as_ref(),
-            "mask",
-            self.height,
-            self.width,
-            &self.mask,
-        )
+        self.save_h5_dataset(path, "mask")
     }
 
     /// Load a mask from the first 2D dataset of an HDF5 file, cropping/padding to
@@ -1764,7 +1921,9 @@ impl MaskToolsWidget {
     /// occurred). Backed by the pure-Rust `rust-hdf5` crate.
     pub fn load_h5(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
         let (height, width, data) = crate::render::save::read_mask_hdf5_auto(path.as_ref())?;
-        Ok(self.apply_loaded_mask(height, width, data))
+        let resized = self.apply_loaded_mask(height, width, data);
+        self.push_event(MaskEvent::Loaded(path.as_ref().to_path_buf()));
+        Ok(resized)
     }
 
     /// Load a mask from the named 2D dataset `data_path` of an HDF5 file
@@ -1779,7 +1938,9 @@ impl MaskToolsWidget {
         data_path: &str,
     ) -> io::Result<bool> {
         let (height, width, data) = crate::render::save::read_mask_hdf5(path.as_ref(), data_path)?;
-        Ok(self.apply_loaded_mask(height, width, data))
+        let resized = self.apply_loaded_mask(height, width, data);
+        self.push_event(MaskEvent::Loaded(path.as_ref().to_path_buf()));
+        Ok(resized)
     }
 
     /// List the full paths of every 2D dataset in an HDF5 file (the choices silx's
@@ -1805,7 +1966,9 @@ impl MaskToolsWidget {
             self.height,
             self.width,
             &self.mask,
-        )
+        )?;
+        self.push_event(MaskEvent::Saved(path.as_ref().to_path_buf()));
+        Ok(())
     }
 
     /// Open the HDF5 "Select a 2D dataset" picker for a load (silx
@@ -1952,6 +2115,22 @@ impl MaskToolsWidget {
         self.load_h5(path)
     }
 
+    fn mask_dialog(&self) -> rfd::FileDialog {
+        let dialog = rfd::FileDialog::new();
+        match &self.mask_file_dir {
+            Some(dir) => dialog.set_directory(dir),
+            None => dialog,
+        }
+    }
+
+    /// Remember the directory of a path the user just picked (silx
+    /// `_saveMask` / `_loadMask` update `maskFileDir`).
+    fn remember_dir(&mut self, path: &std::path::Path) {
+        if let Some(dir) = path.parent() {
+            self.mask_file_dir = Some(dir.to_path_buf());
+        }
+    }
+
     /// Open a native save-file dialog (silx `MaskToolsWidget._saveMask`) and
     /// write the current mask to the chosen path, dispatching to the `.npy`,
     /// `.edf`, `.tif`/`.tiff`, `.h5` (HDF5), or `.msk` (fit2d) codec by file
@@ -1963,7 +2142,8 @@ impl MaskToolsWidget {
     /// native shim; the codecs and the extension dispatch
     /// (`resolve_mask_save_format`) are unit-tested.
     pub fn save_mask_dialog(&mut self) -> io::Result<bool> {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = self
+            .mask_dialog()
             .add_filter("NumPy mask", &["npy"])
             .add_filter("EDF mask", &["edf"])
             .add_filter("TIFF mask", &["tif", "tiff"])
@@ -1973,6 +2153,7 @@ impl MaskToolsWidget {
         else {
             return Ok(false);
         };
+        self.remember_dir(&path);
         match resolve_mask_save_format(&path)? {
             MaskFileFormat::Npy => self.save_npy(&path)?,
             MaskFileFormat::Edf => self.save_edf(&path)?,
@@ -1999,7 +2180,8 @@ impl MaskToolsWidget {
     /// unknown extension). Native shim; the codecs and the extension dispatch
     /// (`resolve_mask_load_format`) are unit-tested.
     pub fn load_mask_dialog(&mut self) -> io::Result<Option<bool>> {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = self
+            .mask_dialog()
             .add_filter("NumPy mask", &["npy"])
             .add_filter("EDF mask", &["edf"])
             .add_filter("TIFF mask", &["tif", "tiff"])
@@ -2009,6 +2191,7 @@ impl MaskToolsWidget {
         else {
             return Ok(None);
         };
+        self.remember_dir(&path);
         let resized = match resolve_mask_load_format(&path)? {
             MaskFileFormat::Npy => self.load_npy(&path)?,
             MaskFileFormat::Edf => self.load_edf(&path)?,
@@ -3811,5 +3994,78 @@ mod tests {
         assert_eq!(overlay_z_value(Some(-2.5)), -1.5);
         // No active image -> silx default _z = 1 (MaskToolsWidget.py:285).
         assert_eq!(overlay_z_value(None), 1.0);
+    }
+
+    // ── exclusive/single mode, selection mask, events, enabled ──────────────
+
+    #[test]
+    fn single_mode_binarizes_the_selection_mask_and_exclusive_keeps_levels() {
+        let mut w = MaskToolsWidget::new(2, 2);
+        assert_eq!(w.multiple_masks(), MultipleMasks::Exclusive);
+        assert_eq!(
+            w.set_selection_mask(Some(&[0, 3, 0, 7]), 2, 2),
+            Some((2, 2))
+        );
+        assert_eq!(w.selection_mask(), &[0, 3, 0, 7]);
+        w.level = 9;
+        w.set_multiple_masks(MultipleMasks::Single);
+        assert_eq!(w.level, 1, "single mode edits level 1 only");
+        w.set_selection_mask(Some(&[0, 3, 0, 7]), 2, 2);
+        assert_eq!(w.selection_mask(), &[0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn set_selection_mask_crops_pads_and_none_resets() {
+        let mut w = MaskToolsWidget::new(3, 2);
+        // 2x2 mask into a 3x2 (w x h) image: padded, shape is the image's.
+        assert_eq!(
+            w.set_selection_mask(Some(&[1, 1, 1, 1]), 2, 2),
+            Some((2, 3))
+        );
+        assert_eq!(w.selection_mask(), &[1, 1, 0, 1, 1, 0]);
+        // A wrongly sized buffer is rejected.
+        assert_eq!(w.set_selection_mask(Some(&[1, 1, 1]), 2, 2), None);
+        assert_eq!(w.set_selection_mask(None, 0, 0), Some((2, 3)));
+        assert!(w.selection_mask().iter().all(|&c| c == 0));
+    }
+
+    #[test]
+    fn mask_events_report_changes_saves_and_loads() {
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.drain_events();
+        w.update_points(1, &[0], &[0], true);
+        assert_eq!(w.drain_events(), vec![MaskEvent::Changed]);
+        assert!(w.drain_events().is_empty());
+
+        let mut path = std::env::temp_dir();
+        path.push(format!("rsplot_mask_events_{}.npy", std::process::id()));
+        w.save_npy(&path).unwrap();
+        w.load_npy(&path).unwrap();
+        let events = w.drain_events();
+        let _ = std::fs::remove_file(&path);
+        assert!(events.contains(&MaskEvent::Saved(path.clone())));
+        assert!(events.contains(&MaskEvent::Loaded(path)));
+    }
+
+    #[test]
+    fn overlay_only_changes_emit_no_mask_changed() {
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.drain_events();
+        w.set_transparency(0.5);
+        w.set_placement((1.0, 1.0), (2.0, 2.0));
+        assert!(w.drain_events().is_empty());
+    }
+
+    #[test]
+    fn disabling_drops_the_tool_and_remembers_the_mask_directory() {
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.active_tool = MaskTool::Pencil;
+        assert!(w.is_enabled());
+        w.set_enabled(false);
+        assert!(!w.is_enabled());
+        assert_eq!(w.active_tool, MaskTool::None);
+        assert_eq!(w.mask_file_directory(), None);
+        w.set_mask_file_directory(Some("/tmp".into()));
+        assert_eq!(w.mask_file_directory(), Some(std::path::Path::new("/tmp")));
     }
 }
