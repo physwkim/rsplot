@@ -3796,6 +3796,8 @@ pub struct PlotWidget {
     /// (`RulerToolButton::distance_text`), recomputed live in [`show`](Self::show)
     /// as the line is (re)drawn.
     ruler_active: bool,
+    /// Cursor shown over the plot (silx `getGraphCursorShape`).
+    graph_cursor_shape: Option<crate::CursorShape>,
     /// Index of the live ruler line ROI in [`Plot::rois`], or `None` (no ruler
     /// line drawn yet). Survives disarm — the line is hidden, not removed
     /// (silx `RulerToolButton._callback` `setVisible`), and reshown on re-arm.
@@ -3866,6 +3868,7 @@ impl PlotWidget {
             rename_state: None,
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
             ruler_active: false,
+            graph_cursor_shape: None,
             ruler_roi: None,
             ruler_prev_mode: None,
             median_filter_original: None,
@@ -3923,7 +3926,8 @@ impl PlotWidget {
         let mut view = PlotView::new()
             .with_item_hit(&item_hit)
             .with_marker_selectable(&marker_selectable)
-            .with_draggable_item(&draggable_item);
+            .with_draggable_item(&draggable_item)
+            .with_graph_cursor(self.graph_cursor_shape);
         if let Some(ext) = menu_ext {
             view = view.with_context_menu(ext);
         }
@@ -4104,6 +4108,17 @@ impl PlotWidget {
             self.backend.plot_mut().clear_limits_history();
         }
         self.interaction_mode = mode;
+    }
+
+    /// Set the cursor shown over the plot (silx `setGraphCursorShape`); `None`
+    /// restores the default. A marker or ROI hover cursor still wins.
+    pub fn set_graph_cursor_shape(&mut self, shape: Option<crate::CursorShape>) {
+        self.graph_cursor_shape = shape;
+    }
+
+    /// The cursor shown over the plot (silx `getGraphCursorShape`).
+    pub fn graph_cursor_shape(&self) -> Option<crate::CursorShape> {
+        self.graph_cursor_shape
     }
 
     /// Primary pointer interaction mode used by [`Self::show`].
