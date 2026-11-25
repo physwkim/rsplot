@@ -62,8 +62,30 @@ struct MarkerDrag {
     anchor: (f64, f64),
 }
 
+/// A draggable non-marker item (silx `DraggableMixIn`, e.g. `ImageBase`) being
+/// dragged: its handle and the previous pointer position in data coordinates.
+#[derive(Clone, Copy)]
+struct ItemDrag {
+    handle: crate::core::backend::ItemHandle,
+    last: (f64, f64),
+}
+
+/// One drag step of a draggable item (silx `item.drag(from_, to)`): the item
+/// moves by `to - from` in data coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemDragStep {
+    /// The dragged item.
+    pub handle: crate::core::backend::ItemHandle,
+    /// Previous pointer position, data coordinates.
+    pub from: (f64, f64),
+    /// Current pointer position, data coordinates.
+    pub to: (f64, f64),
+}
+
 /// What `apply_interaction` produced this frame.
 struct Interaction {
+    /// This frame's drag step of a draggable item, or `None`.
+    item_drag: Option<ItemDragStep>,
     /// In-progress box-zoom selection rectangle (screen space).
     selection: Option<egui::Rect>,
     /// Index of the ROI whose bounds an edge drag or whole-ROI translate changed
@@ -223,6 +245,10 @@ pub struct PlotResponse {
     /// [`crate::PlotEvent::MarkerDragFinished`]; the marker's final position is
     /// already persisted by the preceding [`Self::marker_moved`] frames.
     pub marker_drag_finished: Option<crate::core::backend::ItemHandle>,
+    /// This frame's drag step of a draggable item found through
+    /// [`PlotView::with_draggable_item`] (silx `ItemsInteraction.drag` calling
+    /// `item.drag(from_, to)`); the caller applies `to - from` to the item.
+    pub item_drag: Option<ItemDragStep>,
     /// The low-level pointer event detected over the data area this frame
     /// (silx `prepareMouseSignal` "mouseClicked" / "mouseDoubleClicked" /
     /// "mouseMoved", `PlotEvents.py:58-71`), or `None` when there was none. The
@@ -259,6 +285,7 @@ pub struct DrawResponse {
 
 /// The caller-supplied callbacks [`apply_interaction`] consults.
 struct Hooks<'h> {
+    draggable_item: Option<&'h dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>>,
     marker_selectable: Option<&'h dyn Fn(Pos2) -> bool>,
     menu_ext: Option<&'h mut dyn FnMut(&mut Ui)>,
     item_hit: Option<&'h dyn Fn(Pos2) -> bool>,
@@ -287,6 +314,9 @@ pub struct PlotView<'a> {
     /// The plot-wide cursor (silx `setGraphCursorShape`); `None` is silx's
     /// `unsetCursor`. Item hover cursors override it.
     graph_cursor: Option<interaction::CursorShape>,
+    /// The topmost draggable non-marker item under a pixel (silx
+    /// `_pickTopMost(x, y, isDraggable)`), e.g. a draggable image.
+    draggable_item: Option<&'a dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>>,
 }
 
 impl<'a> PlotView<'a> {
@@ -327,6 +357,18 @@ impl<'a> PlotView<'a> {
         self
     }
 
+    /// Tell the view which draggable item (not a marker) lies under a pixel, so a
+    /// left drag starting on it moves it (silx `ItemsInteraction.beginDrag` with
+    /// `DraggableMixIn`, e.g. `ImageBase`). The drag steps come back in
+    /// [`PlotResponse::item_drag`]; a marker under the press still wins.
+    pub fn with_draggable_item(
+        mut self,
+        pick: &'a dyn Fn(Pos2) -> Option<crate::core::backend::ItemHandle>,
+    ) -> Self {
+        self.draggable_item = Some(pick);
+        self
+    }
+
     /// Render the plot with the default zoom interaction mode, filling the
     /// available space. Returns the egui response and the display transform used
     /// this frame.
@@ -353,6 +395,7 @@ impl<'a> PlotView<'a> {
             menu_ext: self.menu_ext,
             item_hit: self.item_hit,
             marker_selectable: self.marker_selectable,
+            draggable_item: self.draggable_item,
         };
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         cancel_on_mode_change(&response, interaction_mode);
@@ -393,6 +436,7 @@ impl<'a> PlotView<'a> {
         // limits; this frame re-renders with the new limits below.
         let view = plot.transform(area);
         let Interaction {
+            item_drag,
             selection,
             roi_changed,
             roi_created,
@@ -733,6 +777,7 @@ impl<'a> PlotView<'a> {
             marker_moved,
             marker_drag_started,
             marker_drag_finished,
+            item_drag,
             pointer_event,
             // Set in `RoiCreate` mode from the draw state machine (silx
             // drawingProgress / drawingFinished); `None` in other modes.
@@ -1033,6 +1078,7 @@ fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
         d.insert_temp(mode_key, mode);
         if previous.is_some_and(|p| p != mode) {
             d.remove::<MarkerDrag>(id.with("marker-drag"));
+            d.remove::<ItemDrag>(id.with("item-drag"));
             d.remove::<RoiDrag>(id.with("roi-drag"));
             d.remove::<Pos2>(id);
             d.remove::<interaction::DrawState>(id.with("roi-draw"));
@@ -1215,6 +1261,7 @@ fn apply_interaction(
         menu_ext,
         item_hit,
         marker_selectable,
+        draggable_item,
     } = hooks;
     // Interaction operates on the displayed view's limits (which fold in any
     // aspect-ratio expansion), so pan/zoom act on exactly what is on screen.
@@ -1308,6 +1355,47 @@ fn apply_interaction(
         }
     }
 
+    // Draggable non-marker item (silx `DraggableMixIn`): grabbed by the topmost
+    // pick at the press when no marker took the drag; each step reports
+    // `(from, to)` in data coordinates, the first from the press position.
+    let item_id = id.with("item-drag");
+    let mut item_drag_step = None;
+    if mode_allows_marker_drag(mode)
+        && !marker_dragging
+        && gesture.drag_started_by(Btn::Left).is_some()
+        && let Some(p) = press_anchor
+        && let Some(pick) = draggable_item
+        && let Some(handle) = pick(p)
+    {
+        ui.data_mut(|d| {
+            d.insert_temp(
+                item_id,
+                ItemDrag {
+                    handle,
+                    last: view.pixel_to_data(p),
+                },
+            )
+        });
+    }
+    if let Some(mut drag) = ui.data_mut(|d| d.get_temp::<ItemDrag>(item_id)) {
+        if gesture.dragged_by(Btn::Left)
+            && let Some(cur) = response.interact_pointer_pos()
+        {
+            let to = view.pixel_to_data(cur);
+            item_drag_step = Some(ItemDragStep {
+                handle: drag.handle,
+                from: drag.last,
+                to,
+            });
+            drag.last = to;
+            ui.data_mut(|d| d.insert_temp(item_id, drag));
+        }
+        if gesture.drag_stopped_by(Btn::Left) {
+            ui.data_mut(|d| d.remove::<ItemDrag>(item_id));
+        }
+    }
+    let item_dragging = ui.data_mut(|d| d.get_temp::<ItemDrag>(item_id)).is_some();
+
     // Pan: middle-drag always pans, in every interaction mode — silx's
     // `ItemsInteraction` sets `dragButtons=(LEFT_BTN, MIDDLE_BTN)` and routes
     // MIDDLE to `Pan.beginDrag` (`PlotInteraction.py:1190-1192,1365-1367`), and
@@ -1323,8 +1411,10 @@ fn apply_interaction(
     // A marker drag pre-empts the primary-drag pan only; middle and secondary
     // pans are unaffected, matching silx — only the item-drag branch competes
     // with the primary pan.
-    let primary_pan =
-        mode == PlotInteractionMode::Pan && !marker_dragging && gesture.dragged_by(Btn::Left);
+    let primary_pan = mode == PlotInteractionMode::Pan
+        && !marker_dragging
+        && !item_dragging
+        && gesture.dragged_by(Btn::Left);
     if gesture.dragged_by(Btn::Middle) || gesture.dragged_by(Btn::Right) || primary_pan {
         // Push the pre-pan view once, at the start of the pan gesture, so
         // zoom-back can restore it (silx pushes on box-zoom; here the limits
@@ -1784,6 +1874,7 @@ fn apply_interaction(
     let pointer_event = detect_pointer_event(response, view, area, item_hit);
 
     Interaction {
+        item_drag: item_drag_step,
         selection,
         roi_changed,
         roi_created,
@@ -2938,6 +3029,45 @@ mod tests {
             egui::CursorIcon::Move
         );
         assert_eq!(cursor(None), egui::CursorIcon::Default);
+    }
+
+    #[test]
+    fn draggable_item_drag_reports_steps_and_blocks_pan() {
+        // silx ItemsInteraction + DraggableMixIn: the drag grabs the picked item,
+        // each step is (previous, current) in data coordinates, and it wins over
+        // the primary-drag pan.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::Pan;
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let c = area.center();
+        let pick = |_p: Pos2| Some(9u64);
+        let mut frame = |raw| {
+            let mut out = None;
+            let _ = ctx.run_headless(raw, |ui| {
+                out = Some(
+                    PlotView::new()
+                        .with_draggable_item(&pick)
+                        .show_with_interaction(ui, &mut plot, mode),
+                );
+            });
+            out.unwrap()
+        };
+        let _ = frame(press_at(screen, c));
+        let r1 = frame(move_to(screen, c + egui::vec2(10.0, 0.0)));
+        let s1 = r1.item_drag.expect("first step on the grab frame");
+        assert_eq!(s1.handle, 9u64);
+        let r2 = frame(move_to(screen, c + egui::vec2(20.0, 0.0)));
+        let s2 = r2.item_drag.expect("second step");
+        assert_eq!(s2.from, s1.to, "each step starts where the last ended");
+        assert!(s2.to.0 > s2.from.0);
+        assert_eq!(
+            plot.limits,
+            (0.0, 10.0, 0.0, 10.0),
+            "the item drag beat the pan"
+        );
     }
 
     #[test]
