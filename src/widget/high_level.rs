@@ -16125,6 +16125,39 @@ impl StackView {
         self.dirty = true;
     }
 
+    /// The stack as `(flat row-major data, [d0, d1, d2])` — silx
+    /// `StackView.getData`. A volume set with [`set_volume`](Self::set_volume)
+    /// is returned in its original layout; frames set with
+    /// [`set_stack`](Self::set_stack) come back as `[frames, height, width]`.
+    /// `None` before any stack is set.
+    pub fn get_data(&self) -> Option<(Vec<f32>, [usize; 3])> {
+        if let Some((data, shape)) = &self.volume {
+            return Some((data.clone(), *shape));
+        }
+        if self.frames.is_empty() {
+            return None;
+        }
+        let shape = [self.frames.len(), self.height as usize, self.width as usize];
+        Some((self.frames.concat(), shape))
+    }
+
+    /// The colormap applied to the frames (silx `getColormap`).
+    pub fn colormap(&self) -> &Colormap {
+        &self.colormap
+    }
+
+    /// Pin the colormap range to the range of the whole stack under `mode`
+    /// (silx `scaleColormapRangeToStack`). No effect before a stack is set.
+    pub fn scale_colormap_range_to_stack(&mut self, mode: AutoscaleMode) {
+        let Some((data, _)) = self.get_data() else {
+            return;
+        };
+        let data: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
+        let (vmin, vmax) = self.colormap.autoscale_range(mode, &data);
+        self.colormap.set_vrange(vmin, vmax);
+        self.dirty = true;
+    }
+
     /// Show a perspective selector — a combo box choosing which volume
     /// dimension the frame slider browses (silx `PlaneSelectionWidget`). Only
     /// meaningful after [`set_volume`](Self::set_volume); a no-op in flat-frames
