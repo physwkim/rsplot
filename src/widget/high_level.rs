@@ -8765,13 +8765,11 @@ pub struct Plot1D {
     )>,
 }
 
-/// The plot a `Plot1D` is built on: curve labels, major grid, silx's
-/// `Plot1D` toolbar.
+/// The plot a `Plot1D` is built on: curve labels, silx's `Plot1D` toolbar.
 pub(crate) fn curves_plot(render_state: &RenderState, id: PlotId) -> PlotWidget {
     let mut inner = PlotWidget::new(render_state, id);
     inner.set_graph_x_label("X");
     inner.set_graph_y_label("Y", YAxis::Left);
-    inner.set_graph_grid(true);
     inner.toolbar_kind = ToolbarKind::Curves;
     inner
 }
@@ -9394,16 +9392,14 @@ pub struct Plot2D {
 }
 
 impl Plot2D {
-    /// Create a 2D plot with column/row labels, no grid, aspect lock, and Y-axis inverted.
+    /// Create a 2D plot with column/row labels. As silx, it starts with no grid, no
+    /// aspect lock and an upward Y axis; the toolbar buttons change them.
     ///
     /// Uses plot ids `id` and `id + 1` (the profile window).
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_x_label("Columns");
         inner.set_graph_y_label("Rows", YAxis::Left);
-        inner.set_graph_grid(false);
-        inner.set_keep_data_aspect_ratio(true);
-        inner.set_y_inverted(true);
         inner.toolbar_kind = ToolbarKind::Image;
         Self {
             inner,
