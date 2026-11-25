@@ -1649,26 +1649,25 @@ fn ui_pointer_moved(response: &egui::Response) -> bool {
 fn arrow_pan(plot: &mut Plot, dir: interaction::PanDirection) {
     use interaction::PanDirection::*;
     const FACTOR: f64 = 0.1;
-    let x_is_log = plot.x_scale == Scale::Log10;
-    let y_is_log = plot.y_scale == Scale::Log10;
+    let y_scale = plot.y_scale;
     let (x_min, x_max, y_min, y_max) = plot.limits;
 
     match dir {
         Left | Right => {
             let x_factor = if dir == Right { FACTOR } else { -FACTOR };
-            let (nx0, nx1) = interaction::apply_pan(x_min, x_max, x_factor, x_is_log);
+            let (nx0, nx1) = interaction::apply_pan(plot.x_scale, x_min, x_max, x_factor);
             commit(plot, (nx0, nx1, y_min, y_max), plot.y2);
         }
         Up | Down => {
             // silx flips the sign when the Y axis is displayed inverted.
             let sign = if plot.y_inverted { -1.0 } else { 1.0 };
             let y_factor = sign * if dir == Up { FACTOR } else { -FACTOR };
-            let (ny0, ny1) = interaction::apply_pan(y_min, y_max, y_factor, y_is_log);
+            let (ny0, ny1) = interaction::apply_pan(plot.y_scale, y_min, y_max, y_factor);
             // y2 pans with the same factor (silx pans the right axis too), in
             // the same single-owner commit as the left axes.
             let next_y2 = plot
                 .y2
-                .map(|(lo, hi)| interaction::apply_pan(lo, hi, y_factor, y_is_log));
+                .map(|(lo, hi)| interaction::apply_pan(y_scale, lo, hi, y_factor));
             commit(plot, (x_min, x_max, ny0, ny1), next_y2);
         }
     }

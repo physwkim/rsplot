@@ -6,6 +6,7 @@
 //!
 //! [`Plot`]: crate::core::plot::Plot
 
+use crate::core::transform::Scale;
 use crate::widget::high_level::{ImageView, PlotWidget, ScatterView};
 
 /// Advance the plot-wide default curve style `(lines, points)` one step,
@@ -57,58 +58,15 @@ pub fn toggle_pan_with_arrow_keys(plot: &mut PlotWidget) -> bool {
 /// grows it by its reciprocal.
 pub const ZOOM_STEP: f64 = 1.1;
 
-/// Scale a 1D `(min, max)` range about `center` by `scale`, mirroring silx
-/// `scale1DRange` (`_utils/panzoom.py`): the new range is `(max - min) / scale`,
-/// keeping `center` fixed at its original fractional offset within the range. A
-/// degenerate range (`min == max`, compared in the working space) is returned
-/// unchanged, as in silx.
-///
-/// When `is_log` is true the scaling happens in `log10` space (a [`Scale::Log10`]
-/// axis guarantees `min`/`max`/`center > 0` by construction): the three inputs
-/// are mapped through `log10`, scaled linearly there, then mapped back via
-/// `10^x` — identical to silx's log branch. silx additionally clips the result
-/// to the float32 safe range; here that clip belongs to the view-limits owner
-/// (`set_limits_internal`), which every commit path funnels through, so this
-/// function stays pure and deterministic and the zoom math is unit-testable
-/// without a GPU backend.
-///
-/// [`Scale::Log10`]: crate::core::transform::Scale::Log10
-pub fn scale_1d_range(min: f64, max: f64, center: f64, scale: f64, is_log: bool) -> (f64, f64) {
-    if is_log {
-        let (lmin, lmax, lcenter) = (min.log10(), max.log10(), center.log10());
-        if lmin == lmax {
-            return (min, max);
-        }
-        let offset = (lcenter - lmin) / (lmax - lmin);
-        let range = (lmax - lmin) / scale;
-        let new_min = lcenter - offset * range;
-        let new_max = lcenter + (1.0 - offset) * range;
-        return (10f64.powf(new_min), 10f64.powf(new_max));
-    }
-    if min == max {
-        return (min, max);
-    }
-    let offset = (center - min) / (max - min);
-    let range = (max - min) / scale;
-    let new_min = center - offset * range;
-    let new_max = center + (1.0 - offset) * range;
-    (new_min, new_max)
-}
-
-/// Scale a 1D `(min, max)` range by `scale` about its own midpoint — the center
-/// the toolbar zoom buttons use when the whole view is visible (silx
-/// `applyZoomToPlot` defaults the center to the plot-bounds center, which for a
-/// fully-visible view is the range midpoint). For a `is_log` axis the visual
-/// midpoint is the geometric mean `sqrt(min * max)` (the data value at the middle
-/// pixel, matching silx mapping the pixel center through `pixelToData`).
-/// Convenience over [`scale_1d_range`].
-pub fn scale_1d_range_about_midpoint(min: f64, max: f64, scale: f64, is_log: bool) -> (f64, f64) {
-    let center = if is_log {
-        (min * max).sqrt()
-    } else {
-        0.5 * (min + max)
-    };
-    scale_1d_range(min, max, center, scale, is_log)
+/// Scale a 1D `(min, max)` range about its own midpoint — the center the
+/// toolbar zoom buttons use when the whole view is visible (silx
+/// `applyZoomToPlot` defaults the center to the plot-bounds center). The
+/// midpoint is the middle pixel, i.e. the mean in the axis scale space: the
+/// geometric mean on a log axis, the `asinh` midpoint on an asinh axis. The
+/// scaling itself is [`scale_1d_range`](crate::widget::interaction::scale_1d_range).
+pub fn scale_1d_range_about_midpoint(scale: Scale, min: f64, max: f64, zoom: f64) -> (f64, f64) {
+    let center = scale.revert(0.5 * (scale.apply(min) + scale.apply(max)));
+    crate::widget::interaction::scale_1d_range(scale, min, max, center, zoom)
 }
 
 /// Apply a zoom `scale` to the plot's X and Y limits about their midpoints,
@@ -123,27 +81,26 @@ pub fn scale_1d_range_about_midpoint(min: f64, max: f64, scale: f64, is_log: boo
 ///
 /// [`zoom_back`]: zoom_back
 fn apply_zoom(plot: &mut PlotWidget, scale: f64) {
-    use crate::core::transform::Scale;
-    // Per-axis log state drives whether each range scales in log space, matching
-    // silx applyZoomToPlot passing each axis' _isLogarithmic() to scale1DRange.
-    let x_log = plot.plot().x_scale == Scale::Log10;
-    let y_log = plot.plot().y_scale == Scale::Log10;
+    // Each axis scales in its own axis-scale space, as silx applyZoomToPlot
+    // passes each axis' scale to scale1DRange.
+    let x_scale = plot.plot().x_scale;
+    let y_scale = plot.plot().y_scale;
     let (xmin, xmax) = plot.x_limits();
-    let (nxmin, nxmax) = scale_1d_range_about_midpoint(xmin, xmax, scale, x_log);
+    let (nxmin, nxmax) = scale_1d_range_about_midpoint(x_scale, xmin, xmax, scale);
     let y = plot.y_limits(crate::core::transform::YAxis::Left);
     let (nymin, nymax) = match y {
-        Some((ymin, ymax)) => scale_1d_range_about_midpoint(ymin, ymax, scale, y_log),
+        Some((ymin, ymax)) => scale_1d_range_about_midpoint(y_scale, ymin, ymax, scale),
         None => {
             let (_, _, ymin, ymax) = plot.plot().limits;
-            scale_1d_range_about_midpoint(ymin, ymax, scale, y_log)
+            scale_1d_range_about_midpoint(y_scale, ymin, ymax, scale)
         }
     };
-    // silx scales y2 with the left Y axis' log state (applyZoomToPlot passes
-    // plot.getYAxis()._isLogarithmic() for the right axis too); mirror that.
+    // silx scales y2 with the left Y axis' scale (applyZoomToPlot passes the
+    // left axis scale for the right axis too); mirror that.
     let y2 = plot
         .plot()
         .y2
-        .map(|(y2min, y2max)| scale_1d_range_about_midpoint(y2min, y2max, scale, y_log));
+        .map(|(y2min, y2max)| scale_1d_range_about_midpoint(y_scale, y2min, y2max, scale));
     plot.set_limits(nxmin, nxmax, nymin, nymax, y2);
 }
 
@@ -232,6 +189,8 @@ pub fn scatter_colorbar_toggle(view: &mut ScatterView) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::transform::Scale;
+    use crate::widget::interaction::scale_1d_range;
 
     #[test]
     fn curve_style_state_cycles_like_silx_and_recovers_invalid() {
@@ -248,13 +207,14 @@ mod tests {
         // Range [0, 10], midpoint 5.
         // Zoom in by 1.1: range 10/1.1 = 9.0909..., centered on 5 →
         // [0.4545..., 9.5454...].
-        let (zin_min, zin_max) = scale_1d_range_about_midpoint(0.0, 10.0, ZOOM_STEP, false);
+        let (zin_min, zin_max) = scale_1d_range_about_midpoint(Scale::Linear, 0.0, 10.0, ZOOM_STEP);
         assert!((zin_min - (5.0 - 10.0 / 1.1 / 2.0)).abs() < 1e-12);
         assert!((zin_max - (5.0 + 10.0 / 1.1 / 2.0)).abs() < 1e-12);
         assert!(zin_max - zin_min < 10.0, "zoom in shrinks the range");
 
         // Zoom out by 1/1.1: range 10*1.1 = 11, centered on 5 → [-0.5, 10.5].
-        let (zout_min, zout_max) = scale_1d_range_about_midpoint(0.0, 10.0, 1.0 / ZOOM_STEP, false);
+        let (zout_min, zout_max) =
+            scale_1d_range_about_midpoint(Scale::Linear, 0.0, 10.0, 1.0 / ZOOM_STEP);
         assert!((zout_min - (-0.5)).abs() < 1e-12);
         assert!((zout_max - 10.5).abs() < 1e-12);
         assert!(zout_max - zout_min > 10.0, "zoom out grows the range");
@@ -263,14 +223,32 @@ mod tests {
     #[test]
     fn scale_1d_range_keeps_off_center_invariant_point() {
         // center at min keeps min fixed; new max = min + (max-min)/scale.
-        let (min, max) = scale_1d_range(2.0, 12.0, 2.0, 2.0, false);
+        let (min, max) = scale_1d_range(Scale::Linear, 2.0, 12.0, 2.0, 2.0);
         assert!((min - 2.0).abs() < 1e-12, "center stays put");
         assert!((max - 7.0).abs() < 1e-12, "range halved from the center");
     }
 
     #[test]
     fn scale_1d_range_degenerate_is_unchanged() {
-        assert_eq!(scale_1d_range(3.0, 3.0, 3.0, 1.5, false), (3.0, 3.0));
+        assert_eq!(
+            scale_1d_range(Scale::Linear, 3.0, 3.0, 3.0, 1.5),
+            (3.0, 3.0)
+        );
+    }
+
+    #[test]
+    fn scale_1d_range_asinh_scales_in_asinh_space() {
+        // Expected values from silx `scale1DRange("asinh", ...)`.
+        let (lo, hi) = scale_1d_range(Scale::Asinh, -100.0, 100.0, 10.0, 2.0);
+        assert!((lo - -1.4208818096560651).abs() < 1e-9, "{lo}");
+        assert!((hi - 31.65468219895774).abs() < 1e-9, "{hi}");
+        let (lo, hi) = scale_1d_range(Scale::Asinh, -10.0, 300.0, 5.0, 1.0 / 1.1);
+        assert!((lo - -17.03519552479047).abs() < 1e-9, "{lo}");
+        assert!((hi - 451.34564116893125).abs() < 1e-9, "{hi}");
+        // Toolbar zoom about the asinh midpoint of [0, 1000].
+        let (lo, hi) = scale_1d_range_about_midpoint(Scale::Asinh, 0.0, 1000.0, 1.1);
+        assert!((lo - 0.35241019080458563).abs() < 1e-9, "{lo}");
+        assert!((hi - 707.8692859984384).abs() < 1e-9, "{hi}");
     }
 
     #[test]
@@ -278,7 +256,7 @@ mod tests {
         // Log axis [1, 1000]: silx scale1DRange scales in log10 space. Zoom about
         // the geometric midpoint keeps the geometric center fixed and divides the
         // log10 span (= 3 decades) by the scale.
-        let (lo, hi) = scale_1d_range_about_midpoint(1.0, 1000.0, ZOOM_STEP, true);
+        let (lo, hi) = scale_1d_range_about_midpoint(Scale::Log10, 1.0, 1000.0, ZOOM_STEP);
         // Geometric center preserved (the log-space midpoint is the invariant).
         assert!(
             ((lo * hi).sqrt() - (1.0_f64 * 1000.0).sqrt()).abs() < 1e-9,

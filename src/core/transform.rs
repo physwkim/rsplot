@@ -57,6 +57,27 @@ impl Scale {
         }
     }
 
+    /// The float32-safe window of this scale (silx `axis_scale.safeRange`):
+    /// log keeps the lower bound strictly positive, linear and asinh do not.
+    pub fn safe_range(self) -> (f64, f64) {
+        match self {
+            Scale::Log10 => (FLOAT32_MINPOS, FLOAT32_SAFE_MAX),
+            Scale::Linear | Scale::Asinh => (FLOAT32_SAFE_MIN, FLOAT32_SAFE_MAX),
+        }
+    }
+
+    /// Whether `v` lies in [`Self::safe_range`] (silx `inSafeRange`; NaN is not).
+    pub fn in_safe_range(self, v: f64) -> bool {
+        let (lo, hi) = self.safe_range();
+        (lo..=hi).contains(&v)
+    }
+
+    /// `v` clipped into [`Self::safe_range`] (silx `clipToSafeRange`).
+    pub fn clip_to_safe(self, v: f64) -> f64 {
+        let (lo, hi) = self.safe_range();
+        v.clamp(lo, hi)
+    }
+
     /// The code the shaders read for this scale (`axis_scale.wgsl`, silx
     /// `GLPlotImage._SHADER_AXIS_SCALES`): 0 linear, 1 log10, 2 asinh.
     pub fn shader_code(self) -> u32 {

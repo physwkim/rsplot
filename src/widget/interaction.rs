@@ -25,41 +25,24 @@ pub use crate::core::transform::{
 pub type Limits = (f64, f64, f64, f64);
 
 /// Translate a single axis range by a screen-space drag of `delta_px` pixels
-/// across an axis of `extent_px` pixels, mirroring silx `Pan.drag`
-/// (`PlotInteraction.py`). For a [`Scale::Log10`] axis the shift is applied in
-/// log10 space; for [`Scale::Linear`] it is a plain offset.
+/// across an axis of `extent_px` pixels, in the axis scale space, mirroring silx
+/// `Pan._axisDrag` (`PlotInteraction.py:262-280`): the drag is a delta in
+/// scaled space, subtracted from the scaled limits and reverted.
 ///
 /// `delta_px` is the pixel delta that should be *subtracted* from the range (the
-/// data point under the pointer follows the cursor). Returns the new
-/// `(min, max)`; on a log axis with a non-positive `min` or an out-of-range
-/// result the original range is kept (silx reverts in those cases).
+/// data point under the pointer follows the cursor). If either new bound leaves
+/// the scale's safe range (or is NaN) the original range is kept, as in silx.
 fn pan_axis(min: f64, max: f64, delta_px: f64, extent_px: f64, scale: Scale) -> (f64, f64) {
-    match scale {
-        Scale::Log10 if min > 0.0 && max > 0.0 => {
-            let log_min = min.log10();
-            let log_max = max.log10();
-            // Per-pixel log10 delta across the axis (the data-to-pixel mapping is
-            // linear in log space), matching silx `dx = log10(xData) - log10(lastX)`.
-            let d_log = delta_px * (log_max - log_min) / extent_px;
-            let new_min = 10f64.powf(log_min - d_log);
-            let new_max = 10f64.powf(log_max - d_log);
-            // silx keeps the axis only while both bounds stay in positive float32.
-            if new_min < FLOAT32_MINPOS || new_max > FLOAT32_SAFE_MAX {
-                (min, max)
-            } else {
-                (new_min, new_max)
-            }
-        }
-        _ => {
-            let offset = delta_px * (max - min) / extent_px;
-            let new_min = min - offset;
-            let new_max = max - offset;
-            if new_min < FLOAT32_SAFE_MIN || new_max > FLOAT32_SAFE_MAX {
-                (min, max)
-            } else {
-                (new_min, new_max)
-            }
-        }
+    let (s_min, s_max) = (scale.apply(min), scale.apply(max));
+    // The data-to-pixel mapping is linear in scaled space, so the scaled delta
+    // is the pixel fraction of the scaled span.
+    let delta = delta_px * (s_max - s_min) / extent_px;
+    let new_min = scale.revert(s_min - delta);
+    let new_max = scale.revert(s_max - delta);
+    if scale.in_safe_range(new_min) && scale.in_safe_range(new_max) {
+        (new_min, new_max)
+    } else {
+        (min, max)
     }
 }
 
@@ -82,54 +65,37 @@ pub fn pan(limits: Limits, area: Rect, delta_px: Vec2, x_scale: Scale, y_scale: 
     (new_x_min, new_x_max, new_y_min, new_y_max)
 }
 
-/// Scale a 1D range about an invariant `center` by `scale`, mirroring silx
-/// `scale1DRange` (`_utils/panzoom.py`). `scale < 1` zooms out (widens the
-/// span); `scale > 1` zooms in. On a log axis the operation is performed in
-/// log10 space and the result is clipped to the positive float32 range; on a
-/// linear axis it is clipped to the float32 range. A degenerate (`min == max`)
-/// range is returned unchanged.
+/// Scale a 1D range about an invariant `center` by `zoom`, in the axis scale
+/// space, mirroring silx `scale1DRange` (`_utils/panzoom.py:75-115`). `zoom > 1`
+/// zooms in (the scaled span is divided by it). Bounds that are not valid on the
+/// scale (a non-positive log bound, say) are replaced by `FLOAT32_MINPOS`, the
+/// result is clipped to the scale's safe range, and a non-finite result falls
+/// back to the scaled bounds, as silx does.
 ///
-/// Note silx's `scale` is the multiplicative *zoom factor* (`range / scale`),
-/// the reciprocal of the per-axis shrink ratio used by [`zoom_about`].
-fn scale1d_range(min: f64, max: f64, center: f64, scale: f64, is_log: bool) -> (f64, f64) {
-    let (mut min, mut center, mut max) = (min, center, max);
-    if is_log {
-        // Min and center can be <= 0 when autoscale is off and the axis switched
-        // to log; silx substitutes FLOAT32_MINPOS in that case.
-        min = if min > 0.0 {
-            min.log10()
+/// Note silx's `zoom` is the multiplicative *zoom factor*, the reciprocal of
+/// the per-axis shrink ratio used by [`zoom_about`].
+pub fn scale_1d_range(scale: Scale, min: f64, max: f64, center: f64, zoom: f64) -> (f64, f64) {
+    let to_scaled = |v: f64| {
+        if scale.is_valid(v) {
+            scale.apply(v)
         } else {
             FLOAT32_MINPOS
-        };
-        center = if center > 0.0 {
-            center.log10()
-        } else {
-            FLOAT32_MINPOS
-        };
-        max = if max > 0.0 {
-            max.log10()
-        } else {
-            FLOAT32_MINPOS
-        };
+        }
+    };
+    let (s_min, s_center, s_max) = (to_scaled(min), to_scaled(center), to_scaled(max));
+    if s_min == s_max {
+        return (s_min, s_max);
     }
 
-    if min == max {
-        return (min, max);
-    }
-
-    let offset = (center - min) / (max - min);
-    let range = (max - min) / scale;
-    let mut new_min = center - offset * range;
-    let mut new_max = center + (1.0 - offset) * range;
-
-    if is_log {
-        new_min = 10f64.powf(new_min).clamp(FLOAT32_MINPOS, FLOAT32_SAFE_MAX);
-        new_max = 10f64.powf(new_max).clamp(FLOAT32_MINPOS, FLOAT32_SAFE_MAX);
+    let offset = (s_center - s_min) / (s_max - s_min);
+    let range = (s_max - s_min) / zoom;
+    let new_min = scale.clip_to_safe(scale.revert(s_center - offset * range));
+    let new_max = scale.clip_to_safe(scale.revert(s_center + (1.0 - offset) * range));
+    if new_min.is_finite() && new_max.is_finite() {
+        (new_min, new_max)
     } else {
-        new_min = new_min.clamp(FLOAT32_SAFE_MIN, FLOAT32_SAFE_MAX);
-        new_max = new_max.clamp(FLOAT32_SAFE_MIN, FLOAT32_SAFE_MAX);
+        (s_min, s_max)
     }
-    (new_min, new_max)
 }
 
 /// Scale `limits` about a fixed data point `(cx, cy)`, mirroring silx
@@ -150,10 +116,8 @@ pub fn zoom_about(
     let (x_min, x_max, y_min, y_max) = limits;
     // silx `scale` is the reciprocal of our span-shrink `factor`.
     let silx_scale = 1.0 / factor;
-    let (new_x_min, new_x_max) =
-        scale1d_range(x_min, x_max, cx, silx_scale, x_scale == Scale::Log10);
-    let (new_y_min, new_y_max) =
-        scale1d_range(y_min, y_max, cy, silx_scale, y_scale == Scale::Log10);
+    let (new_x_min, new_x_max) = scale_1d_range(x_scale, x_min, x_max, cx, silx_scale);
+    let (new_y_min, new_y_max) = scale_1d_range(y_scale, y_min, y_max, cy, silx_scale);
     (new_x_min, new_x_max, new_y_min, new_y_max)
 }
 
@@ -221,56 +185,38 @@ pub fn zoom_view_about(
     // [`zoom_about`]).
     let silx_scale = 1.0 / factor;
     let (nx0, nx1) = if x_enabled {
-        scale1d_range(x_min, x_max, cx, silx_scale, x_scale == Scale::Log10)
+        scale_1d_range(x_scale, x_min, x_max, cx, silx_scale)
     } else {
         (x_min, x_max)
     };
     let (ny0, ny1) = if y_enabled {
-        scale1d_range(y_min, y_max, cy, silx_scale, y_scale == Scale::Log10)
+        scale_1d_range(y_scale, y_min, y_max, cy, silx_scale)
     } else {
         (y_min, y_max)
     };
     let next_y2 = match (y2, cy2) {
-        (Some((lo, hi)), Some(c)) if y_enabled => Some(scale1d_range(
-            lo,
-            hi,
-            c,
-            silx_scale,
-            y_scale == Scale::Log10,
-        )),
+        (Some((lo, hi)), Some(c)) if y_enabled => {
+            Some(scale_1d_range(y_scale, lo, hi, c, silx_scale))
+        }
         (y2, _) => y2,
     };
     ((nx0, nx1, ny0, ny1), next_y2)
 }
 
-/// Pan a single axis range by `pan_factor` (a signed proportion of the range),
-/// mirroring silx `applyPan` (`_utils/panzoom.py`). This is the arrow-key /
-/// programmatic pan path (distinct from the mouse-drag [`pan`]). For a log axis
-/// with a positive `min` the offset is applied in log10 space; otherwise it is a
-/// linear offset. Out-of-range results are discarded (the original range is
-/// kept), matching silx.
-pub fn apply_pan(min: f64, max: f64, pan_factor: f64, is_log10: bool) -> (f64, f64) {
-    if is_log10 && min > 0.0 {
-        // Negative range with log scale can happen via other backends; skip it.
-        let log_min = min.log10();
-        let log_max = max.log10();
-        let log_offset = pan_factor * (log_max - log_min);
-        let new_min = 10f64.powf(log_min + log_offset);
-        let new_max = 10f64.powf(log_max + log_offset);
-        if new_min > 0.0 && new_max.is_finite() {
-            (new_min, new_max)
-        } else {
-            (min, max)
-        }
+/// Pan a single axis range by `pan_factor` (a signed proportion of the scaled
+/// range), mirroring silx `applyPan` (`_utils/panzoom.py`). This is the arrow-key
+/// / programmatic pan path (distinct from the mouse-drag [`pan`]): the offset is
+/// applied in the axis scale space; a result invalid on the scale keeps the
+/// original range, and a valid one is clipped to the safe range.
+pub fn apply_pan(scale: Scale, min: f64, max: f64, pan_factor: f64) -> (f64, f64) {
+    let (s_min, s_max) = (scale.apply(min), scale.apply(max));
+    let offset = pan_factor * (s_max - s_min);
+    let new_min = scale.revert(s_min + offset);
+    let new_max = scale.revert(s_max + offset);
+    if scale.is_valid(new_min) && scale.is_valid(new_max) {
+        (scale.clip_to_safe(new_min), scale.clip_to_safe(new_max))
     } else {
-        let offset = pan_factor * (max - min);
-        let new_min = min + offset;
-        let new_max = max + offset;
-        if new_min > f64::NEG_INFINITY && new_max < f64::INFINITY {
-            (new_min, new_max)
-        } else {
-            (min, max)
-        }
+        (min, max)
     }
 }
 
@@ -2196,7 +2142,7 @@ mod tests {
     #[test]
     fn apply_pan_linear_offsets_by_fraction() {
         // Linear: pan 10% of the [0, 10] span to the right.
-        let (lo, hi) = apply_pan(0.0, 10.0, 0.1, false);
+        let (lo, hi) = apply_pan(Scale::Linear, 0.0, 10.0, 0.1);
         assert!(
             (lo - 1.0).abs() <= 1e-12 && (hi - 11.0).abs() <= 1e-12,
             "{lo} {hi}"
@@ -2206,8 +2152,8 @@ mod tests {
     #[test]
     fn apply_pan_log_round_trips() {
         // Boundary: log pan +f then -f returns to the start in log space.
-        let (lo, hi) = apply_pan(1.0, 100.0, 0.25, true);
-        let (lo2, hi2) = apply_pan(lo, hi, -0.25, true);
+        let (lo, hi) = apply_pan(Scale::Log10, 1.0, 100.0, 0.25);
+        let (lo2, hi2) = apply_pan(Scale::Log10, lo, hi, -0.25);
         assert!(
             (lo2 - 1.0).abs() <= 1e-9 && (hi2 - 100.0).abs() <= 1e-9,
             "{lo2} {hi2}"
@@ -2218,14 +2164,37 @@ mod tests {
     }
 
     #[test]
-    fn apply_pan_log_nonpositive_min_falls_back_to_linear() {
-        // Boundary: a non-positive min on a log axis takes silx's linear branch.
-        let (lo, hi) = apply_pan(-1.0, 10.0, 0.1, true);
-        // Linear offset: 0.1 * (10 - -1) = 1.1.
-        assert!(
-            (lo - 0.1).abs() <= 1e-12 && (hi - 11.1).abs() <= 1e-12,
-            "{lo} {hi}"
+    fn apply_pan_log_nonpositive_min_keeps_range() {
+        // silx `applyPan`: a result invalid on the scale keeps the old range.
+        assert_eq!(apply_pan(Scale::Log10, -1.0, 10.0, 0.1), (-1.0, 10.0));
+    }
+
+    #[test]
+    fn apply_pan_asinh_offsets_in_asinh_space() {
+        // Expected values from silx `applyPan("asinh", ...)`.
+        let (lo, hi) = apply_pan(Scale::Asinh, -100.0, 100.0, 0.1);
+        assert!((lo - -34.65072192827356).abs() < 1e-9, "{lo}");
+        assert!((hi - 288.5477707810609).abs() < 1e-9, "{hi}");
+        let (lo, hi) = apply_pan(Scale::Asinh, 1.0, 50.0, -0.25);
+        assert!((lo - -0.04962089948562443).abs() < 1e-9, "{lo}");
+        assert!((hi - 19.697764252240137).abs() < 1e-9, "{hi}");
+    }
+
+    #[test]
+    fn drag_pan_asinh_moves_in_asinh_space() {
+        // silx `Pan._axisDrag`: dragging 10 px right of a 100 px axis spanning
+        // [-100, 100] (asinh) subtracts the scaled delta; reference computed with
+        // silx `axis_scale.apply/revert`.
+        let area = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let (x0, x1, _, _) = pan(
+            (-100.0, 100.0, 0.0, 1.0),
+            area,
+            Vec2::new(10.0, 0.0),
+            Scale::Asinh,
+            Scale::Linear,
         );
+        assert!((x0 - -288.54777078).abs() < 1e-6, "{x0}");
+        assert!((x1 - 34.65072193).abs() < 1e-6, "{x1}");
     }
 
     #[test]
