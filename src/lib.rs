@@ -139,7 +139,7 @@ pub use crate::widget::curves_roi_widget::{
     CurveRoiEdit, CurveRoiRow, CurvesRoiAction, CurvesRoiColumn, CurvesRoiWidget,
 };
 pub use crate::widget::fit_widget::{
-    FitModelChoice, FitWidget, format_param_value_error, format_reduced_chisq,
+    FitModelChoice, FitWidget, PeakSearchConfig, format_param_value_error, format_reduced_chisq,
 };
 pub use crate::widget::high_level::{
     CompareAlignment, CompareImages, CompareMode, CurveStats, CurveStyle, HistogramAlign,
