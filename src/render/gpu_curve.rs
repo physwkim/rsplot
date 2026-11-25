@@ -35,6 +35,11 @@ const IDENTITY: [[f32; 4]; 4] = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
+/// Blend for pipelines whose fragment output is premultiplied (the color is
+/// premultiplied on the CPU, and curve/line-cap shaders also multiply by their
+/// coverage `aa`). Source factor One, so alpha is not applied a second time.
+const SHADER_PREMULTIPLIED_BLEND: wgpu::BlendState = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+
 /// `log10(e) = 1 / ln(10)`, to turn a natural log into log10 — equals the
 /// literal `INV_LN10` in `curve.wgsl`, so CPU-side pixel projection (for dash
 /// arc length) matches the shader's `apply_scale` exactly.
@@ -503,7 +508,7 @@ impl CurvePipeline {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(SHADER_PREMULTIPLIED_BLEND),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -531,7 +536,7 @@ impl CurvePipeline {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(SHADER_PREMULTIPLIED_BLEND),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -560,7 +565,7 @@ impl CurvePipeline {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(SHADER_PREMULTIPLIED_BLEND),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -634,7 +639,7 @@ impl CurvePipeline {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(SHADER_PREMULTIPLIED_BLEND),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -701,7 +706,7 @@ impl CurvePipeline {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(SHADER_PREMULTIPLIED_BLEND),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -1619,6 +1624,26 @@ impl GpuCurve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Source-over of one fragment on one channel, from the blend factors.
+    fn blend_channel(state: wgpu::BlendState, src: f32, src_a: f32, dst: f32) -> f32 {
+        let f = |factor: wgpu::BlendFactor| match factor {
+            wgpu::BlendFactor::One => 1.0,
+            wgpu::BlendFactor::SrcAlpha => src_a,
+            wgpu::BlendFactor::OneMinusSrcAlpha => 1.0 - src_a,
+            other => panic!("unexpected factor {other:?}"),
+        };
+        src * f(state.color.src_factor) + dst * f(state.color.dst_factor)
+    }
+
+    #[test]
+    fn curve_edge_fragment_blends_to_linear_coverage() {
+        // curve.wgsl / linecaps.wgsl emit `color * aa` (premultiplied). A
+        // half-covered white pixel over black must come out 0.5, not 0.25
+        // (silx GL blends source-over with premultiplied coverage).
+        let out = blend_channel(SHADER_PREMULTIPLIED_BLEND, 1.0 * 0.5, 0.5, 0.0);
+        assert_eq!(out, 0.5);
+    }
 
     #[test]
     fn symbol_codes_match_shader_switch() {
