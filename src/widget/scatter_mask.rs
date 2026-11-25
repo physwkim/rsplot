@@ -29,6 +29,31 @@ pub struct ScatterMaskWidget {
     pub level: u8,
 
     history: MaskHistory,
+
+    /// Previous pencil sample `(y, x)` of the stroke in progress (silx
+    /// `_lastPencilPos`); `None` between strokes.
+    last_pencil: Option<(f32, f32)>,
+}
+
+/// `numpy.savetxt`'s default `%.18e` for a mask value (exponent signed and at
+/// least two digits, which Rust's `{:e}` does not give).
+fn savetxt_value(v: u8) -> String {
+    let s = format!("{:.18e}", f64::from(v));
+    let (mant, exp) = s.split_once('e').expect("{:e} always has an exponent");
+    let exp: i32 = exp.parse().expect("integer exponent");
+    format!("{mant}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs())
+}
+
+/// File formats of [`ScatterMaskWidget::save`] (silx `ScatterMask.save`,
+/// ScatterMaskToolsWidget.py:77-87).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScatterMaskFormat {
+    /// `numpy.save` of the 1D `uint8` mask.
+    Npy,
+    /// `numpy.savetxt` of the mask (also used for `.txt`).
+    Csv,
+    /// Same bytes as [`Self::Csv`].
+    Txt,
 }
 
 impl ScatterMaskWidget {
@@ -40,6 +65,7 @@ impl ScatterMaskWidget {
             mask,
             level: 1,
             history,
+            last_pencil: None,
         }
     }
 
@@ -96,6 +122,79 @@ impl ScatterMaskWidget {
                 *cell = 0;
             }
         }
+    }
+
+    /// Feed one pencil sample at data position `(x, y)` (silx `_plotDrawEvent`
+    /// pencil branch, ScatterMaskToolsWidget.py:603-630): a line from the
+    /// previous sample (when there is one) plus a disk of `brush_width / 2` at
+    /// the new one, skipped when the position did not move. `finished` commits
+    /// the stroke and forgets the previous sample.
+    #[allow(clippy::too_many_arguments)] // positional mirror of the silx event
+    pub fn pencil_step(
+        &mut self,
+        level: u8,
+        pos: (f32, f32),
+        brush_width: f32,
+        finished: bool,
+        px: &[f32],
+        py: &[f32],
+        mask: bool,
+    ) {
+        let (x, y) = pos;
+        if self.last_pencil != Some((y, x)) {
+            if let Some((ly, lx)) = self.last_pencil {
+                self.update_line(level, ly, lx, y, x, brush_width, px, py, mask);
+            }
+            self.update_disk_with_mask(level, (x, y), brush_width / 2.0, px, py, mask);
+        }
+        if finished {
+            self.commit();
+            self.last_pencil = None;
+        } else {
+            self.last_pencil = Some((y, x));
+        }
+    }
+
+    /// Serialize the mask (silx `ScatterMask.save`): `.npy` is a 1D `uint8`
+    /// array, csv/txt is `numpy.savetxt`'s one `%.18e` value per line.
+    pub fn encode(&self, format: ScatterMaskFormat) -> Vec<u8> {
+        match format {
+            ScatterMaskFormat::Npy => {
+                const MAGIC: &[u8] = b"\x93NUMPY";
+                let header = format!(
+                    "{{'descr': '|u1', 'fortran_order': False, 'shape': ({},), }}",
+                    self.mask.len()
+                );
+                let unpadded = MAGIC.len() + 2 + 2 + header.len() + 1;
+                let pad = (64 - unpadded % 64) % 64;
+                let mut out = Vec::with_capacity(unpadded + pad + self.mask.len());
+                out.extend_from_slice(MAGIC);
+                out.extend_from_slice(&[1, 0]);
+                out.extend_from_slice(&((header.len() + pad + 1) as u16).to_le_bytes());
+                out.extend_from_slice(header.as_bytes());
+                out.extend(std::iter::repeat_n(b' ', pad));
+                out.push(b'\n');
+                out.extend_from_slice(&self.mask);
+                out
+            }
+            ScatterMaskFormat::Csv | ScatterMaskFormat::Txt => {
+                let mut s = String::new();
+                for &v in &self.mask {
+                    s.push_str(&savetxt_value(v));
+                    s.push('\n');
+                }
+                s.into_bytes()
+            }
+        }
+    }
+
+    /// Write the mask to `path` in `format`.
+    pub fn save(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        format: ScatterMaskFormat,
+    ) -> std::io::Result<()> {
+        std::fs::write(path, self.encode(format))
     }
 
     // --- Undo / redo (silx BaseMask history) ---
@@ -511,6 +610,46 @@ mod tests {
         let mut m = ScatterMaskWidget::new(2);
         m.update_line(1, 0.0, 0.0, 2.0, 0.0, 2.0, &x, &y, true);
         assert_eq!(m.mask, vec![0, 0]);
+    }
+
+    #[test]
+    fn pencil_stroke_paints_disks_and_lines_and_commits_once() {
+        let px = [0.0_f32, 1.0, 2.0, 3.0, 1.0];
+        let py = [0.0_f32, 0.0, 0.0, 0.0, 5.0];
+        let mut m = ScatterMaskWidget::new(5);
+        // First sample: disk only.
+        m.pencil_step(1, (0.0, 0.0), 1.0, false, &px, &py, true);
+        assert_eq!(m.mask, vec![1, 0, 0, 0, 0]);
+        // Same position again: nothing new.
+        m.pencil_step(1, (0.0, 0.0), 1.0, false, &px, &py, true);
+        assert_eq!(m.mask, vec![1, 0, 0, 0, 0]);
+        // Move to x=2: the line band covers x=1, the disk covers x=2.
+        m.pencil_step(1, (2.0, 0.0), 1.0, true, &px, &py, true);
+        assert_eq!(m.mask, vec![1, 1, 1, 0, 0]);
+        assert!(m.can_undo(), "stroke committed on finish");
+        // A new stroke starts without a line from the old end.
+        m.pencil_step(1, (3.0, 0.0), 1.0, true, &px, &py, true);
+        assert_eq!(m.mask, vec![1, 1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn save_formats_match_numpy() {
+        let mut m = ScatterMaskWidget::new(3);
+        m.mask = vec![0, 1, 2];
+        let npy = m.encode(ScatterMaskFormat::Npy);
+        assert_eq!(&npy[..6], b"\x93NUMPY");
+        let hl = u16::from_le_bytes([npy[8], npy[9]]) as usize;
+        assert_eq!((10 + hl) % 64, 0);
+        let header = std::str::from_utf8(&npy[10..10 + hl]).unwrap();
+        assert!(header.contains("'shape': (3,)"), "{header}");
+        assert_eq!(&npy[10 + hl..], &[0, 1, 2]);
+        let txt = String::from_utf8(m.encode(ScatterMaskFormat::Csv)).unwrap();
+        assert_eq!(
+            txt,
+            "0.000000000000000000e+00\n1.000000000000000000e+00\n2.000000000000000000e+00\n"
+        );
+        assert_eq!(m.encode(ScatterMaskFormat::Txt), txt.into_bytes());
+        assert_eq!(savetxt_value(255), "2.550000000000000000e+02");
     }
 
     #[test]
