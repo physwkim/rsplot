@@ -207,3 +207,41 @@ fn plot2d_clear_profile_button_drops_the_profile_and_the_mode() {
     );
     assert!(!p.borrow().profile_window().is_open());
 }
+
+fn plot1d_harness() -> (Rc<RefCell<rsplot::Plot1D>>, Harness<'static>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let p = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let pc = p.clone();
+    let h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 600.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            let mut p = pc.borrow_mut();
+            p.set_toolbar_compact(false);
+            p.show_with_toolbar(ui);
+        });
+    (p, h)
+}
+
+#[test]
+fn plot1d_roi_button_opens_the_curve_roi_table() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| v * 2.0).collect();
+    p.borrow_mut()
+        .add_curve_with_legend(&x, &y, egui::Color32::BLUE, "c");
+    p.borrow_mut()
+        .add_managed_roi(rsplot::ManagedRoi::new(rsplot::Roi::VRange {
+            x: (2.0, 5.0),
+        }));
+    h.run();
+    assert!(!p.borrow().curves_roi_open());
+    assert!(h.query_by_label("Raw Counts").is_none());
+    h.get_by_label("Regions Of Interest").click();
+    h.run();
+    assert!(p.borrow().curves_roi_open());
+    assert!(h.query_by_label("Raw Counts").is_some());
+    assert_eq!(p.borrow().curves_roi_widget().rows().len(), 1);
+}

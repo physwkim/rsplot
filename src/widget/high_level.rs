@@ -515,6 +515,9 @@ pub struct ToolbarResponse {
     /// Mask-tools button was clicked (silx mask dock's toggle action);
     /// `Plot2D` toggles its mask tools window.
     pub mask_clicked: bool,
+    /// Curve-ROI button was clicked (silx ROI dock's toggle action);
+    /// `Plot1D` toggles its ROI table window.
+    pub roi_clicked: bool,
     /// The profile mode the profile button or its menu asked for (silx
     /// `ProfileToolBar` multi-mode action); `Plot2D` applies it.
     pub profile_mode: Option<ProfileMode>,
@@ -596,6 +599,7 @@ enum ToolbarItem {
     Colorbar,
     Colormap,
     Mask,
+    Roi,
     Profile,
     ProfileClear,
     ProfileEditor,
@@ -616,6 +620,7 @@ impl Default for ToolChecks {
         Self {
             colormap: false,
             mask: false,
+            roi: false,
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
             profile_clearable: false,
@@ -642,6 +647,7 @@ impl ToolbarItem {
 struct ToolChecks {
     colormap: bool,
     mask: bool,
+    roi: bool,
     /// The active profile mode, and the one the profile button toggles back to.
     profile: ProfileMode,
     profile_chosen: ProfileMode,
@@ -682,7 +688,7 @@ impl ToolbarKind {
             ],
             // silx `Plot1D` shows its X/Y scale buttons here; Log X/Y are rsplot's.
             Self::Curves => &[
-                Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, InvertX,
+                Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, InvertX, Roi,
             ],
             Self::Image => &[
                 Reset, Colormap, Aspect, InvertX, InvertY, ShowAxis, Colorbar, Mask,
@@ -759,6 +765,7 @@ enum ToolbarIcon {
     Colorbar,
     Colormap,
     Mask,
+    Roi,
     CurveStyle,
     ZoomIn,
     ZoomOut,
@@ -812,6 +819,7 @@ impl ToolbarIcon {
             Self::Colorbar => "colorbar",
             Self::Colormap => "colormap",
             Self::Mask => "image-mask",
+            Self::Roi => "plot-roi",
             Self::CurveStyle => "plot-toggle-points",
             Self::ZoomIn => "zoom-in",
             Self::ZoomOut => "zoom-out",
@@ -6726,6 +6734,13 @@ impl PlotWidget {
                     out.mask_clicked = true;
                 }
             }
+            ToolbarItem::Roi => {
+                let open = self.tool_checked.roi;
+                if toolbar_icon_button(ui, ToolbarIcon::Roi, open, "Regions Of Interest").clicked()
+                {
+                    out.roi_clicked = true;
+                }
+            }
             ToolbarItem::CurveStyle => {
                 let has_curve = self.active_curve().is_some();
                 let curve_style_response = ui
@@ -8684,6 +8699,8 @@ impl PlotWidget {
 /// High-level 1D plot. Methods are inherited from [`PlotWidget`] via `Deref`.
 pub struct Plot1D {
     inner: PlotWidget,
+    curves_roi: crate::widget::curves_roi_widget::CurvesRoiWidget,
+    curves_roi_open: bool,
 }
 
 impl Plot1D {
@@ -8694,7 +8711,96 @@ impl Plot1D {
         inner.set_graph_y_label("Y", YAxis::Left);
         inner.set_graph_grid(true);
         inner.toolbar_kind = ToolbarKind::Curves;
-        Self { inner }
+        Self {
+            inner,
+            curves_roi: Default::default(),
+            curves_roi_open: false,
+        }
+    }
+
+    /// Whether the ROI table window the toolbar's ROI button opens is shown.
+    pub fn curves_roi_open(&self) -> bool {
+        self.curves_roi_open
+    }
+
+    /// Show or hide the ROI table window.
+    pub fn set_curves_roi_open(&mut self, open: bool) {
+        self.curves_roi_open = open;
+    }
+
+    /// The per-ROI counts table this plot owns (silx `getCurvesRoiWidget`).
+    pub fn curves_roi_widget(&self) -> &crate::widget::curves_roi_widget::CurvesRoiWidget {
+        &self.curves_roi
+    }
+
+    /// Draw the standard toolbar (silx `Plot1D`'s buttons) and the tool
+    /// windows its buttons open.
+    pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
+        self.inner.tool_checked = self.tool_checks();
+        let out = self.inner.show_toolbar(ui);
+        self.finish_toolbar(ui, &out);
+        out
+    }
+
+    /// Draw the standard toolbar plus caller controls in the same row, and
+    /// the tool windows.
+    pub fn show_toolbar_with<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        add_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+    ) -> (ToolbarResponse, R) {
+        self.inner.tool_checked = self.tool_checks();
+        let (out, extra) = self.inner.show_toolbar_with(ui, add_contents);
+        self.finish_toolbar(ui, &out);
+        (out, extra)
+    }
+
+    /// Draw the toolbar, its tool windows, then the plot.
+    pub fn show_with_toolbar(&mut self, ui: &mut egui::Ui) -> PlotWithToolbarResponse {
+        let toolbar = self.show_toolbar(ui);
+        let plot = self.inner.show(ui);
+        PlotWithToolbarResponse { toolbar, plot }
+    }
+
+    /// Draw the toolbar plus caller controls, its tool windows, then the plot.
+    pub fn show_with_toolbar_with<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+    ) -> (PlotWithToolbarResponse, R) {
+        let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
+        let plot = self.inner.show(ui);
+        (PlotWithToolbarResponse { toolbar, plot }, extra)
+    }
+
+    fn tool_checks(&self) -> ToolChecks {
+        ToolChecks {
+            roi: self.curves_roi_open,
+            ..ToolChecks::default()
+        }
+    }
+
+    /// Apply the toolbar's tool-button clicks and draw the open tool windows.
+    fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
+        if out.roi_clicked {
+            self.curves_roi_open = !self.curves_roi_open;
+        }
+        if self.curves_roi_open {
+            self.inner.feed_curves_roi_stats(&mut self.curves_roi);
+            let id = egui::Id::new(self.inner.plot().id).with("curves_roi_window");
+            let curves_roi = &mut self.curves_roi;
+            let signals = crate::widget::detached::show_detached(
+                ui.ctx(),
+                id,
+                "Regions Of Interest",
+                egui::vec2(560.0, 200.0),
+                None,
+                |ui| curves_roi.ui(ui),
+            );
+            if signals.close_requested {
+                self.curves_roi_open = false;
+            }
+        }
     }
 
     /// Add a histogram to this 1D plot.
@@ -9086,6 +9192,7 @@ impl Plot2D {
         ToolChecks {
             colormap: self.colormap_dialog.open,
             mask: self.mask_open,
+            roi: false,
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
             profile_clearable: self.profile.mode != ProfileMode::None
@@ -14502,8 +14609,12 @@ mod tests {
     fn every_toolbar_kind_keeps_every_button_once() {
         for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
             let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
-            // Colormap and Mask exist only where a wrapper owns the tool (Plot2D).
-            let want = if kind == ToolbarKind::Image { 29 } else { 24 };
+            // Colormap, Mask and Profile exist only in Plot2D, the ROI table only in Plot1D.
+            let want = match kind {
+                ToolbarKind::Window => 24,
+                ToolbarKind::Curves => 25,
+                ToolbarKind::Image => 29,
+            };
             assert_eq!(items.len(), want, "{kind:?}");
             items.sort_by_key(|i| *i as u8);
             items.dedup();

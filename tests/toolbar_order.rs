@@ -102,6 +102,7 @@ fn plot1d_toolbar_follows_silx_plot1d() {
                 "Toggle grid",
                 "Cycle active curve line style",
                 "Invert X axis",
+                "Regions Of Interest",
             ]),
             labels(&OUTPUT),
             labels(&[

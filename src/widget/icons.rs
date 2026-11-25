@@ -81,6 +81,7 @@ icon_table!(
     "colormap",
     "aggregation-mode",
     "image-mask",
+    "plot-roi",
     "math-mean",
     "math-sigma",
     "draw-pencil",
