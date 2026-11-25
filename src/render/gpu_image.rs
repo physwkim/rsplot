@@ -803,7 +803,7 @@ impl GpuImage {
                         origin: wgpu::Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
-                    bytemuck::cast_slice(&colormap.lut),
+                    bytemuck::cast_slice(&colormap.n_colors(256)),
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(4 * 256),

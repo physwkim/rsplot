@@ -556,7 +556,7 @@ impl ColormapDialog {
             let fx1 = rect.left() + ((s + 1) as f32 / n as f32) * rect.width();
             let value = dmin + ((s as f64 + 0.5) / n as f64) * dspan;
             let frac = ((value - vmin) / cspan).clamp(0.0, 1.0);
-            let col = cmap.lut[((frac * 255.0).round() as usize).min(255)];
+            let col = cmap.sample((frac * 255.0).round() as usize, 256);
             painter.rect_filled(
                 egui::Rect::from_min_max(
                     egui::pos2(fx0, strip_top),

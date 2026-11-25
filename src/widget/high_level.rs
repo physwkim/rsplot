@@ -2461,8 +2461,8 @@ fn curve_spec_legend_visual(spec: &CurveSpec<'_>, kind: PlotItemKind) -> LegendV
 fn image_spec_legend_visual(spec: &ImageSpec<'_>, kind: PlotItemKind) -> LegendVisual {
     match &spec.pixels {
         ImagePixelsSpec::Scalar { colormap, .. } => LegendVisual::with_secondary(
-            rgba_to_color32(colormap.lut[48]),
-            rgba_to_color32(colormap.lut[208]),
+            rgba_to_color32(colormap.sample(48, 256)),
+            rgba_to_color32(colormap.sample(208, 256)),
         ),
         ImagePixelsSpec::Rgba { data, .. } => {
             let color = data
