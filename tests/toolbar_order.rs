@@ -108,6 +108,7 @@ fn plot1d_toolbar_follows_silx_plot1d() {
                 "Toggle minor grid",
                 "Show cursor coordinates",
                 "Show/hide axes",
+                "Show/hide colorbar",
             ]),
         ]
     );
@@ -125,6 +126,7 @@ fn plot2d_toolbar_follows_silx_plot2d() {
                 "Invert X axis",
                 "Invert Y axis",
                 "Show/hide axes",
+                "Show/hide colorbar",
             ]),
             labels(&OUTPUT),
             labels(&[
@@ -174,6 +176,7 @@ fn plot_widget_toolbar_follows_silx_plot_window() {
                 "Toggle minor grid",
                 "Show cursor coordinates",
                 "Show/hide axes",
+                "Show/hide colorbar",
             ]),
         ]
     );

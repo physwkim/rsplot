@@ -501,6 +501,8 @@ pub struct ToolbarResponse {
     pub y_inverted_changed: bool,
     /// Show-axis toggle was clicked (silx `ShowAxisAction`).
     pub show_axis_changed: bool,
+    /// Colorbar toggle was clicked (silx `ColorBarAction`).
+    pub colorbar_changed: bool,
     /// Curve-style cycle button was clicked (silx `CurveStyleAction`).
     pub curve_style_changed: bool,
     /// Zoom-in button was clicked (silx `ZoomInAction`).
@@ -570,6 +572,7 @@ enum ToolbarItem {
     InvertX,
     InvertY,
     ShowAxis,
+    Colorbar,
     Copy,
     Save,
     Print,
@@ -617,7 +620,7 @@ impl ToolbarKind {
             Self::Curves => &[
                 Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, InvertX,
             ],
-            Self::Image => &[Reset, Aspect, InvertX, InvertY, ShowAxis],
+            Self::Image => &[Reset, Aspect, InvertX, InvertY, ShowAxis, Colorbar],
         }
     }
 
@@ -642,7 +645,7 @@ impl ToolbarKind {
         ];
         let extras = [
             ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY, Grid,
-            CurveStyle, Aspect, InvertX, InvertY, MinorGrid, Cursor, ShowAxis,
+            CurveStyle, Aspect, InvertX, InvertY, MinorGrid, Cursor, ShowAxis, Colorbar,
         ]
         .into_iter()
         .filter(|i| !silx.iter().any(|g| g.contains(i)))
@@ -668,6 +671,7 @@ enum ToolbarIcon {
     InvertX,
     InvertY,
     ShowAxis,
+    Colorbar,
     CurveStyle,
     ZoomIn,
     ZoomOut,
@@ -710,6 +714,7 @@ impl ToolbarIcon {
             Self::InvertY if state => "plot-ydown",
             Self::InvertY => "plot-yup",
             Self::ShowAxis => "axis",
+            Self::Colorbar => "colorbar",
             Self::CurveStyle => "plot-toggle-points",
             Self::ZoomIn => "zoom-in",
             Self::ZoomOut => "zoom-out",
@@ -6535,6 +6540,15 @@ impl PlotWidget {
                 {
                     crate::widget::actions::control::show_axis_toggle(self);
                     out.show_axis_changed = true;
+                }
+            }
+            ToolbarItem::Colorbar => {
+                let shown = self.show_colorbar();
+                if toolbar_icon_button(ui, ToolbarIcon::Colorbar, shown, "Show/hide colorbar")
+                    .clicked()
+                {
+                    self.set_show_colorbar(!shown);
+                    out.colorbar_changed = true;
                 }
             }
             ToolbarItem::CurveStyle => {
@@ -14340,10 +14354,10 @@ mod tests {
     fn every_toolbar_kind_keeps_every_button_once() {
         for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
             let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
-            assert_eq!(items.len(), 23, "{kind:?}");
+            assert_eq!(items.len(), 24, "{kind:?}");
             items.sort_by_key(|i| *i as u8);
             items.dedup();
-            assert_eq!(items.len(), 23, "{kind:?} repeats a button");
+            assert_eq!(items.len(), 24, "{kind:?} repeats a button");
         }
     }
 
