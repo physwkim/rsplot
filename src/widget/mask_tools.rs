@@ -2600,7 +2600,7 @@ pub fn line_coords(row0: i64, col0: i64, row1: i64, col1: i64, width: i64) -> (V
 /// at once, every move while it lasts paints, and the release paints the last
 /// sample and finishes (silx `DrawFreeHand`, no drag threshold). `active` is
 /// whether a stroke is already running and is updated.
-fn pencil_steps(
+pub(crate) fn pencil_steps(
     events: &[egui::Event],
     active: &mut bool,
     on_plot: impl Fn(egui::Pos2) -> bool,

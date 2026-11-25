@@ -187,7 +187,10 @@ pub use crate::widget::roi_stats::{
 pub use crate::widget::roi_stats_widget::{RoiStatsRow, RoiStatsWidget};
 pub use crate::widget::scalar_field_properties::ScalarFieldProperties;
 pub use crate::widget::scalar_field_view::{FieldPick, FieldPickItem, ScalarFieldView};
-pub use crate::widget::scatter_mask::{ScatterMaskFormat, ScatterMaskWidget, point_in_polygon};
+pub use crate::widget::scatter_mask::{
+    ScatterMaskFormat, ScatterMaskWidget, ScatterPoints, decode_scatter_mask, mask_symbol_size,
+    point_in_polygon,
+};
 pub use crate::widget::scene_position_info::ScenePositionInfo;
 pub use crate::widget::scene_widget::{
     FogMode, PICK_LINE_TOLERANCE_PX, PICK_POINT_TOLERANCE_PX, SceneInteractiveMode, ScenePick,
