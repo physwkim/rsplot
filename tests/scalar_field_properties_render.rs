@@ -41,11 +41,10 @@ impl PanelApp {
         assert!(view.set_data(rs, &blob(), 5, 5, 5), "5³ blob is valid data");
         // Start the colormap at a non-default range so "Autoscale" visibly
         // changes it (the field data spans [0, 1]).
-        {
-            let cm = view.field_mut().cut_plane_mut().colormap_mut();
-            cm.vmin = 5.0;
-            cm.vmax = 10.0;
-        }
+        view.field_mut()
+            .cut_plane_mut()
+            .colormap_mut()
+            .set_vrange(5.0, 10.0);
         Self {
             view,
             panel: ScalarFieldProperties::new(),

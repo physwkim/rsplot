@@ -2413,8 +2413,7 @@ fn retained_data_to_stats_input(
 fn autoscaled_colormap(base: &Colormap, mode: AutoscaleMode, pixels: &[f64]) -> Colormap {
     let (vmin, vmax) = base.autoscale_range(mode, pixels);
     let mut cm = base.clone();
-    cm.vmin = vmin;
-    cm.vmax = vmax;
+    cm.set_vrange(vmin, vmax);
     cm
 }
 
@@ -7424,8 +7423,7 @@ impl PlotWidget {
             ),
             _ => return false,
         };
-        cm.vmin = vmin;
-        cm.vmax = vmax;
+        cm.set_vrange(vmin, vmax);
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
         let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
         attrs.apply(&mut spec);
@@ -11623,8 +11621,7 @@ impl ImageView {
         // `Colormap.setVRange`). vmin/vmax are GPU uniforms, so this is a colormap
         // re-upload, not a recompute of the pixel data.
         if let Some((vmin, vmax)) = dragged_levels {
-            self.colormap.vmin = vmin;
-            self.colormap.vmax = vmax;
+            self.colormap.set_vrange(vmin, vmax);
             self.image_plot.set_default_colormap(self.colormap.clone());
             self.upload_image();
         }

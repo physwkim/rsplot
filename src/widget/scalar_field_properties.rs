@@ -113,8 +113,7 @@ impl ScalarFieldProperties {
             let r_max = ui.add(egui::DragValue::new(&mut vmax).speed(0.01));
             if r_min.changed() || r_max.changed() {
                 let cm = view.field_mut().cut_plane_mut().colormap_mut();
-                cm.vmin = vmin;
-                cm.vmax = vmax;
+                cm.set_vrange(vmin, vmax);
                 changed = true;
             }
         });

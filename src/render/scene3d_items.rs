@@ -182,8 +182,7 @@ impl Scatter3D {
     /// [`AutoscaleMode::range`].
     pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
         let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.values);
-        self.colormap.vmin = vmin;
-        self.colormap.vmax = vmax;
+        self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
 
@@ -394,8 +393,7 @@ impl Scatter2D {
     /// the new `(vmin, vmax)` (as [`Scatter3D::autoscale_colormap`]).
     pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
         let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.values);
-        self.colormap.vmin = vmin;
-        self.colormap.vmax = vmax;
+        self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
 
@@ -937,8 +935,7 @@ impl ColormapMesh3D {
     /// the new `(vmin, vmax)` (as [`Scatter3D::autoscale_colormap`]).
     pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
         let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.values);
-        self.colormap.vmin = vmin;
-        self.colormap.vmax = vmax;
+        self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
 
@@ -1600,8 +1597,7 @@ impl ImageData3D {
     /// the new `(vmin, vmax)`.
     pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
         let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.data);
-        self.colormap.vmin = vmin;
-        self.colormap.vmax = vmax;
+        self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
 
@@ -1961,8 +1957,7 @@ impl HeightMapData {
     /// Fit the colormap's value range to the colormapped data with `mode`.
     pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
         let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.values);
-        self.colormap.vmin = vmin;
-        self.colormap.vmax = vmax;
+        self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
 
@@ -2771,8 +2766,7 @@ impl ScalarField3D {
         }
         let values: Vec<f64> = self.data.iter().map(|&v| v as f64).collect();
         let (vmin, vmax) = self.cut_plane.colormap.autoscale_range(mode, &values);
-        self.cut_plane.colormap.vmin = vmin;
-        self.cut_plane.colormap.vmax = vmax;
+        self.cut_plane.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
 
@@ -3803,6 +3797,24 @@ mod tests {
         assert_eq!((vmin, vmax), (-5.0, 10.0));
         assert_eq!(s.colormap().vmin, -5.0);
         assert_eq!(s.colormap().vmax, 10.0);
+    }
+
+    #[test]
+    fn explicit_colormap_fit_survives_new_data() {
+        // silx `scaleColormapRangeToStack`: an explicit fit pins the range
+        // (`setVRange`), so the next data update must not re-autoscale it.
+        let mut s =
+            Scatter3D::new().with_data(&[0.0, 1.0, 2.0], &[0.0; 3], &[0.0; 3], &[-5.0, 0.0, 10.0]);
+        let fitted = s.autoscale_colormap(AutoscaleMode::MinMax);
+        s.set_data(&[0.0, 1.0], &[0.0; 2], &[0.0; 2], &[100.0, 200.0]);
+        assert_eq!((s.colormap().vmin, s.colormap().vmax), fitted);
+
+        let mut field = ramp_field();
+        let fitted = field.autoscale_cut_plane_colormap(AutoscaleMode::MinMax);
+        field.set_cut_plane_colormap(field.cut_plane().colormap().clone());
+        let cm = field.cut_plane().colormap();
+        assert_eq!((cm.vmin, cm.vmax), fitted);
+        assert!(!cm.is_autoscale());
     }
 
     #[test]

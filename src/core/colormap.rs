@@ -1016,6 +1016,16 @@ impl Colormap {
         cm
     }
 
+    /// Pin both bounds to `(vmin, vmax)` — silx `Colormap.setVRange`. Writing
+    /// `vmin`/`vmax` directly keeps the auto flags, and the next
+    /// [`Self::resolved`] overwrites the write.
+    pub fn set_vrange(&mut self, vmin: f64, vmax: f64) {
+        self.vmin = vmin;
+        self.vmax = vmax;
+        self.vmin_auto = false;
+        self.vmax_auto = false;
+    }
+
     /// Whether either bound autoscales to data ([`Self::vmin_auto`] /
     /// [`Self::vmax_auto`]) — silx `Colormap.vmin is None or vmax is None`.
     pub fn is_autoscale(&self) -> bool {
