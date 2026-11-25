@@ -21,7 +21,7 @@ use crate::core::calibration::Calibration;
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol, points_to_px};
 use crate::core::marker::{Marker, MarkerConstraint, MarkerKind};
-use crate::core::plot::{DataMargins, DataRange, GraphGrid, Plot, PlotId};
+use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId};
 use crate::core::roi::{
     ManagedRoi, Roi, RoiInteractionMode, RoiLineStyle, arc_inner_radius, arc_outer_radius,
 };
@@ -6780,7 +6780,9 @@ impl PlotWidget {
         if toolbar_icon_button(ui, ToolbarIcon::Cursor, cursor, "Show cursor coordinates").clicked()
         {
             cursor = !cursor;
-            self.set_graph_cursor(cursor);
+            // Toggle only; keep the look the caller configured.
+            let look = self.backend.plot().crosshair_style.clone();
+            self.set_graph_cursor_with(cursor, look);
             out.cursor_changed = true;
         }
 
@@ -7680,8 +7682,24 @@ impl PlotWidget {
         crate::widget::actions::analysis::pixel_intensity_histogram(&pixels, n_bins)
     }
 
+    /// Toggle the crosshair cursor with silx's default look (black, width 1,
+    /// solid; `setGraphCursor(flag)`).
     pub fn set_graph_cursor(&mut self, on: bool) {
-        self.backend.plot_mut().crosshair = on;
+        self.set_graph_cursor_with(on, GraphCursor::default());
+    }
+
+    /// silx `setGraphCursor(flag, color, linewidth, linestyle)`. `linewidth` is
+    /// in device pixels, as silx's OpenGL backend passes it to `glLineWidth`.
+    pub fn set_graph_cursor_with(&mut self, on: bool, cursor: GraphCursor) {
+        let plot = self.backend.plot_mut();
+        plot.crosshair = on;
+        plot.crosshair_style = cursor;
+    }
+
+    /// silx `getGraphCursor`: the crosshair look, or `None` when it is off.
+    pub fn graph_cursor_style(&self) -> Option<&GraphCursor> {
+        let plot = self.backend.plot();
+        plot.crosshair.then_some(&plot.crosshair_style)
     }
 
     pub fn graph_cursor(&self) -> bool {

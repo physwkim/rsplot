@@ -13,6 +13,7 @@ use crate::core::colormap::{Colormap, Normalization};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
 use crate::core::items::{LineStyle, Symbol, points_to_px};
 use crate::core::marker::{Marker, MarkerKind, TextAnchor};
+use crate::core::plot::GraphCursor;
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
     HandleKind, ManagedRoi, Roi, RoiInteractionMode, arc_inner_radius, arc_outer_radius,
@@ -2024,11 +2025,37 @@ pub fn draw_crosshair(
     pos: Pos2,
     style: &Style,
     readout: Option<CrosshairReadout>,
+    cursor: &GraphCursor,
 ) {
     let area = t.area;
-    let line = Stroke::new(1.0_f32, style.axis);
-    painter.vline(pos.x, area.y_range(), line);
-    painter.hline(area.x_range(), pos.y, line);
+    // silx draws with a raw `glLineWidth(linewidth)` (device pixels) through
+    // `mouse_device_pixel + 0.5`, where the Qt mouse position is an integer
+    // logical pixel (BackendOpenGL.py:298-303, 798-818).
+    let ppp = painter.ctx().pixels_per_point();
+    let width = cursor.linewidth / ppp;
+    let stroke = Stroke::new(width, cursor.color);
+    let x = pos.x.floor() + 0.5 / ppp;
+    let y = pos.y.floor() + 0.5 / ppp;
+    if cursor.linestyle.draws_line() {
+        let lines = [
+            [pos2(area.left(), y), pos2(area.right(), y)],
+            [pos2(x, area.top()), pos2(x, area.bottom())],
+        ];
+        for path in lines {
+            match cursor.linestyle.painter_dashes(width) {
+                None => {
+                    painter.line_segment(path, stroke);
+                }
+                Some((dashes, gaps, offset)) => {
+                    for shape in
+                        egui::Shape::dashed_line_with_offset(&path, stroke, &dashes, &gaps, offset)
+                    {
+                        painter.add(shape);
+                    }
+                }
+            }
+        }
+    }
     let Some(CrosshairReadout {
         x_tick_mode,
         x_time_offset,
@@ -2221,6 +2248,7 @@ mod tests {
                         x_time_offset: 0.0,
                         x_time_zone: TimeZone::Utc,
                     }),
+                    &crate::core::plot::GraphCursor::default(),
                 );
             });
             out.shapes
@@ -2231,6 +2259,63 @@ mod tests {
         assert_eq!(texts_with(false), 0);
         assert_eq!(texts_with(true), 1);
         assert!(!crate::core::plot::Plot::new(0).crosshair_readout);
+    }
+
+    /// silx `setGraphCursor(flag, color, linewidth, linestyle)`: the GL backend
+    /// draws the two lines with a raw `glLineWidth(linewidth)` (device pixels,
+    /// not points) centred on the pixel under the mouse, `+ 0.5`
+    /// (BackendOpenGL.py:798-799).
+    #[test]
+    fn crosshair_uses_cursor_colour_and_device_pixel_width() {
+        use crate::core::plot::GraphCursor;
+        let ppp = 2.0;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(raw.viewport_id)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        let cyan = Color32::from_rgb(0, 255, 255);
+        let out = ctx.run_headless(raw, |ui| {
+            let t = Transform::new(
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0)),
+            );
+            draw_crosshair(
+                ui.painter(),
+                &t,
+                pos2(200.3, 100.7),
+                &Style::from_visuals(&egui::Visuals::dark()),
+                None,
+                &GraphCursor {
+                    color: cyan,
+                    linewidth: 3.0,
+                    linestyle: LineStyle::Solid,
+                },
+            );
+        });
+        let segs: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::LineSegment { points, stroke } => Some((*points, *stroke)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(segs.len(), 2);
+        for (_, stroke) in &segs {
+            assert_eq!(stroke.color, cyan);
+            assert_eq!(stroke.width, 1.5); // 3 device px at ppp 2
+        }
+        // Qt mouse positions are integer logical pixels: floor(200.3) = 200
+        // logical = 400 device px, + 0.5 device px.
+        let v = segs.iter().find(|(p, _)| p[0].x == p[1].x).unwrap().0;
+        assert_eq!(v[0].x, 200.25);
+        let h = segs.iter().find(|(p, _)| p[0].y == p[1].y).unwrap().0;
+        assert_eq!(h[0].y, 100.25);
     }
 
     #[test]

@@ -128,6 +128,27 @@ impl AxisConstraints {
     }
 }
 
+/// Appearance of the crosshair cursor (silx `setGraphCursor(flag, color,
+/// linewidth, linestyle)`; defaults black, 1, solid).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphCursor {
+    pub color: Color32,
+    /// Line width in device pixels: silx's OpenGL backend passes it straight to
+    /// `glLineWidth` (BackendOpenGL.py:815).
+    pub linewidth: f32,
+    pub linestyle: crate::core::items::LineStyle,
+}
+
+impl Default for GraphCursor {
+    fn default() -> Self {
+        Self {
+            color: Color32::BLACK,
+            linewidth: 1.0,
+            linestyle: crate::core::items::LineStyle::Solid,
+        }
+    }
+}
+
 /// Identifier for a single `Plot` instance.
 ///
 /// `egui_wgpu`'s `callback_resources` is a global type map, so multi-plot keeps
@@ -403,6 +424,8 @@ pub struct Plot {
     /// Also draw the cursor's data coordinates in a box beside the crosshair.
     /// Off by default: silx draws only the two lines.
     pub crosshair_readout: bool,
+    /// Colour, width and style of the crosshair lines.
+    pub crosshair_style: GraphCursor,
     /// Regions of interest drawn over the data area with draggable edge
     /// handles, each carrying its own appearance (color, name, selection,
     /// line width/style, fill — silx `RegionOfInterest`). Dragging an edge
@@ -597,6 +620,7 @@ impl Plot {
             extra: Vec::new(),
             crosshair: false,
             crosshair_readout: false,
+            crosshair_style: GraphCursor::default(),
             rois: Vec::new(),
             roi_color: DEFAULT_ROI_COLOR,
             current_roi: None,

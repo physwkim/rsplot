@@ -592,6 +592,7 @@ impl<'a> PlotView<'a> {
                     x_time_offset: plot.x_time_offset(),
                     x_time_zone: plot.x_time_zone(),
                 }),
+                &plot.crosshair_style,
             );
         }
 
