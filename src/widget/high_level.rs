@@ -6329,7 +6329,9 @@ impl PlotWidget {
             if items.is_empty() {
                 continue;
             }
-            if !first {
+            if first {
+                icons::toolbar_leading_grip(ui);
+            } else {
                 icons::toolbar_separator(ui);
             }
             first = false;

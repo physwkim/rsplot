@@ -397,15 +397,29 @@ pub(crate) fn dropdown_arrow_button(
 /// buttons) holding two columns of six 1px dots, 3px apart, each with a light
 /// 1px shadow. Colours are measured from silx and scale with the panel.
 pub(crate) fn toolbar_separator(ui: &mut Ui) {
-    let size = vec2(15.0, TOOLBAR_ICON_PX + BUTTON_PAD.y);
+    toolbar_grip(ui, 15.0);
+}
+
+/// The handle before the first group: silx's toolbar starts with one too,
+/// 12px wide so that the first button sits 13px in.
+pub(crate) fn toolbar_leading_grip(ui: &mut Ui) {
+    toolbar_grip(ui, 12.0);
+}
+
+/// Fusion's toolbar handle in a `width`-px cell: two columns of six dots, the
+/// columns 8 and 5px before the next button (1px spacing included). Each dot
+/// is a dark pixel with a light L right of and below it. Drawn as unfeathered
+/// mesh quads: egui's feathered `rect_filled` loses 1px rects.
+fn toolbar_grip(ui: &mut Ui, width: f32) {
+    let size = vec2(width, TOOLBAR_ICON_PX + BUTTON_PAD.y);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
     let bg = ui.visuals().panel_fill;
     let (dark, light) = (scaled(bg, 100, 130), scaled(bg, 1012, 1000));
-    let painter = ui.painter();
-    for dx in [8.0, 11.0] {
+    let mut mesh = egui::Mesh::default();
+    for dx in [width - 7.0, width - 4.0] {
         for k in 0..6 {
             let at = rect.min + vec2(dx, 7.0 + 3.0 * k as f32);
             for (off, color) in [
@@ -414,10 +428,11 @@ pub(crate) fn toolbar_separator(ui: &mut Ui) {
                 (vec2(1.0, 1.0), light),
                 (vec2(0.0, 0.0), dark),
             ] {
-                painter.rect_filled(Rect::from_min_size(at + off, vec2(1.0, 1.0)), 0.0, color);
+                mesh.add_colored_rect(Rect::from_min_size(at + off, vec2(1.0, 1.0)), color);
             }
         }
     }
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// An icon button when silx shows an icon for this action, else the text
@@ -592,9 +607,12 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|c| match &c.shape {
-                egui::Shape::Rect(r) if r.fill == Color32::from_gray(189) => Some(r.rect.min),
+                egui::Shape::Mesh(m) => Some(m),
                 _ => None,
             })
+            .flat_map(|m| m.vertices.chunks(4))
+            .filter(|quad| quad[0].color == Color32::from_gray(189))
+            .map(|quad| quad[0].pos)
             .collect();
         let want: Vec<egui::Pos2> = [8.0, 11.0]
             .iter()
