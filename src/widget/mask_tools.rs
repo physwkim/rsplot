@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 
 use egui::Color32;
 
-use crate::core::backend::ItemHandle;
+use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::widget::high_level::Plot2D;
 use crate::widget::interaction::{
     DrawEvent, DrawMode, DrawParams, DrawState, FillMode, SelectionStyle,
@@ -297,6 +297,10 @@ pub struct MaskToolsWidget {
 
     pub active_tool: MaskTool,
     pub brush_size: u32,
+    /// Data-space position of cell `(0, 0)` (silx `_origin`, the active image's origin).
+    origin: (f64, f64),
+    /// Data-space size of one cell (silx `_scale`, the active image's scale).
+    scale: (f64, f64),
 
     /// Mask vs. unmask direction for the shape draws (rectangle / ellipse /
     /// polygon), mirroring silx `maskStateGroup` (`_BaseMaskToolsWidget.py:802`):
@@ -370,6 +374,8 @@ impl MaskToolsWidget {
             overrides: vec![None; 256],
             active_tool: MaskTool::None,
             brush_size: 1,
+            origin: (0.0, 0.0),
+            scale: (1.0, 1.0),
             // silx `maskStateGroup` defaults to the "Mask" radio (checkedId 1).
             mask_state: true,
             // silx threshold group defaults: below-threshold action checked,
@@ -390,6 +396,33 @@ impl MaskToolsWidget {
     /// Reset the mask to the given dimensions and clear it.
     ///
     /// Mirrors silx `reset(shape)`: a shape change resets the undo history.
+    /// Place the mask in data space (silx `_origin` / `_scale`, taken from the
+    /// active image): draws are converted to cells through it and the overlay
+    /// is positioned with it. Returns `true` if it changed.
+    pub fn set_placement(&mut self, origin: (f64, f64), scale: (f64, f64)) -> bool {
+        if (origin, scale) == (self.origin, self.scale) {
+            return false;
+        }
+        self.origin = origin;
+        self.scale = scale;
+        self.is_dirty = true;
+        true
+    }
+
+    /// The `(origin, scale)` set by [`set_placement`](Self::set_placement).
+    pub fn placement(&self) -> ((f64, f64), (f64, f64)) {
+        (self.origin, self.scale)
+    }
+
+    /// Data point -> fractional cell coordinates `(x, y)`
+    /// (silx `(points - origin) / scale`).
+    fn to_cell_space(&self, x: f64, y: f64) -> (f64, f64) {
+        (
+            (x - self.origin.0) / self.scale.0,
+            (y - self.origin.1) / self.scale.1,
+        )
+    }
+
     pub fn reset_geometry(&mut self, width: u32, height: u32) {
         self.width = width;
         self.height = height;
@@ -627,10 +660,7 @@ impl MaskToolsWidget {
 
         if let Some(handle) = self.mask_handle {
             // Update existing mask image
-            if plot
-                .try_update_rgba_image(handle, self.width, self.height, &rgba)
-                .is_err()
-            {
+            if !self.update_overlay(plot, handle, &rgba) {
                 // If update fails (e.g. size mismatch), clear handle to force recreation
                 plot.remove(handle);
                 self.mask_handle = None;
@@ -639,7 +669,9 @@ impl MaskToolsWidget {
 
         if self.mask_handle.is_none() {
             // New handle: add the resolved per-level RGBA as a Mask-kind item.
-            if let Ok(handle) = plot.add_rgba_mask(self.width, self.height, &rgba) {
+            if let Ok(handle) = plot.add_rgba_mask(self.width, self.height, &rgba)
+                && self.update_overlay(plot, handle, &rgba)
+            {
                 self.mask_handle = Some(handle);
             }
         }
@@ -653,6 +685,15 @@ impl MaskToolsWidget {
         }
 
         self.is_dirty = false;
+    }
+
+    /// Upload `rgba` to the overlay item at the mask's origin and scale
+    /// (silx `maskItem.setOrigin` / `setScale`, `MaskToolsWidget.py:388-389`).
+    fn update_overlay(&self, plot: &mut Plot2D, handle: ItemHandle, rgba: &[[u8; 4]]) -> bool {
+        let mut spec = ImageSpec::rgba(self.width, self.height, rgba);
+        spec.origin = self.origin;
+        spec.scale = self.scale;
+        plot.update_image_spec(handle, spec)
     }
 
     /// A tool toggle: silx's icon (`drawActionGroup` / `browseAction`) when
@@ -680,6 +721,29 @@ impl MaskToolsWidget {
 
     /// Show the masking tools toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) {
+        // silx single-key actions (`_BaseMaskToolsWidget.py:664,754,767`):
+        // P pencil, S polygon, Delete clear. Rectangle/ellipse share `R` in silx,
+        // which Qt treats as ambiguous and never fires, so `R` is not bound.
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let (p, s, del) = ui.input_mut(|i| {
+                let n = egui::Modifiers::NONE;
+                (
+                    i.consume_key(n, egui::Key::P),
+                    i.consume_key(n, egui::Key::S),
+                    i.consume_key(n, egui::Key::Delete),
+                )
+            });
+            if p {
+                self.active_tool = MaskTool::Pencil;
+            }
+            if s {
+                self.active_tool = MaskTool::Polygon;
+            }
+            if del {
+                self.clear();
+                self.commit();
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Mask:");
 
@@ -896,7 +960,8 @@ impl MaskToolsWidget {
                 let ctrl = plot_response.response.ctx.input(|i| i.modifiers.command);
                 Self::effective_do_mask(self.active_tool == MaskTool::Pencil, ctrl)
             });
-            let (row, col) = pencil_cell(data_x, data_y);
+            let (cx, cy) = self.to_cell_space(data_x, data_y);
+            let (row, col) = pencil_cell(cx, cy);
             self.paint_pencil_point(row, col, do_mask);
         }
 
@@ -1117,15 +1182,23 @@ impl MaskToolsWidget {
                 width,
                 height,
             } => {
-                let (row, col, h, w) = rect_params_to_cells(*x, *y, *width, *height);
+                let (cx, cy) = self.to_cell_space(*x, *y);
+                let (row, col, h, w) =
+                    rect_params_to_cells(cx, cy, *width / self.scale.0, *height / self.scale.1);
                 self.update_rectangle(level, row, col, h, w, do_mask);
             }
             DrawParams::Ellipse { center, semi_axes } => {
-                let (crow, ccol, radius_r, radius_c) = ellipse_params_to_cells(*center, *semi_axes);
+                let center = self.to_cell_space(center.0, center.1);
+                let semi_axes = (semi_axes.0 / self.scale.0, semi_axes.1 / self.scale.1);
+                let (crow, ccol, radius_r, radius_c) = ellipse_params_to_cells(center, semi_axes);
                 self.update_ellipse(level, crow, ccol, radius_r, radius_c, do_mask);
             }
             DrawParams::Polygon { vertices } => {
-                let cells = polygon_vertices_to_cells(vertices);
+                let vertices: Vec<(f64, f64)> = vertices
+                    .iter()
+                    .map(|&(x, y)| self.to_cell_space(x, y))
+                    .collect();
+                let cells = polygon_vertices_to_cells(&vertices);
                 self.update_polygon(level, &cells, do_mask);
             }
             // Other shapes (line / h-line / v-line / freehand / point) are not
@@ -2342,6 +2415,60 @@ pub fn line_coords(row0: i64, col0: i64, row1: i64, col1: i64, width: i64) -> (V
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn draws_land_in_cells_through_the_image_origin_and_scale() {
+        // silx `_plotDrawEvent`: `(points - origin) / scale`, `size / scale`.
+        let mut w = MaskToolsWidget::new(8, 8);
+        w.set_placement((10.0, 20.0), (2.0, 4.0));
+        w.fill_from_draw(
+            &DrawParams::Rectangle {
+                x: 12.0,
+                y: 28.0,
+                width: 4.0,
+                height: 8.0,
+            },
+            true,
+        );
+        let cells: Vec<(usize, usize)> = (0..64)
+            .filter(|&k| w.mask[k] != 0)
+            .map(|k| (k / 8, k % 8))
+            .collect();
+        // row = int((28-20)/4) = 2, col = int((12-10)/2) = 1, 2x2 extent, inclusive.
+        let want: Vec<(usize, usize)> =
+            (2..=4).flat_map(|r| (1..=3).map(move |c| (r, c))).collect();
+        assert_eq!(cells, want);
+        assert_eq!(w.placement(), ((10.0, 20.0), (2.0, 4.0)));
+    }
+
+    #[test]
+    fn single_key_shortcuts_select_tools_and_clear() {
+        let mut w = MaskToolsWidget::new(4, 4);
+        w.mask[5] = 1;
+        let ctx = egui::Context::default();
+        let press = |w: &mut MaskToolsWidget, key| {
+            let ev = egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let input = egui::RawInput {
+                events: vec![ev],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| w.show_toolbar(ui))
+                .textures_delta
+                .clear();
+        };
+        press(&mut w, egui::Key::P);
+        assert_eq!(w.active_tool, MaskTool::Pencil);
+        press(&mut w, egui::Key::S);
+        assert_eq!(w.active_tool, MaskTool::Polygon);
+        press(&mut w, egui::Key::Delete);
+        assert!(w.mask.iter().all(|&m| m == 0));
+    }
+
     #[test]
     fn toolbar_tool_buttons_paint_silx_icon_textures() {
         // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
