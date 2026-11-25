@@ -59,6 +59,9 @@ pub enum ProfileMode {
     Vertical,
     /// Extract profile along a drawn line segment.
     Line,
+    /// Like [`Self::Line`] but profiled start to end as drawn, X being the
+    /// distance along the line (silx `ProfileImageDirectedLineROI`).
+    DirectedLine,
     /// Extract the row and the column through the dragged point (silx
     /// `ProfileImageCrossROI`).
     Cross,
@@ -908,6 +911,7 @@ fn profile_mode_icon(mode: ProfileMode) -> &'static str {
         ProfileMode::Vertical => "shape-vertical",
         ProfileMode::Line => "shape-diagonal",
         ProfileMode::Cross => "shape-cross",
+        ProfileMode::DirectedLine => "shape-diagonal-directed",
         ProfileMode::Rectangle => "shape-rectangle",
     }
 }
@@ -6643,6 +6647,7 @@ impl PlotWidget {
                             (ProfileMode::Horizontal, "Horizontal profile"),
                             (ProfileMode::Vertical, "Vertical profile"),
                             (ProfileMode::Line, "Line profile"),
+                            (ProfileMode::DirectedLine, "Directed line profile"),
                             (ProfileMode::Cross, "Cross profile"),
                         ] {
                             let icon = Some(profile_mode_icon(mode));
@@ -8756,6 +8761,8 @@ impl ProfileTool {
 
     fn set_mode(&mut self, mode: ProfileMode) {
         self.mode = mode;
+        self.window
+            .set_line_directed(mode == ProfileMode::DirectedLine);
         if mode == ProfileMode::None {
             self.drag_start = None;
             self.current_roi = None;
@@ -10787,6 +10794,7 @@ fn image_view_profile_values(
         ProfileMode::Line => line_profile_values(width, height, pixels, start, end).ok(),
         // A cross has two curves; the single-series helper has no value for it.
         ProfileMode::Cross => None,
+        ProfileMode::DirectedLine => None,
         ProfileMode::Horizontal => {
             let row = end.1.floor();
             if row < 0.0 || row >= height as f64 {
@@ -10841,7 +10849,7 @@ fn image_view_profile_values(
 fn profile_roi_from_drag(mode: ProfileMode, start: (f64, f64), end: (f64, f64)) -> Option<Roi> {
     match mode {
         ProfileMode::None => None,
-        ProfileMode::Line => Some(Roi::Line { start, end }),
+        ProfileMode::Line | ProfileMode::DirectedLine => Some(Roi::Line { start, end }),
         ProfileMode::Cross => Some(Roi::Cross {
             center: (end.0.floor(), end.1.floor()),
         }),
@@ -14039,7 +14047,10 @@ impl StackView {
                     ProfileMode::Vertical => {
                         self.stack_aligned_profile(end.0.floor(), line_width, false, method)
                     }
-                    ProfileMode::Rectangle | ProfileMode::Cross | ProfileMode::None => None,
+                    ProfileMode::Rectangle
+                    | ProfileMode::Cross
+                    | ProfileMode::DirectedLine
+                    | ProfileMode::None => None,
                 };
                 let Some(profile) = profile else {
                     return false;

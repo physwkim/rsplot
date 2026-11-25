@@ -8,7 +8,8 @@ use crate::core::scatter_viz::ProfileAxis;
 use crate::core::transform::YAxis;
 use crate::render::gpu_curve::CurveData;
 use crate::widget::high_level::{
-    Plot1D, ProfileMethod, aligned_profile_values, free_line_profile, rect_profile_values,
+    Plot1D, ProfileMethod, aligned_profile_values, free_line_profile, line_profile_band,
+    rect_profile_values,
 };
 
 /// Python-style `%g` formatting of a profile-title coordinate — silx uses `%g`
@@ -428,6 +429,41 @@ fn profiles_for_roi(
     }
 }
 
+/// silx `ProfileImageDirectedLineROI.computeProfile`: the bilinear band
+/// profile from `start` to `end` as drawn, over the distance from `start`.
+/// A zero-length line has no profile.
+fn directed_line_curves(
+    src: &ProfileSource,
+    start: (f64, f64),
+    end: (f64, f64),
+    line_width: u32,
+    method: ProfileMethod,
+) -> Vec<ProfileCurve> {
+    if start == end {
+        return Vec::new();
+    }
+    let Ok((_, y)) = line_profile_band(
+        src.width,
+        src.height,
+        &src.data,
+        (start.0 - 0.5, start.1 - 0.5),
+        (end.0 - 0.5, end.1 - 0.5),
+        line_width,
+        method,
+    ) else {
+        return Vec::new();
+    };
+    let size = (end.0 - start.0).hypot(end.1 - start.1);
+    let last = y.len().saturating_sub(1).max(1) as f64;
+    let x = (0..y.len()).map(|i| size * i as f64 / last).collect();
+    vec![ProfileCurve {
+        label: "profile",
+        color: Color32::YELLOW,
+        x,
+        y,
+    }]
+}
+
 /// The image + ROI the current profile was extracted from, retained so the
 /// profile recomputes when the line width, reduction method, or image data
 /// change — not only during a fresh drag. Mirrors silx `ProfileManager`, which
@@ -480,6 +516,9 @@ pub struct ProfileWindow {
     src_y_label: String,
     /// Whether the window draws its own width/method row.
     options_shown: bool,
+    /// Whether a line ROI is profiled start to end with the X axis as the
+    /// distance along it (silx `ProfileImageDirectedLineROI`).
+    directed: bool,
 }
 
 impl ProfileWindow {
@@ -502,6 +541,7 @@ impl ProfileWindow {
             src_x_label: "Columns".to_string(),
             src_y_label: "Rows".to_string(),
             options_shown: true,
+            directed: false,
         }
     }
 
@@ -509,6 +549,18 @@ impl ProfileWindow {
     /// toolbar edits them (`Plot2D`, silx `ProfileRoiEditorAction`) hides it.
     pub fn options_shown(&self) -> bool {
         self.options_shown
+    }
+
+    /// Whether line ROIs are profiled as silx's directed line.
+    pub fn line_directed(&self) -> bool {
+        self.directed
+    }
+
+    /// Profile line ROIs start to end, X being the distance along the line
+    /// (silx `ProfileImageDirectedLineROI`), and recompute.
+    pub fn set_line_directed(&mut self, directed: bool) {
+        self.directed = directed;
+        self.recompute();
     }
 
     /// Show or hide the window's own width/method row.
@@ -551,17 +603,7 @@ impl ProfileWindow {
     /// profile without a fresh drag (the R2-4 recompute contract).
     pub fn active_profile_values(&self) -> Vec<Vec<f64>> {
         match &self.source {
-            Some(src) => profiles_for_roi(
-                src.width,
-                src.height,
-                &src.data,
-                &src.roi,
-                self.line_width,
-                self.method,
-            )
-            .into_iter()
-            .map(|c| c.y)
-            .collect(),
+            Some(src) => self.curves_for(src).into_iter().map(|c| c.y).collect(),
             None => Vec::new(),
         }
     }
@@ -623,6 +665,23 @@ impl ProfileWindow {
         self.recompute();
     }
 
+    /// The curves of `src` at the current width, method and line direction.
+    fn curves_for(&self, src: &ProfileSource) -> Vec<ProfileCurve> {
+        if self.directed
+            && let Roi::Line { start, end } = &src.roi
+        {
+            return directed_line_curves(src, *start, *end, self.line_width, self.method);
+        }
+        profiles_for_roi(
+            src.width,
+            src.height,
+            &src.data,
+            &src.roi,
+            self.line_width,
+            self.method,
+        )
+    }
+
     /// Re-extract the profile curve(s) from the retained [`ProfileSource`] with
     /// the current line width and method, and push them to the plot. The single
     /// recompute path for the image-ROI profile: shared by
@@ -634,11 +693,14 @@ impl ProfileWindow {
             return;
         };
         let (w, h, roi) = (src.width, src.height, src.roi.clone());
-        let curves = profiles_for_roi(w, h, &src.data, &roi, self.line_width, self.method);
+        let curves = self.curves_for(src);
         // Self-describing title + axis labels (silx `createProfile` +
         // `computeProfile`): relabel `{xlabel}`/`{ylabel}` from the source plot,
         // append silx's `; width = %d`, and set the Y label to the method name.
-        if let Some((title_tpl, xlabel_tpl)) = image_profile_desc(&roi, w, h, self.line_width) {
+        if let Some((title_tpl, mut xlabel_tpl)) = image_profile_desc(&roi, w, h, self.line_width) {
+            if self.directed && matches!(roi, Roi::Line { .. }) {
+                xlabel_tpl = "√({xlabel}²+{ylabel}²)".to_string();
+            }
             let title = format!(
                 "{}; width = {}",
                 relabel(&title_tpl, &self.src_x_label, &self.src_y_label),

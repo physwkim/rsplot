@@ -134,3 +134,46 @@ fn plot2d_profile_menu_offers_the_cross() {
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::Cross);
 }
+
+#[test]
+fn plot2d_directed_line_profile_keeps_the_drawn_direction() {
+    let (p, mut h) = plot2d_harness();
+    let ramp: Vec<f32> = (0..16).map(|i| (i % 4) as f32).collect();
+    p.borrow_mut().try_add_default_image(4, 4, &ramp).unwrap();
+    h.run();
+    h.get_by_label("Profile modes").click();
+    h.run();
+    h.get_by_label("Directed line profile").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::DirectedLine);
+    let line = rsplot::Roi::Line {
+        start: (3.0, 3.0),
+        end: (0.0, 0.0),
+    };
+    p.borrow_mut()
+        .profile_window_mut()
+        .update_profile(4, 4, &ramp, &line, "Columns", "Rows");
+    let y: Vec<f64> = p
+        .borrow()
+        .profile_window()
+        .active_profile_values()
+        .remove(0)
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .collect();
+    assert!(y.first() > y.last(), "{y:?}");
+    // The plain line orders its endpoints left to right.
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    p.borrow_mut()
+        .profile_window_mut()
+        .update_profile(4, 4, &ramp, &line, "Columns", "Rows");
+    let y: Vec<f64> = p
+        .borrow()
+        .profile_window()
+        .active_profile_values()
+        .remove(0)
+        .into_iter()
+        .filter(|v| v.is_finite())
+        .collect();
+    assert!(y.first() < y.last(), "{y:?}");
+}

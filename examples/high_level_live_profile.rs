@@ -124,6 +124,7 @@ impl eframe::App for LiveProfileApp {
                 ProfileMode::Vertical => "row",
                 ProfileMode::None
                 | ProfileMode::Line
+                | ProfileMode::DirectedLine
                 | ProfileMode::Cross
                 | ProfileMode::Rectangle => "index",
             };
