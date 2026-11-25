@@ -650,17 +650,38 @@ fn axis_tick_lists(
     (xticks, yticks)
 }
 
-/// Centre of the device pixel a one-pixel GL vertical line at logical `v`
-/// lights: pixel centres in `[x - 0.5, x + 0.5)` qualify, so a line exactly on a
-/// pixel boundary `X` lights column `X - 1` (`ceil(x) - 1`).
-fn vline_pos(v: f32, ppp: f32) -> f32 {
-    ((v * ppp).ceil() - 1.0 + 0.5) / ppp
+/// Device pixels `(first, count)` lit by a GL vertical line of `width` device px
+/// centred on device `c`: pixel centres in `[c - w/2, c + w/2)` qualify, so a
+/// one-pixel line exactly on a boundary `X` lights column `X - 1`.
+fn vline_span(c: f32, width: f32) -> (f32, f32) {
+    let first = (c - 0.5 * width - 0.5).ceil();
+    let last = (c + 0.5 * width - 0.5).ceil() - 1.0;
+    (first, (last - first + 1.0).max(1.0))
 }
 
-/// The horizontal counterpart in screen coordinates (y down): GL's window y is
-/// flipped, so a line exactly on boundary `Y` lights row `Y` (`floor(y)`).
+/// The horizontal counterpart in screen coordinates (y down). GL's window y is
+/// flipped, so the interval is `(c - w/2, c + w/2]`: a one-pixel line exactly on
+/// boundary `Y` lights row `Y`.
+fn hline_span(c: f32, width: f32) -> (f32, f32) {
+    let first = (c - 0.5 * width - 0.5).floor() + 1.0;
+    let last = (c + 0.5 * width - 0.5).floor();
+    (first, (last - first + 1.0).max(1.0))
+}
+
+/// Logical `(centre, width)` of the pixel-aligned strip a span covers.
+fn span_stroke((first, count): (f32, f32), ppp: f32) -> (f32, f32) {
+    ((first + 0.5 * count) / ppp, count / ppp)
+}
+
+/// Centre of the device pixel a one-pixel GL vertical line at logical `v` lights.
+fn vline_pos(v: f32, ppp: f32) -> f32 {
+    span_stroke(vline_span(v * ppp, 1.0), ppp).0
+}
+
+/// Centre of the device pixel a one-pixel GL horizontal line at logical `v`
+/// lights.
 fn hline_pos(v: f32, ppp: f32) -> f32 {
-    ((v * ppp).floor() + 0.5) / ppp
+    span_stroke(hline_span(v * ppp, 1.0), ppp).0
 }
 
 /// Draw the grid lines (major and/or minor per `grid_mode`) on the major ticks
@@ -2174,16 +2195,16 @@ pub fn draw_crosshair(
     // `mouse_device_pixel + 0.5`, where the Qt mouse position is an integer
     // logical pixel (BackendOpenGL.py:298-303, 798-818).
     let ppp = painter.ctx().pixels_per_point();
+    let (x, xw) = span_stroke(vline_span(pos.x * ppp + 0.5, cursor.linewidth), ppp);
+    let (y, yw) = span_stroke(hline_span(pos.y * ppp + 0.5, cursor.linewidth), ppp);
     let width = cursor.linewidth / ppp;
-    let stroke = Stroke::new(width, cursor.color);
-    let x = pos.x.floor() + 0.5 / ppp;
-    let y = pos.y.floor() + 0.5 / ppp;
     if cursor.linestyle.draws_line() {
         let lines = [
-            [pos2(area.left(), y), pos2(area.right(), y)],
-            [pos2(x, area.top()), pos2(x, area.bottom())],
+            ([pos2(area.left(), y), pos2(area.right(), y)], yw),
+            ([pos2(x, area.top()), pos2(x, area.bottom())], xw),
         ];
-        for path in lines {
+        for (path, w) in lines {
+            let stroke = Stroke::new(w, cursor.color);
             match cursor.linestyle.painter_dashes(width) {
                 None => {
                     painter.line_segment(path, stroke);
@@ -2449,7 +2470,7 @@ mod tests {
             draw_crosshair(
                 ui.painter(),
                 &t,
-                pos2(200.3, 100.7),
+                pos2(200.0, 100.5),
                 &Style::from_visuals(&egui::Visuals::dark()),
                 None,
                 &GraphCursor {
@@ -2472,12 +2493,11 @@ mod tests {
             assert_eq!(stroke.color, cyan);
             assert_eq!(stroke.width, 1.5); // 3 device px at ppp 2
         }
-        // Qt mouse positions are integer logical pixels: floor(200.3) = 200
-        // logical = 400 device px, + 0.5 device px.
+        // Device pointer (400, 201) + 0.5, 3 px wide: columns 399-401, rows 200-202.
         let v = segs.iter().find(|(p, _)| p[0].x == p[1].x).unwrap().0;
         assert_eq!(v[0].x, 200.25);
         let h = segs.iter().find(|(p, _)| p[0].y == p[1].y).unwrap().0;
-        assert_eq!(h[0].y, 100.25);
+        assert_eq!(h[0].y, 100.75);
     }
 
     /// The y2 and stacked extra Y axes count their ticks from the axis length
@@ -2846,6 +2866,49 @@ mod tests {
         assert_eq!(hline_pos(240.0, 1.0), 240.5);
         assert_eq!(hline_pos(240.3, 1.0), 240.5);
         assert_eq!(vline_pos(120.0, 2.0), 239.5 / 2.0);
+    }
+
+    /// silx draws the crosshair at the device pointer `+ 0.5` with a raw
+    /// `glLineWidth` (BackendOpenGL.py:798-818): the pointer is not snapped to a
+    /// logical pixel, and a wide line on a pixel boundary follows GL's tie rule.
+    #[test]
+    fn crosshair_covers_the_gl_pixels_of_the_device_pointer() {
+        let ppp = 2.0;
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+        let lines = |pos: Pos2| {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let cursor = GraphCursor {
+                linewidth: 3.0,
+                ..GraphCursor::default()
+            };
+            let out = ctx.run_headless(raw, |ui| {
+                let style = Style::from_visuals(&egui::Visuals::dark());
+                draw_crosshair(ui.painter(), &t, pos, &style, None, &cursor);
+            });
+            let (mut cols, mut rows) = (None, None);
+            for s in &out.shapes {
+                if let egui::epaint::Shape::LineSegment { points, stroke } = &s.shape {
+                    // (first device pixel, count)
+                    if points[0].x == points[1].x {
+                        cols = Some(((points[0].x - stroke.width / 2.0) * ppp, stroke.width * ppp));
+                    } else {
+                        rows = Some(((points[0].y - stroke.width / 2.0) * ppp, stroke.width * ppp));
+                    }
+                }
+            }
+            (cols.unwrap(), rows.unwrap())
+        };
+        // Pointer at device (698, 231): centre 698.5 / 231.5 is a pixel centre.
+        assert_eq!(lines(pos2(349.0, 115.5)), ((697.0, 3.0), (230.0, 3.0)));
+        // Pointer at device (698.5, 230.5): centre 699 / 231 is a boundary; the
+        // column interval is [c-1.5, c+1.5), the row one (c-1.5, c+1.5].
+        assert_eq!(lines(pos2(349.25, 115.25)), ((697.0, 3.0), (230.0, 3.0)));
     }
 
     /// A tick without a label (log sub-ticks) is half as long
