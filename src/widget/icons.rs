@@ -70,7 +70,7 @@ fn svg_source(name: &str) -> Option<&'static str> {
 /// Rasterize `name` into a `px`×`px` premultiplied-alpha image.
 /// Icon rendering mode (Qt `QIcon::Mode`, the subset a toolbar needs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum IconMode {
+pub(crate) enum IconMode {
     Normal,
     Disabled,
 }
@@ -166,7 +166,7 @@ fn texture(
 /// Paint silx icon `name` centred in `rect`, as a square on the physical pixel
 /// grid so it is 1:1 at any pixels-per-point. Returns `false` if `name` is
 /// unknown or fails to rasterize (nothing painted).
-pub fn paint_icon(ui: &Ui, rect: Rect, name: &'static str, mode: IconMode) -> bool {
+pub(crate) fn paint_icon(ui: &Ui, rect: Rect, name: &'static str, mode: IconMode) -> bool {
     let ppp = ui.ctx().pixels_per_point();
     let px = (rect.width().min(rect.height()) * ppp).floor().max(1.0) as u32;
     let dark = ui.visuals().dark_mode;

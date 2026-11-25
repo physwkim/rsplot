@@ -36,6 +36,7 @@ use crate::render::backend_wgpu::WgpuBackend;
 use crate::render::gpu_curve::CurveData;
 use crate::render::gpu_image::{AggregationMode, ImageData, ImagePixels, InterpolationMode};
 use crate::render::save::{SaveError, SaveFormat};
+use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
 use crate::widget::plot_widget::{PlotInteractionMode, PlotResponse, PlotView};
 use crate::widget::position_info::{
@@ -581,11 +582,54 @@ enum ToolbarIcon {
 }
 
 impl ToolbarIcon {
+    /// Qt Fusion `PM_ToolBarIconSize`: the icon is 24x24 logical px.
+    const ICON_SIZE: egui::Vec2 = egui::vec2(24.0, 24.0);
+
+    /// Qt Fusion `QToolButton::sizeHint()` for a 24 px icon (32x31 logical).
     fn size(self) -> egui::Vec2 {
-        match self {
-            Self::LogX | Self::LogY => egui::vec2(34.0, 24.0),
-            _ => egui::vec2(28.0, 24.0),
-        }
+        egui::vec2(32.0, 31.0)
+    }
+
+    /// Whether the silx action is checkable, so `selected` draws the
+    /// checked background. Aspect and the axis inversions swap their icon
+    /// instead (`KeepAspectRatioAction`, `YAxisInvertedAction`).
+    fn is_checkable(self) -> bool {
+        !matches!(self, Self::Aspect | Self::InvertX | Self::InvertY)
+    }
+
+    /// The silx icon the matching silx action uses; `state` is the action's
+    /// state for the variants whose icon follows it (aspect kept, axis
+    /// inverted). `None` for the variant silx has no icon for (`MinorGrid`).
+    fn silx_icon(self, state: bool) -> Option<&'static str> {
+        Some(match self {
+            Self::Home => "zoom-original",
+            Self::Select => "normal",
+            Self::Pan => "pan",
+            Self::Zoom => "zoom",
+            Self::Cursor => "crosshair",
+            Self::Grid => "plot-grid",
+            Self::MinorGrid => return None,
+            Self::Aspect if state => "shape-ellipse-solid",
+            Self::Aspect => "shape-circle-solid",
+            Self::LogX => "plot-xlog",
+            Self::LogY => "plot-ylog",
+            Self::InvertX if state => "plot-xleft",
+            Self::InvertX => "plot-xright",
+            Self::InvertY if state => "plot-ydown",
+            Self::InvertY => "plot-yup",
+            Self::ShowAxis => "axis",
+            Self::CurveStyle => "plot-toggle-points",
+            Self::ZoomIn => "zoom-in",
+            Self::ZoomOut => "zoom-out",
+            Self::ZoomBack => "zoom-back",
+            Self::Save => "document-save",
+            Self::Copy => "edit-copy",
+            Self::Print => "document-print",
+            Self::AutoscaleX => "plot-xauto",
+            Self::AutoscaleY => "plot-yauto",
+            Self::MedianFilter => "median-filter",
+            Self::PixelHistogram => "pixel-intensities",
+        })
     }
 }
 
@@ -681,10 +725,13 @@ fn draw_toolbar_button(
     selected: bool,
     icon: ToolbarIcon,
 ) {
-    let visuals = ui.style().interact_selectable(response, selected);
+    // Aspect and the axis-invert buttons are not checkable in silx: their
+    // state is shown by swapping the icon, not by a checked background.
+    let checked = selected && icon.is_checkable();
+    let visuals = ui.style().interact_selectable(response, checked);
     let painter = ui.painter();
     let button_rect = rect.shrink(1.0);
-    if selected || response.hovered() || response.has_focus() {
+    if checked || response.hovered() || response.has_focus() {
         painter.rect_filled(button_rect, 2.0, visuals.weak_bg_fill);
         painter.rect_stroke(
             button_rect,
@@ -694,424 +741,30 @@ fn draw_toolbar_button(
         );
     }
 
-    let color = if !ui.is_enabled() {
-        ui.visuals().weak_text_color()
-    } else if selected {
-        ui.visuals().selection.stroke.color
-    } else {
-        visuals.fg_stroke.color
-    };
-    draw_toolbar_icon(painter, rect.shrink(5.0), icon, color);
-}
-
-fn draw_toolbar_icon(painter: &egui::Painter, rect: egui::Rect, icon: ToolbarIcon, color: Color32) {
-    let stroke = egui::Stroke::new(1.6_f32, color);
-    match icon {
-        ToolbarIcon::Home => draw_home_icon(painter, rect, stroke),
-        ToolbarIcon::Select => draw_select_icon(painter, rect, stroke),
-        ToolbarIcon::Pan => draw_pan_icon(painter, rect, stroke),
-        ToolbarIcon::Zoom => draw_zoom_icon(painter, rect, stroke),
-        ToolbarIcon::Cursor => draw_cursor_icon(painter, rect, stroke),
-        ToolbarIcon::Grid => draw_grid_icon(painter, rect, stroke, 3),
-        ToolbarIcon::MinorGrid => draw_grid_icon(painter, rect, stroke, 4),
-        ToolbarIcon::Aspect => draw_center_text(painter, rect, "1:1", 11.0, color),
-        ToolbarIcon::LogX => draw_log_icon(painter, rect, false, stroke),
-        ToolbarIcon::LogY => draw_log_icon(painter, rect, true, stroke),
-        ToolbarIcon::InvertX => draw_axis_icon(painter, rect, "X", false, stroke),
-        ToolbarIcon::InvertY => draw_axis_icon(painter, rect, "Y", true, stroke),
-        ToolbarIcon::ShowAxis => draw_show_axis_icon(painter, rect, stroke),
-        ToolbarIcon::CurveStyle => draw_curve_style_icon(painter, rect, stroke),
-        ToolbarIcon::ZoomIn => draw_zoom_step_icon(painter, rect, stroke, true),
-        ToolbarIcon::ZoomOut => draw_zoom_step_icon(painter, rect, stroke, false),
-        ToolbarIcon::ZoomBack => draw_zoom_back_icon(painter, rect, stroke),
-        ToolbarIcon::Save => draw_save_icon(painter, rect, stroke),
-        ToolbarIcon::Copy => draw_copy_icon(painter, rect, stroke),
-        ToolbarIcon::Print => draw_print_icon(painter, rect, stroke),
-        ToolbarIcon::AutoscaleX => draw_autoscale_icon(painter, rect, "X", false, stroke),
-        ToolbarIcon::AutoscaleY => draw_autoscale_icon(painter, rect, "Y", true, stroke),
-        ToolbarIcon::MedianFilter => draw_median_filter_icon(painter, rect, stroke),
-        ToolbarIcon::PixelHistogram => draw_pixel_histogram_icon(painter, rect, stroke),
-    }
-}
-
-/// Draw three rising histogram bars for the [`ToolbarIcon::PixelHistogram`]
-/// button (silx `pixel-intensities` icon).
-fn draw_pixel_histogram_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let base = rect.bottom();
-    let bar_w = rect.width() / 4.0;
-    let heights = [0.4_f32, 0.75, 1.0];
-    for (i, h) in heights.iter().enumerate() {
-        let x = rect.left() + bar_w * (i as f32 * 1.2 + 0.2);
-        let top = base - rect.height() * h;
-        let bar = egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(x + bar_w * 0.8, base));
-        painter.rect_stroke(bar, 0.0, stroke, egui::StrokeKind::Inside);
-    }
-}
-
-/// Draw a small 3x3 grid with a highlighted center cell for the
-/// [`ToolbarIcon::MedianFilter`] toggle (silx `median-filter` icon): a kernel
-/// sweeping a center pixel.
-fn draw_median_filter_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let grid = rect.shrink(1.0);
-    let third_x = grid.width() / 3.0;
-    let third_y = grid.height() / 3.0;
-    // 3x3 cell grid outline.
-    painter.rect_stroke(grid, 0.0, stroke, egui::StrokeKind::Inside);
-    for i in 1..3 {
-        let x = grid.left() + third_x * i as f32;
-        painter.line_segment(
-            [egui::pos2(x, grid.top()), egui::pos2(x, grid.bottom())],
-            stroke,
-        );
-        let y = grid.top() + third_y * i as f32;
-        painter.line_segment(
-            [egui::pos2(grid.left(), y), egui::pos2(grid.right(), y)],
-            stroke,
-        );
-    }
-    // Highlight the center cell (the pixel being replaced by its window median).
-    let center = egui::Rect::from_min_size(
-        egui::pos2(grid.left() + third_x, grid.top() + third_y),
-        egui::vec2(third_x, third_y),
-    );
-    painter.rect_filled(center.shrink(1.0), 0.0, stroke.color);
-}
-
-/// Draw a labeled axis with a double-headed fit-arrow for the
-/// Shared glyph for the per-axis autoscale (silx `plot-xauto` / `plot-yauto`),
-/// log-scale (silx `plot-xlog` / `plot-ylog`) and invert toggles. A `label`
-/// (the axis letter, or "log") occupies the bulk of the icon while a
-/// double-headed arrow — whose orientation names the axis — is tucked against
-/// one edge: the X arrow along the bottom, the Y arrow down the left. The
-/// label and arrow sit in separate bands so they never overlap. (The previous
-/// autoscale/invert glyphs ran the arrow through the centre and painted the
-/// label on top of the shaft; the log glyph stacked two text lines in the
-/// 14px height — both crowded.) `inward` points the arrowheads toward each
-/// other (invert / flip) instead of outward (autoscale / log), keeping the
-/// actions visually distinct.
-fn draw_axis_arrow_icon(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    label: &str,
-    vertical: bool,
-    inward: bool,
-    font_size: f32,
-    stroke: egui::Stroke,
-) {
-    // Arrowhead barb length. Each head is a compact "V" spanning `a` along the
-    // shaft; `inward` flips which side the vertex sits on so the head points
-    // toward (invert) or away from (autoscale / log) the centre.
-    let a = 2.0;
-    let font = egui::FontId::proportional(font_size);
-    if vertical {
-        // Vertical double-arrow tucked against the left edge.
-        let x = rect.left() + 2.5;
-        let (ytop, ybot) = (rect.top() + 1.5, rect.bottom() - 1.5);
-        painter.line_segment([egui::pos2(x, ytop), egui::pos2(x, ybot)], stroke);
-        if inward {
-            // Heads point toward the centre (vertex inset, barbs at the ends).
-            painter.line_segment([egui::pos2(x, ytop + a), egui::pos2(x - a, ytop)], stroke);
-            painter.line_segment([egui::pos2(x, ytop + a), egui::pos2(x + a, ytop)], stroke);
-            painter.line_segment([egui::pos2(x, ybot - a), egui::pos2(x - a, ybot)], stroke);
-            painter.line_segment([egui::pos2(x, ybot - a), egui::pos2(x + a, ybot)], stroke);
+    let icon_rect = egui::Rect::from_center_size(rect.center(), ToolbarIcon::ICON_SIZE);
+    if let Some(name) = icon.silx_icon(selected) {
+        let mode = if ui.is_enabled() {
+            icons::IconMode::Normal
         } else {
-            // Heads point away from the centre (vertex at the ends).
-            painter.line_segment([egui::pos2(x, ytop), egui::pos2(x - a, ytop + a)], stroke);
-            painter.line_segment([egui::pos2(x, ytop), egui::pos2(x + a, ytop + a)], stroke);
-            painter.line_segment([egui::pos2(x, ybot), egui::pos2(x - a, ybot - a)], stroke);
-            painter.line_segment([egui::pos2(x, ybot), egui::pos2(x + a, ybot - a)], stroke);
-        }
-        // Label centred in the area to the right of the arrow.
-        let lx = (x + a + rect.right()) * 0.5;
-        painter.text(
-            egui::pos2(lx, rect.center().y),
-            egui::Align2::CENTER_CENTER,
-            label,
-            font,
-            stroke.color,
-        );
+            icons::IconMode::Disabled
+        };
+        icons::paint_icon(ui, icon_rect, name, mode);
     } else {
-        // Horizontal double-arrow tucked against the bottom edge.
-        let y = rect.bottom() - 2.0;
-        let (xl, xr) = (rect.left() + 1.5, rect.right() - 1.5);
-        painter.line_segment([egui::pos2(xl, y), egui::pos2(xr, y)], stroke);
-        if inward {
-            painter.line_segment([egui::pos2(xl + a, y), egui::pos2(xl, y - a)], stroke);
-            painter.line_segment([egui::pos2(xl + a, y), egui::pos2(xl, y + a)], stroke);
-            painter.line_segment([egui::pos2(xr - a, y), egui::pos2(xr, y - a)], stroke);
-            painter.line_segment([egui::pos2(xr - a, y), egui::pos2(xr, y + a)], stroke);
+        // MinorGrid: silx has no minor-grid action, so no silx icon.
+        let color = if !ui.is_enabled() {
+            ui.visuals().weak_text_color()
+        } else if checked {
+            ui.visuals().selection.stroke.color
         } else {
-            painter.line_segment([egui::pos2(xl, y), egui::pos2(xl + a, y - a)], stroke);
-            painter.line_segment([egui::pos2(xl, y), egui::pos2(xl + a, y + a)], stroke);
-            painter.line_segment([egui::pos2(xr, y), egui::pos2(xr - a, y - a)], stroke);
-            painter.line_segment([egui::pos2(xr, y), egui::pos2(xr - a, y + a)], stroke);
-        }
-        // Label centred in the area above the arrow.
-        let ly = (rect.top() + (y - a)) * 0.5;
-        painter.text(
-            egui::pos2(rect.center().x, ly),
-            egui::Align2::CENTER_CENTER,
-            label,
-            font,
-            stroke.color,
+            visuals.fg_stroke.color
+        };
+        draw_grid_icon(
+            painter,
+            icon_rect.shrink(2.0),
+            egui::Stroke::new(1.6_f32, color),
+            4,
         );
     }
-}
-
-/// [`ToolbarIcon::AutoscaleX`] / [`ToolbarIcon::AutoscaleY`] toggles (silx
-/// `plot-xauto` / `plot-yauto`): a double arrow pointing outward reads as "fit
-/// this axis to the data extent". `vertical` selects the Y orientation.
-fn draw_autoscale_icon(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    axis: &str,
-    vertical: bool,
-    stroke: egui::Stroke,
-) {
-    draw_axis_arrow_icon(painter, rect, axis, vertical, false, 11.0, stroke);
-}
-
-/// Draw two overlapping document outlines for the [`ToolbarIcon::Copy`] button.
-fn draw_copy_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let back = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 2.0, rect.top() + 2.0),
-        egui::pos2(rect.right() - 5.0, rect.bottom() - 5.0),
-    );
-    let front = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 5.0, rect.top() + 5.0),
-        egui::pos2(rect.right() - 2.0, rect.bottom() - 2.0),
-    );
-    painter.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Inside);
-    painter.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Inside);
-}
-
-/// Draw a floppy-disk save glyph for the [`ToolbarIcon::Save`] button.
-fn draw_save_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let body = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 2.0, rect.top() + 2.0),
-        egui::pos2(rect.right() - 2.0, rect.bottom() - 2.0),
-    );
-    painter.rect_stroke(body, 1.0, stroke, egui::StrokeKind::Inside);
-    // Label area (top strip).
-    let label = egui::Rect::from_min_max(
-        egui::pos2(body.left() + 3.0, body.top()),
-        egui::pos2(body.right() - 3.0, body.top() + body.height() * 0.35),
-    );
-    painter.rect_stroke(label, 0.0, stroke, egui::StrokeKind::Inside);
-    // Shutter notch.
-    let notch = egui::Rect::from_min_max(
-        egui::pos2(body.right() - 6.0, body.top() + 1.0),
-        egui::pos2(body.right() - 3.0, body.top() + body.height() * 0.3),
-    );
-    painter.rect_filled(notch, 0.0, stroke.color);
-}
-
-/// Draw a printer glyph (paper feed, body, output tray) for the
-/// [`ToolbarIcon::Print`] button.
-fn draw_print_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let cx_left = rect.left() + 5.0;
-    let cx_right = rect.right() - 5.0;
-    // Paper feeding in from the top.
-    let feed = egui::Rect::from_min_max(
-        egui::pos2(cx_left + 2.0, rect.top() + 2.0),
-        egui::pos2(cx_right - 2.0, rect.top() + rect.height() * 0.32),
-    );
-    painter.rect_stroke(feed, 0.0, stroke, egui::StrokeKind::Inside);
-    // Printer body.
-    let body = egui::Rect::from_min_max(
-        egui::pos2(cx_left, rect.top() + rect.height() * 0.34),
-        egui::pos2(cx_right, rect.bottom() - rect.height() * 0.18),
-    );
-    painter.rect_stroke(body, 1.0, stroke, egui::StrokeKind::Inside);
-    // Output tray (printed sheet emerging at the bottom).
-    let tray = egui::Rect::from_min_max(
-        egui::pos2(cx_left + 2.0, rect.bottom() - rect.height() * 0.34),
-        egui::pos2(cx_right - 2.0, rect.bottom() - 2.0),
-    );
-    painter.rect_stroke(tray, 0.0, stroke, egui::StrokeKind::Inside);
-}
-
-/// Draw a leftward back-arrow for the [`ToolbarIcon::ZoomBack`] button.
-fn draw_zoom_back_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let c = rect.center();
-    let left = egui::pos2(rect.left() + 2.0, c.y);
-    let right = egui::pos2(rect.right() - 2.0, c.y);
-    painter.line_segment([left, right], stroke);
-    let arrow = 4.0;
-    painter.line_segment([left, left + egui::vec2(arrow, -arrow)], stroke);
-    painter.line_segment([left, left + egui::vec2(arrow, arrow)], stroke);
-}
-
-/// Draw a magnifier with a `+` ([`ToolbarIcon::ZoomIn`]) or `-`
-/// ([`ToolbarIcon::ZoomOut`]) inside the lens.
-fn draw_zoom_step_icon(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    stroke: egui::Stroke,
-    plus: bool,
-) {
-    let radius = rect.width().min(rect.height()) * 0.28;
-    let center = egui::pos2(rect.left() + radius + 2.0, rect.top() + radius + 2.0);
-    painter.circle_stroke(center, radius, stroke);
-    painter.line_segment(
-        [
-            center + egui::vec2(radius * 0.7, radius * 0.7),
-            egui::pos2(rect.right() - 2.0, rect.bottom() - 2.0),
-        ],
-        stroke,
-    );
-    let bar = radius * 0.55;
-    // Horizontal bar of the +/-.
-    painter.line_segment(
-        [center - egui::vec2(bar, 0.0), center + egui::vec2(bar, 0.0)],
-        stroke,
-    );
-    if plus {
-        // Vertical bar makes the +.
-        painter.line_segment(
-            [center - egui::vec2(0.0, bar), center + egui::vec2(0.0, bar)],
-            stroke,
-        );
-    }
-}
-
-/// Draw a short dashed line over a dotted line for the [`ToolbarIcon::CurveStyle`]
-/// cycle button.
-fn draw_curve_style_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let y_top = rect.top() + rect.height() * 0.35;
-    let y_bot = rect.top() + rect.height() * 0.65;
-    let left = rect.left() + 1.0;
-    let right = rect.right() - 1.0;
-    // Dashed segment on top.
-    let mut x = left;
-    while x < right {
-        let seg_end = (x + 3.0).min(right);
-        painter.line_segment([egui::pos2(x, y_top), egui::pos2(seg_end, y_top)], stroke);
-        x += 5.0;
-    }
-    // Dotted segment below.
-    let mut x = left;
-    while x < right {
-        painter.line_segment([egui::pos2(x, y_bot), egui::pos2(x + 1.0, y_bot)], stroke);
-        x += 3.0;
-    }
-}
-
-/// Draw an L-shaped axes glyph (left Y axis + bottom X axis with arrow tips)
-/// for the [`ToolbarIcon::ShowAxis`] toggle.
-fn draw_show_axis_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let origin = egui::pos2(rect.left() + 3.0, rect.bottom() - 3.0);
-    let x_end = egui::pos2(rect.right() - 1.0, rect.bottom() - 3.0);
-    let y_end = egui::pos2(rect.left() + 3.0, rect.top() + 1.0);
-    painter.line_segment([origin, x_end], stroke);
-    painter.line_segment([origin, y_end], stroke);
-    let arrow = 3.0;
-    // X-axis arrow head.
-    painter.line_segment([x_end, x_end + egui::vec2(-arrow, -arrow)], stroke);
-    painter.line_segment([x_end, x_end + egui::vec2(-arrow, arrow)], stroke);
-    // Y-axis arrow head.
-    painter.line_segment([y_end, y_end + egui::vec2(-arrow, arrow)], stroke);
-    painter.line_segment([y_end, y_end + egui::vec2(arrow, arrow)], stroke);
-}
-
-fn draw_home_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let top = egui::pos2(rect.center().x, rect.top());
-    let left_roof = egui::pos2(rect.left(), rect.center().y - 1.0);
-    let right_roof = egui::pos2(rect.right(), rect.center().y - 1.0);
-    painter.line_segment([left_roof, top], stroke);
-    painter.line_segment([top, right_roof], stroke);
-    let house = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 3.0, rect.center().y - 1.0),
-        egui::pos2(rect.right() - 3.0, rect.bottom()),
-    );
-    painter.rect_stroke(house, 1.0, stroke, egui::StrokeKind::Inside);
-}
-
-fn draw_select_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let points = vec![
-        egui::pos2(rect.left() + 2.0, rect.top() + 1.0),
-        egui::pos2(rect.left() + 2.0, rect.bottom() - 2.0),
-        egui::pos2(rect.left() + 7.0, rect.bottom() - 6.0),
-        egui::pos2(rect.left() + 10.0, rect.bottom() - 1.0),
-        egui::pos2(rect.left() + 13.0, rect.bottom() - 2.5),
-        egui::pos2(rect.left() + 10.0, rect.bottom() - 7.0),
-        egui::pos2(rect.right() - 2.0, rect.bottom() - 7.0),
-    ];
-    painter.add(egui::Shape::convex_polygon(
-        points,
-        Color32::TRANSPARENT,
-        stroke,
-    ));
-}
-
-fn draw_pan_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let c = rect.center();
-    let arrow = 3.0;
-    painter.line_segment(
-        [egui::pos2(rect.left(), c.y), egui::pos2(rect.right(), c.y)],
-        stroke,
-    );
-    painter.line_segment(
-        [egui::pos2(c.x, rect.top()), egui::pos2(c.x, rect.bottom())],
-        stroke,
-    );
-    for (tip, a, b) in [
-        (
-            egui::pos2(rect.left(), c.y),
-            egui::pos2(rect.left() + arrow, c.y - arrow),
-            egui::pos2(rect.left() + arrow, c.y + arrow),
-        ),
-        (
-            egui::pos2(rect.right(), c.y),
-            egui::pos2(rect.right() - arrow, c.y - arrow),
-            egui::pos2(rect.right() - arrow, c.y + arrow),
-        ),
-        (
-            egui::pos2(c.x, rect.top()),
-            egui::pos2(c.x - arrow, rect.top() + arrow),
-            egui::pos2(c.x + arrow, rect.top() + arrow),
-        ),
-        (
-            egui::pos2(c.x, rect.bottom()),
-            egui::pos2(c.x - arrow, rect.bottom() - arrow),
-            egui::pos2(c.x + arrow, rect.bottom() - arrow),
-        ),
-    ] {
-        painter.line_segment([tip, a], stroke);
-        painter.line_segment([tip, b], stroke);
-    }
-}
-
-fn draw_zoom_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let radius = rect.width().min(rect.height()) * 0.28;
-    let center = egui::pos2(rect.left() + radius + 2.0, rect.top() + radius + 2.0);
-    painter.circle_stroke(center, radius, stroke);
-    painter.line_segment(
-        [
-            center + egui::vec2(radius * 0.7, radius * 0.7),
-            egui::pos2(rect.right() - 2.0, rect.bottom() - 2.0),
-        ],
-        stroke,
-    );
-}
-
-fn draw_cursor_icon(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke) {
-    let center = rect.center();
-    painter.line_segment(
-        [
-            egui::pos2(rect.left(), center.y),
-            egui::pos2(rect.right(), center.y),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(center.x, rect.top()),
-            egui::pos2(center.x, rect.bottom()),
-        ],
-        stroke,
-    );
-    painter.circle_stroke(center, rect.width().min(rect.height()) * 0.28, stroke);
 }
 
 fn draw_grid_icon(
@@ -1134,45 +787,6 @@ fn draw_grid_icon(
             stroke,
         );
     }
-}
-
-/// [`ToolbarIcon::LogX`] / [`ToolbarIcon::LogY`] toggles (silx `plot-xlog` /
-/// `plot-ylog`): the word "log" with a double-arrow tucked against the axis
-/// edge (X along the bottom, Y down the left) naming the axis the log scale
-/// applies to. Mirrors the autoscale glyph but labelled "log" instead of a
-/// single letter; `vertical` selects the Y orientation.
-fn draw_log_icon(painter: &egui::Painter, rect: egui::Rect, vertical: bool, stroke: egui::Stroke) {
-    draw_axis_arrow_icon(painter, rect, "log", vertical, false, 9.0, stroke);
-}
-
-/// [`ToolbarIcon::InvertX`] / [`ToolbarIcon::InvertY`] toggles: the same axis
-/// letter + double-arrow glyph as autoscale, but the arrowheads point inward
-/// (toward each other) to read as "flip / reverse this axis" rather than "fit
-/// to extent", so the two toolbar buttons stay distinguishable.
-fn draw_axis_icon(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    axis: &str,
-    vertical: bool,
-    stroke: egui::Stroke,
-) {
-    draw_axis_arrow_icon(painter, rect, axis, vertical, true, 11.0, stroke);
-}
-
-fn draw_center_text(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    text: &str,
-    size: f32,
-    color: Color32,
-) {
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(size),
-        color,
-    );
 }
 
 fn mask_rgba_pixels(mask: &[bool], color: Color32) -> Vec<[u8; 4]> {
@@ -14522,6 +14136,43 @@ fn roi_description(roi: &Roi) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Shapes a toolbar button paints: (textured meshes, hand-drawn strokes).
+    fn toolbar_button_shapes(icon: ToolbarIcon) -> (usize, usize) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(200.0, 100.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            toolbar_icon_button(ui, icon, false, "tip");
+        });
+        out.textures_delta.clear();
+        let (mut textured, mut strokes) = (0, 0);
+        for clipped in &out.shapes {
+            match &clipped.shape {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => textured += 1,
+                egui::Shape::LineSegment { .. } | egui::Shape::Path(_) | egui::Shape::Circle(_) => {
+                    strokes += 1
+                }
+                _ => {}
+            }
+        }
+        (textured, strokes)
+    }
+
+    #[test]
+    fn toolbar_button_paints_silx_icon_texture_not_strokes() {
+        assert_eq!(toolbar_button_shapes(ToolbarIcon::ZoomIn), (1, 0));
+        assert_eq!(toolbar_button_shapes(ToolbarIcon::Home), (1, 0));
+        // MinorGrid has no silx icon and keeps its hand-painted glyph.
+        let (textured, strokes) = toolbar_button_shapes(ToolbarIcon::MinorGrid);
+        assert_eq!(textured, 0);
+        assert!(strokes > 0);
+    }
+
     #[test]
     fn symbol_tool_size_falls_back_to_silx_default() {
         assert_eq!(symbol_tool_size(None), 6.0);
