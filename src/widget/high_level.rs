@@ -4038,19 +4038,41 @@ impl PlotWidget {
     }
 
     /// Pick the front-most item under `pos`, returning its handle and the
-    /// [`PickResult`] describing what was hit (silx picking). Single owner for
-    /// both legend/active-item selection and the item-click/hover signals:
-    /// walks `items_back_to_front` in reverse so the top-drawn item wins.
+    /// [`PickResult`] describing what was hit (silx `_pickTopMost`). Single
+    /// owner for both legend/active-item selection and the item-click/hover
+    /// signals.
     fn pick_topmost(&self, pos: egui::Pos2) -> Option<(ItemHandle, PickResult)> {
+        self.pick_items_where(pos.x, pos.y, |_| true)
+            .into_iter()
+            .next()
+    }
+
+    /// Every visible item under the pixel `(x, y)`, front to back (silx
+    /// `PlotWidget.pickItems`, PlotWidget.py:3646).
+    pub fn pick_items(&self, x: f32, y: f32) -> Vec<(ItemHandle, PickResult)> {
+        self.pick_items_where(x, y, |_| true)
+    }
+
+    /// [`pick_items`](Self::pick_items) restricted to the items `condition`
+    /// accepts (silx `pickItems(condition=...)`).
+    pub fn pick_items_where(
+        &self,
+        x: f32,
+        y: f32,
+        condition: impl Fn(ItemHandle) -> bool,
+    ) -> Vec<(ItemHandle, PickResult)> {
+        let pos = egui::pos2(x, y);
         self.backend
             .items_back_to_front()
             .into_iter()
             .rev()
-            .find_map(|handle| {
+            .filter(|&handle| self.backend.is_item_visible(handle) && condition(handle))
+            .filter_map(|handle| {
                 self.backend
                     .pick_item(pos, handle)
                     .map(|pick| (handle, pick))
             })
+            .collect()
     }
 
     fn pick_topmost_item(&self, pos: egui::Pos2) -> Option<ItemHandle> {
