@@ -108,8 +108,8 @@ pub fn apply_constraint(
 /// pixel offset the backend applies). For example [`TextAnchor::TopLeft`] puts
 /// the rect's top-left corner at the marker (silx point-marker default:
 /// `horizontalalignment="left"` with the text growing down-right), and
-/// [`TextAnchor::TopRight`] puts the rect's top-right corner there (silx hline
-/// default: `horizontalalignment="right", verticalalignment="top"`).
+/// [`TextAnchor::BottomRight`] puts the rect's bottom-right corner there (silx
+/// OpenGL hline label: `align=RIGHT, valign=BOTTOM`, the text above the line).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TextAnchor {
     /// Marker at the text rect's top-left corner; text extends right and down.
@@ -235,8 +235,8 @@ pub struct Marker {
     /// Where the label text attaches to the marker point (silx marker text
     /// `horizontalalignment` / `verticalalignment`). Per-kind default set by
     /// the constructors: [`TextAnchor::TopLeft`] for point and vertical-line
-    /// markers, [`TextAnchor::TopRight`] for horizontal-line markers (silx
-    /// YMarker `ha="right"`).
+    /// markers, [`TextAnchor::BottomRight`] for horizontal-line markers (silx
+    /// OpenGL YMarker label: right-aligned, above the line).
     pub text_anchor: TextAnchor,
 }
 
@@ -258,12 +258,12 @@ impl Marker {
     }
 
     /// A horizontal-line marker at data `y` (silx `x` `None`). Its label
-    /// defaults to [`TextAnchor::TopRight`], the silx YMarker text default
-    /// (`horizontalalignment="right", verticalalignment="top"`); point and
+    /// defaults to [`TextAnchor::BottomRight`], the silx OpenGL YMarker label
+    /// (`align=RIGHT, valign=BOTTOM`: right-aligned, above the line); point and
     /// vertical-line markers keep the [`TextAnchor::TopLeft`] default.
     pub fn hline(y: f64) -> Self {
         Self {
-            text_anchor: TextAnchor::TopRight,
+            text_anchor: TextAnchor::BottomRight,
             ..Self::with_kind(MarkerKind::HLine { y })
         }
     }
@@ -694,11 +694,11 @@ mod tests {
 
     #[test]
     fn text_anchor_per_kind_defaults_match_silx() {
-        // silx addMarker: point & XMarker text ha="left" (TopLeft); YMarker
-        // text ha="right", va="top" (TopRight).
+        // silx OpenGL addMarker: point & XMarker text left/top (TopLeft);
+        // YMarker text right/bottom (BottomRight, above the line).
         assert_eq!(Marker::point(1.0, 2.0).text_anchor, TextAnchor::TopLeft);
         assert_eq!(Marker::vline(1.0).text_anchor, TextAnchor::TopLeft);
-        assert_eq!(Marker::hline(2.0).text_anchor, TextAnchor::TopRight);
+        assert_eq!(Marker::hline(2.0).text_anchor, TextAnchor::BottomRight);
     }
 
     #[test]

@@ -1735,13 +1735,13 @@ pub fn draw_markers(
                     None,
                 );
                 if let Some(text) = &m.text {
-                    // silx YMarker: text at the right edge of the line,
-                    // ha="right", va="top", pixel_offset (5, 3).
+                    // silx OpenGL YMarker: text at the right edge of the line,
+                    // right-aligned above it, pixelOffset 3.
                     draw_marker_label(
                         painter,
                         pos2(area.right(), py),
                         m.text_anchor,
-                        (5.0, 3.0),
+                        (3.0, 3.0),
                         text,
                         m.color,
                         m.bgcolor,
