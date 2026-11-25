@@ -761,7 +761,7 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style) {
     let tick_len = 4.0;
 
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, 6) {
+    for (yv, label) in axis_ticks(&t.y, adaptive_n_ticks(f64::from(area.height()))) {
         let py = t.data_to_pixel(t.x.min, yv).y;
         painter.line_segment(
             [pos2(area.right(), py), pos2(area.right() + tick_len, py)],
@@ -805,7 +805,7 @@ pub fn draw_extra_y_ticks(
     painter.vline(baseline_x, area.y_range(), axis);
 
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, 6) {
+    for (yv, label) in axis_ticks(&t.y, adaptive_n_ticks(f64::from(area.height()))) {
         let py = t.data_to_pixel(t.x.min, yv).y;
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
         let size = galley.size();
@@ -2316,6 +2316,61 @@ mod tests {
         assert_eq!(v[0].x, 200.25);
         let h = segs.iter().find(|(p, _)| p[0].y == p[1].y).unwrap().0;
         assert_eq!(h[0].y, 100.25);
+    }
+
+    /// The y2 and stacked extra Y axes count their ticks from the axis length
+    /// like the left axis (silx `_PlotAxis.py:452-461`), not a fixed 6.
+    #[test]
+    fn secondary_y_axes_tick_count_follows_axis_length() {
+        let ticks_drawn = |height: f32, extra: bool| {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
+                );
+                let style = Style::from_visuals(&egui::Visuals::dark());
+                if extra {
+                    draw_extra_y_ticks(
+                        ui.painter(),
+                        &t,
+                        AxisSide::Right,
+                        460.0,
+                        500.0,
+                        None,
+                        &style,
+                    );
+                } else {
+                    draw_y2_ticks(ui.painter(), &t, &style);
+                }
+            });
+            out.shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::epaint::Shape::LineSegment { .. }))
+                .count()
+        };
+        for height in [150.0_f32, 300.0, 900.0] {
+            let want = {
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
+                );
+                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height))).len()
+            };
+            assert_eq!(ticks_drawn(height, false), want, "y2, height {height}");
+            // The extra axis also draws its spine (one vline segment).
+            assert_eq!(
+                ticks_drawn(height, true),
+                want + 1,
+                "extra, height {height}"
+            );
+        }
     }
 
     #[test]
