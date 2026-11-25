@@ -42,13 +42,11 @@ impl RoiApp {
 
         let mut plot = Plot::new(0);
         plot.limits = (-0.5, 10.5, 0.0, 9.0);
-        plot.rois = vec![
-            ManagedRoi::new(Roi::Rect {
-                x: (2.0, 5.0),
-                y: (3.0, 7.0),
-            }),
-            ManagedRoi::new(Roi::HRange { y: (1.0, 2.0) }),
-        ];
+        plot.add_roi(ManagedRoi::new(Roi::Rect {
+            x: (2.0, 5.0),
+            y: (3.0, 7.0),
+        }));
+        plot.add_roi(ManagedRoi::new(Roi::HRange { y: (1.0, 2.0) }));
 
         Self { plot }
     }

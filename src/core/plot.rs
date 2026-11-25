@@ -12,7 +12,7 @@ use crate::core::colormap::Colormap;
 use crate::core::dtime_ticks::TimeZone;
 use crate::core::marker::Marker;
 use crate::core::roi::{DEFAULT_ROI_COLOR, ManagedRoi};
-use crate::core::shape::{Line, Shape};
+use crate::core::shape::{DrawSeq, Line, Shape};
 use crate::core::transform::{
     Axis, AxisSide, Margins, Scale, Transform, clamp_axis_limits, keep_aspect_limits,
 };
@@ -426,12 +426,16 @@ pub struct Plot {
     pub crosshair_readout: bool,
     /// Colour, width and style of the crosshair lines.
     pub crosshair_style: GraphCursor,
+    /// Thin large monotonic-x curves to a per-column min/max envelope before
+    /// drawing. Off by default: silx draws every vertex, and the envelope
+    /// leaves a dense curve's interior sparse.
+    pub decimate_curves: bool,
     /// Regions of interest drawn over the data area with draggable edge
     /// handles, each carrying its own appearance (color, name, selection,
     /// line width/style, fill — silx `RegionOfInterest`). Dragging an edge
     /// updates that ROI's geometry in place and the widget reports the changed
     /// index (`doc/design.md` §13 C3).
-    pub rois: Vec<ManagedRoi>,
+    pub rois: StackList<ManagedRoi>,
     /// Default ROI outline color applied to ROIs without an explicit color
     /// override (silx `RegionOfInterestManager.getColor`/`setColor`, default
     /// red). The render resolves each ROI's color as
@@ -445,7 +449,7 @@ pub struct Plot {
     current_roi: Option<usize>,
     /// Point / line markers drawn over the data area (silx `addMarker`). Each is
     /// a static overlay; the widget draws the list every frame.
-    pub markers: Vec<Marker>,
+    pub markers: StackList<Marker>,
     /// Backend item handles parallel to [`Self::markers`]: `marker_handles[i]` is
     /// the [`ItemHandle`] of `markers[i]`. Both vectors are rebuilt together by
     /// the backend's `sync_plot_items` (same length and order), so a marker drag
@@ -457,10 +461,17 @@ pub struct Plot {
     pub marker_handles: Vec<ItemHandle>,
     /// Polygon / rectangle / polyline / line shapes drawn over the data area
     /// (silx `addShape`). Static overlays drawn every frame.
-    pub shapes: Vec<Shape>,
+    pub shapes: StackList<Shape>,
     /// Per-vertex-colored filled triangle meshes drawn in the data layer (silx
     /// `addTriangles`). Drawn every frame under the chrome.
     pub triangles: Vec<Triangles>,
+    /// Stacking keys parallel to [`Self::triangles`] (missing entries stack as
+    /// z 0 below everything stamped).
+    pub(crate) triangle_stack: Vec<DrawSeq>,
+    /// Stacking keys of the backend's GPU items (images and curves) in GPU draw
+    /// order, so [`Self::base_draw_list`] can interleave them with shapes.
+    /// Empty when no backend manages the GPU items.
+    pub(crate) gpu_stack: Vec<DrawSeq>,
     /// Graph title, drawn centered above the data area (silx `setGraphTitle`,
     /// `BackendBase.setGraphTitle`). `None` reserves no top space for it.
     pub title: Option<String>,
@@ -566,7 +577,9 @@ pub struct Plot {
     /// Infinite line items drawn over the data area (silx `Line`,
     /// `items/shape.py:289`). Each is clipped to the current viewport and drawn
     /// every frame.
-    lines: Vec<Line>,
+    lines: StackList<Line>,
+    /// Next insertion-order stamp ([`Self::next_draw_seq`]).
+    next_seq: u64,
     /// Whether the arrow keys pan the data area when the plot is focused (silx
     /// `setPanWithArrowKeys` / `isPanWithArrowKeys`). Defaults to `true`,
     /// matching silx `PlotWidget._panWithArrowKeys = True`. When `false` the
@@ -590,6 +603,68 @@ pub struct Plot {
 /// optional right (y2) axis range, mirroring silx `LimitsHistory`'s
 /// `(xmin, xmax, ymin, ymax, y2min, y2max)` tuple.
 type LimitsHistoryEntry = ((f64, f64, f64, f64), Option<(f64, f64)>);
+
+/// One entry of the base layer's back-to-front list
+/// ([`Plot::base_draw_list`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BaseEntry {
+    /// Position in the backend's GPU draw order (an image or a curve).
+    Gpu(usize),
+    Triangles(usize),
+    Shape(usize),
+    Line(usize),
+}
+
+/// A list of stacked overlay items (shapes, markers, ROIs, lines). Reads like a
+/// slice and keeps `remove` / `retain` / `clear`, but has no public `push` or
+/// `insert`: items enter only through `Plot::add_*`, which stamp their
+/// insertion order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackList<T>(Vec<T>);
+
+impl<T> StackList<T> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn push(&mut self, item: T) {
+        self.0.push(item);
+    }
+
+    /// Remove and return the item at `index`, shifting later items down.
+    pub fn remove(&mut self, index: usize) -> T {
+        self.0.remove(index)
+    }
+
+    /// Keep only the items for which `keep` returns `true`.
+    pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.0.retain(keep);
+    }
+
+    /// Remove every item.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl<T> Default for StackList<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> std::ops::Deref for StackList<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for StackList<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+}
 
 impl Plot {
     /// Create a plot with the given id, a default dark background, unit limits,
@@ -621,12 +696,13 @@ impl Plot {
             crosshair: false,
             crosshair_readout: false,
             crosshair_style: GraphCursor::default(),
-            rois: Vec::new(),
+            decimate_curves: false,
+            rois: StackList::new(),
             roi_color: DEFAULT_ROI_COLOR,
             current_roi: None,
-            markers: Vec::new(),
+            markers: StackList::new(),
             marker_handles: Vec::new(),
-            shapes: Vec::new(),
+            shapes: StackList::new(),
             triangles: Vec::new(),
             title: None,
             x_label: None,
@@ -654,7 +730,10 @@ impl Plot {
             x_tick_mode: TickMode::Numeric,
             x_time_zone: TimeZone::Utc,
             x_time_offset: 0.0,
-            lines: Vec::new(),
+            lines: StackList::new(),
+            next_seq: 0,
+            triangle_stack: Vec::new(),
+            gpu_stack: Vec::new(),
             pan_with_arrow_keys: true,
             zoom_x_enabled: true,
             zoom_y_enabled: true,
@@ -961,8 +1040,87 @@ impl Plot {
 
     /// Append an infinite line item (silx `addItem` of a `Line`). The widget
     /// clips each line to the current viewport and draws it every frame.
-    pub fn add_line(&mut self, line: Line) {
+    pub fn add_line(&mut self, mut line: Line) {
+        line.seq = self.next_draw_seq();
         self.lines.push(line);
+    }
+
+    /// Append a polygon / rectangle / polyline shape (silx `addShape`),
+    /// stacked above every item added before it.
+    pub fn add_shape(&mut self, mut shape: Shape) {
+        shape.seq = self.next_draw_seq();
+        self.shapes.push(shape);
+    }
+
+    /// Append a marker (silx `addMarker`), stacked above every item added
+    /// before it. Returns its index in [`Self::markers`].
+    pub fn add_marker(&mut self, mut marker: Marker) -> usize {
+        marker.seq = self.next_draw_seq();
+        self.markers.push(marker);
+        self.markers.len() - 1
+    }
+
+    /// Append a region of interest, stacked above every item added before it.
+    /// Returns its index in [`Self::rois`].
+    pub fn add_roi(&mut self, mut roi: ManagedRoi) -> usize {
+        roi.seq = self.next_draw_seq();
+        self.rois.push(roi);
+        self.rois.len() - 1
+    }
+
+    /// The base layer's items back to front (silx `_renderItems(overlay=False)`):
+    /// GPU items, triangles and non-overlay shapes and lines, ordered by z and
+    /// then insertion order. Overlay items are drawn after the frame.
+    pub(crate) fn base_draw_list(&self) -> Vec<BaseEntry> {
+        let mut entries: Vec<(DrawSeq, BaseEntry)> = Vec::new();
+        entries.extend(
+            self.gpu_stack
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (*k, BaseEntry::Gpu(i))),
+        );
+        entries.extend((0..self.triangles.len()).map(|i| {
+            let key = self.triangle_stack.get(i).copied().unwrap_or_default();
+            (key, BaseEntry::Triangles(i))
+        }));
+        entries.extend(
+            self.shapes
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.is_overlay)
+                .map(|(i, s)| (s.seq, BaseEntry::Shape(i))),
+        );
+        entries.extend(
+            self.lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| !l.is_overlay)
+                .map(|(i, l)| (l.seq, BaseEntry::Line(i))),
+        );
+        entries.sort_by(|a, b| a.0.cmp_stack(b.0));
+        entries.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// The next insertion-order stamp. One counter serves every item kind, so
+    /// shapes, lines, markers and ROIs interleave in the order they were added.
+    pub(crate) fn next_draw_seq(&mut self) -> DrawSeq {
+        let seq = DrawSeq::stamped(self.next_seq);
+        self.next_seq += 1;
+        seq
+    }
+
+    /// Replace the shape and marker lists with a backend mirror whose items
+    /// were already stamped by [`Self::next_draw_seq`] when they were added.
+    pub(crate) fn set_overlay_mirror(
+        &mut self,
+        shapes: Vec<Shape>,
+        markers: Vec<Marker>,
+        marker_handles: Vec<ItemHandle>,
+    ) {
+        debug_assert_eq!(markers.len(), marker_handles.len());
+        self.shapes = StackList(shapes);
+        self.markers = StackList(markers);
+        self.marker_handles = marker_handles;
     }
 
     /// The infinite line items (silx `Line` items).
@@ -971,7 +1129,7 @@ impl Plot {
     }
 
     /// Mutable access to the infinite line items.
-    pub fn lines_mut(&mut self) -> &mut Vec<Line> {
+    pub fn lines_mut(&mut self) -> &mut StackList<Line> {
         &mut self.lines
     }
 
@@ -2264,7 +2422,9 @@ mod tests {
     #[test]
     fn set_current_roi_highlights_exactly_one() {
         let mut plot = Plot::new(0);
-        plot.rois = (0..3).map(point_roi).collect();
+        for i in 0..3 {
+            plot.add_roi(point_roi(i));
+        }
 
         plot.set_current_roi(Some(1));
         assert_eq!(plot.current_roi(), Some(1));
@@ -2286,7 +2446,7 @@ mod tests {
     #[test]
     fn set_current_roi_out_of_range_clears_selection() {
         let mut plot = Plot::new(0);
-        plot.rois = vec![point_roi(0)];
+        plot.add_roi(point_roi(0));
         plot.set_current_roi(Some(1));
         assert_eq!(plot.current_roi(), None);
         assert!(!plot.rois[0].selected);
@@ -2295,7 +2455,9 @@ mod tests {
     #[test]
     fn remove_roi_adjusts_current_index() {
         let mut plot = Plot::new(0);
-        plot.rois = (0..3).map(point_roi).collect();
+        for i in 0..3 {
+            plot.add_roi(point_roi(i));
+        }
 
         // Current after the removed index shifts down by one.
         plot.set_current_roi(Some(2));
@@ -2310,7 +2472,9 @@ mod tests {
         assert!(plot.rois.iter().all(|r| !r.selected));
 
         // Current before the removed index is unaffected.
-        plot.rois = (0..3).map(point_roi).collect();
+        for i in 0..3 {
+            plot.add_roi(point_roi(i));
+        }
         plot.set_current_roi(Some(0));
         plot.remove_roi(2);
         assert_eq!(plot.current_roi(), Some(0));
@@ -2320,7 +2484,9 @@ mod tests {
     #[test]
     fn clear_rois_resets_current() {
         let mut plot = Plot::new(0);
-        plot.rois = (0..3).map(point_roi).collect();
+        for i in 0..3 {
+            plot.add_roi(point_roi(i));
+        }
         plot.set_current_roi(Some(1));
         plot.clear_rois();
         assert_eq!(plot.current_roi(), None);
@@ -2361,5 +2527,19 @@ mod tests {
         // Reservation must not synthesise label text.
         assert!(plot.displayed_x_label().is_none());
         assert!(plot.displayed_y_label().is_none());
+    }
+    /// silx sorts the base layer by z first: a z=0 shape added after a z=1
+    /// curve still draws under it, but after an equal-z image added before it.
+    #[test]
+    fn base_draw_list_sorts_by_z_then_insertion() {
+        let mut plot = Plot::new(0);
+        let image = plot.next_draw_seq();
+        let curve = plot.next_draw_seq().with_z(1.0);
+        plot.gpu_stack = vec![image, curve];
+        plot.add_shape(Shape::rectangle(0.0, 0.0, 1.0, 1.0).with_overlay(false));
+        assert_eq!(
+            plot.base_draw_list(),
+            vec![BaseEntry::Gpu(0), BaseEntry::Shape(0), BaseEntry::Gpu(1)]
+        );
     }
 }

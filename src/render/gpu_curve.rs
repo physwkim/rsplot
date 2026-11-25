@@ -13,22 +13,21 @@
 //! for live updates. Optional markers and per-vertex color are supported.
 //! Analytical AA is applied in the fragment shader via a 1-px feather zone
 //! (each quad is expanded 1 px and alpha fades to zero at the outer edge).
-//! Solid lines also get round joins + round caps (`GpuCurve::draw_caps`,
-//! `shaders/linecaps.wgsl`): an AA disc of the line width stamped at every
-//! vertex, the silx pygfx `LineMaterial` default (`doc/design.md` §13 B1).
 
 use std::num::NonZeroU64;
 
 use egui::Color32;
 use egui_wgpu::wgpu;
 
-use crate::core::items::{Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol};
+use crate::core::items::{
+    Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol, points_to_px,
+};
 
 use crate::core::decimate::min_max_decimate;
-use crate::core::transform::YAxis;
+use crate::core::transform::{DataOffset, OrthoMatrix, YAxis};
 
 /// Identity ortho matrix; replaced every frame by the widget's transform.
-const IDENTITY: [[f32; 4]; 4] = [
+const IDENTITY: OrthoMatrix = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0],
@@ -60,7 +59,7 @@ const INV_LN10: f32 = std::f32::consts::LOG10_E;
 /// @64, vec4 @80, vec4 @96, vec2 @112, vec2 @120, f32 @128/132/136/140; total
 /// 144. Matches `Params` in `curve.wgsl`.
 ///
-/// Every per-curve params block (this one and the marker/caps/fill/error-bar
+/// Every per-curve params block (this one and the marker/fill/error-bar
 /// ones) is bound as a read-only *storage* buffer, not a uniform. On Windows'
 /// DX12 backend with the WARP software adapter (a GPU-less VM) every curve in
 /// a pass read the last curve's uniform block — all curves took the last
@@ -97,42 +96,25 @@ struct CurveParams {
 }
 
 impl LineStyle {
-    /// The dash pattern for the given line width as `(cumulative boundaries,
-    /// phase offset)`, or `None` for a solid (un-dashed) line. The boundaries
+    /// Whether this style draws a dash pattern (any width).
+    fn is_dashed(&self) -> bool {
+        self.dash_spec(1.0).is_some()
+    }
+
+    /// The dash pattern for the given dash unit as `(cumulative boundaries,
+    /// phase offset)`, or `None` for a solid (un-dashed) line. `unit_px` is the
+    /// line width in framebuffer pixels (silx `width / 72 * dpi`). The boundaries
     /// encode up to two on/off pairs: a fragment at phase `p` is "on" when
     /// `p < cum[0]` or `cum[1] <= p < cum[2]`; `cum[3]` is the period.
-    fn dash_spec(&self, width: f32) -> Option<([f32; 4], f32)> {
-        // Predefined patterns scale with the line width so they look right at
-        // any thickness; a degenerate width still gives a 1px unit.
-        let u = width.max(1.0);
-        let from_intervals = |intervals: [f32; 4], offset: f32| -> Option<([f32; 4], f32)> {
-            let cum = [
-                intervals[0],
-                intervals[0] + intervals[1],
-                intervals[0] + intervals[1] + intervals[2],
-                intervals[0] + intervals[1] + intervals[2] + intervals[3],
-            ];
-            // A zero (or negative) period would make the modulo ill-defined;
-            // treat it as solid.
-            if cum[3] > 0.0 {
-                Some((cum, offset))
-            } else {
-                None
-            }
-        };
-        match self {
-            LineStyle::None | LineStyle::Solid => None,
-            // on, off
-            LineStyle::Dashed => from_intervals([5.0 * u, 4.0 * u, 0.0, 0.0], 0.0),
-            // dot, gap, dot, gap (single dot per period via the empty 2nd pair)
-            LineStyle::Dotted => from_intervals([1.5 * u, 2.5 * u, 0.0, 0.0], 0.0),
-            // dash, gap, dot, gap
-            LineStyle::DashDot => from_intervals([6.0 * u, 3.0 * u, 1.5 * u, 3.0 * u], 0.0),
-            LineStyle::Custom { offset, pattern } => {
-                let g = |i: usize| pattern.get(i).copied().unwrap_or(0.0);
-                from_intervals([g(0), g(1), g(2), g(3)], *offset)
-            }
-        }
+    fn dash_spec(&self, unit_px: f32) -> Option<([f32; 4], f32)> {
+        let (offset, p) = self.dash_lengths(unit_px)?;
+        let cum = [
+            p[0],
+            p[0] + p[1],
+            p[0] + p[1] + p[2],
+            p[0] + p[1] + p[2] + p[3],
+        ];
+        Some((cum, offset))
     }
 }
 
@@ -160,7 +142,9 @@ struct ErrorBarParams {
     viewport_px: [f32; 2],
     /// Half the error-bar line width, in physical pixels.
     half_width_px: f32,
-    _pad: [f32; 3],
+    /// Half the end-cap length, in physical pixels.
+    cap_half_px: f32,
+    _pad: [f32; 2],
 }
 
 /// Params block for the marker shader. Layout matches `Params` in
@@ -345,9 +329,6 @@ impl CurveData {
 pub struct CurvePipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
     pub(crate) marker_pipeline: wgpu::RenderPipeline,
-    /// Round joins/caps: an AA disc of the line width at every vertex. Shares the
-    /// marker bind-group layout (params + points + per-vertex colors).
-    pub(crate) caps_pipeline: wgpu::RenderPipeline,
     pub(crate) fill_pipeline: wgpu::RenderPipeline,
     pub(crate) errorbar_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -368,10 +349,6 @@ impl CurvePipeline {
         let marker_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot markers"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/markers.wgsl").into()),
-        });
-        let caps_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rsplot line caps"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/linecaps.wgsl").into()),
         });
         let fill_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot fill"),
@@ -557,35 +534,6 @@ impl CurvePipeline {
             cache: None,
         });
 
-        // Round joins/caps pipeline: a disc per vertex. Reuses the marker layout
-        // (same bindings: params + points + per-vertex colors) and pipeline
-        // layout, but the AA disc shader instead of the symbol shader.
-        let caps_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rsplot line caps pipeline"),
-            layout: Some(&marker_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &caps_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &caps_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(SHADER_PREMULTIPLIED_BLEND),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
         // Fill pipeline: its own layout (fill params at 0, the shared points at
         // 1, the baseline at 2). Two data-space triangles per segment.
         let fill_bind_group_layout =
@@ -730,7 +678,6 @@ impl CurvePipeline {
         Self {
             pipeline,
             marker_pipeline,
-            caps_pipeline,
             fill_pipeline,
             errorbar_pipeline,
             bind_group_layout,
@@ -777,10 +724,6 @@ pub struct GpuCurve {
     /// Marker params + bind group (shares the points buffer at binding 1).
     marker_params: wgpu::Buffer,
     marker_bind_group: wgpu::BindGroup,
-    /// Round joins/caps params + bind group (shares the points + per-vertex
-    /// color buffers; an AA disc of the line width at every vertex).
-    caps_params: wgpu::Buffer,
-    caps_bind_group: wgpu::BindGroup,
     /// Whether to draw the fill band between the curve and its baseline.
     fill: bool,
     /// Per-vertex baseline y (binding 2 of the fill layout); holds `count`
@@ -840,23 +783,56 @@ pub struct GpuCurve {
     /// for, or `None` when the buffer currently holds the full source. Lets
     /// [`Self::ensure_decimated`] skip work when the view is unchanged.
     decimate_key: Option<(u64, u64, u32)>,
+    /// Fill baseline and error-bar sources, kept so the vertices can be
+    /// re-packed when the active [`Self::offset`] changes.
+    src_baseline: Baseline,
+    src_x_error: Option<ErrorBars>,
+    src_y_error: Option<ErrorBars>,
+    /// The data minimum (f64) every vertex is stored relative to (silx
+    /// `offset`); fixed per upload.
+    origin: DataOffset,
+    /// The origin in effect: [`Self::origin`] with log axes zeroed (the shader
+    /// takes `log10` of the raw coordinate). The ortho matrix is composed with
+    /// this, so buffer vertices and matrix always agree.
+    offset: DataOffset,
+    /// The `axis_log` the buffers were last packed for.
+    axis_log: [f32; 2],
 }
 
 /// The `(ortho, axis_log, viewport_px)` a curve's dash arc length was last
 /// computed for; an unchanged value means the arc length can be reused.
-type ArclenKey = ([[f32; 4]; 4], [f32; 2], [f32; 2]);
+type ArclenKey = (OrthoMatrix, [f32; 2], [f32; 2]);
 
 /// Whether `xs` is monotonically non-decreasing.
 fn is_monotonic(xs: &[f64]) -> bool {
     xs.windows(2).all(|w| w[0] <= w[1])
 }
 
-/// Pack equal-length f64 x/y into the `[f32; 2]` positions the shader reads.
-fn pack(x: &[f64], y: &[f64]) -> Vec<[f32; 2]> {
+/// Pack equal-length f64 x/y into the `[f32; 2]` positions the shader reads,
+/// relative to `offset`.
+fn pack(x: &[f64], y: &[f64], offset: DataOffset) -> Vec<[f32; 2]> {
     x.iter()
         .zip(y)
-        .map(|(&x, &y)| [x as f32, y as f32])
+        .map(|(&x, &y)| offset.relative(x, y))
         .collect()
+}
+
+/// The f64 origin a curve's vertices are stored against: the data minimum
+/// including error bars, as silx `GLPlotCurve.py:1194-1204` (`xMin`, `yMin`).
+fn data_origin(
+    x: &[f64],
+    y: &[f64],
+    x_error: Option<&ErrorBars>,
+    y_error: Option<&ErrorBars>,
+) -> DataOffset {
+    let min_of = |v: &[f64], err: Option<&ErrorBars>| {
+        v.iter()
+            .enumerate()
+            .map(|(i, &c)| err.map_or(c, |e| c - e.magnitudes(i).0))
+            .filter(|c| c.is_finite())
+            .fold(f64::INFINITY, f64::min)
+    };
+    DataOffset::new(min_of(x, x_error), min_of(y, y_error))
 }
 
 /// Encode an sRGB `Color32` as the premultiplied RGBA the curve shaders write
@@ -891,21 +867,20 @@ fn pack_colors(colors: &[Color32], srgb_target: bool) -> Vec<[f32; 4]> {
 /// length matches the geometry the GPU rasterizes. The origin is the data-area
 /// center, but only distances between points are used, so the offset cancels.
 fn project_px(
-    x: f64,
-    y: f64,
+    point: [f32; 2],
     ortho: &[[f32; 4]; 4],
     axis_log: [f32; 2],
     half_vp: [f32; 2],
 ) -> [f32; 2] {
     let sx = if axis_log[0] > 0.5 {
-        (x as f32).ln() * INV_LN10
+        point[0].ln() * INV_LN10
     } else {
-        x as f32
+        point[0]
     };
     let sy = if axis_log[1] > 0.5 {
-        (y as f32).ln() * INV_LN10
+        point[1].ln() * INV_LN10
     } else {
-        y as f32
+        point[1]
     };
     let cx = ortho[0][0] * sx + ortho[1][0] * sy + ortho[3][0];
     let cy = ortho[0][1] * sx + ortho[1][1] * sy + ortho[3][1];
@@ -920,16 +895,18 @@ fn project_px(
 fn cumulative_arclen(
     x: &[f64],
     y: &[f64],
-    ortho: &[[f32; 4]; 4],
+    offset: DataOffset,
+    ortho: &OrthoMatrix,
     axis_log: [f32; 2],
     viewport_px: [f32; 2],
 ) -> Vec<f32> {
+    let ortho = offset.compose(ortho);
     let half_vp = [viewport_px[0] * 0.5, viewport_px[1] * 0.5];
     let mut out = Vec::with_capacity(x.len());
     let mut acc = 0.0f32;
     let mut prev: Option<[f32; 2]> = None;
     for (&px, &py) in x.iter().zip(y) {
-        let p = project_px(px, py, ortho, axis_log, half_vp);
+        let p = project_px(offset.relative(px, py), &ortho, axis_log, half_vp);
         if let Some(q) = prev {
             let (dx, dy) = (p[0] - q[0], p[1] - q[1]);
             acc += (dx * dx + dy * dy).sqrt();
@@ -940,31 +917,45 @@ fn cumulative_arclen(
     out
 }
 
-/// Half the error-bar cap length, in physical pixels (a cap is `2 ×` this wide).
-const ERRORBAR_CAP_HALF_PX: f32 = 3.0;
-/// Error-bar line width, in physical pixels.
-const ERRORBAR_WIDTH_PX: f32 = 1.0;
+/// Error-bar line width, in points (silx `GLLines2D` default `width=1`).
+const ERRORBAR_WIDTH_PT: f32 = 1.0;
+/// Error-bar cap marker size, in points (silx `Points2D` default `size=7`).
+const ERRORBAR_CAP_SIZE_PT: f32 = 7.0;
+
+/// Framebuffer pixels per silx point: `1 / 72 * dpi`, dpi = 96 * pixels_per_point.
+fn points_to_device_px(points: f32, pixels_per_point: f32) -> f32 {
+    points_to_px(points) * pixels_per_point
+}
+
+/// Half length of an error-bar cap in framebuffer pixels: silx draws the cap as
+/// a V_LINE/H_LINE marker, whose size rounds to the nearest odd integer
+/// (GLPlotCurve.py:906).
+fn errorbar_cap_half_px(pixels_per_point: f32) -> f32 {
+    let size = points_to_device_px(ERRORBAR_CAP_SIZE_PT, pixels_per_point);
+    ((size / 2.0).floor() * 2.0 + 1.0) / 2.0
+}
 
 /// Build the error-bar line segments as pairs of vertices, each vertex
-/// `[anchor_x, anchor_y, offset_px_x, offset_px_y]`: the shader maps the data
-/// anchor through the transform and then adds the pixel-space offset, so caps
-/// keep a fixed pixel size at any zoom. Each point contributes a bar plus two
+/// `[anchor_x, anchor_y, cap_x, cap_y]`: the shader maps the data anchor through
+/// the transform and then adds `cap * cap_half_px`, so caps keep a fixed pixel
+/// size at any zoom. `cap` is a unit direction (-1, 0 or 1). Each point contributes a bar plus two
 /// end caps per active error axis. The result is transform-independent, so it is
-/// built once at upload, not per frame.
+/// built once at upload, not per frame. Anchors are relative to `offset`.
 fn build_errorbar_segments(
     x: &[f64],
     y: &[f64],
     x_error: Option<&ErrorBars>,
     y_error: Option<&ErrorBars>,
+    offset: DataOffset,
 ) -> Vec<[f32; 4]> {
-    let cap = ERRORBAR_CAP_HALF_PX;
+    let cap = 1.0;
     let mut segs = Vec::new();
     let mut push = |a: [f32; 4], b: [f32; 4]| {
         segs.push(a);
         segs.push(b);
     };
     for i in 0..x.len() {
-        let (xi, yi) = (x[i] as f32, y[i] as f32);
+        let [xi, yi] = offset.relative(x[i], y[i]);
         if let Some(e) = y_error {
             let (lo, hi) = e.bounds(i);
             let (bot, top) = (yi - lo, yi + hi);
@@ -985,6 +976,34 @@ fn build_errorbar_segments(
     segs
 }
 
+/// The vertex data a curve uploads, all relative to one [`DataOffset`].
+struct Geometry {
+    positions: Vec<[f32; 2]>,
+    /// Fill baseline y per vertex; empty unless filled.
+    baseline: Vec<f32>,
+    segs: Vec<[f32; 4]>,
+}
+
+fn build_geometry(
+    x: &[f64],
+    y: &[f64],
+    fill: bool,
+    baseline: &Baseline,
+    x_error: Option<&ErrorBars>,
+    y_error: Option<&ErrorBars>,
+    offset: DataOffset,
+) -> Geometry {
+    Geometry {
+        positions: pack(x, y, offset),
+        baseline: if fill {
+            baseline.values(x.len(), offset.y)
+        } else {
+            Vec::new()
+        },
+        segs: build_errorbar_segments(x, y, x_error, y_error, offset),
+    }
+}
+
 impl GpuCurve {
     /// Upload `curve`'s vertices and build its params + bind group.
     pub fn new(
@@ -993,7 +1012,22 @@ impl GpuCurve {
         pipeline: &CurvePipeline,
         curve: &CurveData,
     ) -> Self {
-        let positions = pack(&curve.x, &curve.y);
+        let origin = data_origin(
+            &curve.x,
+            &curve.y,
+            curve.x_error.as_ref(),
+            curve.y_error.as_ref(),
+        );
+        let geometry = build_geometry(
+            &curve.x,
+            &curve.y,
+            curve.fill,
+            &curve.baseline,
+            curve.x_error.as_ref(),
+            curve.y_error.as_ref(),
+            origin,
+        );
+        let positions = geometry.positions;
 
         // max(1) keeps a zero-point curve from creating a zero-size buffer (also
         // satisfies the storage binding's nonzero min size); the draw is still
@@ -1031,7 +1065,7 @@ impl GpuCurve {
         // never decimate, so `count == capacity`) when the curve is dashed at
         // creation, else a 1-element placeholder. Filled per-frame by
         // `ensure_arclen` once the transform is known.
-        let dashed = curve.line_style.dash_spec(curve.width).is_some();
+        let dashed = curve.line_style.is_dashed();
         let arclen_capacity = if dashed { capacity } else { 0 };
         let arclen = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rsplot curve arclen"),
@@ -1099,34 +1133,6 @@ impl GpuCurve {
             ],
         });
 
-        // Round joins/caps params + bind group: reuses the marker layout,
-        // sharing the points buffer (binding 1) and the per-vertex color buffer
-        // (binding 2, so a join takes its own vertex's color).
-        let caps_params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rsplot line caps params"),
-            size: std::mem::size_of::<MarkerParams>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let caps_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rsplot line caps bg"),
-            layout: &pipeline.marker_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: caps_params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: points.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: vcolors.as_entire_binding(),
-                },
-            ],
-        });
-
         // Baseline buffer for fill. Sized to `capacity` (filled curves never
         // decimate, so `count == capacity`) when the curve is filled at
         // creation, else a 1-element placeholder.
@@ -1137,11 +1143,8 @@ impl GpuCurve {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        if curve.fill {
-            let base = curve.baseline.values(curve.x.len());
-            if !base.is_empty() {
-                queue.write_buffer(&baseline_buf, 0, bytemuck::cast_slice(&base));
-            }
+        if !geometry.baseline.is_empty() {
+            queue.write_buffer(&baseline_buf, 0, bytemuck::cast_slice(&geometry.baseline));
         }
         let fill_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rsplot fill params"),
@@ -1171,12 +1174,7 @@ impl GpuCurve {
         // Error-bar segment buffer. Built from the active x/y errors; sized to
         // the built entry count (error-barred curves are not decimated by their
         // segment buffer) or a 1-element placeholder when there are no errors.
-        let segs = build_errorbar_segments(
-            &curve.x,
-            &curve.y,
-            curve.x_error.as_ref(),
-            curve.y_error.as_ref(),
-        );
+        let segs = geometry.segs;
         let errorbar_capacity = segs.len() as u32;
         let errorbar_count = (segs.len() / 2) as u32;
         let errorbar_segs = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1227,8 +1225,6 @@ impl GpuCurve {
             arclen_key: None,
             marker_params,
             marker_bind_group,
-            caps_params,
-            caps_bind_group,
             fill: curve.fill,
             baseline_buf,
             baseline_capacity,
@@ -1252,9 +1248,15 @@ impl GpuCurve {
             src_x: curve.x.clone(),
             src_y: curve.y.clone(),
             decimate_key: None,
+            src_baseline: curve.baseline.clone(),
+            src_x_error: curve.x_error.clone(),
+            src_y_error: curve.y_error.clone(),
+            origin,
+            offset: origin,
+            axis_log: [0.0, 0.0],
         };
         // Seed the params blocks; the per-frame transform/viewport overwrite them.
-        gpu.write_uniforms(queue, IDENTITY, [0.0, 0.0], [1.0, 1.0]);
+        gpu.write_uniforms(queue, IDENTITY, [0.0, 0.0], [1.0, 1.0], 1.0);
         gpu
     }
 
@@ -1285,9 +1287,7 @@ impl GpuCurve {
         }
         // A dashed curve needs an arc-length entry per vertex; if it became
         // dashed (or grew past the buffer), force a fresh allocation.
-        if curve.line_style.dash_spec(curve.width).is_some()
-            && curve.x.len() as u32 > self.arclen_capacity
-        {
+        if curve.line_style.is_dashed() && curve.x.len() as u32 > self.arclen_capacity {
             return false;
         }
         // A filled curve needs a baseline entry per vertex; if it became filled
@@ -1313,16 +1313,34 @@ impl GpuCurve {
         if let Some(e) = &curve.y_error {
             e.check_len(curve.y.len());
         }
-        let segs = build_errorbar_segments(
+        let origin = data_origin(
             &curve.x,
             &curve.y,
             curve.x_error.as_ref(),
             curve.y_error.as_ref(),
         );
+        let offset = origin.for_axes(self.axis_log);
+        let Geometry {
+            positions,
+            baseline,
+            segs,
+        } = build_geometry(
+            &curve.x,
+            &curve.y,
+            curve.fill,
+            &curve.baseline,
+            curve.x_error.as_ref(),
+            curve.y_error.as_ref(),
+            offset,
+        );
         if segs.len() as u32 > self.errorbar_capacity {
             return false;
         }
-        let positions = pack(&curve.x, &curve.y);
+        self.origin = origin;
+        self.offset = offset;
+        self.src_baseline = curve.baseline.clone();
+        self.src_x_error = curve.x_error.clone();
+        self.src_y_error = curve.y_error.clone();
         if !positions.is_empty() {
             queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&positions));
         }
@@ -1335,11 +1353,8 @@ impl GpuCurve {
             }
         }
         self.fill = curve.fill;
-        if curve.fill {
-            let base = curve.baseline.values(curve.x.len());
-            if !base.is_empty() {
-                queue.write_buffer(&self.baseline_buf, 0, bytemuck::cast_slice(&base));
-            }
+        if !baseline.is_empty() {
+            queue.write_buffer(&self.baseline_buf, 0, bytemuck::cast_slice(&baseline));
         }
         self.errorbar_count = (segs.len() / 2) as u32;
         if !segs.is_empty() {
@@ -1361,6 +1376,39 @@ impl GpuCurve {
         self.decimate_key = None;
         self.arclen_key = None;
         true
+    }
+
+    /// Re-pack every vertex buffer when the active offset changes with
+    /// `axis_log` (log axes use a zero origin). Must run each frame before
+    /// [`Self::ensure_decimated`] and [`Self::write_uniforms`].
+    pub(crate) fn sync_axis_log(&mut self, queue: &wgpu::Queue, axis_log: [f32; 2]) {
+        self.axis_log = axis_log;
+        let offset = self.origin.for_axes(axis_log);
+        if offset == self.offset {
+            return;
+        }
+        self.offset = offset;
+        let g = build_geometry(
+            &self.src_x,
+            &self.src_y,
+            self.fill,
+            &self.src_baseline,
+            self.src_x_error.as_ref(),
+            self.src_y_error.as_ref(),
+            offset,
+        );
+        if !g.positions.is_empty() {
+            queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&g.positions));
+        }
+        if !g.baseline.is_empty() {
+            queue.write_buffer(&self.baseline_buf, 0, bytemuck::cast_slice(&g.baseline));
+        }
+        if !g.segs.is_empty() {
+            queue.write_buffer(&self.errorbar_segs, 0, bytemuck::cast_slice(&g.segs));
+        }
+        self.count = self.full_count;
+        self.decimate_key = None;
+        self.arclen_key = None;
     }
 
     /// Ensure the buffer holds the right vertices for the current view: a
@@ -1390,7 +1438,7 @@ impl GpuCurve {
         let beneficial = self.symbol.is_none()
             && !self.vertex_color
             && !self.fill
-            && self.line_style.dash_spec(self.width).is_none()
+            && !self.line_style.is_dashed()
             && self.monotonic_x
             && columns > 0
             && self.full_count as u64 > 2 * bins as u64 + 2;
@@ -1398,7 +1446,7 @@ impl GpuCurve {
         if !beneficial {
             // Restore the full source if a previous view had decimated it.
             if self.decimate_key.is_some() {
-                let positions = pack(&self.src_x, &self.src_y);
+                let positions = pack(&self.src_x, &self.src_y, self.offset);
                 if !positions.is_empty() {
                     queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&positions));
                 }
@@ -1414,7 +1462,7 @@ impl GpuCurve {
         }
 
         let (dx, dy) = min_max_decimate(&self.src_x, &self.src_y, x_min, x_max, bins);
-        let positions = pack(&dx, &dy);
+        let positions = pack(&dx, &dy, self.offset);
         if !positions.is_empty() {
             queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&positions));
         }
@@ -1430,11 +1478,11 @@ impl GpuCurve {
     pub(crate) fn ensure_arclen(
         &mut self,
         queue: &wgpu::Queue,
-        ortho: [[f32; 4]; 4],
+        ortho: OrthoMatrix,
         axis_log: [f32; 2],
         viewport_px: [f32; 2],
     ) {
-        if self.line_style.dash_spec(self.width).is_none() {
+        if !self.line_style.is_dashed() {
             return; // solid line: arc length is never sampled
         }
         let key = (ortho, axis_log, viewport_px);
@@ -1442,7 +1490,14 @@ impl GpuCurve {
             return; // view unchanged since the last computation
         }
         // Dashed curves never decimate, so the drawn points are the full source.
-        let lens = cumulative_arclen(&self.src_x, &self.src_y, &ortho, axis_log, viewport_px);
+        let lens = cumulative_arclen(
+            &self.src_x,
+            &self.src_y,
+            self.offset,
+            &ortho,
+            axis_log,
+            viewport_px,
+        );
         if !lens.is_empty() {
             queue.write_buffer(&self.arclen, 0, bytemuck::cast_slice(&lens));
         }
@@ -1457,13 +1512,16 @@ impl GpuCurve {
     pub(crate) fn write_uniforms(
         &self,
         queue: &wgpu::Queue,
-        ortho: [[f32; 4]; 4],
+        ortho: OrthoMatrix,
         axis_log: [f32; 2],
         viewport_px: [f32; 2],
+        pixels_per_point: f32,
     ) {
+        let ortho = self.offset.compose(&ortho);
+        let width_px = points_to_device_px(self.width, pixels_per_point);
         let (dash_cum, dash_offset) = self
             .line_style
-            .dash_spec(self.width)
+            .dash_spec(width_px)
             .unwrap_or(([0.0; 4], 0.0));
         let params = CurveParams {
             ortho,
@@ -1472,7 +1530,7 @@ impl GpuCurve {
             dash_cum,
             axis_log,
             viewport_px,
-            half_width_px: 0.5 * self.width,
+            half_width_px: 0.5 * width_px,
             use_vertex_color: if self.vertex_color { 1.0 } else { 0.0 },
             dash_offset,
             use_gap_color: if self.gap_color.is_some() { 1.0 } else { 0.0 },
@@ -1485,7 +1543,9 @@ impl GpuCurve {
         // odd) via `render_size_px`.
         let render_size = self
             .symbol
-            .map_or(self.marker_size, |s| s.render_size_px(self.marker_size));
+            .map_or(self.marker_size * pixels_per_point, |s| {
+                s.render_size_px(self.marker_size, pixels_per_point)
+            });
         let marker = MarkerParams {
             ortho,
             color: self.color,
@@ -1500,22 +1560,6 @@ impl GpuCurve {
         };
         queue.write_buffer(&self.marker_params, 0, bytemuck::bytes_of(&marker));
 
-        // Round joins/caps params: an AA disc of the line *width* at every
-        // vertex (radius = half the width), the curve color, and the same
-        // per-vertex-color flag so a coloured join takes its vertex's color.
-        // `symbol` is unused by the caps shader.
-        let caps = MarkerParams {
-            ortho,
-            color: self.color,
-            axis_log,
-            viewport_px,
-            half_size_px: 0.5 * self.width,
-            symbol: 0,
-            use_vertex_color: if self.vertex_color { 1.0 } else { 0.0 },
-            _pad: 0.0,
-        };
-        queue.write_buffer(&self.caps_params, 0, bytemuck::bytes_of(&caps));
-
         // Fill params share the transform; the fill takes the curve color.
         let fill = FillParams {
             ortho,
@@ -1525,15 +1569,17 @@ impl GpuCurve {
         };
         queue.write_buffer(&self.fill_params, 0, bytemuck::bytes_of(&fill));
 
-        // Error-bar params share the transform; bars take the curve color and
-        // a fixed pixel width.
+        // Error-bar params share the transform; bars are always opaque black
+        // (silx builds `_ErrorBars` without a colour, GLPlotCurve.py:979, 1237)
+        // with a fixed pixel width.
         let errorbar = ErrorBarParams {
             ortho,
-            color: self.color,
+            color: [0.0, 0.0, 0.0, 1.0],
             axis_log,
             viewport_px,
-            half_width_px: 0.5 * ERRORBAR_WIDTH_PX,
-            _pad: [0.0; 3],
+            half_width_px: 0.5 * points_to_device_px(ERRORBAR_WIDTH_PT, pixels_per_point),
+            cap_half_px: errorbar_cap_half_px(pixels_per_point),
+            _pad: [0.0; 2],
         };
         queue.write_buffer(&self.errorbar_params, 0, bytemuck::bytes_of(&errorbar));
     }
@@ -1588,31 +1634,6 @@ impl GpuCurve {
         render_pass.draw(0..vertices, 0..1);
     }
 
-    /// Draw round joins/caps: an AA disc of the line width at every vertex, so a
-    /// sharp turn has no wedge gap (round join) and the two ends are rounded
-    /// (round cap), matching silx's pygfx `LineMaterial` default. Drawn with the
-    /// line (under markers). A no-op below two points, for a zero-width line, or
-    /// for a non-solid line: a dashed line is intentionally broken, so a disc at
-    /// every vertex would fill its gaps — dashes keep butt ends.
-    pub(crate) fn draw_caps(
-        &self,
-        render_pass: &mut wgpu::RenderPass<'_>,
-        pipeline: &CurvePipeline,
-    ) {
-        if self.count < 2
-            || self.width <= 0.0
-            || !self.line_style.draws_line()
-            || self.line_style.dash_spec(self.width).is_some()
-        {
-            return;
-        }
-        // One disc quad (6 vertices) per point.
-        let vertices = 6 * self.count;
-        render_pass.set_pipeline(&pipeline.caps_pipeline);
-        render_pass.set_bind_group(0, &self.caps_bind_group, &[]);
-        render_pass.draw(0..vertices, 0..1);
-    }
-
     /// Draw a marker at each point, if this curve has a symbol. A no-op when no
     /// symbol is set or there are no points.
     pub(crate) fn draw_markers(
@@ -1648,7 +1669,8 @@ mod tests {
 
     #[test]
     fn decimation_keeps_sub_pixel_strokes() {
-        // silx draws every vertex, so a dense curve is a pile of strokes at
+        // With the opt-in decimation on (off by default). silx draws every
+        // vertex, so a dense curve is a pile of strokes at
         // different sub-pixel x. One min/max stroke per pixel column leaves
         // gaps between them; the bins must be finer than a pixel.
         assert!(decimation_bins(480) > 480);
@@ -1656,7 +1678,7 @@ mod tests {
 
     #[test]
     fn curve_edge_fragment_blends_to_linear_coverage() {
-        // curve.wgsl / linecaps.wgsl emit `color * aa` (premultiplied). A
+        // curve.wgsl emits `color * aa` (premultiplied). A
         // half-covered white pixel over black must come out 0.5, not 0.25
         // (silx GL blends source-over with premultiplied coverage).
         let out = blend_channel(SHADER_PREMULTIPLIED_BLEND, 1.0 * 0.5, 0.5, 0.0);
@@ -1783,21 +1805,27 @@ mod tests {
 
     #[test]
     fn dash_spec_boundaries_and_period() {
-        // Dashed at width 1: on=5, off=4 -> cumulative [5, 9, 9, 9], period 9.
+        // Dashed at unit 1: silx (3.7, 1.6, 3.7, 1.6) -> cumulative [3.7, 5.3, 9.0, 10.6].
         let (cum, off) = LineStyle::Dashed.dash_spec(1.0).expect("dashed");
-        assert_eq!(cum, [5.0, 9.0, 9.0, 9.0]);
+        for (a, b) in cum.iter().zip([3.7, 5.3, 9.0, 10.6]) {
+            assert!((a - b).abs() < 1e-5, "{cum:?}");
+        }
         assert_eq!(off, 0.0);
 
-        // Dash-dot at width 1: dash 6, gap 3, dot 1.5, gap 3.
+        // Dash-dot: silx (6.4, 1.6, 1, 1.6).
         let (cum, _) = LineStyle::DashDot.dash_spec(1.0).expect("dashdot");
-        assert_eq!(cum, [6.0, 9.0, 10.5, 13.5]);
+        for (a, b) in cum.iter().zip([6.4, 8.0, 9.0, 10.6]) {
+            assert!((a - b).abs() < 1e-5, "{cum:?}");
+        }
     }
 
     #[test]
     fn dash_spec_scales_with_width() {
-        // Predefined patterns scale with max(width, 1): width 2 doubles them.
+        // Patterns scale with the unit (no minimum): unit 2 doubles them.
         let (cum, _) = LineStyle::Dashed.dash_spec(2.0).expect("dashed");
-        assert_eq!(cum, [10.0, 18.0, 18.0, 18.0]);
+        for (a, b) in cum.iter().zip([7.4, 10.6, 18.0, 21.2]) {
+            assert!((a - b).abs() < 1e-4, "{cum:?}");
+        }
     }
 
     #[test]
@@ -1806,9 +1834,10 @@ mod tests {
             offset: 2.0,
             pattern: vec![3.0, 1.0],
         };
-        let (cum, off) = style.dash_spec(1.0).expect("custom");
-        assert_eq!(cum, [3.0, 4.0, 4.0, 4.0]);
-        assert_eq!(off, 2.0);
+        // A 2-length pattern is doubled, and the offset scales like the lengths.
+        let (cum, off) = style.dash_spec(2.0).expect("custom");
+        assert_eq!(cum, [6.0, 8.0, 14.0, 16.0]);
+        assert_eq!(off, 4.0);
 
         // A degenerate (empty / zero-period) custom pattern is treated as solid.
         let empty = LineStyle::Custom {
@@ -1827,12 +1856,12 @@ mod tests {
         // of `data_to_pixel` distances (the on-screen length the dashes span).
         let area = Rect::from_min_max(pos2(50.0, 30.0), pos2(450.0, 230.0));
         let t = Transform::with_axes(Axis::linear(-2.0, 6.0), Axis::linear(1.0, 9.0), area);
-        let ortho = t.ortho_matrix();
+        let ortho = t.ortho_matrix_f64();
         let viewport = [area.width(), area.height()];
 
         let x = vec![-2.0, 0.0, 3.0, 6.0];
         let y = vec![1.0, 4.0, 2.0, 9.0];
-        let lens = cumulative_arclen(&x, &y, &ortho, [0.0, 0.0], viewport);
+        let lens = cumulative_arclen(&x, &y, DataOffset::default(), &ortho, [0.0, 0.0], viewport);
         assert_eq!(lens.len(), 4);
         assert_eq!(lens[0], 0.0);
         assert!(lens.windows(2).all(|w| w[1] >= w[0]), "non-decreasing");
@@ -1863,9 +1892,9 @@ mod tests {
 
     #[test]
     fn baseline_values_broadcasts_scalar_and_passes_through_per_point() {
-        assert_eq!(Baseline::Scalar(3.0).values(3), vec![3.0, 3.0, 3.0]);
+        assert_eq!(Baseline::Scalar(3.0).values(3, 0.0), vec![3.0, 3.0, 3.0]);
         assert_eq!(
-            Baseline::PerPoint(vec![1.0, 2.0, 3.0]).values(3),
+            Baseline::PerPoint(vec![1.0, 2.0, 3.0]).values(3, 0.0),
             vec![1.0, 2.0, 3.0]
         );
     }
@@ -1926,8 +1955,14 @@ mod tests {
     fn build_errorbar_segments_y_error_geometry() {
         // One point at (2, 5) with a symmetric y error of 1.0 yields a vertical
         // bar (4 -> 6) plus a horizontal cap at each end (offset +/- cap px in x).
-        let cap = ERRORBAR_CAP_HALF_PX;
-        let segs = build_errorbar_segments(&[2.0], &[5.0], None, Some(&ErrorBars::Symmetric(1.0)));
+        let cap = 1.0;
+        let segs = build_errorbar_segments(
+            &[2.0],
+            &[5.0],
+            None,
+            Some(&ErrorBars::Symmetric(1.0)),
+            DataOffset::default(),
+        );
         assert_eq!(
             segs,
             vec![
@@ -1946,7 +1981,7 @@ mod tests {
         // One point at (2, 5) with an asymmetric x error (lower 1, upper 2)
         // yields a horizontal bar (1 -> 4) plus a vertical cap at each end
         // (offset +/- cap px in y).
-        let cap = ERRORBAR_CAP_HALF_PX;
+        let cap = 1.0;
         let segs = build_errorbar_segments(
             &[2.0],
             &[5.0],
@@ -1955,6 +1990,7 @@ mod tests {
                 upper: vec![2.0],
             }),
             None,
+            DataOffset::default(),
         );
         assert_eq!(
             segs,
@@ -1974,9 +2010,15 @@ mod tests {
         let x = vec![0.0, 1.0, 2.0];
         let y = vec![0.0, 1.0, 2.0];
         // No errors -> no segments.
-        assert!(build_errorbar_segments(&x, &y, None, None).is_empty());
+        assert!(build_errorbar_segments(&x, &y, None, None, DataOffset::default()).is_empty());
         // One axis -> 3 segments (6 entries) per point.
-        let one = build_errorbar_segments(&x, &y, None, Some(&ErrorBars::Symmetric(1.0)));
+        let one = build_errorbar_segments(
+            &x,
+            &y,
+            None,
+            Some(&ErrorBars::Symmetric(1.0)),
+            DataOffset::default(),
+        );
         assert_eq!(one.len(), 3 * 2 * x.len());
         // Both axes -> 6 segments (12 entries) per point.
         let both = build_errorbar_segments(
@@ -1984,6 +2026,7 @@ mod tests {
             &y,
             Some(&ErrorBars::Symmetric(0.5)),
             Some(&ErrorBars::Symmetric(1.0)),
+            DataOffset::default(),
         );
         assert_eq!(both.len(), 6 * 2 * x.len());
     }

@@ -109,7 +109,8 @@ struct Interaction {
     /// (click / double-click / move), or `None`.
     pointer_event: Option<interaction::PlotPointerEvent>,
 }
-use crate::render::backend_wgpu::{ClearCallback, CurveCallback, ImageCallback};
+use crate::core::plot::BaseEntry;
+use crate::render::backend_wgpu::{ClearCallback, DataCallback};
 use crate::widget::{chrome, interaction};
 
 /// Primary pointer behavior used by [`PlotView`].
@@ -356,12 +357,12 @@ impl<'a> PlotView<'a> {
         // and the right ticks.
         let transform = plot.transform(area);
         let transform_right = plot.transform_y2(area);
-        let ortho_left = transform.ortho_matrix();
+        let ortho_left = transform.ortho_matrix_f64();
         let axis_log_left = axis_log_flags(&transform);
         // Right-axis matrices fall back to the left axis when there is no y2,
         // so a stray right-bound curve still draws against the main axis.
         let (ortho_right, axis_log_right) = match &transform_right {
-            Some(t) => (t.ortho_matrix(), axis_log_flags(t)),
+            Some(t) => (t.ortho_matrix_f64(), axis_log_flags(t)),
             None => (ortho_left, axis_log_left),
         };
         // Per-extra-axis transforms (parallel to plot.extra), reused below for
@@ -376,7 +377,7 @@ impl<'a> PlotView<'a> {
         for t in &extra_transforms {
             match t {
                 Some(t) => {
-                    ortho_extra.push(t.ortho_matrix());
+                    ortho_extra.push(t.ortho_matrix_f64());
                     axis_log_extra.push(axis_log_flags(t));
                 }
                 None => {
@@ -427,42 +428,83 @@ impl<'a> PlotView<'a> {
                 plot.x_time_offset(),
             );
         }
-        painter.add(egui_wgpu::Callback::new_paint_callback(
-            area,
-            ImageCallback {
-                ortho: ortho_left,
-                axis_log: axis_log_left,
-                plot_id: plot.id,
-            },
-        ));
-        // Decimate to per-pixel-column min/max only when the x-axis is linear
-        // (equal data-x bins map to equal pixel columns); on a log x-axis they
-        // do not, so 0 disables it and the full curve is drawn.
-        let decimate_columns = if transform.x.scale == Scale::Linear {
+        // Decimation is opt-in (`Plot::decimate_curves`) and needs a linear
+        // x-axis (equal data-x bins map to equal pixel columns); 0 disables it
+        // and draws every vertex, as silx does.
+        let decimate_columns = if plot.decimate_curves && transform.x.scale == Scale::Linear {
             viewport_px[0].ceil() as u32
         } else {
             0
         };
-        painter.add(egui_wgpu::Callback::new_paint_callback(
-            area,
-            CurveCallback {
-                ortho_left,
-                axis_log_left,
-                ortho_right,
-                axis_log_right,
-                ortho_extra,
-                axis_log_extra,
-                viewport_px,
-                x_window: (transform.x.min, transform.x.max),
-                decimate_columns,
-                plot_id: plot.id,
-            },
-        ));
-
-        // Per-vertex-colored triangle meshes (silx addTriangles) sit in the data
-        // layer: over the wgpu image/curve, under the chrome grid and frame.
-        if !plot.triangles.is_empty() {
-            chrome::draw_triangles(painter, &transform, &plot.triangles);
+        // Base layer (silx `_renderItems(overlay=False)`): images, curves,
+        // triangles and non-overlay shapes/lines in one back-to-front list by
+        // z, then insertion order, all under the frame. Consecutive GPU items
+        // share one callback; painter items between them are emitted in place.
+        let data_callback = |range: std::ops::Range<usize>| {
+            egui_wgpu::Callback::new_paint_callback(
+                area,
+                DataCallback {
+                    range,
+                    ortho_left,
+                    axis_log_left,
+                    ortho_right,
+                    axis_log_right,
+                    ortho_extra: ortho_extra.clone(),
+                    axis_log_extra: axis_log_extra.clone(),
+                    viewport_px,
+                    x_window: (transform.x.min, transform.x.max),
+                    decimate_columns,
+                    plot_id: plot.id,
+                },
+            )
+        };
+        let base = plot.base_draw_list();
+        if plot.gpu_stack.is_empty() {
+            // GPU items uploaded without a backend carry no stacking keys:
+            // draw them all, first.
+            painter.add(data_callback(0..usize::MAX));
+        }
+        let mut gpu_run: Option<std::ops::Range<usize>> = None;
+        for entry in &base {
+            if let BaseEntry::Gpu(slot) = *entry {
+                match &mut gpu_run {
+                    Some(run) => run.end = slot + 1,
+                    None => gpu_run = Some(slot..slot + 1),
+                }
+                continue;
+            }
+            if let Some(run) = gpu_run.take() {
+                painter.add(data_callback(run));
+            }
+            match *entry {
+                BaseEntry::Triangles(i) => {
+                    chrome::draw_triangles(
+                        painter,
+                        &transform,
+                        std::slice::from_ref(&plot.triangles[i]),
+                    );
+                }
+                BaseEntry::Shape(i) => {
+                    chrome::draw_shapes(
+                        painter,
+                        &transform,
+                        std::slice::from_ref(&plot.shapes[i]),
+                        false,
+                    );
+                }
+                BaseEntry::Line(i) => {
+                    chrome::draw_lines(
+                        painter,
+                        &transform,
+                        std::slice::from_ref(&plot.lines()[i]),
+                        false,
+                    );
+                }
+                BaseEntry::Gpu(_) => unreachable!("GPU entries are grouped into runs above"),
+            }
+        }
+        if let Some(run) = gpu_run.take() {
+            painter.add(data_callback(run));
         }
 
         // Chrome (egui), drawn on top of / in the gutters around the data layer.
@@ -481,7 +523,7 @@ impl<'a> PlotView<'a> {
                 plot.x_time_offset(),
             );
             if let Some(t_right) = &transform_right {
-                chrome::draw_y2_ticks(painter, t_right, &style);
+                chrome::draw_y2_ticks(painter, t_right, &style, plot.y_max_ticks);
             }
             // Extra stacked axes: each draws against its own transform at the
             // slot the layout reserved. An axis with no range (no transform) is
@@ -496,6 +538,7 @@ impl<'a> PlotView<'a> {
                         slot.label_x,
                         plot.extra[i].label.as_deref(),
                         &style,
+                        plot.y_max_ticks,
                     );
                 }
             }
@@ -542,38 +585,23 @@ impl<'a> PlotView<'a> {
             );
         }
 
-        // Non-overlay shapes/lines (silx `isOverlay() == False`) belong to the
-        // base data layer: drawn above the grid/chrome but UNDER the overlay
-        // items (ROIs, overlay shapes/lines, markers, crosshair), mirroring
-        // silx's base render vs `_drawOverlays` split (items/shape.py:54-73;
-        // `Line` is also an `_OverlayItem`). Bound to the main (left) axes.
-        if plot.shapes.iter().any(|s| !s.is_overlay) {
-            chrome::draw_shapes(painter, &transform, &plot.shapes, false);
-        }
-        if plot.lines().iter().any(|l| !l.is_overlay) {
-            chrome::draw_lines(painter, &transform, plot.lines(), false);
-        }
-
-        // Regions of interest (per-ROI color/name/selection/width/style/fill,
-        // border, edge handles) over the data layer.
-        if !plot.rois.is_empty() {
-            chrome::draw_rois(painter, &transform, &plot.rois, plot.roi_color, &style);
-        }
-
-        // Overlay shapes/lines (silx `isOverlay() == True`, the default) sit in
-        // the overlay layer on top of the chrome and the base data layer (silx
-        // `_drawOverlays`). Bound to the main (left) axes.
-        if plot.shapes.iter().any(|s| s.is_overlay) {
-            chrome::draw_shapes(painter, &transform, &plot.shapes, true);
-        }
-        if plot.lines().iter().any(|l| l.is_overlay) {
-            chrome::draw_lines(painter, &transform, plot.lines(), true);
-        }
-
-        // Point / line markers over the data layer (silx addMarker).
-        if !plot.markers.is_empty() {
-            chrome::draw_markers(painter, &transform, transform_right.as_ref(), &plot.markers);
-        }
+        // Overlay layer (silx `_renderItems(overlay=True)`): shapes, lines,
+        // markers and ROIs in one back-to-front list by creation order, marker
+        // labels last. Shapes/lines/markers are bound to the main (left) axes
+        // except right-axis markers.
+        chrome::draw_overlay_items(
+            painter,
+            &transform,
+            transform_right.as_ref(),
+            &chrome::OverlayItems {
+                shapes: &plot.shapes,
+                lines: plot.lines(),
+                markers: &plot.markers,
+                rois: &plot.rois,
+            },
+            plot.roi_color,
+            &style,
+        );
 
         // Hover crosshair + coordinate readout over the data area. The X readout
         // honors the X tick mode (numeric, or wall-clock under TimeSeries) so it
@@ -770,12 +798,38 @@ fn draw_selection_polygon(
     }
 
     // Dashed outline (silx linestyle="--").
-    let stroke = Stroke::new(1.5_f32, style.color);
     let mut outline = pix.to_vec();
     if closed && outline.len() >= 2 {
         outline.push(outline[0]);
     }
-    painter.add(egui::Shape::dashed_line(&outline, stroke, 6.0, 4.0));
+    for shape in preview_outline_shapes(&outline, style.color) {
+        painter.add(shape);
+    }
+}
+
+/// The dashed outline silx draws for selection-area and brush previews:
+/// `linestyle="--"`, `linewidth=1` (`PlotInteraction.py:120-130`,
+/// `PlotWidget.addShape` defaults, `:1715-1716`), so the pattern is
+/// [`crate::core::items::LineStyle::Dashed`] at one point of width.
+pub(crate) fn preview_outline_shapes(path: &[Pos2], color: egui::Color32) -> Vec<egui::Shape> {
+    let width = crate::core::items::points_to_px(1.0);
+    let stroke = Stroke::new(width, color);
+    let (dashes, gaps, offset) = crate::core::items::LineStyle::Dashed
+        .painter_dashes(width)
+        .expect("Dashed is a dashed style");
+    // silx fills the gaps with white on a dark colour, black on a light one
+    // (`PlotInteraction.py:114-128`, `colors.greyed`), under the dashes.
+    let [r, g, b, _] = color.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+    let gap = if 0.21 * r + 0.72 * g + 0.07 * b < 0.5 {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::BLACK
+    };
+    let mut shapes = vec![egui::Shape::line(path.to_vec(), Stroke::new(width, gap))];
+    shapes.extend(egui::Shape::dashed_line_with_offset(
+        path, stroke, &dashes, &gaps, offset,
+    ));
+    shapes
 }
 
 /// Paint silx's polygon "first_point" close target: an unfilled dashed box of
@@ -1320,7 +1374,7 @@ fn apply_interaction(
 
         if let Some(interaction::DrawEvent::Finished { params, .. }) = &event {
             if let Some(roi) = interaction::roi_from_draw(kind, params) {
-                plot.rois.push(ManagedRoi::new(roi));
+                plot.add_roi(ManagedRoi::new(roi));
                 roi_created = Some(plot.rois.len() - 1);
             }
             // Re-arm a fresh DrawState for the next shape (continuous creation).
@@ -1668,6 +1722,44 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: Option<(f64, f64)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_outline_gap_is_white_on_dark_and_black_on_light() {
+        let path = [egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0)];
+        let gap_of = |c| match &super::preview_outline_shapes(&path, c)[0] {
+            egui::Shape::Path(p) => match &p.stroke.color {
+                egui::epaint::ColorMode::Solid(c) => *c,
+                m => panic!("{m:?}"),
+            },
+            s => panic!("{s:?}"),
+        };
+        assert_eq!(gap_of(egui::Color32::RED), egui::Color32::WHITE);
+        assert_eq!(gap_of(egui::Color32::YELLOW), egui::Color32::BLACK);
+    }
+
+    #[test]
+    fn preview_outline_is_silx_dashed_at_one_point_width() {
+        use crate::core::items::points_to_px;
+        let path = [egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0)];
+        let shapes = super::preview_outline_shapes(&path, egui::Color32::RED);
+        let shapes = &shapes[1..]; // [0] is the gap-colour underlay
+        let u = points_to_px(1.0);
+        let egui::Shape::LineSegment { points, stroke } = &shapes[0] else {
+            panic!("first dash: {:?}", shapes[0]);
+        };
+        assert!((stroke.width - u).abs() < 1e-4, "width {}", stroke.width);
+        let on = points[1].x - points[0].x;
+        assert!((on - 3.7 * u).abs() < 1e-3, "on {on}, want {}", 3.7 * u);
+        let next = match &shapes[1] {
+            egui::Shape::LineSegment { points, .. } => points[0].x,
+            s => panic!("{s:?}"),
+        };
+        assert!(
+            (next - points[1].x - 1.6 * u).abs() < 1e-3,
+            "gap {}",
+            next - points[1].x
+        );
+    }
+
     use super::*;
     use crate::core::plot::Plot;
     use crate::test_util::HeadlessRun;
@@ -1687,6 +1779,48 @@ mod tests {
             captured = Some((resp, area));
         });
         captured.expect("ui ran")
+    }
+
+    /// silx stacks base shapes with images and curves by z, then insertion
+    /// order, all under the frame: a shape added between two GPU items of equal
+    /// z paints between their two GPU callbacks.
+    #[test]
+    fn base_shape_paints_between_gpu_runs() {
+        use crate::core::shape::{DrawSeq, Shape};
+        let blue = egui::Color32::from_rgb(1, 2, 250);
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        // Two GPU items of equal z, added first and third.
+        plot.gpu_stack = vec![DrawSeq::stamped(0), DrawSeq::stamped(2)];
+        plot.add_shape(
+            Shape::rectangle(1.0, 1.0, 5.0, 5.0)
+                .with_color(blue)
+                .with_overlay(false),
+        );
+        // Added between the two GPU items.
+        plot.shapes[0].seq = DrawSeq::stamped(1);
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            PlotView::new().show(ui, &mut plot);
+        });
+        let kinds: Vec<&str> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Callback(_) => Some("gpu"),
+                egui::epaint::Shape::Path(p)
+                    if matches!(&p.stroke.color, egui::epaint::ColorMode::Solid(c) if *c == blue) =>
+                {
+                    Some("shape")
+                }
+                egui::epaint::Shape::LineSegment { stroke, .. } if stroke.color == blue => {
+                    Some("shape")
+                }
+                _ => None,
+            })
+            .collect();
+        // Clear callback, first GPU item, shape, second GPU item.
+        assert_eq!(kinds, vec!["gpu", "gpu", "shape", "gpu"]);
     }
 
     #[test]
@@ -2907,7 +3041,7 @@ mod tests {
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         // A big rect (data x[1,9] y[1,9]) so the body interior is generous and
         // the cursor stays well clear of the corner handles throughout.
-        plot.rois.push(ManagedRoi::new(crate::core::roi::Roi::Rect {
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Rect {
             x: (1.0, 9.0),
             y: (1.0, 9.0),
         }));
@@ -2971,7 +3105,7 @@ mod tests {
         let (mx, my) = r0.transform.pixel_to_data(c);
         let mut marker = Marker::point(mx, my);
         marker.is_draggable = true;
-        plot.markers.push(marker);
+        plot.add_marker(marker);
         plot.marker_handles.push(42);
 
         // Press on the marker, then move >6px so egui starts the drag: the grab
@@ -3031,7 +3165,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.rois.push(ManagedRoi::new(crate::core::roi::Roi::Rect {
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Rect {
             x: (1.0, 9.0),
             y: (1.0, 9.0),
         }));
@@ -3119,11 +3253,10 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.y_inverted = true;
-        plot.rois
-            .push(ManagedRoi::new(crate::core::roi::Roi::Circle {
-                center: (5.0, 5.0),
-                radius: 3.0,
-            }));
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Circle {
+            center: (5.0, 5.0),
+            radius: 3.0,
+        }));
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -3173,7 +3306,7 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.y_inverted = true;
-        plot.rois.push(ManagedRoi::new(crate::core::roi::Roi::Rect {
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Rect {
             x: (2.0, 7.0),
             y: (2.0, 7.0),
         }));
@@ -3219,12 +3352,11 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.y_inverted = true;
-        plot.rois
-            .push(ManagedRoi::new(crate::core::roi::Roi::Ellipse {
-                center: (5.0, 5.0),
-                radii: (3.0, 2.0),
-                orientation: 0.0,
-            }));
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Ellipse {
+            center: (5.0, 5.0),
+            radii: (3.0, 2.0),
+            orientation: 0.0,
+        }));
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 

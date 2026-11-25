@@ -15,6 +15,57 @@ use egui::{Color32, Pos2};
 use crate::core::items::LineStyle;
 use crate::core::transform::Transform;
 
+/// Stacking key of an overlay item (silx `getItemsFromBackToFront`: z, then
+/// insertion order).
+///
+/// `Plot` stamps the insertion order when the item is added
+/// (`Plot::add_shape` and friends), from one counter shared by every kind, so
+/// shapes, lines, markers and ROIs stack in one list. It is stacking identity,
+/// not value: all keys compare equal, so `==` on items ignores it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrawSeq {
+    z: f32,
+    order: u64,
+}
+
+impl DrawSeq {
+    pub(crate) fn stamped(order: u64) -> Self {
+        Self { z: 0.0, order }
+    }
+
+    /// The item's position in insertion order.
+    pub fn order(self) -> u64 {
+        self.order
+    }
+
+    /// The silx z value (draw layer); higher draws later.
+    pub fn z(self) -> f32 {
+        self.z
+    }
+
+    pub(crate) fn with_z(mut self, z: f32) -> Self {
+        self.z = z;
+        self
+    }
+
+    pub(crate) fn set_z(&mut self, z: f32) {
+        self.z = z;
+    }
+
+    /// Back-to-front comparison: z, then insertion order.
+    pub fn cmp_stack(self, other: Self) -> std::cmp::Ordering {
+        self.z
+            .total_cmp(&other.z)
+            .then(self.order.cmp(&other.order))
+    }
+}
+
+impl PartialEq for DrawSeq {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// The geometry a [`Shape`] draws (silx `addShape` `shape`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShapeKind {
@@ -70,6 +121,8 @@ pub struct Shape {
     /// so the default is kept and callers opt into the data layer via
     /// [`Shape::with_overlay`].
     pub is_overlay: bool,
+    /// Stacking order among overlay items (see [`DrawSeq`]).
+    pub(crate) seq: DrawSeq,
 }
 
 impl Shape {
@@ -121,6 +174,7 @@ impl Shape {
             line_width: 1.0,
             gap_color: None,
             is_overlay: true,
+            seq: DrawSeq::default(),
         }
     }
 
@@ -217,6 +271,8 @@ pub struct Line {
     /// Whether the line draws in the overlay pass (silx `Line` is an
     /// `_OverlayItem`; matches [`Shape::is_overlay`], defaulting to `true`).
     pub is_overlay: bool,
+    /// Stacking order among overlay items (see [`DrawSeq`]).
+    pub(crate) seq: DrawSeq,
 }
 
 impl Line {
@@ -233,6 +289,7 @@ impl Line {
             line_width: 1.0,
             gap_color: None,
             is_overlay: true,
+            seq: DrawSeq::default(),
         }
     }
 

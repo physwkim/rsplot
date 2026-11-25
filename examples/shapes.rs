@@ -28,7 +28,7 @@ impl ShapeApp {
         plot.title = Some("shapes (polygon / rectangle / polyline / lines)".to_owned());
 
         // A filled translucent triangle with a solid outline.
-        plot.shapes.push(
+        plot.add_shape(
             Shape::polygon(vec![1.0, 3.0, 2.0], vec![1.0, 1.0, 4.0])
                 .with_fill(true)
                 .with_color(egui::Color32::from_rgba_unmultiplied(120, 180, 255, 80))
@@ -37,7 +37,7 @@ impl ShapeApp {
 
         // A rectangle with a dashed outline whose gaps are filled with a second
         // color (silx gapcolor), unfilled interior.
-        plot.shapes.push(
+        plot.add_shape(
             Shape::rectangle(5.0, 5.0, 9.0, 8.0)
                 .with_color(egui::Color32::from_rgb(255, 200, 80))
                 .with_line_style(LineStyle::Dashed)
@@ -46,19 +46,19 @@ impl ShapeApp {
         );
 
         // An open polyline (no fill, no closing segment).
-        plot.shapes.push(
+        plot.add_shape(
             Shape::polyline(vec![1.0, 2.5, 4.0, 5.5], vec![6.0, 9.0, 6.0, 9.0])
                 .with_color(egui::Color32::from_rgb(120, 255, 180))
                 .with_line_width(1.5),
         );
 
         // A horizontal and a vertical full-span line.
-        plot.shapes.push(
+        plot.add_shape(
             Shape::hlines(vec![2.5])
                 .with_color(egui::Color32::from_rgb(255, 130, 200))
                 .with_line_style(LineStyle::Dotted),
         );
-        plot.shapes.push(
+        plot.add_shape(
             Shape::vlines(vec![7.0])
                 .with_color(egui::Color32::from_rgb(180, 160, 255))
                 .with_line_style(LineStyle::DashDot),

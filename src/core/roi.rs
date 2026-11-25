@@ -9,6 +9,7 @@
 use egui::{Color32, Pos2, Rect};
 
 use crate::core::items::LineStyle;
+use crate::core::shape::DrawSeq;
 use crate::core::transform::Transform;
 
 /// silx `RegionOfInterestManager._color` default (`rgba("red")`).
@@ -1282,6 +1283,8 @@ pub struct ManagedRoi {
     /// [`Self::interaction_mode`] and change it through the validated
     /// [`Self::set_interaction_mode`].
     interaction_mode: Option<RoiInteractionMode>,
+    /// Stacking order among overlay items (see [`DrawSeq`]).
+    pub(crate) seq: DrawSeq,
 }
 
 impl ManagedRoi {
@@ -1302,6 +1305,7 @@ impl ManagedRoi {
             fill: false,
             visible: true,
             interaction_mode,
+            seq: DrawSeq::default(),
         }
     }
 

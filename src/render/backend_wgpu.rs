@@ -18,8 +18,8 @@ use crate::core::backend::{
 };
 use crate::core::marker::Marker;
 use crate::core::plot::{Plot, PlotId};
-use crate::core::shape::{Shape, ShapeKind};
-use crate::core::transform::{Margins, Scale, Transform, YAxis};
+use crate::core::shape::{DrawSeq, Shape, ShapeKind};
+use crate::core::transform::{Margins, OrthoMatrix, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
 use crate::render::gpu_curve::{CurveData, CurvePipeline, GpuCurve, gpu_color};
 use crate::render::gpu_image::{
@@ -36,6 +36,32 @@ pub(crate) struct PlotGpuData {
     bind_group: wgpu::BindGroup,
     images: Vec<GpuImage>,
     curves: Vec<GpuCurve>,
+    /// Draw order over `images` and `curves` (silx stacks every base item in
+    /// one z-ordered list). Rebuilt to "images, then curves" whenever either
+    /// set is replaced; `set_draw_order` interleaves them afterwards.
+    order: Vec<GpuSlot>,
+}
+
+/// One entry of a plot's GPU draw order: an index into `images` or `curves`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GpuSlot {
+    Image(usize),
+    Curve(usize),
+}
+
+impl PlotGpuData {
+    fn reset_order(&mut self) {
+        self.order = (0..self.images.len())
+            .map(GpuSlot::Image)
+            .chain((0..self.curves.len()).map(GpuSlot::Curve))
+            .collect();
+    }
+
+    /// The slots of `range`, clamped to the order's length.
+    fn slots(&self, range: &std::ops::Range<usize>) -> &[GpuSlot] {
+        let end = range.end.min(self.order.len());
+        self.order.get(range.start.min(end)..end).unwrap_or(&[])
+    }
 }
 
 /// GPU resources that persist across frames. Stored as a single type in
@@ -155,6 +181,7 @@ impl WgpuResources {
                     bind_group,
                     images: Vec::new(),
                     curves: Vec::new(),
+                    order: Vec::new(),
                 },
             );
         }
@@ -175,26 +202,25 @@ impl WgpuResources {
     /// differs from the on-screen data area keeps the on-screen dash metric.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_to_rgba(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         target_format: wgpu::TextureFormat,
         plot_id: PlotId,
         size: (u32, u32),
         bg: [f32; 4],
-        ortho_left: [[f32; 4]; 4],
+        ortho_left: OrthoMatrix,
         axis_log_left: [f32; 2],
-        ortho_right: [[f32; 4]; 4],
+        ortho_right: OrthoMatrix,
         axis_log_right: [f32; 2],
-        ortho_extra: &[[[f32; 4]; 4]],
+        ortho_extra: &[OrthoMatrix],
         axis_log_extra: &[[f32; 2]],
     ) -> Result<Vec<u8>, crate::render::save::SaveError> {
         use crate::core::transform::YAxis;
         use crate::render::save::{padded_bytes_per_row, rows_to_rgba8};
 
-        let plot_data = self.plots.get(&plot_id).ok_or_else(|| {
-            crate::render::save::SaveError::Readback("no GPU data for plot_id".into())
-        })?;
+        let no_data = || crate::render::save::SaveError::Readback("no GPU data for plot_id".into());
+        let plot_data = self.plots.get_mut(&plot_id).ok_or_else(no_data)?;
 
         let (w, h) = size;
         let extent = wgpu::Extent3d {
@@ -219,7 +245,7 @@ impl WgpuResources {
         for image in &plot_data.images {
             image.write_uniforms(queue, ortho_left, axis_log_left);
         }
-        for curve in &plot_data.curves {
+        for curve in &mut plot_data.curves {
             let (ortho, axis_log) = match curve.y_axis {
                 YAxis::Left => (ortho_left, axis_log_left),
                 YAxis::Right => (ortho_right, axis_log_right),
@@ -230,8 +256,10 @@ impl WgpuResources {
                     _ => (ortho_left, axis_log_left),
                 },
             };
-            curve.write_uniforms(queue, ortho, axis_log, viewport_px);
+            curve.sync_axis_log(queue, axis_log);
+            curve.write_uniforms(queue, ortho, axis_log, viewport_px, 1.0);
         }
+        let plot_data = self.plots.get(&plot_id).ok_or_else(no_data)?;
 
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -259,11 +287,13 @@ impl WgpuResources {
             });
             // The render pass viewport defaults to the full target; curves
             // draw in order, as on screen.
-            for image in &plot_data.images {
-                image.draw(&mut rp, &self.image_pipeline);
-            }
-            for curve in &plot_data.curves {
-                draw_curve_unit(curve, &mut rp, &self.curve_pipeline);
+            for slot in &plot_data.order {
+                match *slot {
+                    GpuSlot::Image(i) => plot_data.images[i].draw(&mut rp, &self.image_pipeline),
+                    GpuSlot::Curve(i) => {
+                        draw_curve_unit(&plot_data.curves[i], &mut rp, &self.curve_pipeline)
+                    }
+                }
             }
         }
 
@@ -338,6 +368,10 @@ impl BackendItem {
     }
 }
 
+/// silx `Curve._DEFAULT_Z_LAYER` (also histograms and scatters); images,
+/// shapes and markers default to 0.
+const CURVE_DEFAULT_Z: f32 = 1.0;
+
 /// Retained wgpu implementation of the backend-facing API.
 ///
 /// The struct owns the plot model plus the backend item registry. GPU data
@@ -356,6 +390,9 @@ pub struct WgpuBackend {
     /// Draw-order z-value per item. Default `0.0`. Within each GPU item type
     /// (images, curves), items are sorted ascending by z before drawing.
     item_z: HashMap<ItemHandle, f32>,
+    /// Insertion-order stamp per item, from the plot's one counter, so GPU
+    /// items stack against the plot's shapes and lines by insertion order.
+    item_seq: HashMap<ItemHandle, DrawSeq>,
     /// Set when an item mutation invalidated the GPU curve/image set;
     /// [`flush_scene`](Self::flush_scene) rebuilds once per frame. Deferring
     /// the rebuild is what makes a batch of mutations (clearing and re-adding
@@ -382,6 +419,7 @@ impl WgpuBackend {
             last_data_area: None,
             item_visible: HashMap::new(),
             item_z: HashMap::new(),
+            item_seq: HashMap::new(),
             scene_dirty: std::cell::Cell::new(false),
         }
     }
@@ -412,14 +450,19 @@ impl WgpuBackend {
         self.last_data_area = Some(data_area);
     }
 
-    fn alloc_handle(&mut self) -> ItemHandle {
+    /// Allocate a handle with silx's default z for the item kind (`z` is 1 for
+    /// curves, histograms and scatters, 0 for everything else) and stamp its
+    /// insertion order.
+    fn alloc_handle(&mut self, z: f32) -> ItemHandle {
         let handle = self.next_handle;
         self.next_handle = self
             .next_handle
             .checked_add(1)
             .expect("backend item handle overflow");
         self.item_visible.insert(handle, true);
-        self.item_z.insert(handle, 0.0);
+        self.item_z.insert(handle, z);
+        let seq = self.plot.next_draw_seq();
+        self.item_seq.insert(handle, seq);
         handle
     }
 
@@ -445,7 +488,8 @@ impl WgpuBackend {
     }
 
     /// Set the draw-order z-value for an item. Items with a higher z are drawn
-    /// on top within their GPU layer (images above images, curves above curves).
+    /// on top of items with a lower z, whatever their kind; equal z stack by
+    /// insertion order (silx `getItemsFromBackToFront`).
     /// Returns `false` if the handle is unknown.
     pub fn set_item_z(&mut self, handle: ItemHandle, z: f32) -> bool {
         let Some(v) = self.item_z.get_mut(&handle) else {
@@ -455,8 +499,19 @@ impl WgpuBackend {
             return true;
         }
         *v = z;
+        self.sync_plot_items();
         self.scene_dirty.set(true);
         true
+    }
+
+    /// The item's stacking key: its z, then its insertion order.
+    fn stack_key(&self, handle: ItemHandle) -> DrawSeq {
+        let z = self.item_z.get(&handle).copied().unwrap_or(0.0);
+        self.item_seq
+            .get(&handle)
+            .copied()
+            .unwrap_or_default()
+            .with_z(z)
     }
 
     /// Current z-value for an item. Returns `0.0` for unknown handles.
@@ -465,7 +520,7 @@ impl WgpuBackend {
     }
 
     fn visible_items_sorted_by_z(&self) -> Vec<&BackendItem> {
-        let mut items: Vec<(f32, &BackendItem)> = self
+        let mut items: Vec<(DrawSeq, &BackendItem)> = self
             .items
             .iter()
             .filter(|item| {
@@ -474,12 +529,9 @@ impl WgpuBackend {
                     .copied()
                     .unwrap_or(true)
             })
-            .map(|item| {
-                let z = self.item_z.get(&item.handle()).copied().unwrap_or(0.0);
-                (z, item)
-            })
+            .map(|item| (self.stack_key(item.handle()), item))
             .collect();
-        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+        items.sort_by(|a, b| a.0.cmp_stack(b.0));
         items.into_iter().map(|(_, item)| item).collect()
     }
 
@@ -499,8 +551,24 @@ impl WgpuBackend {
                 _ => None,
             })
             .collect();
+        let (mut next_image, mut next_curve) = (0, 0);
+        let order: Vec<GpuSlot> = visible
+            .iter()
+            .filter_map(|item| match item {
+                BackendItem::Image { .. } => {
+                    next_image += 1;
+                    Some(GpuSlot::Image(next_image - 1))
+                }
+                BackendItem::Curve { .. } => {
+                    next_curve += 1;
+                    Some(GpuSlot::Curve(next_curve - 1))
+                }
+                _ => None,
+            })
+            .collect();
         set_images(&self.render_state, self.plot.id, &images);
         set_curves(&self.render_state, self.plot.id, &curves);
+        set_draw_order(&self.render_state, self.plot.id, &order);
     }
 
     fn sync_plot_items(&mut self) {
@@ -515,33 +583,31 @@ impl WgpuBackend {
         let mut marker_handles: Vec<ItemHandle> = Vec::new();
         let mut colormap = None;
 
-        let mut items_with_z: Vec<(f32, &BackendItem)> = self
-            .items
-            .iter()
-            .filter(|item| {
-                self.item_visible
-                    .get(&item.handle())
-                    .copied()
-                    .unwrap_or(true)
-            })
-            .map(|item| {
-                let z = self.item_z.get(&item.handle()).copied().unwrap_or(0.0);
-                (z, item)
-            })
-            .collect();
-        items_with_z.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, item) in &items_with_z {
+        let visible = self.visible_items_sorted_by_z();
+        let mut triangle_stack: Vec<DrawSeq> = Vec::new();
+        let mut gpu_stack: Vec<DrawSeq> = Vec::new();
+        for item in &visible {
+            let key = self.stack_key(item.handle());
             match item {
-                BackendItem::Triangles { data, .. } => triangles.push(data.clone()),
-                BackendItem::Shape { data, .. } => shapes.push(data.clone()),
+                BackendItem::Triangles { data, .. } => {
+                    triangles.push(data.clone());
+                    triangle_stack.push(key);
+                }
+                BackendItem::Shape { data, .. } => {
+                    let mut data = data.clone();
+                    data.seq.set_z(key.z());
+                    shapes.push(data);
+                }
                 BackendItem::Marker { handle, data } => {
-                    markers.push(data.clone());
+                    let mut data = data.clone();
+                    data.seq.set_z(key.z());
+                    markers.push(data);
                     marker_handles.push(*handle);
                 }
-                _ => {}
+                BackendItem::Image { .. } | BackendItem::Curve { .. } => gpu_stack.push(key),
             }
         }
-        for (_, item) in items_with_z.iter().rev() {
+        for item in visible.iter().rev() {
             if let BackendItem::Image { data, .. } = item
                 && let Some(cm) = data.colormap()
             {
@@ -551,9 +617,10 @@ impl WgpuBackend {
         }
 
         self.plot.triangles = triangles;
-        self.plot.shapes = shapes;
-        self.plot.markers = markers;
-        self.plot.marker_handles = marker_handles;
+        self.plot.triangle_stack = triangle_stack;
+        self.plot.gpu_stack = gpu_stack;
+        self.plot
+            .set_overlay_mirror(shapes, markers, marker_handles);
         self.plot.colormap = colormap;
     }
 
@@ -614,7 +681,8 @@ impl WgpuBackend {
     /// back to the owning `BackendItem::Marker` so subsequent syncs stay
     /// consistent. Markers are painter-drawn from `plot.markers`, not part of the
     /// GPU item set, so only `sync_plot_items` is needed (no `sync_gpu_items`).
-    pub fn update_marker(&mut self, handle: ItemHandle, marker: Marker) -> bool {
+    pub fn update_marker(&mut self, handle: ItemHandle, mut marker: Marker) -> bool {
+        marker.seq = self.stack_key(handle);
         let Some(item) = self
             .items
             .iter_mut()
@@ -646,6 +714,7 @@ impl WgpuBackend {
         self.items.clear();
         self.item_visible.clear();
         self.item_z.clear();
+        self.item_seq.clear();
         self.sync_plot_items();
         self.scene_dirty.set(true);
     }
@@ -655,17 +724,18 @@ impl Backend for WgpuBackend {
     type SaveError = crate::render::save::SaveError;
 
     fn add_curve(&mut self, curve: CurveSpec<'_>) -> ItemHandle {
-        let handle = self.alloc_handle();
+        let handle = self.alloc_handle(CURVE_DEFAULT_Z);
         self.items.push(BackendItem::Curve {
             handle,
             data: curve_data_from_spec(curve),
         });
+        self.sync_plot_items();
         self.scene_dirty.set(true);
         handle
     }
 
     fn add_image(&mut self, image: ImageSpec<'_>) -> ItemHandle {
-        let handle = self.alloc_handle();
+        let handle = self.alloc_handle(0.0);
         self.items.push(BackendItem::Image {
             handle,
             data: image_data_from_spec(image),
@@ -676,7 +746,7 @@ impl Backend for WgpuBackend {
     }
 
     fn add_triangles(&mut self, tris: TriangleSpec<'_>) -> ItemHandle {
-        let handle = self.alloc_handle();
+        let handle = self.alloc_handle(0.0);
         self.items.push(BackendItem::Triangles {
             handle,
             data: triangles_from_spec(tris),
@@ -686,21 +756,19 @@ impl Backend for WgpuBackend {
     }
 
     fn add_shape(&mut self, shape: ShapeSpec<'_>) -> ItemHandle {
-        let handle = self.alloc_handle();
-        self.items.push(BackendItem::Shape {
-            handle,
-            data: shape_from_spec(shape),
-        });
+        let handle = self.alloc_handle(0.0);
+        let mut data = shape_from_spec(shape);
+        data.seq = self.stack_key(handle);
+        self.items.push(BackendItem::Shape { handle, data });
         self.sync_plot_items();
         handle
     }
 
     fn add_marker(&mut self, marker: MarkerSpec<'_>) -> ItemHandle {
-        let handle = self.alloc_handle();
-        self.items.push(BackendItem::Marker {
-            handle,
-            data: marker_from_spec(marker),
-        });
+        let handle = self.alloc_handle(0.0);
+        let mut data = marker_from_spec(marker);
+        data.seq = self.stack_key(handle);
+        self.items.push(BackendItem::Marker { handle, data });
         self.sync_plot_items();
         handle
     }
@@ -712,6 +780,7 @@ impl Backend for WgpuBackend {
         if removed {
             self.item_visible.remove(&item);
             self.item_z.remove(&item);
+            self.item_seq.remove(&item);
             self.sync_plot_items();
             self.scene_dirty.set(true);
         }
@@ -1009,11 +1078,10 @@ fn shape_from_spec(spec: ShapeSpec<'_>) -> Shape {
 fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
     let mut marker = match (spec.x, spec.y) {
         (Some(x), Some(y)) => {
-            let mut marker = Marker::point(x, y).with_symbol_size(spec.symbol_size);
-            if let Some(symbol) = spec.symbol {
-                marker = marker.with_symbol(symbol);
-            }
-            marker
+            // `None` is silx's `symbol=""`: a point drawn as its text only.
+            Marker::point(x, y)
+                .with_symbol(spec.symbol)
+                .with_symbol_size(spec.symbol_size)
         }
         (Some(x), None) => Marker::vline(x),
         (None, Some(y)) => Marker::hline(y),
@@ -1239,6 +1307,7 @@ pub fn set_images(render_state: &RenderState, plot_id: PlotId, images: &[ImageDa
         .collect();
     let plot_data = res.get_or_insert_plot(&render_state.device, plot_id);
     plot_data.images = gpu_images;
+    plot_data.reset_order();
 }
 
 /// Upload `curve` to the GPU as the plot's sole curve (replacing any existing
@@ -1270,6 +1339,7 @@ pub fn set_curves(render_state: &RenderState, plot_id: PlotId, curves: &[CurveDa
         .collect();
     let plot_data = res.get_or_insert_plot(&render_state.device, plot_id);
     plot_data.curves = gpu_curves;
+    plot_data.reset_order();
 }
 
 /// Re-upload a `w × h` sub-region of the current image at `(x0, y0)` in place
@@ -1336,9 +1406,31 @@ pub fn update_curve_at(
         let plot_data = res.get_or_insert_plot(&render_state.device, plot_id);
         match plot_data.curves.get_mut(index) {
             Some(slot) => *slot = gpu,
-            None => plot_data.curves.push(gpu),
+            None => {
+                plot_data.curves.push(gpu);
+                plot_data
+                    .order
+                    .push(GpuSlot::Curve(plot_data.curves.len() - 1));
+            }
         }
     }
+}
+
+/// Interleave the plot's uploaded images and curves in `order` (back to
+/// front). Call after [`set_images`] / [`set_curves`], which reset the order to
+/// "images, then curves".
+pub(crate) fn set_draw_order(render_state: &RenderState, plot_id: PlotId, order: &[GpuSlot]) {
+    let mut renderer = render_state.renderer.write();
+    let res: &mut WgpuResources = renderer
+        .callback_resources
+        .get_mut()
+        .expect("WgpuResources not installed — call rsplot::install() first");
+    let plot_data = res.get_or_insert_plot(&render_state.device, plot_id);
+    debug_assert!(order.iter().all(|slot| match *slot {
+        GpuSlot::Image(i) => i < plot_data.images.len(),
+        GpuSlot::Curve(i) => i < plot_data.curves.len(),
+    }));
+    plot_data.order = order.to_vec();
 }
 
 /// Paint callback that fills the data rect with a solid color. This is a
@@ -1386,56 +1478,8 @@ impl egui_wgpu::CallbackTrait for ClearCallback {
     }
 }
 
-/// Paint callback that draws the plot's image (if any) with the given per-frame
-/// data→NDC transform. A no-op when no image has been set.
-pub(crate) struct ImageCallback {
-    /// data→NDC orthographic matrix from the plot's `Transform`.
-    pub ortho: [[f32; 4]; 4],
-    /// Per-axis log flag `[x, y]` (1.0 = log10), matching the transform.
-    pub axis_log: [f32; 2],
-    /// Which plot's GPU data to use.
-    pub plot_id: PlotId,
-}
-
-impl egui_wgpu::CallbackTrait for ImageCallback {
-    fn prepare(
-        &self,
-        _device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
-        _egui_encoder: &mut wgpu::CommandEncoder,
-        resources: &mut egui_wgpu::CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        let res: &WgpuResources = resources
-            .get()
-            .expect("WgpuResources not installed — call rsplot::install() at startup");
-        if let Some(plot_data) = res.plots.get(&self.plot_id) {
-            for image in &plot_data.images {
-                image.write_uniforms(queue, self.ortho, self.axis_log);
-            }
-        }
-        Vec::new()
-    }
-
-    fn paint(
-        &self,
-        _info: egui::PaintCallbackInfo,
-        render_pass: &mut wgpu::RenderPass<'static>,
-        resources: &egui_wgpu::CallbackResources,
-    ) {
-        let res: &WgpuResources = resources
-            .get()
-            .expect("WgpuResources not installed — call rsplot::install() at startup");
-        if let Some(plot_data) = res.plots.get(&self.plot_id) {
-            for image in &plot_data.images {
-                image.draw(render_pass, &res.image_pipeline);
-            }
-        }
-    }
-}
-
 /// Draw one curve completely, in silx `GLPlotCurve2D.render` order: fill, error
-/// bars, line (with its round caps), markers. Curves are drawn one after the
+/// bars, line, markers. Curves are drawn one after the
 /// other so a later curve covers an earlier one entirely.
 fn draw_curve_unit(
     curve: &GpuCurve,
@@ -1445,26 +1489,30 @@ fn draw_curve_unit(
     curve.draw_fill(render_pass, pipeline);
     curve.draw_errorbars(render_pass, pipeline);
     curve.draw(render_pass, pipeline);
-    curve.draw_caps(render_pass, pipeline);
     curve.draw_markers(render_pass, pipeline);
 }
 
-/// Paint callback that draws the plot's curves with the per-frame data→NDC
-/// transform of each curve's bound Y axis. A no-op when no curve has been set.
-pub(crate) struct CurveCallback {
+/// Paint callback that draws a run of the plot's images and curves (`range`
+/// of the GPU draw order) with the per-frame data→NDC transform of each item's
+/// bound Y axis. A no-op when nothing has been uploaded.
+pub(crate) struct DataCallback {
+    /// The slots of the plot's GPU draw order this callback draws. A plot
+    /// whose items are uploaded without a backend (no draw order to
+    /// interleave) draws everything with `0..usize::MAX`.
+    pub range: std::ops::Range<usize>,
     /// Left (main) axis data→NDC matrix; used by `YAxis::Left` curves.
-    pub ortho_left: [[f32; 4]; 4],
+    pub ortho_left: OrthoMatrix,
     /// Per-axis log flag `[x, y]` for the left axis.
     pub axis_log_left: [f32; 2],
     /// Right (y2) axis data→NDC matrix; used by `YAxis::Right` curves. Equals
     /// `ortho_left` when the plot has no y2 axis.
-    pub ortho_right: [[f32; 4]; 4],
+    pub ortho_right: OrthoMatrix,
     /// Per-axis log flag `[x, y]` for the right axis.
     pub axis_log_right: [f32; 2],
     /// Per-extra-axis data→NDC matrices, indexed by `YAxis::Extra(n)`. A curve
     /// bound to an index past the end (or to an axis with no range) falls back
     /// to the left axis.
-    pub ortho_extra: Vec<[[f32; 4]; 4]>,
+    pub ortho_extra: Vec<OrthoMatrix>,
     /// Per-extra-axis log flag `[x, y]`, parallel to [`Self::ortho_extra`].
     pub axis_log_extra: Vec<[f32; 2]>,
     /// Data-area size in physical pixels, for the pixel-space line expansion.
@@ -1473,16 +1521,16 @@ pub(crate) struct CurveCallback {
     /// re-decimate large curves for the current view (`doc/design.md` §13 D1).
     pub x_window: (f64, f64),
     /// Number of pixel columns to decimate into (the data-area pixel width), or
-    /// `0` to disable decimation (e.g. a log x-axis, where equal data-x bins are
-    /// not equal pixel columns).
+    /// `0` to draw every vertex: the default, and forced on a log x-axis where
+    /// equal data-x bins are not equal pixel columns.
     pub decimate_columns: u32,
     /// Which plot's GPU data to use.
     pub plot_id: PlotId,
 }
 
-impl CurveCallback {
+impl DataCallback {
     /// Pick the (ortho, axis_log) pair matching a curve's bound axis.
-    fn matrices_for(&self, y_axis: crate::core::transform::YAxis) -> ([[f32; 4]; 4], [f32; 2]) {
+    fn matrices_for(&self, y_axis: crate::core::transform::YAxis) -> (OrthoMatrix, [f32; 2]) {
         use crate::core::transform::YAxis;
         match y_axis {
             YAxis::Left => (self.ortho_left, self.axis_log_left),
@@ -1497,12 +1545,12 @@ impl CurveCallback {
     }
 }
 
-impl egui_wgpu::CallbackTrait for CurveCallback {
+impl egui_wgpu::CallbackTrait for DataCallback {
     fn prepare(
         &self,
         _device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        screen_descriptor: &egui_wgpu::ScreenDescriptor,
         _egui_encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
@@ -1511,14 +1559,35 @@ impl egui_wgpu::CallbackTrait for CurveCallback {
             .expect("WgpuResources not installed — call rsplot::install() at startup");
         let (x_min, x_max) = self.x_window;
         if let Some(plot_data) = res.plots.get_mut(&self.plot_id) {
-            for curve in &mut plot_data.curves {
-                // Re-decimate to the current view first (a no-op once the view is
-                // steady), recompute the dash arc length for the view (a no-op for
-                // solid lines / a steady view), then stamp the per-frame uniforms.
-                curve.ensure_decimated(queue, x_min, x_max, self.decimate_columns);
-                let (ortho, axis_log) = self.matrices_for(curve.y_axis);
-                curve.ensure_arclen(queue, ortho, axis_log, self.viewport_px);
-                curve.write_uniforms(queue, ortho, axis_log, self.viewport_px);
+            let slots = plot_data.slots(&self.range).to_vec();
+            for slot in slots {
+                match slot {
+                    GpuSlot::Image(i) => {
+                        plot_data.images[i].write_uniforms(
+                            queue,
+                            self.ortho_left,
+                            self.axis_log_left,
+                        );
+                    }
+                    GpuSlot::Curve(i) => {
+                        let curve = &mut plot_data.curves[i];
+                        // Re-decimate to the current view first (a no-op once the
+                        // view is steady), recompute the dash arc length for the
+                        // view (a no-op for solid lines / a steady view), then
+                        // stamp the per-frame uniforms.
+                        let (ortho, axis_log) = self.matrices_for(curve.y_axis);
+                        curve.sync_axis_log(queue, axis_log);
+                        curve.ensure_decimated(queue, x_min, x_max, self.decimate_columns);
+                        curve.ensure_arclen(queue, ortho, axis_log, self.viewport_px);
+                        curve.write_uniforms(
+                            queue,
+                            ortho,
+                            axis_log,
+                            self.viewport_px,
+                            screen_descriptor.pixels_per_point,
+                        );
+                    }
+                }
             }
         }
         Vec::new()
@@ -1534,8 +1603,15 @@ impl egui_wgpu::CallbackTrait for CurveCallback {
             .get()
             .expect("WgpuResources not installed — call rsplot::install() at startup");
         if let Some(plot_data) = res.plots.get(&self.plot_id) {
-            for curve in &plot_data.curves {
-                draw_curve_unit(curve, render_pass, &res.curve_pipeline);
+            for slot in plot_data.slots(&self.range) {
+                match *slot {
+                    GpuSlot::Image(i) => {
+                        plot_data.images[i].draw(render_pass, &res.image_pipeline);
+                    }
+                    GpuSlot::Curve(i) => {
+                        draw_curve_unit(&plot_data.curves[i], render_pass, &res.curve_pipeline);
+                    }
+                }
             }
         }
     }
@@ -1680,7 +1756,7 @@ mod tests {
             MarkerKind::Point {
                 x: 1.0,
                 y: 2.0,
-                symbol: Symbol::Diamond,
+                symbol: Some(Symbol::Diamond),
                 size: 11.0,
             }
         );
@@ -1718,7 +1794,7 @@ mod tests {
             MarkerKind::Point {
                 x: 0.0,
                 y: 0.0,
-                symbol: Symbol::CaretUp,
+                symbol: Some(Symbol::CaretUp),
                 size: 8.0,
             }
         );

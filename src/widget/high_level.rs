@@ -2648,7 +2648,7 @@ fn shape_spec_from_data(shape: &Shape) -> ShapeSpec<'_> {
 
 fn marker_spec_from_data(marker: &Marker) -> MarkerSpec<'_> {
     let (x, y, symbol, symbol_size) = match marker.kind {
-        MarkerKind::Point { x, y, symbol, size } => (Some(x), Some(y), Some(symbol), size),
+        MarkerKind::Point { x, y, symbol, size } => (Some(x), Some(y), symbol, size),
         MarkerKind::VLine { x } => (Some(x), None, None, 0.0),
         MarkerKind::HLine { y } => (None, Some(y), None, 0.0),
     };
@@ -7762,6 +7762,17 @@ impl PlotWidget {
         plot.crosshair.then_some(&plot.crosshair_style)
     }
 
+    /// Thin large monotonic-x curves to a per-pixel-column min/max envelope
+    /// (off by default; silx draws every vertex). Trades dense-interior
+    /// fidelity for frame time on software rendering or very large data.
+    pub fn set_curve_decimation(&mut self, on: bool) {
+        self.backend.plot_mut().decimate_curves = on;
+    }
+
+    pub fn curve_decimation(&self) -> bool {
+        self.backend.plot().decimate_curves
+    }
+
     pub fn graph_cursor(&self) -> bool {
         self.backend.plot().crosshair
     }
@@ -7966,7 +7977,7 @@ impl PlotWidget {
     }
 
     pub fn add_roi(&mut self, roi: Roi) -> usize {
-        self.backend.plot_mut().rois.push(ManagedRoi::new(roi));
+        self.backend.plot_mut().add_roi(ManagedRoi::new(roi));
         let index = self.backend.plot().rois.len() - 1;
         self.events.push(PlotEvent::RoiAdded { index });
         index
@@ -8016,7 +8027,7 @@ impl PlotWidget {
     /// styled/named ROI in one call; [`Self::add_roi`] adds bare geometry with
     /// default appearance.
     pub fn add_managed_roi(&mut self, managed: ManagedRoi) -> usize {
-        self.backend.plot_mut().rois.push(managed);
+        self.backend.plot_mut().add_roi(managed);
         let index = self.backend.plot().rois.len() - 1;
         self.events.push(PlotEvent::RoiAdded { index });
         index
