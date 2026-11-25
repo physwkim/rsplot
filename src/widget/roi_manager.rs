@@ -10,6 +10,7 @@
 //! is one ROI collection, not two.
 
 use crate::core::roi::Roi;
+use crate::widget::icons;
 // `ManagedRoi`/`RoiLineStyle` live in `core::roi` (the geometry's home) so
 // `Plot::rois` can own them; re-exported here to keep the
 // `widget::roi_manager::{ManagedRoi, RoiLineStyle}` import path valid.
@@ -136,7 +137,9 @@ impl RoiManagerWidget {
                         // Fill toggle (silx setFill).
                         ui.checkbox(&mut r.fill, "fill")
                             .on_hover_text("Fill interior");
-                        if ui.small_button("×").on_hover_text("Remove").clicked() {
+                        if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
+                            .clicked()
+                        {
                             remove_idx = Some(i);
                         }
                     });
@@ -164,48 +167,108 @@ impl RoiManagerWidget {
 
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            if ui.button("+ Rect").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-rectangle"),
+                "+ Rect",
+                false,
+                "Add rectangle ROI",
+            )
+            .clicked()
+            {
                 plot.add_roi(Roi::Rect {
                     x: (cx - dx, cx + dx),
                     y: (cy - dy, cy + dy),
                 });
             }
-            if ui.button("+ HRange").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-range-horizontal"),
+                "+ HRange",
+                false,
+                "Add horizontal range ROI",
+            )
+            .clicked()
+            {
                 plot.add_roi(Roi::HRange {
                     y: (cy - dy, cy + dy),
                 });
             }
-            if ui.button("+ VRange").clicked() {
+            if icons::icon_or_text_button(ui, None, "+ VRange", false, "Add vertical range ROI")
+                .clicked()
+            {
                 plot.add_roi(Roi::VRange {
                     x: (cx - dx, cx + dx),
                 });
             }
-            if ui.button("+ Point").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-point"),
+                "+ Point",
+                false,
+                "Add point ROI",
+            )
+            .clicked()
+            {
                 plot.add_roi(Roi::Point { x: cx, y: cy });
             }
-            if ui.button("+ Cross").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-cross"),
+                "+ Cross",
+                false,
+                "Add cross ROI",
+            )
+            .clicked()
+            {
                 plot.add_roi(Roi::Cross { center: (cx, cy) });
             }
-            if ui.button("+ Line").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-diagonal"),
+                "+ Line",
+                false,
+                "Add line ROI",
+            )
+            .clicked()
+            {
                 plot.add_roi(Roi::Line {
                     start: (cx - dx, cy),
                     end: (cx + dx, cy),
                 });
             }
-            if ui.button("+ Circle").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-circle"),
+                "+ Circle",
+                false,
+                "Add circle ROI",
+            )
+            .clicked()
+            {
                 plot.add_roi(Roi::Circle {
                     center: (cx, cy),
                     radius: dx.abs().max(dy.abs()),
                 });
             }
-            if ui.button("+ Ellipse").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-ellipse"),
+                "+ Ellipse",
+                false,
+                "Add ellipse ROI",
+            )
+            .clicked()
+            {
                 plot.add_roi(Roi::Ellipse {
                     center: (cx, cy),
                     radii: (dx.abs(), dy.abs()),
                     orientation: 0.0,
                 });
             }
-            if ui.button("+ Arc").clicked() {
+            if icons::icon_or_text_button(ui, Some("add-shape-arc"), "+ Arc", false, "Add arc ROI")
+                .clicked()
+            {
                 // A quarter-ring centered on the view (silx ArcROI).
                 let r = dx.abs().max(dy.abs()).max(f64::EPSILON);
                 plot.add_roi(Roi::Arc {
@@ -217,7 +280,15 @@ impl RoiManagerWidget {
                     end_angle: std::f64::consts::FRAC_PI_2,
                 });
             }
-            if ui.button("+ Band").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-rotated-rectangle"),
+                "+ Band",
+                false,
+                "Add band ROI",
+            )
+            .clicked()
+            {
                 plot.add_roi(Roi::Band {
                     begin: (cx - dx, cy),
                     end: (cx + dx, cy),

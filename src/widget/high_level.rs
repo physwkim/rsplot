@@ -582,14 +582,6 @@ enum ToolbarIcon {
 }
 
 impl ToolbarIcon {
-    /// Qt Fusion `PM_ToolBarIconSize`: the icon is 24x24 logical px.
-    const ICON_SIZE: egui::Vec2 = egui::vec2(24.0, 24.0);
-
-    /// Qt Fusion `QToolButton::sizeHint()` for a 24 px icon (32x31 logical).
-    fn size(self) -> egui::Vec2 {
-        egui::vec2(32.0, 31.0)
-    }
-
     /// Whether the silx action is checkable, so `selected` draws the
     /// checked background. Aspect and the axis inversions swap their icon
     /// instead (`KeepAspectRatioAction`, `YAxisInvertedAction`).
@@ -704,66 +696,48 @@ fn reset_zoom_affordance(x_autoscale: bool, y_autoscale: bool) -> (bool, &'stati
     (x_autoscale || y_autoscale, tooltip)
 }
 
+/// One profile-mode toggle: the silx ROI icon when silx has one for the mode
+/// (`shape-horizontal`/`-vertical`/`-diagonal`), else its text.
+fn profile_mode_button(
+    ui: &mut egui::Ui,
+    mode: &mut ProfileMode,
+    this: ProfileMode,
+    icon: Option<&'static str>,
+    text: &str,
+    tooltip: &str,
+) {
+    if icons::icon_or_text_button(ui, icon, text, *mode == this, tooltip).clicked() {
+        *mode = this;
+    }
+}
+
 fn toolbar_icon_button(
     ui: &mut egui::Ui,
     icon: ToolbarIcon,
     selected: bool,
     tooltip: &str,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(icon.size(), egui::Sense::click());
-    let response = response.on_hover_text(tooltip);
-    if ui.is_rect_visible(rect) {
-        draw_toolbar_button(ui, rect, &response, selected, icon);
-    }
-    response
-}
-
-fn draw_toolbar_button(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    response: &egui::Response,
-    selected: bool,
-    icon: ToolbarIcon,
-) {
     // Aspect and the axis-invert buttons are not checkable in silx: their
     // state is shown by swapping the icon, not by a checked background.
     let checked = selected && icon.is_checkable();
-    let visuals = ui.style().interact_selectable(response, checked);
-    let painter = ui.painter();
-    let button_rect = rect.shrink(1.0);
-    if checked || response.hovered() || response.has_focus() {
-        painter.rect_filled(button_rect, 2.0, visuals.weak_bg_fill);
-        painter.rect_stroke(
-            button_rect,
-            2.0,
-            visuals.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-    }
-
-    let icon_rect = egui::Rect::from_center_size(rect.center(), ToolbarIcon::ICON_SIZE);
-    if let Some(name) = icon.silx_icon(selected) {
-        let mode = if ui.is_enabled() {
-            icons::IconMode::Normal
-        } else {
-            icons::IconMode::Disabled
-        };
-        icons::paint_icon(ui, icon_rect, name, mode);
-    } else {
+    match icon.silx_icon(selected) {
+        Some(name) => icons::icon_button(ui, name, checked, true, tooltip),
         // MinorGrid: silx has no minor-grid action, so no silx icon.
-        let color = if !ui.is_enabled() {
-            ui.visuals().weak_text_color()
-        } else if checked {
-            ui.visuals().selection.stroke.color
-        } else {
-            visuals.fg_stroke.color
-        };
-        draw_grid_icon(
-            painter,
-            icon_rect.shrink(2.0),
-            egui::Stroke::new(1.6_f32, color),
-            4,
-        );
+        None => icons::icon_button_with(
+            ui,
+            icons::TOOLBAR_ICON_PX,
+            checked,
+            true,
+            tooltip,
+            |ui, rect, _, color| {
+                draw_grid_icon(
+                    ui.painter(),
+                    rect.shrink(2.0),
+                    egui::Stroke::new(1.6_f32, color),
+                    4,
+                );
+            },
+        ),
     }
 }
 
@@ -6131,41 +6105,39 @@ impl PlotWidget {
             .unwrap_or_default();
 
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(mode == ProfileMode::None, "○")
-                .on_hover_text("No profile")
-                .clicked()
-            {
-                mode = ProfileMode::None;
-            }
-            if ui
-                .selectable_label(mode == ProfileMode::Horizontal, "H")
-                .on_hover_text("Horizontal profile (row slice)")
-                .clicked()
-            {
-                mode = ProfileMode::Horizontal;
-            }
-            if ui
-                .selectable_label(mode == ProfileMode::Vertical, "V")
-                .on_hover_text("Vertical profile (column slice)")
-                .clicked()
-            {
-                mode = ProfileMode::Vertical;
-            }
-            if ui
-                .selectable_label(mode == ProfileMode::Line, "L")
-                .on_hover_text("Line profile (draw line ROI)")
-                .clicked()
-            {
-                mode = ProfileMode::Line;
-            }
-            if ui
-                .selectable_label(mode == ProfileMode::Rectangle, "R")
-                .on_hover_text("Rectangle profile (draw rect ROI)")
-                .clicked()
-            {
-                mode = ProfileMode::Rectangle;
-            }
+            profile_mode_button(ui, &mut mode, ProfileMode::None, None, "○", "No profile");
+            profile_mode_button(
+                ui,
+                &mut mode,
+                ProfileMode::Horizontal,
+                Some("shape-horizontal"),
+                "H",
+                "Horizontal profile (row slice)",
+            );
+            profile_mode_button(
+                ui,
+                &mut mode,
+                ProfileMode::Vertical,
+                Some("shape-vertical"),
+                "V",
+                "Vertical profile (column slice)",
+            );
+            profile_mode_button(
+                ui,
+                &mut mode,
+                ProfileMode::Line,
+                Some("shape-diagonal"),
+                "L",
+                "Line profile (draw line ROI)",
+            );
+            profile_mode_button(
+                ui,
+                &mut mode,
+                ProfileMode::Rectangle,
+                None,
+                "R",
+                "Rectangle profile (draw rect ROI)",
+            );
         });
 
         ui.data_mut(|d| d.insert_temp(id, mode));
@@ -7813,7 +7785,9 @@ impl PlotWidget {
                                 make_current = Some(i);
                             }
 
-                            if ui.small_button("×").on_hover_text("Remove").clicked() {
+                            if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
+                                .clicked()
+                            {
                                 remove_idx = Some(i);
                             }
                             ui.end_row();
@@ -7841,30 +7815,64 @@ impl PlotWidget {
         let dy = (y1 - y0) * 0.2;
 
         ui.horizontal_wrapped(|ui| {
-            if ui.button("+ Rect").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-rectangle"),
+                "+ Rect",
+                false,
+                "Add rectangle ROI",
+            )
+            .clicked()
+            {
                 let idx = self.add_roi(Roi::Rect {
                     x: (cx - dx, cx + dx),
                     y: (cy - dy, cy + dy),
                 });
                 added = Some(idx);
             }
-            if ui.button("+ HRange").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-range-horizontal"),
+                "+ HRange",
+                false,
+                "Add horizontal range ROI",
+            )
+            .clicked()
+            {
                 let idx = self.add_roi(Roi::HRange {
                     y: (cy - dy, cy + dy),
                 });
                 added = Some(idx);
             }
-            if ui.button("+ VRange").clicked() {
+            if icons::icon_or_text_button(ui, None, "+ VRange", false, "Add vertical range ROI")
+                .clicked()
+            {
                 let idx = self.add_roi(Roi::VRange {
                     x: (cx - dx, cx + dx),
                 });
                 added = Some(idx);
             }
-            if ui.button("+ Point").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-point"),
+                "+ Point",
+                false,
+                "Add point ROI",
+            )
+            .clicked()
+            {
                 let idx = self.add_roi(Roi::Point { x: cx, y: cy });
                 added = Some(idx);
             }
-            if ui.button("+ Line").clicked() {
+            if icons::icon_or_text_button(
+                ui,
+                Some("add-shape-diagonal"),
+                "+ Line",
+                false,
+                "Add line ROI",
+            )
+            .clicked()
+            {
                 let idx = self.add_roi(Roi::Line {
                     start: (cx - dx, cy),
                     end: (cx + dx, cy),
@@ -10736,6 +10744,7 @@ impl ImageView {
             Self::settings_window_button(
                 ui,
                 id.with("interp_open"),
+                None,
                 "interp",
                 false,
                 "Image interpolation",
@@ -10743,6 +10752,7 @@ impl ImageView {
             Self::settings_window_button(
                 ui,
                 id.with("agg_open"),
+                Some("aggregation-mode"),
                 "agg",
                 agg_active,
                 "Aggregation (level-of-detail)",
@@ -10750,22 +10760,28 @@ impl ImageView {
             Self::settings_window_button(
                 ui,
                 id.with("alpha_open"),
+                None,
                 "alpha",
                 false,
                 "Image transparency",
             );
             // Colorbar is a plain toggle (silx `ColorBarAction`), not a
             // settings window.
-            if ui
-                .selectable_label(show_colorbar, "colorbar")
-                .on_hover_text("Show/hide the colorbar")
-                .clicked()
+            if icons::icon_button(
+                ui,
+                "colorbar",
+                show_colorbar,
+                true,
+                "Show/hide the colorbar",
+            )
+            .clicked()
             {
                 colorbar_clicked = true;
             }
             Self::settings_window_button(
                 ui,
                 id.with("profile_open"),
+                Some("profile1D"),
                 "profile",
                 profile_active,
                 "Profile tool",
@@ -10773,6 +10789,7 @@ impl ImageView {
             Self::settings_window_button(
                 ui,
                 id.with("mask_open"),
+                Some("image-mask"),
                 "mask",
                 in_mask_draw,
                 "Mask tools",
@@ -10797,16 +10814,13 @@ impl ImageView {
     fn settings_window_button(
         ui: &mut egui::Ui,
         open_id: egui::Id,
+        icon: Option<&'static str>,
         label: &str,
         active: bool,
         tooltip: &str,
     ) {
         let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-        if ui
-            .selectable_label(open || active, label)
-            .on_hover_text(tooltip)
-            .clicked()
-        {
+        if icons::icon_or_text_button(ui, icon, label, open || active, tooltip).clicked() {
             ui.data_mut(|d| d.insert_temp(open_id, !open));
         }
     }
@@ -10979,10 +10993,14 @@ impl ImageView {
         // pencil/eraser/clear controls are exposed.
         let in_mask_draw = self.image_plot.interaction_mode() == PlotInteractionMode::MaskDraw;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(in_mask_draw, "✏ draw")
-                .on_hover_text("Draw mask (pencil): primary drag paints the mask")
-                .clicked()
+            if icons::icon_button(
+                ui,
+                "draw-pencil",
+                in_mask_draw,
+                true,
+                "Draw mask (pencil): primary drag paints the mask",
+            )
+            .clicked()
             {
                 self.set_mask_draw(!in_mask_draw);
             }
@@ -12932,10 +12950,14 @@ impl ScatterView {
         let mut picked_viz = current_viz;
         let (out, ()) = self.inner.show_toolbar_with(ui, |ui, _| {
             ui.separator();
-            if ui
-                .selectable_label(show_colorbar, "colorbar")
-                .on_hover_text("Show/hide the colorbar")
-                .clicked()
+            if icons::icon_button(
+                ui,
+                "colorbar",
+                show_colorbar,
+                true,
+                "Show/hide the colorbar",
+            )
+            .clicked()
             {
                 toggle = true;
             }
@@ -13828,34 +13850,31 @@ impl StackView {
     pub fn show_profile3d_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let mut mode = self.profile_mode;
-            if ui
-                .selectable_label(mode == ProfileMode::None, "○")
-                .on_hover_text("No profile")
-                .clicked()
-            {
-                mode = ProfileMode::None;
-            }
-            if ui
-                .selectable_label(mode == ProfileMode::Horizontal, "H")
-                .on_hover_text("Horizontal line profile over the stack")
-                .clicked()
-            {
-                mode = ProfileMode::Horizontal;
-            }
-            if ui
-                .selectable_label(mode == ProfileMode::Vertical, "V")
-                .on_hover_text("Vertical line profile over the stack")
-                .clicked()
-            {
-                mode = ProfileMode::Vertical;
-            }
-            if ui
-                .selectable_label(mode == ProfileMode::Line, "L")
-                .on_hover_text("Line profile over the stack (draw a line)")
-                .clicked()
-            {
-                mode = ProfileMode::Line;
-            }
+            profile_mode_button(ui, &mut mode, ProfileMode::None, None, "○", "No profile");
+            profile_mode_button(
+                ui,
+                &mut mode,
+                ProfileMode::Horizontal,
+                Some("shape-horizontal"),
+                "H",
+                "Horizontal line profile over the stack",
+            );
+            profile_mode_button(
+                ui,
+                &mut mode,
+                ProfileMode::Vertical,
+                Some("shape-vertical"),
+                "V",
+                "Vertical line profile over the stack",
+            );
+            profile_mode_button(
+                ui,
+                &mut mode,
+                ProfileMode::Line,
+                Some("shape-diagonal"),
+                "L",
+                "Line profile over the stack (draw a line)",
+            );
             if mode != self.profile_mode {
                 self.set_profile_mode(mode);
             }
@@ -13863,17 +13882,25 @@ impl StackView {
             ui.separator();
             ui.label("Profile:");
             let mut dimension = self.profile_dimension;
-            if ui
-                .selectable_label(dimension == StackProfileDimension::OneD, "1D")
-                .on_hover_text("Profile of the current frame")
-                .clicked()
+            if icons::icon_button(
+                ui,
+                "profile1D",
+                dimension == StackProfileDimension::OneD,
+                true,
+                "Profile of the current frame",
+            )
+            .clicked()
             {
                 dimension = StackProfileDimension::OneD;
             }
-            if ui
-                .selectable_label(dimension == StackProfileDimension::TwoD, "2D")
-                .on_hover_text("Profile stacked over all frames")
-                .clicked()
+            if icons::icon_button(
+                ui,
+                "profile2D",
+                dimension == StackProfileDimension::TwoD,
+                true,
+                "Profile stacked over all frames",
+            )
+            .clicked()
             {
                 dimension = StackProfileDimension::TwoD;
             }
@@ -14161,6 +14188,41 @@ mod tests {
             }
         }
         (textured, strokes)
+    }
+
+    #[test]
+    fn converted_buttons_paint_silx_icon_textures() {
+        use crate::widget::icons::textured_meshes;
+        // Profile modes: silx has icons for H/V/L, none for the rectangle mode.
+        let mode_button = |this, icon, text| {
+            textured_meshes(|ui| {
+                let mut mode = ProfileMode::None;
+                profile_mode_button(ui, &mut mode, this, icon, text, "tip");
+            })
+        };
+        assert_eq!(
+            mode_button(ProfileMode::Horizontal, Some("shape-horizontal"), "H"),
+            1
+        );
+        assert_eq!(
+            mode_button(ProfileMode::Vertical, Some("shape-vertical"), "V"),
+            1
+        );
+        assert_eq!(
+            mode_button(ProfileMode::Line, Some("shape-diagonal"), "L"),
+            1
+        );
+        assert_eq!(mode_button(ProfileMode::Rectangle, None, "R"), 0);
+        // Window-opener buttons.
+        let opener = |icon| {
+            textured_meshes(|ui| {
+                ImageView::settings_window_button(ui, egui::Id::new("w"), icon, "t", false, "tip");
+            })
+        };
+        assert_eq!(opener(Some("profile1D")), 1);
+        assert_eq!(opener(Some("image-mask")), 1);
+        assert_eq!(opener(Some("aggregation-mode")), 1);
+        assert_eq!(opener(None), 0);
     }
 
     #[test]

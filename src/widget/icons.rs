@@ -61,6 +61,29 @@ icon_table!(
     "plot-yauto",
     "median-filter",
     "pixel-intensities",
+    "shape-horizontal",
+    "shape-vertical",
+    "shape-diagonal",
+    "profile1D",
+    "profile2D",
+    "colorbar",
+    "aggregation-mode",
+    "image-mask",
+    "draw-pencil",
+    "first",
+    "previous",
+    "next",
+    "last",
+    "remove",
+    "add-shape-rectangle",
+    "add-range-horizontal",
+    "add-shape-point",
+    "add-shape-cross",
+    "add-shape-diagonal",
+    "add-shape-circle",
+    "add-shape-ellipse",
+    "add-shape-arc",
+    "add-shape-rotated-rectangle",
 );
 
 fn svg_source(name: &str) -> Option<&'static str> {
@@ -188,6 +211,134 @@ pub(crate) fn paint_icon(ui: &Ui, rect: Rect, name: &'static str, mode: IconMode
     true
 }
 
+/// Qt Fusion `PM_ToolBarIconSize`: a toolbar icon is 24x24 logical px.
+pub(crate) const TOOLBAR_ICON_PX: f32 = 24.0;
+
+/// Padding Qt Fusion adds around the icon in a `QToolButton` (32x31 for 24 px).
+const BUTTON_PAD: egui::Vec2 = vec2(8.0, 7.0);
+
+/// An icon-only button, as a silx toolbar/`QToolButton`: `checked` is a
+/// background highlight, `!enabled` paints the Qt disabled pixmap.
+pub(crate) fn icon_button(
+    ui: &mut Ui,
+    name: &'static str,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    icon_button_sized(ui, name, TOOLBAR_ICON_PX, checked, enabled, tooltip)
+}
+
+/// [`icon_button`] with an explicit icon size (silx `setIconSize`).
+pub(crate) fn icon_button_sized(
+    ui: &mut Ui,
+    name: &'static str,
+    icon_px: f32,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    icon_button_with(
+        ui,
+        icon_px,
+        checked,
+        enabled,
+        tooltip,
+        |ui, rect, mode, _| {
+            paint_icon(ui, rect, name, mode);
+        },
+    )
+}
+
+/// The shared button frame: size, hover/checked highlight, disabled mode and
+/// tooltip. `paint` draws the content into the icon rect (mode, foreground).
+pub(crate) fn icon_button_with(
+    ui: &mut Ui,
+    icon_px: f32,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+    paint: impl FnOnce(&Ui, Rect, IconMode, Color32),
+) -> egui::Response {
+    let enabled = enabled && ui.is_enabled();
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(icon_px, icon_px) + BUTTON_PAD, sense);
+    let response = response
+        .on_hover_text(tooltip)
+        .on_disabled_hover_text(tooltip);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, checked, tooltip)
+    });
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, checked);
+        if checked || response.hovered() || response.has_focus() {
+            let button_rect = rect.shrink(1.0);
+            ui.painter()
+                .rect_filled(button_rect, 2.0, visuals.weak_bg_fill);
+            ui.painter().rect_stroke(
+                button_rect,
+                2.0,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let (mode, color) = if enabled {
+            (IconMode::Normal, visuals.fg_stroke.color)
+        } else {
+            (IconMode::Disabled, ui.visuals().weak_text_color())
+        };
+        paint(
+            ui,
+            Rect::from_center_size(rect.center(), vec2(icon_px, icon_px)),
+            mode,
+            color,
+        );
+    }
+    response
+}
+
+/// An icon button when silx shows an icon for this action, else the text
+/// button (silx has no icon file for it).
+pub(crate) fn icon_or_text_button(
+    ui: &mut Ui,
+    icon: Option<&'static str>,
+    text: &str,
+    checked: bool,
+    tooltip: &str,
+) -> egui::Response {
+    match icon {
+        Some(name) => icon_button(ui, name, checked, true, tooltip),
+        None => ui
+            .add(egui::Button::new(text).selected(checked))
+            .on_hover_text(tooltip),
+    }
+}
+
+/// Number of textured (icon) meshes `add` paints; for tests.
+#[cfg(test)]
+pub(crate) fn textured_meshes(add: impl FnOnce(&mut Ui)) -> usize {
+    let ctx = Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+        ..Default::default()
+    };
+    let mut add = Some(add);
+    let mut out = ctx.run_ui(input, |ui| {
+        if let Some(add) = add.take() {
+            add(ui);
+        }
+    });
+    out.textures_delta.clear();
+    out.shapes
+        .iter()
+        .filter(|c| matches!(&c.shape, egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default()))
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +398,48 @@ mod tests {
         for (bg, gray, want) in cases {
             assert_eq!(disabled_rgb(bg, gray), want, "bg {bg:?} gray {gray}");
         }
+    }
+
+    #[test]
+    fn icon_button_paints_a_texture_and_the_text_fallback_does_not() {
+        assert_eq!(
+            textured_meshes(|ui| {
+                icon_button(ui, "remove", false, true, "t");
+            }),
+            1
+        );
+        assert_eq!(
+            textured_meshes(|ui| {
+                icon_button(ui, "remove", false, false, "t");
+            }),
+            1
+        );
+        assert_eq!(
+            textured_meshes(|ui| {
+                icon_or_text_button(ui, Some("remove"), "x", false, "t");
+            }),
+            1
+        );
+        assert_eq!(
+            textured_meshes(|ui| {
+                icon_or_text_button(ui, None, "x", false, "t");
+            }),
+            0
+        );
+    }
+
+    #[test]
+    fn bundled_svgs_are_exactly_the_table() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/silx-icons");
+        let mut files: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .filter_map(|f| f.strip_suffix(".svg").map(str::to_owned))
+            .collect();
+        let mut table: Vec<String> = ICONS.iter().map(|(n, _)| (*n).to_owned()).collect();
+        files.sort();
+        table.sort();
+        assert_eq!(files, table);
     }
 
     #[test]

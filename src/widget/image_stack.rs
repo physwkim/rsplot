@@ -42,6 +42,7 @@ use crate::core::backend::ItemHandle;
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::high_level::Plot2D;
+use crate::widget::icons;
 
 /// One 2D frame in an [`ImageStack`]: a row-major `f32` image with its
 /// dimensions and an optional display label.
@@ -434,16 +435,23 @@ impl NavAction {
 /// [`Plot2D`]), so the toolbar's button/slider behaviour is unit-testable with
 /// a headless egui context. [`ImageStack::navigation_ui`] applies the returned
 /// [`NavAction`] to its [`FrameNav`].
+/// A frame-browser button: silx `FrameBrowser` sets the icon (`first`,
+/// `previous`, `next`, `last`) with an icon size of the font height.
+fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui::Response {
+    let px = ui.text_style_height(&egui::TextStyle::Body);
+    icons::icon_button_sized(ui, name, px, false, true, tooltip)
+}
+
 fn navigation_toolbar_ui(ui: &mut egui::Ui, current: usize, len: usize) -> Option<NavAction> {
     if len == 0 {
         return None;
     }
     let mut action = None;
     ui.horizontal(|ui| {
-        if ui.button("⏮").on_hover_text("First frame").clicked() {
+        if nav_icon_button(ui, "first", "First frame").clicked() {
             action = Some(NavAction::First);
         }
-        if ui.button("◀").on_hover_text("Previous frame").clicked() {
+        if nav_icon_button(ui, "previous", "Previous frame").clicked() {
             action = Some(NavAction::Previous);
         }
         let mut idx = current;
@@ -453,10 +461,10 @@ fn navigation_toolbar_ui(ui: &mut egui::Ui, current: usize, len: usize) -> Optio
         {
             action = Some(NavAction::Goto(idx));
         }
-        if ui.button("▶").on_hover_text("Next frame").clicked() {
+        if nav_icon_button(ui, "next", "Next frame").clicked() {
             action = Some(NavAction::Next);
         }
-        if ui.button("⏭").on_hover_text("Last frame").clicked() {
+        if nav_icon_button(ui, "last", "Last frame").clicked() {
             action = Some(NavAction::Last);
         }
         ui.label(format!("{}/{}", current + 1, len));
@@ -1464,16 +1472,24 @@ mod tests {
         let mut last = egui::Rect::NOTHING;
         let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             ui.horizontal(|ui| {
-                first = ui.button("⏮").rect;
-                prev = ui.button("◀").rect;
+                first = nav_icon_button(ui, "first", "First frame").rect;
+                prev = nav_icon_button(ui, "previous", "Previous frame").rect;
                 let mut idx = current;
                 let _ = ui.add(egui::Slider::new(&mut idx, 0..=len - 1).text("frame"));
-                next = ui.button("▶").rect;
-                last = ui.button("⏭").rect;
+                next = nav_icon_button(ui, "next", "Next frame").rect;
+                last = nav_icon_button(ui, "last", "Last frame").rect;
                 let _ = ui.label(format!("{}/{}", current + 1, len));
             });
         });
         (first, prev, next, last)
+    }
+
+    #[test]
+    fn navigation_buttons_paint_silx_icon_textures() {
+        let n = icons::textured_meshes(|ui| {
+            let _ = navigation_toolbar_ui(ui, 1, 3);
+        });
+        assert_eq!(n, 4);
     }
 
     fn run_toolbar(
