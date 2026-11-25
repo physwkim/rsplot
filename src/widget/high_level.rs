@@ -553,6 +553,90 @@ fn ordered_limits(a: f64, b: f64) -> (f64, f64) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
+/// A control-toolbar entry, in the `ToolbarKind` layouts below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum ToolbarItem {
+    Zoom,
+    Pan,
+    Reset,
+    AutoscaleX,
+    AutoscaleY,
+    LogX,
+    LogY,
+    Grid,
+    CurveStyle,
+    Aspect,
+    InvertX,
+    InvertY,
+    ShowAxis,
+    Copy,
+    Save,
+    Print,
+    ZoomIn,
+    ZoomOut,
+    ZoomBack,
+    Select,
+    ZoomAxes,
+    MinorGrid,
+    Cursor,
+}
+
+impl ToolbarItem {
+    /// The buttons the compact toolbar keeps in the row; the rest fold into
+    /// the "…" menu.
+    fn is_essential(self) -> bool {
+        matches!(
+            self,
+            Self::Reset | Self::Zoom | Self::Pan | Self::InvertY | Self::Aspect
+        )
+    }
+}
+
+/// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
+/// `Plot2D` (`PlotWindow.py`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ToolbarKind {
+    #[default]
+    Window,
+    Curves,
+    Image,
+}
+
+impl ToolbarKind {
+    /// The buttons silx shows in this window's "Plot" toolbar, in silx order
+    /// (`PlotWindow._createToolBar`, with the `Plot1D`/`Plot2D` flags).
+    fn silx_plot_group(self) -> &'static [ToolbarItem] {
+        use ToolbarItem::*;
+        match self {
+            Self::Window => &[
+                Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, Aspect, InvertX,
+                InvertY,
+            ],
+            Self::Curves => &[Reset, AutoscaleX, AutoscaleY, Grid, CurveStyle, InvertX],
+            Self::Image => &[Reset, Aspect, InvertX, InvertY, ShowAxis],
+        }
+    }
+
+    /// Toolbar groups: silx's interaction, plot and output toolbars, then one
+    /// group with every rsplot button silx does not show for this window.
+    fn groups(self) -> Vec<Vec<ToolbarItem>> {
+        use ToolbarItem::*;
+        let silx: [&[ToolbarItem]; 3] =
+            [&[Zoom, Pan], self.silx_plot_group(), &[Copy, Save, Print]];
+        let extras = [
+            ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY, Grid,
+            CurveStyle, Aspect, InvertX, InvertY, MinorGrid, Cursor, ShowAxis,
+        ]
+        .into_iter()
+        .filter(|i| !silx.iter().any(|g| g.contains(i)))
+        .collect();
+        let mut groups: Vec<Vec<ToolbarItem>> = silx.iter().map(|g| g.to_vec()).collect();
+        groups.push(extras);
+        groups
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolbarIcon {
     Home,
@@ -3371,6 +3455,8 @@ pub struct PlotWidget {
     /// Compact by default so the toolbar stays a single line and the plot
     /// keeps its height.
     toolbar_compact: bool,
+    /// Which silx window's toolbar layout [`Self::show_toolbar`] follows.
+    toolbar_kind: ToolbarKind,
 }
 
 impl PlotWidget {
@@ -3410,6 +3496,7 @@ impl PlotWidget {
             median_filter_original: None,
             last_pixels_per_point: 1.0,
             toolbar_compact: true,
+            toolbar_kind: ToolbarKind::default(),
         }
     }
 
@@ -6146,71 +6233,28 @@ impl PlotWidget {
     }
 
     fn show_toolbar_controls(&mut self, ui: &mut egui::Ui, out: &mut ToolbarResponse) {
-        // Essential controls, always in the row: reset zoom, the box-zoom /
-        // pan interaction modes, Y invert, and keep-aspect.
-        // silx greys out Reset Zoom when neither axis autoscales, and names the
-        // single autoscaled axis in the tooltip (`actions/control.py:83-95`).
-        let plot = self.backend.plot();
-        let (enabled, tooltip) = reset_zoom_affordance(plot.x_autoscale(), plot.y_autoscale());
-        let clicked = ui
-            .add_enabled_ui(enabled, |ui| {
-                toolbar_icon_button(ui, ToolbarIcon::Home, false, tooltip).clicked()
-            })
-            .inner;
-        if clicked {
-            self.reset_zoom();
-            out.reset_zoom = true;
-        }
-        let mode = self.interaction_mode();
-        if toolbar_icon_button(
-            ui,
-            ToolbarIcon::Zoom,
-            mode == PlotInteractionMode::Zoom,
-            "Box zoom",
-        )
-        .clicked()
-        {
-            self.set_interaction_mode(PlotInteractionMode::Zoom);
-            out.interaction_mode_changed = true;
-        }
-        if toolbar_icon_button(
-            ui,
-            ToolbarIcon::Pan,
-            mode == PlotInteractionMode::Pan,
-            "Pan",
-        )
-        .clicked()
-        {
-            self.set_interaction_mode(PlotInteractionMode::Pan);
-            out.interaction_mode_changed = true;
-        }
-        let mut y_inv = self.is_y_inverted();
-        if toolbar_icon_button(ui, ToolbarIcon::InvertY, y_inv, "Invert Y axis").clicked() {
-            y_inv = !y_inv;
-            self.set_y_inverted(y_inv);
-            out.y_inverted_changed = true;
-        }
-        let mut aspect = self.is_keep_data_aspect_ratio();
-        if toolbar_icon_button(ui, ToolbarIcon::Aspect, aspect, "Keep data aspect ratio").clicked()
-        {
-            aspect = !aspect;
-            self.set_keep_data_aspect_ratio(aspect);
-            out.aspect_changed = true;
-        }
-
+        let groups = self.toolbar_kind.groups();
         if self.toolbar_compact {
-            // Everything else folds into one overflow menu so the toolbar
-            // stays a single row and the plot keeps its height.
+            // The essential buttons stay in one row; everything else folds
+            // into one overflow menu so the plot keeps its height.
+            for item in groups
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|i| i.is_essential())
+            {
+                self.show_toolbar_item(ui, item, out);
+            }
             ui.menu_button("…", |ui| {
                 ui.set_max_width(240.0);
                 ui.horizontal_wrapped(|ui| {
-                    self.show_toolbar_extended(ui, out);
+                    self.show_toolbar_groups(ui, out, &groups, |i| !i.is_essential());
                 });
             })
             .response
             .on_hover_text("More plot controls");
         } else {
-            self.show_toolbar_extended(ui, out);
+            self.show_toolbar_groups(ui, out, &groups, |_| true);
         }
 
         // The print dialog only signals the choice; this owner performs it.
@@ -6230,195 +6274,300 @@ impl PlotWidget {
         }
     }
 
-    /// The non-essential control-toolbar buttons: rendered flat in the row
-    /// when the toolbar is full, or inside the "…" overflow menu when compact
-    /// ([`Self::set_toolbar_compact`]).
-    fn show_toolbar_extended(&mut self, ui: &mut egui::Ui, out: &mut ToolbarResponse) {
-        if toolbar_icon_button(ui, ToolbarIcon::ZoomIn, false, "Zoom in").clicked() {
-            crate::widget::actions::control::zoom_in(self);
-            out.zoom_in = true;
-        }
-        if toolbar_icon_button(ui, ToolbarIcon::ZoomOut, false, "Zoom out").clicked() {
-            crate::widget::actions::control::zoom_out(self);
-            out.zoom_out = true;
-        }
-        if toolbar_icon_button(ui, ToolbarIcon::ZoomBack, false, "Zoom back").clicked() {
-            crate::widget::actions::control::zoom_back(self);
-            out.zoom_back = true;
-        }
-
-        icons::toolbar_separator(ui);
-
-        let mode = self.interaction_mode();
-        if toolbar_icon_button(
-            ui,
-            ToolbarIcon::Select,
-            mode == PlotInteractionMode::Select,
-            "Select items and edit handles",
-        )
-        .clicked()
-        {
-            self.set_interaction_mode(PlotInteractionMode::Select);
-            out.interaction_mode_changed = true;
-        }
-        // Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which axes a box
-        // zoom affects. Both checked by default; unchecking one keeps that
-        // axis's range when a box zoom is applied. rsplot's box zoom is left-axis
-        // only, so there is no y2 entry (unlike silx's three).
-        let mut zoom_x = self.plot().zoom_x_enabled();
-        let mut zoom_y = self.plot().zoom_y_enabled();
-        ui.menu_button("Zoom axes", |ui| {
-            let cx = ui.checkbox(&mut zoom_x, "X axis").changed();
-            let cy = ui.checkbox(&mut zoom_y, "Y axis").changed();
-            if cx || cy {
-                self.plot_mut().set_zoom_enabled_axes(zoom_x, zoom_y);
-                out.zoom_axes_changed = true;
+    /// Draw the toolbar groups that `keep` accepts, a group handle between
+    /// two non-empty groups.
+    fn show_toolbar_groups(
+        &mut self,
+        ui: &mut egui::Ui,
+        out: &mut ToolbarResponse,
+        groups: &[Vec<ToolbarItem>],
+        keep: fn(ToolbarItem) -> bool,
+    ) {
+        let mut first = true;
+        for group in groups {
+            let items: Vec<ToolbarItem> = group.iter().copied().filter(|i| keep(*i)).collect();
+            if items.is_empty() {
+                continue;
             }
-        })
-        .response
-        .on_hover_text("Choose which axes a box zoom affects");
-
-        icons::toolbar_separator(ui);
-
-        let mut x_inv = self.is_x_inverted();
-        if toolbar_icon_button(ui, ToolbarIcon::InvertX, x_inv, "Invert X axis").clicked() {
-            x_inv = !x_inv;
-            self.set_x_inverted(x_inv);
-            out.x_inverted_changed = true;
+            if !first {
+                icons::toolbar_separator(ui);
+            }
+            first = false;
+            for item in items {
+                self.show_toolbar_item(ui, item, out);
+            }
         }
+    }
 
-        icons::toolbar_separator(ui);
-
-        let mut x_log = self.is_x_logarithmic();
-        if toolbar_icon_button(ui, ToolbarIcon::LogX, x_log, "Toggle X log scale").clicked() {
-            x_log = !x_log;
-            self.set_x_log(x_log);
-            out.x_log_changed = true;
-        }
-
-        let mut y_log = self.is_y_logarithmic();
-        if toolbar_icon_button(ui, ToolbarIcon::LogY, y_log, "Toggle Y log scale").clicked() {
-            y_log = !y_log;
-            self.set_y_log(y_log);
-            out.y_log_changed = true;
-        }
-
-        icons::toolbar_separator(ui);
-
-        let x_auto = self.plot().x_autoscale();
-        if toolbar_icon_button(
-            ui,
-            ToolbarIcon::AutoscaleX,
-            x_auto,
-            "Auto-scale X axis on reset zoom",
-        )
-        .clicked()
-        {
-            crate::widget::actions::control::toggle_x_autoscale(self);
-            out.autoscale_x_changed = true;
-        }
-
-        let y_auto = self.plot().y_autoscale();
-        if toolbar_icon_button(
-            ui,
-            ToolbarIcon::AutoscaleY,
-            y_auto,
-            "Auto-scale Y axis on reset zoom",
-        )
-        .clicked()
-        {
-            crate::widget::actions::control::toggle_y_autoscale(self);
-            out.autoscale_y_changed = true;
-        }
-
-        icons::toolbar_separator(ui);
-
-        let mut grid = self.graph_grid();
-        if toolbar_icon_button(ui, ToolbarIcon::Grid, grid, "Toggle grid").clicked() {
-            grid = !grid;
-            // silx's deployed GridAction uses gridMode="both": toggling the grid
-            // on shows major AND minor lines, not major only
-            // (PlotWindow.py:199 `gridMode="both"`; actions/control.py:293,314
-            // `setGraphGrid(self._gridMode if checked else None)`). The minor
-            // sub-button below then lets the user drop to major-only.
-            self.set_graph_grid_mode(if grid {
-                GraphGrid::MajorAndMinor
-            } else {
-                GraphGrid::None
-            });
-            out.grid_changed = true;
-        }
-
-        let mut minor = self.graph_minor_grid();
-        let minor_response = ui
-            .add_enabled_ui(grid, |ui| {
-                toolbar_icon_button(ui, ToolbarIcon::MinorGrid, minor, "Toggle minor grid")
-            })
-            .inner;
-        if minor_response.clicked() {
-            minor = !minor;
-            self.set_graph_minor_grid(minor);
-            out.minor_grid_changed = true;
-        }
-
-        icons::toolbar_separator(ui);
-
-        let mut cursor = self.graph_cursor();
-        if toolbar_icon_button(ui, ToolbarIcon::Cursor, cursor, "Show cursor coordinates").clicked()
-        {
-            cursor = !cursor;
-            // Toggle only; keep the look the caller configured.
-            let look = self.backend.plot().crosshair_style.clone();
-            self.set_graph_cursor_with(cursor, look);
-            out.cursor_changed = true;
-        }
-
-        icons::toolbar_separator(ui);
-
-        let show_axis = self.plot().axes_displayed();
-        if toolbar_icon_button(ui, ToolbarIcon::ShowAxis, show_axis, "Show/hide axes").clicked() {
-            crate::widget::actions::control::show_axis_toggle(self);
-            out.show_axis_changed = true;
-        }
-
-        let has_curve = self.active_curve().is_some();
-        let curve_style_response = ui
-            .add_enabled_ui(has_curve, |ui| {
-                toolbar_icon_button(
+    fn show_toolbar_item(
+        &mut self,
+        ui: &mut egui::Ui,
+        item: ToolbarItem,
+        out: &mut ToolbarResponse,
+    ) {
+        match item {
+            ToolbarItem::Reset => {
+                let plot = self.backend.plot();
+                let (enabled, tooltip) =
+                    reset_zoom_affordance(plot.x_autoscale(), plot.y_autoscale());
+                let clicked = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        toolbar_icon_button(ui, ToolbarIcon::Home, false, tooltip).clicked()
+                    })
+                    .inner;
+                if clicked {
+                    self.reset_zoom();
+                    out.reset_zoom = true;
+                }
+            }
+            ToolbarItem::Zoom => {
+                let mode = self.interaction_mode();
+                if toolbar_icon_button(
                     ui,
-                    ToolbarIcon::CurveStyle,
-                    false,
-                    "Cycle active curve line style",
+                    ToolbarIcon::Zoom,
+                    mode == PlotInteractionMode::Zoom,
+                    "Box zoom",
                 )
-            })
-            .inner;
-        if curve_style_response.clicked() {
-            crate::widget::actions::control::curve_style_cycle(self);
-            out.curve_style_changed = true;
-        }
-
-        icons::toolbar_separator(ui);
-
-        if toolbar_icon_button(ui, ToolbarIcon::Save, false, "Save figure or curve data").clicked()
-        {
-            // The save dialog + GPU readback are native shims; ignore the
-            // result here (the toolbar only reports the click).
-            let _ = self.save_dialog(DEFAULT_SAVE_SIZE);
-            out.save = true;
-        }
-        if toolbar_icon_button(ui, ToolbarIcon::Copy, false, "Copy figure to clipboard").clicked() {
-            // GPU readback + clipboard are native shims; ignore the result here.
-            let _ = self.copy_to_clipboard(DEFAULT_SAVE_SIZE);
-            out.copy = true;
-        }
-        if toolbar_icon_button(ui, ToolbarIcon::Print, false, "Print figure").clicked() {
-            // silx `PrintAction` opens QPrintDialog; here the click opens the
-            // printer-selection dialog (printer list + "Save to file…"), and the
-            // dialog's choice is applied by `show_toolbar_controls`, which pumps
-            // the dialog every frame (this button may live inside the closed
-            // overflow menu).
-            self.print_dialog.open_with_system_printers();
-            out.print = true;
+                .clicked()
+                {
+                    self.set_interaction_mode(PlotInteractionMode::Zoom);
+                    out.interaction_mode_changed = true;
+                }
+            }
+            ToolbarItem::Pan => {
+                let mode = self.interaction_mode();
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::Pan,
+                    mode == PlotInteractionMode::Pan,
+                    "Pan",
+                )
+                .clicked()
+                {
+                    self.set_interaction_mode(PlotInteractionMode::Pan);
+                    out.interaction_mode_changed = true;
+                }
+            }
+            ToolbarItem::InvertY => {
+                let mut y_inv = self.is_y_inverted();
+                if toolbar_icon_button(ui, ToolbarIcon::InvertY, y_inv, "Invert Y axis").clicked() {
+                    y_inv = !y_inv;
+                    self.set_y_inverted(y_inv);
+                    out.y_inverted_changed = true;
+                }
+            }
+            ToolbarItem::Aspect => {
+                let mut aspect = self.is_keep_data_aspect_ratio();
+                if toolbar_icon_button(ui, ToolbarIcon::Aspect, aspect, "Keep data aspect ratio")
+                    .clicked()
+                {
+                    aspect = !aspect;
+                    self.set_keep_data_aspect_ratio(aspect);
+                    out.aspect_changed = true;
+                }
+            }
+            ToolbarItem::ZoomIn => {
+                if toolbar_icon_button(ui, ToolbarIcon::ZoomIn, false, "Zoom in").clicked() {
+                    crate::widget::actions::control::zoom_in(self);
+                    out.zoom_in = true;
+                }
+            }
+            ToolbarItem::ZoomOut => {
+                if toolbar_icon_button(ui, ToolbarIcon::ZoomOut, false, "Zoom out").clicked() {
+                    crate::widget::actions::control::zoom_out(self);
+                    out.zoom_out = true;
+                }
+            }
+            ToolbarItem::ZoomBack => {
+                if toolbar_icon_button(ui, ToolbarIcon::ZoomBack, false, "Zoom back").clicked() {
+                    crate::widget::actions::control::zoom_back(self);
+                    out.zoom_back = true;
+                }
+            }
+            ToolbarItem::Select => {
+                let mode = self.interaction_mode();
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::Select,
+                    mode == PlotInteractionMode::Select,
+                    "Select items and edit handles",
+                )
+                .clicked()
+                {
+                    self.set_interaction_mode(PlotInteractionMode::Select);
+                    out.interaction_mode_changed = true;
+                }
+            }
+            ToolbarItem::ZoomAxes => {
+                // Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which axes a box
+                // zoom affects. Both checked by default; unchecking one keeps that
+                // axis's range when a box zoom is applied. rsplot's box zoom is left-axis
+                // only, so there is no y2 entry (unlike silx's three).
+                let mut zoom_x = self.plot().zoom_x_enabled();
+                let mut zoom_y = self.plot().zoom_y_enabled();
+                ui.menu_button("Zoom axes", |ui| {
+                    let cx = ui.checkbox(&mut zoom_x, "X axis").changed();
+                    let cy = ui.checkbox(&mut zoom_y, "Y axis").changed();
+                    if cx || cy {
+                        self.plot_mut().set_zoom_enabled_axes(zoom_x, zoom_y);
+                        out.zoom_axes_changed = true;
+                    }
+                })
+                .response
+                .on_hover_text("Choose which axes a box zoom affects");
+            }
+            ToolbarItem::InvertX => {
+                let mut x_inv = self.is_x_inverted();
+                if toolbar_icon_button(ui, ToolbarIcon::InvertX, x_inv, "Invert X axis").clicked() {
+                    x_inv = !x_inv;
+                    self.set_x_inverted(x_inv);
+                    out.x_inverted_changed = true;
+                }
+            }
+            ToolbarItem::LogX => {
+                let mut x_log = self.is_x_logarithmic();
+                if toolbar_icon_button(ui, ToolbarIcon::LogX, x_log, "Toggle X log scale").clicked()
+                {
+                    x_log = !x_log;
+                    self.set_x_log(x_log);
+                    out.x_log_changed = true;
+                }
+            }
+            ToolbarItem::LogY => {
+                let mut y_log = self.is_y_logarithmic();
+                if toolbar_icon_button(ui, ToolbarIcon::LogY, y_log, "Toggle Y log scale").clicked()
+                {
+                    y_log = !y_log;
+                    self.set_y_log(y_log);
+                    out.y_log_changed = true;
+                }
+            }
+            ToolbarItem::AutoscaleX => {
+                let x_auto = self.plot().x_autoscale();
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::AutoscaleX,
+                    x_auto,
+                    "Auto-scale X axis on reset zoom",
+                )
+                .clicked()
+                {
+                    crate::widget::actions::control::toggle_x_autoscale(self);
+                    out.autoscale_x_changed = true;
+                }
+            }
+            ToolbarItem::AutoscaleY => {
+                let y_auto = self.plot().y_autoscale();
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::AutoscaleY,
+                    y_auto,
+                    "Auto-scale Y axis on reset zoom",
+                )
+                .clicked()
+                {
+                    crate::widget::actions::control::toggle_y_autoscale(self);
+                    out.autoscale_y_changed = true;
+                }
+            }
+            ToolbarItem::Grid => {
+                let mut grid = self.graph_grid();
+                if toolbar_icon_button(ui, ToolbarIcon::Grid, grid, "Toggle grid").clicked() {
+                    grid = !grid;
+                    // silx's deployed GridAction uses gridMode="both": toggling the grid
+                    // on shows major AND minor lines, not major only
+                    // (PlotWindow.py:199 `gridMode="both"`; actions/control.py:293,314
+                    // `setGraphGrid(self._gridMode if checked else None)`). The minor
+                    // sub-button below then lets the user drop to major-only.
+                    self.set_graph_grid_mode(if grid {
+                        GraphGrid::MajorAndMinor
+                    } else {
+                        GraphGrid::None
+                    });
+                    out.grid_changed = true;
+                }
+            }
+            ToolbarItem::MinorGrid => {
+                let mut minor = self.graph_minor_grid();
+                let minor_response = ui
+                    .add_enabled_ui(self.graph_grid(), |ui| {
+                        toolbar_icon_button(ui, ToolbarIcon::MinorGrid, minor, "Toggle minor grid")
+                    })
+                    .inner;
+                if minor_response.clicked() {
+                    minor = !minor;
+                    self.set_graph_minor_grid(minor);
+                    out.minor_grid_changed = true;
+                }
+            }
+            ToolbarItem::Cursor => {
+                let mut cursor = self.graph_cursor();
+                if toolbar_icon_button(ui, ToolbarIcon::Cursor, cursor, "Show cursor coordinates")
+                    .clicked()
+                {
+                    cursor = !cursor;
+                    // Toggle only; keep the look the caller configured.
+                    let look = self.backend.plot().crosshair_style.clone();
+                    self.set_graph_cursor_with(cursor, look);
+                    out.cursor_changed = true;
+                }
+            }
+            ToolbarItem::ShowAxis => {
+                let show_axis = self.plot().axes_displayed();
+                if toolbar_icon_button(ui, ToolbarIcon::ShowAxis, show_axis, "Show/hide axes")
+                    .clicked()
+                {
+                    crate::widget::actions::control::show_axis_toggle(self);
+                    out.show_axis_changed = true;
+                }
+            }
+            ToolbarItem::CurveStyle => {
+                let has_curve = self.active_curve().is_some();
+                let curve_style_response = ui
+                    .add_enabled_ui(has_curve, |ui| {
+                        toolbar_icon_button(
+                            ui,
+                            ToolbarIcon::CurveStyle,
+                            false,
+                            "Cycle active curve line style",
+                        )
+                    })
+                    .inner;
+                if curve_style_response.clicked() {
+                    crate::widget::actions::control::curve_style_cycle(self);
+                    out.curve_style_changed = true;
+                }
+            }
+            ToolbarItem::Save => {
+                if toolbar_icon_button(ui, ToolbarIcon::Save, false, "Save figure or curve data")
+                    .clicked()
+                {
+                    // The save dialog + GPU readback are native shims; ignore the
+                    // result here (the toolbar only reports the click).
+                    let _ = self.save_dialog(DEFAULT_SAVE_SIZE);
+                    out.save = true;
+                }
+            }
+            ToolbarItem::Copy => {
+                if toolbar_icon_button(ui, ToolbarIcon::Copy, false, "Copy figure to clipboard")
+                    .clicked()
+                {
+                    // GPU readback + clipboard are native shims; ignore the result here.
+                    let _ = self.copy_to_clipboard(DEFAULT_SAVE_SIZE);
+                    out.copy = true;
+                }
+            }
+            ToolbarItem::Print => {
+                if toolbar_icon_button(ui, ToolbarIcon::Print, false, "Print figure").clicked() {
+                    // silx `PrintAction` opens QPrintDialog; here the click opens the
+                    // printer-selection dialog (printer list + "Save to file…"), and the
+                    // dialog's choice is applied by `show_toolbar_controls`, which pumps
+                    // the dialog every frame (this button may live inside the closed
+                    // overflow menu).
+                    self.print_dialog.open_with_system_printers();
+                    out.print = true;
+                }
+            }
         }
     }
 
@@ -8250,6 +8399,7 @@ impl Plot1D {
         inner.set_graph_x_label("X");
         inner.set_graph_y_label("Y", YAxis::Left);
         inner.set_graph_grid(true);
+        inner.toolbar_kind = ToolbarKind::Curves;
         Self { inner }
     }
 
@@ -8328,6 +8478,7 @@ impl Plot2D {
         inner.set_graph_grid(false);
         inner.set_keep_data_aspect_ratio(true);
         inner.set_y_inverted(true);
+        inner.toolbar_kind = ToolbarKind::Image;
         Self { inner }
     }
 
@@ -14169,6 +14320,17 @@ fn roi_description(roi: &Roi) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_toolbar_kind_keeps_every_button_once() {
+        for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
+            let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
+            assert_eq!(items.len(), 23, "{kind:?}");
+            items.sort_by_key(|i| *i as u8);
+            items.dedup();
+            assert_eq!(items.len(), 23, "{kind:?} repeats a button");
+        }
+    }
+
     #[test]
     fn toolbar_button_pitch_is_silx_33() {
         // silx (Qt Fusion QToolBar): 32px buttons 1px apart.
