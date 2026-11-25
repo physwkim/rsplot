@@ -1073,18 +1073,18 @@ impl MaskToolsWidget {
             return;
         }
 
+        // silx `DrawFreeHand` (PlotInteraction.py:946-1050) paints from the
+        // press itself — no drag threshold — so the raw pointer events are
+        // walked in order instead of egui's click / drag classification.
         let response = &plot_response.response;
-        let primary = egui::PointerButton::Primary;
-        let drawing = response.dragged_by(primary) || response.clicked_by(primary);
-        // egui reports the release on its own frame (`drag_stopped_by`) with the
-        // final pointer position still available; paint that last sample too,
-        // matching silx drawing the point on the `drawingFinished` event.
-        let finished = response.drag_stopped_by(primary) || response.clicked_by(primary);
-
-        if (drawing || finished)
-            && let Some(pointer_pos) = response.interact_pointer_pos()
-        {
-            let (data_x, data_y) = plot_response.transform.pixel_to_data(pointer_pos);
+        let ctx = &response.ctx;
+        let events = ctx.input(|i| i.events.clone());
+        let mut active = self.stroke_do_mask.is_some();
+        let steps = pencil_steps(&events, &mut active, |pos| {
+            response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id)
+        });
+        for (pos, finished) in steps {
+            let (data_x, data_y) = plot_response.transform.pixel_to_data(pos);
             // Pencil masks the current level; eraser unmasks it; holding Ctrl
             // inverts the direction (silx `_isMasking()`). The modifier is
             // captured once at the start of the stroke and held for its whole
@@ -1093,16 +1093,15 @@ impl MaskToolsWidget {
             let do_mask = *self.stroke_do_mask.get_or_insert_with(|| {
                 // `command` is Ctrl on Windows/Linux and Cmd on macOS, matching
                 // Qt's platform remap of `Qt.ControlModifier`.
-                let ctrl = plot_response.response.ctx.input(|i| i.modifiers.command);
+                let ctrl = ctx.input(|i| i.modifiers.command);
                 Self::effective_do_mask(self.active_tool == MaskTool::Pencil, ctrl)
             });
             let (cx, cy) = self.to_cell_space(data_x, data_y);
             let (row, col) = pencil_cell(cx, cy);
             self.paint_pencil_point(row, col, do_mask);
-        }
-
-        if finished {
-            self.end_pencil_stroke();
+            if finished {
+                self.end_pencil_stroke();
+            }
         }
     }
 
@@ -2596,6 +2595,44 @@ pub fn line_coords(row0: i64, col0: i64, row1: i64, col1: i64, width: i64) -> (V
     }
 }
 
+/// The pencil samples a frame's raw pointer events amount to, in order, as
+/// `(pixel, finished)`: a primary press on the plot starts a stroke and paints
+/// at once, every move while it lasts paints, and the release paints the last
+/// sample and finishes (silx `DrawFreeHand`, no drag threshold). `active` is
+/// whether a stroke is already running and is updated.
+fn pencil_steps(
+    events: &[egui::Event],
+    active: &mut bool,
+    on_plot: impl Fn(egui::Pos2) -> bool,
+) -> Vec<(egui::Pos2, bool)> {
+    let mut steps = Vec::new();
+    for event in events {
+        match *event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } if !*active && on_plot(pos) => {
+                *active = true;
+                steps.push((pos, false));
+            }
+            egui::Event::PointerMoved(pos) if *active => steps.push((pos, false)),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            } if *active => {
+                *active = false;
+                steps.push((pos, true));
+            }
+            _ => {}
+        }
+    }
+    steps
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4067,5 +4104,37 @@ mod tests {
         assert_eq!(w.mask_file_directory(), None);
         w.set_mask_file_directory(Some("/tmp".into()));
         assert_eq!(w.mask_file_directory(), Some(std::path::Path::new("/tmp")));
+    }
+
+    #[test]
+    fn pencil_paints_from_the_press_without_a_drag_threshold() {
+        let button = |pos: egui::Pos2, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let p = |x: f32| egui::pos2(x, 5.0);
+        let events = [
+            button(p(10.0), true),
+            egui::Event::PointerMoved(p(11.0)),
+            button(p(11.0), false),
+        ];
+        let mut active = false;
+        // The press itself paints; a 1 px move paints; the release finishes.
+        assert_eq!(
+            pencil_steps(&events, &mut active, |_| true),
+            vec![(p(10.0), false), (p(11.0), false), (p(11.0), true)]
+        );
+        assert!(!active);
+        // A press off the plot, and a move with no stroke, paint nothing.
+        let events = [button(p(10.0), true), egui::Event::PointerMoved(p(11.0))];
+        assert!(pencil_steps(&events, &mut active, |_| false).is_empty());
+        // A stroke carried over from the previous frame continues.
+        let mut active = true;
+        assert_eq!(
+            pencil_steps(&[egui::Event::PointerMoved(p(3.0))], &mut active, |_| false),
+            vec![(p(3.0), false)]
+        );
     }
 }
