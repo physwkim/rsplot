@@ -770,8 +770,8 @@ pub fn draw_axes_with_x_tick_mode(
         let mark_x = grid_line_pos(px, ppp);
         painter.line_segment(
             [
-                pos2(mark_x, area.bottom()),
-                pos2(mark_x, area.bottom() + tick_len),
+                pos2(mark_x, area.bottom() + axis.width),
+                pos2(mark_x, area.bottom() + axis.width - tick_len),
             ],
             axis,
         );
@@ -785,6 +785,27 @@ pub fn draw_axes_with_x_tick_mode(
             );
         }
     }
+    // Unlabeled (log sub-)ticks are half length.
+    for xv in minor_ticks(&t.x) {
+        let mark_x = grid_line_pos(tick_x(t, xv, ppp), ppp);
+        painter.line_segment(
+            [
+                pos2(mark_x, area.bottom() + axis.width),
+                pos2(mark_x, area.bottom() + axis.width - 0.5 * tick_len),
+            ],
+            axis,
+        );
+    }
+    for yv in minor_ticks(&t.y) {
+        let mark_y = grid_line_pos(tick_y(t, yv, ppp), ppp);
+        painter.line_segment(
+            [
+                pos2(area.left() - axis.width, mark_y),
+                pos2(area.left() - axis.width + 0.5 * tick_len, mark_y),
+            ],
+            axis,
+        );
+    }
     // Y ticks + labels left of the left edge.
     let mut y_cull = LabelCull::default();
     for (yv, label) in &yticks {
@@ -792,8 +813,8 @@ pub fn draw_axes_with_x_tick_mode(
         let mark_y = grid_line_pos(py, ppp);
         painter.line_segment(
             [
-                pos2(area.left() - tick_len, mark_y),
-                pos2(area.left(), mark_y),
+                pos2(area.left() - axis.width, mark_y),
+                pos2(area.left() - axis.width + tick_len, mark_y),
             ],
             axis,
         );
@@ -826,8 +847,8 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
         let mark_y = grid_line_pos(py, ppp);
         painter.line_segment(
             [
-                pos2(area.right(), mark_y),
-                pos2(area.right() + tick_len, mark_y),
+                pos2(area.right() + axis.width, mark_y),
+                pos2(area.right() + axis.width - tick_len, mark_y),
             ],
             axis,
         );
@@ -882,7 +903,7 @@ pub fn draw_extra_y_ticks(
                 painter.line_segment(
                     [
                         pos2(baseline_x, mark_y),
-                        pos2(baseline_x + tick_len, mark_y),
+                        pos2(baseline_x - tick_len, mark_y),
                     ],
                     axis,
                 );
@@ -897,8 +918,8 @@ pub fn draw_extra_y_ticks(
             AxisSide::Left => {
                 painter.line_segment(
                     [
-                        pos2(baseline_x - tick_len, mark_y),
                         pos2(baseline_x, mark_y),
+                        pos2(baseline_x + tick_len, mark_y),
                     ],
                     axis,
                 );
@@ -2718,7 +2739,7 @@ mod tests {
                         continue; // the extra axis' spine
                     }
                     ticks += 1;
-                    assert_eq!(d.length(), 5.0, "{points:?}");
+                    assert!((d.length() - 5.0).abs() < 1e-3, "{points:?}");
                     // Along the axis the mark is on `floor(v) + 0.5` device px.
                     let along = if d.x == 0.0 { points[0].x } else { points[0].y };
                     assert_eq!((along * ppp).fract(), 0.5, "{points:?}");
@@ -2728,6 +2749,100 @@ mod tests {
         }
         assert_eq!(frames, 1);
         assert!(ticks >= 12, "{ticks} tick marks");
+    }
+
+    /// silx tick marks start on the frame line and point into the data area:
+    /// x `(0, -5)`, y `(5, 0)`, y2 `(-5, 0)` times dpr (GLPlotFrame.py:442,460,475,
+    /// `_PlotAxis.py:223-246`).
+    #[test]
+    fn tick_marks_point_into_the_data_area() {
+        for ppp in [1.0_f32, 2.0] {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+            let one = 1.0 / ppp;
+            let segs = |f: &dyn Fn(&Painter, &Transform, &Style)| {
+                let out = ctx.run_headless(raw.clone(), |ui| {
+                    let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+                    f(
+                        ui.painter(),
+                        &t,
+                        &Style::from_visuals(&egui::Visuals::dark()),
+                    );
+                });
+                out.shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::epaint::Shape::LineSegment { points, .. } => Some(*points),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let main = segs(&|p, t, s| draw_axes(p, t, s, None, None));
+            let xt: Vec<_> = main.iter().filter(|p| p[0].x == p[1].x).collect();
+            let yt: Vec<_> = main.iter().filter(|p| p[0].y == p[1].y).collect();
+            assert!(!xt.is_empty() && !yt.is_empty());
+            for p in xt {
+                assert_eq!(
+                    (p[0].y, p[1].y),
+                    (area.bottom() + one, area.bottom() + one - 5.0)
+                );
+            }
+            for p in yt {
+                assert_eq!(
+                    (p[0].x, p[1].x),
+                    (area.left() - one, area.left() - one + 5.0)
+                );
+            }
+            for p in segs(&|p, t, s| draw_y2_ticks(p, t, s, None)) {
+                assert_eq!(
+                    (p[0].x, p[1].x),
+                    (area.right() + one, area.right() + one - 5.0)
+                );
+            }
+        }
+    }
+
+    /// A tick without a label (log sub-ticks) is half as long
+    /// (`_PlotAxis.py:227-228`, `tickScale = 0.5`).
+    #[test]
+    fn unlabeled_log_ticks_are_half_length() {
+        let ctx = egui::Context::default();
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let log = Axis {
+            min: 1.0,
+            max: 100.0,
+            scale: Scale::Log10,
+            inverted: false,
+        };
+        let t = Transform::with_axes(log, Axis::linear(0.0, 1.0), area);
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_axes(
+                ui.painter(),
+                &t,
+                &Style::from_visuals(&egui::Visuals::dark()),
+                None,
+                None,
+            );
+        });
+        let lens: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::LineSegment { points, .. } if points[0].x == points[1].x => {
+                    Some((points[1].y - points[0].y).abs())
+                }
+                _ => None,
+            })
+            .collect();
+        let half = lens.iter().filter(|l| (**l - 2.5).abs() < 1e-3).count();
+        let full = lens.iter().filter(|l| (**l - 5.0).abs() < 1e-3).count();
+        assert_eq!(full, 3, "{lens:?}"); // 1, 10, 100
+        assert_eq!(half, minor_ticks(&t.x).len(), "{lens:?}");
     }
 
     /// silx draws every plot text in DejaVu Sans (BackendOpenGL.py:1187): tick

@@ -50,8 +50,10 @@ fn frame_is_drawn_outside_the_data_area() {
         let i = (y as usize * W + x as usize) * 4;
         raw[i] > 200 && raw[i + 1] < 60 && raw[i + 2] < 60
     };
-    let cx = area.center().x;
-    let cy = area.center().y;
+    // Off the middle: tick marks reach into the data area (silx `_PlotAxis`) and
+    // the middle of an edge is a tick.
+    let cx = area.center().x + 10.0;
+    let cy = area.center().y + 10.0;
     for (name, inside, outside) in [
         ("left", (area.left(), cy), (area.left() - 1.0, cy)),
         ("right", (area.right() - 1.0, cy), (area.right(), cy)),
