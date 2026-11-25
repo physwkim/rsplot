@@ -73,6 +73,8 @@ fn labels(l: &[&str]) -> Vec<String> {
 }
 
 const INTERACTION: [&str; 2] = ["Box zoom", "Pan"];
+// Plot1D's zoom button carries silx's axes dropdown.
+const INTERACTION_1D: [&str; 3] = ["Box zoom", "Zoom axes", "Pan"];
 const OUTPUT: [&str; 3] = [
     "Copy figure to clipboard",
     "Save figure or curve data",
@@ -84,11 +86,13 @@ fn plot1d_toolbar_follows_silx_plot1d() {
     assert_eq!(
         groups(Kind::Curves),
         vec![
-            labels(&INTERACTION),
+            labels(&INTERACTION_1D),
             labels(&[
                 "Auto-scale the graph",
                 "Auto-scale X axis on reset zoom",
                 "Auto-scale Y axis on reset zoom",
+                "Toggle X log scale",
+                "Toggle Y log scale",
                 "Toggle grid",
                 "Cycle active curve line style",
                 "Invert X axis",
@@ -99,9 +103,6 @@ fn plot1d_toolbar_follows_silx_plot1d() {
                 "Zoom out",
                 "Zoom back",
                 "Select items and edit handles",
-                "Zoom axes",
-                "Toggle X log scale",
-                "Toggle Y log scale",
                 "Keep data aspect ratio",
                 "Invert Y axis",
                 "Toggle minor grid",

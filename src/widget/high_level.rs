@@ -613,8 +613,21 @@ impl ToolbarKind {
                 Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, Aspect, InvertX,
                 InvertY,
             ],
-            Self::Curves => &[Reset, AutoscaleX, AutoscaleY, Grid, CurveStyle, InvertX],
+            // silx `Plot1D` shows its X/Y scale buttons here; Log X/Y are rsplot's.
+            Self::Curves => &[
+                Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, InvertX,
+            ],
             Self::Image => &[Reset, Aspect, InvertX, InvertY, ShowAxis],
+        }
+    }
+
+    /// The silx interaction toolbar; `Plot1D`'s zoom button has the
+    /// zoom-axes dropdown.
+    fn silx_interaction_group(self) -> &'static [ToolbarItem] {
+        use ToolbarItem::*;
+        match self {
+            Self::Curves => &[Zoom, ZoomAxes, Pan],
+            Self::Window | Self::Image => &[Zoom, Pan],
         }
     }
 
@@ -622,8 +635,11 @@ impl ToolbarKind {
     /// group with every rsplot button silx does not show for this window.
     fn groups(self) -> Vec<Vec<ToolbarItem>> {
         use ToolbarItem::*;
-        let silx: [&[ToolbarItem]; 3] =
-            [&[Zoom, Pan], self.silx_plot_group(), &[Copy, Save, Print]];
+        let silx: [&[ToolbarItem]; 3] = [
+            self.silx_interaction_group(),
+            self.silx_plot_group(),
+            &[Copy, Save, Print],
+        ];
         let extras = [
             ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY, Grid,
             CurveStyle, Aspect, InvertX, InvertY, MinorGrid, Cursor, ShowAxis,
