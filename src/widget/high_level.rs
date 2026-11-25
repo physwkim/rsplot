@@ -8787,6 +8787,9 @@ impl Plot1D {
         let mut rows = Vec::new();
         for kind in kinds {
             for handle in self.inner.handles_by_kind(kind) {
+                if !self.inner.is_item_visible(handle) {
+                    continue;
+                }
                 let legend = self.inner.item_legend(handle).unwrap_or("").to_owned();
                 rows.push(SelectableItem::new(legend, kind, false));
                 handles.push(handle);
@@ -9021,8 +9024,18 @@ impl Plot1D {
     /// silx `FitAction._initFit`: the active curve, else the only curve.
     fn initial_fit_item(&self) -> Option<ItemHandle> {
         self.inner.active_curve().or_else(|| {
-            match self.inner.handles_by_kind(PlotItemKind::Curve).as_slice() {
-                [only] => Some(*only),
+            let visible = |kind| -> Vec<ItemHandle> {
+                self.inner
+                    .handles_by_kind(kind)
+                    .into_iter()
+                    .filter(|h| self.inner.is_item_visible(*h))
+                    .collect()
+            };
+            match (
+                visible(PlotItemKind::Curve).as_slice(),
+                visible(PlotItemKind::Histogram).as_slice(),
+            ) {
+                ([only], []) | ([], [only]) => Some(*only),
                 _ => None,
             }
         })

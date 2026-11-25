@@ -363,3 +363,25 @@ fn plot1d_fit_asks_which_curve_when_several_and_none_active() {
     assert_eq!(p.borrow().fit_target(), Some(b));
     let _ = a;
 }
+
+/// silx `_getUniqueCurveOrHistogram` counts only visible items: with one of two
+/// curves hidden the visible one is fitted directly, with no picker.
+#[test]
+fn plot1d_fit_ignores_hidden_curves_when_choosing_the_item() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    let visible = {
+        let mut p = p.borrow_mut();
+        let a = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+        p.set_item_visible(a, false);
+        b
+    };
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(!p.borrow().fit_picker_open());
+    assert!(p.borrow().fit_open());
+    assert_eq!(p.borrow().fit_target(), Some(visible));
+}
