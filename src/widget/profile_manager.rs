@@ -1206,6 +1206,13 @@ impl RoiWindow {
             RoiWindow::Image(w) => w.is_open(),
         }
     }
+
+    fn position(&self) -> Option<egui::Pos2> {
+        match self {
+            RoiWindow::Curve(w) => w.remembered_position(),
+            RoiWindow::Image(w) => w.remembered_position(),
+        }
+    }
 }
 
 /// One profile window per ROI of a [`ProfileManager`] (silx
@@ -1253,6 +1260,7 @@ impl ProfileWindows {
                     }
                     WindowKind::Image => {
                         let mut w = StackProfileWindow::new(render_state, plot_id);
+                        w.set_remembered_position(self.previous_position);
                         w.set_open(true);
                         RoiWindow::Image(Box::new(w))
                     }
@@ -1319,11 +1327,25 @@ impl ProfileWindows {
     }
 
     fn close(&mut self, id: ProfileRoiId) {
-        if let Some(RoiWindow::Curve(w)) = self.windows.remove(&id)
-            && let Some(pos) = w.remembered_position()
-        {
+        if let Some(pos) = self.windows.remove(&id).and_then(|w| w.position()) {
             self.previous_position = Some(pos);
         }
+    }
+
+    /// Where the next window opens (silx `_previousWindowGeometry`): the last
+    /// closed window's position.
+    pub fn previous_position(&self) -> Option<egui::Pos2> {
+        self.previous_position
+    }
+
+    /// Set where the next window opens.
+    pub fn set_previous_position(&mut self, pos: Option<egui::Pos2>) {
+        self.previous_position = pos;
+    }
+
+    /// Where a ROI's window was last seen.
+    pub fn window_position(&self, id: ProfileRoiId) -> Option<egui::Pos2> {
+        self.windows.get(&id)?.position()
     }
 
     /// ROIs whose window the user closed; the host removes them from the
