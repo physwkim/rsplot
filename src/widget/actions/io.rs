@@ -322,6 +322,96 @@ fn ctime_now() -> String {
     )
 }
 
+/// `%.7g` (C `printf`, what `numpy.savetxt` writes with silx's default
+/// `fmt`): 7 significant digits, trailing zeros dropped, exponent form below
+/// 1e-4 or from 1e7 up.
+fn format_g7(v: f64) -> String {
+    if v.is_nan() {
+        return "nan".into();
+    }
+    if v.is_infinite() {
+        return if v < 0.0 { "-inf" } else { "inf" }.into();
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    const P: i32 = 7;
+    let sci = format!("{:.*e}", (P - 1) as usize, v);
+    let (mant, exp) = sci.split_once('e').expect("exponent form");
+    let exp: i32 = exp.parse().expect("integer exponent");
+    let trim = |s: &str| -> String {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    if !(-4..P).contains(&exp) {
+        let sign = if exp < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", trim(mant), exp.unsigned_abs())
+    } else {
+        trim(&format!("{:.*}", (P - 1 - exp).max(0) as usize, v))
+    }
+}
+
+/// The text image formats of silx `SaveAction` (`IMAGE_FILTER_ASCII`,
+/// `IMAGE_FILTER_CSV_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageTextFormat {
+    /// `.dat` ASCII, space-separated.
+    Ascii,
+    CsvComma,
+    CsvSemicolon,
+    CsvTab,
+}
+
+impl ImageTextFormat {
+    fn delimiter(self) -> char {
+        match self {
+            Self::Ascii => ' ',
+            Self::CsvComma => ',',
+            Self::CsvSemicolon => ';',
+            Self::CsvTab => '\t',
+        }
+    }
+}
+
+/// An image as `row column value` lines under a `row<d>column<d>value` header
+/// (silx `_saveImage`: `save1D(rows, (cols, data), autoheader=True)`, `%.7g`).
+/// `data` is row-major `height * width`.
+pub fn encode_image_text(
+    format: ImageTextFormat,
+    data: &[f32],
+    width: usize,
+    height: usize,
+) -> String {
+    let d = format.delimiter();
+    let mut out = format!("row{d}column{d}value\n");
+    for r in 0..height {
+        for c in 0..width {
+            let v = data.get(r * width + c).copied().unwrap_or(f32::NAN);
+            out.push_str(&format!("{r}{d}{c}{d}{}\n", format_g7(f64::from(v))));
+        }
+    }
+    out
+}
+
+/// An image as a 2D `float32` `.npy` (silx `numpy.save(filename, data)`).
+pub fn encode_image_npy(data: &[f32], width: usize, height: usize) -> Vec<u8> {
+    let mut header =
+        format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({height}, {width}), }}");
+    let total = 10 + header.len() + 1;
+    header.push_str(&" ".repeat((64 - total % 64) % 64));
+    header.push('\n');
+    let mut out = b"\x93NUMPY\x01\x00".to_vec();
+    out.extend_from_slice(&(header.len() as u16).to_le_bytes());
+    out.extend_from_slice(header.as_bytes());
+    for v in data.iter().take(width * height) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
 /// Decode an 8-bit RGBA PNG into a tightly packed, row-major `width * height`
 /// RGBA8 buffer, returning `(width, height, rgba)`. Used by the clipboard-copy
 /// shim to turn the figure PNG (the only in-memory figure encoding available
@@ -650,5 +740,44 @@ mod tests {
         assert_eq!(out.len(), 10 + hl + 2 * 16);
         assert_eq!(&out[10 + hl..10 + hl + 8], &1.0f64.to_le_bytes());
         assert_eq!(&out[10 + hl + 8..10 + hl + 16], &0.5f64.to_le_bytes());
+    }
+
+    #[test]
+    fn format_g_matches_c_printf_g7() {
+        assert_eq!(format_g7(0.0), "0");
+        assert_eq!(format_g7(1.0), "1");
+        assert_eq!(format_g7(0.5), "0.5");
+        assert_eq!(format_g7(123456.7), "123456.7");
+        assert_eq!(format_g7(1234567.8), "1234568");
+        assert_eq!(format_g7(12345678.0), "1.234568e+07");
+        assert_eq!(format_g7(0.0001), "0.0001");
+        assert_eq!(format_g7(0.00001), "1e-05");
+        assert_eq!(format_g7(-2.5), "-2.5");
+        assert_eq!(format_g7(f64::NAN), "nan");
+        assert_eq!(format_g7(f64::INFINITY), "inf");
+    }
+
+    #[test]
+    fn image_text_is_row_column_value_triples_with_a_header() {
+        // silx `_saveImage`: save1D(rows, (cols, data), xlabel="row",
+        // ylabels=["column","value"], autoheader=True), default fmt "%.7g".
+        let data = [1.5f32, 2.0, 3.0, 4.0];
+        let csv = encode_image_text(ImageTextFormat::CsvSemicolon, &data, 2, 2);
+        assert_eq!(csv, "row;column;value\n0;0;1.5\n0;1;2\n1;0;3\n1;1;4\n");
+        let txt = encode_image_text(ImageTextFormat::Ascii, &data, 2, 2);
+        assert!(txt.starts_with("row column value\n0 0 1.5\n"));
+        let tab = encode_image_text(ImageTextFormat::CsvTab, &data, 2, 2);
+        assert!(tab.starts_with("row\tcolumn\tvalue\n0\t0\t1.5\n"));
+    }
+
+    #[test]
+    fn image_npy_is_a_2d_float32_array() {
+        let out = encode_image_npy(&[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0], 3, 2);
+        let hl = u16::from_le_bytes([out[8], out[9]]) as usize;
+        let header = std::str::from_utf8(&out[10..10 + hl]).unwrap();
+        assert!(header.starts_with("{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }"));
+        assert_eq!((10 + hl) % 64, 0);
+        assert_eq!(&out[10 + hl..10 + hl + 4], &1.0f32.to_le_bytes());
+        assert_eq!(out.len(), 10 + hl + 24);
     }
 }
