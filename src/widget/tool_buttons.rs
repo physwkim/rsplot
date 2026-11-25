@@ -206,11 +206,7 @@ impl SymbolToolButton {
 /// change to the plot axis and feeds external scale changes back through
 /// [`Self::set_scale`] (silx `sigScaleChanged → _connectPlot` tracking).
 ///
-/// silx's menus offer a third state, `asinh` — NOT offered here: the OpenGL
-/// backend rsplot ports raises `NotImplementedError` for asinh axis scales
-/// (`BackendOpenGL.py:1555-1571`; only the matplotlib backend implements
-/// them), so the entry would be a guaranteed error on the reference backend
-/// and rsplot's axis [`Scale`] is `Linear`/`Log10` accordingly (R2-16).
+/// The menu offers silx's third state, `asinh`, with its own icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AxisScaleToolButton {
     /// `true` drives the Y axis (silx `YAxisScaleToolButton`), `false` the X.
@@ -266,6 +262,18 @@ impl AxisScaleToolButton {
             Scale::Asinh => "Arcsinh",
         };
         format!("{name} {}-axis", self.axis_letter())
+    }
+
+    /// The silx icon of a scale (`STATE[(scale, "icon")]`, `xscale-*` / `yscale-*`).
+    pub fn icon_name(&self, scale: Scale) -> &'static str {
+        match (self.y_axis, scale) {
+            (false, Scale::Linear) => "xscale-linear",
+            (false, Scale::Log10) => "xscale-log",
+            (false, Scale::Asinh) => "xscale-asinh",
+            (true, Scale::Linear) => "yscale-linear",
+            (true, Scale::Log10) => "yscale-log",
+            (true, Scale::Asinh) => "yscale-asinh",
+        }
     }
 
     /// The tooltip/status text for a scale (silx `STATE[(scale, "state")]`,
@@ -380,6 +388,24 @@ impl RulerToolButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_icons_follow_silx_and_are_bundled() {
+        for (b, axis) in [
+            (AxisScaleToolButton::x_axis(), "x"),
+            (AxisScaleToolButton::y_axis(), "y"),
+        ] {
+            for (scale, suffix) in [
+                (Scale::Linear, "linear"),
+                (Scale::Log10, "log"),
+                (Scale::Asinh, "asinh"),
+            ] {
+                let name = b.icon_name(scale);
+                assert_eq!(name, format!("{axis}scale-{suffix}"));
+                assert!(crate::widget::icons::svg_source(name).is_some(), "{name}");
+            }
+        }
+    }
 
     #[test]
     fn profile_button_defaults_to_1d() {
