@@ -607,6 +607,15 @@ enum ToolbarKind {
 }
 
 impl ToolbarKind {
+    /// Icons of the Log X / Log Y toggles: silx's X/Y scale-button icons,
+    /// except in `PlotWindow`, whose own log actions use `plot-xlog`/`-ylog`.
+    fn log_icons(self) -> (ToolbarIcon, ToolbarIcon) {
+        match self {
+            Self::Window => (ToolbarIcon::LogX, ToolbarIcon::LogY),
+            Self::Curves | Self::Image => (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY),
+        }
+    }
+
     /// The buttons silx shows in this window's "Plot" toolbar, in silx order
     /// (`PlotWindow._createToolBar`, with the `Plot1D`/`Plot2D` flags).
     fn silx_plot_group(self) -> &'static [ToolbarItem] {
@@ -668,6 +677,8 @@ enum ToolbarIcon {
     Aspect,
     LogX,
     LogY,
+    ScaleX,
+    ScaleY,
     InvertX,
     InvertY,
     ShowAxis,
@@ -688,9 +699,13 @@ enum ToolbarIcon {
 impl ToolbarIcon {
     /// Whether the silx action is checkable, so `selected` draws the
     /// checked background. Aspect and the axis inversions swap their icon
-    /// instead (`KeepAspectRatioAction`, `YAxisInvertedAction`).
+    /// instead (`KeepAspectRatioAction`, `YAxisInvertedAction`), as do the
+    /// scale buttons (`XAxisScaleToolButton`).
     fn is_checkable(self) -> bool {
-        !matches!(self, Self::Aspect | Self::InvertX | Self::InvertY)
+        !matches!(
+            self,
+            Self::Aspect | Self::InvertX | Self::InvertY | Self::ScaleX | Self::ScaleY
+        )
     }
 
     /// The silx icon the matching silx action uses; `state` is the action's
@@ -709,6 +724,10 @@ impl ToolbarIcon {
             Self::Aspect => "shape-circle-solid",
             Self::LogX => "plot-xlog",
             Self::LogY => "plot-ylog",
+            Self::ScaleX if state => "xscale-log",
+            Self::ScaleX => "xscale-linear",
+            Self::ScaleY if state => "yscale-log",
+            Self::ScaleY => "yscale-linear",
             Self::InvertX if state => "plot-xleft",
             Self::InvertX => "plot-xright",
             Self::InvertY if state => "plot-ydown",
@@ -6447,7 +6466,13 @@ impl PlotWidget {
             }
             ToolbarItem::LogX => {
                 let mut x_log = self.is_x_logarithmic();
-                if toolbar_icon_button(ui, ToolbarIcon::LogX, x_log, "Toggle X log scale").clicked()
+                if toolbar_icon_button(
+                    ui,
+                    self.toolbar_kind.log_icons().0,
+                    x_log,
+                    "Toggle X log scale",
+                )
+                .clicked()
                 {
                     x_log = !x_log;
                     self.set_x_log(x_log);
@@ -6456,7 +6481,13 @@ impl PlotWidget {
             }
             ToolbarItem::LogY => {
                 let mut y_log = self.is_y_logarithmic();
-                if toolbar_icon_button(ui, ToolbarIcon::LogY, y_log, "Toggle Y log scale").clicked()
+                if toolbar_icon_button(
+                    ui,
+                    self.toolbar_kind.log_icons().1,
+                    y_log,
+                    "Toggle Y log scale",
+                )
+                .clicked()
                 {
                     y_log = !y_log;
                     self.set_y_log(y_log);
@@ -14350,6 +14381,24 @@ fn roi_description(roi: &Roi) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn log_toggles_use_silx_scale_icons_outside_plot_window() {
+        // silx's X/Y scale buttons swap xscale-linear/-log with the scale;
+        // only PlotWindow's own log actions use the plot-xlog/-ylog icons.
+        assert_eq!(ToolbarIcon::ScaleX.silx_icon(false), Some("xscale-linear"));
+        assert_eq!(ToolbarIcon::ScaleX.silx_icon(true), Some("xscale-log"));
+        assert_eq!(ToolbarIcon::ScaleY.silx_icon(false), Some("yscale-linear"));
+        assert_eq!(ToolbarIcon::ScaleY.silx_icon(true), Some("yscale-log"));
+        assert!(!ToolbarIcon::ScaleX.is_checkable());
+        for kind in [ToolbarKind::Curves, ToolbarKind::Image] {
+            assert_eq!(kind.log_icons(), (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY));
+        }
+        assert_eq!(
+            ToolbarKind::Window.log_icons(),
+            (ToolbarIcon::LogX, ToolbarIcon::LogY)
+        );
+    }
+
     #[test]
     fn every_toolbar_kind_keeps_every_button_once() {
         for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {

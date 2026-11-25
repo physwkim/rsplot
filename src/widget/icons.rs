@@ -5,7 +5,8 @@
 //! Select `normal` (pointer arrow) · Home `zoom-original` (ResetZoomAction) · Zoom `zoom` · Pan `pan` ·
 //! Cursor `crosshair` · Grid `plot-grid` · ShowAxis `axis` ·
 //! Aspect `shape-circle-solid` off / `shape-ellipse-solid` on ·
-//! LogX `plot-xlog` · LogY `plot-ylog` ·
+//! LogX `plot-xlog` · LogY `plot-ylog` (PlotWindow) ·
+//! ScaleX `xscale-linear`/`xscale-log` · ScaleY `yscale-linear`/`yscale-log` ·
 //! InvertX `plot-xright` normal / `plot-xleft` inverted ·
 //! InvertY `plot-yup` normal / `plot-ydown` inverted ·
 //! CurveStyle `plot-toggle-points` · ZoomIn `zoom-in` · ZoomOut `zoom-out` ·
@@ -49,6 +50,10 @@ icon_table!(
     "shape-ellipse-solid",
     "plot-xlog",
     "plot-ylog",
+    "xscale-linear",
+    "xscale-log",
+    "yscale-linear",
+    "yscale-log",
     "plot-xleft",
     "plot-xright",
     "plot-yup",
