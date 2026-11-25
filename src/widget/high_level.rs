@@ -15490,6 +15490,16 @@ pub fn calibrated_image_z(
     zcalib.apply(index as f64)
 }
 
+/// A change reported by [`StackView::drain_stack_events`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackEvent {
+    /// A stack was loaded or re-sliced; carries its element count (silx
+    /// `sigStackChanged`).
+    StackChanged(usize),
+    /// The browsed frame changed to this index (silx `sigFrameChanged`).
+    FrameChanged(usize),
+}
+
 /// A 3D image stack viewer with a frame-selection slider, mirroring silx
 /// `StackView`.
 ///
@@ -15538,6 +15548,8 @@ pub struct StackView {
     /// `Profile3DToolBar`'s `ProfileImageStack*ROI` actions); [`ProfileMode::None`]
     /// when no profile tool is active.
     profile_mode: ProfileMode,
+    /// Changes since the last [`StackView::drain_stack_events`].
+    stack_events: Vec<StackEvent>,
     /// Stack name used by the default title (silx `setStackName`).
     stack_name: Option<String>,
     /// User title generator taking the frame index (silx `setTitleCallback`);
@@ -15592,6 +15604,7 @@ impl StackView {
             aggregation: AggregationMode::None,
             aggregation_block: (1, 1),
             profile_mode: ProfileMode::None,
+            stack_events: Vec::new(),
             stack_name: None,
             title_callback: None,
             profile_dimension: StackProfileDimension::default(),
@@ -15626,10 +15639,13 @@ impl StackView {
         self.height = height;
         self.frames = frames;
         self.colormap = colormap;
-        self.current_frame = 0;
+        self.goto_frame(0);
         self.dirty = true;
         // Pre-sliced frames are not volume-browsable; leave perspective mode.
         self.volume = None;
+        self.stack_events.push(StackEvent::StackChanged(
+            expected.saturating_mul(self.frames.len()),
+        ));
         Ok(())
     }
 
@@ -15690,6 +15706,7 @@ impl StackView {
             return;
         };
         let (data, shape) = (data.clone(), *shape);
+        let [d0, d1, d2] = shape;
         let n = stack_frame_count(shape, self.perspective);
         let mut frames = Vec::with_capacity(n);
         let (mut width, mut height) = (0u32, 0u32);
@@ -15703,7 +15720,9 @@ impl StackView {
         self.width = width;
         self.height = height;
         self.frames = frames;
-        self.current_frame = 0;
+        self.goto_frame(0);
+        self.stack_events
+            .push(StackEvent::StackChanged(d0 * d1 * d2));
         // Frame dimensions change with perspective, so drop the old image item
         // and re-add it fresh on the next show().
         if let Some(handle) = self.image_handle.take() {
@@ -16119,11 +16138,23 @@ impl StackView {
 
     /// Jump to frame `index` (clamped to valid range).
     pub fn set_frame(&mut self, index: usize) {
-        let clamped = index.min(self.frames.len().saturating_sub(1));
-        if clamped != self.current_frame {
-            self.current_frame = clamped;
+        self.goto_frame(index.min(self.frames.len().saturating_sub(1)));
+    }
+
+    /// The only writer of the browsed frame: marks the view dirty and queues
+    /// [`StackEvent::FrameChanged`] when the index actually changes.
+    fn goto_frame(&mut self, index: usize) {
+        if index != self.current_frame {
+            self.current_frame = index;
             self.dirty = true;
+            self.stack_events.push(StackEvent::FrameChanged(index));
         }
+    }
+
+    /// Take the stack and frame changes queued since the last call (silx
+    /// `sigStackChanged` / `sigFrameChanged`).
+    pub fn drain_stack_events(&mut self) -> Vec<StackEvent> {
+        mem::take(&mut self.stack_events)
     }
 
     /// Set the colormap applied to all frames.
@@ -16251,21 +16282,18 @@ impl StackView {
         ui.horizontal(|ui| {
             if ui.button("◀").on_hover_text("Previous frame").clicked() && self.current_frame > 0
             {
-                self.current_frame -= 1;
-                self.dirty = true;
+                self.goto_frame(self.current_frame - 1);
             }
             let mut idx = self.current_frame;
             if ui
                 .add(egui::Slider::new(&mut idx, 0..=n.saturating_sub(1)).text("frame"))
                 .changed()
             {
-                self.current_frame = idx;
-                self.dirty = true;
+                self.goto_frame(idx);
             }
             if ui.button("▶").on_hover_text("Next frame").clicked() && self.current_frame + 1 < n
             {
-                self.current_frame += 1;
-                self.dirty = true;
+                self.goto_frame(self.current_frame + 1);
             }
             ui.label(format!("{}/{}", self.current_frame + 1, n));
 

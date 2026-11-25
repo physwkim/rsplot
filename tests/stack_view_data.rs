@@ -101,3 +101,19 @@ fn a_title_callback_replaces_the_default_and_none_restores_it() {
     frame(&mut v, 0.1);
     assert_eq!(v.graph_title(), Some("Image z=1"));
 }
+
+#[test]
+fn stack_and_frame_changes_are_reported_once_each() {
+    use rsplot::StackEvent;
+    let mut v = loaded();
+    assert_eq!(v.drain_stack_events(), vec![StackEvent::StackChanged(24)]);
+    v.set_frame(1);
+    v.set_frame(1);
+    assert_eq!(v.drain_stack_events(), vec![StackEvent::FrameChanged(1)]);
+    // A perspective change reloads the stack and resets the frame to 0.
+    v.set_perspective(rsplot::StackPerspective::Axis1);
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![StackEvent::FrameChanged(0), StackEvent::StackChanged(24)]
+    );
+}
