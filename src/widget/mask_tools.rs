@@ -680,6 +680,29 @@ impl MaskToolsWidget {
 
     /// Show the masking tools toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) {
+        // silx single-key actions (`_BaseMaskToolsWidget.py:664,754,767`):
+        // P pencil, S polygon, Delete clear. Rectangle/ellipse share `R` in silx,
+        // which Qt treats as ambiguous and never fires, so `R` is not bound.
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let (p, s, del) = ui.input_mut(|i| {
+                let n = egui::Modifiers::NONE;
+                (
+                    i.consume_key(n, egui::Key::P),
+                    i.consume_key(n, egui::Key::S),
+                    i.consume_key(n, egui::Key::Delete),
+                )
+            });
+            if p {
+                self.active_tool = MaskTool::Pencil;
+            }
+            if s {
+                self.active_tool = MaskTool::Polygon;
+            }
+            if del {
+                self.clear();
+                self.commit();
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Mask:");
 
@@ -2342,6 +2365,35 @@ pub fn line_coords(row0: i64, col0: i64, row1: i64, col1: i64, width: i64) -> (V
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn single_key_shortcuts_select_tools_and_clear() {
+        let mut w = MaskToolsWidget::new(4, 4);
+        w.mask[5] = 1;
+        let ctx = egui::Context::default();
+        let press = |w: &mut MaskToolsWidget, key| {
+            let ev = egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let input = egui::RawInput {
+                events: vec![ev],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| w.show_toolbar(ui))
+                .textures_delta
+                .clear();
+        };
+        press(&mut w, egui::Key::P);
+        assert_eq!(w.active_tool, MaskTool::Pencil);
+        press(&mut w, egui::Key::S);
+        assert_eq!(w.active_tool, MaskTool::Polygon);
+        press(&mut w, egui::Key::Delete);
+        assert!(w.mask.iter().all(|&m| m == 0));
+    }
+
     #[test]
     fn toolbar_tool_buttons_paint_silx_icon_textures() {
         // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
