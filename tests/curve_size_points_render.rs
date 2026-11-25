@@ -26,6 +26,17 @@ impl Shot {
         let i = (y * W * self.ppp + x) * 4;
         (f32::from(self.raw[i]) - f32::from(self.raw[i + 1])) / 255.0
     }
+    /// Black coverage (0..1) of the framebuffer pixel at `(x, y)` over the
+    /// default dark data background (channel sum 56).
+    fn dark(&self, x: usize, y: usize) -> f32 {
+        let i = (y * W * self.ppp + x) * 4;
+        let sum: f32 = self.raw[i..i + 3].iter().map(|&v| f32::from(v)).sum();
+        (1.0 - sum / 56.0).clamp(0.0, 1.0)
+    }
+    /// Black coverage summed along row `y`, over `±reach` columns of `cx`.
+    fn dark_row_sum(&self, y: usize, cx: usize, reach: usize) -> f32 {
+        (cx - reach..=cx + reach).map(|x| self.dark(x, y)).sum()
+    }
     /// Framebuffer position of a data point.
     fn at(&self, x: f64, y: f64) -> (f32, f32) {
         let p = self.plot.borrow().data_to_pixel(x, y, YAxis::Left).unwrap();
@@ -118,7 +129,7 @@ fn errorbar_width_and_caps_are_points_scaled_by_pixels_per_point() {
         });
         let (cx, cy) = s.at(0.5, 0.5);
         // Bar: 1 pt = 1.33 logical px wide.
-        let bar = s.row_sum(cy as usize, cx as usize, 20);
+        let bar = s.dark_row_sum(cy as usize, cx as usize, 20);
         let want_bar = 4.0 / 3.0 * ppp as f32;
         assert!(
             (bar - want_bar).abs() < 0.7,
@@ -127,7 +138,7 @@ fn errorbar_width_and_caps_are_points_scaled_by_pixels_per_point() {
         // Cap: a 7 pt marker, odd-rounded in framebuffer px (9 at 1x, 19 at 2x).
         let (_, top) = s.at(0.5, 0.7);
         let cap = (0..=3)
-            .map(|d| s.row_sum(top as usize + d - 1, cx as usize, 30))
+            .map(|d| s.dark_row_sum(top as usize + d - 1, cx as usize, 30))
             .fold(0.0_f32, f32::max);
         let want_cap = if ppp == 1 { 9.0 } else { 19.0 };
         assert!(
@@ -251,4 +262,31 @@ fn lines_at_epoch_timestamps_land_on_their_data_position() {
         worst < 0.1 && mean.abs() < 0.05,
         "line centroids off by up to {worst:.3} px (mean {mean:+.3})"
     );
+}
+
+/// silx draws error bars in `_ErrorBars`' default colour, black, whatever the
+/// curve's colour (GLPlotCurve.py:979, built without a colour at :1237).
+#[test]
+fn error_bars_are_black_not_the_curve_colour() {
+    for ppp in [1, 2] {
+        let s = shot(ppp, |p| {
+            let mut c = CurveSpec::new(&[0.5], &[0.5], Color32::from_rgb(0, 0, 255));
+            c.line_style = LineStyle::None;
+            c.y_error = Some(ErrorBars::Symmetric(0.2));
+            p.add_curve_spec(c);
+        });
+        let (cx, cy) = s.at(0.5, 0.6);
+        let (cx, cy) = (cx as usize, cy as usize);
+        let darkest = (cx - 1..=cx + 1)
+            .map(|x| {
+                let i = (cy * W * ppp + x) * 4;
+                s.raw[i..i + 3].iter().map(|&v| u32::from(v)).sum::<u32>()
+            })
+            .min()
+            .unwrap();
+        assert!(
+            darkest < 20,
+            "ppp {ppp}: bar pixel channel sum {darkest}, want black"
+        );
+    }
 }

@@ -1567,11 +1567,12 @@ impl GpuCurve {
         };
         queue.write_buffer(&self.fill_params, 0, bytemuck::bytes_of(&fill));
 
-        // Error-bar params share the transform; bars take the curve color and
-        // a fixed pixel width.
+        // Error-bar params share the transform; bars are always opaque black
+        // (silx builds `_ErrorBars` without a colour, GLPlotCurve.py:979, 1237)
+        // with a fixed pixel width.
         let errorbar = ErrorBarParams {
             ortho,
-            color: self.color,
+            color: [0.0, 0.0, 0.0, 1.0],
             axis_log,
             viewport_px,
             half_width_px: 0.5 * points_to_device_px(ERRORBAR_WIDTH_PT, pixels_per_point),
