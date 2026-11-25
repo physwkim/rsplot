@@ -667,12 +667,12 @@ impl<T> std::ops::DerefMut for StackList<T> {
 }
 
 impl Plot {
-    /// Create a plot with the given id, a default dark background, unit limits,
+    /// Create a plot with the given id, silx's white data background, unit limits,
     /// no margins, and no colorbar.
     pub fn new(id: PlotId) -> Self {
         Self {
             id,
-            data_background: Color32::from_rgb(16, 16, 24),
+            data_background: Color32::WHITE,
             background: None,
             limits: (0.0, 1.0, 0.0, 1.0),
             margins: Margins::ZERO,
