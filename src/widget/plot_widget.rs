@@ -1344,7 +1344,7 @@ fn apply_interaction(
 
         if let Some(interaction::DrawEvent::Finished { params, .. }) = &event {
             if let Some(roi) = interaction::roi_from_draw(kind, params) {
-                plot.rois.push(ManagedRoi::new(roi));
+                plot.add_roi(ManagedRoi::new(roi));
                 roi_created = Some(plot.rois.len() - 1);
             }
             // Re-arm a fresh DrawState for the next shape (continuous creation).
@@ -2969,7 +2969,7 @@ mod tests {
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         // A big rect (data x[1,9] y[1,9]) so the body interior is generous and
         // the cursor stays well clear of the corner handles throughout.
-        plot.rois.push(ManagedRoi::new(crate::core::roi::Roi::Rect {
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Rect {
             x: (1.0, 9.0),
             y: (1.0, 9.0),
         }));
@@ -3033,7 +3033,7 @@ mod tests {
         let (mx, my) = r0.transform.pixel_to_data(c);
         let mut marker = Marker::point(mx, my);
         marker.is_draggable = true;
-        plot.markers.push(marker);
+        plot.add_marker(marker);
         plot.marker_handles.push(42);
 
         // Press on the marker, then move >6px so egui starts the drag: the grab
@@ -3093,7 +3093,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.rois.push(ManagedRoi::new(crate::core::roi::Roi::Rect {
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Rect {
             x: (1.0, 9.0),
             y: (1.0, 9.0),
         }));
@@ -3181,11 +3181,10 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.y_inverted = true;
-        plot.rois
-            .push(ManagedRoi::new(crate::core::roi::Roi::Circle {
-                center: (5.0, 5.0),
-                radius: 3.0,
-            }));
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Circle {
+            center: (5.0, 5.0),
+            radius: 3.0,
+        }));
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -3235,7 +3234,7 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.y_inverted = true;
-        plot.rois.push(ManagedRoi::new(crate::core::roi::Roi::Rect {
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Rect {
             x: (2.0, 7.0),
             y: (2.0, 7.0),
         }));
@@ -3281,12 +3280,11 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.y_inverted = true;
-        plot.rois
-            .push(ManagedRoi::new(crate::core::roi::Roi::Ellipse {
-                center: (5.0, 5.0),
-                radii: (3.0, 2.0),
-                orientation: 0.0,
-            }));
+        plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Ellipse {
+            center: (5.0, 5.0),
+            radii: (3.0, 2.0),
+            orientation: 0.0,
+        }));
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 

@@ -18,7 +18,7 @@ use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
     HandleKind, ManagedRoi, Roi, RoiInteractionMode, arc_inner_radius, arc_outer_radius,
 };
-use crate::core::shape::{Line, Shape, ShapeKind, triangulate_simple_polygon};
+use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_polygon};
 use crate::core::ticklayout::{
     TICK_LABELS_PER_INCH_MICROSECONDS, adaptive_n_ticks, adaptive_n_ticks_density, nice_num,
 };
@@ -1967,7 +1967,7 @@ pub struct OverlayItems<'a> {
     pub rois: &'a [ManagedRoi],
 }
 
-/// Draw `items` back to front in creation order ([`DrawSeq`]), marker labels
+/// Draw `items` back to front by z, then insertion order ([`DrawSeq`]), marker labels
 /// after all of them. Non-overlay shapes and lines belong to the base layer and
 /// are skipped.
 pub fn draw_overlay_items(
@@ -1984,29 +1984,24 @@ pub fn draw_overlay_items(
         Marker(&'a Marker),
         Roi(&'a ManagedRoi),
     }
-    let mut entries: Vec<(u64, Entry<'_>)> = Vec::new();
+    let mut entries: Vec<(DrawSeq, Entry<'_>)> = Vec::new();
     entries.extend(
         items
             .shapes
             .iter()
             .filter(|s| s.is_overlay)
-            .map(|s| (s.seq.get(), Entry::Shape(s))),
+            .map(|s| (s.seq, Entry::Shape(s))),
     );
     entries.extend(
         items
             .lines
             .iter()
             .filter(|l| l.is_overlay)
-            .map(|l| (l.seq.get(), Entry::Line(l))),
+            .map(|l| (l.seq, Entry::Line(l))),
     );
-    entries.extend(
-        items
-            .markers
-            .iter()
-            .map(|m| (m.seq.get(), Entry::Marker(m))),
-    );
-    entries.extend(items.rois.iter().map(|r| (r.seq.get(), Entry::Roi(r))));
-    entries.sort_by_key(|(seq, _)| *seq);
+    entries.extend(items.markers.iter().map(|m| (m.seq, Entry::Marker(m))));
+    entries.extend(items.rois.iter().map(|r| (r.seq, Entry::Roi(r))));
+    entries.sort_by(|a, b| a.0.cmp_stack(b.0));
     let mut labels = Vec::new();
     for (_, entry) in &entries {
         match entry {
@@ -3010,15 +3005,20 @@ mod tests {
     }
 
     /// silx stacks every overlay item (shapes, lines, markers, ROIs) in one
-    /// list by z, then insertion order, instead of by kind.
+    /// list by z, then insertion order (not construction order, not by kind).
     #[test]
-    fn overlay_items_draw_in_creation_order_across_kinds() {
+    fn overlay_items_draw_in_insertion_order_across_kinds() {
         let red = Color32::from_rgb(255, 0, 0);
         let blue = Color32::from_rgb(0, 0, 255);
         let green = Color32::from_rgb(0, 255, 0);
-        let marker_a = Marker::vline(0.5).with_color(red);
-        let shape = Shape::rectangle(0.1, 0.1, 0.9, 0.9).with_color(blue);
+        // Built in the reverse of the order they are added below.
         let marker_b = Marker::hline(0.5).with_color(green);
+        let shape = Shape::rectangle(0.1, 0.1, 0.9, 0.9).with_color(blue);
+        let marker_a = Marker::vline(0.5).with_color(red);
+        let mut plot = crate::core::plot::Plot::new(0);
+        plot.add_marker(marker_a);
+        plot.add_shape(shape);
+        plot.add_marker(marker_b);
         let t = Transform::new(
             0.0,
             1.0,
@@ -3028,15 +3028,14 @@ mod tests {
         );
         let ctx = egui::Context::default();
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
-            let markers = [marker_a.clone(), marker_b.clone()];
             draw_overlay_items(
                 ui.painter(),
                 &t,
                 None,
                 &OverlayItems {
-                    shapes: std::slice::from_ref(&shape),
+                    shapes: &plot.shapes,
                     lines: &[],
-                    markers: &markers,
+                    markers: &plot.markers,
                     rois: &[],
                 },
                 Color32::WHITE,

@@ -40,7 +40,7 @@ impl MarkerApp {
         ];
         for (i, (symbol, label, color)) in symbols.into_iter().enumerate() {
             let x = 1.0 + i as f64;
-            plot.markers.push(
+            plot.add_marker(
                 Marker::point(x, 4.5)
                     .with_symbol(symbol)
                     .with_symbol_size(14.0)
@@ -50,13 +50,13 @@ impl MarkerApp {
         }
 
         // A dashed vertical-line marker and a solid horizontal-line marker.
-        plot.markers.push(
+        plot.add_marker(
             Marker::vline(4.0)
                 .with_color(egui::Color32::from_rgb(255, 200, 80))
                 .with_line_style(LineStyle::Dashed)
                 .with_text("x = 4"),
         );
-        plot.markers.push(
+        plot.add_marker(
             Marker::hline(2.0)
                 .with_color(egui::Color32::from_rgb(120, 220, 255))
                 .with_line_width(1.5)

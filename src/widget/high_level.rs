@@ -7917,7 +7917,7 @@ impl PlotWidget {
     }
 
     pub fn add_roi(&mut self, roi: Roi) -> usize {
-        self.backend.plot_mut().rois.push(ManagedRoi::new(roi));
+        self.backend.plot_mut().add_roi(ManagedRoi::new(roi));
         let index = self.backend.plot().rois.len() - 1;
         self.events.push(PlotEvent::RoiAdded { index });
         index
@@ -7967,7 +7967,7 @@ impl PlotWidget {
     /// styled/named ROI in one call; [`Self::add_roi`] adds bare geometry with
     /// default appearance.
     pub fn add_managed_roi(&mut self, managed: ManagedRoi) -> usize {
-        self.backend.plot_mut().rois.push(managed);
+        self.backend.plot_mut().add_roi(managed);
         let index = self.backend.plot().rois.len() - 1;
         self.events.push(PlotEvent::RoiAdded { index });
         index

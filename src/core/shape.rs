@@ -12,32 +12,46 @@
 
 use egui::{Color32, Pos2};
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use crate::core::items::LineStyle;
 use crate::core::transform::Transform;
 
-/// Creation-order stamp that stacks overlay items of different kinds in one
-/// back-to-front list (silx `getItemsFromBackToFront`: z, then insertion order).
+/// Stacking key of an overlay item (silx `getItemsFromBackToFront`: z, then
+/// insertion order).
 ///
-/// Every shape, line, marker and ROI takes the next value of one process-wide
-/// counter when it is built, so the order needs no per-kind bookkeeping at the
-/// many places that append to the item lists. It is stacking identity, not
-/// value: all stamps compare equal, so `==` on items ignores it.
-#[derive(Clone, Copy, Debug)]
-pub struct DrawSeq(u64);
-
-impl DrawSeq {
-    /// The stamp's position in creation order.
-    pub fn get(self) -> u64 {
-        self.0
-    }
+/// `Plot` stamps the insertion order when the item is added
+/// (`Plot::add_shape` and friends), from one counter shared by every kind, so
+/// shapes, lines, markers and ROIs stack in one list. It is stacking identity,
+/// not value: all keys compare equal, so `==` on items ignores it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrawSeq {
+    z: f32,
+    order: u64,
 }
 
-impl Default for DrawSeq {
-    fn default() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+impl DrawSeq {
+    pub(crate) fn stamped(order: u64) -> Self {
+        Self { z: 0.0, order }
+    }
+
+    /// The item's position in insertion order.
+    pub fn order(self) -> u64 {
+        self.order
+    }
+
+    /// The silx z value (draw layer); higher draws later.
+    pub fn z(self) -> f32 {
+        self.z
+    }
+
+    pub(crate) fn set_z(&mut self, z: f32) {
+        self.z = z;
+    }
+
+    /// Back-to-front comparison: z, then insertion order.
+    pub fn cmp_stack(self, other: Self) -> std::cmp::Ordering {
+        self.z
+            .total_cmp(&other.z)
+            .then(self.order.cmp(&other.order))
     }
 }
 

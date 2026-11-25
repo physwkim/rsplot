@@ -531,12 +531,18 @@ impl WgpuBackend {
             })
             .collect();
         items_with_z.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, item) in &items_with_z {
+        for (z, item) in &items_with_z {
             match item {
                 BackendItem::Triangles { data, .. } => triangles.push(data.clone()),
-                BackendItem::Shape { data, .. } => shapes.push(data.clone()),
+                BackendItem::Shape { data, .. } => {
+                    let mut data = data.clone();
+                    data.seq.set_z(*z);
+                    shapes.push(data);
+                }
                 BackendItem::Marker { handle, data } => {
-                    markers.push(data.clone());
+                    let mut data = data.clone();
+                    data.seq.set_z(*z);
+                    markers.push(data);
                     marker_handles.push(*handle);
                 }
                 _ => {}
@@ -552,9 +558,8 @@ impl WgpuBackend {
         }
 
         self.plot.triangles = triangles;
-        self.plot.shapes = shapes;
-        self.plot.markers = markers;
-        self.plot.marker_handles = marker_handles;
+        self.plot
+            .set_overlay_mirror(shapes, markers, marker_handles);
         self.plot.colormap = colormap;
     }
 
@@ -688,20 +693,18 @@ impl Backend for WgpuBackend {
 
     fn add_shape(&mut self, shape: ShapeSpec<'_>) -> ItemHandle {
         let handle = self.alloc_handle();
-        self.items.push(BackendItem::Shape {
-            handle,
-            data: shape_from_spec(shape),
-        });
+        let mut data = shape_from_spec(shape);
+        data.seq = self.plot.next_draw_seq();
+        self.items.push(BackendItem::Shape { handle, data });
         self.sync_plot_items();
         handle
     }
 
     fn add_marker(&mut self, marker: MarkerSpec<'_>) -> ItemHandle {
         let handle = self.alloc_handle();
-        self.items.push(BackendItem::Marker {
-            handle,
-            data: marker_from_spec(marker),
-        });
+        let mut data = marker_from_spec(marker);
+        data.seq = self.plot.next_draw_seq();
+        self.items.push(BackendItem::Marker { handle, data });
         self.sync_plot_items();
         handle
     }
