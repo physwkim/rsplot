@@ -3916,7 +3916,10 @@ impl PlotWidget {
         // taken here.
         let hits = self.pointer_hits(ui);
         let item_hit = |p: egui::Pos2| hits.at(p).selectable_item;
-        let mut view = PlotView::new().with_item_hit(&item_hit);
+        let marker_selectable = |p: egui::Pos2| hits.at(p).selectable_marker;
+        let mut view = PlotView::new()
+            .with_item_hit(&item_hit)
+            .with_marker_selectable(&marker_selectable);
         if let Some(ext) = menu_ext {
             view = view.with_context_menu(ext);
         }
@@ -4173,16 +4176,22 @@ impl PlotWidget {
     /// Whether a click may select the item (silx `Item.isSelectable`); `None`
     /// for an unknown handle.
     pub fn is_item_selectable(&self, handle: ItemHandle) -> Option<bool> {
-        self.item_records
-            .iter()
-            .find(|r| r.handle == handle)
-            .map(|r| r.selectable)
+        let record = self.item_records.iter().find(|r| r.handle == handle)?;
+        // A marker keeps its flag on the marker itself.
+        match self.backend.marker(handle) {
+            Some(marker) => Some(marker.is_selectable),
+            None => Some(record.selectable),
+        }
     }
 
     /// Set whether a click may select the item (silx `Item._setSelectable`,
     /// the `selectable` argument of `addCurve`/`addMarker`/...). Returns
     /// `false` for an unknown handle.
     pub fn set_item_selectable(&mut self, handle: ItemHandle, selectable: bool) -> bool {
+        if let Some(mut marker) = self.backend.marker(handle).cloned() {
+            marker.is_selectable = selectable;
+            return self.backend.update_marker(handle, marker);
+        }
         match self.item_records.iter_mut().find(|r| r.handle == handle) {
             Some(record) => {
                 record.selectable = selectable;
@@ -4222,7 +4231,20 @@ impl PlotWidget {
                 .into_iter()
                 .next()
                 .is_some();
-            probes.push((p, ItemHits { selectable_item }));
+            let selectable_marker = self
+                .pick_items_where(p.x, p.y, |h| {
+                    self.backend.marker(h).is_some_and(|m| m.is_selectable)
+                })
+                .into_iter()
+                .next()
+                .is_some();
+            probes.push((
+                p,
+                ItemHits {
+                    selectable_item,
+                    selectable_marker,
+                },
+            ));
         }
         PointerHits { probes }
     }
@@ -5504,7 +5526,11 @@ impl PlotWidget {
 
     /// Add a marker from an existing [`Marker`] value.
     pub fn add_marker_data(&mut self, marker: &Marker) -> ItemHandle {
-        self.add_marker(marker_spec_from_data(marker))
+        let handle = self.add_marker(marker_spec_from_data(marker));
+        if marker.is_selectable {
+            self.set_item_selectable(handle, true);
+        }
+        handle
     }
 
     /// Add a marker from [`Marker`] and assign a legend label.
@@ -9993,6 +10019,8 @@ impl DerefMut for Plot1D {
 struct ItemHits {
     /// A selectable item (silx `_pickTopMost(..., isSelectable)`).
     selectable_item: bool,
+    /// A selectable marker (silx `_setCursorForMarker`).
+    selectable_marker: bool,
 }
 
 /// [`ItemHits`] for the pixels the pointer interacts at in one frame; any
