@@ -296,7 +296,10 @@ pub(crate) fn icon_button_with(
         };
         paint(
             ui,
-            Rect::from_center_size(rect.center(), vec2(icon_px, icon_px)),
+            Rect::from_min_size(
+                rect.min + ((rect.size() - vec2(icon_px, icon_px)) / 2.0).floor(),
+                vec2(icon_px, icon_px),
+            ),
             mode,
             color,
         );
@@ -401,6 +404,26 @@ mod tests {
         for (bg, gray, want) in cases {
             assert_eq!(disabled_rgb(bg, gray), want, "bg {bg:?} gray {gray}");
         }
+    }
+
+    #[test]
+    fn icon_sits_at_the_qt_offset_inside_the_button() {
+        // Qt centres the 24px icon in the 32x31 button with integer division:
+        // offset (4, 3), not egui's (4, 3.5).
+        let seen = std::cell::Cell::new(Rect::NOTHING);
+        let _ = textured_meshes(|ui| {
+            let r = icon_button_with(ui, TOOLBAR_ICON_PX, false, true, "t", |_, icon, _, _| {
+                seen.set(icon);
+            });
+            seen.set(Rect::from_min_size(
+                (seen.get().min - r.rect.min).to_pos2(),
+                seen.get().size(),
+            ));
+        });
+        assert_eq!(
+            seen.get(),
+            Rect::from_min_size(egui::pos2(4.0, 3.0), vec2(24.0, 24.0))
+        );
     }
 
     #[test]
