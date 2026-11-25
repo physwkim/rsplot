@@ -119,9 +119,10 @@ pub enum Symbol {
     Heart,
 }
 
-/// Logical pixels per typographic point: silx's `size / 72 * dpi` with rsplot's
-/// fixed 96 dpi logical screen (it has no physical DPI).
-const LOGICAL_DPI: f32 = 96.0;
+/// rsplot's one screen DPI: logical pixels per inch. silx reads the physical
+/// DPI (times the device pixel ratio); rsplot has none, so sizes in points
+/// (`size / 72 * dpi`) and the tick count (`1.3 * length / dpi`) both use 96.
+pub(crate) const LOGICAL_DPI: f32 = 96.0;
 
 /// Convert a size in points to logical pixels (silx `size / 72 * dpi`).
 pub(crate) fn points_to_px(points: f32) -> f32 {

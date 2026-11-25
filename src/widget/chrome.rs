@@ -578,7 +578,6 @@ type TickList = Vec<(f64, String)>;
 /// The major tick lists `(x, y)` of both axes, shared by the grid and the axes
 /// so both always sit on the same ticks.
 fn axis_tick_lists(
-    painter: &Painter,
     t: &Transform,
     x_max_ticks: Option<usize>,
     y_max_ticks: Option<usize>,
@@ -587,13 +586,10 @@ fn axis_tick_lists(
     x_time_offset: f64,
 ) -> (TickList, TickList) {
     let area = t.area;
-    // With no explicit cap, the tick count adapts to each axis's physical pixel
-    // length (silx `niceNumbersAdaptative`, `GLPlotFrame.py:414-425`): 1.3 labels
-    // per inch. egui `Rect` extents are logical points, so scale by
-    // `pixels_per_point` to device pixels, matching silx's physical-pixel input.
-    let ppp = f64::from(painter.ctx().pixels_per_point());
+    // With no explicit cap, the tick count adapts to each axis's logical length
+    // (silx `_PlotAxis.py:452-461`): 1.3 labels per inch, no dpr factor.
     let x_ticks_n = x_max_ticks.unwrap_or_else(|| {
-        let len_px = f64::from(area.width()) * ppp;
+        let len_px = f64::from(area.width());
         // silx reduces the time axis to 1.0 label/inch (from 1.3) in the
         // microseconds regime — span <= ~2 s so `bestUnit == MICRO_SECONDS` —
         // before `calcTicksAdaptive` (`GLPlotFrame.py:451-457`). Only when the
@@ -609,7 +605,7 @@ fn axis_tick_lists(
             adaptive_n_ticks(len_px)
         }
     });
-    let y_ticks_n = y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(area.height()) * ppp));
+    let y_ticks_n = y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(area.height())));
     let xticks = axis_ticks_with_mode(&t.x, x_ticks_n, x_tick_mode, x_time_zone, x_time_offset);
     let yticks = axis_ticks_with_mode(&t.y, y_ticks_n, TickMode::Numeric, TimeZone::Utc, 0.0);
     (xticks, yticks)
@@ -643,7 +639,6 @@ pub fn draw_grid_with_x_tick_mode(
         crate::core::color::with_alpha(style.grid, style.grid.a() / 2),
     );
     let (xticks, yticks) = axis_tick_lists(
-        painter,
         t,
         x_max_ticks,
         y_max_ticks,
@@ -699,7 +694,6 @@ pub fn draw_axes_with_x_tick_mode(
     let tick_len = 4.0;
 
     let (xticks, yticks) = axis_tick_lists(
-        painter,
         t,
         x_max_ticks,
         y_max_ticks,
@@ -2150,6 +2144,44 @@ pub fn draw_colorbar(painter: &Painter, rect: Rect, cmap: &Colormap, style: &Sty
 mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
+
+    /// silx counts ticks from the logical length over the logical dpi (the dpr
+    /// cancels, `_PlotAxis.py:452-461`): the same plot draws the same grid at
+    /// any pixels_per_point.
+    #[test]
+    fn grid_ticks_do_not_depend_on_pixels_per_point() {
+        let grid_lines_at = |ppp: f32| {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let out = ctx.run_headless(raw, |ui| {
+                assert_eq!(ui.ctx().pixels_per_point(), ppp);
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0)),
+                );
+                draw_grid_with_x_tick_mode(
+                    ui.painter(),
+                    &t,
+                    &Style::from_visuals(&egui::Visuals::dark()),
+                    GraphGrid::Major,
+                    None,
+                    None,
+                    TickMode::Numeric,
+                    TimeZone::Utc,
+                    0.0,
+                );
+            });
+            out.shapes.len()
+        };
+        assert_eq!(grid_lines_at(1.0), grid_lines_at(2.0));
+    }
 
     #[test]
     fn label_cull_drops_overlapping_and_keeps_spaced() {
