@@ -416,8 +416,15 @@ fn format_axis_log_tick(v: f64) -> String {
 /// Tick values plus their formatted labels for one axis: "nice" numbers on a
 /// linear axis, one-per-decade on a log axis. The default [`TickMode::Numeric`]
 /// path is unchanged.
-fn axis_ticks(axis: &Axis, max_ticks: usize) -> Vec<(f64, String)> {
-    axis_ticks_with_mode(axis, max_ticks, TickMode::Numeric, TimeZone::Utc, 0.0)
+fn axis_ticks(axis: &Axis, max_ticks: usize, length_in: f64) -> Vec<(f64, String)> {
+    axis_ticks_with_mode(
+        axis,
+        max_ticks,
+        length_in,
+        TickMode::Numeric,
+        TimeZone::Utc,
+        0.0,
+    )
 }
 
 /// As [`axis_ticks`] but honoring the axis [`TickMode`]. With
@@ -441,6 +448,7 @@ fn axis_ticks(axis: &Axis, max_ticks: usize) -> Vec<(f64, String)> {
 fn axis_ticks_with_mode(
     axis: &Axis,
     max_ticks: usize,
+    length_in: f64,
     tick_mode: TickMode,
     tz: TimeZone,
     time_offset: f64,
@@ -476,8 +484,8 @@ fn axis_ticks_with_mode(
             .collect();
     }
     match axis.scale {
-        // Asinh takes the linear layout until its own tick logic lands.
-        Scale::Linear | Scale::Asinh => {
+        Scale::Asinh => asinh_ticks(axis, length_in),
+        Scale::Linear => {
             let (ticks, step) = nice_ticks(axis.min, axis.max, max_ticks);
             ticks
                 .into_iter()
@@ -489,6 +497,69 @@ fn axis_ticks_with_mode(
             .map(|v| (v, format_axis_log_tick(v)))
             .collect(),
     }
+}
+
+/// silx asinh axis ticks (`_PlotFrameCore.py:394-457`): linear in asinh space,
+/// reverted and snapped to `sign·10^floor(log10|v|)`, deduplicated, with 0 added
+/// across zero and ticks within 0.5 in of 0 dropped. Fewer than two survivors
+/// fall back to the linear-in-asinh-space ticks (labels use [`format_tick`]).
+fn asinh_ticks(axis: &Axis, length_in: f64) -> Vec<(f64, String)> {
+    let (lo, hi) = (axis.min, axis.max);
+    if lo == hi || !lo.is_finite() || !hi.is_finite() {
+        return Vec::new();
+    }
+    let n_ticks = (2 * ((1.3 * length_in).round_ties_even() as i64) / 2 + 1).max(3) as usize;
+    let (smin, smax) = (Scale::Asinh.apply(lo), Scale::Asinh.apply(hi));
+    let linspace: Vec<f64> = (0..n_ticks)
+        .map(|i| {
+            if i == n_ticks - 1 {
+                smax
+            } else {
+                smin + i as f64 * ((smax - smin) / (n_ticks - 1) as f64)
+            }
+        })
+        .map(|s| Scale::Asinh.revert(s))
+        .collect();
+    let mut ticks: Vec<f64> = linspace
+        .iter()
+        .map(|&v| v.signum() * 10f64.powf(v.abs().log10().floor()))
+        .map(|v| if v.is_nan() { 0.0 } else { v })
+        .filter(|v| v.is_finite() && lo <= *v && *v <= hi)
+        .collect();
+    let crossing = lo * hi < 0.0;
+    if crossing {
+        ticks.push(0.0);
+    }
+    ticks.sort_by(f64::total_cmp);
+    ticks.dedup();
+    if crossing {
+        ticks.retain(|&v| {
+            let d = length_in * (Scale::Asinh.apply(v) / (smax - smin)).abs();
+            d == 0.0 || d >= 0.5
+        });
+    }
+    if ticks.len() >= 2 {
+        return ticks
+            .into_iter()
+            .map(|v| {
+                let label = if v == 0.0 {
+                    "0".to_string()
+                } else {
+                    let sign = if v < 0.0 { "-" } else { "" };
+                    format!("{sign}1e{}", v.abs().log10().floor() as i32)
+                };
+                (v, label)
+            })
+            .collect();
+    }
+    let step = linspace
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(f64::INFINITY, f64::min);
+    linspace
+        .into_iter()
+        .map(|v| (v, format_tick(v, step)))
+        .collect()
 }
 
 fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
@@ -607,6 +678,12 @@ fn tick_y(t: &Transform, v: f64, ppp: f32) -> f32 {
     lo + frac * len
 }
 
+/// Axis length in inches over [`tick_span`] — silx `axisLengthInches`
+/// (`_PlotFrameCore.py:398`), at the same logical dpi as [`adaptive_n_ticks`].
+fn axis_length_in(len: f32, ppp: f32) -> f64 {
+    f64::from(tick_span(0.0, len, ppp).1) / f64::from(crate::core::items::LOGICAL_DPI)
+}
+
 /// The vertical tick count shared by the left, y2 and extra axes: the user cap,
 /// else silx's length-adaptive count (`_PlotAxis.py:452-461`) over the
 /// [`tick_span`] length.
@@ -646,8 +723,22 @@ fn axis_tick_lists(
         }
     });
     let y_ticks_n = y_tick_count(y_max_ticks, area.height(), ppp);
-    let xticks = axis_ticks_with_mode(&t.x, x_ticks_n, x_tick_mode, x_time_zone, x_time_offset);
-    let yticks = axis_ticks_with_mode(&t.y, y_ticks_n, TickMode::Numeric, TimeZone::Utc, 0.0);
+    let xticks = axis_ticks_with_mode(
+        &t.x,
+        x_ticks_n,
+        axis_length_in(area.width(), ppp),
+        x_tick_mode,
+        x_time_zone,
+        x_time_offset,
+    );
+    let yticks = axis_ticks_with_mode(
+        &t.y,
+        y_ticks_n,
+        axis_length_in(area.height(), ppp),
+        TickMode::Numeric,
+        TimeZone::Utc,
+        0.0,
+    );
     (xticks, yticks)
 }
 
@@ -880,7 +971,11 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
         );
     }
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
+    for (yv, label) in axis_ticks(
+        &t.y,
+        y_tick_count(y_max_ticks, area.height(), ppp),
+        axis_length_in(area.height(), ppp),
+    ) {
         let py = tick_y(t, yv, ppp);
         let mark_y = hline_pos(py, ppp);
         painter.line_segment(
@@ -944,7 +1039,11 @@ pub fn draw_extra_y_ticks(
         );
     }
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
+    for (yv, label) in axis_ticks(
+        &t.y,
+        y_tick_count(y_max_ticks, area.height(), ppp),
+        axis_length_in(area.height(), ppp),
+    ) {
         let py = tick_y(t, yv, ppp);
         let mark_y = hline_pos(py, ppp);
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
@@ -2662,7 +2761,7 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0)).len()
+                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0), 4.0).len()
             };
             assert_eq!(
                 ticks_drawn(height, false, None),
@@ -2678,7 +2777,7 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, 2).len()
+                axis_ticks(&t.y, 2, 4.0).len()
             };
             assert_eq!(ticks_drawn(height, false, Some(2)), capped, "y2 cap");
             assert_eq!(ticks_drawn(height, true, Some(2)), capped + 1, "extra cap");
@@ -3370,6 +3469,143 @@ mod tests {
         }
     }
 
+    /// Expected values come from silx's `PlotAxisCore._ticksGenerator` with
+    /// `scale="asinh"`, dpi 100 and the axis `inches` long. The last two cases
+    /// take silx's linear-in-asinh fallback, whose labels are matplotlib's, so
+    /// only their positions are compared.
+    #[test]
+    fn asinh_ticks_match_silx() {
+        type Case = (f64, f64, f64, &'static [(f64, &'static str)]);
+        let cases: &[Case] = &[
+            (
+                -1000.0,
+                1000.0,
+                4.0,
+                &[
+                    (-1000.0, "-1e3"),
+                    (-10.0, "-1e1"),
+                    (0.0, "0"),
+                    (10.0, "1e1"),
+                    (1000.0, "1e3"),
+                ],
+            ),
+            (
+                -5.0,
+                2000.0,
+                4.0,
+                &[(0.0, "0"), (10.0, "1e1"), (100.0, "1e2"), (1000.0, "1e3")],
+            ),
+            (
+                1.0,
+                1e6,
+                4.0,
+                &[
+                    (1.0, "1e0"),
+                    (10.0, "1e1"),
+                    (100.0, "1e2"),
+                    (1000.0, "1e3"),
+                    (10000.0, "1e4"),
+                    (1e6, "1e6"),
+                ],
+            ),
+            (
+                -1e5,
+                -1.0,
+                4.0,
+                &[
+                    (-1e5, "-1e5"),
+                    (-1e4, "-1e4"),
+                    (-1000.0, "-1e3"),
+                    (-100.0, "-1e2"),
+                    (-10.0, "-1e1"),
+                    (-1.0, "-1e0"),
+                ],
+            ),
+            (
+                -1e-3,
+                1e-3,
+                3.0,
+                &[(-1e-3, "-1e-3"), (0.0, "0"), (1e-3, "1e-3")],
+            ),
+            (
+                -100.0,
+                100.0,
+                8.0,
+                &[
+                    (-100.0, "-1e2"),
+                    (-10.0, "-1e1"),
+                    (-1.0, "-1e0"),
+                    (0.0, "0"),
+                    (1.0, "1e0"),
+                    (10.0, "1e1"),
+                    (100.0, "1e2"),
+                ],
+            ),
+            (
+                0.0,
+                1e4,
+                5.0,
+                &[
+                    (0.0, "0"),
+                    (1.0, "1e0"),
+                    (10.0, "1e1"),
+                    (100.0, "1e2"),
+                    (1000.0, "1e3"),
+                ],
+            ),
+            (
+                -1e4,
+                0.0,
+                5.0,
+                &[
+                    (-1000.0, "-1e3"),
+                    (-100.0, "-1e2"),
+                    (-10.0, "-1e1"),
+                    (-1.0, "-1e0"),
+                    (0.0, "0"),
+                ],
+            ),
+            (
+                0.001,
+                0.002,
+                3.0,
+                &[
+                    (0.001, ""),
+                    (0.0012499998671878236, ""),
+                    (0.0014999998125004568, ""),
+                    (0.0017499998515628603, ""),
+                    (0.002, ""),
+                ],
+            ),
+            (
+                -3.0,
+                7.0,
+                2.0,
+                &[
+                    (-3.0, ""),
+                    (-0.33699716650642975, ""),
+                    (1.4322731612405086, ""),
+                    (7.0, ""),
+                ],
+            ),
+        ];
+        for &(lo, hi, inches, want) in cases {
+            let mut axis = Axis::linear(lo, hi);
+            axis.scale = Scale::Asinh;
+            let got = asinh_ticks(&axis, inches);
+            assert_eq!(got.len(), want.len(), "{lo}..{hi}: {got:?}");
+            for ((gv, gl), (wv, wl)) in got.iter().zip(want) {
+                assert!(
+                    (gv - wv).abs() <= 1e-12 * wv.abs().max(1e-300),
+                    "{lo}..{hi}: {gv} vs {wv}"
+                );
+                if !wl.is_empty() {
+                    assert_eq!(gl, wl, "{lo}..{hi}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn degenerate_or_inverted_range_yields_no_ticks() {
         assert!(nice_ticks(5.0, 5.0, 8).0.is_empty());
@@ -3547,7 +3783,7 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(!ticks.is_empty(), "time-series ticks empty");
         // The week window selects the Days unit -> ISO date labels "YYYY-MM-DD".
         for (_, label) in &ticks {
@@ -3584,7 +3820,7 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(!ticks.is_empty(), "time-series ticks empty");
         for (pos, label) in &ticks {
             assert!(
@@ -3615,7 +3851,7 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let abs = axis_ticks_with_mode(&abs_axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let abs = axis_ticks_with_mode(&abs_axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         // Relative layout: the X values are epoch - offset (start at 0); the offset
         // is supplied so the labels still read absolute.
         let rel_axis = Axis {
@@ -3624,7 +3860,14 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let rel = axis_ticks_with_mode(&rel_axis, 8, TickMode::TimeSeries, TimeZone::Utc, offset);
+        let rel = axis_ticks_with_mode(
+            &rel_axis,
+            8,
+            4.0,
+            TickMode::TimeSeries,
+            TimeZone::Utc,
+            offset,
+        );
         assert_eq!(abs.len(), rel.len());
         assert!(!rel.is_empty());
         for ((abs_pos, abs_label), (rel_pos, rel_label)) in abs.iter().zip(&rel) {
@@ -3657,8 +3900,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let few = axis_ticks_with_mode(&axis, 5, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let many = axis_ticks_with_mode(&axis, 15, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let few = axis_ticks_with_mode(&axis, 5, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let many = axis_ticks_with_mode(&axis, 15, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(
             many.len() > few.len(),
             "TimeSeries must honor max_ticks: 15 -> {} ticks vs 5 -> {} ticks",
@@ -3677,8 +3920,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let numeric = axis_ticks_with_mode(&axis, 8, TickMode::Numeric, TimeZone::Utc, 0.0);
-        let default_path = axis_ticks(&axis, 8);
+        let numeric = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
+        let default_path = axis_ticks(&axis, 8, 4.0);
         assert_eq!(numeric, default_path);
         // And the labels are plain numbers, not dates (no '-' separators after a
         // possible leading sign).
@@ -3700,8 +3943,8 @@ mod tests {
             scale: Scale::Log10,
             inverted: false,
         };
-        let ts = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let log = axis_ticks_with_mode(&axis, 8, TickMode::Numeric, TimeZone::Utc, 0.0);
+        let ts = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let log = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
         assert_eq!(ts, log, "log axis should ignore TimeSeries");
     }
 
@@ -3723,8 +3966,9 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let jst_ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, jst, 0.0);
-        let utc_ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let jst_ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, jst, 0.0);
+        let utc_ticks =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(!jst_ticks.is_empty(), "zoned ticks empty");
         // Every tick sits at local midnight in the zone, and the first label is
         // the zone-local ISO date.
