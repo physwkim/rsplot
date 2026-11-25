@@ -27,7 +27,7 @@ struct Params {
     color: vec4<f32>,
     gap_color: vec4<f32>,       // dashed-gap fill (premultiplied); used if use_gap_color
     dash_cum: vec4<f32>,        // cumulative dash boundaries; .w = period (0 = solid)
-    axis_log: vec2<f32>,        // 1.0 if that axis is log10, else 0.0
+    axis_scale: vec2<u32>, // per axis: 0 linear, 1 log10, 2 asinh
     viewport_px: vec2<f32>,     // data-area size in physical pixels
     half_width_px: f32,         // half the line width, in physical pixels
     use_vertex_color: f32,      // >0.5 to take color from `vcolors` per vertex
@@ -44,17 +44,8 @@ struct Params {
 // is solid (never sampled for the dash test, but the binding must be present).
 @group(0) @binding(3) var<storage, read> arclen: array<f32>;
 
-// 1 / ln(10), to turn the natural log into log10.
-const INV_LN10: f32 = 0.4342944819032518;
-
-// Map a data coordinate to the affine (transformed) space the ortho matrix
-// expects: identity for a linear axis, log10 for a log axis. Must match
-// core::transform::Axis::norm so chrome and shader agree (doc/design.md §4).
 fn apply_scale(p: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(
-        select(p.x, log(p.x) * INV_LN10, params.axis_log.x > 0.5),
-        select(p.y, log(p.y) * INV_LN10, params.axis_log.y > 0.5),
-    );
+    return axis_apply(p, params.axis_scale);
 }
 
 fn to_ndc(p: vec2<f32>) -> vec2<f32> {
