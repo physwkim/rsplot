@@ -11,6 +11,7 @@
 use egui::{Color32, Pos2};
 
 use crate::core::items::{LineStyle, Symbol};
+use crate::core::shape::DrawSeq;
 use crate::core::transform::{Transform, YAxis};
 
 /// Default point-marker symbol size (full extent) in points: silx
@@ -240,6 +241,8 @@ pub struct Marker {
     /// markers, [`TextAnchor::BottomRight`] for horizontal-line markers (silx
     /// OpenGL YMarker label: right-aligned, above the line).
     pub text_anchor: TextAnchor,
+    /// Stacking order among overlay items (see [`DrawSeq`]).
+    pub(crate) seq: DrawSeq,
 }
 
 impl Marker {
@@ -282,6 +285,7 @@ impl Marker {
             is_draggable: false,
             constraint: MarkerConstraint::None,
             text_anchor: TextAnchor::TopLeft,
+            seq: DrawSeq::default(),
         }
     }
 

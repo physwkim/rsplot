@@ -1831,8 +1831,47 @@ pub fn draw_markers(
     t_right: Option<&Transform>,
     markers: &[Marker],
 ) {
-    let ppp = painter.ctx().pixels_per_point();
+    let mut labels = Vec::new();
     for m in markers {
+        draw_marker(painter, t_left, t_right, m, &mut labels);
+    }
+    draw_marker_labels(painter, &labels);
+}
+
+/// A marker label held back until every overlay item is drawn (silx
+/// `_renderItems` collects them and draws them after the loop).
+struct MarkerLabel<'a> {
+    attach: Pos2,
+    anchor: TextAnchor,
+    text: &'a str,
+    color: Color32,
+    bg: Option<Color32>,
+}
+
+fn draw_marker_labels(painter: &Painter, labels: &[MarkerLabel<'_>]) {
+    for l in labels {
+        draw_marker_label(
+            painter,
+            l.attach,
+            l.anchor,
+            (3.0, 3.0),
+            l.text,
+            l.color,
+            l.bg,
+        );
+    }
+}
+
+/// Draw one marker's symbol or line now and push its label onto `labels`.
+fn draw_marker<'a>(
+    painter: &Painter,
+    t_left: &Transform,
+    t_right: Option<&Transform>,
+    m: &'a Marker,
+    labels: &mut Vec<MarkerLabel<'a>>,
+) {
+    let ppp = painter.ctx().pixels_per_point();
+    {
         let t = match (m.y_axis, t_right) {
             (YAxis::Right, Some(tr)) => tr,
             _ => t_left,
@@ -1842,7 +1881,7 @@ pub fn draw_markers(
             MarkerKind::Point { symbol, size, .. } => {
                 let pos = m.screen_point(t).expect("point marker has a screen point");
                 if !area.contains(pos) {
-                    continue;
+                    return;
                 }
                 let pos = snap_pos(pos, ppp);
                 if let Some(symbol) = symbol {
@@ -1850,21 +1889,19 @@ pub fn draw_markers(
                 }
                 if let Some(text) = &m.text {
                     // silx GL offsets the label a fixed 3 device px, symbol or not.
-                    draw_marker_label(
-                        painter,
-                        pos,
-                        m.text_anchor,
-                        (3.0, 3.0),
+                    labels.push(MarkerLabel {
+                        attach: pos,
+                        anchor: m.text_anchor,
                         text,
-                        m.color,
-                        m.bgcolor,
-                    );
+                        color: m.color,
+                        bg: m.bgcolor,
+                    });
                 }
             }
             MarkerKind::VLine { .. } => {
                 let px = m.screen_x(t).expect("vline marker has a screen x");
                 if px < area.left() || px > area.right() {
-                    continue;
+                    return;
                 }
                 let px = snap_device_px(px, ppp);
                 draw_styled_line(
@@ -1892,7 +1929,7 @@ pub fn draw_markers(
             MarkerKind::HLine { .. } => {
                 let py = m.screen_y(t).expect("hline marker has a screen y");
                 if py < area.top() || py > area.bottom() {
-                    continue;
+                    return;
                 }
                 let py = snap_device_px(py, ppp);
                 draw_styled_line(
@@ -1919,6 +1956,67 @@ pub fn draw_markers(
             }
         }
     }
+}
+
+/// The overlay layer (silx `_renderItems(overlay=True)`): every overlay shape,
+/// line, marker and ROI.
+pub struct OverlayItems<'a> {
+    pub shapes: &'a [Shape],
+    pub lines: &'a [Line],
+    pub markers: &'a [Marker],
+    pub rois: &'a [ManagedRoi],
+}
+
+/// Draw `items` back to front in creation order ([`DrawSeq`]), marker labels
+/// after all of them. Non-overlay shapes and lines belong to the base layer and
+/// are skipped.
+pub fn draw_overlay_items(
+    painter: &Painter,
+    t_left: &Transform,
+    t_right: Option<&Transform>,
+    items: &OverlayItems<'_>,
+    roi_color: Color32,
+    style: &Style,
+) {
+    enum Entry<'a> {
+        Shape(&'a Shape),
+        Line(&'a Line),
+        Marker(&'a Marker),
+        Roi(&'a ManagedRoi),
+    }
+    let mut entries: Vec<(u64, Entry<'_>)> = Vec::new();
+    entries.extend(
+        items
+            .shapes
+            .iter()
+            .filter(|s| s.is_overlay)
+            .map(|s| (s.seq.get(), Entry::Shape(s))),
+    );
+    entries.extend(
+        items
+            .lines
+            .iter()
+            .filter(|l| l.is_overlay)
+            .map(|l| (l.seq.get(), Entry::Line(l))),
+    );
+    entries.extend(
+        items
+            .markers
+            .iter()
+            .map(|m| (m.seq.get(), Entry::Marker(m))),
+    );
+    entries.extend(items.rois.iter().map(|r| (r.seq.get(), Entry::Roi(r))));
+    entries.sort_by_key(|(seq, _)| *seq);
+    let mut labels = Vec::new();
+    for (_, entry) in &entries {
+        match entry {
+            Entry::Shape(s) => draw_shapes(painter, t_left, std::slice::from_ref(*s), true),
+            Entry::Line(l) => draw_lines(painter, t_left, std::slice::from_ref(*l), true),
+            Entry::Marker(m) => draw_marker(painter, t_left, t_right, m, &mut labels),
+            Entry::Roi(r) => draw_rois(painter, t_left, std::slice::from_ref(*r), roi_color, style),
+        }
+    }
+    draw_marker_labels(painter, &labels);
 }
 
 /// Draw each per-vertex-colored triangle mesh in the data layer (silx
@@ -2909,6 +3007,55 @@ mod tests {
         // Pointer at device (698.5, 230.5): centre 699 / 231 is a boundary; the
         // column interval is [c-1.5, c+1.5), the row one (c-1.5, c+1.5].
         assert_eq!(lines(pos2(349.25, 115.25)), ((697.0, 3.0), (230.0, 3.0)));
+    }
+
+    /// silx stacks every overlay item (shapes, lines, markers, ROIs) in one
+    /// list by z, then insertion order, instead of by kind.
+    #[test]
+    fn overlay_items_draw_in_creation_order_across_kinds() {
+        let red = Color32::from_rgb(255, 0, 0);
+        let blue = Color32::from_rgb(0, 0, 255);
+        let green = Color32::from_rgb(0, 255, 0);
+        let marker_a = Marker::vline(0.5).with_color(red);
+        let shape = Shape::rectangle(0.1, 0.1, 0.9, 0.9).with_color(blue);
+        let marker_b = Marker::hline(0.5).with_color(green);
+        let t = Transform::new(
+            0.0,
+            1.0,
+            0.0,
+            1.0,
+            Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0)),
+        );
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            let markers = [marker_a.clone(), marker_b.clone()];
+            draw_overlay_items(
+                ui.painter(),
+                &t,
+                None,
+                &OverlayItems {
+                    shapes: std::slice::from_ref(&shape),
+                    lines: &[],
+                    markers: &markers,
+                    rois: &[],
+                },
+                Color32::WHITE,
+                &Style::from_visuals(&egui::Visuals::dark()),
+            );
+        });
+        let colours: Vec<Color32> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+                egui::epaint::Shape::Path(p) => match &p.stroke.color {
+                    egui::epaint::ColorMode::Solid(c) => Some(*c),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(colours, vec![red, blue, green]);
     }
 
     /// A tick without a label (log sub-ticks) is half as long

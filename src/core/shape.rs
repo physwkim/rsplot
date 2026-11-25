@@ -12,8 +12,40 @@
 
 use egui::{Color32, Pos2};
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::core::items::LineStyle;
 use crate::core::transform::Transform;
+
+/// Creation-order stamp that stacks overlay items of different kinds in one
+/// back-to-front list (silx `getItemsFromBackToFront`: z, then insertion order).
+///
+/// Every shape, line, marker and ROI takes the next value of one process-wide
+/// counter when it is built, so the order needs no per-kind bookkeeping at the
+/// many places that append to the item lists. It is stacking identity, not
+/// value: all stamps compare equal, so `==` on items ignores it.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawSeq(u64);
+
+impl DrawSeq {
+    /// The stamp's position in creation order.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for DrawSeq {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for DrawSeq {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
 
 /// The geometry a [`Shape`] draws (silx `addShape` `shape`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +102,8 @@ pub struct Shape {
     /// so the default is kept and callers opt into the data layer via
     /// [`Shape::with_overlay`].
     pub is_overlay: bool,
+    /// Stacking order among overlay items (see [`DrawSeq`]).
+    pub(crate) seq: DrawSeq,
 }
 
 impl Shape {
@@ -121,6 +155,7 @@ impl Shape {
             line_width: 1.0,
             gap_color: None,
             is_overlay: true,
+            seq: DrawSeq::default(),
         }
     }
 
@@ -217,6 +252,8 @@ pub struct Line {
     /// Whether the line draws in the overlay pass (silx `Line` is an
     /// `_OverlayItem`; matches [`Shape::is_overlay`], defaulting to `true`).
     pub is_overlay: bool,
+    /// Stacking order among overlay items (see [`DrawSeq`]).
+    pub(crate) seq: DrawSeq,
 }
 
 impl Line {
@@ -233,6 +270,7 @@ impl Line {
             line_width: 1.0,
             gap_color: None,
             is_overlay: true,
+            seq: DrawSeq::default(),
         }
     }
 

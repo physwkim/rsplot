@@ -555,26 +555,23 @@ impl<'a> PlotView<'a> {
             chrome::draw_lines(painter, &transform, plot.lines(), false);
         }
 
-        // Regions of interest (per-ROI color/name/selection/width/style/fill,
-        // border, edge handles) over the data layer.
-        if !plot.rois.is_empty() {
-            chrome::draw_rois(painter, &transform, &plot.rois, plot.roi_color, &style);
-        }
-
-        // Overlay shapes/lines (silx `isOverlay() == True`, the default) sit in
-        // the overlay layer on top of the chrome and the base data layer (silx
-        // `_drawOverlays`). Bound to the main (left) axes.
-        if plot.shapes.iter().any(|s| s.is_overlay) {
-            chrome::draw_shapes(painter, &transform, &plot.shapes, true);
-        }
-        if plot.lines().iter().any(|l| l.is_overlay) {
-            chrome::draw_lines(painter, &transform, plot.lines(), true);
-        }
-
-        // Point / line markers over the data layer (silx addMarker).
-        if !plot.markers.is_empty() {
-            chrome::draw_markers(painter, &transform, transform_right.as_ref(), &plot.markers);
-        }
+        // Overlay layer (silx `_renderItems(overlay=True)`): shapes, lines,
+        // markers and ROIs in one back-to-front list by creation order, marker
+        // labels last. Shapes/lines/markers are bound to the main (left) axes
+        // except right-axis markers.
+        chrome::draw_overlay_items(
+            painter,
+            &transform,
+            transform_right.as_ref(),
+            &chrome::OverlayItems {
+                shapes: &plot.shapes,
+                lines: plot.lines(),
+                markers: &plot.markers,
+                rois: &plot.rois,
+            },
+            plot.roi_color,
+            &style,
+        );
 
         // Hover crosshair + coordinate readout over the data area. The X readout
         // honors the X tick mode (numeric, or wall-clock under TimeSeries) so it
