@@ -68,6 +68,29 @@ fn harness() -> (Rc<RefCell<App>>, Harness<'static>) {
 }
 
 #[test]
+fn a_new_window_opens_where_the_last_closed_one_was() {
+    let (app, mut h) = harness();
+    let at = egui::pos2(300.0, 120.0);
+    app.borrow_mut().windows.set_previous_position(Some(at));
+    let cross = app
+        .borrow_mut()
+        .manager
+        .add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
+    h.run();
+    let lines = app.borrow().manager.children(cross);
+    assert_eq!(lines.len(), 2);
+    for l in &lines {
+        assert_eq!(app.borrow().windows.window_position(*l), Some(at));
+    }
+    // Closing the ROI closes its windows and keeps their position.
+    app.borrow_mut().windows.set_previous_position(None);
+    app.borrow_mut().manager.remove_roi(cross);
+    h.run();
+    assert!(app.borrow().windows.rois().is_empty());
+    assert_eq!(app.borrow().windows.previous_position(), Some(at));
+}
+
+#[test]
 fn a_2d_stack_profile_window_opens_where_the_last_closed_one_was() {
     let (app, mut h) = harness();
     let at = egui::pos2(210.0, 90.0);
@@ -92,4 +115,30 @@ fn a_2d_stack_profile_window_opens_where_the_last_closed_one_was() {
     };
     h.run();
     assert_eq!(app.borrow().windows.window_position(id), Some(at));
+}
+
+#[test]
+fn windows_follow_the_manager() {
+    let (app, mut h) = harness();
+    let id = app.borrow_mut().manager.add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageHLine),
+        ManagedGeometry::Position(29.0),
+    );
+    h.run();
+    assert_eq!(app.borrow().windows.rois(), vec![id]);
+
+    // Moving the ROI updates the window in place.
+    app.borrow_mut()
+        .manager
+        .set_geometry(id, ManagedGeometry::Position(35.0));
+    h.run();
+    assert_eq!(app.borrow().windows.rois(), vec![id]);
+
+    // No window is closed by the user, so none is reported.
+    assert!(app.borrow_mut().windows.take_closed().is_empty());
+
+    // Removing the ROI closes its window.
+    app.borrow_mut().manager.remove_roi(id);
+    h.run();
+    assert!(app.borrow().windows.rois().is_empty());
 }
