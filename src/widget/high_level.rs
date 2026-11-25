@@ -9344,7 +9344,7 @@ impl ProfileTool {
                     (width, height),
                     self.window.line_width(),
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
-                    self.mode == ProfileMode::DirectedLine,
+                    self.mode,
                 );
             }
         } else {
@@ -11431,7 +11431,7 @@ fn draw_profile_roi_overlay(
     dims: (u32, u32),
     line_width: u32,
     stroke: egui::Stroke,
-    directed: bool,
+    mode: ProfileMode,
 ) {
     let band_fill = egui::Color32::from_rgba_unmultiplied(
         stroke.color.r(),
@@ -11472,12 +11472,13 @@ fn draw_profile_roi_overlay(
             painter.vline((left + right) * 0.5, t.area.y_range(), stroke);
         }
         Roi::Line { start, end } => {
-            let start_px = t.data_to_pixel(start.0, start.1);
-            painter.line_segment([start_px, t.data_to_pixel(end.0, end.1)], stroke);
-            if directed {
-                // silx `ProfileImageDirectedLineROI._handleStart.setSymbol("o")`.
-                painter.circle_filled(start_px, 4.0, stroke.color);
-            }
+            painter.line_segment(
+                [
+                    t.data_to_pixel(start.0, start.1),
+                    t.data_to_pixel(end.0, end.1),
+                ],
+                stroke,
+            );
         }
         Roi::Cross { center } => {
             let c = t.data_to_pixel(center.0 + 0.5, center.1 + 0.5);
@@ -11495,6 +11496,25 @@ fn draw_profile_roi_overlay(
         }
         _ => {}
     }
+    // Handles of the silx class behind this profile kind: `LineROI` has start,
+    // end and centre handles (the directed line draws its start as "o"); the
+    // horizontal and vertical lines are bare markers; `CrossROI` has one
+    // handle at the crossing (the pixel centre drawn above).
+    let handles = match roi {
+        Roi::HRange { .. } | Roi::VRange { .. } => Vec::new(),
+        Roi::Cross { center } => vec![crate::core::roi::RoiHandle {
+            pos: [center.0 + 0.5, center.1 + 0.5],
+            kind: crate::core::roi::HandleKind::Vertex,
+        }],
+        other => other.handles(),
+    };
+    let overrides: &[(usize, crate::widget::chrome::HandleSymbol)] =
+        if mode == ProfileMode::DirectedLine && matches!(roi, Roi::Line { .. }) {
+            &[(0, crate::widget::chrome::HandleSymbol::Circle)]
+        } else {
+            &[]
+        };
+    crate::widget::chrome::draw_handle_glyphs(painter, t, &handles, stroke.color, overrides);
 }
 
 /// Build a [`ScalarMask`] from a [`MaskToolsWidget`](crate::widget::mask_tools::MaskToolsWidget)
@@ -13226,7 +13246,7 @@ impl ScatterView {
             (0, 0),
             1,
             egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
-            false,
+            ProfileMode::Line,
         );
     }
 
@@ -14667,7 +14687,7 @@ impl StackView {
             (self.width, self.height),
             self.profile_window.line_width(),
             egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
-            self.profile_mode == ProfileMode::DirectedLine,
+            self.profile_mode,
         );
     }
 
@@ -18232,39 +18252,50 @@ mod tests {
         );
     }
 
-    /// silx `ProfileImageDirectedLineROI` draws its start handle as a circle
-    /// ("o"); a plain line profile draws no handle there.
-    #[test]
-    fn directed_profile_overlay_marks_the_start_with_a_circle() {
+    /// The glyphs a profile overlay draws as (circles, squares, line segments).
+    fn profile_overlay_glyphs(roi: &Roi, mode: ProfileMode) -> (usize, usize, usize) {
         let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
         let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
-        let roi = Roi::Line {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            draw_profile_roi_overlay(
+                ui.painter(),
+                &t,
+                roi,
+                (10, 10),
+                1,
+                egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                mode,
+            );
+        });
+        out.textures_delta.clear();
+        let count = |f: fn(&egui::Shape) -> bool| out.shapes.iter().filter(|s| f(&s.shape)).count();
+        (
+            count(|s| matches!(s, egui::Shape::Circle(_))),
+            count(|s| matches!(s, egui::Shape::Rect(_))),
+            count(|s| matches!(s, egui::Shape::LineSegment { .. })),
+        )
+    }
+
+    /// silx profile ROIs show the handles of their own class: a line has start
+    /// and end squares and a centre `+`, the directed line swaps the start for
+    /// a circle, and the horizontal line is a bare marker without handles.
+    #[test]
+    fn profile_overlay_draws_the_handles_of_each_silx_roi_class() {
+        let line = Roi::Line {
             start: (2.0, 3.0),
             end: (8.0, 7.0),
         };
-        let circles = |directed: bool| {
-            let ctx = egui::Context::default();
-            let mut out = ctx.run_ui(Default::default(), |ui| {
-                draw_profile_roi_overlay(
-                    ui.painter(),
-                    &t,
-                    &roi,
-                    (10, 10),
-                    1,
-                    egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                    directed,
-                );
-            });
-            out.textures_delta.clear();
-            out.shapes
-                .iter()
-                .filter_map(|s| match &s.shape {
-                    egui::Shape::Circle(c) => Some(c.center),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(circles(true), [t.data_to_pixel(2.0, 3.0)]);
-        assert!(circles(false).is_empty());
+        // line + 2 `+` strokes; 1 end square; 1 start circle.
+        assert_eq!(
+            profile_overlay_glyphs(&line, ProfileMode::DirectedLine),
+            (1, 1, 3)
+        );
+        assert_eq!(profile_overlay_glyphs(&line, ProfileMode::Line), (0, 2, 3));
+        let hline = Roi::HRange { y: (4.0, 4.0) };
+        assert_eq!(
+            profile_overlay_glyphs(&hline, ProfileMode::Horizontal),
+            (0, 0, 1)
+        );
     }
 }

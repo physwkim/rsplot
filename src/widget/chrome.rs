@@ -16,7 +16,7 @@ use crate::core::marker::{Marker, MarkerKind, TextAnchor};
 use crate::core::plot::GraphCursor;
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
-    HandleKind, ManagedRoi, Roi, RoiInteractionMode, arc_inner_radius, arc_outer_radius,
+    HandleKind, ManagedRoi, Roi, RoiHandle, RoiInteractionMode, arc_inner_radius, arc_outer_radius,
 };
 use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_polygon};
 use crate::core::ticklayout::{
@@ -1284,8 +1284,31 @@ fn draw_roi_handles(
         Some(h) => h.to_vec(),
         None => roi.handles(),
     };
-    for handle in handles {
+    draw_handle_glyphs(painter, t, &handles, color, &[]);
+}
+
+/// A handle marker other than the kind's default (silx `Marker.setSymbol`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HandleSymbol {
+    /// A filled circle, silx `"o"`.
+    Circle,
+}
+
+/// Draw `handles` in `color`: `+` for translate/center handles, a square for
+/// the others, except those listed in `overrides` as `(index, symbol)`.
+pub(crate) fn draw_handle_glyphs(
+    painter: &Painter,
+    t: &Transform,
+    handles: &[RoiHandle],
+    color: Color32,
+    overrides: &[(usize, HandleSymbol)],
+) {
+    for (index, handle) in handles.iter().enumerate() {
         let p = overlay_px(painter, t, handle.pos[0], handle.pos[1]);
+        if let Some((_, HandleSymbol::Circle)) = overrides.iter().find(|(i, _)| *i == index) {
+            painter.circle_filled(p, 3.0, color);
+            continue;
+        }
         match handle.kind {
             HandleKind::Translate | HandleKind::Center => {
                 // '+' glyph (silx translate handle symbol).
