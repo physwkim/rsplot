@@ -1277,6 +1277,11 @@ pub struct ManagedRoi {
     /// the list — the ruler tool hides its measurement on disarm and reshows
     /// it on re-arm.
     pub visible: bool,
+    /// Whether the user may move or resize the ROI (silx `setEditable`,
+    /// `items/_roi_base.py:407-422`). silx defaults to `false` and leaves
+    /// turning it on to the application; rsplot defaults to `true` because every
+    /// ROI its tools create has always been editable.
+    pub editable: bool,
     /// Current handle-editing mode (silx `InteractionModeMixIn.__modeId`).
     /// Private so the invariant `interaction_mode ∈ roi.available_interaction_modes()`
     /// (or `None` for kinds without modes) holds by construction — read it with
@@ -1304,6 +1309,7 @@ impl ManagedRoi {
             gap_color: None,
             fill: false,
             visible: true,
+            editable: true,
             interaction_mode,
             seq: DrawSeq::default(),
         }
@@ -3113,6 +3119,17 @@ mod tests {
         assert_eq!(
             RoiInteractionMode::BandUnbounded.description(),
             "Band is unbounded on both sides"
+        );
+    }
+
+    #[test]
+    fn managed_roi_is_editable_by_default() {
+        assert!(
+            ManagedRoi::new(Roi::Rect {
+                x: (0.0, 1.0),
+                y: (0.0, 1.0)
+            })
+            .editable
         );
     }
 }

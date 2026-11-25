@@ -71,6 +71,17 @@ impl StackProfileWindow {
         }
     }
 
+    /// Where the user last left the window (silx
+    /// `ProfileManager._previousWindowGeometry`).
+    pub fn remembered_position(&self) -> Option<egui::Pos2> {
+        self.remembered_pos
+    }
+
+    /// Reopen at `pos` instead of beside the main window.
+    pub fn set_remembered_position(&mut self, pos: Option<egui::Pos2>) {
+        self.remembered_pos = pos;
+    }
+
     /// Is the window currently open?
     pub fn is_open(&self) -> bool {
         self.open

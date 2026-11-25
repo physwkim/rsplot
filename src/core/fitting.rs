@@ -2601,6 +2601,37 @@ pub fn multi_gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     y
 }
 
+/// Constraint switches of silx's fit configuration (`FitTheories.config`,
+/// fittheories.py:95-108) that shape the multi-peak Gaussian estimate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FitConstraintFlags {
+    /// `NoConstraintsFlag`: every parameter is left free.
+    pub no_constraints: bool,
+    /// `PositiveHeightAreaFlag`: peak heights kept positive.
+    pub positive_height_area: bool,
+    /// `PositiveFwhmFlag`: peak FWHMs kept positive.
+    pub positive_fwhm: bool,
+    /// `SameFwhmFlag`: every peak's FWHM is tied to the largest peak's.
+    pub same_fwhm: bool,
+    /// `QuotedPositionFlag`: peak centres confined to the data x range.
+    pub quoted_position: bool,
+    /// `ForcePeakPresence`: seed the global maximum when the search finds none.
+    pub force_peak_presence: bool,
+}
+
+impl Default for FitConstraintFlags {
+    fn default() -> Self {
+        Self {
+            no_constraints: false,
+            positive_height_area: true,
+            positive_fwhm: true,
+            same_fwhm: false,
+            quoted_position: false,
+            force_peak_presence: true,
+        }
+    }
+}
+
 /// Estimate initial parameters and fit constraints for a multi-peak Gaussian fit
 /// (silx `estimate_height_position_fwhm`, default config).
 ///
@@ -2632,6 +2663,7 @@ pub fn estimate_multi_gaussian(
     y: &[f64],
     search_fwhm: f64,
     sensitivity: f64,
+    flags: &FitConstraintFlags,
 ) -> Option<(Vec<f64>, Vec<Constraint>)> {
     let npoints = y.len();
     if npoints == 0 || x.len() != npoints {
@@ -2647,6 +2679,9 @@ pub fn estimate_multi_gaussian(
 
     let found = crate::core::peaks::padded_peak_search(y, search_fwhm, search_sens);
     let peaks: Vec<usize> = if found.is_empty() {
+        if !flags.force_peak_presence {
+            return None;
+        }
         // silx ForcePeakPresence: the (first) global maximum of `y − bg`
         // (fittheories.py:361-364).
         let delta: Vec<f64> = y.iter().zip(bg.iter()).map(|(&a, &b)| a - b).collect();
@@ -2681,7 +2716,6 @@ pub fn estimate_multi_gaussian(
             index_largest = k;
         }
     }
-    let _ = index_largest; // used by silx SameFwhmFlag (off by default).
 
     // Preliminary constraints for the quick refine: height & FWHM positive,
     // centre quoted around its seed.
@@ -2732,12 +2766,33 @@ pub fn estimate_multi_gaussian(
     .map(|r| r.parameters)
     .unwrap_or(param);
 
-    // Final constraints (default config): height & FWHM positive, centre free.
+    // Final constraints from the config flags (fittheories.py:420-452).
     let mut cons: Vec<Constraint> = Vec::with_capacity(fittedpar.len());
-    for _ in 0..peaks.len() {
-        cons.push(Constraint::Positive);
-        cons.push(Constraint::Free);
-        cons.push(Constraint::Positive);
+    for k in 0..peaks.len() {
+        let on = !flags.no_constraints;
+        cons.push(if on && flags.positive_height_area {
+            Constraint::Positive
+        } else {
+            Constraint::Free
+        });
+        cons.push(if on && flags.quoted_position {
+            Constraint::Quoted {
+                min: xmin,
+                max: xmax,
+            }
+        } else {
+            Constraint::Free
+        });
+        cons.push(if on && flags.same_fwhm && k != index_largest {
+            Constraint::Factor {
+                reference: 3 * index_largest + 2,
+                factor: 1.0,
+            }
+        } else if on && flags.positive_fwhm {
+            Constraint::Positive
+        } else {
+            Constraint::Free
+        });
     }
 
     Some((fittedpar, cons))
@@ -2759,8 +2814,9 @@ pub fn fit_multi_gaussian(
     sensitivity: f64,
     max_iter: usize,
     deltachi: f64,
+    flags: &FitConstraintFlags,
 ) -> Option<LeastSqResult> {
-    let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity)?;
+    let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
     leastsq_constrained(
         multi_gaussian_model,
         x,
@@ -2792,8 +2848,9 @@ pub fn fit_multi_gaussian_full(
     sensitivity: f64,
     max_iter: usize,
     deltachi: f64,
+    flags: &FitConstraintFlags,
 ) -> Option<IterativeFitResult> {
-    let solver = fit_multi_gaussian(x, y, search_fwhm, sensitivity, max_iter, deltachi)?;
+    let solver = fit_multi_gaussian(x, y, search_fwhm, sensitivity, max_iter, deltachi, flags)?;
     let y_fit = multi_gaussian_model(x, &solver.parameters);
     let mut param_names = Vec::with_capacity(solver.parameters.len());
     for peak in 0..solver.parameters.len() / 3 {
@@ -4175,6 +4232,7 @@ mod tests {
             DEFAULT_FIT_SENSITIVITY,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            &FitConstraintFlags::default(),
         )
         .expect("multi-peak fit should succeed");
         assert!(res.parameters.len() >= 6, "expected >=2 peaks");
@@ -4205,6 +4263,7 @@ mod tests {
             DEFAULT_FIT_SENSITIVITY,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            &FitConstraintFlags::default(),
         )
         .expect("multi-peak fit should succeed");
         let n = ir.fit.parameters.len();
@@ -4338,6 +4397,7 @@ mod tests {
             DEFAULT_FIT_SENSITIVITY,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            &FitConstraintFlags::default(),
         )
         .unwrap();
         let p = nearest_peak(&res.parameters, 45.0);
@@ -4350,8 +4410,14 @@ mod tests {
     fn estimate_multi_gaussian_seeds_height_and_position() {
         let xs = grid(100);
         let ys = gaussian_model(&xs, &[50.0, 45.0, 7.0, 0.0]);
-        let (seeds, cons) =
-            estimate_multi_gaussian(&xs, &ys, 7.0, DEFAULT_FIT_SENSITIVITY).unwrap();
+        let (seeds, cons) = estimate_multi_gaussian(
+            &xs,
+            &ys,
+            7.0,
+            DEFAULT_FIT_SENSITIVITY,
+            &FitConstraintFlags::default(),
+        )
+        .unwrap();
         assert_eq!(seeds.len() % 3, 0);
         assert_eq!(seeds.len(), cons.len());
         // Final constraints: height Positive, centre Free, FWHM Positive.
@@ -4360,10 +4426,118 @@ mod tests {
         assert_eq!(cons[2], Constraint::Positive);
     }
 
+    /// Two peaks of height 100 (centre 30, fwhm 8) and 60 (centre 70, fwhm 6);
+    /// expected constraints are silx `FitTheories.estimate_height_position_fwhm`
+    /// output for each config (fittheories.py:420-452).
+    fn two_peak_curve() -> (Vec<f64>, Vec<f64>) {
+        let xs = grid(100);
+        let mut ys = gaussian_model(&xs, &[100.0, 30.0, 8.0, 0.0]);
+        for (yi, g) in ys
+            .iter_mut()
+            .zip(gaussian_model(&xs, &[60.0, 70.0, 6.0, 0.0]))
+        {
+            *yi += g;
+        }
+        (xs, ys)
+    }
+
+    fn cons_for(flags: &FitConstraintFlags) -> Vec<Constraint> {
+        let (xs, ys) = two_peak_curve();
+        estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, flags)
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn constraint_flags_default_matches_silx_default_config() {
+        let f = FitConstraintFlags::default();
+        assert!(f.positive_height_area && f.positive_fwhm && f.force_peak_presence);
+        assert!(!f.no_constraints && !f.same_fwhm && !f.quoted_position);
+        use Constraint::{Free, Positive};
+        assert_eq!(
+            cons_for(&f),
+            [Positive, Free, Positive, Positive, Free, Positive]
+        );
+    }
+
+    #[test]
+    fn constraint_flags_quoted_position_bounds_to_data_range() {
+        let f = FitConstraintFlags {
+            quoted_position: true,
+            ..Default::default()
+        };
+        let q = Constraint::Quoted {
+            min: 0.0,
+            max: 99.0,
+        };
+        use Constraint::Positive;
+        assert_eq!(cons_for(&f), [Positive, q, Positive, Positive, q, Positive]);
+    }
+
+    #[test]
+    fn constraint_flags_same_fwhm_ties_other_peaks_to_the_largest() {
+        let f = FitConstraintFlags {
+            same_fwhm: true,
+            ..Default::default()
+        };
+        let c = cons_for(&f);
+        assert_eq!(c[2], Constraint::Positive);
+        assert_eq!(
+            c[5],
+            Constraint::Factor {
+                reference: 2,
+                factor: 1.0
+            }
+        );
+    }
+
+    #[test]
+    fn constraint_flags_no_constraints_and_unset_positive_leave_all_free() {
+        let none = FitConstraintFlags {
+            no_constraints: true,
+            same_fwhm: true,
+            quoted_position: true,
+            ..Default::default()
+        };
+        assert!(cons_for(&none).iter().all(|c| *c == Constraint::Free));
+        let unset = FitConstraintFlags {
+            positive_height_area: false,
+            positive_fwhm: false,
+            ..Default::default()
+        };
+        assert!(cons_for(&unset).iter().all(|c| *c == Constraint::Free));
+    }
+
+    #[test]
+    fn constraint_flags_force_peak_presence_off_returns_none_on_flat_data() {
+        let xs = grid(100);
+        let ys = vec![1.0; 100];
+        let off = FitConstraintFlags {
+            force_peak_presence: false,
+            ..Default::default()
+        };
+        assert!(estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &off).is_none());
+        assert!(
+            estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &Default::default())
+                .is_some()
+        );
+    }
+
     #[test]
     fn estimate_multi_gaussian_rejects_empty_and_mismatch() {
-        assert!(estimate_multi_gaussian(&[], &[], 5.0, 2.5).is_none());
-        assert!(estimate_multi_gaussian(&[0.0, 1.0], &[1.0], 5.0, 2.5).is_none());
+        assert!(
+            estimate_multi_gaussian(&[], &[], 5.0, 2.5, &FitConstraintFlags::default()).is_none()
+        );
+        assert!(
+            estimate_multi_gaussian(
+                &[0.0, 1.0],
+                &[1.0],
+                5.0,
+                2.5,
+                &FitConstraintFlags::default()
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -4380,7 +4554,14 @@ mod tests {
                     + gaussian_model(&[x], &[80.0, 99.0, 8.0, 0.0])[0]
             })
             .collect();
-        let (seeds, _) = estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY).unwrap();
+        let (seeds, _) = estimate_multi_gaussian(
+            &xs,
+            &ys,
+            8.0,
+            DEFAULT_FIT_SENSITIVITY,
+            &FitConstraintFlags::default(),
+        )
+        .unwrap();
         assert_eq!(seeds.len(), 6, "both peaks seeded, got {seeds:?}");
         // One refined centre near 40, one near the right edge.
         let centers: Vec<f64> = seeds.chunks(3).map(|c| c[1]).collect();
@@ -4414,16 +4595,27 @@ mod tests {
                     + gaussian_model(&[x], &[100.0, 140.0, fwhm, 0.0])[0]
             })
             .collect();
-        let (seeds_fit, _) =
-            estimate_multi_gaussian(&xs, &ys, fwhm, DEFAULT_FIT_SENSITIVITY).unwrap();
+        let (seeds_fit, _) = estimate_multi_gaussian(
+            &xs,
+            &ys,
+            fwhm,
+            DEFAULT_FIT_SENSITIVITY,
+            &FitConstraintFlags::default(),
+        )
+        .unwrap();
         assert_eq!(
             seeds_fit.len(),
             6,
             "FitManager sensitivity must seed both peaks"
         );
-        let (seeds_pyx, _) =
-            estimate_multi_gaussian(&xs, &ys, fwhm, crate::core::peaks::DEFAULT_PEAK_SENSITIVITY)
-                .unwrap();
+        let (seeds_pyx, _) = estimate_multi_gaussian(
+            &xs,
+            &ys,
+            fwhm,
+            crate::core::peaks::DEFAULT_PEAK_SENSITIVITY,
+            &FitConstraintFlags::default(),
+        )
+        .unwrap();
         assert_eq!(
             seeds_pyx.len(),
             3,
@@ -4443,7 +4635,14 @@ mod tests {
             .iter()
             .map(|&x| 100.0 + gaussian_model(&[x], &[10.0, 20.0, 3.0, 0.0])[0])
             .collect();
-        let (seeds, _) = estimate_multi_gaussian(&xs, &ys, 6.0, DEFAULT_FIT_SENSITIVITY).unwrap();
+        let (seeds, _) = estimate_multi_gaussian(
+            &xs,
+            &ys,
+            6.0,
+            DEFAULT_FIT_SENSITIVITY,
+            &FitConstraintFlags::default(),
+        )
+        .unwrap();
         assert_eq!(seeds.len(), 3, "one peak, got {seeds:?}");
         assert!(
             seeds[0] > 5.0 && seeds[0] < 30.0,
@@ -4465,7 +4664,8 @@ mod tests {
             .map(|&x| 2.0 * x + gaussian_model(&[x], &[10.0, 20.0, 3.0, 0.0])[0])
             .collect();
         // Absurd sensitivity: the search returns nothing, forcing the pick.
-        let (seeds, _) = estimate_multi_gaussian(&xs, &ys, 6.0, 1e9).unwrap();
+        let (seeds, _) =
+            estimate_multi_gaussian(&xs, &ys, 6.0, 1e9, &FitConstraintFlags::default()).unwrap();
         assert_eq!(seeds.len(), 3, "forced single peak, got {seeds:?}");
         assert!(
             (seeds[1] - 20.0).abs() < 3.0,

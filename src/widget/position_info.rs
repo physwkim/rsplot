@@ -43,7 +43,30 @@ pub type Converter = Box<dyn Fn(f64, f64) -> String>;
 /// converters are wrapped with [`format_value`] (`%.7g`) by the convenience
 /// constructors.
 pub struct PositionInfo {
-    converters: Vec<(String, Converter)>,
+    converters: Vec<(String, Field)>,
+}
+
+/// A converter that can fail; the `Err` text is only for the caller's log,
+/// the field shows `Error` (silx `except Exception`, PositionInfo.py:296).
+pub type FallibleConverter = Box<dyn Fn(f64, f64) -> Result<String, String>>;
+
+enum Field {
+    Plain(Converter),
+    Fallible(FallibleConverter),
+}
+
+/// What a field shows when its converter fails (silx PositionInfo.py:298).
+const ERROR_TEXT: &str = "Error";
+
+impl Field {
+    /// A panicking plain converter counts as a failure like a Python exception.
+    fn eval(&self, x: f64, y: f64) -> String {
+        match self {
+            Field::Plain(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(x, y)))
+                .unwrap_or_else(|_| ERROR_TEXT.to_owned()),
+            Field::Fallible(f) => f(x, y).unwrap_or_else(|_| ERROR_TEXT.to_owned()),
+        }
+    }
 }
 
 impl Default for PositionInfo {
@@ -56,7 +79,12 @@ impl Default for PositionInfo {
 impl PositionInfo {
     /// Create a readout bar from an explicit list of converters.
     pub fn new(converters: Vec<(String, Converter)>) -> Self {
-        Self { converters }
+        Self {
+            converters: converters
+                .into_iter()
+                .map(|(name, f)| (name, Field::Plain(f)))
+                .collect(),
+        }
     }
 
     /// The silx default converters: `X -> x`, `Y -> y` (PositionInfo.py:117),
@@ -86,7 +114,15 @@ impl PositionInfo {
 
     /// Append a converter `(label, fn)` to the bar.
     pub fn push(&mut self, label: impl Into<String>, converter: Converter) {
-        self.converters.push((label.into(), converter));
+        self.converters
+            .push((label.into(), Field::Plain(converter)));
+    }
+
+    /// Append a converter that may fail; a failure shows `Error` in its field
+    /// while the other fields keep their values.
+    pub fn push_fallible(&mut self, label: impl Into<String>, converter: FallibleConverter) {
+        self.converters
+            .push((label.into(), Field::Fallible(converter)));
     }
 
     /// Convenience: append a numeric converter, formatting its result with
@@ -98,7 +134,7 @@ impl PositionInfo {
     ) {
         self.converters.push((
             label.into(),
-            Box::new(move |x, y| format_value(converter(x, y))),
+            Field::Plain(Box::new(move |x, y| format_value(converter(x, y)))),
         ));
     }
 
@@ -123,7 +159,7 @@ impl PositionInfo {
             Some([x, y]) => self
                 .converters
                 .iter()
-                .map(|(_label, func)| func(x, y))
+                .map(|(_label, field)| field.eval(x, y))
                 .collect(),
         }
     }
@@ -920,5 +956,35 @@ mod tests {
             Some(0)
         );
         assert_eq!(pick_filled_histogram(&edges, &counts, 0.0, 1.0, 1.0), None);
+    }
+}
+
+#[cfg(test)]
+mod converter_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_failing_converter_shows_error_and_leaves_the_others() {
+        let mut bar = PositionInfo::with_xy();
+        bar.push_fallible(
+            "Bad",
+            Box::new(|x, _| {
+                if x > 0.0 {
+                    Err("boom".into())
+                } else {
+                    Ok("fine".into())
+                }
+            }),
+        );
+        assert_eq!(bar.values(Some([1.0, 2.0])), ["1", "2", "Error"]);
+        assert_eq!(bar.values(Some([-1.0, 2.0])), ["-1", "2", "fine"]);
+    }
+
+    #[test]
+    fn a_panicking_converter_shows_error() {
+        let mut bar = PositionInfo::with_xy();
+        bar.push("Boom", Box::new(|_, _| panic!("converter bug")));
+        assert_eq!(bar.values(Some([1.0, 2.0])), ["1", "2", "Error"]);
+        assert_eq!(bar.values(None), ["------", "------", "------"]);
     }
 }

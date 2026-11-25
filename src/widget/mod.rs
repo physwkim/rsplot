@@ -7,10 +7,12 @@
 
 pub mod actions;
 pub mod alpha_slider;
+pub mod background_widget;
 pub mod chrome;
 pub mod colorbar;
 pub mod colormap_dialog;
 pub mod complex_image_view;
+pub mod curve_legends_widget;
 pub mod curves_roi_widget;
 pub mod detached;
 pub mod fit_widget;
@@ -28,6 +30,7 @@ pub mod plot_widget;
 pub mod position_info;
 pub mod print_dialog;
 pub mod print_preview;
+pub mod profile_manager;
 pub mod profile_window;
 pub mod radar_view;
 pub mod roi_manager;
