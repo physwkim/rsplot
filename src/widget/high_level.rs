@@ -1998,6 +1998,24 @@ impl DataBounds {
         }
     }
 
+    /// These bounds with 0 added to every y range (silx `min(0, min)`,
+    /// `max(0, max)`).
+    fn with_y_zero(&self) -> Self {
+        let zero = Bounds1D { min: 0.0, max: 0.0 };
+        let widen = |slot: &Option<Bounds1D>| {
+            slot.map(|mut b| {
+                b.include(zero);
+                b
+            })
+        };
+        Self {
+            x: self.x,
+            y_left: widen(&self.y_left),
+            y_right: widen(&self.y_right),
+            extra: self.extra.iter().map(widen).collect(),
+        }
+    }
+
     fn include_bounds(&mut self, other: &Self) {
         if let Some(x) = other.x {
             include_axis(&mut self.x, x);
@@ -4278,8 +4296,15 @@ impl PlotWidget {
 
     fn recompute_data_bounds(&mut self) {
         let mut bounds = DataBounds::default();
+        let y_log = self.is_y_logarithmic();
         for record in &self.item_records {
-            bounds.include_bounds(&record.bounds);
+            // silx Histogram._getBounds (items/histogram.py:239-246): a linear
+            // y axis includes 0; a log y axis keeps the positive values only.
+            if record.kind == PlotItemKind::Histogram && !y_log {
+                bounds.include_bounds(&record.bounds.with_y_zero());
+            } else {
+                bounds.include_bounds(&record.bounds);
+            }
         }
         self.data_bounds = bounds;
         // Keep the model's data-range cache live (silx invalidates `_dataRange`
@@ -7027,6 +7052,8 @@ impl PlotWidget {
             return;
         }
         self.backend.set_y_log(on);
+        // Histogram bounds depend on the y scale (see `recompute_data_bounds`).
+        self.recompute_data_bounds();
         if !on {
             return;
         }
