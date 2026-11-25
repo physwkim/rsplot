@@ -251,6 +251,12 @@ pub struct DrawResponse {
     pub event: Option<interaction::DrawEvent>,
 }
 
+/// The caller-supplied callbacks [`apply_interaction`] consults.
+struct Hooks<'h> {
+    menu_ext: Option<&'h mut dyn FnMut(&mut Ui)>,
+    item_hit: Option<&'h dyn Fn(Pos2) -> bool>,
+}
+
 /// Stateless view that renders a [`Plot`] into an egui `Ui`.
 #[derive(Default)]
 pub struct PlotView<'a> {
@@ -264,6 +270,10 @@ pub struct PlotView<'a> {
     /// this hook instead (silx `plotContextMenu.py` likewise adds actions to
     /// the plot's default menu rather than installing a second one).
     menu_ext: Option<&'a mut dyn FnMut(&mut Ui)>,
+    /// Whether a selectable item lies under a pixel (silx `_pickTopMost(x, y,
+    /// isSelectable)`). A left click on one is the item's, never half of a
+    /// double click. Without it no click is treated as being on an item.
+    item_hit: Option<&'a dyn Fn(Pos2) -> bool>,
 }
 
 impl<'a> PlotView<'a> {
@@ -278,6 +288,13 @@ impl<'a> PlotView<'a> {
     /// custom menu entries.
     pub fn with_context_menu(mut self, ext: &'a mut dyn FnMut(&mut Ui)) -> Self {
         self.menu_ext = Some(ext);
+        self
+    }
+
+    /// Tell the view which pixels lie on a selectable item, so that a click on
+    /// one is not counted towards a double click (silx `ItemsInteraction.click`).
+    pub fn with_item_hit(mut self, hit: &'a dyn Fn(Pos2) -> bool) -> Self {
+        self.item_hit = Some(hit);
         self
     }
 
@@ -303,7 +320,10 @@ impl<'a> PlotView<'a> {
         plot: &mut Plot,
         interaction_mode: PlotInteractionMode,
     ) -> PlotResponse {
-        let menu_ext = self.menu_ext;
+        let hooks = Hooks {
+            menu_ext: self.menu_ext,
+            item_hit: self.item_hit,
+        };
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
 
         // Chrome gutters depend only on which axes/colorbar/labels show, not on
@@ -349,7 +369,7 @@ impl<'a> PlotView<'a> {
             marker_drag_finished,
             draw_event,
             pointer_event,
-        } = apply_interaction(ui, &response, plot, area, &view, interaction_mode, menu_ext);
+        } = apply_interaction(ui, &response, plot, area, &view, interaction_mode, hooks);
 
         // Final transforms for this frame (after any interaction). The left
         // (main) transform drives the image, the left axes, and left-bound
@@ -993,8 +1013,9 @@ fn apply_interaction(
     area: Rect,
     view: &crate::core::transform::Transform,
     mode: PlotInteractionMode,
-    menu_ext: Option<&mut dyn FnMut(&mut Ui)>,
+    hooks: Hooks<'_>,
 ) -> Interaction {
+    let Hooks { menu_ext, item_hit } = hooks;
     // Interaction operates on the displayed view's limits (which fold in any
     // aspect-ratio expansion), so pan/zoom act on exactly what is on screen.
     let base = (view.x.min, view.x.max, view.y.min, view.y.max);
@@ -1553,7 +1574,7 @@ fn apply_interaction(
     // move (no button held) is reported at the hover position. Click and
     // double-click take precedence over a move in the same frame, mirroring silx
     // emitting the click/double-click signal in `click()` rather than a move.
-    let pointer_event = detect_pointer_event(response, view, area);
+    let pointer_event = detect_pointer_event(response, view, area, item_hit);
 
     Interaction {
         selection,
@@ -1576,24 +1597,39 @@ fn apply_interaction(
 /// `PlotEvents.py:58-71`). Returns, in priority order: a double-click, a single
 /// click, then a bare move. `None` when nothing happened over the data area.
 ///
-/// silx reports the double-click at the position of the *first* click; egui only
-/// exposes the current pointer position, so the double-click here carries the
-/// current (second-click) position. The data coordinate is otherwise faithful.
+/// A left click is a double click when it follows another left click within
+/// 0.4 s, and is then reported at the first click's position; a click on an
+/// item (`item_hit`) never is (silx `_PlotInteractionWithClickEvents.click`).
 fn detect_pointer_event(
     response: &egui::Response,
     view: &Transform,
     area: Rect,
+    item_hit: Option<&dyn Fn(Pos2) -> bool>,
 ) -> Option<interaction::PlotPointerEvent> {
-    use interaction::{MouseButton, PlotPointerEvent};
+    use interaction::{LastClick, LeftClick, MouseButton, PlotPointerEvent};
 
     // Click / double-click use the interaction pointer position (the pressed /
     // released pixel), which is what silx passes to prepareMouseSignal.
     if let Some(p) = response.interact_pointer_pos()
         && area.contains(p)
     {
-        if response.double_clicked() {
-            // silx only emits mouseDoubleClicked for the left button.
-            return Some(PlotPointerEvent::double_clicked(MouseButton::Left, view, p));
+        if response.clicked_by(egui::PointerButton::Primary) {
+            let last_id = response.id.with("last-left-click");
+            let mut last = response
+                .ctx
+                .data_mut(|d| d.get_temp::<LastClick>(last_id))
+                .unwrap_or_default();
+            let now = response.ctx.input(|i| i.time);
+            let over_item = item_hit.is_some_and(|hit| hit(p));
+            let outcome = last.left_click(now, p, view.pixel_to_data(p), over_item);
+            response.ctx.data_mut(|d| d.insert_temp(last_id, last));
+            if let LeftClick::Double { pixel, data } = outcome {
+                return Some(PlotPointerEvent::DoubleClicked {
+                    button: MouseButton::Left,
+                    data,
+                    pixel: (pixel.x, pixel.y),
+                });
+            }
         }
         for button in [
             egui::PointerButton::Primary,
@@ -2525,6 +2561,82 @@ mod tests {
             }
             other => panic!("expected DoubleClicked, got {other:?}"),
         }
+    }
+
+    /// Two left clicks at `px`, `gap` seconds apart; returns the event of the
+    /// second click's release frame and the data area.
+    fn two_left_clicks(
+        gap: f64,
+        second_px: Pos2,
+        item_hit: Option<&dyn Fn(Pos2) -> bool>,
+    ) -> (Option<interaction::PlotPointerEvent>, Rect) {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+        let first = area.center();
+        let frame = |px: Pos2, pressed: bool, time: f64| {
+            let mut raw = screen_input(screen);
+            raw.time = Some(time);
+            raw.events.push(egui::Event::PointerMoved(px));
+            raw.events.push(egui::Event::PointerButton {
+                pos: px,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            });
+            raw
+        };
+        let mut last = None;
+        for (px, pressed, time) in [
+            (first, true, 0.10),
+            (first, false, 0.12),
+            (second_px, true, 0.10 + gap),
+            (second_px, false, 0.12 + gap),
+        ] {
+            let raw = frame(px, pressed, time);
+            let _ = ctx.run_headless(raw, |ui| {
+                let mut view = PlotView::new();
+                if let Some(hit) = item_hit {
+                    view = view.with_item_hit(hit);
+                }
+                last = Some(view.show(ui, &mut plot).pointer_event);
+            });
+        }
+        (last.unwrap(), area)
+    }
+
+    #[test]
+    fn double_click_uses_silx_window_and_first_click_position() {
+        // 0.35 s is outside egui's own 0.3 s delay but inside silx's 0.4 s.
+        let second = two_left_clicks(0.35, egui::pos2(0.0, 0.0), None);
+        let area = second.1;
+        let off = area.center() + egui::vec2(3.0, 2.0);
+        let (event, _) = two_left_clicks(0.35, off, None);
+        match event {
+            Some(interaction::PlotPointerEvent::DoubleClicked { pixel, .. }) => {
+                assert_eq!(pixel, (area.center().x, area.center().y));
+            }
+            other => panic!("expected DoubleClicked, got {other:?}"),
+        }
+        // Past 0.4 s it is a plain click again.
+        let (event, _) = two_left_clicks(0.45, off, None);
+        assert!(
+            matches!(event, Some(interaction::PlotPointerEvent::Clicked { .. })),
+            "{event:?}"
+        );
+    }
+
+    #[test]
+    fn double_click_is_not_emitted_over_an_item() {
+        let off = egui::pos2(100.0, 100.0);
+        let hit = |_: Pos2| true;
+        let (event, _) = two_left_clicks(0.2, off, Some(&hit));
+        assert!(
+            matches!(event, Some(interaction::PlotPointerEvent::Clicked { .. })),
+            "{event:?}"
+        );
     }
 
     #[test]

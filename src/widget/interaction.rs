@@ -1715,6 +1715,55 @@ impl MouseButton {
     }
 }
 
+/// silx `_PlotInteractionWithClickEvents._DOUBLE_CLICK_TIMEOUT` (seconds).
+pub const DOUBLE_CLICK_TIMEOUT: f64 = 0.4;
+
+/// What a left click amounts to once the previous click is taken into account.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LeftClick {
+    /// A plain `mouseClicked`.
+    Single,
+    /// A `mouseDoubleClicked`, at the position of the *first* click.
+    Double { pixel: Pos2, data: (f64, f64) },
+}
+
+/// The last left click that was not on an item, silx `_lastClick`
+/// (`PlotInteraction.py:198-242`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LastClick(Option<(f64, Pos2, (f64, f64))>);
+
+impl LastClick {
+    /// Classify a left click at `now` seconds on `pixel` / `data`. A click on an
+    /// item is handled by the item and never takes part in a double click, as in
+    /// silx where `ItemsInteraction.click` only forwards the clicks that picked
+    /// nothing to the pan/zoom click handler. A second click within
+    /// [`DOUBLE_CLICK_TIMEOUT`] of the first is a double click reported at the
+    /// first click's position, and clears the memory.
+    pub fn left_click(
+        &mut self,
+        now: f64,
+        pixel: Pos2,
+        data: (f64, f64),
+        over_item: bool,
+    ) -> LeftClick {
+        if over_item {
+            return LeftClick::Single;
+        }
+        match self.0.take() {
+            Some((time, first_pixel, first_data)) if now - time <= DOUBLE_CLICK_TIMEOUT => {
+                LeftClick::Double {
+                    pixel: first_pixel,
+                    data: first_data,
+                }
+            }
+            _ => {
+                self.0 = Some((now, pixel, data));
+                LeftClick::Single
+            }
+        }
+    }
+}
+
 /// A structured pointer event over the plot data area, mirroring silx's
 /// `prepareMouseSignal` (`PlotEvents.py:58-71`) and `prepareLimitsChangedSignal`
 /// (`PlotEvents.py:176-184`). Each pointer variant carries the button (where a
@@ -2137,6 +2186,53 @@ mod tests {
         );
         assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
         assert_eq!(y2, Some((0.0, 100.0)));
+    }
+
+    #[test]
+    fn double_click_window_is_0_4_s_and_reports_the_first_click() {
+        let (a, b) = (pos2(10.0, 20.0), pos2(12.0, 22.0));
+        let mut last = LastClick::default();
+        assert_eq!(
+            last.left_click(1.0, a, (1.0, 2.0), false),
+            LeftClick::Single
+        );
+        // 0.35 s later: inside silx's 0.4 s window, reported at the first click.
+        assert_eq!(
+            last.left_click(1.35, b, (1.2, 2.2), false),
+            LeftClick::Double {
+                pixel: a,
+                data: (1.0, 2.0)
+            }
+        );
+        // The double click cleared the memory: the next click starts over.
+        assert_eq!(
+            last.left_click(1.4, b, (1.2, 2.2), false),
+            LeftClick::Single
+        );
+        // 0.5 s after that one is outside the window.
+        assert_eq!(
+            last.left_click(1.9, b, (1.2, 2.2), false),
+            LeftClick::Single
+        );
+    }
+
+    #[test]
+    fn click_on_an_item_never_makes_a_double_click() {
+        let a = pos2(10.0, 20.0);
+        let mut last = LastClick::default();
+        assert_eq!(
+            last.left_click(1.0, a, (0.0, 0.0), false),
+            LeftClick::Single
+        );
+        // The item click neither pairs with the first nor replaces it.
+        assert_eq!(last.left_click(1.1, a, (0.0, 0.0), true), LeftClick::Single);
+        assert_eq!(
+            last.left_click(1.2, a, (0.0, 0.0), false),
+            LeftClick::Double {
+                pixel: a,
+                data: (0.0, 0.0)
+            }
+        );
     }
 
     #[test]
