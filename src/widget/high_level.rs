@@ -5343,6 +5343,20 @@ impl PlotWidget {
         true
     }
 
+    /// Replace an item's contribution to the data bounds with the bounds of
+    /// the points `(x, y)` on the left axes, then refit as after any content
+    /// change. For items whose drawn extent is wider than the data they stand
+    /// for (silx `PointsBase._getBounds`: a scatter's grid cells and triangles
+    /// do not widen reset-zoom).
+    pub(crate) fn set_item_bounds_from_points(&mut self, handle: ItemHandle, x: &[f64], y: &[f64]) {
+        let Some(record) = self.item_record_mut(handle) else {
+            return;
+        };
+        record.bounds = xy_bounds(x, y, YAxis::Left);
+        self.recompute_data_bounds();
+        self.apply_auto_limits();
+    }
+
     /// Remove the legend label from an item.
     pub fn clear_item_legend(&mut self, handle: ItemHandle) -> bool {
         let Some(record) = self.item_record_mut(handle) else {
@@ -12880,6 +12894,7 @@ impl ScatterView {
                 let h = self.inner.add_triangles_data(&tri);
                 self.triangles_handle = Some(h);
                 self.inner.set_item_legend(h, "scatter solid");
+                self.inner.set_item_bounds_from_points(h, &x, &y);
             }
             ScatterVisualization::IrregularGrid => {
                 // Drop the marker cloud / grid image so neither shadows the
@@ -12918,6 +12933,7 @@ impl ScatterView {
                 let h = self.inner.add_triangles_data(&tri);
                 self.triangles_handle = Some(h);
                 self.inner.set_item_legend(h, "scatter irregular grid");
+                self.inner.set_item_bounds_from_points(h, &x, &y);
                 self.irregular_grid_mesh = Some(tri);
             }
             ScatterVisualization::RegularGrid | ScatterVisualization::BinnedStatistic => {
@@ -12956,6 +12972,9 @@ impl ScatterView {
                     let h = self.inner.add_image_spec(spec);
                     self.grid_handle = Some(h);
                     self.inner.set_item_legend(h, "scatter grid");
+                }
+                if let Some(h) = self.grid_handle {
+                    self.inner.set_item_bounds_from_points(h, &x, &y);
                 }
             }
         }
