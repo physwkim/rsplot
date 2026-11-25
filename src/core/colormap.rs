@@ -284,11 +284,34 @@ impl ColormapName {
         }
     }
 
+    /// silx's own 256-entry RGB table for the maps it ships as resources
+    /// (`silx/resources/gui/colormaps/<name>.npy`, quantised by
+    /// `array_to_rgba8888` as `clip(x*256, 0, 255)` truncated), dumped from
+    /// silx's `_create_colormap_lut`. `colorous` differs by 1 on about half the
+    /// entries, so it only backs the names silx does not ship.
+    fn silx_resource_lut(self) -> Option<&'static [u8; 768]> {
+        match self {
+            ColormapName::Viridis => Some(include_bytes!("colormap_luts/viridis.bin")),
+            ColormapName::Cividis => Some(include_bytes!("colormap_luts/cividis.bin")),
+            ColormapName::Magma => Some(include_bytes!("colormap_luts/magma.bin")),
+            ColormapName::Inferno => Some(include_bytes!("colormap_luts/inferno.bin")),
+            ColormapName::Plasma => Some(include_bytes!("colormap_luts/plasma.bin")),
+            _ => None,
+        }
+    }
+
     /// Build the 256-entry sRGB LUT for this name. `colorous`-backed names are
     /// sampled regularly over `[0, 1]`; the analytic names mirror silx
     /// `_create_colormap_lut` (gray/red/green/blue/temperature) and the
     /// matplotlib segment data loaded by silx for `jet`/`hsv`.
     fn build_lut(self) -> [[u8; 4]; 256] {
+        if let Some(rgb) = self.silx_resource_lut() {
+            let mut lut = [[0u8, 0, 0, 255]; 256];
+            for (i, entry) in lut.iter_mut().enumerate() {
+                entry[..3].copy_from_slice(&rgb[3 * i..3 * i + 3]);
+            }
+            return lut;
+        }
         if let Some(gradient) = self.gradient() {
             let mut lut = [[0u8; 4]; 256];
             for (i, entry) in lut.iter_mut().enumerate() {
@@ -488,7 +511,7 @@ static JET_SEGMENTS: Segments = Segments {
     ],
 };
 
-/// matplotlib `hsv` segment data (`matplotlib._cm._hsv_data`): the full-saturation
+/// matplotlib 3.11 `hsv` segment data (`matplotlib._cm._hsv_data`; the older table differs): the full-saturation
 /// hue wheel, red → yellow → green → cyan → blue → magenta → red.
 static HSV_SEGMENTS: Segments = Segments {
     red: &[
@@ -507,21 +530,19 @@ static HSV_SEGMENTS: Segments = Segments {
         seg(0.0, 0.0),
         seg(0.158730, 0.937500),
         seg(0.174603, 1.0),
-        seg(0.682540, 1.0),
-        seg(0.698413, 0.937500),
-        seg(0.841270, 0.031250),
-        seg(0.857143, 0.0),
+        seg(0.507937, 1.0),
+        seg(0.666667, 0.062500),
+        seg(0.682540, 0.0),
         seg(1.0, 0.0),
     ],
     blue: &[
         seg(0.0, 0.0),
         seg(0.333333, 0.0),
-        seg(0.349206, 0.031250),
-        seg(0.507937, 0.968750),
-        seg(0.523810, 1.0),
+        seg(0.349206, 0.062500),
+        seg(0.507937, 1.0),
         seg(0.841270, 1.0),
-        seg(0.857143, 0.968750),
-        seg(1.0, 0.062500),
+        seg(0.857143, 0.937500),
+        seg(1.0, 0.093750),
     ],
 };
 
@@ -1365,6 +1386,128 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    /// Every silx name rsplot carries must equal the 256x4 table silx draws with
+    /// (`colors._getColormap(name)`), byte for byte. Fixtures dumped from silx.
+    #[test]
+    fn luts_match_silx_byte_for_byte() {
+        let cases: [(ColormapName, &[u8]); 12] = [
+            (
+                ColormapName::Gray,
+                include_bytes!("../../tests/fixtures/silx_luts/gray.bin"),
+            ),
+            (
+                ColormapName::Red,
+                include_bytes!("../../tests/fixtures/silx_luts/red.bin"),
+            ),
+            (
+                ColormapName::Green,
+                include_bytes!("../../tests/fixtures/silx_luts/green.bin"),
+            ),
+            (
+                ColormapName::Blue,
+                include_bytes!("../../tests/fixtures/silx_luts/blue.bin"),
+            ),
+            (
+                ColormapName::Temperature,
+                include_bytes!("../../tests/fixtures/silx_luts/temperature.bin"),
+            ),
+            (
+                ColormapName::Jet,
+                include_bytes!("../../tests/fixtures/silx_luts/jet.bin"),
+            ),
+            (
+                ColormapName::Hsv,
+                include_bytes!("../../tests/fixtures/silx_luts/hsv.bin"),
+            ),
+            (
+                ColormapName::Viridis,
+                include_bytes!("../../tests/fixtures/silx_luts/viridis.bin"),
+            ),
+            (
+                ColormapName::Cividis,
+                include_bytes!("../../tests/fixtures/silx_luts/cividis.bin"),
+            ),
+            (
+                ColormapName::Magma,
+                include_bytes!("../../tests/fixtures/silx_luts/magma.bin"),
+            ),
+            (
+                ColormapName::Inferno,
+                include_bytes!("../../tests/fixtures/silx_luts/inferno.bin"),
+            ),
+            (
+                ColormapName::Plasma,
+                include_bytes!("../../tests/fixtures/silx_luts/plasma.bin"),
+            ),
+        ];
+        for (name, bytes) in cases {
+            let lut = name.build_lut();
+            let diff: Vec<usize> = (0..256)
+                .filter(|&i| lut[i] != bytes[4 * i..4 * i + 4])
+                .collect();
+            assert!(diff.is_empty(), "{name:?} differs at {diff:?}");
+        }
+    }
+
+    /// Entries of silx's resource LUTs (`colormaps/<name>.npy` quantised with
+    /// `clip(x*256, 0, 255)` truncated) at indices where `colorous` differs.
+    #[test]
+    fn resource_luts_match_silx() {
+        let cases = [
+            (
+                ColormapName::Viridis,
+                [
+                    (0, [68, 1, 84]),
+                    (100, [42, 118, 142]),
+                    (101, [42, 119, 142]),
+                    (255, [254, 231, 36]),
+                ],
+            ),
+            (
+                ColormapName::Cividis,
+                [
+                    (0, [0, 34, 78]),
+                    (100, [101, 103, 112]),
+                    (101, [101, 104, 112]),
+                    (255, [254, 232, 55]),
+                ],
+            ),
+            (
+                ColormapName::Magma,
+                [
+                    (0, [0, 0, 3]),
+                    (100, [137, 40, 129]),
+                    (101, [139, 40, 129]),
+                    (255, [252, 253, 191]),
+                ],
+            ),
+            (
+                ColormapName::Inferno,
+                [
+                    (0, [0, 0, 3]),
+                    (100, [144, 36, 104]),
+                    (101, [146, 37, 104]),
+                    (255, [253, 255, 165]),
+                ],
+            ),
+            (
+                ColormapName::Plasma,
+                [
+                    (0, [12, 7, 135]),
+                    (100, [175, 40, 146]),
+                    (101, [176, 41, 145]),
+                    (255, [240, 249, 33]),
+                ],
+            ),
+        ];
+        for (name, entries) in cases {
+            let lut = name.build_lut();
+            for (i, rgb) in entries {
+                assert_eq!(lut[i], [rgb[0], rgb[1], rgb[2], 255], "{name:?}[{i}]");
+            }
+        }
+    }
+
     use super::*;
 
     /// silx `rgba("gray")` = `#a0a0a4` = (160, 160, 164) (gui/colors.py:71;
@@ -1770,7 +1913,7 @@ mod tests {
         // matplotlib hsv starts pure red, ends near pure red (wraps the wheel).
         let hsv = Colormap::new(ColormapName::Hsv, 0.0, 1.0).lut;
         assert_eq!(hsv[0], [255, 0, 0, 255]);
-        assert_eq!(hsv[255], [255, 0, 16, 255]); // blue 0.0625 -> 16
+        assert_eq!(hsv[255], [255, 0, 24, 255]); // blue 0.09375 -> 24
     }
 
     // --- Reversed LUT ----------------------------------------------------
