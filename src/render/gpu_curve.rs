@@ -1534,7 +1534,8 @@ mod tests {
 
     #[test]
     fn decimation_keeps_sub_pixel_strokes() {
-        // silx draws every vertex, so a dense curve is a pile of strokes at
+        // With the opt-in decimation on (off by default). silx draws every
+        // vertex, so a dense curve is a pile of strokes at
         // different sub-pixel x. One min/max stroke per pixel column leaves
         // gaps between them; the bins must be finer than a pixel.
         assert!(decimation_bins(480) > 480);

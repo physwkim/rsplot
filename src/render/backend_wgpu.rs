@@ -1472,8 +1472,8 @@ pub(crate) struct CurveCallback {
     /// re-decimate large curves for the current view (`doc/design.md` §13 D1).
     pub x_window: (f64, f64),
     /// Number of pixel columns to decimate into (the data-area pixel width), or
-    /// `0` to disable decimation (e.g. a log x-axis, where equal data-x bins are
-    /// not equal pixel columns).
+    /// `0` to draw every vertex: the default, and forced on a log x-axis where
+    /// equal data-x bins are not equal pixel columns.
     pub decimate_columns: u32,
     /// Which plot's GPU data to use.
     pub plot_id: PlotId,

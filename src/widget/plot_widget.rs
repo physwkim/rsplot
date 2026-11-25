@@ -435,10 +435,10 @@ impl<'a> PlotView<'a> {
                 plot_id: plot.id,
             },
         ));
-        // Decimate to per-pixel-column min/max only when the x-axis is linear
-        // (equal data-x bins map to equal pixel columns); on a log x-axis they
-        // do not, so 0 disables it and the full curve is drawn.
-        let decimate_columns = if transform.x.scale == Scale::Linear {
+        // Decimation is opt-in (`Plot::decimate_curves`) and needs a linear
+        // x-axis (equal data-x bins map to equal pixel columns); 0 disables it
+        // and draws every vertex, as silx does.
+        let decimate_columns = if plot.decimate_curves && transform.x.scale == Scale::Linear {
             viewport_px[0].ceil() as u32
         } else {
             0

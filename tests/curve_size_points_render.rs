@@ -157,3 +157,43 @@ fn dash_pattern_scales_with_width_in_points() {
         );
     }
 }
+
+/// silx draws every vertex of a dense curve, so many sub-pixel strokes make
+/// its interior solid. The default path must not thin them out.
+#[test]
+fn dense_curve_interior_is_solid_by_default() {
+    let n = 1_000_000;
+    let mut s = 0x2545_f491_4f6c_dd1du64;
+    let mut unit = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let x: Vec<f64> = (0..n).map(|i| i as f64 / (n - 1) as f64).collect();
+    let y: Vec<f64> = x
+        .iter()
+        .map(|&v| {
+            0.5 + 0.15 * (v * 1000.0).sin() + 0.008 * ((0..12).map(|_| unit()).sum::<f64>() - 6.0)
+        })
+        .collect();
+    for ppp in [1, 2] {
+        let s = shot(ppp, |p| {
+            p.add_curve_spec(CurveSpec::new(&x, &y, Color32::RED));
+        });
+        let (mut thin, mut total) = (0, 0);
+        for k in 1..40 {
+            let (cx, cy) = s.at(0.1 + 0.8 * f64::from(k) / 40.0, 0.5);
+            for dy in (-30i32..=30).step_by(3) {
+                total += 1;
+                if s.cov(cx as usize, (cy as i32 + dy * ppp as i32) as usize) < 0.99 {
+                    thin += 1;
+                }
+            }
+        }
+        assert_eq!(
+            thin, 0,
+            "ppp {ppp}: {thin}/{total} interior pixels not solid"
+        );
+    }
+}
