@@ -94,6 +94,9 @@ struct Interaction {
     /// Index in `plot.rois` of an ROI just created this frame by a finished
     /// on-plot draw (silx `RegionOfInterestManager` shape-finished), or `None`.
     roi_created: Option<usize>,
+    /// The ROI-creation session ended this frame (silx `quit()`); see
+    /// [`RoiLimits`].
+    roi_session_finished: bool,
     /// Index of the ROI a right-click context-menu "Remove" targeted this frame
     /// (silx `_createMenuForRoi` remove action), or `None`. The caller
     /// (`high_level.rs`) performs the removal through its owning API so the
@@ -173,7 +176,108 @@ pub enum PlotInteractionMode {
     Draw,
 }
 
+/// How an ROI-creation session ends (silx
+/// `InteractiveRegionOfInterestManager.ValidationMode`, `tools/roi.py:1018-1040`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoiValidationMode {
+    /// Ends once the maximum number of ROIs is reached.
+    Auto,
+    /// Ends when Enter is pressed (silx default).
+    Enter,
+    /// Ends on reaching the maximum number of ROIs or on Enter.
+    AutoEnter,
+    /// The user cannot end the session; the host leaves the mode itself.
+    None,
+}
+
+/// ROI-creation limits (silx `setMaxRois` / `setValidationMode`,
+/// `tools/roi.py:990-1070`). The plot never leaves [`PlotInteractionMode::RoiCreate`]
+/// by itself: [`PlotResponse::roi_session_finished`] tells the host when silx's
+/// `quit()` would have fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoiLimits {
+    max_rois: Option<usize>,
+    validation: RoiValidationMode,
+}
+
+impl Default for RoiLimits {
+    /// No limit and [`RoiValidationMode::Enter`], as silx initialises.
+    fn default() -> Self {
+        Self {
+            max_rois: None,
+            validation: RoiValidationMode::Enter,
+        }
+    }
+}
+
+impl RoiLimits {
+    /// Maximum number of ROIs, `None` for no limit. A limit of `0` is treated as
+    /// no limit (silx raises `ValueError` for a non-positive maximum).
+    #[must_use]
+    pub fn with_max_rois(mut self, max: Option<usize>) -> Self {
+        self.max_rois = max.filter(|&m| m > 0);
+        self
+    }
+
+    #[must_use]
+    pub fn with_validation_mode(mut self, mode: RoiValidationMode) -> Self {
+        self.validation = mode;
+        self
+    }
+
+    pub fn max_rois(&self) -> Option<usize> {
+        self.max_rois
+    }
+
+    pub fn validation_mode(&self) -> RoiValidationMode {
+        self.validation
+    }
+
+    /// silx `isMaxRois`: the limit is set and `count` has reached it.
+    pub fn is_max(&self, count: usize) -> bool {
+        self.max_rois.is_some_and(|m| count >= m)
+    }
+
+    fn enter_ends(&self) -> bool {
+        matches!(
+            self.validation,
+            RoiValidationMode::Enter | RoiValidationMode::AutoEnter
+        )
+    }
+
+    fn auto_ends(&self, count: usize) -> bool {
+        matches!(
+            self.validation,
+            RoiValidationMode::Auto | RoiValidationMode::AutoEnter
+        ) && self.is_max(count)
+    }
+}
+
 impl PlotInteractionMode {
+    /// [`Self::roi_creation_message`] honouring `limits` (silx
+    /// `__updateMessage`, `tools/roi.py:1156-1170`): "Select a {name}" for a
+    /// maximum of 1, "Select {n}/{max} {name}s" for a larger maximum, with
+    /// " - Press Enter to confirm" appended in [`RoiValidationMode::Enter`] once
+    /// the maximum is reached.
+    pub fn roi_creation_message_with(self, roi_count: usize, limits: RoiLimits) -> Option<String> {
+        let PlotInteractionMode::RoiCreate(kind) = self else {
+            return None;
+        };
+        let name = kind.short_name();
+        let Some(max) = limits.max_rois else {
+            return self.roi_creation_message(roi_count);
+        };
+        let mut message = if max <= 1 {
+            format!("Select a {name}")
+        } else {
+            format!("Select {roi_count}/{max} {name}s")
+        };
+        if limits.validation == RoiValidationMode::Enter && limits.is_max(roi_count) {
+            message.push_str(" - Press Enter to confirm");
+        }
+        Some(message)
+    }
+
     /// The silx ROI-creation status message for this mode given the current ROI
     /// count, for display in a host status bar (silx
     /// `InteractiveRegionOfInterestManager.getMessage` / `__updateMessage`,
@@ -214,6 +318,10 @@ pub struct PlotResponse {
     /// on-plot draw in [`PlotInteractionMode::RoiCreate`] (silx
     /// `RegionOfInterestManager` shape-finished), or `None`.
     pub roi_created: Option<usize>,
+    /// The [`PlotInteractionMode::RoiCreate`] session reached its end this frame
+    /// per [`RoiLimits`] (silx `quit()`): the maximum was reached in an `Auto`
+    /// mode, or Enter was pressed in an `Enter` mode. The host leaves the mode.
+    pub roi_session_finished: bool,
     /// Index of the ROI a right-click context-menu "Remove" targeted this frame
     /// (silx `_createMenuForRoi` remove action), or `None`. `PlotWidget::show`
     /// performs the removal via [`crate::PlotWidget::remove_roi`] (emitting
@@ -289,6 +397,7 @@ struct Hooks<'h> {
     marker_selectable: Option<&'h dyn Fn(Pos2) -> bool>,
     menu_ext: Option<&'h mut dyn FnMut(&mut Ui)>,
     item_hit: Option<&'h dyn Fn(Pos2) -> bool>,
+    roi_limits: RoiLimits,
 }
 
 /// Stateless view that renders a [`Plot`] into an egui `Ui`.
@@ -320,6 +429,8 @@ pub struct PlotView<'a> {
     /// silx `DrawSelectMode`: items keep their own interaction and a press that
     /// lands on one is not the draw's. Only used by [`Self::show_with_draw`].
     select_draw: bool,
+    /// Maximum ROI count and validation mode of an ROI-creation session.
+    roi_limits: RoiLimits,
 }
 
 impl<'a> PlotView<'a> {
@@ -382,6 +493,13 @@ impl<'a> PlotView<'a> {
         self
     }
 
+    /// Limit the ROIs an [`PlotInteractionMode::RoiCreate`] session creates and
+    /// choose how it ends (silx `setMaxRois` / `setValidationMode`).
+    pub fn with_roi_limits(mut self, limits: RoiLimits) -> Self {
+        self.roi_limits = limits;
+        self
+    }
+
     /// Render the plot with the default zoom interaction mode, filling the
     /// available space. Returns the egui response and the display transform used
     /// this frame.
@@ -409,6 +527,7 @@ impl<'a> PlotView<'a> {
             item_hit: self.item_hit,
             marker_selectable: self.marker_selectable,
             draggable_item: self.draggable_item,
+            roi_limits: self.roi_limits,
         };
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         cancel_on_mode_change(&response, interaction_mode);
@@ -453,6 +572,7 @@ impl<'a> PlotView<'a> {
             selection,
             roi_changed,
             roi_created,
+            roi_session_finished,
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
@@ -784,6 +904,7 @@ impl<'a> PlotView<'a> {
             transform,
             roi_changed,
             roi_created,
+            roi_session_finished,
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
@@ -1332,6 +1453,7 @@ fn apply_interaction(
         item_hit,
         marker_selectable,
         draggable_item,
+        roi_limits,
     } = hooks;
     // Interaction operates on the displayed view's limits (which fold in any
     // aspect-ratio expansion), so pan/zoom act on exactly what is on screen.
@@ -1702,6 +1824,7 @@ fn apply_interaction(
     // for the next shape (silx's continuous default); the in-progress preview is
     // surfaced for the caller to paint via `draw_overlay`.
     let mut roi_created = None;
+    let mut roi_session_finished = false;
     let mut roi_preview = None;
     let mut draw_event = None;
     // ROI keyboard shortcut for this frame (silx
@@ -1742,7 +1865,11 @@ fn apply_interaction(
         // `interaction()._validate()`): Enter finishes the polygon at its
         // committed vertices without snapping back to the first point.
         let event = if roi_key == Some(interaction::RoiKeyAction::Validate) {
-            draw.validate()
+            let closed = draw.validate();
+            // Enter with no polygon to close is silx's `quit()` in the
+            // `ENTER` / `AUTO_ENTER` validation modes.
+            roi_session_finished = closed.is_none() && roi_limits.enter_ends();
+            closed
         } else {
             feed_draw_state(&mut draw, response, view)
         };
@@ -1750,7 +1877,12 @@ fn apply_interaction(
         if let Some(interaction::DrawEvent::Finished { params, .. }) = &event {
             if let Some(roi) = interaction::roi_from_draw(kind, params) {
                 plot.add_roi(ManagedRoi::new(roi));
+                // Beyond the maximum, redo the last ROI (silx `__added`).
+                while roi_limits.max_rois.is_some_and(|m| plot.rois.len() > m) {
+                    plot.remove_roi(plot.rois.len() - 2);
+                }
                 roi_created = Some(plot.rois.len() - 1);
+                roi_session_finished = roi_limits.auto_ends(plot.rois.len());
             }
             // Re-arm a fresh DrawState for the next shape (continuous creation).
             draw = interaction::DrawState::new(interaction::roi_draw_mode(kind));
@@ -1954,6 +2086,7 @@ fn apply_interaction(
         selection,
         roi_changed,
         roi_created,
+        roi_session_finished,
         roi_removed,
         roi_make_current,
         roi_set_interaction_mode,
@@ -3511,6 +3644,131 @@ mod tests {
         let (resp2, _) = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, c));
         assert_eq!(plot.rois.len(), 2);
         assert_eq!(resp2.roi_created, Some(1));
+    }
+
+    fn run_limited_frame(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        limits: RoiLimits,
+        raw: egui::RawInput,
+    ) -> (PlotResponse, Rect) {
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Line);
+        let mut captured = None;
+        let _ = ctx.run_headless(raw, |ui| {
+            let resp = PlotView::new()
+                .with_roi_limits(limits)
+                .show_with_interaction(ui, plot, mode);
+            let area = resp.transform.area;
+            captured = Some((resp, area));
+        });
+        captured.expect("ui ran")
+    }
+
+    /// Draw one line ROI across the plot, offset by `dy` pixels.
+    fn draw_line(ctx: &egui::Context, plot: &mut Plot, limits: RoiLimits, dy: f32) -> PlotResponse {
+        let screen = egui::vec2(200.0, 200.0);
+        let (_, area) = run_limited_frame(ctx, plot, limits, screen_input(screen));
+        let a = area.center() + egui::vec2(-20.0, dy);
+        let b = area.center() + egui::vec2(20.0, dy);
+        let _ = run_limited_frame(ctx, plot, limits, press_at(screen, a));
+        let _ = run_limited_frame(ctx, plot, limits, move_to(screen, b));
+        run_limited_frame(ctx, plot, limits, release_at(screen, b)).0
+    }
+
+    #[test]
+    fn max_rois_replaces_the_previous_roi_instead_of_adding() {
+        // silx `__added` (tools/roi.py:1107-1111): beyond max, the ROI before
+        // the new one is removed ("redo last one").
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let limits = RoiLimits::default().with_max_rois(Some(2));
+        let _ = draw_line(&ctx, &mut plot, limits, -30.0);
+        let _ = draw_line(&ctx, &mut plot, limits, 0.0);
+        let first = plot.rois[0].roi.clone();
+        let second = plot.rois[1].roi.clone();
+        let resp = draw_line(&ctx, &mut plot, limits, 30.0);
+        assert_eq!(plot.rois.len(), 2);
+        assert_eq!(plot.rois[0].roi, first, "earlier ROIs are kept");
+        assert_ne!(plot.rois[1].roi, second, "the last one is redone");
+        assert_eq!(resp.roi_created, Some(1));
+    }
+
+    #[test]
+    fn auto_validation_ends_the_session_at_max_rois_but_enter_does_not() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let auto = RoiLimits::default()
+            .with_max_rois(Some(1))
+            .with_validation_mode(RoiValidationMode::Auto);
+        let resp = draw_line(&ctx, &mut plot, auto, 0.0);
+        assert!(resp.roi_session_finished);
+
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let enter = auto.with_validation_mode(RoiValidationMode::Enter);
+        let resp = draw_line(&ctx, &mut plot, enter, 0.0);
+        assert!(!resp.roi_session_finished, "ENTER waits for the key");
+    }
+
+    #[test]
+    fn enter_ends_the_session_only_in_enter_modes() {
+        for (mode, ends) in [
+            (RoiValidationMode::Enter, true),
+            (RoiValidationMode::AutoEnter, true),
+            (RoiValidationMode::Auto, false),
+            (RoiValidationMode::None, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let limits = RoiLimits::default().with_validation_mode(mode);
+            let mut raw = screen_input(egui::vec2(200.0, 200.0));
+            raw.events.push(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let (resp, _) = run_limited_frame(&ctx, &mut plot, limits, raw);
+            assert_eq!(resp.roi_session_finished, ends, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn creation_message_follows_max_rois_and_enter_prompt() {
+        // silx `__updateMessage` (tools/roi.py:1156-1170).
+        let kind = RoiDrawKind::Rect;
+        let m = |max, mode, n| {
+            PlotInteractionMode::RoiCreate(kind).roi_creation_message_with(
+                n,
+                RoiLimits::default()
+                    .with_max_rois(max)
+                    .with_validation_mode(mode),
+            )
+        };
+        assert_eq!(
+            m(None, RoiValidationMode::Enter, 3).unwrap(),
+            format!("Select {}s (3 selected)", kind.short_name())
+        );
+        assert_eq!(
+            m(Some(1), RoiValidationMode::None, 0).unwrap(),
+            format!("Select a {}", kind.short_name())
+        );
+        assert_eq!(
+            m(Some(3), RoiValidationMode::None, 1).unwrap(),
+            format!("Select 1/3 {}s", kind.short_name())
+        );
+        assert_eq!(
+            m(Some(3), RoiValidationMode::Enter, 3).unwrap(),
+            format!("Select 3/3 {}s - Press Enter to confirm", kind.short_name())
+        );
+        assert_eq!(
+            m(Some(3), RoiValidationMode::AutoEnter, 3).unwrap(),
+            format!("Select 3/3 {}s", kind.short_name())
+        );
     }
 
     #[test]
