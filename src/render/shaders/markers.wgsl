@@ -86,13 +86,17 @@ fn edge(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 
 // silx's `alphaSymbol` (GLPlotCurve.py:612-745): per-pixel coverage in [0, 1].
 // Symbols not yet ported return a hard 0/1.
+// silx's local_smoothstep(edge0, edge1, x) (GLSL 1.20 has no reversed-edge smoothstep).
+fn silx_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
 fn hard(inside: bool) -> f32 {
     return select(0.0, 1.0, inside);
 }
 
 fn alpha_symbol(uv: vec2<f32>) -> f32 {
-    // Bar half-thickness for cross/plus symbols.
-    let th = 0.32;
     // Pixel-space offset from the marker center: silx's symbol shaders test
     // against fixed-pixel thresholds (`size * (coord - 0.5)` in GLPlotCurve.py),
     // which equals `half_size_px * uv` here since `marker_size = 2 * half_size_px`
@@ -106,12 +110,14 @@ fn alpha_symbol(uv: vec2<f32>) -> f32 {
             return 1.0;
         }
         case 2u: { // cross (X): near either diagonal
-            let d1 = abs(uv.x - uv.y) * 0.70710677;
-            let d2 = abs(uv.x + uv.y) * 0.70710677;
-            return hard(min(d1, d2) <= th);
+            let size = 2.0 * params.half_size_px;
+            let pos = floor(size * (uv * 0.5 + 0.5)) + 0.5;
+            let d1 = abs(pos.x - pos.y);
+            let d2 = abs(pos.x + pos.y - size);
+            return silx_smoothstep(1.5, 0.5, min(d1, d2));
         }
         case 3u: { // plus (+): horizontal or vertical bar
-            return hard(abs(uv.x) <= th || abs(uv.y) <= th);
+            return silx_smoothstep(1.5, 0.5, min(abs(pix.x), abs(pix.y)));
         }
         case 4u: { // upward triangle
             let a = vec2<f32>(0.0, -1.0);
@@ -133,22 +139,22 @@ fn alpha_symbol(uv: vec2<f32>) -> f32 {
             return 1.0;
         }
         case 8u: { // vertical line: thin vertical stroke (silx |pix.x| <= 1)
-            return hard(abs(pix.x) <= 1.0);
+            return silx_smoothstep(1.5, 0.5, abs(pix.x));
         }
         case 9u: { // horizontal line: thin horizontal stroke (silx |pix.y| <= 1)
-            return hard(abs(pix.y) <= 1.0);
+            return silx_smoothstep(1.5, 0.5, abs(pix.y));
         }
         case 10u: { // tick left: horizontal stroke on the left half (silx pix.x <= 0.5)
-            return hard(pix.x <= 0.5 && abs(pix.y) <= 1.0);
+            return select(silx_smoothstep(1.5, 0.5, abs(pix.y)), 0.0, pix.x > 0.5);
         }
         case 11u: { // tick right: horizontal stroke on the right half (silx pix.x >= -0.5)
-            return hard(pix.x >= -0.5 && abs(pix.y) <= 1.0);
+            return select(silx_smoothstep(1.5, 0.5, abs(pix.y)), 0.0, pix.x < -0.5);
         }
         case 12u: { // tick up: vertical stroke on the upper half (silx pix.y <= 0.5)
-            return hard(pix.y <= 0.5 && abs(pix.x) <= 1.0);
+            return select(silx_smoothstep(1.5, 0.5, abs(pix.x)), 0.0, pix.y > 0.5);
         }
         case 13u: { // tick down: vertical stroke on the lower half (silx pix.y >= -0.5)
-            return hard(pix.y >= -0.5 && abs(pix.x) <= 1.0);
+            return select(silx_smoothstep(1.5, 0.5, abs(pix.x)), 0.0, pix.y < -0.5);
         }
         case 14u: { // caret left: open wedge, silx |pix.x| - |pix.y| >= -0.1, pix.x > 0.5
             return hard(pix.x > 0.5 && (abs(pix.x) - abs(pix.y)) >= -0.1);
