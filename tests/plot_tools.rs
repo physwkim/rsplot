@@ -177,3 +177,33 @@ fn plot2d_directed_line_profile_keeps_the_drawn_direction() {
         .collect();
     assert!(y.first() < y.last(), "{y:?}");
 }
+
+#[test]
+fn plot2d_clear_profile_button_drops_the_profile_and_the_mode() {
+    let (p, mut h) = plot2d_harness();
+    let ramp: Vec<f32> = (0..16).map(|i| (i % 4) as f32).collect();
+    p.borrow_mut().try_add_default_image(4, 4, &ramp).unwrap();
+    h.run();
+    // Nothing to clear yet: the button is disabled (silx `_ClearAction`).
+    // kittest exposes the disabled flag only through its Debug output.
+    assert!(format!("{:?}", h.get_by_label("Clear the profiles")).contains("disabled: true"));
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    let line = rsplot::Roi::Line {
+        start: (0.0, 0.0),
+        end: (3.0, 3.0),
+    };
+    p.borrow_mut()
+        .profile_window_mut()
+        .update_profile(4, 4, &ramp, &line, "Columns", "Rows");
+    h.run();
+    h.get_by_label("Clear the profiles").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
+    assert!(
+        p.borrow()
+            .profile_window()
+            .active_profile_values()
+            .is_empty()
+    );
+    assert!(!p.borrow().profile_window().is_open());
+}

@@ -137,7 +137,7 @@ fn plot2d_toolbar_follows_silx_plot2d() {
                 "Display/hide mask tools",
             ]),
             labels(&OUTPUT),
-            labels(&["Profile tool", "Profile modes"]),
+            labels(&["Profile tool", "Profile modes", "Clear the profiles"]),
             // The "W:" width box sits between the modes and the method button.
             labels(&["Compute profile mean"]),
             labels(&[

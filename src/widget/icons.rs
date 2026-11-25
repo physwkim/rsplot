@@ -73,6 +73,7 @@ icon_table!(
     "shape-vertical",
     "shape-diagonal",
     "shape-cross",
+    "profile-clear",
     "shape-diagonal-directed",
     "profile1D",
     "profile2D",

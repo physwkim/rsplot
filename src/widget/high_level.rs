@@ -518,6 +518,8 @@ pub struct ToolbarResponse {
     /// The profile mode the profile button or its menu asked for (silx
     /// `ProfileToolBar` multi-mode action); `Plot2D` applies it.
     pub profile_mode: Option<ProfileMode>,
+    /// The profile clear button was clicked; `Plot2D` clears the profile.
+    pub profile_clear_clicked: bool,
     /// The line width (pixels) the profile editor asked for.
     pub profile_width: Option<u32>,
     /// The band method the profile editor asked for.
@@ -595,6 +597,7 @@ enum ToolbarItem {
     Colormap,
     Mask,
     Profile,
+    ProfileClear,
     ProfileEditor,
     Copy,
     Save,
@@ -615,6 +618,7 @@ impl Default for ToolChecks {
             mask: false,
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
+            profile_clearable: false,
             profile_width: 1,
             profile_method: ProfileMethod::Mean,
         }
@@ -641,6 +645,8 @@ struct ToolChecks {
     /// The active profile mode, and the one the profile button toggles back to.
     profile: ProfileMode,
     profile_chosen: ProfileMode,
+    /// Whether there is a profile to clear.
+    profile_clearable: bool,
     profile_width: u32,
     profile_method: ProfileMethod,
 }
@@ -697,7 +703,11 @@ impl ToolbarKind {
     /// silx `Plot2D`'s trailing `ProfileToolBar`.
     fn silx_profile_group(self) -> &'static [ToolbarItem] {
         match self {
-            Self::Image => &[ToolbarItem::Profile, ToolbarItem::ProfileEditor],
+            Self::Image => &[
+                ToolbarItem::Profile,
+                ToolbarItem::ProfileClear,
+                ToolbarItem::ProfileEditor,
+            ],
             Self::Window | Self::Curves => &[],
         }
     }
@@ -6661,6 +6671,19 @@ impl PlotWidget {
                     });
                 });
             }
+            ToolbarItem::ProfileClear => {
+                if icons::icon_button(
+                    ui,
+                    "profile-clear",
+                    false,
+                    self.tool_checked.profile_clearable,
+                    "Clear the profiles",
+                )
+                .clicked()
+                {
+                    out.profile_clear_clicked = true;
+                }
+            }
             ToolbarItem::ProfileEditor => {
                 // silx `ProfileRoiEditorAction`: "W:" line width + method button.
                 let enabled = self.tool_checked.profile != ProfileMode::None;
@@ -8942,6 +8965,13 @@ impl Plot2D {
         }
     }
 
+    /// Remove the profile and leave the profile mode (silx
+    /// `ProfileManager.clearProfile`).
+    pub fn clear_profile(&mut self) {
+        self.set_profile_mode(ProfileMode::None);
+        self.profile.window.clear();
+    }
+
     /// The window showing the extracted profile.
     pub fn profile_window(&self) -> &crate::widget::profile_window::ProfileWindow {
         &self.profile.window
@@ -9058,6 +9088,8 @@ impl Plot2D {
             mask: self.mask_open,
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
+            profile_clearable: self.profile.mode != ProfileMode::None
+                || !self.profile.window.active_profile_values().is_empty(),
             profile_width: self.profile.window.line_width(),
             profile_method: self.profile.window.method(),
         }
@@ -9070,6 +9102,9 @@ impl Plot2D {
         }
         if out.mask_clicked {
             self.mask_open = !self.mask_open;
+        }
+        if out.profile_clear_clicked {
+            self.clear_profile();
         }
         if let Some(mode) = out.profile_mode {
             self.set_profile_mode(mode);
@@ -14468,7 +14503,7 @@ mod tests {
         for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
             let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
             // Colormap and Mask exist only where a wrapper owns the tool (Plot2D).
-            let want = if kind == ToolbarKind::Image { 28 } else { 24 };
+            let want = if kind == ToolbarKind::Image { 29 } else { 24 };
             assert_eq!(items.len(), want, "{kind:?}");
             items.sort_by_key(|i| *i as u8);
             items.dedup();
