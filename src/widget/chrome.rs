@@ -708,7 +708,7 @@ pub fn draw_axes_with_x_tick_mode(
 ) {
     let area = t.area;
     let axis = Stroke::new(1.0_f32, style.axis);
-    let font = plot_font::font_id(painter.ctx(), 11.0);
+    let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
     let tick_len = 4.0;
 
     let (xticks, yticks) = axis_tick_lists(
@@ -774,7 +774,7 @@ pub fn draw_axes_with_x_tick_mode(
 pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_ticks: Option<usize>) {
     let area = t.area;
     let axis = Stroke::new(1.0_f32, style.axis);
-    let font = plot_font::font_id(painter.ctx(), 11.0);
+    let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
     let tick_len = 4.0;
 
     let mut cull = LabelCull::default();
@@ -815,7 +815,7 @@ pub fn draw_extra_y_ticks(
 ) {
     let area = t.area;
     let axis = Stroke::new(1.0_f32, style.axis);
-    let font = plot_font::font_id(painter.ctx(), 11.0);
+    let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
     let tick_len = 4.0;
 
     // Spine: the offset stacked axis has no plot-frame edge to sit on (unlike
@@ -870,7 +870,7 @@ pub fn draw_extra_y_ticks(
             pos2(label_x, area.center().y),
             angle,
             text,
-            plot_font::font_id(painter.ctx(), 12.0),
+            plot_font::font_id(painter.ctx(), plot_font::text_px()),
             style.text,
             area.height(),
         );
@@ -902,8 +902,8 @@ pub fn draw_labels(
     with_y2: bool,
     style: &Style,
 ) {
-    let title_font = plot_font::font_id(painter.ctx(), 14.0);
-    let label_font = plot_font::font_id(painter.ctx(), 12.0);
+    let title_font = plot_font::font_id(painter.ctx(), plot_font::text_px());
+    let label_font = plot_font::font_id(painter.ctx(), plot_font::text_px());
 
     // A label longer than its gutter run is elided with '…' rather than drawn
     // full length: centered on the data area, an overlong title or axis label
@@ -1638,7 +1638,7 @@ fn draw_marker_label(
     bg: Option<Color32>,
 ) {
     // silx's default `QFont` is 10 pt (BackendOpenGL.py:1196).
-    let font = plot_font::font_id(painter.ctx(), points_to_px(10.0));
+    let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let size = galley.size();
     let (ox, oy) = anchor.pixel_offset(pixel_padding);
@@ -2437,13 +2437,11 @@ mod tests {
         assert_eq!(size, points_to_px(10.0));
     }
 
-    /// silx draws every plot text in DejaVu Sans (BackendOpenGL.py:1187): tick
-    /// labels of all axes, axis labels, title and marker labels.
-    #[test]
-    fn plot_text_uses_the_dejavu_family() {
+    /// The text drawn by the axes, y2 and extra ticks, labels and a marker label,
+    /// after the font family is active (egui applies `add_font` next pass).
+    fn plot_texts() -> Vec<std::sync::Arc<egui::Galley>> {
         let ctx = egui::Context::default();
         let mut shapes = Vec::new();
-        // egui activates an added font at the next pass.
         for _ in 0..2 {
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let area = Rect::from_min_max(pos2(60.0, 40.0), pos2(460.0, 320.0));
@@ -2481,17 +2479,36 @@ mod tests {
             });
             shapes = out.shapes;
         }
-        let mut n = 0;
-        for s in &shapes {
-            if let egui::epaint::Shape::Text(t) = &s.shape {
-                n += 1;
-                assert_eq!(
-                    t.galley.job.sections[0].format.font_id.family,
-                    crate::widget::plot_font::family()
-                );
-            }
+        let texts: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.len() >= 10, "{} texts", texts.len());
+        texts
+    }
+
+    /// silx draws every plot text in DejaVu Sans (BackendOpenGL.py:1187): tick
+    /// labels of all axes, axis labels, title and marker labels.
+    #[test]
+    fn plot_text_uses_the_dejavu_family() {
+        for g in plot_texts() {
+            assert_eq!(
+                g.job.sections[0].format.font_id.family,
+                crate::widget::plot_font::family()
+            );
         }
-        assert!(n >= 10, "{n} texts");
+    }
+
+    /// The same text is 10 pt, silx's default `QFont` (BackendOpenGL.py:1196); the
+    /// title uses the axes font too (GLPlotFrame.py:339).
+    #[test]
+    fn plot_text_is_ten_points() {
+        for g in plot_texts() {
+            assert_eq!(g.job.sections[0].format.font_id.size, points_to_px(10.0));
+        }
     }
 
     /// silx draws the grid with `glLineWidth(1)` (device pixels) through vertices

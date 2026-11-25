@@ -15,6 +15,11 @@ pub(crate) fn family() -> FontFamily {
     FontFamily::Name(FAMILY_NAME.into())
 }
 
+/// Plot text size: silx's default `QFont` is 10 pt, also for the title.
+pub(crate) fn text_px() -> f32 {
+    crate::core::items::points_to_px(10.0)
+}
+
 /// A DejaVu Sans font of `size` logical pixels.
 ///
 /// egui applies `add_font` at the start of the next pass, and an unknown named
