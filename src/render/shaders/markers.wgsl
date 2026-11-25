@@ -157,30 +157,31 @@ fn alpha_symbol(uv: vec2<f32>) -> f32 {
             return select(silx_smoothstep(1.5, 0.5, abs(pix.x)), 0.0, pix.y < -0.5);
         }
         case 14u: { // caret left: open wedge, silx |pix.x| - |pix.y| >= -0.1, pix.x > 0.5
-            return hard(pix.x > 0.5 && (abs(pix.x) - abs(pix.y)) >= -0.1);
+            let d = abs(pix.x) - abs(pix.y);
+            return select(0.0, silx_smoothstep(-0.1, 0.1, d), d >= -0.1 && pix.x > 0.5);
         }
         case 15u: { // caret right: silx |pix.x| - |pix.y| >= -0.1, pix.x < 0.5
-            return hard(pix.x < 0.5 && (abs(pix.x) - abs(pix.y)) >= -0.1);
+            let d = abs(pix.x) - abs(pix.y);
+            return select(0.0, silx_smoothstep(-0.1, 0.1, d), d >= -0.1 && pix.x < 0.5);
         }
         case 16u: { // caret up: silx |pix.y| - |pix.x| >= -0.1, pix.y > 0.5
-            return hard(pix.y > 0.5 && (abs(pix.y) - abs(pix.x)) >= -0.1);
+            let d = abs(pix.y) - abs(pix.x);
+            return select(0.0, silx_smoothstep(-0.1, 0.1, d), d >= -0.1 && pix.y > 0.5);
         }
         case 17u: { // caret down: silx |pix.y| - |pix.x| >= -0.1, pix.y < 0.5
-            return hard(pix.y < 0.5 && (abs(pix.y) - abs(pix.x)) >= -0.1);
+            let d = abs(pix.y) - abs(pix.x);
+            return select(0.0, silx_smoothstep(-0.1, 0.1, d), d >= -0.1 && pix.y < 0.5);
         }
         case 18u: { // heart: silx cardioid SDF (GLPlotCurve.py HEART fragment).
-            // silx works in `coord = (gl_PointCoord - 0.5) * 2`, which is exactly
-            // our `uv`. It then scales, biases, and tests r - d(theta) against the
-            // implicit heart curve. silx feathers the edge with
-            // smoothstep(0.1, 0.001, r - d); the 0.5-alpha silhouette contour sits
-            // at r - d ~= 0.05, which we use as the hard inside test.
+            // silx's HEART: coord = (gl_PointCoord - 0.5) * 2 is our `uv`; the edge
+            // is feathered with smoothstep(0.1, 0.001, r - d) over ~0.4 px.
             var p = uv * 0.75;
             p.y = p.y + 0.25;
             let a = atan2(p.x, -p.y) / 3.141593;
             let r = length(p);
             let h = abs(a);
             let d = (13.0 * h - 22.0 * h * h + 10.0 * h * h * h) / (6.0 - 5.0 * h);
-            return hard((r - d) <= 0.05);
+            return silx_smoothstep(0.1, 0.001, clamp(r - d, 0.0, 1.0));
         }
         default: {
             return hard(dot(uv, uv) <= 1.0);
