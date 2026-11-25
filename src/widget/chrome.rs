@@ -1626,7 +1626,8 @@ fn draw_marker_label(
     color: Color32,
     bg: Option<Color32>,
 ) {
-    let font = FontId::proportional(11.0);
+    // silx's default `QFont` is 10 pt (BackendOpenGL.py:1196).
+    let font = FontId::proportional(points_to_px(10.0));
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let size = galley.size();
     let (ox, oy) = anchor.pixel_offset(pixel_padding);
@@ -2396,6 +2397,33 @@ mod tests {
                 "extra, height {height}"
             );
         }
+    }
+
+    /// silx marker labels use the default `QFont` of 10 pt (BackendOpenGL.py:1196),
+    /// i.e. `points_to_px(10)` logical pixels, not a fixed 11 px.
+    #[test]
+    fn marker_label_font_is_ten_points() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_marker_label(
+                ui.painter(),
+                pos2(100.0, 100.0),
+                TextAnchor::default(),
+                (0.0, 0.0),
+                "hline",
+                Color32::BLUE,
+                None,
+            );
+        });
+        let size = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.sections[0].format.font_id.size),
+                _ => None,
+            })
+            .expect("label text drawn");
+        assert_eq!(size, points_to_px(10.0));
     }
 
     #[test]
