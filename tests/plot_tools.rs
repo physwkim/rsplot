@@ -22,7 +22,7 @@ fn plot2d_harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
         .build_ui(move |ui| {
             let mut p = pc.borrow_mut();
             p.set_toolbar_compact(false);
-            p.show_toolbar(ui);
+            p.show_with_toolbar(ui);
         });
     (p, h)
 }
@@ -50,4 +50,29 @@ fn plot2d_colormap_dialog_can_be_opened_by_api() {
     p.borrow_mut().set_colormap_dialog_open(true);
     h.run();
     assert!(p.borrow().colormap_dialog_open());
+}
+
+#[test]
+fn plot2d_mask_button_toggles_its_own_tools() {
+    let (p, mut h) = plot2d_harness();
+    h.run();
+    assert!(!p.borrow().mask_tools_open());
+    h.get_by_label("Display/hide mask tools").click();
+    h.run();
+    assert!(p.borrow().mask_tools_open());
+    h.get_by_label("Display/hide mask tools").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(!p.borrow().mask_tools_open());
+}
+
+#[test]
+fn plot2d_mask_follows_the_active_image_shape() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    assert_eq!((p.borrow().mask().width, p.borrow().mask().height), (4, 3));
 }

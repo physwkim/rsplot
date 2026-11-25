@@ -506,6 +506,9 @@ pub struct ToolbarResponse {
     /// Colormap button was clicked (silx `ColormapAction`); `Plot2D` toggles
     /// its colormap dialog.
     pub colormap_clicked: bool,
+    /// Mask-tools button was clicked (silx mask dock's toggle action);
+    /// `Plot2D` toggles its mask tools window.
+    pub mask_clicked: bool,
     /// Curve-style cycle button was clicked (silx `CurveStyleAction`).
     pub curve_style_changed: bool,
     /// Zoom-in button was clicked (silx `ZoomInAction`).
@@ -577,6 +580,7 @@ enum ToolbarItem {
     ShowAxis,
     Colorbar,
     Colormap,
+    Mask,
     Copy,
     Save,
     Print,
@@ -605,6 +609,7 @@ impl ToolbarItem {
 #[derive(Clone, Copy, Debug, Default)]
 struct ToolChecks {
     colormap: bool,
+    mask: bool,
 }
 
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
@@ -641,7 +646,7 @@ impl ToolbarKind {
                 Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, InvertX,
             ],
             Self::Image => &[
-                Reset, Colormap, Aspect, InvertX, InvertY, ShowAxis, Colorbar,
+                Reset, Colormap, Aspect, InvertX, InvertY, ShowAxis, Colorbar, Mask,
             ],
         }
     }
@@ -697,6 +702,7 @@ enum ToolbarIcon {
     ShowAxis,
     Colorbar,
     Colormap,
+    Mask,
     CurveStyle,
     ZoomIn,
     ZoomOut,
@@ -749,6 +755,7 @@ impl ToolbarIcon {
             Self::ShowAxis => "axis",
             Self::Colorbar => "colorbar",
             Self::Colormap => "colormap",
+            Self::Mask => "image-mask",
             Self::CurveStyle => "plot-toggle-points",
             Self::ZoomIn => "zoom-in",
             Self::ZoomOut => "zoom-out",
@@ -6619,6 +6626,14 @@ impl PlotWidget {
                     out.colormap_clicked = true;
                 }
             }
+            ToolbarItem::Mask => {
+                let open = self.tool_checked.mask;
+                if toolbar_icon_button(ui, ToolbarIcon::Mask, open, "Display/hide mask tools")
+                    .clicked()
+                {
+                    out.mask_clicked = true;
+                }
+            }
             ToolbarItem::CurveStyle => {
                 let has_curve = self.active_curve().is_some();
                 let curve_style_response = ui
@@ -7202,6 +7217,95 @@ impl PlotWidget {
 
     pub fn graph_minor_grid(&self) -> bool {
         self.backend.plot().grid.minor()
+    }
+
+    /// The mask controls that read the active image's pixels (silx mask
+    /// "not finite" button and threshold group box), shown in `Plot2D`'s mask
+    /// window under the tool toolbar.
+    fn show_mask_data_controls(
+        &self,
+        ui: &mut egui::Ui,
+        mask: &mut crate::widget::mask_tools::MaskToolsWidget,
+    ) {
+        use crate::widget::mask_tools::ThresholdMode;
+        let image = self
+            .active_image_handle()
+            .and_then(|h| self.retained_data(h))
+            .and_then(|d| match d {
+                RetainedItemData::Image {
+                    data,
+                    width,
+                    height,
+                    ..
+                } => Some((data, *width as u32, *height as u32)),
+                _ => None,
+            });
+        let pixels: Vec<f32> = image
+            .map(|(d, _, _)| d.iter().map(|&v| v as f32).collect())
+            .unwrap_or_default();
+        let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
+        // silx "Mask not finite values" button (_BaseMaskToolsWidget.py:296-304).
+        if ui
+            .add_enabled(matches, egui::Button::new("Mask not finite"))
+            .on_hover_text("Mask all NaN / infinite pixels at the current level")
+            .clicked()
+        {
+            mask.mask_not_finite(&pixels);
+            mask.commit();
+        }
+        // silx threshold group box (`_initThresholdGroupBox` / `_maskBtnClicked`):
+        // the min edit shows for below/between, the max edit for between/above.
+        ui.horizontal_wrapped(|ui| {
+            ui.label("threshold:");
+            egui::ComboBox::from_id_salt("mask_threshold_mode")
+                .selected_text(match mask.threshold_mode {
+                    ThresholdMode::Below => "below",
+                    ThresholdMode::Between => "between",
+                    ThresholdMode::Above => "above",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut mask.threshold_mode, ThresholdMode::Below, "below");
+                    ui.selectable_value(
+                        &mut mask.threshold_mode,
+                        ThresholdMode::Between,
+                        "between",
+                    );
+                    ui.selectable_value(&mut mask.threshold_mode, ThresholdMode::Above, "above");
+                });
+            let mode = mask.threshold_mode;
+            if matches!(mode, ThresholdMode::Below | ThresholdMode::Between) {
+                ui.label("min");
+                ui.add(egui::DragValue::new(&mut mask.threshold_min).speed(0.1));
+            }
+            if matches!(mode, ThresholdMode::Between | ThresholdMode::Above) {
+                ui.label("max");
+                ui.add(egui::DragValue::new(&mut mask.threshold_max).speed(0.1));
+            }
+            let apply_label = match mode {
+                ThresholdMode::Below => "Mask below",
+                ThresholdMode::Between => "Mask between",
+                ThresholdMode::Above => "Mask above",
+            };
+            let (min, max) = (mask.threshold_min, mask.threshold_max);
+            if ui
+                .add_enabled(matches, egui::Button::new(apply_label))
+                .on_hover_text("Mask pixels matching the threshold at the current level")
+                .clicked()
+            {
+                mask.update_threshold(&pixels, mode, min, max);
+                mask.commit();
+            }
+            // silx "Set min-max from colormap" (MaskToolsWidget.py:883-892).
+            if ui
+                .button("Min-max from colormap")
+                .on_hover_text("Copy the colormap's value range into the threshold fields")
+                .clicked()
+            {
+                let cm = self.default_colormap();
+                mask.threshold_min = cm.vmin as f32;
+                mask.threshold_max = cm.vmax as f32;
+            }
+        });
     }
 
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]
@@ -8566,6 +8670,10 @@ impl DerefMut for Plot1D {
 pub struct Plot2D {
     inner: PlotWidget,
     colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
+    mask_tools: crate::widget::mask_tools::MaskToolsWidget,
+    mask_open: bool,
+    /// Set when this frame's drawing changed the mask; read by `ImageView`.
+    mask_changed: bool,
 }
 
 impl Plot2D {
@@ -8581,7 +8689,71 @@ impl Plot2D {
         Self {
             inner,
             colormap_dialog: crate::widget::colormap_dialog::ColormapDialog::for_plot(id),
+            mask_tools: crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
+            mask_open: false,
+            mask_changed: false,
         }
+    }
+
+    /// Whether the mask tools window the toolbar's mask button opens is shown.
+    pub fn mask_tools_open(&self) -> bool {
+        self.mask_open
+    }
+
+    /// Show or hide the mask tools window.
+    pub fn set_mask_tools_open(&mut self, open: bool) {
+        self.mask_open = open;
+    }
+
+    /// The mask editor this plot owns, sized to the active image (silx
+    /// `MaskToolsWidget` of `Plot2D`).
+    pub fn mask(&self) -> &crate::widget::mask_tools::MaskToolsWidget {
+        &self.mask_tools
+    }
+
+    /// Mutable access to the mask editor this plot owns.
+    pub fn mask_mut(&mut self) -> &mut crate::widget::mask_tools::MaskToolsWidget {
+        &mut self.mask_tools
+    }
+
+    /// Draw the plot, then drive the mask tool over it: resize the mask to the
+    /// active image, apply the active tool and upload the overlay.
+    pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        if let Some(handle) = self.inner.active_image_handle()
+            && let Some(RetainedItemData::Image { width, height, .. }) =
+                self.inner.retained_data(handle)
+        {
+            let (w, h) = (*width as u32, *height as u32);
+            if (self.mask_tools.width, self.mask_tools.height) != (w, h) {
+                self.mask_tools.reset_geometry(w, h);
+            }
+        }
+        // The primary drag paints while a tool is active (silx mask-draw mode).
+        if self.mask_open {
+            let want = if self.mask_tools.active_tool != crate::widget::mask_tools::MaskTool::None {
+                PlotInteractionMode::MaskDraw
+            } else if self.inner.interaction_mode() == PlotInteractionMode::MaskDraw {
+                PlotInteractionMode::Zoom
+            } else {
+                self.inner.interaction_mode()
+            };
+            if self.inner.interaction_mode() != want {
+                self.inner.set_interaction_mode(want);
+            }
+        }
+        let response = self.inner.show(ui);
+        if self.mask_open && self.mask_tools.width != 0 {
+            let before = self.mask_tools.mask.clone();
+            self.mask_tools.handle_draw(ui, &response);
+            self.mask_changed |= self.mask_tools.mask != before;
+            let mut mask = std::mem::replace(
+                &mut self.mask_tools,
+                crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
+            );
+            mask.apply(self);
+            self.mask_tools = mask;
+        }
+        response
     }
 
     /// Whether the colormap dialog the toolbar's colormap button opens is shown
@@ -8608,7 +8780,7 @@ impl Plot2D {
     /// Draw the standard toolbar (silx `Plot2D`'s buttons) and the tool
     /// windows its buttons open.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
-        self.inner.tool_checked.colormap = self.colormap_dialog.open;
+        self.inner.tool_checked = self.tool_checks();
         let out = self.inner.show_toolbar(ui);
         self.finish_toolbar(ui, &out);
         out
@@ -8621,7 +8793,7 @@ impl Plot2D {
         ui: &mut egui::Ui,
         add_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (ToolbarResponse, R) {
-        self.inner.tool_checked.colormap = self.colormap_dialog.open;
+        self.inner.tool_checked = self.tool_checks();
         let (out, extra) = self.inner.show_toolbar_with(ui, add_contents);
         self.finish_toolbar(ui, &out);
         (out, extra)
@@ -8630,7 +8802,7 @@ impl Plot2D {
     /// Draw the toolbar, its tool windows, then the plot.
     pub fn show_with_toolbar(&mut self, ui: &mut egui::Ui) -> PlotWithToolbarResponse {
         let toolbar = self.show_toolbar(ui);
-        let plot = self.inner.show(ui);
+        let plot = self.show(ui);
         PlotWithToolbarResponse { toolbar, plot }
     }
 
@@ -8641,14 +8813,46 @@ impl Plot2D {
         add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (PlotWithToolbarResponse, R) {
         let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
-        let plot = self.inner.show(ui);
+        let plot = self.show(ui);
         (PlotWithToolbarResponse { toolbar, plot }, extra)
+    }
+
+    fn tool_checks(&self) -> ToolChecks {
+        ToolChecks {
+            colormap: self.colormap_dialog.open,
+            mask: self.mask_open,
+        }
     }
 
     /// Apply the toolbar's tool-button clicks and draw the open tool windows.
     fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
         if out.colormap_clicked {
             self.colormap_dialog.open = !self.colormap_dialog.open;
+        }
+        if out.mask_clicked {
+            self.mask_open = !self.mask_open;
+        }
+        if self.mask_open {
+            let open_id = egui::Id::new(self.inner.plot().id).with("mask_tools_window");
+            let mut mask = std::mem::replace(
+                &mut self.mask_tools,
+                crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
+            );
+            let signals = crate::widget::detached::show_detached(
+                ui.ctx(),
+                open_id,
+                "Mask",
+                egui::vec2(340.0, 300.0),
+                None,
+                |ui| {
+                    mask.show_toolbar(ui);
+                    self.inner.show_mask_data_controls(ui, &mut mask);
+                },
+            );
+            self.mask_tools = mask;
+            if signals.close_requested {
+                self.mask_open = false;
+            }
         }
         let mut dialog = std::mem::take(&mut self.colormap_dialog);
         dialog.show(ui.ctx(), self);
@@ -10490,16 +10694,6 @@ fn draw_profile_roi_overlay(
     }
 }
 
-/// Whether [`ImageView::show`] should route the captured pointer to the mask
-/// tool and paint this frame: only when the plot is in
-/// [`PlotInteractionMode::MaskDraw`] *and* the mask panel is enabled for the
-/// active image. Gating strictly on `MaskDraw` keeps pan / zoom / select from
-/// ever painting (silx's pencil draw interaction is its own mode). Pure, so the
-/// gate is unit-testable without a `Ui`/GPU.
-fn image_view_should_paint_mask(mode: PlotInteractionMode, mask_enabled: bool) -> bool {
-    mask_enabled && mode == PlotInteractionMode::MaskDraw
-}
-
 /// Build a [`ScalarMask`] from a [`MaskToolsWidget`](crate::widget::mask_tools::MaskToolsWidget)
 /// level buffer (`levels`, row-major, `width * height`, `0` unmasked / non-zero
 /// masked). The resulting mask is the representation re-uploaded through
@@ -10621,13 +10815,6 @@ pub struct ImageView {
     /// triggers a recompute (log vs linear binning differ). `None` invalidates
     /// the cache (set when the image data changes).
     histogram_norm: Option<Normalization>,
-    /// Per-pixel mask editor for the active image (silx `ImageView`'s mask
-    /// `MaskToolsWidget`). Resized to the active image on [`Self::set_image`].
-    /// Painting is gated strictly on [`PlotInteractionMode::MaskDraw`]
-    /// ([`image_view_should_paint_mask`]); the painted level buffer is converted
-    /// to a [`ScalarMask`] and re-uploaded (masked pixels → `NaN`) via the same
-    /// pre-upload path as [`Plot2D::try_add_masked_image`].
-    mask: crate::widget::mask_tools::MaskToolsWidget,
 }
 
 /// Width in points to reserve for the side colorbar column given the show flag
@@ -10833,7 +11020,6 @@ impl ImageView {
             value_histogram: None,
             value_range: (0.0, 1.0),
             histogram_norm: None,
-            mask: crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
         }
     }
 
@@ -10906,13 +11092,16 @@ impl ImageView {
 
         // Resize the mask editor to the new active image (silx `MaskToolsWidget`
         // resets to the image shape; a shape change clears the undo history).
-        if self.mask.width != width || self.mask.height != height {
-            self.mask.reset_geometry(width, height);
+        if self.image_plot.mask_tools.width != width || self.image_plot.mask_tools.height != height
+        {
+            self.image_plot.mask_tools.reset_geometry(width, height);
         }
         // Adapt the mask overlay color to the image's colormap on every image
         // sync (silx `_setOverlayColorForImage` from `_setMaskedImage` /
         // `__imageUpdated`, MaskToolsWidget.py:449-458).
-        self.mask.set_overlay_color_for_colormap(&self.colormap);
+        self.image_plot
+            .mask_tools
+            .set_overlay_color_for_colormap(&self.colormap);
 
         // The image uses default geometry (origin (0,0), unit scale), so its
         // data extent is [0, width] × [0, height]. Feed it to the radar overview
@@ -10942,12 +11131,20 @@ impl ImageView {
         // pipeline's `nan_color` renders them as holes (the 6B-1 pre-upload mask
         // representation, identical to `Plot2D::try_add_masked_image`). When no
         // pixel is masked, upload the pixels verbatim (no extra allocation).
-        let masked: Option<Vec<f32>> = if self.mask.width == self.width
-            && self.mask.height == self.height
-            && self.mask.mask.iter().any(|&level| level != 0)
+        let masked: Option<Vec<f32>> = if self.image_plot.mask_tools.width == self.width
+            && self.image_plot.mask_tools.height == self.height
+            && self
+                .image_plot
+                .mask_tools
+                .mask
+                .iter()
+                .any(|&level| level != 0)
         {
-            let scalar_mask =
-                scalar_mask_from_level_buffer(self.width, self.height, &self.mask.mask);
+            let scalar_mask = scalar_mask_from_level_buffer(
+                self.width,
+                self.height,
+                &self.image_plot.mask_tools.mask,
+            );
             Some(scalar_mask.apply(&self.pixels))
         } else {
             None
@@ -11061,7 +11258,6 @@ impl ImageView {
         let plot_id = self.image_plot.plot().id;
         let agg_active = self.aggregation != AggregationMode::None;
         let profile_active = self.profile_mode != ProfileMode::None;
-        let in_mask_draw = self.image_plot.interaction_mode() == PlotInteractionMode::MaskDraw;
         let show_colorbar = self.show_colorbar;
         let mut colorbar_clicked = false;
         let _ = self.image_plot.show_toolbar_with(ui, |ui, _| {
@@ -11111,14 +11307,6 @@ impl ImageView {
                 profile_active,
                 "Profile tool",
             );
-            Self::settings_window_button(
-                ui,
-                id.with("mask_open"),
-                Some("image-mask"),
-                "mask",
-                in_mask_draw,
-                "Mask tools",
-            );
         });
         if colorbar_clicked {
             crate::widget::actions::control::image_colorbar_toggle(self);
@@ -11127,7 +11315,6 @@ impl ImageView {
         self.show_aggregation_window(ui);
         self.show_alpha_window(ui);
         self.show_profile_tool_window(ui);
-        self.show_mask_window(ui);
     }
 
     /// One toolbar toggle for a detached settings window: highlighted while the
@@ -11283,242 +11470,6 @@ impl ImageView {
         }
     }
 
-    /// The detached "Mask" window, opened from the toolbar's `mask` button:
-    /// the pencil / eraser / brush / clear / invert / non-finite / threshold
-    /// controls (silx `MaskToolsDockWidget`).
-    fn show_mask_window(&mut self, ui: &mut egui::Ui) {
-        let open_id = egui::Id::new(self.image_plot.plot().id).with("mask_open");
-        if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
-            return;
-        }
-        let signals = crate::widget::detached::show_detached(
-            ui.ctx(),
-            open_id.with("win"),
-            "Mask",
-            egui::vec2(340.0, 300.0),
-            None,
-            |ui| {
-                self.show_mask_controls(ui);
-            },
-        );
-        if signals.close_requested {
-            ui.data_mut(|d| d.insert_temp(open_id, false));
-        }
-    }
-
-    /// The mask-tool controls, rendered inside the detached mask window: the
-    /// pencil/eraser draw toggle plus (while drawing) tool select, brush size,
-    /// clear / invert / non-finite, and the threshold group (silx
-    /// `MaskToolsWidget`).
-    fn show_mask_controls(&mut self, ui: &mut egui::Ui) {
-        // Mask-draw tool: toggle MaskDraw mode (silx `MaskToolsWidget`
-        // activating the plot's pencil draw interaction). Entering it sets the
-        // mask tool to Pencil so the primary drag paints; exiting restores Zoom
-        // and disables the tool. While active, a brush-size slider and the
-        // pencil/eraser/clear controls are exposed.
-        let in_mask_draw = self.image_plot.interaction_mode() == PlotInteractionMode::MaskDraw;
-        ui.horizontal_wrapped(|ui| {
-            if icons::icon_button(
-                ui,
-                "draw-pencil",
-                in_mask_draw,
-                true,
-                "Draw mask (pencil): primary drag paints the mask",
-            )
-            .clicked()
-            {
-                self.set_mask_draw(!in_mask_draw);
-            }
-            if in_mask_draw {
-                if icons::icon_button(
-                    ui,
-                    "draw-pencil",
-                    self.mask.active_tool == crate::widget::mask_tools::MaskTool::Pencil,
-                    true,
-                    "Paint mask",
-                )
-                .clicked()
-                {
-                    self.mask.active_tool = crate::widget::mask_tools::MaskTool::Pencil;
-                }
-                ui.selectable_value(
-                    &mut self.mask.active_tool,
-                    crate::widget::mask_tools::MaskTool::Eraser,
-                    "eraser",
-                )
-                .on_hover_text("Erase mask");
-            }
-        });
-        if in_mask_draw {
-            // silx pencil width: 1-50 slider + 1-1024 spin box, kept in sync
-            // (_BaseMaskToolsWidget.py:822-846 / _pencilWidthChanged). Both
-            // bind the same `brush_size`.
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::Slider::new(&mut self.mask.brush_size, 1..=50).text("brush"));
-                ui.add(
-                    egui::DragValue::new(&mut self.mask.brush_size)
-                        .range(1..=1024)
-                        .speed(1.0),
-                )
-                .on_hover_text("Brush width in pixels (1-1024)");
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("clear mask").clicked() {
-                    self.mask.clear_all();
-                    self.mask.commit();
-                    self.upload_image();
-                }
-                // Invert the current mask level (silx invert action,
-                // _BaseMaskToolsWidget.py:207-218 / BaseMask.invert): unmasked
-                // pixels become the current level and current-level pixels clear;
-                // other levels are untouched. Operates on the mask buffer only.
-                if ui
-                    .button("invert")
-                    .on_hover_text("Invert the current mask level")
-                    .clicked()
-                {
-                    self.mask.invert();
-                    self.mask.commit();
-                    self.upload_image();
-                }
-                // Mask non-finite pixels (silx "Mask not finite values" button,
-                // _BaseMaskToolsWidget.py:296-304). Only meaningful when the mask
-                // geometry matches the active image; the guard also keeps
-                // `mask_not_finite` from indexing past the mask buffer.
-                let mask_matches_image = self.mask.width == self.width
-                    && self.mask.height == self.height
-                    && !self.pixels.is_empty();
-                if ui
-                    .add_enabled(mask_matches_image, egui::Button::new("mask non-finite"))
-                    .on_hover_text("Mask all NaN / infinite pixels at the current level")
-                    .clicked()
-                {
-                    self.mask.mask_not_finite(&self.pixels);
-                    self.mask.commit();
-                    self.upload_image();
-                }
-            });
-            // Threshold-masking row (silx threshold group box,
-            // `_BaseMaskToolsWidget._initThresholdGroupBox` / `_maskBtnClicked`):
-            // pick below/between/above, enter the bound(s), and Apply masks the
-            // matching pixels at the current level then commits. Per silx, the min
-            // edit shows for below/between and the max edit for between/above. Only
-            // meaningful when the mask geometry matches the active image.
-            use crate::widget::mask_tools::ThresholdMode;
-            ui.horizontal_wrapped(|ui| {
-                ui.label("threshold:");
-                egui::ComboBox::from_id_salt("mask_threshold_mode")
-                    .selected_text(match self.mask.threshold_mode {
-                        ThresholdMode::Below => "below",
-                        ThresholdMode::Between => "between",
-                        ThresholdMode::Above => "above",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.mask.threshold_mode,
-                            ThresholdMode::Below,
-                            "below",
-                        );
-                        ui.selectable_value(
-                            &mut self.mask.threshold_mode,
-                            ThresholdMode::Between,
-                            "between",
-                        );
-                        ui.selectable_value(
-                            &mut self.mask.threshold_mode,
-                            ThresholdMode::Above,
-                            "above",
-                        );
-                    });
-                let mode = self.mask.threshold_mode;
-                let show_min = matches!(mode, ThresholdMode::Below | ThresholdMode::Between);
-                let show_max = matches!(mode, ThresholdMode::Between | ThresholdMode::Above);
-                if show_min {
-                    ui.label("min");
-                    ui.add(egui::DragValue::new(&mut self.mask.threshold_min).speed(0.1));
-                }
-                if show_max {
-                    ui.label("max");
-                    ui.add(egui::DragValue::new(&mut self.mask.threshold_max).speed(0.1));
-                }
-                let apply_label = match mode {
-                    ThresholdMode::Below => "Mask below",
-                    ThresholdMode::Between => "Mask between",
-                    ThresholdMode::Above => "Mask above",
-                };
-                let mask_matches_image = self.mask.width == self.width
-                    && self.mask.height == self.height
-                    && !self.pixels.is_empty();
-                let (min, max) = (self.mask.threshold_min, self.mask.threshold_max);
-                if ui
-                    .add_enabled(mask_matches_image, egui::Button::new(apply_label))
-                    .on_hover_text("Mask pixels matching the threshold at the current level")
-                    .clicked()
-                {
-                    self.mask.update_threshold(&self.pixels, mode, min, max);
-                    self.mask.commit();
-                    self.upload_image();
-                }
-                // silx `_BaseMaskToolsWidget` "Set min-max from colormap"
-                // (MaskToolsWidget override :883-892): copy the colormap's value
-                // range into the threshold fields. rsplot's `colormap.vmin/vmax`
-                // already hold the effective (post-autoscale) range after upload,
-                // so this is the faithful equivalent of silx's vmin/vmax-or-auto.
-                if ui
-                    .button("Min-max from colormap")
-                    .on_hover_text("Copy the colormap's value range into the threshold fields")
-                    .clicked()
-                {
-                    self.mask.threshold_min = self.colormap.vmin as f32;
-                    self.mask.threshold_max = self.colormap.vmax as f32;
-                }
-            });
-        }
-    }
-
-    /// Enter or leave pencil / mask-draw mode (silx `MaskToolsWidget` activating
-    /// the plot's pencil draw interaction). Entering sets the image plot to
-    /// [`PlotInteractionMode::MaskDraw`] and the mask tool to
-    /// [`crate::widget::mask_tools::MaskTool::Pencil`] so the primary drag
-    /// paints; leaving restores [`PlotInteractionMode::Zoom`] and disables the
-    /// tool ([`crate::widget::mask_tools::MaskTool::None`]).
-    pub fn set_mask_draw(&mut self, on: bool) {
-        if on {
-            crate::widget::actions::mode::mask_draw_mode(&mut self.image_plot);
-            if !matches!(
-                self.mask.active_tool,
-                crate::widget::mask_tools::MaskTool::Pencil
-                    | crate::widget::mask_tools::MaskTool::Eraser
-            ) {
-                self.mask.active_tool = crate::widget::mask_tools::MaskTool::Pencil;
-            }
-        } else {
-            crate::widget::actions::mode::zoom_mode(&mut self.image_plot);
-            self.mask.active_tool = crate::widget::mask_tools::MaskTool::None;
-        }
-    }
-
-    /// Whether the image plot is in pencil / mask-draw mode
-    /// ([`PlotInteractionMode::MaskDraw`]).
-    pub fn is_mask_draw(&self) -> bool {
-        self.image_plot.interaction_mode() == PlotInteractionMode::MaskDraw
-    }
-
-    /// The mask editor for the active image (silx `ImageView` mask
-    /// `MaskToolsWidget`), exposing whole-mask operations and the painted level
-    /// buffer.
-    pub fn mask(&self) -> &crate::widget::mask_tools::MaskToolsWidget {
-        &self.mask
-    }
-
-    /// Mutable access to the mask editor for the active image, for programmatic
-    /// mask operations (silx `ImageView` mask `MaskToolsWidget`). After mutating
-    /// the mask, call [`Self::set_image`] or re-show to re-upload the masked
-    /// image.
-    pub fn mask_mut(&mut self) -> &mut crate::widget::mask_tools::MaskToolsWidget {
-        &mut self.mask
-    }
-
     /// The active image's colormap (silx `ImageView.getColormap`).
     pub fn colormap(&self) -> &Colormap {
         &self.colormap
@@ -11664,6 +11615,10 @@ impl ImageView {
         }
 
         let plot_response = response.inner;
+        if std::mem::take(&mut self.image_plot.mask_changed) {
+            // Re-upload with the new mask applied (masked pixels -> NaN).
+            self.upload_image();
+        }
 
         // Feed the live cursor (silx sigMouseMoved) into the PositionInfo
         // readout, then render it below the image.
@@ -11672,104 +11627,12 @@ impl ImageView {
         }
         self.position_info.ui(ui, self.cursor);
 
-        // Mask draw: in MaskDraw mode, route the captured pointer to the mask
-        // tool (brush paint / erase) and re-upload the masked image. Gated
-        // strictly on MaskDraw so pan/zoom/select never paint.
-        self.handle_mask_paint(&plot_response);
-
-        // Shape mask tools (rectangle / ellipse / polygon): drive the on-plot
-        // shape draw and paint its rubber-band preview (silx mask draw modes).
-        self.handle_mask_shape_draw(ui, &plot_response);
-
-        // Brush footprint preview at the cursor (silx pencil shape circle),
-        // drawn on top of the just-painted mask.
-        self.draw_brush_preview(ui, &plot_response);
-
         // Profile tool: a drag on the image plot extracts a profile via the
         // existing helpers and shows it in the profile window (silx
         // _ProfileToolBar, ImageView.py:692-697).
         self.handle_profile_drag(&plot_response);
         self.draw_profile_overlay(ui, &plot_response);
         self.profile_window.show(ui.ctx());
-    }
-
-    /// In [`PlotInteractionMode::MaskDraw`], route the captured pointer to the
-    /// mask tool (its existing brush paint / erase in
-    /// [`crate::widget::mask_tools::MaskToolsWidget::handle_interaction`]) and
-    /// re-upload the masked image when the mask changed. Gated strictly on
-    /// [`image_view_should_paint_mask`] so pan / zoom / select never paint
-    /// (silx's pencil draw interaction is its own mode).
-    fn handle_mask_paint(&mut self, plot_response: &PlotResponse) {
-        let mode = self.image_plot.interaction_mode();
-        let mask_enabled =
-            self.mask.width == self.width && self.mask.height == self.height && self.width != 0;
-        if !image_view_should_paint_mask(mode, mask_enabled) {
-            return;
-        }
-        let before = self.mask.mask.clone();
-        self.mask.handle_interaction(plot_response);
-        if self.mask.mask != before {
-            // Painted this frame: re-upload the active image with the new mask
-            // applied (masked pixels → NaN).
-            self.upload_image();
-        }
-    }
-
-    /// In [`PlotInteractionMode::MaskDraw`] with a shape tool (rectangle /
-    /// ellipse / polygon) active, drive the on-plot shape draw and paint its
-    /// rubber-band preview, mirroring silx `MaskToolsWidget._plotDrawEvent` for
-    /// the shape draw modes. The mask widget owns the draw state machine and the
-    /// fill; a finished shape masks the current level, after which the active
-    /// image is re-uploaded with the new mask. The in-progress preview is drawn
-    /// in the mask overlay color on a foreground layer clipped to the image
-    /// area (silx draws the mask shape in the overlay color). Gated strictly on
-    /// [`image_view_should_paint_mask`] so pan / zoom / select never draw.
-    fn handle_mask_shape_draw(&mut self, ui: &egui::Ui, plot_response: &PlotResponse) {
-        let mode = self.image_plot.interaction_mode();
-        let mask_enabled =
-            self.mask.width == self.width && self.mask.height == self.height && self.width != 0;
-        if !image_view_should_paint_mask(mode, mask_enabled)
-            || self.mask.active_tool.draw_mode().is_none()
-        {
-            // Not a shape draw: drop any in-progress shape so re-entering a
-            // shape tool starts fresh.
-            self.mask.cancel_shape_draw();
-            return;
-        }
-        let before = self.mask.mask.clone();
-        let event = self.mask.handle_shape_draw(plot_response);
-        if self.mask.mask != before {
-            // Shape finished and masked this frame: re-upload the active image
-            // with the new mask applied (masked pixels → NaN).
-            self.upload_image();
-        }
-        // Paint the in-progress preview (rubber band) on top of the image. The
-        // render lives on the mask widget (the single owner, shared with the
-        // standalone `MaskToolsWidget::handle_draw`).
-        self.mask
-            .paint_shape_preview(ui, plot_response, event.as_ref());
-    }
-
-    /// In [`PlotInteractionMode::MaskDraw`] with a brush tool active, draw the
-    /// pencil footprint at the cursor: an unfilled circle of radius
-    /// `brush_size / 2` (data coords). Mirrors silx
-    /// `DrawFreeHand.updatePencilShape` (`PlotInteraction.py:1011-1017`,
-    /// `fill="none"`), shown both while hovering and while painting (silx draws
-    /// it from `Idle.onMove` and `Select.onMove`). The mask brush paints a disk
-    /// of `brush_size / 2` cells (rsplot masks in data==cell space), so the
-    /// circle marks the exact footprint. Painted on a foreground layer clipped
-    /// to the image area.
-    fn draw_brush_preview(&self, ui: &egui::Ui, plot_response: &PlotResponse) {
-        let mode = self.image_plot.interaction_mode();
-        let mask_enabled =
-            self.mask.width == self.width && self.mask.height == self.height && self.width != 0;
-        if !image_view_should_paint_mask(mode, mask_enabled) {
-            return;
-        }
-        // The brush footprint render lives on the mask widget (the single owner,
-        // shared with the standalone `MaskToolsWidget::handle_draw`); it gates on
-        // the active tool / cursor itself.
-        self.mask.paint_brush_preview(ui, plot_response);
     }
 
     /// Track a profile drag on the image plot and extract the profile on
@@ -14515,8 +14378,8 @@ mod tests {
     fn every_toolbar_kind_keeps_every_button_once() {
         for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
             let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
-            // Colormap exists only where a wrapper owns the dialog (Plot2D).
-            let want = if kind == ToolbarKind::Image { 25 } else { 24 };
+            // Colormap and Mask exist only where a wrapper owns the tool (Plot2D).
+            let want = if kind == ToolbarKind::Image { 26 } else { 24 };
             assert_eq!(items.len(), want, "{kind:?}");
             items.sort_by_key(|i| *i as u8);
             items.dedup();
@@ -14601,7 +14464,6 @@ mod tests {
             })
         };
         assert_eq!(opener(Some("profile1D")), 1);
-        assert_eq!(opener(Some("image-mask")), 1);
         assert_eq!(opener(Some("aggregation-mode")), 1);
         assert_eq!(opener(None), 0);
     }
@@ -17386,31 +17248,6 @@ mod tests {
                 expected: 4,
                 actual: 1,
             }
-        );
-    }
-
-    #[test]
-    fn image_view_paints_mask_only_in_mask_draw_mode() {
-        // Item 6C-2 gate: ImageView paints the mask ONLY when the plot is in
-        // MaskDraw mode AND the mask panel is enabled. Pan / Zoom / Select must
-        // never paint, and MaskDraw with the panel disabled must not paint.
-        for mode in [
-            PlotInteractionMode::Pan,
-            PlotInteractionMode::Zoom,
-            PlotInteractionMode::Select,
-        ] {
-            assert!(
-                !image_view_should_paint_mask(mode, true),
-                "{mode:?} must not paint even with the mask panel enabled",
-            );
-        }
-        assert!(
-            !image_view_should_paint_mask(PlotInteractionMode::MaskDraw, false),
-            "MaskDraw must not paint when the mask panel is disabled",
-        );
-        assert!(
-            image_view_should_paint_mask(PlotInteractionMode::MaskDraw, true),
-            "MaskDraw with the mask panel enabled is the only painting state",
         );
     }
 

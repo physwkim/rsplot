@@ -24,12 +24,12 @@ fn buttons(kind: Kind) -> Vec<(String, egui::Rect)> {
     enum P {
         W(PlotWidget),
         D1(Plot1D),
-        D2(Plot2D),
+        D2(Box<Plot2D>),
     }
     let p = Rc::new(RefCell::new(match kind {
         Kind::Window => P::W(PlotWidget::new(&rs, 0)),
         Kind::Curves => P::D1(Plot1D::new(&rs, 0)),
-        Kind::Image => P::D2(Plot2D::new(&rs, 0)),
+        Kind::Image => P::D2(Box::new(Plot2D::new(&rs, 0))),
     }));
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = p.clone();
@@ -134,6 +134,7 @@ fn plot2d_toolbar_follows_silx_plot2d() {
                 "Invert Y axis",
                 "Show/hide axes",
                 "Show/hide colorbar",
+                "Display/hide mask tools",
             ]),
             labels(&OUTPUT),
             labels(&[
