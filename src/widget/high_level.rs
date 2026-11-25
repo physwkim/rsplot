@@ -3911,7 +3911,12 @@ impl PlotWidget {
         // Land any pending item mutations in the GPU scene exactly once per
         // frame (see `WgpuBackend::flush_scene`).
         self.backend.flush_scene();
-        let mut view = PlotView::new();
+        // `show_with_interaction` borrows the plot mutably, so what the view
+        // asks about the items under the pointer is answered from a snapshot
+        // taken here.
+        let hits = self.pointer_hits(ui);
+        let item_hit = |p: egui::Pos2| hits.at(p).selectable_item;
+        let mut view = PlotView::new().with_item_hit(&item_hit);
         if let Some(ext) = menu_ext {
             view = view.with_context_menu(ext);
         }
@@ -4197,6 +4202,31 @@ impl PlotWidget {
             .next()
     }
 
+    /// Item hits at the pixels the pointer interacts at this frame (hover, press
+    /// origin, interaction position), for the view's item queries.
+    fn pointer_hits(&self, ui: &egui::Ui) -> PointerHits {
+        let (latest, press, interact) = ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.press_origin(),
+                i.pointer.interact_pos(),
+            )
+        });
+        let mut probes: Vec<(egui::Pos2, ItemHits)> = Vec::new();
+        for p in [latest, press, interact].into_iter().flatten() {
+            if probes.iter().any(|(q, _)| *q == p) {
+                continue;
+            }
+            let selectable_item = self
+                .pick_items_where(p.x, p.y, |h| self.is_item_selectable(h) == Some(true))
+                .into_iter()
+                .next()
+                .is_some();
+            probes.push((p, ItemHits { selectable_item }));
+        }
+        PointerHits { probes }
+    }
+
     /// Every visible item under the pixel `(x, y)`, front to back (silx
     /// `PlotWidget.pickItems`, PlotWidget.py:3646).
     pub fn pick_items(&self, x: f32, y: f32) -> Vec<(ItemHandle, PickResult)> {
@@ -4267,7 +4297,12 @@ impl PlotWidget {
         match *event {
             PlotPointerEvent::Clicked { button, pixel, .. } => {
                 let pos = egui::pos2(pixel.0, pixel.1);
-                if let Some((handle, pick)) = self.pick_topmost(pos) {
+                // silx `_pickTopMost(x, y, lambda i: i.isSelectable())`.
+                if let Some((handle, pick)) = self
+                    .pick_items_where(pos.x, pos.y, |h| self.is_item_selectable(h) == Some(true))
+                    .into_iter()
+                    .next()
+                {
                     self.events
                         .push(Self::click_event_for_pick(handle, &pick, button));
                 }
@@ -9950,6 +9985,29 @@ impl Deref for Plot1D {
 impl DerefMut for Plot1D {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.inner
+    }
+}
+
+/// What lies under one pixel, as the interaction view asks for it.
+#[derive(Clone, Copy, Default)]
+struct ItemHits {
+    /// A selectable item (silx `_pickTopMost(..., isSelectable)`).
+    selectable_item: bool,
+}
+
+/// [`ItemHits`] for the pixels the pointer interacts at in one frame; any
+/// other pixel has no hit.
+struct PointerHits {
+    probes: Vec<(egui::Pos2, ItemHits)>,
+}
+
+impl PointerHits {
+    fn at(&self, p: egui::Pos2) -> ItemHits {
+        self.probes
+            .iter()
+            .find(|(q, _)| *q == p)
+            .map(|(_, h)| *h)
+            .unwrap_or_default()
     }
 }
 
