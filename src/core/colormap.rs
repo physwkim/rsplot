@@ -304,7 +304,11 @@ impl ColormapName {
     /// sampled regularly over `[0, 1]`; the analytic names mirror silx
     /// `_create_colormap_lut` (gray/red/green/blue/temperature) and the
     /// matplotlib segment data loaded by silx for `jet`/`hsv`.
-    fn build_lut(self) -> [[u8; 4]; 256] {
+    fn build_lut(self) -> Vec<[u8; 4]> {
+        self.build_lut_256().to_vec()
+    }
+
+    fn build_lut_256(self) -> [[u8; 4]; 256] {
         if let Some(rgb) = self.silx_resource_lut() {
             let mut lut = [[0u8, 0, 0, 255]; 256];
             for (i, entry) in lut.iter_mut().enumerate() {
@@ -633,7 +637,7 @@ pub(crate) const DEFAULT_CURSOR_COLOR: [u8; 4] = [0, 0, 0, 255];
 /// it (used when drawing an overlay over an image colormapped with this LUT).
 #[derive(Clone, Debug, PartialEq)]
 struct RegisteredColormap {
-    lut: [[u8; 4]; 256],
+    lut: Vec<[u8; 4]>,
     cursor_color: [u8; 4],
 }
 
@@ -662,6 +666,7 @@ pub fn register_colormap(name: &str, colors: &[[u8; 4]], cursor_color: Option<[u
     let Some(lut) = resample_lut(colors) else {
         return false;
     };
+    let lut = lut.to_vec();
     let entry = RegisteredColormap {
         lut,
         cursor_color: cursor_color.unwrap_or(DEFAULT_CURSOR_COLOR),
@@ -682,14 +687,15 @@ pub fn registered_colormap_cursor_color(name: &str) -> Option<[u8; 4]> {
     registry().read().unwrap().get(name).map(|c| c.cursor_color)
 }
 
-/// A 256-color lookup table with a value range and a [`Normalization`].
+/// A color lookup table (256 entries for most maps; silx's `twilight` ships 510) with a value range and a [`Normalization`].
 ///
 /// `vmin`/`vmax` are the data values mapped to the first and last LUT entries.
 /// Precondition: `vmax > vmin` (and for [`Normalization::Log`], `vmin > 0`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colormap {
-    /// 256 RGBA entries, sRGB-encoded (uploaded to an sRGB LUT texture).
-    pub lut: [[u8; 4]; 256],
+    /// RGBA entries, sRGB-encoded; never empty. The GPU texture and colorbars
+    /// read [`n_colors(256)`](Self::n_colors), not this table directly.
+    pub lut: Vec<[u8; 4]>,
     pub vmin: f64,
     pub vmax: f64,
     /// Whether `vmin` tracks the data instead of being pinned — silx
@@ -816,7 +822,11 @@ impl Colormap {
     /// [`cursor_color`](Self::cursor_color) to black: silx's `setColormapLUT`
     /// clears the name, and a nameless colormap's cursor color is `"black"`
     /// (math/colormap.py:185-196).
-    pub fn with_lut(mut self, lut: [[u8; 4]; 256]) -> Self {
+    pub fn with_lut(mut self, lut: impl Into<Vec<[u8; 4]>>) -> Self {
+        let lut = lut.into();
+        if lut.is_empty() {
+            return self;
+        }
         self.lut = lut;
         self.cursor_color = DEFAULT_CURSOR_COLOR;
         self
@@ -834,7 +844,7 @@ impl Colormap {
     ///
     /// Returns `None` when `colors` is empty (silx asserts a non-empty array).
     pub fn from_colors(colors: &[[u8; 4]], vmin: f64, vmax: f64) -> Option<Self> {
-        let lut = resample_lut(colors)?;
+        let lut = resample_lut(colors)?.to_vec();
         Some(Self {
             lut,
             vmin,
@@ -862,7 +872,7 @@ impl Colormap {
         let (lut, cursor_color) = {
             let registry = registry().read().unwrap();
             let entry = registry.get(name)?;
-            (entry.lut, entry.cursor_color)
+            (entry.lut.clone(), entry.cursor_color)
         };
         Some(Self {
             lut,
@@ -902,8 +912,9 @@ impl Colormap {
     /// Resets [`cursor_color`](Self::cursor_color) to black: silx's
     /// `setColormapLUT` clears the name, and a nameless colormap's cursor
     /// color is `"black"` (math/colormap.py:185-196).
-    pub fn set_lut(&mut self, lut: [[u8; 4]; 256]) -> bool {
-        if !self.editable {
+    pub fn set_lut(&mut self, lut: impl Into<Vec<[u8; 4]>>) -> bool {
+        let lut = lut.into();
+        if !self.editable || lut.is_empty() {
             return false;
         }
         self.lut = lut;
@@ -990,7 +1001,24 @@ impl Colormap {
     /// `ratio · 255` (the old rule) put roughly half of all values one entry away
     /// from silx.
     pub(crate) fn lut_index(&self, v: f64) -> usize {
-        ((self.normalize(v) * 256.0) as usize).min(self.lut.len() - 1)
+        let len = self.lut.len();
+        ((self.normalize(v) * len as f32) as usize).min(len - 1)
+    }
+
+    /// `n` colors sampled regularly from the LUT — silx `Colormap.getNColors(n)`
+    /// (`colors.py:434-438`): entry `i` is `lut[int(i * len / (n - 1))]`,
+    /// clamped to `len - 1` (the top entry maps to the last color). The identity
+    /// for a 256-entry LUT at `n == 256`. The GPU texture and colorbars (silx
+    /// `BackendOpenGL.py:1094`, `ColorBar.py:555`) draw from `n_colors(256)`.
+    pub fn n_colors(&self, n: usize) -> Vec<[u8; 4]> {
+        (0..n).map(|i| self.sample(i, n)).collect()
+    }
+
+    /// Entry `i` of [`n_colors(n)`](Self::n_colors), without building the table.
+    pub fn sample(&self, i: usize, n: usize) -> [u8; 4] {
+        let len = self.lut.len();
+        let idx = if n > 1 { i * len / (n - 1) } else { 0 };
+        self.lut[idx.min(len - 1)]
     }
 
     /// Map a data value to its straight-alpha `[r, g, b, a]` color under this
@@ -1386,6 +1414,26 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    /// silx `getNColors(256)` over a 510-entry LUT reads entry `int(i * 510/255)`,
+    /// and the CPU path bins `int(ratio * len)` over all 510 entries.
+    #[test]
+    fn variable_length_lut_follows_silx_binning() {
+        let long: Vec<[u8; 4]> = (0..510u32)
+            .map(|k| [(k & 255) as u8, (k >> 8) as u8, 7, 255])
+            .collect();
+        let cm = Colormap::new(ColormapName::Gray, 0.0, 1.0).with_lut(long.clone());
+        let n = cm.n_colors(256);
+        assert_eq!(n.len(), 256);
+        for (i, c) in n.iter().enumerate() {
+            assert_eq!(*c, long[(2 * i).min(509)], "n_colors[{i}]");
+        }
+        assert_eq!(cm.color_at(0.5), long[255]);
+        assert_eq!(cm.color_at(1.0), long[509]);
+        // Identity for a 256-entry LUT.
+        let gray = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        assert_eq!(gray.n_colors(256), gray.lut);
+    }
+
     /// Every silx name rsplot carries must equal the 256x4 table silx draws with
     /// (`colors._getColormap(name)`), byte for byte. Fixtures dumped from silx.
     #[test]
@@ -2506,8 +2554,8 @@ mod tests {
         assert_eq!(cm.cursor_color, [255, 102, 255, 255]);
         // …a raw LUT clears the name in silx, so the color falls to black
         // (setColormapLUT → name=None → "black", math/colormap.py:185-196).
-        let lut = cm.lut;
-        assert_eq!(cm.with_lut(lut).cursor_color, DEFAULT_CURSOR_COLOR);
+        let lut = cm.lut.clone();
+        assert_eq!(cm.with_lut(lut.clone()).cursor_color, DEFAULT_CURSOR_COLOR);
         let mut cm = Colormap::new(ColormapName::Inferno, 0.0, 1.0);
         assert!(cm.set_lut(lut));
         assert_eq!(cm.cursor_color, DEFAULT_CURSOR_COLOR);

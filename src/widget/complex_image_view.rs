@@ -74,7 +74,7 @@ pub fn phase_colormap() -> Colormap {
     // any added later) take their defaults, then install the bespoke phase hsv
     // LUT over the fixed [-pi, pi] range.
     Colormap {
-        lut: phase_hsv_lut(),
+        lut: phase_hsv_lut().to_vec(),
         ..Colormap::new(
             ColormapName::Hsv,
             -std::f64::consts::PI,

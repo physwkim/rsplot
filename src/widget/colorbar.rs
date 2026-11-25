@@ -201,7 +201,7 @@ impl ColorBarWidget {
         let step = length / n as f32;
         for i in 0..n {
             // i = 0 at the low-value end -> LUT 0 (vmin); i = n-1 -> LUT 255.
-            let c = self.colormap.lut[i];
+            let c = self.colormap.sample(i, 256);
             let color = Color32::from_rgb(c[0], c[1], c[2]);
             let strip = match self.orientation {
                 ColorBarOrientation::Vertical => {

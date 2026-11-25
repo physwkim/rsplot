@@ -10,7 +10,7 @@
 //!
 //! Unlike silx — which serializes the colormap *name* and rebuilds the LUT from
 //! the (registered) name on restore — rsplot's [`Colormap`] stores a resolved
-//! 256-entry LUT and keeps no name (`Colormap::set_name` rewrites the LUT in
+//! LUT (256 entries, or 510 for twilight) and keeps no name (`Colormap::set_name` rewrites the LUT in
 //! place). The state therefore serializes the LUT itself, so the round-trip is
 //! lossless (`decode_colormap(&encode_colormap(c)) == c`) regardless of whether
 //! the LUT came from a catalog name, [`Colormap::from_colors`], or a registered
@@ -28,7 +28,7 @@
 //! percentiles <low> <high>
 //! editable <true | false>
 //! cursor_color <RRGGBBAA hex>
-//! lut <2048 hex chars — 256 RGBA entries, 8 hex digits each>
+//! lut <hex chars — any non-empty count of RGBA entries, 8 hex digits each>
 //! ```
 //!
 //! `lut` is the only required line (a colormap is its LUT); every other field
@@ -257,8 +257,8 @@ fn parse_bool(val: &str) -> Option<bool> {
     }
 }
 
-fn lut_to_hex(lut: &[[u8; 4]; 256]) -> String {
-    let mut s = String::with_capacity(256 * 8);
+fn lut_to_hex(lut: &[[u8; 4]]) -> String {
+    let mut s = String::with_capacity(lut.len() * 8);
     for entry in lut {
         for byte in entry {
             s.push_str(&format!("{byte:02x}"));
@@ -267,27 +267,34 @@ fn lut_to_hex(lut: &[[u8; 4]; 256]) -> String {
     s
 }
 
-fn parse_lut(val: &str) -> Option<[[u8; 4]; 256]> {
-    // 256 entries × 4 bytes × 2 hex digits.
-    if val.len() != 256 * 4 * 2 || !val.is_char_boundary(0) {
+/// Any non-empty whole number of RGBA entries (8 hex digits each); the 256-entry
+/// files written before variable-length LUTs read unchanged.
+fn parse_lut(val: &str) -> Option<Vec<[u8; 4]>> {
+    if val.is_empty() || !val.len().is_multiple_of(8) || !val.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return None;
     }
-    let bytes = val.as_bytes();
-    if !bytes.iter().all(u8::is_ascii_hexdigit) {
-        return None;
-    }
-    let mut lut = [[0u8; 4]; 256];
-    for (i, entry) in lut.iter_mut().enumerate() {
-        for (j, byte) in entry.iter_mut().enumerate() {
-            let off = (i * 4 + j) * 2;
-            *byte = u8::from_str_radix(&val[off..off + 2], 16).ok()?;
-        }
-    }
-    Some(lut)
+    let byte = |off: usize| u8::from_str_radix(&val[off..off + 2], 16).ok();
+    (0..val.len() / 8)
+        .map(|i| {
+            let o = i * 8;
+            Some([byte(o)?, byte(o + 2)?, byte(o + 4)?, byte(o + 6)?])
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn round_trips_a_510_entry_lut_and_reads_old_256_files() {
+        let mut cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        cm.lut = (0..510u32).map(|k| [(k % 256) as u8, 1, 2, 255]).collect();
+        assert_eq!(round_trip(&cm), cm);
+        let old = Colormap::new(ColormapName::Viridis, 0.0, 1.0);
+        assert_eq!(old.lut.len(), 256);
+        assert_eq!(round_trip(&old), old);
+    }
+
     use super::*;
     use crate::core::colormap::ColormapName;
 
