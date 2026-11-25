@@ -273,6 +273,12 @@ pub enum PlotItemKind {
 }
 
 impl PlotItemKind {
+    /// silx `_DEFAULT_SELECTABLE`: `Curve` and `Scatter` are selectable, every
+    /// other item class is not (items/core.py:171, curve.py:185, scatter.py:286).
+    fn default_selectable(self) -> bool {
+        matches!(self, Self::Curve | Self::Scatter)
+    }
+
     /// Short lowercase string name for the item family.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -2927,6 +2933,8 @@ struct ItemRecord {
     /// record's `bounds` are ignored for these kinds. `None` for every other
     /// item.
     invisible: Option<InvisibleBounds>,
+    /// Whether a click may select this item (silx `Item.isSelectable`).
+    selectable: bool,
 }
 
 /// What an invisible item asks the autoscale to include (silx
@@ -4068,8 +4076,40 @@ impl PlotWidget {
         if !response.transform.area.contains(pos) {
             return;
         }
-        if let Some(handle) = self.pick_topmost_item(pos) {
-            self.set_active_item(Some(handle));
+        self.select_item_at(pos.x, pos.y);
+    }
+
+    /// Activate the front-most selectable item under the pixel `(x, y)`, as a
+    /// silx left click does (`_pickTopMost(x, y, lambda i: i.isSelectable())`,
+    /// PlotInteraction.py:1217). Returns the item selected, if any.
+    pub fn select_item_at(&mut self, x: f32, y: f32) -> Option<ItemHandle> {
+        let (handle, _) = self
+            .pick_items_where(x, y, |h| self.is_item_selectable(h) == Some(true))
+            .into_iter()
+            .next()?;
+        self.set_active_item(Some(handle));
+        Some(handle)
+    }
+
+    /// Whether a click may select the item (silx `Item.isSelectable`); `None`
+    /// for an unknown handle.
+    pub fn is_item_selectable(&self, handle: ItemHandle) -> Option<bool> {
+        self.item_records
+            .iter()
+            .find(|r| r.handle == handle)
+            .map(|r| r.selectable)
+    }
+
+    /// Set whether a click may select the item (silx `Item._setSelectable`,
+    /// the `selectable` argument of `addCurve`/`addMarker`/...). Returns
+    /// `false` for an unknown handle.
+    pub fn set_item_selectable(&mut self, handle: ItemHandle, selectable: bool) -> bool {
+        match self.item_records.iter_mut().find(|r| r.handle == handle) {
+            Some(record) => {
+                record.selectable = selectable;
+                true
+            }
+            None => false,
         }
     }
 
@@ -4109,10 +4149,6 @@ impl PlotWidget {
                     .map(|pick| (handle, pick))
             })
             .collect()
-    }
-
-    fn pick_topmost_item(&self, pos: egui::Pos2) -> Option<ItemHandle> {
-        self.pick_topmost(pos).map(|(handle, _)| handle)
     }
 
     /// Map a topmost [`PickResult`] to its item-click [`PlotEvent`] (silx
@@ -4242,6 +4278,7 @@ impl PlotWidget {
             hidden_symbol: None,
             hidden_line_style: None,
             invisible: None,
+            selectable: kind.default_selectable(),
         });
         self.events.push(PlotEvent::ItemAdded { handle, kind });
         if self.active_item.is_none() {
@@ -4287,6 +4324,7 @@ impl PlotWidget {
                 hidden_symbol: None,
                 hidden_line_style: None,
                 invisible: None,
+                selectable: kind.default_selectable(),
             });
             self.events.push(PlotEvent::ItemAdded { handle, kind });
         }
