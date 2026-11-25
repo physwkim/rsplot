@@ -618,6 +618,13 @@ fn axis_tick_lists(
     (xticks, yticks)
 }
 
+/// Centre of silx's one-device-pixel grid line for the logical coordinate `v`:
+/// the vertex sits at `int(dataToPixel)` and a 1 px GL line on integer `X`
+/// rasterises onto pixel `X - 1` (GLPlotFrame.py:372, 758).
+fn grid_line_pos(v: f32, ppp: f32) -> f32 {
+    ((v * ppp).floor() + 0.5) / ppp
+}
+
 /// Draw the grid lines (major and/or minor per `grid_mode`) on the major ticks
 /// of [`draw_axes_with_x_tick_mode`]. silx paints the grid in the frame layer,
 /// under the plot items, so call this before the image/curve callbacks.
@@ -637,12 +644,13 @@ pub fn draw_grid_with_x_tick_mode(
     // Grid lines belong to the data layer: clipped to the data area, so a line
     // on the frame edge does not bleed past it.
     let painter = &painter.with_clip_rect(area);
-    let grid = Stroke::new(1.0_f32, style.grid);
+    let ppp = painter.ctx().pixels_per_point();
+    let grid = Stroke::new(1.0 / ppp, style.grid);
     // `style.grid` is itself translucent (alpha 28), so a premultiplied read +
     // rewrap would crush the minor-grid RGB toward black; `with_alpha` keeps the
     // straight RGB and just halves the alpha.
     let minor_grid = Stroke::new(
-        1.0_f32,
+        1.0 / ppp,
         crate::core::color::with_alpha(style.grid, style.grid.a() / 2),
     );
     let (xticks, yticks) = axis_tick_lists(
@@ -656,23 +664,25 @@ pub fn draw_grid_with_x_tick_mode(
     if grid_mode.minor() {
         for xv in minor_ticks(&t.x) {
             let px = t.data_to_pixel(xv, t.y.min).x;
-            painter.vline(px, area.y_range(), minor_grid);
+            painter.vline(grid_line_pos(px, ppp), area.y_range(), minor_grid);
         }
         for yv in minor_ticks(&t.y) {
             let py = t.data_to_pixel(t.x.min, yv).y;
-            painter.hline(area.x_range(), py, minor_grid);
+            painter.hline(area.x_range(), grid_line_pos(py, ppp), minor_grid);
         }
     }
 
     if grid_mode.major() {
         // Grid lines first, so the frame and ticks sit on top of them.
-        for (xv, _) in &xticks {
+        // A tick on the data-area edge has its grid line on the frame, outside
+        // the viewport (silx draws it there, so nothing shows inside).
+        for (xv, _) in xticks.iter().filter(|(v, _)| *v > t.x.min && *v < t.x.max) {
             let px = t.data_to_pixel(*xv, t.y.min).x;
-            painter.vline(px, area.y_range(), grid);
+            painter.vline(grid_line_pos(px, ppp), area.y_range(), grid);
         }
-        for (yv, _) in &yticks {
+        for (yv, _) in yticks.iter().filter(|(v, _)| *v > t.y.min && *v < t.y.max) {
             let py = t.data_to_pixel(t.x.min, *yv).y;
-            painter.hline(area.x_range(), py, grid);
+            painter.hline(area.x_range(), grid_line_pos(py, ppp), grid);
         }
     }
 }
@@ -2424,6 +2434,63 @@ mod tests {
             })
             .expect("label text drawn");
         assert_eq!(size, points_to_px(10.0));
+    }
+
+    /// silx draws the grid with `glLineWidth(1)` (device pixels) through vertices
+    /// at `int(dataToPixel)`; a one-pixel GL line on the integer coordinate `X`
+    /// lands on pixel `X - 1` (GLPlotFrame.py:372, 758).
+    #[test]
+    fn grid_lines_are_one_device_pixel_on_the_truncated_pixel() {
+        let ppp = 2.0;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(raw.viewport_id)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        let out = ctx.run_headless(raw, |ui| {
+            let t = Transform::new(
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                Rect::from_min_max(pos2(60.3, 20.3), pos2(460.3, 320.3)),
+            );
+            draw_grid_with_x_tick_mode(
+                ui.painter(),
+                &t,
+                &Style::from_visuals(&egui::Visuals::dark()),
+                GraphGrid::Major,
+                None,
+                None,
+                TickMode::Numeric,
+                TimeZone::Utc,
+                0.0,
+            );
+        });
+        let mut n = 0;
+        for s in &out.shapes {
+            let egui::epaint::Shape::LineSegment { points, stroke } = &s.shape else {
+                continue;
+            };
+            n += 1;
+            assert_eq!(stroke.width, 1.0 / ppp);
+            let c = if points[0].x == points[1].x {
+                points[0].x
+            } else {
+                points[0].y
+            };
+            assert_eq!((c * ppp).fract(), 0.5, "line at {c}");
+            // A tick on the data-area edge (here data 0 and 1) draws no line:
+            // silx puts it on the frame, outside the viewport.
+            assert!(
+                ![60.3, 460.3, 20.3, 320.3]
+                    .iter()
+                    .any(|e| (c - e).abs() < 1.0),
+                "edge line at {c}"
+            );
+        }
+        assert_eq!(n, 8); // 4 interior ticks per axis (0.2 .. 0.8)
     }
 
     #[test]
