@@ -4501,6 +4501,19 @@ impl PlotWidget {
         self.add_curve_spec(CurveSpec::new(x, y, color))
     }
 
+    /// The colours curves added without one cycle through (silx
+    /// `PlotWidget.getDefaultColors`).
+    pub fn default_colors(&self) -> Vec<Color32> {
+        self.backend.plot().curve_cycle.colors()
+    }
+
+    /// Set the colour list of the curve cycle and restart it; `None` restores
+    /// silx's `DEFAULT_PLOT_CURVE_COLORS` (silx `setDefaultColors`). Returns
+    /// `false`, changing nothing, for an empty list.
+    pub fn set_default_colors(&mut self, colors: Option<Vec<Color32>>) -> bool {
+        self.backend.plot_mut().curve_cycle.set_colors(colors)
+    }
+
     /// Add a curve without a colour: it takes the next colour and line style of
     /// silx's cycle (`PlotWidget._getColorAndStyle`), skipping the active-curve
     /// colour, with no line when [`Self::set_default_plot_lines`] is off.

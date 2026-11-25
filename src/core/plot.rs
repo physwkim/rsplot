@@ -359,30 +359,62 @@ const CURVE_CYCLE_STYLES: [LineStyle; 4] = [
 
 /// The colour and line style given to curves added without them (silx
 /// `PlotWidget._colorIndex`/`_styleIndex`/`_getColorAndStyle`).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CurveColorCycle {
     color_index: usize,
     style_index: usize,
+    /// The colour list (silx `_defaultColors`); `None` is
+    /// `DEFAULT_PLOT_CURVE_COLORS`.
+    colors: Option<Vec<Color32>>,
 }
 
 impl CurveColorCycle {
+    /// The colours the cycle draws from (silx `getDefaultColors`).
+    pub fn colors(&self) -> Vec<Color32> {
+        match &self.colors {
+            Some(colors) => colors.clone(),
+            None => DEFAULT_CURVE_COLORS
+                .iter()
+                .map(|&(r, g, b)| Color32::from_rgb(r, g, b))
+                .collect(),
+        }
+    }
+
+    /// Replace the colour list and restart the cycle (silx `setDefaultColors`);
+    /// `None` restores the silx defaults. An empty list is refused (`false`):
+    /// silx would raise on the first curve.
+    pub fn set_colors(&mut self, colors: Option<Vec<Color32>>) -> bool {
+        if colors.as_ref().is_some_and(Vec::is_empty) {
+            return false;
+        }
+        self.colors = colors;
+        self.color_index = 0;
+        self.style_index = 0;
+        true
+    }
+
     /// Start again from the first colour and the solid style (silx
     /// `_resetColorAndStyle`).
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.color_index = 0;
+        self.style_index = 0;
     }
 
     /// The next colour and style. Colours are looped first, then styles. A colour
     /// equal to `skip` (silx: the active-curve colour) is passed over for the
     /// next one; `plot_lines == false` gives [`LineStyle::None`].
     pub fn next(&mut self, skip: Option<Color32>, plot_lines: bool) -> (Color32, LineStyle) {
-        let n = DEFAULT_CURVE_COLORS.len();
+        let palette = self.colors();
+        let n = palette.len();
+        // silx: "handle list length updated".
+        if self.color_index >= n {
+            self.color_index = 0;
+        }
         let mut picked = None;
         // One pass over the colours at most: silx would recurse forever on a
         // palette made only of the skipped colour.
         for _ in 0..n {
-            let (r, g, b) = DEFAULT_CURVE_COLORS[self.color_index % n];
-            let color = Color32::from_rgb(r, g, b);
+            let color = palette[self.color_index];
             let style = CURVE_CYCLE_STYLES[self.style_index].clone();
             self.color_index += 1;
             if self.color_index >= n {
