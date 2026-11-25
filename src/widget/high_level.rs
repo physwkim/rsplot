@@ -512,6 +512,10 @@ pub struct ToolbarResponse {
     /// The profile mode the profile button or its menu asked for (silx
     /// `ProfileToolBar` multi-mode action); `Plot2D` applies it.
     pub profile_mode: Option<ProfileMode>,
+    /// The line width (pixels) the profile editor asked for.
+    pub profile_width: Option<u32>,
+    /// The band method the profile editor asked for.
+    pub profile_method: Option<ProfileMethod>,
     /// Curve-style cycle button was clicked (silx `CurveStyleAction`).
     pub curve_style_changed: bool,
     /// Zoom-in button was clicked (silx `ZoomInAction`).
@@ -585,6 +589,7 @@ enum ToolbarItem {
     Colormap,
     Mask,
     Profile,
+    ProfileEditor,
     Copy,
     Save,
     Print,
@@ -604,6 +609,8 @@ impl Default for ToolChecks {
             mask: false,
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
+            profile_width: 1,
+            profile_method: ProfileMethod::Mean,
         }
     }
 }
@@ -628,6 +635,8 @@ struct ToolChecks {
     /// The active profile mode, and the one the profile button toggles back to.
     profile: ProfileMode,
     profile_chosen: ProfileMode,
+    profile_width: u32,
+    profile_method: ProfileMethod,
 }
 
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
@@ -682,7 +691,7 @@ impl ToolbarKind {
     /// silx `Plot2D`'s trailing `ProfileToolBar`.
     fn silx_profile_group(self) -> &'static [ToolbarItem] {
         match self {
-            Self::Image => &[ToolbarItem::Profile],
+            Self::Image => &[ToolbarItem::Profile, ToolbarItem::ProfileEditor],
             Self::Window | Self::Curves => &[],
         }
     }
@@ -6642,6 +6651,40 @@ impl PlotWidget {
                     });
                 });
             }
+            ToolbarItem::ProfileEditor => {
+                // silx `ProfileRoiEditorAction`: "W:" line width + method button.
+                let enabled = self.tool_checked.profile != ProfileMode::None;
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.label("W:").on_hover_text("Line width in pixels");
+                    let mut width = self.tool_checked.profile_width;
+                    if ui
+                        .add(egui::DragValue::new(&mut width).range(1..=1000))
+                        .on_hover_text("Line width in pixels")
+                        .changed()
+                    {
+                        out.profile_width = Some(width);
+                    }
+                    let method = self.tool_checked.profile_method;
+                    let (icon, tip) = match method {
+                        ProfileMethod::Sum => ("math-sigma", "Compute profile sum"),
+                        ProfileMethod::Mean => ("math-mean", "Compute profile mean"),
+                    };
+                    let button = icons::icon_button(ui, icon, false, true, tip);
+                    egui::Popup::menu(&button).show(|ui| {
+                        for (m, icon, text) in [
+                            (ProfileMethod::Sum, "math-sigma", "Compute profile sum"),
+                            (ProfileMethod::Mean, "math-mean", "Compute profile mean"),
+                        ] {
+                            if icons::icon_or_text_button(ui, Some(icon), text, method == m, text)
+                                .clicked()
+                            {
+                                out.profile_method = Some(m);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
             ToolbarItem::Mask => {
                 let open = self.tool_checked.mask;
                 if toolbar_icon_button(ui, ToolbarIcon::Mask, open, "Display/hide mask tools")
@@ -8799,7 +8842,11 @@ impl Plot2D {
             mask_tools: crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
             mask_open: false,
             mask_changed: false,
-            profile: ProfileTool::new(render_state, id + 1),
+            profile: {
+                let mut tool = ProfileTool::new(render_state, id + 1);
+                tool.window.set_options_shown(false);
+                tool
+            },
         }
     }
 
@@ -8999,6 +9046,8 @@ impl Plot2D {
             mask: self.mask_open,
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
+            profile_width: self.profile.window.line_width(),
+            profile_method: self.profile.window.method(),
         }
     }
 
@@ -9012,6 +9061,12 @@ impl Plot2D {
         }
         if let Some(mode) = out.profile_mode {
             self.set_profile_mode(mode);
+        }
+        if let Some(width) = out.profile_width {
+            self.profile.window.set_line_width(width);
+        }
+        if let Some(method) = out.profile_method {
+            self.profile.window.set_method(method);
         }
         if self.mask_open {
             let open_id = egui::Id::new(self.inner.plot().id).with("mask_tools_window");
@@ -14387,7 +14442,7 @@ mod tests {
         for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
             let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
             // Colormap and Mask exist only where a wrapper owns the tool (Plot2D).
-            let want = if kind == ToolbarKind::Image { 27 } else { 24 };
+            let want = if kind == ToolbarKind::Image { 28 } else { 24 };
             assert_eq!(items.len(), want, "{kind:?}");
             items.sort_by_key(|i| *i as u8);
             items.dedup();

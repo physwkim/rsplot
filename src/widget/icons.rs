@@ -78,6 +78,8 @@ icon_table!(
     "colormap",
     "aggregation-mode",
     "image-mask",
+    "math-mean",
+    "math-sigma",
     "draw-pencil",
     "first",
     "previous",

@@ -6,7 +6,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Plot2D, ProfileMode};
+use rsplot::{Plot2D, ProfileMethod, ProfileMode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -97,4 +97,26 @@ fn plot2d_profile_button_and_menu_select_the_mode() {
     h.get_by_label("Profile tool").click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::Line);
+}
+
+#[test]
+fn plot2d_profile_editor_sets_the_profile_method() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    h.run();
+    assert_eq!(p.borrow().profile_window().method(), ProfileMethod::Mean);
+    h.get_by_label("Compute profile mean").click();
+    h.run();
+    h.get_by_label("Compute profile sum").click();
+    h.run();
+    assert_eq!(p.borrow().profile_window().method(), ProfileMethod::Sum);
+}
+
+#[test]
+fn plot2d_profile_window_leaves_its_options_to_the_toolbar() {
+    let (p, _h) = plot2d_harness();
+    assert!(!p.borrow().profile_window().options_shown());
 }

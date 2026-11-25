@@ -138,6 +138,8 @@ fn plot2d_toolbar_follows_silx_plot2d() {
             ]),
             labels(&OUTPUT),
             labels(&["Profile tool", "Profile modes"]),
+            // The "W:" width box sits between the modes and the method button.
+            labels(&["Compute profile mean"]),
             labels(&[
                 "Zoom in",
                 "Zoom out",

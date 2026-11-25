@@ -478,6 +478,8 @@ pub struct ProfileWindow {
     /// `"Rows"` matches a [`Plot2D`](crate::widget::high_level::Plot2D).
     src_x_label: String,
     src_y_label: String,
+    /// Whether the window draws its own width/method row.
+    options_shown: bool,
 }
 
 impl ProfileWindow {
@@ -499,7 +501,19 @@ impl ProfileWindow {
             remembered_pos: None,
             src_x_label: "Columns".to_string(),
             src_y_label: "Rows".to_string(),
+            options_shown: true,
         }
+    }
+
+    /// Whether the window draws its own width/method row. A host whose
+    /// toolbar edits them (`Plot2D`, silx `ProfileRoiEditorAction`) hides it.
+    pub fn options_shown(&self) -> bool {
+        self.options_shown
+    }
+
+    /// Show or hide the window's own width/method row.
+    pub fn set_options_shown(&mut self, shown: bool) {
+        self.options_shown = shown;
     }
 
     /// The current profile band width in pixels (silx `ProfileToolButton`).
@@ -744,37 +758,39 @@ impl ProfileWindow {
             // which recompute the profile immediately from the retained source
             // (silx `setProfileLineWidth`/`setProfileMethod` ->
             // `invalidateProfile`), so it no longer waits for the next drag.
-            ui.horizontal(|ui| {
-                ui.label("Width:");
-                let mut width = self.line_width;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut width)
-                            .speed(1.0)
-                            .range(1..=u32::MAX),
-                    )
-                    .on_hover_text("Profile band width in pixels")
-                    .changed()
-                {
-                    self.set_line_width(width);
-                }
+            if self.options_shown {
+                ui.horizontal(|ui| {
+                    ui.label("Width:");
+                    let mut width = self.line_width;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut width)
+                                .speed(1.0)
+                                .range(1..=u32::MAX),
+                        )
+                        .on_hover_text("Profile band width in pixels")
+                        .changed()
+                    {
+                        self.set_line_width(width);
+                    }
+                    ui.separator();
+                    ui.label("Method:");
+                    let mut method = self.method;
+                    egui::ComboBox::from_id_salt("profile_method")
+                        .selected_text(match method {
+                            ProfileMethod::Mean => "Mean",
+                            ProfileMethod::Sum => "Sum",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut method, ProfileMethod::Mean, "Mean");
+                            ui.selectable_value(&mut method, ProfileMethod::Sum, "Sum");
+                        });
+                    if method != self.method {
+                        self.set_method(method);
+                    }
+                });
                 ui.separator();
-                ui.label("Method:");
-                let mut method = self.method;
-                egui::ComboBox::from_id_salt("profile_method")
-                    .selected_text(match method {
-                        ProfileMethod::Mean => "Mean",
-                        ProfileMethod::Sum => "Sum",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut method, ProfileMethod::Mean, "Mean");
-                        ui.selectable_value(&mut method, ProfileMethod::Sum, "Sum");
-                    });
-                if method != self.method {
-                    self.set_method(method);
-                }
-            });
-            ui.separator();
+            }
             self.plot.show(ui);
             ui.ctx().input(|i| {
                 let vp = i.viewport();
