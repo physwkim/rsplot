@@ -17,7 +17,7 @@ use crate::widget::high_level::{
 /// trailing zeros and a bare trailing dot stripped, and scientific notation
 /// outside `[1e-4, 1e6)`. Integer-valued coords render without a decimal point
 /// (e.g. `3`, `-2`).
-fn format_g(v: f64) -> String {
+pub(crate) fn format_g(v: f64) -> String {
     if v == 0.0 {
         return "0".to_string();
     }
@@ -64,7 +64,7 @@ fn strip_trailing_zeros(s: &str) -> String {
 
 /// `%+g`: [`format_g`] with an explicit sign — silx `{b:+g}` for a diagonal
 /// line's intercept.
-fn format_g_signed(v: f64) -> String {
+pub(crate) fn format_g_signed(v: f64) -> String {
     let sign = if v < 0.0 { '-' } else { '+' };
     format!("{sign}{}", format_g(v.abs()))
 }
@@ -74,7 +74,7 @@ fn format_g_signed(v: f64) -> String {
 /// (`tools/profile/rois.py:53-65`). The source plot supplies the real
 /// fallbacks in practice (a [`Plot2D`](crate::widget::high_level::Plot2D)
 /// image plot carries `"Columns"`/`"Rows"`).
-fn relabel(template: &str, x_label: &str, y_label: &str) -> String {
+pub(crate) fn relabel(template: &str, x_label: &str, y_label: &str) -> String {
     let xl = if x_label.is_empty() { "X" } else { x_label };
     let yl = if y_label.is_empty() { "Y" } else { y_label };
     template.replace("{xlabel}", xl).replace("{ylabel}", yl)
@@ -82,7 +82,7 @@ fn relabel(template: &str, x_label: &str, y_label: &str) -> String {
 
 /// The Y-axis label of a profile plot: silx `str(method).capitalize()`
 /// (`rois.py:315`), i.e. the reduction method's name.
-fn method_label(method: ProfileMethod) -> &'static str {
+pub(crate) fn method_label(method: ProfileMethod) -> &'static str {
     match method {
         ProfileMethod::Mean => "Mean",
         ProfileMethod::Sum => "Sum",
@@ -106,7 +106,7 @@ pub(crate) fn aligned_band(position: f64, size: u32, line_width: u32) -> (i64, i
 /// free line from `(x0, y0)` to `(x1, y1)`, with `{xlabel}`/`{ylabel}` tokens
 /// unfilled: a vertical line (`x0 == x1`), a horizontal line (`y0 == y1`), or a
 /// diagonal (`y = m·x + b`).
-fn line_title_template(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
+pub(crate) fn line_title_template(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
     if x0 == x1 {
         format!(
             "{{xlabel}} = {}; {{ylabel}} = [{}, {}]",
@@ -135,10 +135,18 @@ fn line_title_template(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
 /// The silx `createProfile` title + X-label templates for a free-line image
 /// profile (`core.py:405-563`), replicating [`free_line_profile`]'s
 /// aligned/general ordering so the title matches the plotted coordinates.
-/// Endpoints are `(col, row)` pixel coords (`start`/`end` of a [`Roi::Line`]).
-fn line_profile_desc(start: (f64, f64), end: (f64, f64)) -> (String, String) {
+/// Endpoints are `(col, row)` pixel coords (`start`/`end` of a [`Roi::Line`]);
+/// `origin`/`scale` map the ordered pixel endpoints back to the plot coordinates
+/// the title reports (silx `core.py:520-523`).
+pub(crate) fn line_profile_desc_in(
+    start: (f64, f64),
+    end: (f64, f64),
+    origin: (f64, f64),
+    scale: (f64, f64),
+) -> (String, String) {
     let (sc, sr) = start;
     let (ec, er) = end;
+    let plot = |col: f64, row: f64| (col * scale.0 + origin.0, row * scale.1 + origin.1);
     let aligned =
         (sr.trunc() as i64) == (er.trunc() as i64) || (sc.trunc() as i64) == (ec.trunc() as i64);
     if !aligned {
@@ -147,10 +155,9 @@ fn line_profile_desc(start: (f64, f64), end: (f64, f64)) -> (String, String) {
         if a.0 > b.0 || (a.0 == b.0 && a.1 > b.1) {
             std::mem::swap(&mut a, &mut b);
         }
-        (
-            line_title_template(a.0, a.1, b.0, b.1),
-            "{xlabel}".to_string(),
-        )
+        let (x0, y0) = plot(a.0, a.1);
+        let (x1, y1) = plot(b.0, b.1);
+        (line_title_template(x0, y0, x1, y1), "{xlabel}".to_string())
     } else {
         // Aligned: integer pixel indices, ordered per component.
         let mut s = (sr.trunc() as i64, sc.trunc() as i64); // (row, col)
@@ -158,21 +165,36 @@ fn line_profile_desc(start: (f64, f64), end: (f64, f64)) -> (String, String) {
         if s.0 > e.0 || s.1 > e.1 {
             std::mem::swap(&mut s, &mut e);
         }
-        let (x0, y0, x1, y1) = (s.1, s.0, e.1, e.0); // (col, row)
+        let (x0, y0) = plot(s.1 as f64, s.0 as f64);
+        let (x1, y1) = plot(e.1 as f64, e.0 as f64);
         if s.1 == e.1 {
             // Column-aligned (vertical line): x constant, y ranges.
             (
-                format!("{{xlabel}} = {x0}; {{ylabel}} = [{y0}, {y1}]"),
+                format!(
+                    "{{xlabel}} = {}; {{ylabel}} = [{}, {}]",
+                    format_g(x0),
+                    format_g(y0),
+                    format_g(y1)
+                ),
                 "{ylabel}".to_string(),
             )
         } else {
             // Row-aligned (horizontal line): y constant, x ranges.
             (
-                format!("{{ylabel}} = {y0}; {{xlabel}} = [{x0}, {x1}]"),
+                format!(
+                    "{{ylabel}} = {}; {{xlabel}} = [{}, {}]",
+                    format_g(y0),
+                    format_g(x0),
+                    format_g(x1)
+                ),
                 "{xlabel}".to_string(),
             )
         }
     }
+}
+
+fn line_profile_desc(start: (f64, f64), end: (f64, f64)) -> (String, String) {
+    line_profile_desc_in(start, end, (0.0, 0.0), (1.0, 1.0))
 }
 
 /// The silx `createProfile` title + X-label templates (`{xlabel}`/`{ylabel}`
