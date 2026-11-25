@@ -124,7 +124,7 @@ pub use crate::render::scene3d_items::{
     Scatter3D, mean_plus_std,
 };
 pub use crate::widget::actions;
-pub use crate::widget::actions::io::{SaveTarget, curve_to_csv};
+pub use crate::widget::actions::io::{CurveFormat, SaveTarget, curve_to_csv, encode_curve};
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{
     ActiveImageAlphaSlider, AlphaSlider, AlphaSliderOrientation, NamedItemAlphaSlider,

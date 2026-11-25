@@ -129,6 +129,60 @@ pub fn curve_to_csv(
     x_error: Option<&ErrorBars>,
     y_error: Option<&ErrorBars>,
 ) -> String {
+    let bytes = encode_curve(
+        CurveFormat::Csv(','),
+        x,
+        y,
+        xlabel,
+        ylabel,
+        x_error,
+        y_error,
+    );
+    String::from_utf8(bytes).expect("csv output is ASCII plus the caller's labels")
+}
+
+/// The curve file formats of silx `SaveAction` (`CURVE_FILTERS_TXT` +
+/// `CURVE_FILTER_NPY`), as `save1D` resolves them from the file extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveFormat {
+    /// `.txt` "Raw ASCII": space-separated, no header.
+    Txt,
+    /// `.csv` with the given delimiter (`;`, `,` or tab) and a label header.
+    Csv(char),
+    /// "OMNIC CSV": `,`-separated without header.
+    CsvNoHeader,
+    /// `.dat` SpecFile scan.
+    Spec,
+    /// `.npy` record array labelled by the column names.
+    Npy,
+}
+
+impl CurveFormat {
+    /// silx `save1D` extension table (`.dat/.csv/.txt/.npy`); `.csv` defaults
+    /// to the `","` filter.
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            "txt" => Some(Self::Txt),
+            "csv" => Some(Self::Csv(',')),
+            "dat" => Some(Self::Spec),
+            "npy" => Some(Self::Npy),
+            _ => None,
+        }
+    }
+}
+
+/// Serialize a curve in any silx curve format (`SaveAction._saveCurve` →
+/// `save1D`, `fmt="%.18e"`). Columns and labels are those of
+/// [`curve_to_csv`]; the bytes are what the file holds.
+pub fn encode_curve(
+    format: CurveFormat,
+    x: &[f64],
+    y: &[f64],
+    xlabel: &str,
+    ylabel: &str,
+    x_error: Option<&ErrorBars>,
+    y_error: Option<&ErrorBars>,
+) -> Vec<u8> {
     // Column order is silx `_get1dData`: y, then x-errors, then y-errors.
     let mut labels: Vec<String> = vec![ylabel.to_string()];
     let mut columns: Vec<CsvColumn<'_>> = vec![CsvColumn::Values(y)];
@@ -139,14 +193,6 @@ pub fn curve_to_csv(
         push_error_columns(error, ylabel, &mut labels, &mut columns);
     }
 
-    let mut out = String::new();
-    out.push_str(xlabel);
-    for label in &labels {
-        out.push(',');
-        out.push_str(label);
-    }
-    out.push('\n');
-
     let rows = columns
         .iter()
         .filter_map(|c| match c {
@@ -154,19 +200,126 @@ pub fn curve_to_csv(
             CsvColumn::Broadcast(_) => None,
         })
         .fold(x.len(), usize::min);
-    for i in 0..rows {
-        out.push_str(&format_csv_float(x[i]));
-        for column in &columns {
-            let v = match column {
-                CsvColumn::Values(vals) => vals[i],
-                CsvColumn::Broadcast(e) => *e,
+    let cell = |c: &CsvColumn<'_>, i: usize| match c {
+        CsvColumn::Values(vals) => vals[i],
+        CsvColumn::Broadcast(e) => *e,
+    };
+    let row = |i: usize| -> Vec<f64> {
+        std::iter::once(x[i])
+            .chain(columns.iter().map(|c| cell(c, i)))
+            .collect()
+    };
+    let all_labels = || std::iter::once(xlabel.to_string()).chain(labels.iter().cloned());
+
+    match format {
+        CurveFormat::Txt | CurveFormat::Csv(_) | CurveFormat::CsvNoHeader => {
+            let (delim, header) = match format {
+                CurveFormat::Txt => (' ', false),
+                CurveFormat::Csv(d) => (d, true),
+                _ => (',', false),
             };
-            out.push(',');
-            out.push_str(&format_csv_float(v));
+            let mut out = String::new();
+            if header {
+                out.push_str(&all_labels().collect::<Vec<_>>().join(&delim.to_string()));
+                out.push('\n');
+            }
+            for i in 0..rows {
+                let cells: Vec<String> = row(i).into_iter().map(format_csv_float).collect();
+                out.push_str(&cells.join(&delim.to_string()));
+                out.push('\n');
+            }
+            out.into_bytes()
         }
-        out.push('\n');
+        CurveFormat::Spec => {
+            // silx `savespec`: "#F name / #D date / blank / #S / #D / #N / #L"
+            // then rows joined by two spaces, ending with a blank line.
+            let date = ctime_now();
+            let mut lines = vec![
+                "#F ".to_string(),
+                format!("#D {date}"),
+                String::new(),
+                format!("#S 1 {}", labels[0]),
+                format!("#D {date}"),
+                format!("#N {}", labels.len() + 1),
+                format!("#L {}", all_labels().collect::<Vec<_>>().join("  ")),
+            ];
+            lines.extend((0..rows).map(|i| {
+                row(i)
+                    .into_iter()
+                    .map(format_csv_float)
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            }));
+            lines.push(String::new());
+            lines.join("\n").into_bytes()
+        }
+        CurveFormat::Npy => {
+            // `numpy.rec.fromrecords(..., names=labels)`: one `<f8` field per column.
+            let descr: Vec<String> = all_labels()
+                .map(|l| format!("({}, '<f8')", python_str(&l)))
+                .collect();
+            let mut header = format!(
+                "{{'descr': [{}], 'fortran_order': False, 'shape': ({},), }}",
+                descr.join(", "),
+                rows
+            );
+            let total = 10 + header.len() + 1;
+            header.push_str(&" ".repeat((64 - total % 64) % 64));
+            header.push('\n');
+            let mut out = b"\x93NUMPY\x01\x00".to_vec();
+            out.extend_from_slice(&(header.len() as u16).to_le_bytes());
+            out.extend_from_slice(header.as_bytes());
+            for i in 0..rows {
+                for v in row(i) {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            out
+        }
     }
-    out
+}
+
+/// Python `repr` of a string, enough for numpy field names.
+fn python_str(s: &str) -> String {
+    if s.contains('\'') && !s.contains('"') {
+        format!("\"{s}\"")
+    } else {
+        format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+}
+
+/// `time.ctime()` for the current UTC time ("Thu Jan  1 00:00:00 1970"),
+/// the stamp `savespec` writes after `#D`.
+fn ctime_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rem) = (secs / 86400, secs % 86400);
+    let (h, m, s) = (rem / 3600, rem % 3600 / 60, rem % 60);
+    // civil-from-days (Howard Hinnant)
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(mo <= 2);
+    const WD: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MN: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{} {} {:2} {:02}:{:02}:{:02} {}",
+        WD[(days % 7) as usize],
+        MN[(mo - 1) as usize],
+        d,
+        h,
+        m,
+        s,
+        y
+    )
 }
 
 /// Decode an 8-bit RGBA PNG into a tightly packed, row-major `width * height`
@@ -405,5 +558,97 @@ mod tests {
         let (w, h, decoded) = decode_png_to_rgba(&png).expect("decode");
         assert_eq!((w, h), (2, 2));
         assert_eq!(decoded, rgba);
+    }
+
+    fn sample() -> (Vec<f64>, Vec<f64>) {
+        (vec![1.0, 2.0], vec![0.5, -3.0])
+    }
+
+    #[test]
+    fn curve_format_follows_the_extension_like_save1d() {
+        // silx `save1D` infers the file type from `.dat/.csv/.txt/.npy`.
+        assert_eq!(CurveFormat::from_extension("txt"), Some(CurveFormat::Txt));
+        assert_eq!(CurveFormat::from_extension("dat"), Some(CurveFormat::Spec));
+        assert_eq!(CurveFormat::from_extension("NPY"), Some(CurveFormat::Npy));
+        assert_eq!(
+            CurveFormat::from_extension("csv"),
+            Some(CurveFormat::Csv(','))
+        );
+        assert_eq!(CurveFormat::from_extension("png"), None);
+    }
+
+    #[test]
+    fn raw_ascii_has_no_header_and_space_delimiter() {
+        let (x, y) = sample();
+        let out = encode_curve(CurveFormat::Txt, &x, &y, "x", "y", None, None);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "1.000000000000000000e+00 5.000000000000000000e-01\n\
+             2.000000000000000000e+00 -3.000000000000000000e+00\n"
+        );
+    }
+
+    #[test]
+    fn csv_delimiters_and_omnic_header() {
+        let (x, y) = sample();
+        let semi = encode_curve(CurveFormat::Csv(';'), &x, &y, "x", "y", None, None);
+        assert!(
+            String::from_utf8(semi)
+                .unwrap()
+                .starts_with("x;y\n1.000000000000000000e+00;5.")
+        );
+        let tab = encode_curve(CurveFormat::Csv('\t'), &x, &y, "x", "y", None, None);
+        assert!(String::from_utf8(tab).unwrap().starts_with("x\ty\n"));
+        let omnic = encode_curve(CurveFormat::CsvNoHeader, &x, &y, "x", "y", None, None);
+        assert!(
+            String::from_utf8(omnic)
+                .unwrap()
+                .starts_with("1.000000000000000000e+00,5.")
+        );
+    }
+
+    #[test]
+    fn spec_scan_layout() {
+        let (x, y) = sample();
+        let out = String::from_utf8(encode_curve(
+            CurveFormat::Spec,
+            &x,
+            &y,
+            "x",
+            "y",
+            None,
+            None,
+        ))
+        .unwrap();
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert!(lines[0].starts_with("#F "));
+        assert!(lines[1].starts_with("#D "));
+        assert_eq!(lines[2], "");
+        assert_eq!(lines[3], "#S 1 y");
+        assert!(lines[4].starts_with("#D "));
+        assert_eq!(lines[5], "#N 2");
+        assert_eq!(lines[6], "#L x  y");
+        assert_eq!(
+            lines[7],
+            "1.000000000000000000e+00  5.000000000000000000e-01"
+        );
+        assert_eq!(lines.last(), Some(&""));
+    }
+
+    #[test]
+    fn npy_is_a_labelled_record_array() {
+        let (x, y) = sample();
+        let out = encode_curve(CurveFormat::Npy, &x, &y, "x", "y", None, None);
+        assert_eq!(&out[..8], b"\x93NUMPY\x01\x00");
+        let hl = u16::from_le_bytes([out[8], out[9]]) as usize;
+        assert_eq!((10 + hl) % 64, 0);
+        let header = std::str::from_utf8(&out[10..10 + hl]).unwrap();
+        assert!(header.starts_with(
+            "{'descr': [('x', '<f8'), ('y', '<f8')], 'fortran_order': False, 'shape': (2,), }"
+        ));
+        assert!(header.ends_with('\n'));
+        assert_eq!(out.len(), 10 + hl + 2 * 16);
+        assert_eq!(&out[10 + hl..10 + hl + 8], &1.0f64.to_le_bytes());
+        assert_eq!(&out[10 + hl + 8..10 + hl + 16], &0.5f64.to_le_bytes());
     }
 }
