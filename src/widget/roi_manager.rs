@@ -86,7 +86,10 @@ impl RoiManagerWidget {
                         {
                             make_current = Some(i);
                         }
-                        ui.label(roi_kind(&r.roi));
+                        ui.checkbox(&mut r.visible, "")
+                            .on_hover_text("Show this ROI");
+                        ui.label(roi_kind(&r.roi))
+                            .on_hover_text(roi_description(&r.roi));
                         // Per-ROI color (defaults to the plot's ROI color).
                         let mut color = r.color.unwrap_or(default_color);
                         if ui.color_edit_button_srgba(&mut color).changed() {
@@ -193,6 +196,16 @@ impl RoiManagerWidget {
                 plot.add_roi(Roi::HRange {
                     y: (cy - dy, cy + dy),
                 });
+            }
+            if icons::icon_or_text_button(ui, None, "+ HLine", false, "Add horizontal line ROI")
+                .clicked()
+            {
+                plot.add_roi(Roi::HLine { y: cy });
+            }
+            if icons::icon_or_text_button(ui, None, "+ VLine", false, "Add vertical line ROI")
+                .clicked()
+            {
+                plot.add_roi(Roi::VLine { x: cx });
             }
             if icons::icon_or_text_button(ui, None, "+ VRange", false, "Add vertical range ROI")
                 .clicked()
@@ -303,6 +316,103 @@ impl RoiManagerWidget {
     }
 }
 
+/// The ROI's parameters as silx's table "Coordinates" column shows them
+/// (`RegionOfInterestTableWidget._getReadableRoiDescription`: the text between
+/// the parentheses of `str(roi)`, title-cased).
+pub fn roi_description(roi: &Roi) -> String {
+    let f = |v: f64| format!("{v:.6}");
+    let s = match roi {
+        Roi::Point { x, y } => format!("{} {}", f(*x), f(*y)),
+        Roi::Cross { center } => format!("{} {}", f(center.0), f(center.1)),
+        Roi::Line { start, end } => format!(
+            "start: {} {}; end: {} {}",
+            f(start.0),
+            f(start.1),
+            f(end.0),
+            f(end.1)
+        ),
+        Roi::HLine { y } => format!("y: {}", f(*y)),
+        Roi::VLine { x } => format!("x: {}", f(*x)),
+        Roi::Rect { x, y } => format!(
+            "origin: {} {}; width: {}; height: {}",
+            f(x.0.min(x.1)),
+            f(y.0.min(y.1)),
+            f((x.1 - x.0).abs()),
+            f((y.1 - y.0).abs())
+        ),
+        Roi::Circle { center, radius } => format!(
+            "center: {} {}; radius: {};",
+            f(center.0),
+            f(center.1),
+            f(*radius)
+        ),
+        Roi::Ellipse {
+            center,
+            radii,
+            orientation,
+        } => format!(
+            "center: {} {}; major radius: {}: minor radius: {}; orientation: {}",
+            f(center.0),
+            f(center.1),
+            f(radii.0),
+            f(radii.1),
+            f(*orientation)
+        ),
+        Roi::Polygon { vertices } => vertices
+            .iter()
+            .map(|v| format!("{} {}", f(v.0), f(v.1)))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Roi::HRange { y } => format!("min: {}; max: {}", f(y.0), f(y.1)),
+        Roi::VRange { x } => format!("min: {}; max: {}", f(x.0), f(x.1)),
+        Roi::Arc {
+            center,
+            radius,
+            weight,
+            start_angle,
+            end_angle,
+        } => format!(
+            "center: {} {}; radius: {} {}; angles: {} {}",
+            f(center.0),
+            f(center.1),
+            f((radius - weight / 2.0).max(0.0)),
+            f(radius + weight / 2.0),
+            f(*start_angle),
+            f(*end_angle)
+        ),
+        Roi::Band { begin, end, width } => format!(
+            "begin: {} {}; end: {} {}; width: {}",
+            f(begin.0),
+            f(begin.1),
+            f(end.0),
+            f(end.1),
+            f(*width)
+        ),
+    };
+    title_case(&s)
+}
+
+/// Python `str.title()`: the first letter of each alphabetic run upper-cased,
+/// the rest lower-cased.
+fn title_case(s: &str) -> String {
+    let mut prev_alpha = false;
+    s.chars()
+        .map(|c| {
+            let out = if c.is_alphabetic() {
+                if prev_alpha {
+                    c.to_lowercase().next().unwrap_or(c)
+                } else {
+                    c.to_uppercase().next().unwrap_or(c)
+                }
+            } else {
+                c
+            };
+            prev_alpha = c.is_alphabetic();
+            out
+        })
+        .collect()
+}
+
 /// A short human-readable kind label for a ROI, for the list UI (silx
 /// `RegionOfInterest.SHORT_NAME`).
 fn roi_kind(roi: &Roi) -> &'static str {
@@ -320,5 +430,52 @@ fn roi_kind(roi: &Roi) -> &'static str {
         Roi::Ellipse { .. } => "ellipse",
         Roi::Arc { .. } => "arc",
         Roi::Band { .. } => "band",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn description_is_the_title_cased_str_params() {
+        // silx `_getReadableRoiDescription`: params of `str(roi)`, `.title()`.
+        assert_eq!(
+            roi_description(&Roi::Rect {
+                x: (1.0, 4.0),
+                y: (2.0, 3.0)
+            }),
+            "Origin: 1.000000 2.000000; Width: 3.000000; Height: 1.000000"
+        );
+        assert_eq!(roi_description(&Roi::HLine { y: 2.5 }), "Y: 2.500000");
+        assert_eq!(roi_description(&Roi::VLine { x: -1.0 }), "X: -1.000000");
+        assert_eq!(
+            roi_description(&Roi::Point { x: 1.0, y: 2.0 }),
+            "1.000000 2.000000"
+        );
+        assert_eq!(
+            roi_description(&Roi::Line {
+                start: (0.0, 1.0),
+                end: (2.0, 3.0)
+            }),
+            "Start: 0.000000 1.000000; End: 2.000000 3.000000"
+        );
+        assert_eq!(
+            roi_description(&Roi::Circle {
+                center: (1.0, 2.0),
+                radius: 3.0
+            }),
+            "Center: 1.000000 2.000000; Radius: 3.000000;"
+        );
+        assert_eq!(
+            roi_description(&Roi::VRange { x: (1.0, 2.0) }),
+            "Min: 1.000000; Max: 2.000000"
+        );
+        assert_eq!(
+            roi_description(&Roi::Polygon {
+                vertices: vec![(0.0, 1.0), (2.0, 3.0)]
+            }),
+            "0.000000 1.000000; 2.000000 3.000000"
+        );
     }
 }
