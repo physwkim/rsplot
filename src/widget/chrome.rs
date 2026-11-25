@@ -11,7 +11,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Visuals, pos2, 
 
 use crate::core::colormap::{Colormap, Normalization};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
-use crate::core::items::{LineStyle, Symbol};
+use crate::core::items::{LineStyle, Symbol, points_to_px};
 use crate::core::marker::{Marker, MarkerKind, TextAnchor};
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
@@ -1212,7 +1212,7 @@ pub fn draw_roi(
             if let Some(fc) = fill {
                 painter.circle_filled(p, 5.0, fc);
             }
-            painter.circle_stroke(p, 5.0, Stroke::new(width, color));
+            painter.circle_stroke(p, 5.0, Stroke::new(points_to_px(width), color));
             Some(p)
         }
         Roi::Cross { center } => {
@@ -1454,6 +1454,9 @@ fn draw_styled_line(
     if path.len() < 2 || !line_style.draws_line() {
         return;
     }
+    // `width` is in points (silx `glLineWidth(width / 72 * dpi)`,
+    // GLPlotCurve.py:490); dashes scale with the pixel width.
+    let width = points_to_px(width);
     let stroke = Stroke::new(width, color);
     match line_style.painter_dashes(width) {
         None => {
