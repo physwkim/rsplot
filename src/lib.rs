@@ -188,7 +188,7 @@ pub use crate::widget::scalar_field_view::{FieldPick, FieldPickItem, ScalarField
 pub use crate::widget::scatter_mask::{ScatterMaskWidget, point_in_polygon};
 pub use crate::widget::scene_position_info::ScenePositionInfo;
 pub use crate::widget::scene_widget::{
-    FogMode, PICK_LINE_TOLERANCE_PX, PICK_POINT_TOLERANCE_PX, SceneInteractiveMode, ScenePick,
+    FogMode, PICK_LINE_TOLERANCE_PX, PICK_POINT_MIN_PX, SceneInteractiveMode, ScenePick,
     ScenePickKind, SceneWidget, interactive_mode_buttons, viewpoint_menu,
 };
 pub use crate::widget::scene_window::SceneWindow;

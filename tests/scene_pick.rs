@@ -118,6 +118,29 @@ fn pick_selects_scatter_point_under_the_cursor() {
 }
 
 #[test]
+fn pick_point_tolerance_is_silx_square_of_half_marker_size() {
+    // silx `_getPickingDistances` = max(size / 2, 3) px, tested as a square
+    // (`|Δ| < threshold` per axis). Viewport 200 px: 1 px = 0.01 NDC. Click
+    // offsets are in NDC; silx hits/misses were measured on the same scene.
+    let pick_at = |size: f32, px: f32, py: f32| {
+        let mut geo = Scene3dGeometry::new();
+        geo.add_point([0.5, 0.5, 0.5], Color32::WHITE, size, PointMarker::Circle);
+        let w = front_view_widget(24, geo);
+        w.pick((px * 0.01, py * 0.01)).is_some()
+    };
+    // size 6 → 3 px: the square corner (2.9, 2.9) hits, 3.1 on one axis misses.
+    assert!(pick_at(6.0, 2.9, 2.9));
+    assert!(!pick_at(6.0, 3.1, 0.0));
+    assert!(!pick_at(6.0, 0.0, 3.1));
+    // size 2 → floor of 3 px.
+    assert!(pick_at(2.0, 2.9, 0.0));
+    assert!(!pick_at(2.0, 3.1, 0.0));
+    // size 15 → 7.5 px.
+    assert!(pick_at(15.0, 7.4, 7.4));
+    assert!(!pick_at(15.0, 7.6, 0.0));
+}
+
+#[test]
 fn pick_prefers_the_nearer_surface() {
     // Two centre-covering triangles at z = 0.2 and z = 0.8. From the Front view
     // (camera on the +Z side looking toward -Z) the z = 0.8 plane is nearer, so

@@ -422,12 +422,12 @@ impl Scene3dGeometry {
         out
     }
 
-    /// World-space scatter-point positions (the `points` channel), for
-    /// threshold picking. Used by [`crate::SceneWidget::pick`].
-    pub fn pick_points(&self) -> Vec<Vec3> {
+    /// World-space scatter-point positions and sprite sizes in pixels (the
+    /// `points` channel), for threshold picking. Used by [`crate::SceneWidget::pick`].
+    pub fn pick_points(&self) -> Vec<(Vec3, f32)> {
         self.points
             .iter()
-            .map(|p| Vec3::from_array(p.pos))
+            .map(|p| (Vec3::from_array(p.pos), p.size))
             .collect()
     }
 

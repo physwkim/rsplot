@@ -677,7 +677,8 @@ impl SceneWidget {
     /// ([`segment_triangles_intersection`] over
     /// `Scene3dGeometry::pick_triangles` — flat fills, lit meshes,
     /// iso-surfaces); scatter points are hit-tested by projecting each to NDC
-    /// and keeping those within [`PICK_POINT_TOLERANCE_PX`] of the click;
+    /// and keeping those inside the silx square of half-size
+    /// `max(size / 2, `[`PICK_POINT_MIN_PX`]`)` pixels around the click;
     /// Scatter2D-LINES data points via the [`PICK_LINE_TOLERANCE_PX`] square
     /// test (silx `_pickPoints`); image quads by plane intersection with a
     /// pixel row/column payload (silx `_Image._pickFull`). The bounding-box /
@@ -709,18 +710,19 @@ impl SceneWidget {
             });
         }
 
-        // Scatter points: nearest within the click tolerance, in front of the camera.
+        // Scatter points: silx `_pickPoints` with `_getPickingDistances` =
+        // max(size / 2, 3) px, tested as a per-axis square (`|Δndc| <
+        // 2·threshold/viewport`) over the picking segment's depth range.
         let (vw, vh) = self.camera.size();
-        let radius_ndc_x = 2.0 * PICK_POINT_TOLERANCE_PX / vw.max(1.0);
-        let radius_ndc_y = 2.0 * PICK_POINT_TOLERANCE_PX / vh.max(1.0);
-        for (index, world) in self.content.pick_points().into_iter().enumerate() {
+        for (index, (world, size)) in self.content.pick_points().into_iter().enumerate() {
             let p = mvp.transform_point(world, true);
             if !(-1.0..=1.0).contains(&p.z) {
                 continue; // outside the depth frustum (behind camera / clipped)
             }
-            let dx = (p.x - ndc.0) / radius_ndc_x;
-            let dy = (p.y - ndc.1) / radius_ndc_y;
-            if dx * dx + dy * dy <= 1.0 {
+            let threshold = (size / 2.0).max(PICK_POINT_MIN_PX);
+            if (p.x - ndc.0).abs() < 2.0 * threshold / vw.max(1.0)
+                && (p.y - ndc.1).abs() < 2.0 * threshold / vh.max(1.0)
+            {
                 consider(ScenePick {
                     position: world,
                     ndc_depth: p.z,
@@ -818,11 +820,9 @@ impl SceneWidget {
     }
 }
 
-/// Pixel tolerance for scatter-point picking: a point is pickable when it
-/// projects within this many pixels of the click. silx tests against the
-/// marker footprint; a fixed tolerance is a documented simplification (the
-/// per-point marker size is not threaded into the pick path).
-pub const PICK_POINT_TOLERANCE_PX: f32 = 7.0;
+/// Lower bound, in pixels, of the scatter-point pick threshold: silx
+/// `_getPickingDistances` is `max(size / 2, 3)`.
+pub const PICK_POINT_MIN_PX: f32 = 3.0;
 
 /// Pixel threshold of the pick-anchor square test — silx picks `Scatter2D`
 /// LINES mode at its data points with `threshold=5.0`
