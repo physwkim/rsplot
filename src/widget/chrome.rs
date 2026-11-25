@@ -1699,21 +1699,31 @@ fn draw_marker_label(
     let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let size = galley.size();
-    // silx's offsets are device px (BackendOpenGL.py:491) and its `Text2D` quad
-    // extends `int(4 * dpr)` device px past the glyphs on every side
-    // (GLText.py render, `_TEXT_MARKER_PADDING`), so the glyphs sit that far
-    // inside the aligned quad.
+    // silx's offsets are device px (BackendOpenGL.py:491). Its `Text2D` quad is
+    // the rasterised image plus `int(4 * dpr)` device px of padding on every
+    // side (GLText.py render, `_TEXT_MARKER_PADDING`), aligned to the anchor as
+    // a whole. The image (`utils/matplotlib.py rasterMathText`) is
+    // `ceil(0.972 em) + 2` high with the baseline `round(0.972 em)` from its
+    // top (`1.2 * ` the 0.81 em height of "lp"), independent of the text.
     let ppp = painter.ctx().pixels_per_point();
-    let quad_pad = (MARKER_TEXT_PADDING * ppp).trunc() / ppp;
+    let pad = (MARKER_TEXT_PADDING * ppp).trunc() / ppp;
+    let em_dev = plot_font::text_px() * ppp;
+    let image_h = ((0.972 * em_dev).ceil() + 2.0) / ppp;
+    let baseline = (0.972 * em_dev).round() / ppp;
+    let quad = vec2(size.x + 2.0 * pad, image_h + 2.0 * pad);
     let (ox, oy) = anchor.pixel_offset((pixel_padding.0 / ppp, pixel_padding.1 / ppp));
-    let (px, py) = anchor.pixel_offset((quad_pad, quad_pad));
-    let (rx, ry) = anchor.rect_offset((size.x, size.y));
-    let top_left = attach + vec2(ox + px + rx, oy + py + ry);
-    let rect = Rect::from_min_size(top_left, size);
+    let (rx, ry) = anchor.rect_offset((quad.x, quad.y));
+    let quad_rect = Rect::from_min_size(attach + vec2(ox + rx, oy + ry), quad);
     if let Some(bg) = bg {
-        painter.rect_filled(rect.expand(quad_pad), egui::CornerRadius::same(2), bg);
+        painter.rect_filled(quad_rect, egui::CornerRadius::same(2), bg);
     }
-    painter.galley(rect.min, galley, color);
+    let ascent = galley
+        .rows
+        .first()
+        .and_then(|r| r.row.glyphs.first())
+        .map_or(size.y * 0.8, |g| g.font_ascent);
+    let origin = quad_rect.min + vec2(pad, pad + baseline - ascent);
+    painter.galley(origin, galley, color);
 }
 
 /// silx `GLPlotFrame.dataToPixel` truncates to an integer device pixel
@@ -2592,16 +2602,28 @@ mod tests {
                 draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
             });
             let at = snap_pos(t.data_to_pixel(5.0, 5.0), ppp);
-            let want = at + vec2(1.0, 1.0) * (3.0 + 4.0 * ppp) / ppp;
+            // silx rasterises the label into an image `ceil(0.972 em) + 2` high
+            // (`utils/matplotlib.py rasterMathText`) whose baseline is
+            // `round(0.972 em)` from the top, glyphs inset by the quad padding.
+            let em = points_to_px(10.0) * ppp;
+            let baseline_from_quad_top = (0.972 * em).round();
+            let want_baseline = at.y + (3.0 + 4.0 * ppp + baseline_from_quad_top) / ppp;
+            let want_x = at.x + (3.0 + 4.0 * ppp) / ppp;
             let mut texts = 0;
             for s in &out.shapes {
                 match &s.shape {
                     egui::epaint::Shape::Text(tx) => {
                         texts += 1;
+                        let ascent = tx.galley.rows[0].row.glyphs[0].font_ascent;
                         assert!(
-                            (tx.pos - want).length() < 1e-4,
-                            "ppp {ppp}: {:?} vs {want:?}",
-                            tx.pos
+                            (tx.pos.x - want_x).abs() < 1e-4,
+                            "ppp {ppp}: x {}",
+                            tx.pos.x
+                        );
+                        assert!(
+                            (tx.pos.y + ascent - want_baseline).abs() < 1e-3,
+                            "ppp {ppp}: baseline {} vs {want_baseline}",
+                            tx.pos.y + ascent
                         );
                     }
                     other => panic!("non-text shape {other:?}"),
