@@ -245,3 +245,28 @@ fn plot1d_roi_button_opens_the_curve_roi_table() {
     assert!(h.query_by_label("Raw Counts").is_some());
     assert_eq!(p.borrow().curves_roi_widget().rows().len(), 1);
 }
+
+#[test]
+fn plot1d_fit_button_opens_the_fit_on_the_active_curve_and_overlays_the_result() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=100).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| 2.0 * v + 1.0).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &y, egui::Color32::BLUE, "line");
+        p.set_active_item(Some(curve));
+        p.set_graph_x_limits(20.0, 40.0);
+    }
+    h.run();
+    assert!(!p.borrow().fit_open());
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(p.borrow().fit_open());
+    // silx FitAction: the fit range follows the visible X window.
+    let limits = p.borrow().x_limits();
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some(limits));
+    // A finished fit overlays `Fit <legend>` on the plot (FitAction.handle_signal).
+    p.borrow_mut().fit_widget_mut().perform_fit_choice();
+    h.run();
+    assert!(p.borrow().curve_by_legend("Fit <line>").is_some());
+}

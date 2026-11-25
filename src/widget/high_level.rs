@@ -518,6 +518,9 @@ pub struct ToolbarResponse {
     /// Curve-ROI button was clicked (silx ROI dock's toggle action);
     /// `Plot1D` toggles its ROI table window.
     pub roi_clicked: bool,
+    /// Fit button was clicked (silx `FitAction`); `Plot1D` toggles its fit
+    /// window.
+    pub fit_clicked: bool,
     /// The profile mode the profile button or its menu asked for (silx
     /// `ProfileToolBar` multi-mode action); `Plot2D` applies it.
     pub profile_mode: Option<ProfileMode>,
@@ -600,6 +603,7 @@ enum ToolbarItem {
     Colormap,
     Mask,
     Roi,
+    Fit,
     Profile,
     ProfileClear,
     ProfileEditor,
@@ -621,6 +625,7 @@ impl Default for ToolChecks {
             colormap: false,
             mask: false,
             roi: false,
+            fit: false,
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
             profile_clearable: false,
@@ -648,6 +653,7 @@ struct ToolChecks {
     colormap: bool,
     mask: bool,
     roi: bool,
+    fit: bool,
     /// The active profile mode, and the one the profile button toggles back to.
     profile: ProfileMode,
     profile_chosen: ProfileMode,
@@ -688,7 +694,7 @@ impl ToolbarKind {
             ],
             // silx `Plot1D` shows its X/Y scale buttons here; Log X/Y are rsplot's.
             Self::Curves => &[
-                Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, InvertX, Roi,
+                Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, InvertX, Roi, Fit,
             ],
             Self::Image => &[
                 Reset, Colormap, Aspect, InvertX, InvertY, ShowAxis, Colorbar, Mask,
@@ -766,6 +772,7 @@ enum ToolbarIcon {
     Colormap,
     Mask,
     Roi,
+    Fit,
     CurveStyle,
     ZoomIn,
     ZoomOut,
@@ -820,6 +827,7 @@ impl ToolbarIcon {
             Self::Colormap => "colormap",
             Self::Mask => "image-mask",
             Self::Roi => "plot-roi",
+            Self::Fit => "math-fit",
             Self::CurveStyle => "plot-toggle-points",
             Self::ZoomIn => "zoom-in",
             Self::ZoomOut => "zoom-out",
@@ -6741,6 +6749,12 @@ impl PlotWidget {
                     out.roi_clicked = true;
                 }
             }
+            ToolbarItem::Fit => {
+                let open = self.tool_checked.fit;
+                if toolbar_icon_button(ui, ToolbarIcon::Fit, open, "Open a fit dialog").clicked() {
+                    out.fit_clicked = true;
+                }
+            }
             ToolbarItem::CurveStyle => {
                 let has_curve = self.active_curve().is_some();
                 let curve_style_response = ui
@@ -8701,21 +8715,71 @@ pub struct Plot1D {
     inner: PlotWidget,
     curves_roi: crate::widget::curves_roi_widget::CurvesRoiWidget,
     curves_roi_open: bool,
+    fit: crate::widget::fit_widget::FitWidget,
+    /// The curve the fit window fits (silx `FitAction` fitted item).
+    fit_item: Option<ItemHandle>,
 }
+
+/// The plot a `Plot1D` is built on: curve labels, major grid, silx's
+/// `Plot1D` toolbar.
+pub(crate) fn curves_plot(render_state: &RenderState, id: PlotId) -> PlotWidget {
+    let mut inner = PlotWidget::new(render_state, id);
+    inner.set_graph_x_label("X");
+    inner.set_graph_y_label("Y", YAxis::Left);
+    inner.set_graph_grid(true);
+    inner.toolbar_kind = ToolbarKind::Curves;
+    inner
+}
+
+/// Plot id of the fit window's own plot: `id` with a bit no caller's id sets.
+const FIT_PLOT_ID_BIT: PlotId = 1 << 62;
 
 impl Plot1D {
     /// Create a 1D plot with default X/Y labels and major grid enabled.
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
-        let mut inner = PlotWidget::new(render_state, id);
-        inner.set_graph_x_label("X");
-        inner.set_graph_y_label("Y", YAxis::Left);
-        inner.set_graph_grid(true);
-        inner.toolbar_kind = ToolbarKind::Curves;
         Self {
-            inner,
+            inner: curves_plot(render_state, id),
             curves_roi: Default::default(),
             curves_roi_open: false,
+            fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
+            fit_item: None,
         }
+    }
+
+    /// Whether the fit window the toolbar's fit button opens is shown.
+    pub fn fit_open(&self) -> bool {
+        self.fit.is_open()
+    }
+
+    /// Show or hide the fit window; showing it targets the active curve.
+    pub fn set_fit_open(&mut self, open: bool) {
+        if open && !self.fit.is_open() {
+            self.fit_item = self.initial_fit_item();
+            if let Some(item) = self.fit_item {
+                self.inner.set_fit_target(&mut self.fit, item);
+            }
+        }
+        self.fit.set_open(open);
+    }
+
+    /// The fit window this plot owns (silx `getFitAction` tool window).
+    pub fn fit_widget(&self) -> &crate::widget::fit_widget::FitWidget {
+        &self.fit
+    }
+
+    /// Mutable access to the fit window this plot owns.
+    pub fn fit_widget_mut(&mut self) -> &mut crate::widget::fit_widget::FitWidget {
+        &mut self.fit
+    }
+
+    /// silx `FitAction._initFit`: the active curve, else the only curve.
+    fn initial_fit_item(&self) -> Option<ItemHandle> {
+        self.inner.active_curve().or_else(|| {
+            match self.inner.handles_by_kind(PlotItemKind::Curve).as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            }
+        })
     }
 
     /// Whether the ROI table window the toolbar's ROI button opens is shown.
@@ -8776,7 +8840,32 @@ impl Plot1D {
     fn tool_checks(&self) -> ToolChecks {
         ToolChecks {
             roi: self.curves_roi_open,
+            fit: self.fit.is_open(),
             ..ToolChecks::default()
+        }
+    }
+
+    /// Keep the open fit on the active curve and the visible X window, and
+    /// mirror its result on the plot (silx `FitAction` with
+    /// `setFittedItemUpdatedFromActiveCurve` and `setXRangeUpdatedOnZoom`).
+    fn sync_fit(&mut self) {
+        let active = self.inner.active_curve().filter(|h| {
+            !self
+                .inner
+                .item_legend(*h)
+                .is_some_and(|legend| legend.starts_with("Fit <"))
+        });
+        if let Some(active) = active
+            && self.fit_item != Some(active)
+        {
+            self.fit_item = Some(active);
+            self.inner.set_fit_target(&mut self.fit, active);
+        } else if let Some(item) = self.fit_item {
+            let limits = self.inner.x_limits();
+            if self.fit.fit_range() != Some(limits) {
+                self.fit.set_fit_range(Some(limits));
+            }
+            self.inner.sync_fit_overlay(&self.fit, item);
         }
     }
 
@@ -8784,6 +8873,13 @@ impl Plot1D {
     fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
         if out.roi_clicked {
             self.curves_roi_open = !self.curves_roi_open;
+        }
+        if out.fit_clicked {
+            self.set_fit_open(!self.fit.is_open());
+        }
+        if self.fit.is_open() {
+            self.sync_fit();
+            self.fit.show(ui.ctx());
         }
         if self.curves_roi_open {
             self.inner.feed_curves_roi_stats(&mut self.curves_roi);
@@ -9193,6 +9289,7 @@ impl Plot2D {
             colormap: self.colormap_dialog.open,
             mask: self.mask_open,
             roi: false,
+            fit: false,
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
             profile_clearable: self.profile.mode != ProfileMode::None
@@ -14609,10 +14706,10 @@ mod tests {
     fn every_toolbar_kind_keeps_every_button_once() {
         for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
             let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
-            // Colormap, Mask and Profile exist only in Plot2D, the ROI table only in Plot1D.
+            // Colormap, Mask and Profile exist only in Plot2D, the ROI table and Fit only in Plot1D.
             let want = match kind {
                 ToolbarKind::Window => 24,
-                ToolbarKind::Curves => 25,
+                ToolbarKind::Curves => 26,
                 ToolbarKind::Image => 29,
             };
             assert_eq!(items.len(), want, "{kind:?}");

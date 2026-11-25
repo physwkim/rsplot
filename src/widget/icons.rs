@@ -82,6 +82,7 @@ icon_table!(
     "aggregation-mode",
     "image-mask",
     "plot-roi",
+    "math-fit",
     "math-mean",
     "math-sigma",
     "draw-pencil",

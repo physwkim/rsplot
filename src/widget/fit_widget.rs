@@ -14,7 +14,7 @@ use crate::core::fitting::{
 use crate::core::peaks::guess_fwhm;
 use crate::core::plot::PlotId;
 use crate::render::gpu_curve::CurveData;
-use crate::widget::high_level::Plot1D;
+use crate::widget::high_level::PlotWidget;
 
 /// Format a fitted parameter value together with its estimated error as
 /// `value ± error`, mirroring the silx `FitWidget` results table which shows a
@@ -418,7 +418,7 @@ impl FitModelChoice {
 
 /// A window widget to perform curve fitting on 1D data and display the result.
 pub struct FitWidget {
-    plot: Plot1D,
+    plot: PlotWidget,
     data_handle: Option<ItemHandle>,
     fit_handle: Option<ItemHandle>,
     win: crate::widget::detached::DetachedWindow,
@@ -459,9 +459,10 @@ pub struct FitWidget {
 }
 
 impl FitWidget {
-    /// Create a new FitWidget with a backing Plot1D.
+    /// Create a new FitWidget with a backing curve plot (a `Plot1D`'s
+    /// widget; not a `Plot1D` itself, which owns a `FitWidget`).
     pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
-        let mut plot = Plot1D::new(render_state, plot_id);
+        let mut plot = crate::widget::high_level::curves_plot(render_state, plot_id);
         plot.set_graph_title("Fit Result");
 
         Self {

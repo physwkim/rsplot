@@ -22,13 +22,13 @@ fn buttons(kind: Kind) -> Vec<(String, egui::Rect)> {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     enum P {
-        W(PlotWidget),
-        D1(Plot1D),
+        W(Box<PlotWidget>),
+        D1(Box<Plot1D>),
         D2(Box<Plot2D>),
     }
     let p = Rc::new(RefCell::new(match kind {
-        Kind::Window => P::W(PlotWidget::new(&rs, 0)),
-        Kind::Curves => P::D1(Plot1D::new(&rs, 0)),
+        Kind::Window => P::W(Box::new(PlotWidget::new(&rs, 0))),
+        Kind::Curves => P::D1(Box::new(Plot1D::new(&rs, 0))),
         Kind::Image => P::D2(Box::new(Plot2D::new(&rs, 0))),
     }));
     let renderer = WgpuTestRenderer::from_render_state(rs);
@@ -103,6 +103,7 @@ fn plot1d_toolbar_follows_silx_plot1d() {
                 "Cycle active curve line style",
                 "Invert X axis",
                 "Regions Of Interest",
+                "Open a fit dialog",
             ]),
             labels(&OUTPUT),
             labels(&[
