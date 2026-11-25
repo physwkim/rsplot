@@ -13,8 +13,9 @@ use egui::{Color32, Pos2};
 use crate::core::items::{LineStyle, Symbol};
 use crate::core::transform::{Transform, YAxis};
 
-/// Default point-marker symbol size (full extent) in logical points.
-pub const DEFAULT_MARKER_SIZE: f32 = 8.0;
+/// Default point-marker symbol size (full extent) in points: silx
+/// `Marker._DEFAULT_SYMBOL_SIZE` (items/marker.py:254).
+pub const DEFAULT_MARKER_SIZE: f32 = 10.0;
 
 /// Pixel slop added to a marker's geometry when hit-testing the cursor against
 /// it (silx's draggable-marker pick tolerance). A point's pick radius is

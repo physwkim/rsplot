@@ -5062,7 +5062,7 @@ impl PlotWidget {
             text: None,
             color,
             symbol: Some(symbol),
-            symbol_size: 8.0,
+            symbol_size: crate::core::marker::DEFAULT_MARKER_SIZE,
             line_style: LineStyle::Solid,
             line_width: 1.0,
             y_axis: YAxis::Left,
@@ -12279,7 +12279,7 @@ fn symbol_tool_size(stored: Option<f32>) -> f32 {
 
 /// Pixel snap radius for the scatter position-info pick (silx picks points
 /// whose symbol overlaps the cursor); sized to the default marker symbol.
-const SCATTER_PICK_RADIUS_PX: f32 = crate::core::marker::DEFAULT_MARKER_SIZE;
+const SCATTER_PICK_RADIUS_PX: f32 = 8.0;
 
 /// Index of the scatter point nearest `cursor` in pixel space within `radius`
 /// pixels, or `None` if none is close enough — the pure core of silx
