@@ -22,7 +22,7 @@ use std::num::NonZeroU64;
 
 use egui_wgpu::wgpu;
 
-use crate::core::colormap::Colormap;
+use crate::core::colormap::{AutoscaleMode, Colormap};
 
 /// How an image's data is resampled to screen pixels (silx image
 /// `interpolation`). [`Nearest`](InterpolationMode::Nearest) is the silx default
@@ -294,15 +294,31 @@ pub struct ImageData {
     pub alpha_map: Option<Vec<f32>>,
 }
 
+/// silx `ImageDataBase._getColormapForRendering`: a copy of an auto
+/// `colormap` pinned to its range over `data`, so the GPU never draws the
+/// `[0, 1]` placeholder an auto colormap carries before it sees data.
+pub(crate) fn colormap_for_rendering(colormap: Colormap, data: &[f32]) -> Colormap {
+    if !colormap.is_autoscale() {
+        return colormap;
+    }
+    let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
+    let mut cm = colormap.resolved(AutoscaleMode::default(), &values);
+    cm.set_vrange(cm.vmin, cm.vmax);
+    cm
+}
+
 impl ImageData {
     /// Build a colormapped scalar image at origin `(0, 0)` with unit scale and
-    /// full opacity. `data` is row-major, length `width * height`.
+    /// full opacity. `data` is row-major, length `width * height`. An auto
+    /// `colormap` is pinned to its range over `data`
+    /// ([`colormap_for_rendering`]).
     pub fn new(width: u32, height: u32, data: Vec<f32>, colormap: Colormap) -> Self {
         assert_eq!(
             data.len(),
             (width as usize) * (height as usize),
             "data length must equal width * height"
         );
+        let colormap = colormap_for_rendering(colormap, &data);
         Self {
             pixels: ImagePixels::Scalar {
                 data,

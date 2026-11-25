@@ -10935,6 +10935,10 @@ impl ImageView {
             None
         };
         let pixels: &[f32] = masked.as_deref().unwrap_or(&self.pixels);
+        // silx `getColormapRange(item)` over `getValueData` (masked pixels are
+        // NaN): the side colorbar and level handles read this range.
+        let values: Vec<f64> = pixels.iter().map(|&v| f64::from(v)).collect();
+        self.colormap = self.colormap.resolved(AutoscaleMode::default(), &values);
 
         let spec = image_view_image_spec(
             self.width,
@@ -12360,7 +12364,8 @@ pub struct ScatterView {
     irregular_grid_mesh: Option<Triangles>,
     /// Colormap that maps the per-point `values` to marker colors, retained so
     /// the side colorbar (silx `ScatterView` `getColorBarWidget`,
-    /// ScatterView.py:83-88) reflects the current value limits. `None` until
+    /// ScatterView.py:83-88) reflects the current value limits. Its auto
+    /// bounds are resolved by [`Self::rebuild_visualization`]. `None` until
     /// [`Self::set_data`] has been called.
     colormap: Option<Colormap>,
     /// Retained `(x, y, values)` of the last [`Self::set_data`], so a
@@ -12763,6 +12768,26 @@ impl ScatterView {
         // rebuild, set only by the IrregularGrid arm below.
         self.irregular_grid_mesh = None;
 
+        let grid = match self.visualization {
+            ScatterVisualization::RegularGrid | ScatterVisualization::BinnedStatistic => {
+                scatter_grid_image(self.visualization, &x, &y, &values, self.grid_resolution)
+            }
+            _ => None,
+        };
+        // silx `_updateColormappedData`: the range comes from the binned
+        // statistic in BINNED_STATISTIC mode, from the values otherwise.
+        let colormapped: &[f64] = match (&grid, self.visualization) {
+            (Some(g), ScatterVisualization::BinnedStatistic) => &g.data,
+            (None, ScatterVisualization::BinnedStatistic) => &[],
+            _ => &values,
+        };
+        let resolved = colormap.resolved(AutoscaleMode::default(), colormapped);
+        // silx `_getColormapForRendering`: draw with a pinned copy, so the grid
+        // image is not re-ranged over its own (f32, NaN-padded) pixels.
+        let mut colormap = resolved.clone();
+        colormap.set_vrange(colormap.vmin, colormap.vmax);
+        self.colormap = Some(resolved);
+
         match self.visualization {
             ScatterVisualization::Points => {
                 // Drop any grid image / triangle surface so neither shadows the
@@ -12884,7 +12909,7 @@ impl ScatterView {
                 self.inner.set_item_legend(h, "scatter irregular grid");
                 self.irregular_grid_mesh = Some(tri);
             }
-            mode => {
+            ScatterVisualization::RegularGrid | ScatterVisualization::BinnedStatistic => {
                 // Drop the marker cloud / triangle surface so neither shadows
                 // the grid image (single owner: only the active arm keeps its
                 // handle).
@@ -12894,8 +12919,7 @@ impl ScatterView {
                 if let Some(h) = self.triangles_handle.take() {
                     self.inner.remove(h);
                 }
-                let Some(grid) = scatter_grid_image(mode, &x, &y, &values, self.grid_resolution)
-                else {
+                let Some(grid) = grid else {
                     // No grid (un-triangulable / no guess / empty): clear any
                     // stale image so nothing is shown for this mode.
                     if let Some(h) = self.grid_handle.take() {

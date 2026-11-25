@@ -24,6 +24,7 @@ use crate::core::triangles::Triangles;
 use crate::render::gpu_curve::{CurveData, CurvePipeline, GpuCurve, gpu_color};
 use crate::render::gpu_image::{
     AggregationMode, GpuImage, ImageData, ImagePipeline, ImagePixels, aggregate_blocks,
+    colormap_for_rendering,
 };
 
 const OVERLAY_PICK_TOLERANCE_PX: f32 = 5.0;
@@ -939,6 +940,9 @@ fn image_data_from_spec(spec: ImageSpec<'_>) -> ImageData {
             data,
             colormap,
         } => {
+            // silx resolves the range over the item's full data, not the
+            // aggregated level of detail.
+            let colormap = colormap_for_rendering(*colormap, data);
             let (bx, by) = spec.aggregation_block;
             let (agg_data, agg_w, agg_h) =
                 aggregate_blocks(data, width, height, bx, by, spec.aggregation);
@@ -960,7 +964,7 @@ fn image_data_from_spec(spec: ImageSpec<'_>) -> ImageData {
                     am.to_vec()
                 }
             });
-            let mut img = ImageData::new(agg_w, agg_h, agg_data, *colormap);
+            let mut img = ImageData::new(agg_w, agg_h, agg_data, colormap);
             img.alpha_map = alpha_map;
             img
         }

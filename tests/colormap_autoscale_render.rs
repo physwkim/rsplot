@@ -1,0 +1,157 @@
+//! Headless readback: an autoscale colormap (`Colormap::autoscale`, silx
+//! `Colormap(name)` with `vmin = vmax = None`) maps a 2D item's own data range
+//! onto the full LUT. Data in `[10, 20]` must render its minimum dark and its
+//! maximum bright through the gray LUT, not saturate against the `[0, 1]`
+//! placeholder the colormap carries before it sees data. Needs a GPU (real or
+//! software).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui::{self, Pos2};
+use rsplot::egui_wgpu::{RenderState, RendererOptions};
+use rsplot::{
+    Colormap, ColormapName, ImageView, PlotWidget, ScatterView, ScatterVisualization, YAxis,
+};
+
+const W: usize = 400;
+const H: usize = 300;
+
+/// A widget drawn by [`render_gray`]: a bare plot or a `ScatterView`.
+trait Shown: 'static {
+    fn plot(&mut self) -> &mut PlotWidget;
+    fn draw(&mut self, ui: &mut egui::Ui);
+}
+
+impl Shown for PlotWidget {
+    fn plot(&mut self) -> &mut PlotWidget {
+        self
+    }
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        self.show(ui);
+    }
+}
+
+impl Shown for ScatterView {
+    fn plot(&mut self) -> &mut PlotWidget {
+        self
+    }
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        self.show(ui);
+    }
+}
+
+/// Render `item` over the pinned view `[0, 2] x [0, 1]` and return the gray
+/// level (red channel) at each data point of `probes`.
+fn render_gray(rs: RenderState, mut item: impl Shown, probes: &[(f64, f64)]) -> Vec<u8> {
+    let plot = item.plot();
+    plot.set_show_colorbar(false);
+    plot.set_auto_reset_zoom(false);
+    plot.set_graph_x_limits(0.0, 2.0);
+    plot.set_graph_y_limits(0.0, 1.0, YAxis::Left);
+    let app = Rc::new(RefCell::new(item));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| app_ui.borrow_mut().draw(ui));
+    harness.step();
+    harness.step();
+    let image = harness.render().expect("headless wgpu render");
+    let raw = image.as_raw();
+    probes
+        .iter()
+        .map(|&(x, y)| {
+            let p: Pos2 = app
+                .borrow_mut()
+                .plot()
+                .data_to_pixel(x, y, YAxis::Left)
+                .expect("display transform cached after render");
+            let (px, py) = (p.x.round() as usize, p.y.round() as usize);
+            raw[(py * W + px) * 4]
+        })
+        .collect()
+}
+
+fn new_render_state() -> RenderState {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    rs
+}
+
+#[test]
+fn autoscale_image_spans_its_data_range() {
+    let rs = new_render_state();
+    let mut plot = PlotWidget::new(&rs, 0);
+    // Two pixels, 10 and 20, covering x in [0, 1] and [1, 2].
+    plot.add_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray));
+    let gray = render_gray(rs, plot, &[(0.5, 0.5), (1.5, 0.5)]);
+    assert!(
+        gray[0] < 30,
+        "data minimum must map to the dark end, got {gray:?}"
+    );
+    assert!(
+        gray[1] > 225,
+        "data maximum must map to the bright end, got {gray:?}"
+    );
+}
+
+#[test]
+fn explicit_levels_on_an_autoscale_image_are_kept() {
+    // silx `setVRange`: levels set on an auto image pin it, so drawing must
+    // not re-autoscale them. Levels (0, 40) put 10 and 20 at gray 64 and 128.
+    let rs = new_render_state();
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.add_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray));
+    assert!(plot.set_active_image_levels(0.0, 40.0));
+    let gray = render_gray(rs, plot, &[(0.5, 0.5), (1.5, 0.5)]);
+    assert!(
+        gray[0].abs_diff(64) <= 4 && gray[1].abs_diff(128) <= 4,
+        "levels (0, 40) must hold, got {gray:?}"
+    );
+}
+
+#[test]
+fn image_view_colorbar_shows_the_autoscaled_range() {
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
+        .expect("image data");
+    let bar = view.colorbar();
+    assert_eq!((bar.colormap.vmin, bar.colormap.vmax), (10.0, 20.0));
+}
+
+#[test]
+fn autoscale_scatter_points_span_their_value_range() {
+    let rs = new_render_state();
+    let mut scatter = ScatterView::new(&rs, 0);
+    scatter.set_y_inverted(false);
+    scatter.set_keep_data_aspect_ratio(false);
+    scatter
+        .set_data(
+            &[0.5, 1.5],
+            &[0.5, 0.5],
+            &[10.0, 20.0],
+            Colormap::autoscale(ColormapName::Gray),
+        )
+        .expect("scatter data");
+    scatter.set_visualization(ScatterVisualization::Points);
+    let bar = scatter.colorbar().expect("colorbar after set_data");
+    assert_eq!(
+        (bar.colormap.vmin, bar.colormap.vmax),
+        (10.0, 20.0),
+        "the colorbar shows the autoscaled range"
+    );
+    let gray = render_gray(rs, scatter, &[(0.5, 0.5), (1.5, 0.5)]);
+    assert!(
+        gray[0] < 30,
+        "value minimum must map to the dark end, got {gray:?}"
+    );
+    assert!(
+        gray[1] > 225,
+        "value maximum must map to the bright end, got {gray:?}"
+    );
+}
