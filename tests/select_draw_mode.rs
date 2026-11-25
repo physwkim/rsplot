@@ -1,0 +1,97 @@
+//! silx `setInteractiveMode('select-draw')`: draw on empty space, while a press
+//! on a draggable item goes to the item.
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui::{self, Pos2};
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{
+    Colormap, ColormapName, DrawMode, ImageSpec, PlotEvent, PlotInteractionMode, PlotWidget, YAxis,
+};
+
+fn frame(ctx: &egui::Context, plot: &mut PlotWidget, time: f64, events: Vec<egui::Event>) {
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            Pos2::ZERO,
+            egui::vec2(300.0, 300.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    raw.time = Some(time);
+    let mut out = ctx.run_ui(raw, |ui| {
+        plot.show(ui);
+    });
+    out.textures_delta.clear();
+}
+
+fn button(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    }
+}
+
+/// Drag from data `from` to `to`; returns (draw finished, image origin).
+fn drag(from: (f64, f64), to: (f64, f64)) -> (bool, (f64, f64)) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    let pixels = vec![1.0f32; 100];
+    let h = plot.add_image_spec(ImageSpec::scalar(
+        10,
+        10,
+        &pixels,
+        Colormap::new(ColormapName::Gray, 0.0, 1.0),
+    ));
+    plot.set_item_draggable(h, true);
+    plot.set_graph_x_limits(-5.0, 15.0);
+    plot.set_graph_y_limits(-5.0, 15.0, YAxis::Left);
+    plot.set_select_draw_mode(Some(DrawMode::Rectangle));
+    assert_eq!(plot.select_draw_mode(), Some(DrawMode::Rectangle));
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut plot, 0.0, vec![]);
+    frame(&ctx, &mut plot, 0.05, vec![]);
+    let a = plot.data_to_pixel(from.0, from.1, YAxis::Left).unwrap();
+    let b = plot.data_to_pixel(to.0, to.1, YAxis::Left).unwrap();
+    let mid = a + (b - a) * 0.5;
+    plot.drain_events();
+    frame(&ctx, &mut plot, 0.10, vec![egui::Event::PointerMoved(a)]);
+    frame(&ctx, &mut plot, 0.12, vec![button(a, true)]);
+    frame(&ctx, &mut plot, 0.14, vec![egui::Event::PointerMoved(mid)]);
+    frame(&ctx, &mut plot, 0.16, vec![egui::Event::PointerMoved(b)]);
+    frame(&ctx, &mut plot, 0.18, vec![button(b, false)]);
+    let finished = plot
+        .drain_events()
+        .iter()
+        .any(|e| matches!(e, PlotEvent::DrawingFinished { .. }));
+    (finished, plot.image_origin(h).unwrap())
+}
+
+#[test]
+fn a_drag_over_empty_space_draws() {
+    let (finished, origin) = drag((-4.0, -4.0), (-2.0, -3.0));
+    assert!(finished);
+    assert_eq!(origin, (0.0, 0.0));
+}
+
+#[test]
+fn a_drag_over_a_draggable_image_moves_it_instead() {
+    let (finished, origin) = drag((5.0, 5.0), (7.0, 6.0));
+    assert!(!finished);
+    assert!(
+        (origin.0 - 2.0).abs() < 0.2 && (origin.1 - 1.0).abs() < 0.2,
+        "{origin:?}"
+    );
+}
+
+#[test]
+fn setting_an_interaction_mode_leaves_select_draw() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.set_select_draw_mode(Some(DrawMode::Rectangle));
+    plot.set_interaction_mode(PlotInteractionMode::Pan);
+    assert_eq!(plot.select_draw_mode(), None);
+}

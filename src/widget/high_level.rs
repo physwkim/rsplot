@@ -3796,6 +3796,10 @@ pub struct PlotWidget {
     /// (`RulerToolButton::distance_text`), recomputed live in [`show`](Self::show)
     /// as the line is (re)drawn.
     ruler_active: bool,
+    /// Armed `select-draw` interaction (silx `DrawSelectMode`): draws on empty
+    /// space while items keep their own press. `None` means
+    /// [`Self::interaction_mode`] applies.
+    select_draw: Option<crate::widget::interaction::DrawState>,
     /// Cursor shown over the plot (silx `getGraphCursorShape`).
     graph_cursor_shape: Option<crate::CursorShape>,
     /// Index of the live ruler line ROI in [`Plot::rois`], or `None` (no ruler
@@ -3868,6 +3872,7 @@ impl PlotWidget {
             rename_state: None,
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
             ruler_active: false,
+            select_draw: None,
             graph_cursor_shape: None,
             ruler_roi: None,
             ruler_prev_mode: None,
@@ -3931,8 +3936,19 @@ impl PlotWidget {
         if let Some(ext) = menu_ext {
             view = view.with_context_menu(ext);
         }
-        let response =
-            view.show_with_interaction(ui, self.backend.plot_mut(), self.interaction_mode);
+        let response = match self.select_draw.take() {
+            Some(mut draw) => {
+                let drawn = view.with_select_draw().show_with_draw(
+                    ui,
+                    self.backend.plot_mut(),
+                    &mut draw,
+                    crate::widget::interaction::SelectionStyle::default(),
+                );
+                self.select_draw = Some(draw);
+                drawn.plot
+            }
+            None => view.show_with_interaction(ui, self.backend.plot_mut(), self.interaction_mode),
+        };
         self.backend
             .set_plot_bounds_in_pixels(response.transform.area);
         if let Some(step) = response.item_drag {
@@ -4108,6 +4124,21 @@ impl PlotWidget {
             self.backend.plot_mut().clear_limits_history();
         }
         self.interaction_mode = mode;
+        self.select_draw = None;
+    }
+
+    /// Arm (`Some`) or leave (`None`) the silx `select-draw` interactive mode:
+    /// the primary drag draws a `mode` shape on empty space, while a press on a
+    /// draggable marker, ROI handle or selectable / draggable item goes to that
+    /// item. Progress and completion arrive as [`PlotEvent::DrawingProgress`] and
+    /// [`PlotEvent::DrawingFinished`]. [`Self::set_interaction_mode`] leaves it.
+    pub fn set_select_draw_mode(&mut self, mode: Option<DrawMode>) {
+        self.select_draw = mode.map(crate::widget::interaction::DrawState::new);
+    }
+
+    /// The armed `select-draw` shape, if any.
+    pub fn select_draw_mode(&self) -> Option<DrawMode> {
+        self.select_draw.as_ref().map(|d| d.mode())
     }
 
     /// Set the cursor shown over the plot (silx `setGraphCursorShape`); `None`
