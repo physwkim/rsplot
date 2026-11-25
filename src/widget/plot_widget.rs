@@ -786,7 +786,19 @@ pub(crate) fn preview_outline_shapes(path: &[Pos2], color: egui::Color32) -> Vec
     let (dashes, gaps, offset) = crate::core::items::LineStyle::Dashed
         .painter_dashes(width)
         .expect("Dashed is a dashed style");
-    egui::Shape::dashed_line_with_offset(path, stroke, &dashes, &gaps, offset)
+    // silx fills the gaps with white on a dark colour, black on a light one
+    // (`PlotInteraction.py:114-128`, `colors.greyed`), under the dashes.
+    let [r, g, b, _] = color.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+    let gap = if 0.21 * r + 0.72 * g + 0.07 * b < 0.5 {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::BLACK
+    };
+    let mut shapes = vec![egui::Shape::line(path.to_vec(), Stroke::new(width, gap))];
+    shapes.extend(egui::Shape::dashed_line_with_offset(
+        path, stroke, &dashes, &gaps, offset,
+    ));
+    shapes
 }
 
 /// Paint silx's polygon "first_point" close target: an unfilled dashed box of
@@ -1680,10 +1692,25 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: Option<(f64, f64)
 #[cfg(test)]
 mod tests {
     #[test]
+    fn preview_outline_gap_is_white_on_dark_and_black_on_light() {
+        let path = [egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0)];
+        let gap_of = |c| match &super::preview_outline_shapes(&path, c)[0] {
+            egui::Shape::Path(p) => match &p.stroke.color {
+                egui::epaint::ColorMode::Solid(c) => *c,
+                m => panic!("{m:?}"),
+            },
+            s => panic!("{s:?}"),
+        };
+        assert_eq!(gap_of(egui::Color32::RED), egui::Color32::WHITE);
+        assert_eq!(gap_of(egui::Color32::YELLOW), egui::Color32::BLACK);
+    }
+
+    #[test]
     fn preview_outline_is_silx_dashed_at_one_point_width() {
         use crate::core::items::points_to_px;
         let path = [egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0)];
         let shapes = super::preview_outline_shapes(&path, egui::Color32::RED);
+        let shapes = &shapes[1..]; // [0] is the gap-colour underlay
         let u = points_to_px(1.0);
         let egui::Shape::LineSegment { points, stroke } = &shapes[0] else {
             panic!("first dash: {:?}", shapes[0]);
