@@ -6168,6 +6168,16 @@ impl PlotWidget {
         self.set_active_slot(ActiveKind::Curve, item)
     }
 
+    /// The active scatter (silx `getActiveScatter`).
+    pub fn active_scatter(&self) -> Option<ItemHandle> {
+        self.active.scatter
+    }
+
+    /// Make a scatter the active one, or none (silx `setActiveScatter`).
+    pub fn set_active_scatter(&mut self, item: Option<ItemHandle>) -> bool {
+        self.set_active_slot(ActiveKind::Scatter, item)
+    }
+
     /// The active image (silx `getActiveImage`).
     pub fn active_image(&self) -> Option<ItemHandle> {
         self.active.image

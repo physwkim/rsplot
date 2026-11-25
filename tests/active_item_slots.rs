@@ -122,3 +122,18 @@ fn removing_the_active_item_clears_its_slot() {
     assert_eq!(p.active_curve(), None);
     assert_eq!(p.active_image(), Some(i));
 }
+
+#[test]
+fn scatter_slot_follows_silx_rules_and_is_public() {
+    let mut p = plot();
+    let s1 = p.add_scatter(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
+    assert_eq!(p.active_scatter(), Some(s1), "the only visible scatter");
+    let s2 = p.add_scatter(&[0.0, 1.0], &[1.0, 0.0], Color32::BLUE);
+    assert_eq!(p.active_scatter(), Some(s1));
+    assert!(p.set_active_scatter(Some(s2)));
+    assert_eq!(p.active_scatter(), Some(s2));
+    let c = curve(&mut p);
+    assert!(!p.set_active_scatter(Some(c)), "a curve is not a scatter");
+    assert!(p.set_active_scatter(None));
+    assert_eq!(p.active_scatter(), None);
+}
