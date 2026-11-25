@@ -357,14 +357,11 @@ impl ProfileRoi {
             _ => return None,
         };
         let frame = |k: usize| {
-            let (width, height, data) = stack_frame(&item.data, item.shape, item.perspective, k)?;
-            Some(ImageItem {
-                width,
-                height,
-                data,
-                origin: item.origin,
-                scale: item.scale,
-            })
+            StackItem {
+                index: k,
+                ..item.clone()
+            }
+            .current_frame()
         };
         if self.params.profile_type == StackProfileDimension::OneD {
             let as_image = ProfileRoi {
@@ -552,6 +549,29 @@ pub enum ProfileItem {
     Stack(StackItem),
 }
 
+fn is_stack_kind(kind: ProfileRoiKind) -> bool {
+    use ProfileRoiKind::*;
+    matches!(kind, StackHLine | StackVLine | StackLine)
+}
+
+impl StackItem {
+    /// The displayed frame as an image (silx `ImageStack.getData`).
+    fn current_frame(&self) -> Option<ImageItem> {
+        self.frame_image(self.index)
+    }
+
+    fn frame_image(&self, index: usize) -> Option<ImageItem> {
+        let (width, height, data) = stack_frame(&self.data, self.shape, self.perspective, index)?;
+        Some(ImageItem {
+            width,
+            height,
+            data,
+            origin: self.origin,
+            scale: self.scale,
+        })
+    }
+}
+
 impl ProfileRoiKind {
     fn accepts(self, item: &ProfileItem) -> bool {
         use ProfileRoiKind::*;
@@ -559,7 +579,7 @@ impl ProfileRoiKind {
             (self, item),
             (
                 ImageHLine | ImageVLine | ImageLine | ImageDirectedLine,
-                ProfileItem::Image(_)
+                ProfileItem::Image(_) | ProfileItem::Stack(_)
             ) | (
                 ScatterHLine | ScatterVLine | ScatterLine | ScatterSliceH | ScatterSliceV,
                 ProfileItem::Scatter(_)
@@ -1016,6 +1036,9 @@ impl ProfileManager {
                 };
                 let data = match item {
                     ProfileItem::Image(i) => roi.compute_image(i, &self.labels),
+                    ProfileItem::Stack(s) if !is_stack_kind(kind) => s
+                        .current_frame()
+                        .and_then(|i| roi.compute_image(&i, &self.labels)),
                     ProfileItem::Scatter(s) => roi.compute_scatter(s, &self.labels, &self.limits),
                     ProfileItem::Stack(s) => roi.compute_stack(s, &self.labels),
                 };
@@ -2113,6 +2136,27 @@ mod tests {
         assert_eq!(wanted_windows(&m).get(&id), Some(&WindowKind::Curve));
         m.set_item(None);
         assert!(wanted_windows(&m).is_empty());
+    }
+
+    #[test]
+    fn image_rois_profile_the_current_frame_of_a_stack_and_stack_rois_reject_an_image() {
+        // silx: `ImageStack` is an `ImageBase`, so the image ROIs accept it;
+        // the stack ROIs need an `ImageStack`.
+        let mut m = ProfileManager::new();
+        m.set_plot(labels(), plot_limits());
+        m.set_item(Some(ProfileItem::Stack(stack())));
+        let id = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        assert!(!m.is_incompatible(id));
+        check(m.profile(id).cloned(), &STK_H_1D);
+        m.set_item(Some(ProfileItem::Image(image())));
+        let st = m.add_roi(
+            ManagedKind::Roi(StackHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        assert!(m.is_incompatible(st) && m.profile(st).is_none());
     }
 
     #[test]
