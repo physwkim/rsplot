@@ -7688,6 +7688,12 @@ impl PlotWidget {
         self.backend.plot().crosshair
     }
 
+    /// Show the cursor's data coordinates in a box beside the crosshair (off by
+    /// default; silx draws none).
+    pub fn set_graph_cursor_readout(&mut self, on: bool) {
+        self.backend.plot_mut().crosshair_readout = on;
+    }
+
     pub fn data_to_pixel(&self, x: f64, y: f64, axis: YAxis) -> Option<egui::Pos2> {
         self.backend.data_to_pixel(x, y, axis)
     }

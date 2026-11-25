@@ -2004,25 +2004,39 @@ fn crosshair_label(
     format!("{}, {}", x_str, format_coord(y, y_range.0, y_range.1))
 }
 
-/// Draw a crosshair through `pos` (clipped to the data area) and a readout box
-/// with the data coordinates under the pointer (`doc/design.md` §13 C1). `pos`
-/// is expected to lie within `t.area`. The X coordinate is formatted per
-/// `x_tick_mode` (numeric, or wall-clock time of `x + x_time_offset` in
-/// `x_time_zone` under [`TickMode::TimeSeries`]) so the readout agrees with the X
-/// tick labels.
+/// How the crosshair readout formats the X coordinate: per `x_tick_mode`
+/// (numeric, or wall-clock time of `x + x_time_offset` in `x_time_zone` under
+/// [`TickMode::TimeSeries`]) so it agrees with the X tick labels.
+#[derive(Clone, Copy)]
+pub struct CrosshairReadout {
+    pub x_tick_mode: TickMode,
+    pub x_time_offset: f64,
+    pub x_time_zone: TimeZone,
+}
+
+/// Draw a crosshair through `pos` (clipped to the data area) and, when
+/// `readout` is `Some`, a box with the data coordinates under the pointer
+/// (`doc/design.md` §13 C1; silx draws no such box). `pos` is expected to lie
+/// within `t.area`.
 pub fn draw_crosshair(
     painter: &Painter,
     t: &Transform,
     pos: Pos2,
     style: &Style,
-    x_tick_mode: TickMode,
-    x_time_offset: f64,
-    x_time_zone: TimeZone,
+    readout: Option<CrosshairReadout>,
 ) {
     let area = t.area;
     let line = Stroke::new(1.0_f32, style.axis);
     painter.vline(pos.x, area.y_range(), line);
     painter.hline(area.x_range(), pos.y, line);
+    let Some(CrosshairReadout {
+        x_tick_mode,
+        x_time_offset,
+        x_time_zone,
+    }) = readout
+    else {
+        return;
+    };
 
     let (x, y) = t.pixel_to_data(pos);
     let label = crosshair_label(
@@ -2181,6 +2195,42 @@ mod tests {
             out.shapes.len()
         };
         assert_eq!(grid_lines_at(1.0), grid_lines_at(2.0));
+    }
+
+    /// silx draws no coordinate readout beside the crosshair (BackendOpenGL
+    /// `_renderOverlayGL` draws only the two lines), so the readout box is opt-in.
+    #[test]
+    fn crosshair_readout_is_drawn_only_when_requested() {
+        let texts_with = |readout: bool| {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0)),
+                );
+                draw_crosshair(
+                    ui.painter(),
+                    &t,
+                    pos2(200.0, 100.0),
+                    &Style::from_visuals(&egui::Visuals::dark()),
+                    readout.then_some(CrosshairReadout {
+                        x_tick_mode: TickMode::Numeric,
+                        x_time_offset: 0.0,
+                        x_time_zone: TimeZone::Utc,
+                    }),
+                );
+            });
+            out.shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::epaint::Shape::Text(_)))
+                .count()
+        };
+        assert_eq!(texts_with(false), 0);
+        assert_eq!(texts_with(true), 1);
+        assert!(!crate::core::plot::Plot::new(0).crosshair_readout);
     }
 
     #[test]

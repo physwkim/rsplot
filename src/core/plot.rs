@@ -400,6 +400,9 @@ pub struct Plot {
     /// Draw a crosshair + coordinate readout following the pointer when it is
     /// over the data area (silx `setGraphCursor`, `doc/design.md` §13 C1).
     pub crosshair: bool,
+    /// Also draw the cursor's data coordinates in a box beside the crosshair.
+    /// Off by default: silx draws only the two lines.
+    pub crosshair_readout: bool,
     /// Regions of interest drawn over the data area with draggable edge
     /// handles, each carrying its own appearance (color, name, selection,
     /// line width/style, fill — silx `RegionOfInterest`). Dragging an edge
@@ -593,6 +596,7 @@ impl Plot {
             y2: None,
             extra: Vec::new(),
             crosshair: false,
+            crosshair_readout: false,
             rois: Vec::new(),
             roi_color: DEFAULT_ROI_COLOR,
             current_roi: None,

@@ -587,9 +587,11 @@ impl<'a> PlotView<'a> {
                 &transform,
                 p,
                 &style,
-                plot.x_tick_mode(),
-                plot.x_time_offset(),
-                plot.x_time_zone(),
+                plot.crosshair_readout.then(|| chrome::CrosshairReadout {
+                    x_tick_mode: plot.x_tick_mode(),
+                    x_time_offset: plot.x_time_offset(),
+                    x_time_zone: plot.x_time_zone(),
+                }),
             );
         }
 
