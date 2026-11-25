@@ -331,6 +331,7 @@ impl<'a> PlotView<'a> {
             item_hit: self.item_hit,
         };
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        cancel_on_mode_change(&response, interaction_mode);
 
         // Chrome gutters depend only on which axes/colorbar/labels show, not on
         // limits.
@@ -990,6 +991,25 @@ impl GestureFrame {
             .iter()
             .any(|e| matches!(e, interaction::GestureEvent::BeginDrag { .. }))
     }
+}
+
+/// silx `setInteractiveMode` cancels the old handler: when the mode differs from
+/// the previous frame's, drop every in-progress gesture of this plot (marker /
+/// ROI / box-zoom drags, the `RoiCreate` draw, the click-or-drag machine).
+fn cancel_on_mode_change(response: &egui::Response, mode: PlotInteractionMode) {
+    let id = response.id;
+    let mode_key = id.with("last-mode");
+    response.ctx.data_mut(|d| {
+        let previous = d.get_temp::<PlotInteractionMode>(mode_key);
+        d.insert_temp(mode_key, mode);
+        if previous.is_some_and(|p| p != mode) {
+            d.remove::<MarkerDrag>(id.with("marker-drag"));
+            d.remove::<RoiDrag>(id.with("roi-drag"));
+            d.remove::<Pos2>(id);
+            d.remove::<interaction::DrawState>(id.with("roi-draw"));
+            d.remove::<GestureMemory>(id.with("gesture"));
+        }
+    });
 }
 
 /// Advance the plot's [`interaction::ClickOrDrag`] with this pass's raw pointer
@@ -2826,6 +2846,51 @@ mod tests {
         ));
         // ...but no longer reverts the view to the first-shown limits.
         assert_eq!(plot.limits, (5.0, 15.0, 5.0, 15.0));
+    }
+
+    #[test]
+    fn mode_change_cancels_the_drag_in_progress() {
+        // silx setInteractiveMode -> eventHandler.cancel(): the old mode's drag
+        // ends silently, and the held button does not start another in the new.
+        use crate::core::marker::Marker;
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let screen = egui::vec2(200.0, 200.0);
+        let (r0, area) = run_mode_frame(
+            &ctx,
+            &mut plot,
+            PlotInteractionMode::Select,
+            screen_input(screen),
+        );
+        let c = area.center();
+        let (mx, my) = r0.transform.pixel_to_data(c);
+        let mut marker = Marker::point(mx, my);
+        marker.is_draggable = true;
+        plot.add_marker(marker);
+        plot.marker_handles.push(42);
+        let _ = run_mode_frame(
+            &ctx,
+            &mut plot,
+            PlotInteractionMode::Select,
+            press_at(screen, c),
+        );
+        let (r1, _) = run_mode_frame(
+            &ctx,
+            &mut plot,
+            PlotInteractionMode::Select,
+            move_to(screen, c + egui::vec2(12.0, 0.0)),
+        );
+        assert_eq!(r1.marker_drag_started, Some(42));
+        let limits = plot.limits;
+        let (r2, _) = run_mode_frame(
+            &ctx,
+            &mut plot,
+            PlotInteractionMode::Pan,
+            move_to(screen, c + egui::vec2(30.0, 0.0)),
+        );
+        assert_eq!(r2.marker_moved, None, "the marker drag was cancelled");
+        assert_eq!(plot.limits, limits, "the held button does not pan");
     }
 
     #[test]
