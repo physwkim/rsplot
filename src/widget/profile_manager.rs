@@ -8,14 +8,20 @@
 //! `free_line_profile`, `line_profile_band`, ...); this module adds silx's
 //! origin/scale handling, titles and labels around them.
 
+use egui_wgpu::RenderState;
+
+use crate::core::colormap::Colormap;
+use crate::core::plot::PlotId;
 use crate::core::scatter_viz::{GridMajorOrder, RegularGrid, scatter_line_profile};
 use crate::widget::high_level::{
-    ProfileMethod, StackPerspective, StackProfileDimension, aligned_profile_values,
+    ProfileMethod, StackPerspective, StackProfile, StackProfileDimension, aligned_profile_values,
     free_line_profile, line_profile_band, stack_frame,
 };
 use crate::widget::profile_window::{
-    aligned_band, format_g, line_profile_desc_in, line_title_template, method_label, relabel,
+    ProfileLabels, ProfileWindow, aligned_band, format_g, line_profile_desc_in,
+    line_title_template, method_label, relabel,
 };
+use crate::widget::stack_profile_window::StackProfileWindow;
 
 /// The kind of a profile ROI (silx `rois.Profile*ROI` classes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1025,6 +1031,184 @@ impl ProfileManager {
     }
 }
 
+/// What a ROI's profile window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowKind {
+    /// A curve (silx `Plot1D` of `ProfileWindow`).
+    Curve,
+    /// An image (silx `Plot2D`, a stack ROI with profile type "2D").
+    Image,
+}
+
+/// The windows the manager's ROIs call for: one per ROI that has a profile,
+/// an image window for 2D profiles (silx `ProfileWindow.prepareWidget`).
+pub fn wanted_windows(
+    manager: &ProfileManager,
+) -> std::collections::BTreeMap<ProfileRoiId, WindowKind> {
+    manager
+        .rois()
+        .into_iter()
+        .filter_map(|id| {
+            let kind = match manager.profile(id)? {
+                ProfileData::Curve(_) => WindowKind::Curve,
+                ProfileData::Image(_) => WindowKind::Image,
+            };
+            Some((id, kind))
+        })
+        .collect()
+}
+
+enum RoiWindow {
+    Curve(Box<ProfileWindow>),
+    Image(Box<StackProfileWindow>),
+}
+
+impl RoiWindow {
+    fn kind(&self) -> WindowKind {
+        match self {
+            RoiWindow::Curve(_) => WindowKind::Curve,
+            RoiWindow::Image(_) => WindowKind::Image,
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        match self {
+            RoiWindow::Curve(w) => w.is_open(),
+            RoiWindow::Image(w) => w.is_open(),
+        }
+    }
+}
+
+/// One profile window per ROI of a [`ProfileManager`] (silx
+/// `ProfileManager._profileWindow` per ROI, `initProfileWindow`).
+pub struct ProfileWindows {
+    windows: std::collections::BTreeMap<ProfileRoiId, RoiWindow>,
+    /// Position of the last closed curve window, reused by the next one.
+    previous_position: Option<egui::Pos2>,
+    next_plot_id: PlotId,
+}
+
+impl ProfileWindows {
+    /// Windows whose plots take ids from `first_plot_id` upward.
+    pub fn new(first_plot_id: PlotId) -> Self {
+        Self {
+            windows: Default::default(),
+            previous_position: None,
+            next_plot_id: first_plot_id,
+        }
+    }
+
+    /// Open, update and close windows to match the manager's profiles.
+    /// `colormap` colours 2D profiles (silx `ImageProfileData.colormap`).
+    pub fn sync(
+        &mut self,
+        manager: &ProfileManager,
+        render_state: &RenderState,
+        colormap: &Colormap,
+    ) {
+        let wanted = wanted_windows(manager);
+        let stale: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|(id, w)| wanted.get(id) != Some(&w.kind()))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            self.close(id);
+        }
+        for (id, kind) in wanted {
+            if !self.windows.contains_key(&id) {
+                let plot_id = self.next_plot_id;
+                self.next_plot_id += 1;
+                let window = match kind {
+                    WindowKind::Curve => {
+                        let mut w = ProfileWindow::new(render_state, plot_id);
+                        w.set_remembered_position(self.previous_position);
+                        w.set_options_shown(false);
+                        w.set_open(true);
+                        RoiWindow::Curve(Box::new(w))
+                    }
+                    WindowKind::Image => {
+                        let mut w = StackProfileWindow::new(render_state, plot_id);
+                        w.set_open(true);
+                        RoiWindow::Image(Box::new(w))
+                    }
+                };
+                self.windows.insert(id, window);
+            }
+            let color = manager
+                .color(id)
+                .map_or(egui::Color32::WHITE, |[r, g, b, a]| {
+                    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+                });
+            match (self.windows.get_mut(&id), manager.profile(id)) {
+                (Some(RoiWindow::Curve(w)), Some(ProfileData::Curve(c))) => w.set_profile_curve(
+                    "profile",
+                    color,
+                    c.coords.clone(),
+                    c.profile.clone(),
+                    &ProfileLabels {
+                        title: c.title.clone(),
+                        x_label: c.x_label.clone(),
+                        y_label: c.y_label.clone(),
+                    },
+                ),
+                (Some(RoiWindow::Image(w)), Some(ProfileData::Image(i))) => {
+                    w.set_profile(
+                        &StackProfile {
+                            frame_count: i.shape.0,
+                            profile_len: i.shape.1,
+                            values: i.profile.clone(),
+                        },
+                        colormap.clone(),
+                    );
+                    w.plot_mut().set_graph_title(i.title.clone());
+                    w.plot_mut().set_graph_x_label(i.x_label.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn close(&mut self, id: ProfileRoiId) {
+        if let Some(RoiWindow::Curve(w)) = self.windows.remove(&id)
+            && let Some(pos) = w.remembered_position()
+        {
+            self.previous_position = Some(pos);
+        }
+    }
+
+    /// ROIs whose window the user closed; the host removes them from the
+    /// manager (silx removes the ROI with its window).
+    pub fn take_closed(&mut self) -> Vec<ProfileRoiId> {
+        let closed: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|(_, w)| !w.is_open())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &closed {
+            self.close(*id);
+        }
+        closed
+    }
+
+    /// Draw every open window.
+    pub fn show(&mut self, ctx: &egui::Context) {
+        for w in self.windows.values_mut() {
+            match w {
+                RoiWindow::Curve(w) => w.show(ctx),
+                RoiWindow::Image(w) => w.show(ctx),
+            }
+        }
+    }
+
+    /// The ROIs that currently have a window.
+    pub fn rois(&self) -> Vec<ProfileRoiId> {
+        self.windows.keys().copied().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1903,6 +2087,32 @@ mod tests {
             ManagedGeometry::Position(29.0),
         );
         assert_eq!(m.color(b), Some([0, 255, 0, 255]));
+    }
+
+    #[test]
+    fn each_cross_line_and_each_2d_profile_gets_its_own_window() {
+        let mut m = image_manager();
+        let cross = m.add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
+        let [h, v] = m.children(cross)[..] else {
+            panic!("a cross has two lines");
+        };
+        let want = wanted_windows(&m);
+        assert_eq!(
+            want.into_iter().collect::<Vec<_>>(),
+            vec![(h, WindowKind::Curve), (v, WindowKind::Curve)]
+        );
+        m.set_item(Some(ProfileItem::Stack(stack())));
+        m.remove_roi(cross);
+        let id = m.add_roi(
+            ManagedKind::Roi(StackHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        m.set_profile_type(id, StackProfileDimension::TwoD);
+        assert_eq!(wanted_windows(&m).get(&id), Some(&WindowKind::Image));
+        m.set_profile_type(id, StackProfileDimension::OneD);
+        assert_eq!(wanted_windows(&m).get(&id), Some(&WindowKind::Curve));
+        m.set_item(None);
+        assert!(wanted_windows(&m).is_empty());
     }
 
     #[test]

@@ -645,6 +645,18 @@ impl ProfileWindow {
         self.set_open(false);
     }
 
+    /// Where the user last left the window (silx
+    /// `ProfileManager._previousWindowGeometry`).
+    pub fn remembered_position(&self) -> Option<egui::Pos2> {
+        self.remembered_pos
+    }
+
+    /// Reopen at `pos` instead of beside the main window; a manager hands the
+    /// last closed window's position to the next one.
+    pub fn set_remembered_position(&mut self, pos: Option<egui::Pos2>) {
+        self.remembered_pos = pos;
+    }
+
     /// Open or close the window.
     pub fn set_open(&mut self, open: bool) {
         // Closing forgets the current placement so the next open re-runs the
