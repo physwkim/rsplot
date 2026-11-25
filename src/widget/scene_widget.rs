@@ -66,6 +66,16 @@ pub enum FogMode {
     Linear,
 }
 
+/// The viewport lighting, silx `Plot3DWidget.setLightMode`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LightMode {
+    /// Meshes are drawn unlit (silx `None`).
+    None,
+    /// A directional headlight (silx `"directional"`, the default).
+    #[default]
+    Directional,
+}
+
 /// The camera interaction mode, silx `Plot3DWidget.setInteractiveMode`
 /// (`Plot3DWidget.py:177-219`).
 ///
@@ -146,6 +156,7 @@ pub struct SceneWidget {
     /// Phong shininess of the viewport light (silx `viewport.light.shininess`);
     /// 0 (no specular) for plain scenes, 32 in [`crate::ScalarFieldView`].
     light_shininess: f32,
+    light_mode: LightMode,
     /// Whether the corner orientation indicator (disc + RGB axes) is drawn;
     /// on by default, as silx (`Plot3DWidget.py:165`).
     orientation_indicator: bool,
@@ -198,6 +209,7 @@ impl SceneWidget {
             background: DEFAULT_BACKGROUND,
             fog_mode: FogMode::None,
             light_shininess: 0.0,
+            light_mode: LightMode::default(),
             orientation_indicator: true,
             content: Scene3dGeometry::new(),
             interaction_mode: SceneInteractiveMode::default(),
@@ -290,6 +302,16 @@ impl SceneWidget {
         self.fog_mode
     }
 
+    /// Set the lighting mode (silx `Plot3DWidget.setLightMode`).
+    pub fn set_light_mode(&mut self, mode: LightMode) {
+        self.light_mode = mode;
+    }
+
+    /// The lighting mode (silx `Plot3DWidget.getLightMode`).
+    pub fn light_mode(&self) -> LightMode {
+        self.light_mode
+    }
+
     /// Set the Phong shininess of the viewport's directional light; `0`
     /// disables the specular term (the silx `DirectionalLight` default,
     /// `function.py:296-300`). `ScalarFieldView` sets 32
@@ -311,6 +333,7 @@ impl SceneWidget {
             fog: (self.fog_mode == FogMode::Linear)
                 .then(|| Scene3dFog::linear(&self.camera, self.bounds, self.background)),
             shininess: self.light_shininess,
+            lighting: self.light_mode == LightMode::Directional,
         }
     }
 
@@ -896,6 +919,21 @@ const VIEWPOINT_PRESETS: [(CameraFace, &str, &str); 7] = [
     (CameraFace::Left, "Left", "View along the +X axis"),
     (CameraFace::Side, "Side", "Side view"),
 ];
+
+/// Rotate / Pan mode buttons — silx `InteractiveModeToolBar`'s
+/// `RotateArcballAction` and `PanAction`. Returns `true` when the mode changed.
+pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
+    let before = scene.interactive_mode();
+    let mut mode = before;
+    ui.selectable_value(&mut mode, SceneInteractiveMode::Rotate, "Rotate")
+        .on_hover_text("Rotate the viewpoint. Press Ctrl to pan.");
+    ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
+        .on_hover_text("Pan the viewpoint. Press Ctrl to rotate.");
+    if mode != before {
+        scene.set_interactive_mode(mode);
+    }
+    mode != before
+}
 
 /// Draw a viewpoint drop-down menu button (port of silx
 /// `tools.ViewpointTools.ViewpointToolButton`): a `View` button whose menu sets

@@ -295,8 +295,9 @@ struct Scene3dMeshParams {
     normal_mat: [[f32; 4]; 4],
     fog_info: [f32; 4],
     fog_color: [f32; 4],
-    /// `(shininess, 0, 0, 0)` — 0 disables the specular term, the silx
-    /// `DirectionalLight` default (function.py:296-300).
+    /// `(shininess, on, 0, 0)` — shininess 0 disables the specular term, the
+    /// silx `DirectionalLight` default (function.py:296-300); `on` 0 returns
+    /// the colour unlit (`fragmentShaderFunctionNoop`).
     light: [f32; 4],
 }
 
@@ -2098,12 +2099,29 @@ impl Scene3dFog {
 /// `ScalarFieldView`, `ScalarFieldView.py:928`). The default — no fog,
 /// shininess 0 — matches the silx `Plot3DWidget` defaults, which is what the
 /// plain [`paint_scene3d`] / [`snapshot_scene3d`] entry points use.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scene3dShading {
     /// Linear fog for this frame; `None` = off (silx `FogMode.NONE`).
     pub fog: Option<Scene3dFog>,
     /// Phong shininess exponent for lit meshes; `0` disables specular.
     pub shininess: f32,
+    /// Directional light on (silx `Plot3DWidget.setLightMode`; default on).
+    pub lighting: bool,
+}
+
+impl Default for Scene3dShading {
+    fn default() -> Self {
+        Self {
+            fog: None,
+            shininess: 0.0,
+            lighting: true,
+        }
+    }
+}
+
+/// The mesh shader's `light` uniform: `(shininess, on, 0, 0)`.
+fn mesh_light(shininess: f32, lighting: bool) -> [f32; 4] {
+    [shininess, if lighting { 1.0 } else { 0.0 }, 0.0, 0.0]
 }
 
 /// Build the per-frame render request: camera matrices at the target size,
@@ -2143,6 +2161,7 @@ fn build_frame(
         ],
         fog_color: [fog.color[0], fog.color[1], fog.color[2], 0.0],
         shininess: shading.shininess,
+        lighting: shading.lighting,
         overview: overview.map(|ov_id| build_overview_frame(ov_id, &cam)),
     }
 }
@@ -2272,6 +2291,8 @@ struct Scene3dFrame {
     fog_color: [f32; 4],
     /// Phong shininess for lit meshes (0 = no specular).
     shininess: f32,
+    /// Directional light on.
+    lighting: bool,
     /// The orientation indicator's second pass (silx `_OverviewViewport`);
     /// `None` when hidden.
     overview: Option<Scene3dOverviewFrame>,
@@ -2291,6 +2312,7 @@ impl Scene3dFrame {
             self.fog_info,
             self.fog_color,
             self.shininess,
+            self.lighting,
             [self.size_px[0] as f32, self.size_px[1] as f32],
         );
     }
@@ -2322,6 +2344,7 @@ impl Scene3dOverviewFrame {
             [0.0; 4],
             [0.0; 4],
             0.0,
+            true,
             [OVERVIEW_SIZE_PX as f32, OVERVIEW_SIZE_PX as f32],
         );
     }
@@ -2373,6 +2396,7 @@ fn write_scene_uniforms(
     fog_info: [f32; 4],
     fog_color: [f32; 4],
     shininess: f32,
+    lighting: bool,
     viewport: [f32; 2],
 ) {
     let params = Scene3dParams {
@@ -2400,7 +2424,7 @@ fn write_scene_uniforms(
         normal_mat: view,
         fog_info,
         fog_color,
-        light: [shininess, 0.0, 0.0, 0.0],
+        light: mesh_light(shininess, lighting),
     };
     queue.write_buffer(&scene.mesh_params_buf, 0, bytemuck::bytes_of(&mesh_params));
 }
