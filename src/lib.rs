@@ -196,7 +196,7 @@ pub use crate::widget::scene_widget::{
 pub use crate::widget::scene_window::SceneWindow;
 pub use crate::widget::stack_profile_window::StackProfileWindow;
 pub use crate::widget::stats_widget::{
-    StatsInput, StatsWidget, UpdateMode, format_significant, format_stat,
+    CustomStat, StatsInput, StatsWidget, UpdateMode, format_significant, format_stat,
 };
 pub use crate::widget::sync::SyncAxes;
 pub use crate::widget::tool_buttons::{
