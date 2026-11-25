@@ -14176,6 +14176,9 @@ pub struct ScatterView {
     /// (silx `ScatterView` `ScatterMaskToolsWidget`, ScatterView.py:116-122).
     /// Its non-zero levels flag the masked-point selection.
     mask: crate::widget::scatter_mask::ScatterMaskWidget,
+    /// The curve drawing the mask over the data scatter (silx `_mask_scatter`),
+    /// and the per-point colours last uploaded to it.
+    mask_overlay: Option<(ItemHandle, Vec<Color32>)>,
     /// Whether the side colorbar column is shown (silx `ColorBarAction`,
     /// ScatterView's `ColorBarWidget` visibility). Defaults to `true`; even when
     /// `true` the column is only reserved once data with a colormap exists.
@@ -14219,6 +14222,7 @@ impl ScatterView {
         Self {
             inner,
             scatter_handle: None,
+            mask_overlay: None,
             grid_handle: None,
             triangles_handle: None,
             irregular_grid_mesh: None,
@@ -15047,6 +15051,83 @@ impl ScatterView {
         match &self.points {
             Some((_, _, v)) => v.iter().map(|&val| val as f32).collect(),
             None => Vec::new(),
+        }
+    }
+
+    /// The scatter mask panel and its on-plot drawing (silx `ScatterView` mask
+    /// dock): call after [`Self::show`] with its response. The pencil, eraser,
+    /// shape tools, threshold, undo/redo and save/load are
+    /// [`ScatterMaskWidget::show`]; the mask scatter is redrawn afterwards.
+    ///
+    /// [`ScatterMaskWidget::show`]: crate::widget::scatter_mask::ScatterMaskWidget::show
+    pub fn show_mask_panel(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
+        let (x, y) = self.mask_point_coords();
+        let values = self.mask_values();
+        let colormap_range = self
+            .colormap
+            .as_ref()
+            .map(|c| (c.vmin as f32, c.vmax as f32));
+        let points = crate::widget::scatter_mask::ScatterPoints {
+            x: &x,
+            y: &y,
+            values: &values,
+            colormap_range,
+        };
+        self.mask.show(ui, &points, Some(response));
+        self.sync_mask_overlay();
+    }
+
+    /// Keep the mask scatter equal to the mask: the data scatter's points, each
+    /// coloured by its level through the mask LUT (level 0 transparent), at the
+    /// data symbol size plus 2.0 (silx `_updatePlotMask`,
+    /// ScatterMaskToolsWidget.py:251-270).
+    fn sync_mask_overlay(&mut self) {
+        let Some((x, y, _)) = self.points.as_ref() else {
+            if let Some((handle, _)) = self.mask_overlay.take() {
+                self.inner.remove(handle);
+            }
+            return;
+        };
+        let lut = self.mask.overlay_lut();
+        let colors: Vec<Color32> = self
+            .mask
+            .mask
+            .iter()
+            .map(|&level| {
+                let [r, g, b, a] = lut[level as usize];
+                Color32::from_rgba_unmultiplied(r, g, b, a)
+            })
+            .collect();
+        if colors.len() != x.len() {
+            return;
+        }
+        let data_size = self
+            .scatter_handle
+            .and_then(|h| self.inner.curve_data(h))
+            .map_or(6.0, |d| d.marker_size);
+        let size = crate::widget::scatter_mask::mask_symbol_size(data_size);
+        let mut spec = CurveSpec::new(x, y, Color32::WHITE);
+        spec.color = crate::core::backend::CurveColor::PerVertex(&colors);
+        spec.line_style = LineStyle::None;
+        spec.symbol = Some(crate::core::items::Symbol::Circle);
+        spec.symbol_size = size;
+        match &self.mask_overlay {
+            Some((handle, last))
+                if *last == colors
+                    && self
+                        .inner
+                        .curve_data(*handle)
+                        .is_some_and(|d| d.marker_size == size) => {}
+            Some((handle, _)) => {
+                let handle = *handle;
+                self.inner.update_curve_spec(handle, spec);
+                self.mask_overlay = Some((handle, colors));
+            }
+            None => {
+                let handle = self.inner.add_curve_spec(spec);
+                self.inner.set_item_legend(handle, "scatter mask");
+                self.mask_overlay = Some((handle, colors));
+            }
         }
     }
 
