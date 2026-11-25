@@ -43,6 +43,7 @@ use crate::widget::position_info::{
     PICK_OFFSET, SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode,
     pick_filled_histogram, pick_polyline_indices, snapping_candidates,
 };
+use crate::widget::tool_buttons::AxisScaleToolButton;
 
 /// Live profile extraction mode (silx profile toolbar).
 ///
@@ -813,6 +814,18 @@ impl ToolbarIcon {
         )
     }
 
+    /// The icon of an X/Y scale button for the axis scale (silx
+    /// `XAxisScaleToolButton` / `YAxisScaleToolButton`), taken from
+    /// [`AxisScaleToolButton`]. `None` for any other variant.
+    fn scale_icon(self, scale: Scale) -> Option<&'static str> {
+        let button = match self {
+            Self::ScaleX => AxisScaleToolButton::x_axis(),
+            Self::ScaleY => AxisScaleToolButton::y_axis(),
+            _ => return None,
+        };
+        Some(button.icon_name(scale))
+    }
+
     /// The silx icon the matching silx action uses; `state` is the action's
     /// state for the variants whose icon follows it (aspect kept, axis
     /// inverted). `None` for the variant silx has no icon for (`MinorGrid`).
@@ -829,10 +842,8 @@ impl ToolbarIcon {
             Self::Aspect => "shape-circle-solid",
             Self::LogX => "plot-xlog",
             Self::LogY => "plot-ylog",
-            Self::ScaleX if state => "xscale-log",
-            Self::ScaleX => "xscale-linear",
-            Self::ScaleY if state => "yscale-log",
-            Self::ScaleY => "yscale-linear",
+            // Scale buttons follow a three-state scale: see `scale_icon`.
+            Self::ScaleX | Self::ScaleY => return None,
             Self::InvertX if state => "plot-xleft",
             Self::InvertX => "plot-xright",
             Self::InvertY if state => "plot-ydown",
@@ -964,6 +975,31 @@ fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         ui.spacing_mut().item_spacing.x = 1.0;
         ui.horizontal_wrapped(add);
     });
+}
+
+/// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`: the icon follows
+/// the axis scale and a click opens a menu of the three scales. Returns the
+/// scale picked this frame.
+fn scale_toolbar_button(ui: &mut egui::Ui, icon: ToolbarIcon, current: Scale) -> Option<Scale> {
+    let helper = match icon {
+        ToolbarIcon::ScaleY => AxisScaleToolButton::y_axis(),
+        _ => AxisScaleToolButton::x_axis(),
+    };
+    let name = icon.scale_icon(current)?;
+    let response = icons::icon_button(ui, name, false, true, &helper.state_tooltip(current));
+    let mut picked = None;
+    egui::Popup::menu(&response).show(|ui| {
+        for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
+            if ui
+                .selectable_label(scale == current, helper.action_label(scale))
+                .clicked()
+            {
+                picked = Some(scale);
+                ui.close();
+            }
+        }
+    });
+    picked.filter(|&scale| scale != current)
 }
 
 fn toolbar_icon_button(
@@ -6841,33 +6877,35 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::LogX => {
-                let mut x_log = self.is_x_logarithmic();
-                if toolbar_icon_button(
-                    ui,
-                    self.toolbar_kind.log_icons().0,
-                    x_log,
-                    "Toggle X log scale",
-                )
-                .clicked()
-                {
-                    x_log = !x_log;
-                    self.set_x_log(x_log);
-                    out.x_log_changed = true;
+                let icon = self.toolbar_kind.log_icons().0;
+                if icon == ToolbarIcon::ScaleX {
+                    if let Some(scale) = scale_toolbar_button(ui, icon, self.x_scale()) {
+                        self.set_x_scale(scale);
+                        out.x_log_changed = true;
+                    }
+                } else {
+                    let mut x_log = self.is_x_logarithmic();
+                    if toolbar_icon_button(ui, icon, x_log, "Toggle X log scale").clicked() {
+                        x_log = !x_log;
+                        self.set_x_log(x_log);
+                        out.x_log_changed = true;
+                    }
                 }
             }
             ToolbarItem::LogY => {
-                let mut y_log = self.is_y_logarithmic();
-                if toolbar_icon_button(
-                    ui,
-                    self.toolbar_kind.log_icons().1,
-                    y_log,
-                    "Toggle Y log scale",
-                )
-                .clicked()
-                {
-                    y_log = !y_log;
-                    self.set_y_log(y_log);
-                    out.y_log_changed = true;
+                let icon = self.toolbar_kind.log_icons().1;
+                if icon == ToolbarIcon::ScaleY {
+                    if let Some(scale) = scale_toolbar_button(ui, icon, self.y_scale()) {
+                        self.set_y_scale(scale);
+                        out.y_log_changed = true;
+                    }
+                } else {
+                    let mut y_log = self.is_y_logarithmic();
+                    if toolbar_icon_button(ui, icon, y_log, "Toggle Y log scale").clicked() {
+                        y_log = !y_log;
+                        self.set_y_log(y_log);
+                        out.y_log_changed = true;
+                    }
                 }
             }
             ToolbarItem::AutoscaleX => {
@@ -15362,10 +15400,15 @@ mod tests {
     fn log_toggles_use_silx_scale_icons_outside_plot_window() {
         // silx's X/Y scale buttons swap xscale-linear/-log with the scale;
         // only PlotWindow's own log actions use the plot-xlog/-ylog icons.
-        assert_eq!(ToolbarIcon::ScaleX.silx_icon(false), Some("xscale-linear"));
-        assert_eq!(ToolbarIcon::ScaleX.silx_icon(true), Some("xscale-log"));
-        assert_eq!(ToolbarIcon::ScaleY.silx_icon(false), Some("yscale-linear"));
-        assert_eq!(ToolbarIcon::ScaleY.silx_icon(true), Some("yscale-log"));
+        for (scale, x, y) in [
+            (Scale::Linear, "xscale-linear", "yscale-linear"),
+            (Scale::Log10, "xscale-log", "yscale-log"),
+            (Scale::Asinh, "xscale-asinh", "yscale-asinh"),
+        ] {
+            assert_eq!(ToolbarIcon::ScaleX.scale_icon(scale), Some(x));
+            assert_eq!(ToolbarIcon::ScaleY.scale_icon(scale), Some(y));
+        }
+        assert_eq!(ToolbarIcon::Grid.scale_icon(Scale::Asinh), None);
         assert!(!ToolbarIcon::ScaleX.is_checkable());
         for kind in [ToolbarKind::Curves, ToolbarKind::Image] {
             assert_eq!(kind.log_icons(), (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY));
