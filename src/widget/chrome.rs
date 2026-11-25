@@ -847,6 +847,16 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
     let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
     let tick_len = TICK_LENGTH;
 
+    for yv in minor_ticks(&t.y) {
+        let mark_y = hline_pos(tick_y(t, yv, ppp), ppp);
+        painter.line_segment(
+            [
+                pos2(area.right() + axis.width, mark_y),
+                pos2(area.right() + axis.width - 0.5 * tick_len, mark_y),
+            ],
+            axis,
+        );
+    }
     let mut cull = LabelCull::default();
     for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
         let py = tick_y(t, yv, ppp);
@@ -897,6 +907,20 @@ pub fn draw_extra_y_ticks(
     // y2, whose spine is the data-area frame), so draw one.
     painter.vline(vline_pos(baseline_x, ppp), area.y_range(), axis);
 
+    let inward = match side {
+        AxisSide::Right => -1.0,
+        AxisSide::Left => 1.0,
+    };
+    for yv in minor_ticks(&t.y) {
+        let mark_y = hline_pos(tick_y(t, yv, ppp), ppp);
+        painter.line_segment(
+            [
+                pos2(baseline_x, mark_y),
+                pos2(baseline_x + inward * 0.5 * tick_len, mark_y),
+            ],
+            axis,
+        );
+    }
     let mut cull = LabelCull::default();
     for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
         let py = tick_y(t, yv, ppp);
@@ -2860,6 +2884,50 @@ mod tests {
         let full = lens.iter().filter(|l| (**l - 5.0).abs() < 1e-3).count();
         assert_eq!(full, 3, "{lens:?}"); // 1, 10, 100
         assert_eq!(half, minor_ticks(&t.x).len(), "{lens:?}");
+    }
+
+    /// y2 and extra axes draw their unlabeled log sub-ticks half length too.
+    #[test]
+    fn unlabeled_log_ticks_are_half_length_on_y2_and_extra_axes() {
+        let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+        let log = Axis {
+            min: 1.0,
+            max: 100.0,
+            scale: Scale::Log10,
+            inverted: false,
+        };
+        let t = Transform::with_axes(Axis::linear(0.0, 1.0), log, area);
+        let lens = |draw: &dyn Fn(&Painter, &Transform, &Style)| {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw(
+                    ui.painter(),
+                    &t,
+                    &Style::from_visuals(&egui::Visuals::dark()),
+                )
+            });
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::LineSegment { points, .. }
+                        if points[0].y == points[1].y =>
+                    {
+                        Some((points[1].x - points[0].x).abs())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<f32>>()
+        };
+        let n_minor = minor_ticks(&t.y).len();
+        assert!(n_minor > 0);
+        for l in [
+            lens(&|p, t, s| draw_y2_ticks(p, t, s, None)),
+            lens(&|p, t, s| draw_extra_y_ticks(p, t, AxisSide::Right, 480.0, 500.0, None, s, None)),
+            lens(&|p, t, s| draw_extra_y_ticks(p, t, AxisSide::Left, 40.0, 20.0, None, s, None)),
+        ] {
+            let half = l.iter().filter(|v| (**v - 2.5).abs() < 1e-3).count();
+            assert_eq!(half, n_minor, "{l:?}");
+        }
     }
 
     /// silx draws every plot text in DejaVu Sans (BackendOpenGL.py:1187): tick
