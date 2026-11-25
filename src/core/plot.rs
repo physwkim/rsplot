@@ -426,6 +426,10 @@ pub struct Plot {
     pub crosshair_readout: bool,
     /// Colour, width and style of the crosshair lines.
     pub crosshair_style: GraphCursor,
+    /// Thin large monotonic-x curves to a per-column min/max envelope before
+    /// drawing. Off by default: silx draws every vertex, and the envelope
+    /// leaves a dense curve's interior sparse.
+    pub decimate_curves: bool,
     /// Regions of interest drawn over the data area with draggable edge
     /// handles, each carrying its own appearance (color, name, selection,
     /// line width/style, fill — silx `RegionOfInterest`). Dragging an edge
@@ -621,6 +625,7 @@ impl Plot {
             crosshair: false,
             crosshair_readout: false,
             crosshair_style: GraphCursor::default(),
+            decimate_curves: false,
             rois: Vec::new(),
             roi_color: DEFAULT_ROI_COLOR,
             current_roi: None,

@@ -7702,6 +7702,17 @@ impl PlotWidget {
         plot.crosshair.then_some(&plot.crosshair_style)
     }
 
+    /// Thin large monotonic-x curves to a per-pixel-column min/max envelope
+    /// (off by default; silx draws every vertex). Trades dense-interior
+    /// fidelity for frame time on software rendering or very large data.
+    pub fn set_curve_decimation(&mut self, on: bool) {
+        self.backend.plot_mut().decimate_curves = on;
+    }
+
+    pub fn curve_decimation(&self) -> bool {
+        self.backend.plot().decimate_curves
+    }
+
     pub fn graph_cursor(&self) -> bool {
         self.backend.plot().crosshair
     }

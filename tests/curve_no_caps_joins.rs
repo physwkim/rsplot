@@ -1,14 +1,8 @@
-//! Headless wgpu readback proving a solid curve renders **round joins** and
-//! **round caps** (silx's pygfx `LineMaterial` default), not the bare butt caps
-//! the per-segment quads give on their own.
-//!
-//! rsplot draws a polyline as independent butt-capped segment quads, so a sharp
-//! turn leaves a wedge-shaped gap on the outer side of the join and the two ends
-//! are flat. `GpuCurve::draw_caps` stamps an antialiased disc of the line width
-//! at every vertex; the union with the segment quads is a round-joined,
-//! round-capped stroke. Both tests locate the geometry exactly via the widget's
-//! cached `data_to_pixel`, then probe individual framebuffer pixels — no
-//! hardcoded data-area mapping. Needs a GPU (real or software).
+//! Headless wgpu readback proving a solid curve has **no joins and no caps**:
+//! silx draws a `GL_LINE_STRIP` with `GL_LINE_SMOOTH` (GLPlotCurve.py:402-493),
+//! so the ends are butt and a sharp turn leaves its outer wedge empty. Both
+//! tests locate the geometry via the widget's cached `data_to_pixel`, then probe
+//! individual framebuffer pixels. Needs a GPU (real or software).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -93,60 +87,29 @@ fn pixel_at(raw: &[u8], x: f32, y: f32) -> [u8; 4] {
 }
 
 #[test]
-fn solid_curve_has_round_caps_at_endpoints() {
-    // A thick horizontal line; probe its left endpoint's centerline.
+fn solid_curve_has_butt_ends() {
     let (raw, p) = render_curve(&[0.2, 0.8], &[0.5, 0.5], &[(0.2, 0.5)]);
     let e0 = p[0];
-
-    // Sanity: the line body just inside the left end is opaque red.
     assert!(
         is_red(pixel_at(&raw, e0.x + 6.0, e0.y)),
         "the line body must be red"
     );
-
-    // Cap tip: 9 px LEFT of the endpoint on the centerline → inside the disc
-    // (dist 9 < HALF) → red. A butt cap leaves everything left of the endpoint
-    // empty, so this probe is the cap's signature.
+    // A round cap would paint this pixel inside the disc; a butt end is empty.
     let tip = pixel_at(&raw, e0.x - (HALF - 3.0), e0.y);
     assert!(
-        is_red(tip),
-        "a round cap must extend ~half the width beyond the endpoint: tip={tip:?}"
-    );
-
-    // Rounded, not square: the bounding-box corner beyond the endpoint
-    // (offset (-(HALF+2), -(HALF+2)) → dist ≈ 19.8 ≫ HALF+1) is background. A
-    // square cap would paint this corner red.
-    let corner = pixel_at(&raw, e0.x - (HALF + 2.0), e0.y - (HALF + 2.0));
-    assert!(
-        !is_red(corner),
-        "a round cap's corner must be background (not a square cap): corner={corner:?}"
+        !is_red(tip),
+        "the line end must be butt, no cap: tip={tip:?}"
     );
 }
 
 #[test]
-fn solid_curve_has_round_joins_at_turns() {
-    // Right-angle bend: (0.3,0.3) → (0.7,0.3) → (0.7,0.7). The interior vertex
-    // (0.7,0.3) joins a rightward segment to an upward one.
+fn solid_curve_has_no_join_at_turns() {
     let (raw, p) = render_curve(&[0.3, 0.7, 0.7], &[0.3, 0.3, 0.7], &[(0.7, 0.3)]);
     let v = p[0];
-
-    // The outer side of this turn is down-right in screen space (+col,+row):
-    // incoming +x, outgoing up (−row) is a CCW turn whose outer corner is +col,
-    // +row. A point 8 px down-right of the vertex (dist ≈ 11.3 < HALF) lies in
-    // that wedge — beyond BOTH butt segment quads (col > vertex+1 escapes the
-    // horizontal segment, row > vertex+1 escapes the vertical one) — so it is
-    // red ONLY because the round-join disc fills it.
+    // Outer wedge of the turn: only a join disc could fill it.
     let wedge = pixel_at(&raw, v.x + 8.0, v.y + 8.0);
     assert!(
-        is_red(wedge),
-        "a round join must fill the outer wedge gap at a sharp turn: wedge={wedge:?}"
-    );
-
-    // Bounded (rounded, no miter spike): a point past the disc radius along the
-    // same diagonal (dist ≈ 21 ≫ HALF+1) is background.
-    let far = pixel_at(&raw, v.x + (HALF + 3.0), v.y + (HALF + 3.0));
-    assert!(
-        !is_red(far),
-        "a round join must not extend past the line width (no miter spike): far={far:?}"
+        !is_red(wedge),
+        "no join: outer wedge stays empty: wedge={wedge:?}"
     );
 }

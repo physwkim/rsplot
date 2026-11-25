@@ -356,12 +356,12 @@ impl<'a> PlotView<'a> {
         // and the right ticks.
         let transform = plot.transform(area);
         let transform_right = plot.transform_y2(area);
-        let ortho_left = transform.ortho_matrix();
+        let ortho_left = transform.ortho_matrix_f64();
         let axis_log_left = axis_log_flags(&transform);
         // Right-axis matrices fall back to the left axis when there is no y2,
         // so a stray right-bound curve still draws against the main axis.
         let (ortho_right, axis_log_right) = match &transform_right {
-            Some(t) => (t.ortho_matrix(), axis_log_flags(t)),
+            Some(t) => (t.ortho_matrix_f64(), axis_log_flags(t)),
             None => (ortho_left, axis_log_left),
         };
         // Per-extra-axis transforms (parallel to plot.extra), reused below for
@@ -376,7 +376,7 @@ impl<'a> PlotView<'a> {
         for t in &extra_transforms {
             match t {
                 Some(t) => {
-                    ortho_extra.push(t.ortho_matrix());
+                    ortho_extra.push(t.ortho_matrix_f64());
                     axis_log_extra.push(axis_log_flags(t));
                 }
                 None => {
@@ -435,10 +435,10 @@ impl<'a> PlotView<'a> {
                 plot_id: plot.id,
             },
         ));
-        // Decimate to per-pixel-column min/max only when the x-axis is linear
-        // (equal data-x bins map to equal pixel columns); on a log x-axis they
-        // do not, so 0 disables it and the full curve is drawn.
-        let decimate_columns = if transform.x.scale == Scale::Linear {
+        // Decimation is opt-in (`Plot::decimate_curves`) and needs a linear
+        // x-axis (equal data-x bins map to equal pixel columns); 0 disables it
+        // and draws every vertex, as silx does.
+        let decimate_columns = if plot.decimate_curves && transform.x.scale == Scale::Linear {
             viewport_px[0].ceil() as u32
         } else {
             0
@@ -768,12 +768,38 @@ fn draw_selection_polygon(
     }
 
     // Dashed outline (silx linestyle="--").
-    let stroke = Stroke::new(1.5_f32, style.color);
     let mut outline = pix.to_vec();
     if closed && outline.len() >= 2 {
         outline.push(outline[0]);
     }
-    painter.add(egui::Shape::dashed_line(&outline, stroke, 6.0, 4.0));
+    for shape in preview_outline_shapes(&outline, style.color) {
+        painter.add(shape);
+    }
+}
+
+/// The dashed outline silx draws for selection-area and brush previews:
+/// `linestyle="--"`, `linewidth=1` (`PlotInteraction.py:120-130`,
+/// `PlotWidget.addShape` defaults, `:1715-1716`), so the pattern is
+/// [`crate::core::items::LineStyle::Dashed`] at one point of width.
+pub(crate) fn preview_outline_shapes(path: &[Pos2], color: egui::Color32) -> Vec<egui::Shape> {
+    let width = crate::core::items::points_to_px(1.0);
+    let stroke = Stroke::new(width, color);
+    let (dashes, gaps, offset) = crate::core::items::LineStyle::Dashed
+        .painter_dashes(width)
+        .expect("Dashed is a dashed style");
+    // silx fills the gaps with white on a dark colour, black on a light one
+    // (`PlotInteraction.py:114-128`, `colors.greyed`), under the dashes.
+    let [r, g, b, _] = color.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+    let gap = if 0.21 * r + 0.72 * g + 0.07 * b < 0.5 {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::BLACK
+    };
+    let mut shapes = vec![egui::Shape::line(path.to_vec(), Stroke::new(width, gap))];
+    shapes.extend(egui::Shape::dashed_line_with_offset(
+        path, stroke, &dashes, &gaps, offset,
+    ));
+    shapes
 }
 
 /// Paint silx's polygon "first_point" close target: an unfilled dashed box of
@@ -1666,6 +1692,44 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: Option<(f64, f64)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_outline_gap_is_white_on_dark_and_black_on_light() {
+        let path = [egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0)];
+        let gap_of = |c| match &super::preview_outline_shapes(&path, c)[0] {
+            egui::Shape::Path(p) => match &p.stroke.color {
+                egui::epaint::ColorMode::Solid(c) => *c,
+                m => panic!("{m:?}"),
+            },
+            s => panic!("{s:?}"),
+        };
+        assert_eq!(gap_of(egui::Color32::RED), egui::Color32::WHITE);
+        assert_eq!(gap_of(egui::Color32::YELLOW), egui::Color32::BLACK);
+    }
+
+    #[test]
+    fn preview_outline_is_silx_dashed_at_one_point_width() {
+        use crate::core::items::points_to_px;
+        let path = [egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0)];
+        let shapes = super::preview_outline_shapes(&path, egui::Color32::RED);
+        let shapes = &shapes[1..]; // [0] is the gap-colour underlay
+        let u = points_to_px(1.0);
+        let egui::Shape::LineSegment { points, stroke } = &shapes[0] else {
+            panic!("first dash: {:?}", shapes[0]);
+        };
+        assert!((stroke.width - u).abs() < 1e-4, "width {}", stroke.width);
+        let on = points[1].x - points[0].x;
+        assert!((on - 3.7 * u).abs() < 1e-3, "on {on}, want {}", 3.7 * u);
+        let next = match &shapes[1] {
+            egui::Shape::LineSegment { points, .. } => points[0].x,
+            s => panic!("{s:?}"),
+        };
+        assert!(
+            (next - points[1].x - 1.6 * u).abs() < 1e-3,
+            "gap {}",
+            next - points[1].x
+        );
+    }
+
     use super::*;
     use crate::core::plot::Plot;
     use crate::test_util::HeadlessRun;

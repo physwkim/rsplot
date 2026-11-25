@@ -39,14 +39,16 @@ fn add_scatter_default_symbol_size_is_silx_6_pt() {
     let raw = image.as_raw();
     let c = app.borrow().data_to_pixel(0.5, 0.5, YAxis::Left).unwrap();
     let row = c.y.round() as usize;
-    let width = (0..W)
-        .filter(|&x| {
+    // silx anti-aliases the rim over 1 px (alpha = size * (0.5 - r)), so the
+    // chord of an 8 px circle sums to 7 px of coverage; a 6 px one would give 5.
+    let width: f32 = (0..W)
+        .map(|x| {
             let i = (row * W + x) * 4;
-            raw[i] > 150 && raw[i + 1] < 100 && raw[i + 2] < 100
+            (f32::from(raw[i]) - f32::from(raw[i + 1])) / 255.0
         })
-        .count();
+        .sum();
     assert!(
-        (7..=8).contains(&width),
-        "6 pt circle spans {width} px, want 8"
+        (6.5..=7.5).contains(&width),
+        "6 pt circle chord covers {width} px, want 7 (8 px circle)"
     );
 }

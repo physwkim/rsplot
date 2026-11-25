@@ -6,10 +6,9 @@
 // The points live in a read-only storage buffer; a non-instanced draw of
 // 6 * (segment count) vertices builds two triangles per segment. Offsetting in
 // pixel space (using the data-area viewport size) keeps the width uniform
-// regardless of the data aspect ratio. Each segment is butt-capped here; round
-// joins + round caps are added by `linecaps.wgsl` (an AA disc at every vertex,
-// drawn alongside the line for solid styles). Each quad is expanded by 1 px beyond
-// the nominal half-width; the fragment shader fades alpha smoothly to zero over
+// regardless of the data aspect ratio. Each segment is butt-capped with no joins,
+// as silx's GL_LINE_STRIP. Each quad is expanded by 1 px beyond
+// the nominal half-width; the fragment shader ramps alpha linearly to zero over
 // that outermost pixel, giving analytical sub-pixel AA without MSAA.
 //
 // When `use_vertex_color` is set, each quad vertex takes the color of its own
@@ -129,11 +128,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    // Analytical AA: fade linearly from fully opaque at the nominal edge
-    // (|dist| == half_width_px) to fully transparent 1 px further out.
-    // The quad was expanded by 1 px (see vs_main), so the feather zone is
-    // entirely within the rasterised area.
-    let aa = 1.0 - smoothstep(params.half_width_px, params.half_width_px + 1.0, abs(in.dist));
+    // GL_LINE_SMOOTH coverage: a 1 px linear ramp centred on the nominal edge
+    // (|dist| == half_width_px), so a line's column sum is its width. The quad's
+    // 1 px expansion covers the outer half of the ramp.
+    let aa = clamp(params.half_width_px + 0.5 - abs(in.dist), 0.0, 1.0);
 
     let period = params.dash_cum.w;
     if (period <= 0.0) {
