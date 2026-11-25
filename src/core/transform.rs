@@ -57,6 +57,12 @@ impl Scale {
         }
     }
 
+    /// The per-axis flag the shaders read: 1.0 for a log10 axis, else 0.0.
+    /// (The shaders only know log10 until they gain an asinh branch.)
+    pub fn shader_log_flag(self) -> f32 {
+        f32::from(self == Scale::Log10)
+    }
+
     /// Whether `v` can be placed on this scale (silx `axis_scale.isValid`).
     pub fn is_valid(self, v: f64) -> bool {
         v.is_finite()
@@ -227,6 +233,11 @@ pub struct Transform {
 }
 
 impl Transform {
+    /// The `[x, y]` axis scales, as the shaders and [`DataOffset::for_axes`] need them.
+    pub fn axis_scales(&self) -> [Scale; 2] {
+        [self.x.scale, self.y.scale]
+    }
+
     /// Build a linear, non-inverted transform mapping the given limits into
     /// `area` (back-compatible constructor).
     pub fn new(x_min: f64, x_max: f64, y_min: f64, y_max: f64, area: Rect) -> Self {
@@ -331,6 +342,11 @@ pub struct DataOffset {
     pub y: f64,
 }
 
+/// The shader flags `[x, y]` (1.0 = log10) for a pair of axis scales.
+pub fn log_flags(scales: [Scale; 2]) -> [f32; 2] {
+    scales.map(Scale::shader_log_flag)
+}
+
 impl DataOffset {
     /// An origin; a non-finite component (empty or all-NaN data) becomes 0.
     pub fn new(x: f64, y: f64) -> Self {
@@ -341,11 +357,13 @@ impl DataOffset {
         }
     }
 
-    /// This origin with the components of log axes (`axis_log[i] > 0.5`) zeroed.
-    pub fn for_axes(self, axis_log: [f32; 2]) -> Self {
+    /// This origin with the components of non-linear axes zeroed: the shader
+    /// applies the scale to the raw coordinate, so an offset would be scaled too.
+    pub fn for_axes(self, scales: [Scale; 2]) -> Self {
+        let keep = |v: f64, s: Scale| if s == Scale::Linear { v } else { 0.0 };
         Self {
-            x: if axis_log[0] > 0.5 { 0.0 } else { self.x },
-            y: if axis_log[1] > 0.5 { 0.0 } else { self.y },
+            x: keep(self.x, scales[0]),
+            y: keep(self.y, scales[1]),
         }
     }
 
@@ -743,7 +761,7 @@ mod tests {
 
     #[test]
     fn data_offset_for_axes_zeroes_log_axes_only() {
-        let o = DataOffset::new(5.0, 7.0).for_axes([1.0, 0.0]);
+        let o = DataOffset::new(5.0, 7.0).for_axes([Scale::Log10, Scale::Linear]);
         assert_eq!((o.x, o.y), (0.0, 7.0));
         assert_eq!(
             DataOffset::new(f64::NAN, f64::INFINITY),

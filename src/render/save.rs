@@ -34,7 +34,6 @@ use egui::{Pos2, Rect};
 use egui_wgpu::{RenderState, wgpu};
 
 use crate::core::plot::Plot;
-use crate::core::transform::Scale;
 use crate::render::backend_wgpu::WgpuResources;
 
 /// Why a [`save_graph`] call failed.
@@ -1073,15 +1072,6 @@ pub fn encode_pdf(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-/// Per-axis log flags `[x, y]` (1.0 = log10) for the shaders, matching a
-/// transform's scales.
-fn axis_log_flags(t: &crate::core::transform::Transform) -> [f32; 2] {
-    [
-        f32::from(t.x.scale == Scale::Log10),
-        f32::from(t.y.scale == Scale::Log10),
-    ]
-}
-
 /// An output image format for [`save_graph_with_format`].
 ///
 /// Faithful to silx `PlotWidget.saveGraph` / `PlotImageFile.saveImageToFile`,
@@ -1162,25 +1152,25 @@ pub fn render_plot_rgba(
     let transform = plot.transform(area);
     let transform_right = plot.transform_y2(area);
     let ortho_left = transform.ortho_matrix_f64();
-    let axis_log_left = axis_log_flags(&transform);
-    let (ortho_right, axis_log_right) = match &transform_right {
-        Some(t) => (t.ortho_matrix_f64(), axis_log_flags(t)),
-        None => (ortho_left, axis_log_left),
+    let axis_scale_left = transform.axis_scales();
+    let (ortho_right, axis_scale_right) = match &transform_right {
+        Some(t) => (t.ortho_matrix_f64(), t.axis_scales()),
+        None => (ortho_left, axis_scale_left),
     };
     // Per-extra-axis matrices (parallel to plot.extra); curves on extra axes
     // render in saves even though their tick chrome is not drawn here. An axis
     // with no range falls back to the left matrix.
     let mut ortho_extra = Vec::with_capacity(plot.extra.len());
-    let mut axis_log_extra = Vec::with_capacity(plot.extra.len());
+    let mut axis_scale_extra = Vec::with_capacity(plot.extra.len());
     for i in 0..plot.extra.len() {
         match plot.transform_extra(i, area) {
             Some(t) => {
                 ortho_extra.push(t.ortho_matrix_f64());
-                axis_log_extra.push(axis_log_flags(&t));
+                axis_scale_extra.push(t.axis_scales());
             }
             None => {
                 ortho_extra.push(ortho_left);
-                axis_log_extra.push(axis_log_left);
+                axis_scale_extra.push(axis_scale_left);
             }
         }
     }
@@ -1198,11 +1188,11 @@ pub fn render_plot_rgba(
         size,
         bg,
         ortho_left,
-        axis_log_left,
+        axis_scale_left,
         ortho_right,
-        axis_log_right,
+        axis_scale_right,
         &ortho_extra,
-        &axis_log_extra,
+        &axis_scale_extra,
     )
 }
 

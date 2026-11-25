@@ -23,7 +23,7 @@ use std::num::NonZeroU64;
 use egui_wgpu::wgpu;
 
 use crate::core::colormap::{AutoscaleMode, Colormap};
-use crate::core::transform::{DataOffset, OrthoMatrix};
+use crate::core::transform::{DataOffset, OrthoMatrix, Scale, log_flags};
 
 /// How an image's data is resampled to screen pixels (silx image
 /// `interpolation`). [`Nearest`](InterpolationMode::Nearest) is the silx default
@@ -1050,7 +1050,7 @@ impl GpuImage {
             origin: DataOffset::new(ox, oy),
         };
         // Seed each tile's params; the per-frame transform overwrites `ortho`.
-        gpu.write_uniforms(queue, IDENTITY, [0.0, 0.0]);
+        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2]);
         gpu
     }
 
@@ -1124,15 +1124,15 @@ impl GpuImage {
     }
 
     /// Update the per-frame data->NDC transform and axis-scale flags on every
-    /// tile (and re-stamp the static fields). `axis_log` is `[x, y]` with 1.0
-    /// for a log10 axis, matching the plot's transform.
+    /// tile (and re-stamp the static fields). `axis_scale` is the `[x, y]`
+    /// scales of the plot's transform.
     pub(crate) fn write_uniforms(
         &self,
         queue: &wgpu::Queue,
         ortho: OrthoMatrix,
-        axis_log: [f32; 2],
+        axis_scale: [Scale; 2],
     ) {
-        let offset = self.origin.for_axes(axis_log);
+        let offset = self.origin.for_axes(axis_scale);
         let ortho = offset.compose(&ortho);
         for tile in &self.tiles {
             let r = tile.rect;
@@ -1152,7 +1152,7 @@ impl GpuImage {
                     let params = ImageParams {
                         ortho,
                         rect,
-                        axis_log,
+                        axis_log: log_flags(axis_scale),
                         alpha: self.alpha,
                         cmap_min,
                         cmap_one_over_range,
@@ -1169,7 +1169,7 @@ impl GpuImage {
                     let params = ImageRgbaParams {
                         ortho,
                         rect,
-                        axis_log,
+                        axis_log: log_flags(axis_scale),
                         alpha: self.alpha,
                         _pad: 0.0,
                     };

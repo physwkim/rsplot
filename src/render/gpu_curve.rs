@@ -24,7 +24,7 @@ use crate::core::items::{
 };
 
 use crate::core::decimate::min_max_decimate;
-use crate::core::transform::{DataOffset, OrthoMatrix, YAxis};
+use crate::core::transform::{DataOffset, OrthoMatrix, Scale, YAxis, log_flags};
 
 /// Identity ortho matrix; replaced every frame by the widget's transform.
 const IDENTITY: OrthoMatrix = [
@@ -717,7 +717,7 @@ pub struct GpuCurve {
     /// Arc-length entries the `arclen` buffer can hold; `0` for the placeholder
     /// (non-dashed at creation), forcing a realloc when the curve becomes dashed.
     arclen_capacity: u32,
-    /// The `(ortho, axis_log, viewport_px)` the arc length was last computed
+    /// The `(ortho, axis_scale, viewport_px)` the arc length was last computed
     /// for, or `None` when never computed; lets [`Self::ensure_arclen`] skip
     /// recomputation when the view is unchanged.
     arclen_key: Option<ArclenKey>,
@@ -795,13 +795,13 @@ pub struct GpuCurve {
     /// takes `log10` of the raw coordinate). The ortho matrix is composed with
     /// this, so buffer vertices and matrix always agree.
     offset: DataOffset,
-    /// The `axis_log` the buffers were last packed for.
-    axis_log: [f32; 2],
+    /// The `axis_scale` the buffers were last packed for.
+    axis_scale: [Scale; 2],
 }
 
-/// The `(ortho, axis_log, viewport_px)` a curve's dash arc length was last
+/// The `(ortho, axis_scale, viewport_px)` a curve's dash arc length was last
 /// computed for; an unchanged value means the arc length can be reused.
-type ArclenKey = (OrthoMatrix, [f32; 2], [f32; 2]);
+type ArclenKey = (OrthoMatrix, [Scale; 2], [f32; 2]);
 
 /// Whether `xs` is monotonically non-decreasing.
 fn is_monotonic(xs: &[f64]) -> bool {
@@ -869,15 +869,15 @@ fn pack_colors(colors: &[Color32], srgb_target: bool) -> Vec<[f32; 4]> {
 fn project_px(
     point: [f32; 2],
     ortho: &[[f32; 4]; 4],
-    axis_log: [f32; 2],
+    axis_scale: [Scale; 2],
     half_vp: [f32; 2],
 ) -> [f32; 2] {
-    let sx = if axis_log[0] > 0.5 {
+    let sx = if axis_scale[0] == Scale::Log10 {
         point[0].ln() * INV_LN10
     } else {
         point[0]
     };
-    let sy = if axis_log[1] > 0.5 {
+    let sy = if axis_scale[1] == Scale::Log10 {
         point[1].ln() * INV_LN10
     } else {
         point[1]
@@ -897,7 +897,7 @@ fn cumulative_arclen(
     y: &[f64],
     offset: DataOffset,
     ortho: &OrthoMatrix,
-    axis_log: [f32; 2],
+    axis_scale: [Scale; 2],
     viewport_px: [f32; 2],
 ) -> Vec<f32> {
     let ortho = offset.compose(ortho);
@@ -906,7 +906,7 @@ fn cumulative_arclen(
     let mut acc = 0.0f32;
     let mut prev: Option<[f32; 2]> = None;
     for (&px, &py) in x.iter().zip(y) {
-        let p = project_px(offset.relative(px, py), &ortho, axis_log, half_vp);
+        let p = project_px(offset.relative(px, py), &ortho, axis_scale, half_vp);
         if let Some(q) = prev {
             let (dx, dy) = (p[0] - q[0], p[1] - q[1]);
             acc += (dx * dx + dy * dy).sqrt();
@@ -1253,10 +1253,10 @@ impl GpuCurve {
             src_y_error: curve.y_error.clone(),
             origin,
             offset: origin,
-            axis_log: [0.0, 0.0],
+            axis_scale: [Scale::Linear; 2],
         };
         // Seed the params blocks; the per-frame transform/viewport overwrite them.
-        gpu.write_uniforms(queue, IDENTITY, [0.0, 0.0], [1.0, 1.0], 1.0);
+        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2], [1.0, 1.0], 1.0);
         gpu
     }
 
@@ -1319,7 +1319,7 @@ impl GpuCurve {
             curve.x_error.as_ref(),
             curve.y_error.as_ref(),
         );
-        let offset = origin.for_axes(self.axis_log);
+        let offset = origin.for_axes(self.axis_scale);
         let Geometry {
             positions,
             baseline,
@@ -1379,11 +1379,11 @@ impl GpuCurve {
     }
 
     /// Re-pack every vertex buffer when the active offset changes with
-    /// `axis_log` (log axes use a zero origin). Must run each frame before
+    /// `axis_scale` (log axes use a zero origin). Must run each frame before
     /// [`Self::ensure_decimated`] and [`Self::write_uniforms`].
-    pub(crate) fn sync_axis_log(&mut self, queue: &wgpu::Queue, axis_log: [f32; 2]) {
-        self.axis_log = axis_log;
-        let offset = self.origin.for_axes(axis_log);
+    pub(crate) fn sync_axis_scale(&mut self, queue: &wgpu::Queue, axis_scale: [Scale; 2]) {
+        self.axis_scale = axis_scale;
+        let offset = self.origin.for_axes(axis_scale);
         if offset == self.offset {
             return;
         }
@@ -1479,13 +1479,13 @@ impl GpuCurve {
         &mut self,
         queue: &wgpu::Queue,
         ortho: OrthoMatrix,
-        axis_log: [f32; 2],
+        axis_scale: [Scale; 2],
         viewport_px: [f32; 2],
     ) {
         if !self.line_style.is_dashed() {
             return; // solid line: arc length is never sampled
         }
-        let key = (ortho, axis_log, viewport_px);
+        let key = (ortho, axis_scale, viewport_px);
         if self.arclen_key == Some(key) {
             return; // view unchanged since the last computation
         }
@@ -1495,7 +1495,7 @@ impl GpuCurve {
             &self.src_y,
             self.offset,
             &ortho,
-            axis_log,
+            axis_scale,
             viewport_px,
         );
         if !lens.is_empty() {
@@ -1506,14 +1506,14 @@ impl GpuCurve {
 
     /// Update the per-frame data->NDC transform, axis-scale flags, and data-area
     /// pixel size (re-stamping the color, width, and dash pattern too).
-    /// `axis_log` is `[x, y]` with 1.0 for a log10 axis; `viewport_px` is the
+    /// `axis_scale` is the `[x, y]` axis scales; `viewport_px` is the
     /// data area in physical pixels, used to keep the line width uniform in
     /// pixel space.
     pub(crate) fn write_uniforms(
         &self,
         queue: &wgpu::Queue,
         ortho: OrthoMatrix,
-        axis_log: [f32; 2],
+        axis_scale: [Scale; 2],
         viewport_px: [f32; 2],
         pixels_per_point: f32,
     ) {
@@ -1528,7 +1528,7 @@ impl GpuCurve {
             color: self.color,
             gap_color: self.gap_color.unwrap_or([0.0; 4]),
             dash_cum,
-            axis_log,
+            axis_log: log_flags(axis_scale),
             viewport_px,
             half_width_px: 0.5 * width_px,
             use_vertex_color: if self.vertex_color { 1.0 } else { 0.0 },
@@ -1549,7 +1549,7 @@ impl GpuCurve {
         let marker = MarkerParams {
             ortho,
             color: self.color,
-            axis_log,
+            axis_log: log_flags(axis_scale),
             viewport_px,
             half_size_px: 0.5 * render_size,
             symbol: self.symbol.map_or(0, Symbol::code),
@@ -1564,7 +1564,7 @@ impl GpuCurve {
         let fill = FillParams {
             ortho,
             color: self.color,
-            axis_log,
+            axis_log: log_flags(axis_scale),
             _pad: [0.0; 2],
         };
         queue.write_buffer(&self.fill_params, 0, bytemuck::bytes_of(&fill));
@@ -1575,7 +1575,7 @@ impl GpuCurve {
         let errorbar = ErrorBarParams {
             ortho,
             color: [0.0, 0.0, 0.0, 1.0],
-            axis_log,
+            axis_log: log_flags(axis_scale),
             viewport_px,
             half_width_px: 0.5 * points_to_device_px(ERRORBAR_WIDTH_PT, pixels_per_point),
             cap_half_px: errorbar_cap_half_px(pixels_per_point),
@@ -1861,7 +1861,14 @@ mod tests {
 
         let x = vec![-2.0, 0.0, 3.0, 6.0];
         let y = vec![1.0, 4.0, 2.0, 9.0];
-        let lens = cumulative_arclen(&x, &y, DataOffset::default(), &ortho, [0.0, 0.0], viewport);
+        let lens = cumulative_arclen(
+            &x,
+            &y,
+            DataOffset::default(),
+            &ortho,
+            [Scale::Linear; 2],
+            viewport,
+        );
         assert_eq!(lens.len(), 4);
         assert_eq!(lens[0], 0.0);
         assert!(lens.windows(2).all(|w| w[1] >= w[0]), "non-decreasing");

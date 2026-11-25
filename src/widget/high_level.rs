@@ -6996,11 +6996,24 @@ impl PlotWidget {
     /// instead of leaving a `Log10` axis with `min <= 0` to NaN the
     /// transform.
     pub fn set_x_log(&mut self, on: bool) {
+        self.set_x_scale(if on { Scale::Log10 } else { Scale::Linear });
+    }
+
+    /// The X axis scale.
+    pub fn x_scale(&self) -> Scale {
+        self.backend.plot().x_scale
+    }
+
+    /// Set the X axis scale; see [`set_x_log`](Self::set_x_log) for the
+    /// refit a switch to log performs. Asinh keeps the limits (silx
+    /// `items/axis.py` skips the log refit for `ARCSINH`).
+    pub fn set_x_scale(&mut self, scale: Scale) {
         // silx Axis.setScale early-returns when unchanged (items/axis.py:225-229).
-        if self.is_x_logarithmic() == on {
+        if self.x_scale() == scale {
             return;
         }
-        self.backend.set_x_log(on);
+        self.backend.set_x_scale(scale);
+        let on = scale == Scale::Log10;
         if !on {
             return;
         }
@@ -7047,11 +7060,24 @@ impl PlotWidget {
     /// the right axis shares the left scale but only the left limits are
     /// repaired), the y2 range is left as-is.
     pub fn set_y_log(&mut self, on: bool) {
+        self.set_y_scale(if on { Scale::Log10 } else { Scale::Linear });
+    }
+
+    /// The Y axis scale.
+    pub fn y_scale(&self) -> Scale {
+        self.backend.plot().y_scale
+    }
+
+    /// Set the Y axis scale; see [`set_y_log`](Self::set_y_log) for the
+    /// refit a switch to log performs. Asinh keeps the limits (silx
+    /// `items/axis.py` skips the log refit for `ARCSINH`).
+    pub fn set_y_scale(&mut self, scale: Scale) {
         // silx Axis.setScale early-returns when unchanged (items/axis.py:225-229).
-        if self.is_y_logarithmic() == on {
+        if self.y_scale() == scale {
             return;
         }
-        self.backend.set_y_log(on);
+        self.backend.set_y_scale(scale);
+        let on = scale == Scale::Log10;
         // Histogram bounds depend on the y scale (see `recompute_data_bounds`).
         self.recompute_data_bounds();
         if !on {

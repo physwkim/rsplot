@@ -194,7 +194,7 @@ impl WgpuResources {
     /// [`crate::render::save::save_graph`] (`doc/design.md` §13 E1).
     ///
     /// `bg` is the clear color as [`Self::encode_color`] encodes it for
-    /// `target_format`; the orthos/axis_log pairs
+    /// `target_format`; the orthos/axis_scale pairs
     /// are the same matrices the on-screen [`CurveCallback`] uses for each Y
     /// axis. Curves are drawn at whatever resolution they were last decimated
     /// to, and dashed lines reuse the dash arc length last computed for the
@@ -210,11 +210,11 @@ impl WgpuResources {
         size: (u32, u32),
         bg: [f32; 4],
         ortho_left: OrthoMatrix,
-        axis_log_left: [f32; 2],
+        axis_scale_left: [Scale; 2],
         ortho_right: OrthoMatrix,
-        axis_log_right: [f32; 2],
+        axis_scale_right: [Scale; 2],
         ortho_extra: &[OrthoMatrix],
-        axis_log_extra: &[[f32; 2]],
+        axis_scale_extra: &[[Scale; 2]],
     ) -> Result<Vec<u8>, crate::render::save::SaveError> {
         use crate::core::transform::YAxis;
         use crate::render::save::{padded_bytes_per_row, rows_to_rgba8};
@@ -243,21 +243,21 @@ impl WgpuResources {
         // Stamp the offscreen uniforms (line width uses the target pixel size).
         let viewport_px = [w as f32, h as f32];
         for image in &plot_data.images {
-            image.write_uniforms(queue, ortho_left, axis_log_left);
+            image.write_uniforms(queue, ortho_left, axis_scale_left);
         }
         for curve in &mut plot_data.curves {
-            let (ortho, axis_log) = match curve.y_axis {
-                YAxis::Left => (ortho_left, axis_log_left),
-                YAxis::Right => (ortho_right, axis_log_right),
+            let (ortho, axis_scale) = match curve.y_axis {
+                YAxis::Left => (ortho_left, axis_scale_left),
+                YAxis::Right => (ortho_right, axis_scale_right),
                 // An extra axis with no built matrix (unknown index / no range)
                 // falls back to the left axis, matching the on-screen path.
-                YAxis::Extra(n) => match (ortho_extra.get(n), axis_log_extra.get(n)) {
+                YAxis::Extra(n) => match (ortho_extra.get(n), axis_scale_extra.get(n)) {
                     (Some(&o), Some(&l)) => (o, l),
-                    _ => (ortho_left, axis_log_left),
+                    _ => (ortho_left, axis_scale_left),
                 },
             };
-            curve.sync_axis_log(queue, axis_log);
-            curve.write_uniforms(queue, ortho, axis_log, viewport_px, 1.0);
+            curve.sync_axis_scale(queue, axis_scale);
+            curve.write_uniforms(queue, ortho, axis_scale, viewport_px, 1.0);
         }
         let plot_data = self.plots.get(&plot_id).ok_or_else(no_data)?;
 
@@ -804,12 +804,12 @@ impl Backend for WgpuBackend {
         }
     }
 
-    fn set_x_log(&mut self, on: bool) {
-        self.plot.x_scale = if on { Scale::Log10 } else { Scale::Linear };
+    fn set_x_scale(&mut self, scale: Scale) {
+        self.plot.x_scale = scale;
     }
 
-    fn set_y_log(&mut self, on: bool) {
-        self.plot.y_scale = if on { Scale::Log10 } else { Scale::Linear };
+    fn set_y_scale(&mut self, scale: Scale) {
+        self.plot.y_scale = scale;
     }
 
     fn set_x_inverted(&mut self, on: bool) {
@@ -1502,19 +1502,19 @@ pub(crate) struct DataCallback {
     pub range: std::ops::Range<usize>,
     /// Left (main) axis data→NDC matrix; used by `YAxis::Left` curves.
     pub ortho_left: OrthoMatrix,
-    /// Per-axis log flag `[x, y]` for the left axis.
-    pub axis_log_left: [f32; 2],
+    /// Per-axis scale `[x, y]` for the left axis.
+    pub axis_scale_left: [Scale; 2],
     /// Right (y2) axis data→NDC matrix; used by `YAxis::Right` curves. Equals
     /// `ortho_left` when the plot has no y2 axis.
     pub ortho_right: OrthoMatrix,
-    /// Per-axis log flag `[x, y]` for the right axis.
-    pub axis_log_right: [f32; 2],
+    /// Per-axis scale `[x, y]` for the right axis.
+    pub axis_scale_right: [Scale; 2],
     /// Per-extra-axis data→NDC matrices, indexed by `YAxis::Extra(n)`. A curve
     /// bound to an index past the end (or to an axis with no range) falls back
     /// to the left axis.
     pub ortho_extra: Vec<OrthoMatrix>,
-    /// Per-extra-axis log flag `[x, y]`, parallel to [`Self::ortho_extra`].
-    pub axis_log_extra: Vec<[f32; 2]>,
+    /// Per-extra-axis scale `[x, y]`, parallel to [`Self::ortho_extra`].
+    pub axis_scale_extra: Vec<[Scale; 2]>,
     /// Data-area size in physical pixels, for the pixel-space line expansion.
     pub viewport_px: [f32; 2],
     /// Visible data-x window `(x_min, x_max)`, shared by both axes, used to
@@ -1529,17 +1529,17 @@ pub(crate) struct DataCallback {
 }
 
 impl DataCallback {
-    /// Pick the (ortho, axis_log) pair matching a curve's bound axis.
-    fn matrices_for(&self, y_axis: crate::core::transform::YAxis) -> (OrthoMatrix, [f32; 2]) {
+    /// Pick the (ortho, axis_scale) pair matching a curve's bound axis.
+    fn matrices_for(&self, y_axis: crate::core::transform::YAxis) -> (OrthoMatrix, [Scale; 2]) {
         use crate::core::transform::YAxis;
         match y_axis {
-            YAxis::Left => (self.ortho_left, self.axis_log_left),
-            YAxis::Right => (self.ortho_right, self.axis_log_right),
+            YAxis::Left => (self.ortho_left, self.axis_scale_left),
+            YAxis::Right => (self.ortho_right, self.axis_scale_right),
             // Past-the-end / no-range extra axes fall back to the left matrix,
             // mirroring the right axis' y2-absent fallback.
-            YAxis::Extra(n) => match (self.ortho_extra.get(n), self.axis_log_extra.get(n)) {
+            YAxis::Extra(n) => match (self.ortho_extra.get(n), self.axis_scale_extra.get(n)) {
                 (Some(&o), Some(&l)) => (o, l),
-                _ => (self.ortho_left, self.axis_log_left),
+                _ => (self.ortho_left, self.axis_scale_left),
             },
         }
     }
@@ -1566,7 +1566,7 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                         plot_data.images[i].write_uniforms(
                             queue,
                             self.ortho_left,
-                            self.axis_log_left,
+                            self.axis_scale_left,
                         );
                     }
                     GpuSlot::Curve(i) => {
@@ -1575,14 +1575,14 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                         // view is steady), recompute the dash arc length for the
                         // view (a no-op for solid lines / a steady view), then
                         // stamp the per-frame uniforms.
-                        let (ortho, axis_log) = self.matrices_for(curve.y_axis);
-                        curve.sync_axis_log(queue, axis_log);
+                        let (ortho, axis_scale) = self.matrices_for(curve.y_axis);
+                        curve.sync_axis_scale(queue, axis_scale);
                         curve.ensure_decimated(queue, x_min, x_max, self.decimate_columns);
-                        curve.ensure_arclen(queue, ortho, axis_log, self.viewport_px);
+                        curve.ensure_arclen(queue, ortho, axis_scale, self.viewport_px);
                         curve.write_uniforms(
                             queue,
                             ortho,
-                            axis_log,
+                            axis_scale,
                             self.viewport_px,
                             screen_descriptor.pixels_per_point,
                         );

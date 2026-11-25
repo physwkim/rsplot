@@ -14,7 +14,7 @@ use crate::core::colormap::Colormap;
 use crate::core::items::{Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol};
 use crate::core::marker::MarkerConstraint;
 use crate::core::shape::ShapeKind;
-use crate::core::transform::{Margins, YAxis};
+use crate::core::transform::{Margins, Scale, YAxis};
 use crate::render::gpu_image::{AggregationMode, InterpolationMode};
 use crate::render::save::SaveFormat;
 
@@ -263,8 +263,8 @@ pub trait Backend {
     fn set_limits(&mut self, xmin: f64, xmax: f64, ymin: f64, ymax: f64, y2: Option<(f64, f64)>);
     fn x_limits(&self) -> (f64, f64);
     fn y_limits(&self, axis: YAxis) -> Option<(f64, f64)>;
-    fn set_x_log(&mut self, on: bool);
-    fn set_y_log(&mut self, on: bool);
+    fn set_x_scale(&mut self, scale: Scale);
+    fn set_y_scale(&mut self, scale: Scale);
     fn set_x_inverted(&mut self, on: bool);
     fn set_y_inverted(&mut self, on: bool);
     fn set_keep_data_aspect_ratio(&mut self, on: bool);
