@@ -190,6 +190,8 @@ pub struct StackItem {
     pub origin: (f64, f64),
     /// Plot size of a pixel `(sx, sy)`.
     pub scale: (f64, f64),
+    /// The stack's colormap, shown on its 2D profile (silx `getColormap`).
+    pub colormap: Colormap,
 }
 
 /// A scatter item to profile (silx `items.Scatter`).
@@ -292,6 +294,8 @@ pub struct ImageProfile {
     pub x_label: String,
     /// Y axis label.
     pub y_label: String,
+    /// The stack's colormap (silx `ImageProfileData.colormap`).
+    pub colormap: Colormap,
 }
 
 /// The silx `core.createProfile` projection mode: `"X"`, `"Y"` or `"D"`.
@@ -461,13 +465,7 @@ impl ProfileRoi {
             ProfileRoiKind::StackLine => ProfileRoiKind::ImageLine,
             _ => return None,
         };
-        let frame = |k: usize| {
-            StackItem {
-                index: k,
-                ..item.clone()
-            }
-            .current_frame()
-        };
+        let frame = |k: usize| item.frame_image(k);
         if self.params.profile_type == StackProfileDimension::OneD {
             let as_image = ProfileRoi {
                 kind: image_kind,
@@ -503,6 +501,7 @@ impl ProfileRoi {
             title: relabel(&title, &labels.x, &labels.y),
             x_label: relabel(&x_label, &labels.x, &labels.y),
             y_label: "Profile".into(),
+            colormap: item.colormap.clone(),
         }))
     }
 }
@@ -1229,13 +1228,7 @@ impl ProfileWindows {
     }
 
     /// Open, update and close windows to match the manager's profiles.
-    /// `colormap` colours 2D profiles (silx `ImageProfileData.colormap`).
-    pub fn sync(
-        &mut self,
-        manager: &ProfileManager,
-        render_state: &RenderState,
-        colormap: &Colormap,
-    ) {
+    pub fn sync(&mut self, manager: &ProfileManager, render_state: &RenderState) {
         let wanted = wanted_windows(manager);
         let stale: Vec<_> = self
             .windows
@@ -1315,7 +1308,7 @@ impl ProfileWindows {
                             profile_len: i.shape.1,
                             values: i.profile.clone(),
                         },
-                        colormap.clone(),
+                        i.colormap.clone(),
                     );
                     w.plot_mut().set_graph_title(i.title.clone());
                     w.plot_mut().set_graph_x_label(i.x_label.clone());
@@ -2051,6 +2044,7 @@ mod tests {
             index: 1,
             origin: (10.0, 20.0),
             scale: (2.0, 3.0),
+            colormap: Colormap::viridis(0.0, 300.0),
         }
     }
 
@@ -2502,6 +2496,18 @@ mod tests {
         check_rgba(line.compute_image(&rgba, &labels()), &RGBA_LINE);
         check_rgba(h.compute_image(&rgb, &labels()), &RGB_H);
         check_rgba(line.compute_image(&rgb, &labels()), &RGB_LINE);
+    }
+
+    #[test]
+    fn a_2d_stack_profile_carries_the_stack_colormap() {
+        let mut st = stack();
+        st.colormap = Colormap::viridis(0.0, 300.0);
+        let mut r = roi(StackHLine, ProfileGeometry::Position(29.0), 1, Mean);
+        r.params.profile_type = StackProfileDimension::TwoD;
+        let Some(ProfileData::Image(i)) = r.compute_stack(&st, &labels()) else {
+            panic!("no image profile");
+        };
+        assert_eq!(i.colormap, st.colormap);
     }
 
     #[test]
