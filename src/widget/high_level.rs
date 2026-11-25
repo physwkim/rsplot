@@ -7523,7 +7523,7 @@ impl PlotWidget {
     }
 
     pub fn is_keep_data_aspect_ratio(&self) -> bool {
-        self.backend.plot().keep_aspect
+        self.backend.plot().keeps_data_aspect()
     }
 
     pub fn set_axes_margins(&mut self, margins: Margins) {
