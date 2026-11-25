@@ -3005,6 +3005,8 @@ struct ItemRecord {
     invisible: Option<InvisibleBounds>,
     /// Whether a click may select this item (silx `Item.isSelectable`).
     selectable: bool,
+    /// Whether a left drag moves this item (silx `DraggableMixIn.isDraggable`).
+    draggable: bool,
 }
 
 /// What an invisible item asks the autoscale to include (silx
@@ -3917,9 +3919,11 @@ impl PlotWidget {
         let hits = self.pointer_hits(ui);
         let item_hit = |p: egui::Pos2| hits.at(p).selectable_item;
         let marker_selectable = |p: egui::Pos2| hits.at(p).selectable_marker;
+        let draggable_item = |p: egui::Pos2| hits.at(p).draggable_item;
         let mut view = PlotView::new()
             .with_item_hit(&item_hit)
-            .with_marker_selectable(&marker_selectable);
+            .with_marker_selectable(&marker_selectable)
+            .with_draggable_item(&draggable_item);
         if let Some(ext) = menu_ext {
             view = view.with_context_menu(ext);
         }
@@ -3927,6 +3931,13 @@ impl PlotWidget {
             view.show_with_interaction(ui, self.backend.plot_mut(), self.interaction_mode);
         self.backend
             .set_plot_bounds_in_pixels(response.transform.area);
+        if let Some(step) = response.item_drag {
+            self.translate_image(
+                step.handle,
+                step.to.0 - step.from.0,
+                step.to.1 - step.from.1,
+            );
+        }
         self.select_item_from_plot_response(&response);
         self.emit_item_pointer_events(&response);
         self.push_limits_changed_if(before);
@@ -4201,6 +4212,69 @@ impl PlotWidget {
         }
     }
 
+    /// Whether a left drag moves the item (silx `DraggableMixIn.isDraggable`);
+    /// `None` for an unknown handle.
+    pub fn is_item_draggable(&self, handle: ItemHandle) -> Option<bool> {
+        self.item_records
+            .iter()
+            .find(|r| r.handle == handle)
+            .map(|r| r.draggable)
+    }
+
+    /// Set whether a left drag moves an image (silx `ImageBase` is a
+    /// `DraggableMixIn`, default `false`). Returns `false` for an unknown handle
+    /// or an item that is not an image.
+    pub fn set_item_draggable(&mut self, handle: ItemHandle, draggable: bool) -> bool {
+        match self
+            .item_records
+            .iter_mut()
+            .find(|r| r.handle == handle && r.kind.is_image_like())
+        {
+            Some(record) => {
+                record.draggable = draggable;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Data-space origin of the scalar image at `handle`; `None` for any other
+    /// item.
+    pub fn image_origin(&self, handle: ItemHandle) -> Option<(f64, f64)> {
+        match self.retained_data(handle) {
+            Some(RetainedItemData::Image { origin, .. }) => Some(*origin),
+            _ => None,
+        }
+    }
+
+    /// Move the scalar image at `handle` by `(dx, dy)` data units, keeping every
+    /// other attribute. `false` when no scalar image with retained data.
+    fn translate_image(&mut self, handle: ItemHandle, dx: f64, dy: f64) -> bool {
+        let (data, width, height, cm, mut attrs) = match self.retained_data(handle) {
+            Some(
+                retained @ RetainedItemData::Image {
+                    data,
+                    width,
+                    height,
+                    colormap,
+                    ..
+                },
+            ) => (
+                data.clone(),
+                *width,
+                *height,
+                (**colormap).clone(),
+                retained.image_display_attrs().expect("image has attrs"),
+            ),
+            _ => return false,
+        };
+        attrs.origin = (attrs.origin.0 + dx, attrs.origin.1 + dy);
+        let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
+        let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
+        attrs.apply(&mut spec);
+        self.update_image_spec(handle, spec)
+    }
+
     /// Pick the front-most item under `pos`, returning its handle and the
     /// [`PickResult`] describing what was hit (silx `_pickTopMost`). Single
     /// owner for both legend/active-item selection and the item-click/hover
@@ -4238,11 +4312,17 @@ impl PlotWidget {
                 .into_iter()
                 .next()
                 .is_some();
+            let draggable_item = self
+                .pick_items_where(p.x, p.y, |h| self.is_item_draggable(h) == Some(true))
+                .into_iter()
+                .next()
+                .map(|(h, _)| h);
             probes.push((
                 p,
                 ItemHits {
                     selectable_item,
                     selectable_marker,
+                    draggable_item,
                 },
             ));
         }
@@ -4410,6 +4490,7 @@ impl PlotWidget {
             hidden_line_style: None,
             invisible: None,
             selectable: kind.default_selectable(),
+            draggable: false,
         });
         self.events.push(PlotEvent::ItemAdded { handle, kind });
         self.auto_activate(handle, kind);
@@ -4454,6 +4535,7 @@ impl PlotWidget {
                 hidden_line_style: None,
                 invisible: None,
                 selectable: kind.default_selectable(),
+                draggable: false,
             });
             self.events.push(PlotEvent::ItemAdded { handle, kind });
         }
@@ -10021,6 +10103,8 @@ struct ItemHits {
     selectable_item: bool,
     /// A selectable marker (silx `_setCursorForMarker`).
     selectable_marker: bool,
+    /// The topmost draggable item (silx `DraggableMixIn`).
+    draggable_item: Option<ItemHandle>,
 }
 
 /// [`ItemHits`] for the pixels the pointer interacts at in one frame; any
