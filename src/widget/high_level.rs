@@ -6886,28 +6886,42 @@ impl PlotWidget {
     /// so min ≤ max (silx `_xFloatEditChanged` swaps when `max < min`). The Y
     /// fields edit the primary (left) axis.
     pub fn show_limits_toolbar(&mut self, ui: &mut egui::Ui) {
-        let (xmin0, xmax0, ymin0, ymax0) = self.backend.plot().limits;
+        let current = self.backend.plot().limits;
+        // Edits are held here until the field is released or loses focus
+        // (silx `editingFinished`), so a drag does not move the plot per step.
+        let key = ui.id().with("limits_toolbar");
+        let pending: Option<(f64, f64, f64, f64)> = ui.data(|d| d.get_temp(key));
+        let (mut xmin, mut xmax, mut ymin, mut ymax) = pending.unwrap_or(current);
+        let mut edited = false;
+        let mut finished = false;
+        let mut active = false;
         ui.horizontal(|ui| {
             ui.label("Limits:");
-            ui.label("X:");
-            let mut xmin = xmin0;
-            let mut xmax = xmax0;
-            let x_changed = ui.add(egui::DragValue::new(&mut xmin)).changed()
-                | ui.add(egui::DragValue::new(&mut xmax)).changed();
-            if x_changed {
-                let (lo, hi) = ordered_limits(xmin, xmax);
-                self.set_graph_x_limits(lo, hi);
-            }
-            ui.label("Y:");
-            let mut ymin = ymin0;
-            let mut ymax = ymax0;
-            let y_changed = ui.add(egui::DragValue::new(&mut ymin)).changed()
-                | ui.add(egui::DragValue::new(&mut ymax)).changed();
-            if y_changed {
-                let (lo, hi) = ordered_limits(ymin, ymax);
-                self.set_graph_y_limits(lo, hi, YAxis::Left);
+            for (label, a, b) in [("X:", &mut xmin, &mut xmax), ("Y:", &mut ymin, &mut ymax)] {
+                ui.label(label);
+                for v in [a, b] {
+                    let r = ui.add(egui::DragValue::new(v));
+                    edited |= r.changed();
+                    finished |= r.drag_stopped() || r.lost_focus();
+                    active |= r.dragged() || r.has_focus();
+                }
             }
         });
+        if finished && (edited || pending.is_some()) {
+            let (x0, x1) = ordered_limits(xmin, xmax);
+            let (y0, y1) = ordered_limits(ymin, ymax);
+            if (x0, x1) != (current.0, current.1) {
+                self.set_graph_x_limits(x0, x1);
+            }
+            if (y0, y1) != (current.2, current.3) {
+                self.set_graph_y_limits(y0, y1, YAxis::Left);
+            }
+            ui.data_mut(|d| d.remove::<(f64, f64, f64, f64)>(key));
+        } else if edited || (pending.is_some() && active) {
+            ui.data_mut(|d| d.insert_temp(key, (xmin, xmax, ymin, ymax)));
+        } else if pending.is_some() {
+            ui.data_mut(|d| d.remove::<(f64, f64, f64, f64)>(key));
+        }
     }
 
     /// Draw the standard toolbar and append caller-provided controls in the
