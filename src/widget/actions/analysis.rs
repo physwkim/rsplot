@@ -202,6 +202,9 @@ pub struct PixelHistogram {
     pub edges: Vec<f64>,
     /// Per-bin pixel counts, `n_bins` entries (unweighted).
     pub counts: Vec<u64>,
+    /// Per-bin sum of pixel values, `n_bins` entries (silx `weighted_histo`,
+    /// the "Count * Value" view of the "Use weights" checkbox).
+    pub weighted: Vec<f64>,
     /// Finite minimum pixel value (histogram range lower bound).
     pub min: f64,
     /// Finite maximum pixel value (histogram range upper bound).
@@ -322,6 +325,7 @@ pub fn pixel_intensity_histogram(pixels: &[f64], n_bins: Option<usize>) -> Optio
 
     // Counts: silx Histogramnd binning with last_bin_closed = True.
     let mut counts = vec![0_u64; nbins];
+    let mut weighted = vec![0.0_f64; nbins];
     for &v in pixels {
         if !v.is_finite() {
             continue; // NaN/inf excluded from counts.
@@ -344,11 +348,13 @@ pub fn pixel_intensity_histogram(pixels: &[f64], n_bins: Option<usize>) -> Optio
         // n_bins, but clamp defensively to the last bin).
         let bin = bin.min(nbins - 1);
         counts[bin] += 1;
+        weighted[bin] += v;
     }
 
     Some(PixelHistogram {
         edges,
         counts,
+        weighted,
         min,
         max,
         mean,
@@ -619,6 +625,14 @@ mod tests {
         assert!((h.edges[0] - (-0.01)).abs() < 1e-12);
         assert!((h.edges.last().unwrap() - 0.01).abs() < 1e-12);
         assert_eq!(h.counts.iter().sum::<u64>(), 4);
+    }
+
+    /// silx `Histogramnd(weights=data)`: each bin also sums its pixel values.
+    #[test]
+    fn histogram_weighted_sums_values_per_bin() {
+        let h = pixel_intensity_histogram(&[0.0, 1.0, 1.0, 4.0], Some(2)).unwrap();
+        assert_eq!(h.counts, vec![3, 1]);
+        assert_eq!(h.weighted, vec![2.0, 4.0]);
     }
 
     /// All-not-finite data returns None (silx HistogramWidget.reset).
