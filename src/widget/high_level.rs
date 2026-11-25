@@ -9955,6 +9955,9 @@ pub struct Plot2D {
     /// Set when this frame's drawing changed the mask; read by `ImageView`.
     mask_changed: bool,
     profile: ProfileTool,
+    /// Interaction mode to restore once the colormap dialog's "Selection"
+    /// rectangle draw ends.
+    selection_prev_mode: Option<PlotInteractionMode>,
 }
 
 impl Plot2D {
@@ -9978,6 +9981,7 @@ impl Plot2D {
                 tool.window.set_options_shown(false);
                 tool
             },
+            selection_prev_mode: None,
         }
     }
 
@@ -10014,6 +10018,30 @@ impl Plot2D {
                 self.mask_tools.reset_geometry(w, h);
             }
         }
+        // Mask and colormap dialog follow the active image's placement (silx
+        // MaskToolsWidget `_origin`/`_scale`, ColormapDialog `_getImageGeometry`).
+        if let Some(handle) = self.inner.active_image_handle()
+            && let Some(RetainedItemData::Image { origin, scale, .. }) =
+                self.inner.retained_data(handle)
+        {
+            let (origin, scale) = (*origin, *scale);
+            self.mask_tools.set_placement(origin, scale);
+            self.colormap_dialog.image_geometry.origin = origin;
+            self.colormap_dialog.image_geometry.scale = scale;
+        }
+        // The dialog's "Selection" button arms a rectangle draw (silx
+        // ColormapDialog `_selectionButtonClicked`); restore the mode after.
+        let selecting_mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
+        if self.colormap_dialog.selecting {
+            if self.selection_prev_mode.is_none() {
+                self.selection_prev_mode = Some(self.inner.interaction_mode());
+            }
+            if self.inner.interaction_mode() != selecting_mode {
+                self.inner.set_interaction_mode(selecting_mode);
+            }
+        } else if let Some(prev) = self.selection_prev_mode.take() {
+            self.inner.set_interaction_mode(prev);
+        }
         // The primary drag paints while a tool is active (silx mask-draw mode).
         if self.mask_open {
             let want = if self.mask_tools.active_tool != crate::widget::mask_tools::MaskTool::None {
@@ -10028,6 +10056,30 @@ impl Plot2D {
             }
         }
         let response = self.inner.show(ui);
+        if self.colormap_dialog.selecting
+            && let Some(DrawEvent::Finished {
+                params:
+                    DrawParams::Rectangle {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                ..
+            }) = response.draw_event
+        {
+            // The finished rectangle is a selection, not an ROI.
+            if response.roi_created.is_some() {
+                let last = self.inner.rois().len().saturating_sub(1);
+                self.inner.remove_roi(last);
+            }
+            let mut dialog = std::mem::take(&mut self.colormap_dialog);
+            dialog.finish_selection(self, (x, x + width, y, y + height));
+            self.colormap_dialog = dialog;
+            if let Some(prev) = self.selection_prev_mode.take() {
+                self.inner.set_interaction_mode(prev);
+            }
+        }
         self.show_profile(ui, &response);
         if self.mask_open && self.mask_tools.width != 0 {
             let before = self.mask_tools.mask.clone();
