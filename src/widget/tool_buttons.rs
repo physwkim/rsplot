@@ -263,6 +263,7 @@ impl AxisScaleToolButton {
         let name = match scale {
             Scale::Linear => "Linear",
             Scale::Log10 => "Logarithmic",
+            Scale::Asinh => "Arcsinh",
         };
         format!("{name} {}-axis", self.axis_letter())
     }
@@ -273,6 +274,7 @@ impl AxisScaleToolButton {
         let name = match scale {
             Scale::Linear => "linear",
             Scale::Log10 => "logarithmic",
+            Scale::Asinh => "arcsinh",
         };
         format!("{}-axis scale is {name}", self.axis_letter())
     }
@@ -286,9 +288,10 @@ impl AxisScaleToolButton {
         let title = match self.scale {
             Scale::Linear => "Lin",
             Scale::Log10 => "Log",
+            Scale::Asinh => "Asinh",
         };
         ui.menu_button(title, |ui| {
-            for scale in [Scale::Linear, Scale::Log10] {
+            for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
                 let resp = ui
                     .selectable_label(self.scale == scale, self.action_label(scale))
                     .on_hover_text(self.state_tooltip(scale));

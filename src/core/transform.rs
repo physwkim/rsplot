@@ -26,6 +26,45 @@ pub enum Scale {
     Linear,
     /// `t = (log10 v - log10 min) / (log10 max - log10 min)`; requires `min > 0`.
     Log10,
+    /// `t = (asinh v - asinh min) / (asinh max - asinh min)` (silx `"asinh"`);
+    /// defined for every finite value, linear near 0 and logarithmic far out.
+    Asinh,
+}
+
+impl Scale {
+    /// Map a data value into the scale's transformed space (silx
+    /// `axis_scale.apply`). A non-positive value on a log axis is NaN.
+    pub fn apply(self, v: f64) -> f64 {
+        match self {
+            Scale::Linear => v,
+            Scale::Log10 => {
+                if v > 0.0 {
+                    v.log10()
+                } else {
+                    f64::NAN
+                }
+            }
+            Scale::Asinh => v.asinh(),
+        }
+    }
+
+    /// Inverse of [`Scale::apply`] (silx `axis_scale.revert`).
+    pub fn revert(self, v: f64) -> f64 {
+        match self {
+            Scale::Linear => v,
+            Scale::Log10 => 10f64.powf(v),
+            Scale::Asinh => v.sinh(),
+        }
+    }
+
+    /// Whether `v` can be placed on this scale (silx `axis_scale.isValid`).
+    pub fn is_valid(self, v: f64) -> bool {
+        v.is_finite()
+            && match self {
+                Scale::Linear | Scale::Asinh => true,
+                Scale::Log10 => v > 0.0,
+            }
+    }
 }
 
 /// Which Y axis a curve is plotted against (silx `YAxis`): the main left axis,
@@ -87,34 +126,23 @@ impl Axis {
     /// Map a data value to its normalized coordinate `t ∈ [0, 1]` (0 at the low
     /// screen edge, 1 at the high edge), applying scale and inversion.
     pub fn norm(&self, v: f64) -> f64 {
-        let t = match self.scale {
-            Scale::Linear => (v - self.min) / (self.max - self.min),
-            Scale::Log10 => (v.log10() - self.min.log10()) / (self.max.log10() - self.min.log10()),
-        };
+        let (lo, hi) = (self.scale.apply(self.min), self.scale.apply(self.max));
+        let t = (self.scale.apply(v) - lo) / (hi - lo);
         if self.inverted { 1.0 - t } else { t }
     }
 
     /// Inverse of [`Axis::norm`]: map a normalized coordinate back to data.
     pub fn denorm(&self, t: f64) -> f64 {
         let t = if self.inverted { 1.0 - t } else { t };
-        match self.scale {
-            Scale::Linear => self.min + t * (self.max - self.min),
-            Scale::Log10 => {
-                let lmin = self.min.log10();
-                let lmax = self.max.log10();
-                10f64.powf(lmin + t * (lmax - lmin))
-            }
-        }
+        let (lo, hi) = (self.scale.apply(self.min), self.scale.apply(self.max));
+        self.scale.revert(lo + t * (hi - lo))
     }
 
     /// The axis range in transformed (post-scale) space, as `(value at t = 0,
     /// value at t = 1)`. Inversion swaps the endpoints. This is the affine
     /// coordinate the orthographic matrix maps to NDC.
     fn effective_range(&self) -> (f64, f64) {
-        let (lo, hi) = match self.scale {
-            Scale::Linear => (self.min, self.max),
-            Scale::Log10 => (self.min.log10(), self.max.log10()),
-        };
+        let (lo, hi) = (self.scale.apply(self.min), self.scale.apply(self.max));
         if self.inverted { (hi, lo) } else { (lo, hi) }
     }
 }
@@ -544,6 +572,59 @@ mod tests {
                 let t = axis.norm(v);
                 let back = axis.denorm(t);
                 assert!((back - v).abs() <= 1e-9 * v.abs().max(1.0), "{axis:?}: {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn scale_apply_revert_follow_silx_axis_scale() {
+        // silx `_utils/axis_scale.py`: apply / revert / isValid per scale.
+        for v in [-1e6, -3.5, -1.0, 0.0, 0.25, 1.0, 2.0, 1e3] {
+            assert_eq!(Scale::Linear.apply(v), v);
+            assert_eq!(Scale::Linear.revert(v), v);
+            assert!(Scale::Linear.is_valid(v));
+            assert!(Scale::Asinh.is_valid(v));
+            assert!(close(Scale::Asinh.apply(v), v.asinh(), 1e-12));
+            let back = Scale::Asinh.revert(Scale::Asinh.apply(v));
+            assert!(close(back, v, 1e-9 * v.abs().max(1.0)), "asinh {v}: {back}");
+        }
+        assert!(close(Scale::Log10.apply(1000.0), 3.0, 1e-12));
+        assert!(close(Scale::Log10.revert(3.0), 1000.0, 1e-9));
+        // Log of a non-positive value is NaN, and invalid.
+        assert!(Scale::Log10.apply(0.0).is_nan() && Scale::Log10.apply(-2.0).is_nan());
+        assert!(!Scale::Log10.is_valid(0.0) && Scale::Log10.is_valid(1e-30));
+        // No scale accepts a non-finite value.
+        for sc in [Scale::Linear, Scale::Log10, Scale::Asinh] {
+            assert!(!sc.is_valid(f64::NAN) && !sc.is_valid(f64::INFINITY));
+        }
+    }
+
+    #[test]
+    fn asinh_axis_is_odd_about_zero_and_round_trips() {
+        let a = Axis {
+            min: -1000.0,
+            max: 1000.0,
+            scale: Scale::Asinh,
+            inverted: false,
+        };
+        assert!(close(a.norm(0.0), 0.5, 1e-12));
+        assert!(close(a.norm(-1000.0), 0.0, 1e-12) && close(a.norm(1000.0), 1.0, 1e-12));
+        assert!(close(a.norm(10.0) + a.norm(-10.0), 1.0, 1e-12));
+        // asinh compresses: 10 sits far above linear's 0.505.
+        assert!(a.norm(10.0) > 0.6);
+        let (lo, hi) = a.effective_range();
+        assert!(
+            close(lo, 1000f64.asinh().copysign(-1.0), 1e-12) && close(hi, 1000f64.asinh(), 1e-12)
+        );
+        for axis in [
+            a,
+            Axis {
+                inverted: true,
+                ..a
+            },
+        ] {
+            for v in [-1000.0, -7.0, 0.0, 3.0, 1000.0] {
+                assert!(close(axis.denorm(axis.norm(v)), v, 1e-9 * v.abs().max(1.0)));
             }
         }
     }

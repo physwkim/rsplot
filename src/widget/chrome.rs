@@ -476,7 +476,8 @@ fn axis_ticks_with_mode(
             .collect();
     }
     match axis.scale {
-        Scale::Linear => {
+        // Asinh takes the linear layout until its own tick logic lands.
+        Scale::Linear | Scale::Asinh => {
             let (ticks, step) = nice_ticks(axis.min, axis.max, max_ticks);
             ticks
                 .into_iter()
@@ -518,7 +519,7 @@ fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
 /// only (`_PlotAxis._ticksGenerator`); linear axes have none.
 fn minor_ticks(axis: &Axis) -> Vec<f64> {
     match axis.scale {
-        Scale::Linear => Vec::new(),
+        Scale::Linear | Scale::Asinh => Vec::new(),
         Scale::Log10 => log_minor_ticks(axis),
     }
 }
@@ -1924,7 +1925,7 @@ fn draw_marker<'a>(
             }
             MarkerKind::VLine { .. } => {
                 let px = m.screen_x(t).expect("vline marker has a screen x");
-                if px < area.left() || px > area.right() {
+                if !(area.left()..=area.right()).contains(&px) {
                     return;
                 }
                 let px = snap_device_px(px, ppp);
@@ -1952,7 +1953,7 @@ fn draw_marker<'a>(
             }
             MarkerKind::HLine { .. } => {
                 let py = m.screen_y(t).expect("hline marker has a screen y");
-                if py < area.top() || py > area.bottom() {
+                if !(area.top()..=area.bottom()).contains(&py) {
                     return;
                 }
                 let py = snap_device_px(py, ppp);
@@ -2172,7 +2173,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             ShapeKind::HLine => {
                 for &yv in &s.y {
                     let py = overlay_px(&painter, t, t.x.min, yv).y;
-                    if py < area.top() || py > area.bottom() {
+                    if !(area.top()..=area.bottom()).contains(&py) {
                         continue;
                     }
                     draw_styled_line(
@@ -2188,7 +2189,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             ShapeKind::VLine => {
                 for &xv in &s.x {
                     let px = overlay_px(&painter, t, xv, t.y.min).x;
-                    if px < area.left() || px > area.right() {
+                    if !(area.left()..=area.right()).contains(&px) {
                         continue;
                     }
                     draw_styled_line(
@@ -2768,6 +2769,53 @@ mod tests {
             .collect();
         assert!(texts.len() >= 10, "{} texts", texts.len());
         texts
+    }
+
+    /// silx skips a marker whose coordinate is invalid on its axis scale
+    /// (BackendOpenGL.py:627, `axis_scale.isValid`). On a log axis 0 maps to NaN,
+    /// which no `<`/`>` range test rejects.
+    #[test]
+    fn line_markers_at_zero_on_a_log_axis_are_not_drawn() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+        let mut t = Transform::new(1.0, 100.0, 1.0, 100.0, area);
+        t.x.scale = Scale::Log10;
+        t.y.scale = Scale::Log10;
+        for (marker, want_drawn) in [
+            (Marker::hline(0.0), false),
+            (Marker::vline(0.0), false),
+            (Marker::hline(10.0), true),
+        ] {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+            });
+            assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", marker.kind);
+        }
+        // The HLine / VLine shapes take the same range test.
+        for (shape, want_drawn) in [
+            (Shape::hlines(vec![0.0]), false),
+            (Shape::vlines(vec![0.0]), false),
+            (Shape::hlines(vec![10.0]), true),
+            (Shape::vlines(vec![10.0]), true),
+        ] {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_overlay_items(
+                    ui.painter(),
+                    &t,
+                    None,
+                    &OverlayItems {
+                        shapes: std::slice::from_ref(&shape),
+                        lines: &[],
+                        markers: &[],
+                        rois: &[],
+                    },
+                    Color32::WHITE,
+                    &Style::from_visuals(&egui::Visuals::dark()),
+                );
+            });
+            assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", shape.kind);
+        }
     }
 
     /// A point marker without a symbol draws only its text. silx puts a
