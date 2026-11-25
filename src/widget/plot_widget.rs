@@ -143,6 +143,12 @@ pub enum PlotInteractionMode {
     /// wheel zoom stay intact. Creation re-arms continuously (draw repeatedly
     /// until the mode changes), matching silx's default continuous mode.
     RoiCreate(RoiDrawKind),
+    /// silx `DrawMode`: the primary drag belongs to the caller's
+    /// [`DrawState`](interaction::DrawState) alone (see
+    /// [`PlotView::show_with_draw`]). Like [`MaskDraw`](Self::MaskDraw) it neither
+    /// pans, box-zooms, grabs an ROI edge nor drags a marker, since silx's draw
+    /// mode has no `ItemsInteraction`.
+    Draw,
 }
 
 impl PlotInteractionMode {
@@ -711,8 +717,8 @@ impl<'a> PlotView<'a> {
     /// in-progress shape as a rubber-band overlay and returning any
     /// [`DrawEvent`](interaction::DrawEvent) produced this frame.
     ///
-    /// The plot is shown in [`PlotInteractionMode::Select`] so a primary drag
-    /// feeds the draw state machine instead of box-zooming (secondary drag still
+    /// The plot is shown in [`PlotInteractionMode::Draw`] so a primary drag
+    /// feeds the draw state machine instead of box-zooming or grabbing items (secondary drag still
     /// pans, wheel still zooms). Press / move / release on the data area are fed
     /// to `draw` (silx `Select*` `onPress` / `onMove` / `onRelease`); the
     /// resulting preview/finished shape is drawn with `style`
@@ -728,7 +734,7 @@ impl<'a> PlotView<'a> {
         style: interaction::SelectionStyle,
     ) -> DrawResponse {
         let mut plot_response =
-            PlotView::new().show_with_interaction(ui, plot, PlotInteractionMode::Select);
+            PlotView::new().show_with_interaction(ui, plot, PlotInteractionMode::Draw);
         let response = &plot_response.response;
         let transform = plot_response.transform;
 
@@ -1111,6 +1117,7 @@ fn mode_grabs_roi_edge(mode: PlotInteractionMode) -> bool {
         PlotInteractionMode::Pan
             | PlotInteractionMode::MaskDraw
             | PlotInteractionMode::RoiCreate(_)
+            | PlotInteractionMode::Draw
     )
 }
 
@@ -1122,7 +1129,9 @@ fn mode_grabs_roi_edge(mode: PlotInteractionMode) -> bool {
 fn mode_allows_marker_drag(mode: PlotInteractionMode) -> bool {
     !matches!(
         mode,
-        PlotInteractionMode::MaskDraw | PlotInteractionMode::RoiCreate(_)
+        PlotInteractionMode::MaskDraw
+            | PlotInteractionMode::RoiCreate(_)
+            | PlotInteractionMode::Draw
     )
 }
 
@@ -2817,6 +2826,35 @@ mod tests {
         ));
         // ...but no longer reverts the view to the first-shown limits.
         assert_eq!(plot.limits, (5.0, 15.0, 5.0, 15.0));
+    }
+
+    #[test]
+    fn draw_mode_does_not_drag_markers() {
+        // silx DrawMode holds only the draw handler (no ItemsInteraction), so a
+        // draggable marker under the press is not grabbed.
+        use crate::core::marker::Marker;
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut draw = interaction::DrawState::new(interaction::DrawMode::Line);
+        let screen = egui::vec2(200.0, 200.0);
+        let (d0, area) = run_draw_frame(&ctx, &mut plot, &mut draw, screen_input(screen));
+        let c = area.center();
+        let (mx, my) = d0.plot.transform.pixel_to_data(c);
+        let mut marker = Marker::point(mx, my);
+        marker.is_draggable = true;
+        plot.add_marker(marker);
+        plot.marker_handles.push(7);
+        let _ = run_draw_frame(&ctx, &mut plot, &mut draw, press_at(screen, c));
+        let (d, _) = run_draw_frame(
+            &ctx,
+            &mut plot,
+            &mut draw,
+            move_to(screen, c + egui::vec2(12.0, 9.0)),
+        );
+        assert_eq!(d.plot.marker_drag_started, None);
+        assert_eq!(d.plot.marker_moved, None);
+        assert!(draw.is_active(), "the draw took the drag");
     }
 
     #[test]
