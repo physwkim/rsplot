@@ -465,8 +465,10 @@ const ELLIPSE_PREVIEW_POINTS: usize = 27;
 enum Phase {
     /// No active draw.
     Idle,
-    /// A two-point draw in progress: `start` captured, dragging to the end.
-    TwoPoint { start: DrawInput },
+    /// A two-point draw in progress: `start` captured. `selecting` is silx's
+    /// `Select` state (reached by a move or by the first release); only a
+    /// release there finishes the shape, so two clicks also draw it.
+    TwoPoint { start: DrawInput, selecting: bool },
     /// A one-point draw in progress (hline/vline): tracking the current point.
     OnePoint,
     /// A polygon in progress: `first` is the anchor (for the close test) and
@@ -547,7 +549,12 @@ impl DrawState {
     pub fn on_press(&mut self, input: DrawInput) -> Option<DrawEvent> {
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => {
-                self.phase = Phase::TwoPoint { start: input };
+                if matches!(self.phase, Phase::Idle) {
+                    self.phase = Phase::TwoPoint {
+                        start: input,
+                        selecting: false,
+                    };
+                }
                 None
             }
             DrawMode::HLine | DrawMode::VLine => {
@@ -593,8 +600,12 @@ impl DrawState {
     /// active, or `None` when idle.
     pub fn on_move(&mut self, input: DrawInput) -> Option<DrawEvent> {
         match self.mode {
-            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &self.phase {
-                Phase::TwoPoint { start } => Some(self.two_point_progress(*start, input)),
+            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
+                Phase::TwoPoint { start, selecting } => {
+                    *selecting = true;
+                    let start = *start;
+                    Some(self.two_point_progress(start, input))
+                }
                 _ => None,
             },
             DrawMode::HLine | DrawMode::VLine => match self.phase {
@@ -646,15 +657,18 @@ impl DrawState {
     /// `SelectPolygon.onRelease`.
     pub fn on_release(&mut self, input: DrawInput) -> Option<DrawEvent> {
         match self.mode {
-            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => {
-                match std::mem::replace(&mut self.phase, Phase::Idle) {
-                    Phase::TwoPoint { start } => Some(self.two_point_finished(start, input)),
-                    other => {
-                        self.phase = other;
-                        None
-                    }
+            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
+                Phase::TwoPoint { selecting, .. } if !*selecting => {
+                    *selecting = true;
+                    None
                 }
-            }
+                Phase::TwoPoint { start, .. } => {
+                    let start = *start;
+                    self.phase = Phase::Idle;
+                    Some(self.two_point_finished(start, input))
+                }
+                _ => None,
+            },
             DrawMode::HLine | DrawMode::VLine => {
                 if matches!(self.phase, Phase::OnePoint) {
                     self.phase = Phase::Idle;
@@ -2605,6 +2619,33 @@ mod tests {
     }
 
     #[test]
+    fn two_point_shapes_finish_on_the_second_click_not_the_first() {
+        // silx Select2Points: a press+release with no move leaves the Start state
+        // for Select without finishing; the next release ends the shape.
+        for mode in [DrawMode::Rectangle, DrawMode::Line, DrawMode::Ellipse] {
+            let mut s = DrawState::new(mode);
+            let a = di((2.0, 2.0), (20.0, 80.0));
+            let b = di((6.0, 7.0), (60.0, 30.0));
+            assert!(s.on_press(a).is_none());
+            assert!(
+                !matches!(s.on_release(a), Some(DrawEvent::Finished { .. })),
+                "{mode:?}: first click must not finish"
+            );
+            assert!(s.is_active(), "{mode:?}: still drawing after one click");
+            assert!(
+                s.on_move(b).is_some(),
+                "{mode:?}: preview follows the cursor"
+            );
+            assert!(s.on_press(b).is_none(), "{mode:?}: second press is ignored");
+            assert!(
+                matches!(s.on_release(b), Some(DrawEvent::Finished { .. })),
+                "{mode:?}: second click finishes"
+            );
+            assert!(!s.is_active());
+        }
+    }
+
+    #[test]
     fn rectangle_two_point_bounds() {
         // Drag from (8,1) to (2,9): finished rectangle is the ordered lower-left
         // corner plus width/height (silx prepareDrawingSignal "rectangle").
@@ -2644,6 +2685,7 @@ mod tests {
     fn line_two_point_endpoints() {
         let mut s = DrawState::new(DrawMode::Line);
         s.on_press(di((1.0, 2.0), (10.0, 20.0)));
+        s.on_move(di((3.0, 4.0), (30.0, 40.0)));
         let fin = s
             .on_release(di((3.0, 4.0), (30.0, 40.0)))
             .expect("finished");
@@ -2684,6 +2726,7 @@ mod tests {
         // Through the state machine the finished event carries center + semi-axes.
         let mut s = DrawState::new(DrawMode::Ellipse);
         s.on_press(di(center, (10.0, 20.0)));
+        s.on_move(di(point, (40.0, 60.0)));
         let fin = s.on_release(di(point, (40.0, 60.0))).expect("finished");
         match fin {
             DrawEvent::Finished {
