@@ -176,6 +176,12 @@ fn sample_alpha(uv: vec2<f32>) -> f32 {
     return texel_alpha(c, size);
 }
 
+// IEEE-754 NaN test on the bit pattern: exponent all ones, mantissa non-zero.
+// `v != v` is not usable — shader compilers may fold self-comparison to false.
+fn is_nan_f32(v: f32) -> bool {
+    return (bitcast<u32>(v) & 0x7fffffffu) > 0x7f800000u;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // The effective opacity: global alpha times the per-pixel alpha map when one
@@ -188,10 +194,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Only NaN gets the colormap's nan_color (silx GLPlotImage.py:202-206 /
     // _colormap.pyx:362-376: nancolor solely for isnan). +/-inf survive the
     // normalization clamp and land on the LUT ends (+inf -> top, -inf -> bottom).
-    // NaN is the only value that fails self-equality. The nan_color is encoded
-    // on the CPU the same way the LUT texels sample (the target's encoding) so it
-    // composites identically, and its alpha is scaled by the image's global alpha.
-    if (v != v) {
+    // The nan_color is encoded on the CPU the same way the LUT texels sample (the
+    // target's encoding) so it composites identically, and its alpha is scaled by
+    // the image's global alpha.
+    if (is_nan_f32(v)) {
         return vec4<f32>(params.nan_color.rgb, params.nan_color.a * a);
     }
     let value = normalize_value(v);
@@ -199,7 +205,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // an infinite sample; fall back to the low color (LUT coord 0) so the texcoord
     // is never NaN — matches the CPU color_at saturating cast and silx's
     // degenerate-range fallback.
-    let coord = select(value, 0.0, value != value);
+    let coord = select(value, 0.0, is_nan_f32(value));
     let rgb = textureSample(lut_tex, lut_samp, vec2<f32>(coord, 0.5)).rgb;
     return vec4<f32>(rgb, a);
 }
