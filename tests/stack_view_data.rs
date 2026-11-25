@@ -117,3 +117,74 @@ fn stack_and_frame_changes_are_reported_once_each() {
         vec![StackEvent::FrameChanged(0), StackEvent::StackChanged(24)]
     );
 }
+
+#[test]
+fn set_volume_with_applies_perspective_and_calibrations_in_one_load() {
+    use rsplot::{Calibration, StackEvent, StackPerspective};
+    let mut v = view();
+    let cal = [
+        Calibration::None,
+        Calibration::None,
+        Calibration::Linear {
+            constant: 10.0,
+            slope: 2.0,
+        },
+    ];
+    v.set_volume_with(
+        vec![0.0; 24],
+        [2, 3, 4],
+        Colormap::viridis(0.0, 1.0),
+        Some(StackPerspective::Axis2),
+        true,
+        Some(cal),
+    )
+    .unwrap();
+    assert_eq!(v.perspective(), StackPerspective::Axis2);
+    assert_eq!(v.calibrations()[2], cal[2]);
+    assert_eq!(v.frame_count(), 4);
+    // One load reports one stack change, not one per applied option.
+    assert_eq!(v.drain_stack_events(), vec![StackEvent::StackChanged(24)]);
+}
+
+#[test]
+fn set_volume_with_none_keeps_the_current_perspective_and_calibrations() {
+    use rsplot::StackPerspective;
+    let mut v = loaded();
+    v.set_perspective(StackPerspective::Axis1);
+    v.set_volume_with(
+        vec![0.0; 24],
+        [2, 3, 4],
+        Colormap::viridis(0.0, 1.0),
+        None,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(v.perspective(), StackPerspective::Axis1);
+}
+
+#[test]
+fn reset_false_keeps_the_view_when_the_new_stack_is_shown() {
+    use rsplot::StackPerspective;
+    let load = |v: &mut StackView, reset: bool| {
+        v.set_volume_with(
+            vec![0.0; 24],
+            [2, 3, 4],
+            Colormap::viridis(0.0, 1.0),
+            Some(StackPerspective::Axis0),
+            reset,
+            None,
+        )
+        .unwrap();
+    };
+    let mut v = view();
+    load(&mut v, true);
+    frame(&mut v, 0.0);
+    v.set_limits(1.0, 2.0, 1.0, 2.0, None);
+    load(&mut v, false);
+    frame(&mut v, 0.1);
+    assert_eq!(v.x_limits(), (1.0, 2.0));
+    load(&mut v, true);
+    frame(&mut v, 0.2);
+    assert_ne!(v.x_limits(), (1.0, 2.0));
+}

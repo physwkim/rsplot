@@ -15550,6 +15550,8 @@ pub struct StackView {
     profile_mode: ProfileMode,
     /// Changes since the last [`StackView::drain_stack_events`].
     stack_events: Vec<StackEvent>,
+    /// The next image add keeps the current limits (silx `setStack(reset=False)`).
+    keep_view_on_add: bool,
     /// Stack name used by the default title (silx `setStackName`).
     stack_name: Option<String>,
     /// User title generator taking the frame index (silx `setTitleCallback`);
@@ -15605,6 +15607,7 @@ impl StackView {
             aggregation_block: (1, 1),
             profile_mode: ProfileMode::None,
             stack_events: Vec::new(),
+            keep_view_on_add: false,
             stack_name: None,
             title_callback: None,
             profile_dimension: StackProfileDimension::default(),
@@ -15664,6 +15667,23 @@ impl StackView {
         shape: [usize; 3],
         colormap: Colormap,
     ) -> Result<(), PlotDataError> {
+        self.set_volume_with(data, shape, colormap, None, true, None)
+    }
+
+    /// [`set_volume`](Self::set_volume) with the other `silx StackView.setStack`
+    /// arguments: `perspective` (`None` keeps the current one), `reset` (refit
+    /// the view to the new stack; `false` keeps the current limits) and
+    /// `calibrations` (`None` keeps the current ones). The whole load reports
+    /// one [`StackEvent::StackChanged`].
+    pub fn set_volume_with(
+        &mut self,
+        data: Vec<f32>,
+        shape: [usize; 3],
+        colormap: Colormap,
+        perspective: Option<StackPerspective>,
+        reset: bool,
+        calibrations: Option<[Calibration; 3]>,
+    ) -> Result<(), PlotDataError> {
         let [d0, d1, d2] = shape;
         let expected = d0.saturating_mul(d1).saturating_mul(d2);
         if data.len() != expected {
@@ -15674,7 +15694,16 @@ impl StackView {
         }
         self.volume = Some((data, shape));
         self.colormap = colormap;
+        if let Some(perspective) = perspective {
+            self.perspective = perspective;
+        }
+        if let Some(calibrations) = calibrations {
+            self.calibrations = calibrations;
+        }
+        // The rebuild drops the image item, so the new perspective and
+        // calibrations apply when it is re-added.
         self.rebuild_volume_frames();
+        self.keep_view_on_add = !reset;
         Ok(())
     }
 
@@ -16350,8 +16379,14 @@ impl StackView {
             if let Some(handle) = self.image_handle {
                 self.inner.update_image_spec(handle, spec);
             } else {
+                let auto = self.inner.auto_reset_zoom();
+                if self.keep_view_on_add {
+                    self.inner.set_auto_reset_zoom(false);
+                }
                 self.image_handle = Some(self.inner.add_image_spec(spec));
+                self.inner.set_auto_reset_zoom(auto);
             }
+            self.keep_view_on_add = false;
             let title = self.frame_title(self.current_frame);
             self.inner.set_graph_title(title);
             // If a current-frame (2D) profile is open, re-derive it from the new
