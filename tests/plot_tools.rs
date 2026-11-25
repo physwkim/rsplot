@@ -270,3 +270,60 @@ fn plot1d_fit_button_opens_the_fit_on_the_active_curve_and_overlays_the_result()
     h.run();
     assert!(p.borrow().curve_by_legend("Fit <line>").is_some());
 }
+
+fn roi_names(p: &Rc<RefCell<rsplot::Plot1D>>) -> Vec<String> {
+    p.borrow().rois().iter().map(|r| r.name.clone()).collect()
+}
+
+/// silx `CurvesROIWidget` buttons: Add ROI / Delete ROI / Reset, and the INI
+/// file written by Save is read back by Load.
+#[test]
+fn plot1d_roi_window_buttons_add_delete_reset_save_load() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| v * 2.0).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &y, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+        p.set_curves_roi_open(true);
+    }
+    h.run();
+    // The first ROI is the default one, spanning all the curves (silx `_add`).
+    h.get_by_label("Add ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+    assert_eq!(p.borrow().curves_roi_widget().rows()[0].from, 0.0);
+    assert_eq!(p.borrow().curves_roi_widget().rows()[0].to, 9.0);
+    h.get_by_label("Add ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR", "newroi 1"]);
+    // Delete removes the selected row; with none selected it does nothing.
+    h.get_by_label("Delete ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p).len(), 2);
+    h.get_by_label("newroi 1").click();
+    h.run();
+    h.get_by_label("Delete ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+
+    let path = std::env::temp_dir().join(format!("rsplot_rois_{}.ini", std::process::id()));
+    p.borrow().save_curves_rois(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[ROI.roidict.ICR]\ntype = Default\nname = ICR\nfrom = 0.0\nto = 9.0"));
+    h.get_by_label("Add ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p).len(), 2);
+    p.borrow_mut().load_curves_rois(&path).unwrap();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+    std::fs::remove_file(&path).ok();
+
+    // Reset leaves only the default ROI.
+    h.get_by_label("Add ROI").click();
+    h.run();
+    h.get_by_label("Reset").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+}

@@ -22,6 +22,8 @@ use crate::widget::stats_widget::format_stat;
 /// and the raw/net counts and area reduced over the active curve inside it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveRoiRow {
+    /// Index of the ROI in the plot's ROI list.
+    pub index: usize,
     /// Display label for the ROI (its name, or `ROI {index}` when unnamed).
     pub label: String,
     /// Lower edge of the ROI's `x`-span (silx `From`).
@@ -45,6 +47,24 @@ pub struct CurveRoiRow {
 #[derive(Default)]
 pub struct CurvesRoiWidget {
     rows: Vec<CurveRoiRow>,
+    /// The ROI (index in the plot's list) a click on its row selected.
+    selected: Option<usize>,
+}
+
+/// A button of the ROI window, to be applied by the plot that owns the ROIs
+/// (silx `CurvesROIWidget` add / delete / reset / load / save buttons).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurvesRoiAction {
+    /// Add a ROI.
+    Add,
+    /// Delete the selected ROI (the plot's list index).
+    Delete(usize),
+    /// Remove all ROIs and add the default one.
+    Reset,
+    /// Load ROIs from an INI file.
+    Load,
+    /// Save the ROIs to an INI file.
+    Save,
 }
 
 impl CurvesRoiWidget {
@@ -58,18 +78,27 @@ impl CurvesRoiWidget {
         &self.rows
     }
 
+    /// The ROI selected in the table, as an index in the plot's ROI list.
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
     /// Replace the rows shown by the table (called by
     /// [`PlotWidget::feed_curves_roi_stats`]).
     ///
     /// [`PlotWidget::feed_curves_roi_stats`]: crate::widget::high_level::PlotWidget::feed_curves_roi_stats
     pub fn set_rows(&mut self, rows: Vec<CurveRoiRow>) {
         self.rows = rows;
+        if !self.rows.iter().any(|r| Some(r.index) == self.selected) {
+            self.selected = None;
+        }
     }
 
-    /// Render the curve-ROI table. Columns: `ROI | From | To | Raw Counts | Net
-    /// Counts | Raw Area | Net Area`; numeric cells use the shared
-    /// [`format_stat`] formatting (silx-style significant digits).
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
+    /// Render the curve-ROI table and its buttons. Columns: `ROI | From | To |
+    /// Raw Counts | Net Counts | Raw Area | Net Area`; numeric cells use the
+    /// shared [`format_stat`] formatting (silx-style significant digits).
+    /// Returns the button clicked, if any.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CurvesRoiAction> {
         egui::Grid::new("curves_roi_grid")
             .striped(true)
             .show(ui, |ui| {
@@ -83,7 +112,10 @@ impl CurvesRoiWidget {
                 ui.end_row();
 
                 for row in &self.rows {
-                    ui.label(&row.label);
+                    let selected = self.selected == Some(row.index);
+                    if ui.selectable_label(selected, &row.label).clicked() {
+                        self.selected = Some(row.index);
+                    }
                     ui.label(format_stat(Some(row.from)));
                     ui.label(format_stat(Some(row.to)));
                     ui.label(format_stat(Some(row.counts.raw_counts)));
@@ -93,5 +125,46 @@ impl CurvesRoiWidget {
                     ui.end_row();
                 }
             });
+        let mut action = None;
+        ui.horizontal(|ui| {
+            if ui
+                .button("Add ROI")
+                .on_hover_text("Create a new ROI")
+                .clicked()
+            {
+                action = Some(CurvesRoiAction::Add);
+            }
+            if ui
+                .button("Delete ROI")
+                .on_hover_text("Remove the selected ROI")
+                .clicked()
+                && let Some(index) = self.selected
+            {
+                action = Some(CurvesRoiAction::Delete(index));
+            }
+            if ui
+                .button("Reset")
+                .on_hover_text("Clear all created ROIs. We only let the default ROI")
+                .clicked()
+            {
+                action = Some(CurvesRoiAction::Reset);
+            }
+            ui.separator();
+            if ui
+                .button("Load")
+                .on_hover_text("Load ROIs from a .ini file")
+                .clicked()
+            {
+                action = Some(CurvesRoiAction::Load);
+            }
+            if ui
+                .button("Save")
+                .on_hover_text("Save ROIs to a .ini file")
+                .clicked()
+            {
+                action = Some(CurvesRoiAction::Save);
+            }
+        });
+        action
     }
 }

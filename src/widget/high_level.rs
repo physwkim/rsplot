@@ -2368,6 +2368,7 @@ fn curve_roi_rows(
                 managed.name.clone()
             };
             Some(CurveRoiRow {
+                index,
                 label,
                 from,
                 to,
@@ -8772,6 +8773,175 @@ impl Plot1D {
         &mut self.fit
     }
 
+    /// Indices of the curve ROIs (those with an X span) in the ROI list.
+    fn curves_roi_indices(&self) -> Vec<usize> {
+        use crate::widget::roi_stats::roi_x_span;
+        (0..self.inner.rois().len())
+            .filter(|&i| roi_x_span(&self.inner.rois()[i].roi).is_some())
+            .collect()
+    }
+
+    /// X extent of all the curves (silx `CurvesROIWidget._getAllLimits`).
+    fn all_curves_x_limits(&self) -> (f64, f64) {
+        let mut limits: Option<(f64, f64)> = None;
+        for handle in self.inner.handles_by_kind(PlotItemKind::Curve) {
+            if let Some((x, _)) = self.inner.retained_data(handle).and_then(retained_curve_xy) {
+                for &v in x.iter().filter(|v| !v.is_nan()) {
+                    let (lo, hi) = limits.unwrap_or((v, v));
+                    limits = Some((lo.min(v), hi.max(v)));
+                }
+            }
+        }
+        limits.unwrap_or((1.0, 100.0))
+    }
+
+    /// Add a curve ROI (silx `CurvesROIWidget._add`): the first one is the
+    /// default `ICR` spanning all the curves, the next ones `newroi N` over
+    /// the middle half of the visible X range. Returns its list index.
+    pub fn add_curves_roi(&mut self) -> usize {
+        let existing: Vec<String> = self
+            .curves_roi_indices()
+            .into_iter()
+            .map(|i| self.inner.rois()[i].name.clone())
+            .collect();
+        let (name, from, to) = if existing.is_empty() {
+            let (lo, hi) = self.all_curves_x_limits();
+            ("ICR".to_owned(), lo, hi)
+        } else {
+            let name = (1..)
+                .map(|i| format!("newroi {i}"))
+                .find(|n| !existing.contains(n))
+                .expect("unbounded range");
+            let (lo, hi) = self.inner.x_limits();
+            (name, lo + 0.25 * (hi - lo), lo + 0.75 * (hi - lo))
+        };
+        let mut roi = ManagedRoi::new(Roi::VRange { x: (from, to) });
+        roi.name = name;
+        self.inner.add_managed_roi(roi)
+    }
+
+    /// Remove every curve ROI, then add the default one (silx `_reset`).
+    pub fn reset_curves_rois(&mut self) {
+        for index in self.curves_roi_indices().into_iter().rev() {
+            self.inner.remove_roi(index);
+        }
+        self.add_curves_roi();
+    }
+
+    /// Write the curve ROIs as silx `CurvesROIWidget.save` does (an INI file).
+    pub fn save_curves_rois(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let x_label = self.inner.graph_x_label().unwrap_or("").to_owned();
+        let rois: Vec<_> = self
+            .curves_roi_indices()
+            .into_iter()
+            .filter_map(|i| {
+                let managed = &self.inner.rois()[i];
+                let (from, to) = crate::widget::roi_stats::roi_x_span(&managed.roi)?;
+                let kind = if managed.name == "ICR" {
+                    "Default"
+                } else {
+                    &x_label
+                };
+                Some((kind.to_owned(), managed.name.clone(), from, to))
+            })
+            .collect();
+        let mut text = String::from("[ROI]\nroilist = ");
+        let list: Vec<String> = rois
+            .iter()
+            .map(|(kind, name, from, to)| {
+                format!("{{'type': '{kind}', 'name': '{name}', 'from': {from:?}, 'to': {to:?}}}")
+            })
+            .collect();
+        text.push_str(&list.join(", "));
+        text.push_str("\n\n[ROI.roidict]\n\n");
+        for (kind, name, from, to) in &rois {
+            text.push_str(&format!(
+                "[ROI.roidict.{name}]\ntype = {kind}\nname = {name}\nfrom = {from:?}\nto = {to:?}\n\n"
+            ));
+        }
+        std::fs::write(path, text)
+    }
+
+    /// Replace the curve ROIs by those of an INI file written by silx or by
+    /// [`Self::save_curves_rois`] (silx `CurvesROIWidget.load`).
+    pub fn load_curves_rois(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        let text = std::fs::read_to_string(path)?;
+        let bad =
+            |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned());
+        let mut loaded: Vec<ManagedRoi> = Vec::new();
+        let mut current: Option<(String, Option<f64>, Option<f64>)> = None;
+        let flush = |current: &mut Option<(String, Option<f64>, Option<f64>)>,
+                     loaded: &mut Vec<ManagedRoi>|
+         -> std::io::Result<()> {
+            if let Some((name, from, to)) = current.take() {
+                let (Some(from), Some(to)) = (from, to) else {
+                    return Err(bad("ROI without from/to"));
+                };
+                let mut roi = ManagedRoi::new(Roi::VRange { x: (from, to) });
+                roi.name = name;
+                loaded.push(roi);
+            }
+            Ok(())
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                flush(&mut current, &mut loaded)?;
+                if let Some(name) = section.strip_prefix("ROI.roidict.") {
+                    current = Some((name.to_owned(), None, None));
+                }
+            } else if let (Some((name, from, to)), Some((key, value))) =
+                (current.as_mut(), line.split_once('='))
+            {
+                let value = value.trim();
+                match key.trim() {
+                    "name" => *name = value.to_owned(),
+                    "from" => *from = Some(value.parse().map_err(|_| bad("bad from"))?),
+                    "to" => *to = Some(value.parse().map_err(|_| bad("bad to"))?),
+                    _ => {}
+                }
+            }
+        }
+        flush(&mut current, &mut loaded)?;
+        for index in self.curves_roi_indices().into_iter().rev() {
+            self.inner.remove_roi(index);
+        }
+        for roi in loaded {
+            self.inner.add_managed_roi(roi);
+        }
+        Ok(())
+    }
+
+    fn apply_curves_roi_action(
+        &mut self,
+        action: crate::widget::curves_roi_widget::CurvesRoiAction,
+    ) {
+        use crate::widget::curves_roi_widget::CurvesRoiAction as A;
+        match action {
+            A::Add => {
+                self.add_curves_roi();
+            }
+            A::Delete(index) => self.inner.remove_roi(index),
+            A::Reset => self.reset_curves_rois(),
+            A::Load => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("INI File", &["ini"])
+                    .pick_file()
+                {
+                    let _ = self.load_curves_rois(&path);
+                }
+            }
+            A::Save => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("INI File", &["ini"])
+                    .save_file()
+                {
+                    let _ = self.save_curves_rois(&path.with_extension("ini"));
+                }
+            }
+        }
+    }
+
     /// silx `FitAction._initFit`: the active curve, else the only curve.
     fn initial_fit_item(&self) -> Option<ItemHandle> {
         self.inner.active_curve().or_else(|| {
@@ -8885,14 +9055,18 @@ impl Plot1D {
             self.inner.feed_curves_roi_stats(&mut self.curves_roi);
             let id = egui::Id::new(self.inner.plot().id).with("curves_roi_window");
             let curves_roi = &mut self.curves_roi;
+            let mut action = None;
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
                 id,
                 "Regions Of Interest",
                 egui::vec2(560.0, 200.0),
                 None,
-                |ui| curves_roi.ui(ui),
+                |ui| action = curves_roi.ui(ui),
             );
+            if let Some(action) = action {
+                self.apply_curves_roi_action(action);
+            }
             if signals.close_requested {
                 self.curves_roi_open = false;
             }
