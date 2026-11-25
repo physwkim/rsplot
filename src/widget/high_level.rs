@@ -2461,8 +2461,8 @@ fn curve_spec_legend_visual(spec: &CurveSpec<'_>, kind: PlotItemKind) -> LegendV
 fn image_spec_legend_visual(spec: &ImageSpec<'_>, kind: PlotItemKind) -> LegendVisual {
     match &spec.pixels {
         ImagePixelsSpec::Scalar { colormap, .. } => LegendVisual::with_secondary(
-            rgba_to_color32(colormap.lut[48]),
-            rgba_to_color32(colormap.lut[208]),
+            rgba_to_color32(colormap.sample(48, 256)),
+            rgba_to_color32(colormap.sample(208, 256)),
         ),
         ImagePixelsSpec::Rgba { data, .. } => {
             let color = data
@@ -4163,6 +4163,7 @@ impl PlotWidget {
             self.events.push(PlotEvent::ItemRemoved { handle, kind });
         }
         self.clear_active_if_missing();
+        self.reset_curve_cycle_if_no_curves();
         self.recompute_data_bounds();
         self.apply_auto_limits();
     }
@@ -4281,6 +4282,30 @@ impl PlotWidget {
     /// Add a curve with default silx-like styling.
     pub fn add_curve(&mut self, x: &[f64], y: &[f64], color: Color32) -> ItemHandle {
         self.add_curve_spec(CurveSpec::new(x, y, color))
+    }
+
+    /// Add a curve without a colour: it takes the next colour and line style of
+    /// silx's cycle (`PlotWidget._getColorAndStyle`), skipping the active-curve
+    /// colour, with no line when [`Self::set_default_plot_lines`] is off.
+    pub fn add_curve_auto(&mut self, x: &[f64], y: &[f64]) -> ItemHandle {
+        let skip = self.active_curve_style.color;
+        let plot_lines = self.default_plot_lines;
+        let (color, line_style) = self.backend.plot_mut().curve_cycle.next(skip, plot_lines);
+        let mut spec = CurveSpec::new(x, y, color);
+        spec.line_style = line_style;
+        self.add_curve_spec(spec)
+    }
+
+    /// The retained [`CurveData`] of a curve-like item.
+    pub fn curve_data(&self, handle: ItemHandle) -> Option<&CurveData> {
+        self.record_curve_data(handle)
+    }
+
+    /// Restart the colour cycle once no curve is left (silx `removeItem`).
+    fn reset_curve_cycle_if_no_curves(&mut self) {
+        if self.handles_by_kind(PlotItemKind::Curve).is_empty() {
+            self.backend.plot_mut().curve_cycle.reset();
+        }
     }
 
     /// Add a curve and assign a legend label.
@@ -4986,6 +5011,7 @@ impl PlotWidget {
                 self.events.push(PlotEvent::ItemRemoved { handle, kind });
             }
             self.clear_active_if_missing();
+            self.reset_curve_cycle_if_no_curves();
             self.recompute_data_bounds();
             self.apply_auto_limits();
         }
@@ -5006,6 +5032,7 @@ impl PlotWidget {
             self.events.push(PlotEvent::ItemRemoved { handle, kind });
         }
         self.clear_active_if_missing();
+        self.reset_curve_cycle_if_no_curves();
         self.recompute_data_bounds();
     }
 
@@ -8738,13 +8765,11 @@ pub struct Plot1D {
     )>,
 }
 
-/// The plot a `Plot1D` is built on: curve labels, major grid, silx's
-/// `Plot1D` toolbar.
+/// The plot a `Plot1D` is built on: curve labels, silx's `Plot1D` toolbar.
 pub(crate) fn curves_plot(render_state: &RenderState, id: PlotId) -> PlotWidget {
     let mut inner = PlotWidget::new(render_state, id);
     inner.set_graph_x_label("X");
     inner.set_graph_y_label("Y", YAxis::Left);
-    inner.set_graph_grid(true);
     inner.toolbar_kind = ToolbarKind::Curves;
     inner
 }
@@ -9367,16 +9392,14 @@ pub struct Plot2D {
 }
 
 impl Plot2D {
-    /// Create a 2D plot with column/row labels, no grid, aspect lock, and Y-axis inverted.
+    /// Create a 2D plot with column/row labels. As silx, it starts with no grid, no
+    /// aspect lock and an upward Y axis; the toolbar buttons change them.
     ///
     /// Uses plot ids `id` and `id + 1` (the profile window).
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_x_label("Columns");
         inner.set_graph_y_label("Rows", YAxis::Left);
-        inner.set_graph_grid(false);
-        inner.set_keep_data_aspect_ratio(true);
-        inner.set_y_inverted(true);
         inner.toolbar_kind = ToolbarKind::Image;
         Self {
             inner,

@@ -10,6 +10,7 @@ use egui::{Color32, Rect};
 use crate::core::backend::ItemHandle;
 use crate::core::colormap::Colormap;
 use crate::core::dtime_ticks::TimeZone;
+use crate::core::items::LineStyle;
 use crate::core::marker::Marker;
 use crate::core::roi::{DEFAULT_ROI_COLOR, ManagedRoi};
 use crate::core::shape::{DrawSeq, Line, Shape};
@@ -334,12 +335,78 @@ impl DataMargins {
     }
 }
 
+/// silx `DEFAULT_PLOT_CURVE_COLORS` (`_config.py:86`): the matplotlib 2.0 cycle.
+const DEFAULT_CURVE_COLORS: [(u8, u8, u8); 10] = [
+    (0x1f, 0x77, 0xb4),
+    (0xff, 0x7f, 0x0e),
+    (0x2c, 0xa0, 0x2c),
+    (0xd6, 0x27, 0x28),
+    (0x94, 0x67, 0xbd),
+    (0x8c, 0x56, 0x4b),
+    (0xe3, 0x77, 0xc2),
+    (0x7f, 0x7f, 0x7f),
+    (0xbc, 0xbd, 0x22),
+    (0x17, 0xbe, 0xcf),
+];
+
+/// silx `PlotWidget._styleList`: the line styles tried once the colours run out.
+const CURVE_CYCLE_STYLES: [LineStyle; 4] = [
+    LineStyle::Solid,
+    LineStyle::Dashed,
+    LineStyle::DashDot,
+    LineStyle::Dotted,
+];
+
+/// The colour and line style given to curves added without them (silx
+/// `PlotWidget._colorIndex`/`_styleIndex`/`_getColorAndStyle`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CurveColorCycle {
+    color_index: usize,
+    style_index: usize,
+}
+
+impl CurveColorCycle {
+    /// Start again from the first colour and the solid style (silx
+    /// `_resetColorAndStyle`).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The next colour and style. Colours are looped first, then styles. A colour
+    /// equal to `skip` (silx: the active-curve colour) is passed over for the
+    /// next one; `plot_lines == false` gives [`LineStyle::None`].
+    pub fn next(&mut self, skip: Option<Color32>, plot_lines: bool) -> (Color32, LineStyle) {
+        let n = DEFAULT_CURVE_COLORS.len();
+        let mut picked = None;
+        // One pass over the colours at most: silx would recurse forever on a
+        // palette made only of the skipped colour.
+        for _ in 0..n {
+            let (r, g, b) = DEFAULT_CURVE_COLORS[self.color_index % n];
+            let color = Color32::from_rgb(r, g, b);
+            let style = CURVE_CYCLE_STYLES[self.style_index].clone();
+            self.color_index += 1;
+            if self.color_index >= n {
+                self.color_index = 0;
+                self.style_index = (self.style_index + 1) % CURVE_CYCLE_STYLES.len();
+            }
+            picked = Some((color, style));
+            if Some(color) != skip {
+                break;
+            }
+        }
+        let (color, style) = picked.expect("palette is not empty");
+        (color, if plot_lines { style } else { LineStyle::None })
+    }
+}
+
 /// One plot.
 pub struct Plot {
     /// Instance identifier.
     pub id: PlotId,
     /// Data-area background color (maps to silx `setBackgroundColors`' data background).
     pub data_background: Color32,
+    /// Colour and style handed to curves added without them.
+    pub curve_cycle: CurveColorCycle,
     /// Chrome background color — the surround behind the gutters, axes and
     /// labels (silx `setBackgroundColors`' first colour). `None` (the default)
     /// paints nothing there, so the host panel's fill shows through.
@@ -667,12 +734,13 @@ impl<T> std::ops::DerefMut for StackList<T> {
 }
 
 impl Plot {
-    /// Create a plot with the given id, a default dark background, unit limits,
+    /// Create a plot with the given id, silx's white data background, unit limits,
     /// no margins, and no colorbar.
     pub fn new(id: PlotId) -> Self {
         Self {
             id,
-            data_background: Color32::from_rgb(16, 16, 24),
+            data_background: Color32::WHITE,
+            curve_cycle: CurveColorCycle::default(),
             background: None,
             limits: (0.0, 1.0, 0.0, 1.0),
             margins: Margins::ZERO,

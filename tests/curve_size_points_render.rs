@@ -27,7 +27,7 @@ impl Shot {
         (f32::from(self.raw[i]) - f32::from(self.raw[i + 1])) / 255.0
     }
     /// Black coverage (0..1) of the framebuffer pixel at `(x, y)` over the
-    /// default dark data background (channel sum 56).
+    /// dark data background `shot` sets (channel sum 56).
     fn dark(&self, x: usize, y: usize) -> f32 {
         let i = (y * W * self.ppp + x) * 4;
         let sum: f32 = self.raw[i..i + 3].iter().map(|&v| f32::from(v)).sum();
@@ -56,6 +56,10 @@ fn shot(ppp: usize, build: impl FnOnce(&mut PlotWidget)) -> Shot {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
+    // The coverage measurements below assume the dark data background (channel
+    // sum 56) the plot used before it defaulted to silx's white.
+    let dark = Color32::from_rgb(16, 16, 24);
+    plot.set_background_colors(dark, dark);
     build(&mut plot);
     plot.set_show_colorbar(false);
     plot.set_auto_reset_zoom(false);

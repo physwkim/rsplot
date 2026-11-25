@@ -2407,7 +2407,7 @@ pub fn draw_colorbar(painter: &Painter, rect: Rect, cmap: &Colormap, style: &Sty
     for i in 0..n {
         // i = 0 at the top maps to LUT 255 (vmax); i = n-1 to LUT 0 (vmin).
         let lut_idx = (255 * (n - 1 - i) / (n - 1)).min(255);
-        let c = cmap.lut[lut_idx];
+        let c = cmap.sample(lut_idx, 256);
         let y0 = rect.top() + i as f32 * strip_h;
         let strip = Rect::from_min_max(
             pos2(rect.left(), y0),

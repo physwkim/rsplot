@@ -36,6 +36,9 @@ fn render(bind_extra: bool) -> u32 {
     rsplot::install(&rs);
 
     let mut plot = Plot1D::new(&rs, 0);
+    // `count_red` thresholds assume a dark data background.
+    let dark = Color32::from_rgb(16, 16, 24);
+    plot.set_background_colors(dark, dark);
     // Deterministic view: pin every axis, no auto reset-zoom.
     plot.set_auto_reset_zoom(false);
     plot.set_graph_x_limits(0.0, 10.0);
