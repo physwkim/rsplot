@@ -10,7 +10,8 @@
 
 use crate::core::scatter_viz::{GridMajorOrder, RegularGrid, scatter_line_profile};
 use crate::widget::high_level::{
-    ProfileMethod, aligned_profile_values, free_line_profile, line_profile_band,
+    ProfileMethod, StackPerspective, StackProfileDimension, aligned_profile_values,
+    free_line_profile, line_profile_band, stack_frame,
 };
 use crate::widget::profile_window::{
     aligned_band, format_g, line_profile_desc_in, line_title_template, method_label, relabel,
@@ -37,6 +38,12 @@ pub enum ProfileRoiKind {
     ScatterSliceH,
     /// `ProfileScatterVerticalSliceROI`.
     ScatterSliceV,
+    /// `ProfileImageStackHorizontalLineROI`.
+    StackHLine,
+    /// `ProfileImageStackVerticalLineROI`.
+    StackVLine,
+    /// `ProfileImageStackLineROI`.
+    StackLine,
 }
 
 /// Where a profile ROI sits (silx ROI position / end points), in plot data
@@ -63,6 +70,9 @@ pub struct ProfileParams {
     pub line_width: u32,
     /// Samples of a scatter profile (silx `getNPoints`).
     pub n_points: usize,
+    /// Profile of the current frame or of every frame (silx `getProfileType`,
+    /// stack ROIs only).
+    pub profile_type: StackProfileDimension,
 }
 
 impl Default for ProfileParams {
@@ -71,6 +81,7 @@ impl Default for ProfileParams {
             method: ProfileMethod::Mean,
             line_width: 1,
             n_points: 1024,
+            profile_type: StackProfileDimension::OneD,
         }
     }
 }
@@ -95,6 +106,23 @@ pub struct ImageItem {
     pub height: u32,
     /// Row-major pixel values.
     pub data: Vec<f32>,
+    /// Plot position of the image origin `(x, y)`.
+    pub origin: (f64, f64),
+    /// Plot size of a pixel `(sx, sy)`.
+    pub scale: (f64, f64),
+}
+
+/// An image-stack item to profile (silx `items.ImageStack`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackItem {
+    /// Row-major `[d0, d1, d2]` volume.
+    pub data: Vec<f32>,
+    /// Volume shape.
+    pub shape: [usize; 3],
+    /// Browsed dimension.
+    pub perspective: StackPerspective,
+    /// Current frame along the browsed dimension.
+    pub index: usize,
     /// Plot position of the image origin `(x, y)`.
     pub origin: (f64, f64),
     /// Plot size of a pixel `(sx, sy)`.
@@ -164,6 +192,25 @@ pub struct CurveProfile {
 pub enum ProfileData {
     /// Drawn as a curve.
     Curve(CurveProfile),
+    /// Drawn as an image (silx `ImageProfileData`, a stack's 2D profile).
+    Image(ImageProfile),
+}
+
+/// A profile of every frame of a stack, drawn as an image.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageProfile {
+    /// X of each column.
+    pub coords: Vec<f64>,
+    /// Row-major `shape.0` frames by `shape.1` positions.
+    pub profile: Vec<f64>,
+    /// `(frames, positions)`.
+    pub shape: (usize, usize),
+    /// Plot title.
+    pub title: String,
+    /// X axis label.
+    pub x_label: String,
+    /// Y axis label.
+    pub y_label: String,
 }
 
 /// The silx `core.createProfile` projection mode: `"X"`, `"Y"` or `"D"`.
@@ -291,6 +338,64 @@ impl ProfileRoi {
             }
             _ => None,
         }
+    }
+}
+
+impl ProfileRoi {
+    /// silx `_DefaultImageStackProfileRoiMixIn.computeProfile`.
+    pub fn compute_stack(&self, item: &StackItem, labels: &AxisLabels) -> Option<ProfileData> {
+        let image_kind = match self.kind {
+            ProfileRoiKind::StackHLine => ProfileRoiKind::ImageHLine,
+            ProfileRoiKind::StackVLine => ProfileRoiKind::ImageVLine,
+            ProfileRoiKind::StackLine => ProfileRoiKind::ImageLine,
+            _ => return None,
+        };
+        let frame = |k: usize| {
+            let (width, height, data) = stack_frame(&item.data, item.shape, item.perspective, k)?;
+            Some(ImageItem {
+                width,
+                height,
+                data,
+                origin: item.origin,
+                scale: item.scale,
+            })
+        };
+        if self.params.profile_type == StackProfileDimension::OneD {
+            let as_image = ProfileRoi {
+                kind: image_kind,
+                ..self.clone()
+            };
+            return as_image.compute_image(&frame(item.index)?, labels);
+        }
+        let mode = match (self.kind, self.geometry) {
+            (ProfileRoiKind::StackHLine, ProfileGeometry::Position(y)) => Projection::X(y),
+            (ProfileRoiKind::StackVLine, ProfileGeometry::Position(x)) => Projection::Y(x),
+            (ProfileRoiKind::StackLine, ProfileGeometry::Segment { start, end }) => {
+                Projection::D(start, end)
+            }
+            _ => return None,
+        };
+        let frames = item.shape[item.perspective.axis()];
+        let ProfileParams {
+            method, line_width, ..
+        } = self.params;
+        let mut first = None;
+        let mut values = Vec::new();
+        for k in 0..frames {
+            let (coords, profile, title, x_label) =
+                create_profile(&frame(k)?, &mode, line_width, method)?;
+            values.extend_from_slice(&profile);
+            first.get_or_insert((coords, profile.len(), title, x_label));
+        }
+        let (coords, len, title, x_label) = first?;
+        Some(ProfileData::Image(ImageProfile {
+            coords,
+            profile: values,
+            shape: (frames, len),
+            title: relabel(&title, &labels.x, &labels.y),
+            x_label: relabel(&x_label, &labels.x, &labels.y),
+            y_label: "Profile".into(),
+        }))
     }
 }
 
@@ -454,15 +559,26 @@ mod tests {
     }
 
     fn check(got: Option<ProfileData>, exp: &Exp) {
-        let Some(ProfileData::Curve(c)) = got else {
-            panic!("no curve profile");
+        let (title, x_label, y_label, coords, profile, shape) = match got {
+            Some(ProfileData::Curve(c)) => {
+                (c.title, c.x_label, c.y_label, c.coords, c.profile, None)
+            }
+            Some(ProfileData::Image(i)) => (
+                i.title,
+                i.x_label,
+                i.y_label,
+                i.coords,
+                i.profile,
+                Some(i.shape),
+            ),
+            None => panic!("no profile"),
         };
-        assert_eq!(exp.shape, None, "a curve has no 2D shape");
-        assert_eq!(c.title, exp.title);
-        assert_eq!(c.x_label, exp.x_label);
-        assert_eq!(c.y_label, exp.y_label);
-        close(&c.coords, exp.coords, "coords");
-        close(&c.profile, exp.profile, "profile");
+        assert_eq!(shape, exp.shape);
+        assert_eq!(title, exp.title);
+        assert_eq!(x_label, exp.x_label);
+        assert_eq!(y_label, exp.y_label);
+        close(&coords, exp.coords, "coords");
+        close(&profile, exp.profile, "profile");
     }
 
     fn image() -> ImageItem {
@@ -1000,6 +1116,129 @@ mod tests {
         check(run(ScatterSliceH, 9.0), &SLICE_CROSS_H);
         check(run(ScatterSliceV, 2.0), &SLICE_CROSS_V);
         assert_eq!(run(ScatterSliceH, 100.0), None);
+    }
+
+    const STK_H_1D: Exp = Exp {
+        title: "Rows = 29; width = 1",
+        x_label: "Columns",
+        y_label: "Mean",
+        shape: None,
+        coords: &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0],
+        profile: &[
+            110.0, 101.0, 115.0, 106.0, 120.0, 111.0, 102.0, 116.0, 107.0,
+        ],
+    };
+    const STK_H_2D: Exp = Exp {
+        title: "Rows = [26, 31]",
+        x_label: "Columns",
+        y_label: "Profile",
+        shape: Some((3, 9)),
+        coords: &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0],
+        profile: &[
+            32.0, 14.0, 19.0, 24.0, 29.0, 11.0, 16.0, 21.0, 26.0, 232.0, 214.0, 219.0, 224.0,
+            229.0, 211.0, 216.0, 221.0, 226.0, 432.0, 414.0, 419.0, 424.0, 429.0, 411.0, 416.0,
+            421.0, 426.0,
+        ],
+    };
+    const STK_V_2D: Exp = Exp {
+        title: "Columns = 22",
+        x_label: "Rows",
+        y_label: "Profile",
+        shape: Some((3, 7)),
+        coords: &[20.0, 23.0, 26.0, 29.0, 32.0, 35.0, 38.0],
+        profile: &[
+            15.0, 3.0, 14.0, 2.0, 13.0, 1.0, 12.0, 115.0, 103.0, 114.0, 102.0, 113.0, 101.0, 112.0,
+            215.0, 203.0, 214.0, 202.0, 213.0, 201.0, 212.0,
+        ],
+    };
+    const STK_LINE_2D: Exp = Exp {
+        title: "Rows = 0.962963 * Columns +12.963",
+        x_label: "Columns",
+        y_label: "Profile",
+        shape: Some((3, 10)),
+        coords: &[12.5, 14.0, 15.5, 17.0, 18.5, 20.0, 21.5, 23.0, 24.5, 26.0],
+        profile: &[
+            6.083332538604736,
+            8.675926208496094,
+            8.18055534362793,
+            10.666666030883789,
+            15.921295166015625,
+            15.212963104248047,
+            19.083335876464844,
+            6.5555572509765625,
+            11.384260177612305,
+            10.25,
+            106.08334350585938,
+            108.6759262084961,
+            108.1805648803711,
+            110.66667175292969,
+            115.92129516601562,
+            115.21296691894531,
+            119.08332824707031,
+            106.55555725097656,
+            111.38426208496094,
+            110.25,
+            206.08334350585938,
+            208.67591857910156,
+            208.1805419921875,
+            210.66665649414062,
+            215.92129516601562,
+            215.2129669189453,
+            219.08334350585938,
+            206.55555725097656,
+            211.38424682617188,
+            210.25,
+        ],
+    };
+    const STK_LINE_1D: Exp = Exp {
+        title: "Rows = 0.962963 * Columns +12.963; width = 1",
+        x_label: "Columns",
+        y_label: "Mean",
+        shape: None,
+        coords: &[12.5, 14.0, 15.5, 17.0, 18.5, 20.0, 21.5, 23.0, 24.5, 26.0],
+        profile: &[
+            106.08334350585938,
+            108.6759262084961,
+            108.1805648803711,
+            110.66667175292969,
+            115.92129516601562,
+            115.21296691894531,
+            119.08332824707031,
+            106.55555725097656,
+            111.38426208496094,
+            110.25,
+        ],
+    };
+
+    fn stack() -> StackItem {
+        StackItem {
+            data: (0..3)
+                .flat_map(|k| (0..63).map(move |n| (k * 100 + (n * 37 % 23)) as f32))
+                .collect(),
+            shape: [3, 7, 9],
+            perspective: StackPerspective::Axis0,
+            index: 1,
+            origin: (10.0, 20.0),
+            scale: (2.0, 3.0),
+        }
+    }
+
+    #[test]
+    fn stack_profiles_match_silx() {
+        let st = stack();
+        let run = |k, g, w, m, t| {
+            let mut r = roi(k, g, w, m);
+            r.params.profile_type = t;
+            r.compute_stack(&st, &labels())
+        };
+        let p = ProfileGeometry::Position;
+        let (one, two) = (StackProfileDimension::OneD, StackProfileDimension::TwoD);
+        check(run(StackHLine, p(29.0), 1, Mean, one), &STK_H_1D);
+        check(run(StackHLine, p(29.0), 2, Sum, two), &STK_H_2D);
+        check(run(StackVLine, p(22.0), 1, Mean, two), &STK_V_2D);
+        let diag = seg((12.5, 25.0), (26.0, 38.0));
+        check(run(StackLine, diag, 1, Mean, two), &STK_LINE_2D);
+        check(run(StackLine, diag, 1, Mean, one), &STK_LINE_1D);
     }
 
     #[test]
