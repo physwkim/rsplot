@@ -284,11 +284,34 @@ impl ColormapName {
         }
     }
 
+    /// silx's own 256-entry RGB table for the maps it ships as resources
+    /// (`silx/resources/gui/colormaps/<name>.npy`, quantised by
+    /// `array_to_rgba8888` as `clip(x*256, 0, 255)` truncated), dumped from
+    /// silx's `_create_colormap_lut`. `colorous` differs by 1 on about half the
+    /// entries, so it only backs the names silx does not ship.
+    fn silx_resource_lut(self) -> Option<&'static [u8; 768]> {
+        match self {
+            ColormapName::Viridis => Some(include_bytes!("colormap_luts/viridis.bin")),
+            ColormapName::Cividis => Some(include_bytes!("colormap_luts/cividis.bin")),
+            ColormapName::Magma => Some(include_bytes!("colormap_luts/magma.bin")),
+            ColormapName::Inferno => Some(include_bytes!("colormap_luts/inferno.bin")),
+            ColormapName::Plasma => Some(include_bytes!("colormap_luts/plasma.bin")),
+            _ => None,
+        }
+    }
+
     /// Build the 256-entry sRGB LUT for this name. `colorous`-backed names are
     /// sampled regularly over `[0, 1]`; the analytic names mirror silx
     /// `_create_colormap_lut` (gray/red/green/blue/temperature) and the
     /// matplotlib segment data loaded by silx for `jet`/`hsv`.
     fn build_lut(self) -> [[u8; 4]; 256] {
+        if let Some(rgb) = self.silx_resource_lut() {
+            let mut lut = [[0u8, 0, 0, 255]; 256];
+            for (i, entry) in lut.iter_mut().enumerate() {
+                entry[..3].copy_from_slice(&rgb[3 * i..3 * i + 3]);
+            }
+            return lut;
+        }
         if let Some(gradient) = self.gradient() {
             let mut lut = [[0u8; 4]; 256];
             for (i, entry) in lut.iter_mut().enumerate() {
@@ -1365,6 +1388,65 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    /// Entries of silx's resource LUTs (`colormaps/<name>.npy` quantised with
+    /// `clip(x*256, 0, 255)` truncated) at indices where `colorous` differs.
+    #[test]
+    fn resource_luts_match_silx() {
+        let cases = [
+            (
+                ColormapName::Viridis,
+                [
+                    (0, [68, 1, 84]),
+                    (100, [42, 118, 142]),
+                    (101, [42, 119, 142]),
+                    (255, [254, 231, 36]),
+                ],
+            ),
+            (
+                ColormapName::Cividis,
+                [
+                    (0, [0, 34, 78]),
+                    (100, [101, 103, 112]),
+                    (101, [101, 104, 112]),
+                    (255, [254, 232, 55]),
+                ],
+            ),
+            (
+                ColormapName::Magma,
+                [
+                    (0, [0, 0, 3]),
+                    (100, [137, 40, 129]),
+                    (101, [139, 40, 129]),
+                    (255, [252, 253, 191]),
+                ],
+            ),
+            (
+                ColormapName::Inferno,
+                [
+                    (0, [0, 0, 3]),
+                    (100, [144, 36, 104]),
+                    (101, [146, 37, 104]),
+                    (255, [253, 255, 165]),
+                ],
+            ),
+            (
+                ColormapName::Plasma,
+                [
+                    (0, [12, 7, 135]),
+                    (100, [175, 40, 146]),
+                    (101, [176, 41, 145]),
+                    (255, [240, 249, 33]),
+                ],
+            ),
+        ];
+        for (name, entries) in cases {
+            let lut = name.build_lut();
+            for (i, rgb) in entries {
+                assert_eq!(lut[i], [rgb[0], rgb[1], rgb[2], 255], "{name:?}[{i}]");
+            }
+        }
+    }
+
     use super::*;
 
     /// silx `rgba("gray")` = `#a0a0a4` = (160, 160, 164) (gui/colors.py:71;
