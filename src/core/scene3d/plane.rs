@@ -332,4 +332,66 @@ mod tests {
             "hexagon area ≈ 1.299, got {area}"
         );
     }
+
+    #[test]
+    fn box_plane_contour_matches_silx_plane_in_group() {
+        // silx PlaneInGroup.contourVertices over bounds (0,0,0)..(6,5,4).
+        let bounds = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(6.0, 5.0, 4.0));
+        #[rustfmt::skip]
+        type Case = ([f32; 3], [f32; 3], &'static [[f32; 3]]);
+        let cases: [Case; 4] = [
+            (
+                [0., 1., 0.],
+                [0., 2., 0.],
+                &[[0., 2., 0.], [0., 2., 4.], [6., 2., 4.], [6., 2., 0.]],
+            ),
+            (
+                [1., 0., 0.],
+                [3., 0., 0.],
+                &[[3., 0., 0.], [3., 5., 0.], [3., 5., 4.], [3., 0., 4.]],
+            ),
+            (
+                [1., 1., 0.],
+                [3., 2.5, 0.],
+                &[[5.5, 0., 0.], [0.5, 5., 0.], [0.5, 5., 4.], [5.5, 0., 4.]],
+            ),
+            (
+                [1., 1., 1.],
+                [3., 2.5, 2.],
+                &[
+                    [0., 3.5, 4.],
+                    [3.5, 0., 4.],
+                    [6., 0., 1.5],
+                    [6., 1.5, 0.],
+                    [2.5, 5., 0.],
+                    [0., 5., 2.5],
+                ],
+            ),
+        ];
+        for (n, p, want) in cases {
+            let got = box_plane_intersect(
+                bounds,
+                Vec3::new(n[0], n[1], n[2]),
+                Vec3::new(p[0], p[1], p[2]),
+            );
+            assert_eq!(got.len(), want.len(), "normal {n:?}");
+            // The loop is the same set of line segments whatever its start
+            // vertex and winding.
+            let edges = |v: &[Vec3]| -> Vec<[i64; 6]> {
+                let q = |x: f32| (x * 1000.0).round() as i64;
+                let mut e: Vec<[i64; 6]> = (0..v.len())
+                    .map(|i| {
+                        let (a, b) = (v[i], v[(i + 1) % v.len()]);
+                        let (a, b) = ([q(a.x), q(a.y), q(a.z)], [q(b.x), q(b.y), q(b.z)]);
+                        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                        [a[0], a[1], a[2], b[0], b[1], b[2]]
+                    })
+                    .collect();
+                e.sort();
+                e
+            };
+            let want: Vec<Vec3> = want.iter().map(|w| Vec3::new(w[0], w[1], w[2])).collect();
+            assert_eq!(edges(&got), edges(&want), "normal {n:?}");
+        }
+    }
 }
