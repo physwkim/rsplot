@@ -9939,6 +9939,18 @@ impl DerefMut for Plot1D {
     }
 }
 
+/// Where an [`ImageView`] shows its profiles (silx
+/// `ImageView.ProfileWindowBehavior`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProfileWindowBehavior {
+    /// Every profile is shown in a pop-up window (default).
+    #[default]
+    Popup,
+    /// Horizontal, vertical and cross profiles are shown in the side plots;
+    /// the others stay in a pop-up window.
+    Embedded,
+}
+
 /// The profile tool of [`Plot2D`] (silx `ProfileToolBar`): the drag that
 /// positions the profile ROI, its overlay and the window showing the result.
 struct ProfileTool {
@@ -9950,6 +9962,9 @@ struct ProfileTool {
     drag_start: Option<(f64, f64)>,
     /// The ROI drawn on the plot: the last one a drag positioned.
     current_roi: Option<Roi>,
+    /// Horizontal, vertical and cross profiles go to the host's side plots
+    /// instead of the window ([`ProfileWindowBehavior::Embedded`]).
+    embedded: bool,
 }
 
 impl ProfileTool {
@@ -9960,6 +9975,7 @@ impl ProfileTool {
             window: crate::widget::profile_window::ProfileWindow::new(render_state, window_id),
             drag_start: None,
             current_roi: None,
+            embedded: false,
         }
     }
 
@@ -10007,7 +10023,14 @@ impl ProfileTool {
             if let Some(roi) = roi {
                 self.window
                     .update_profile(width, height, pixels, &roi, labels.0, labels.1);
-                self.window.set_open(true);
+                if !(self.embedded
+                    && matches!(
+                        self.mode,
+                        ProfileMode::Horizontal | ProfileMode::Vertical | ProfileMode::Cross
+                    ))
+                {
+                    self.window.set_open(true);
+                }
                 self.current_roi = Some(roi);
             }
             if let Some(roi) = self.current_roi.as_ref() {
@@ -10067,6 +10090,12 @@ impl Plot2D {
             },
             selection_prev_mode: None,
         }
+    }
+
+    /// Route horizontal, vertical and cross profiles away from the window
+    /// (silx `ProfileManager.setSpecializedProfileWindow`).
+    pub(crate) fn set_profile_embedded(&mut self, embedded: bool) {
+        self.profile.embedded = embedded;
     }
 
     /// Whether the mask tools window the toolbar's mask button opens is shown.
@@ -12288,6 +12317,11 @@ pub struct ImageView {
     sync_y: crate::widget::sync::SyncAxes,
     image_handle: Option<ItemHandle>,
     histo_h_curve: Option<ItemHandle>,
+    /// The profile curves shown in the side plots when
+    /// [`ProfileWindowBehavior::Embedded`].
+    histo_h_profile: Option<ItemHandle>,
+    histo_v_profile: Option<ItemHandle>,
+    profile_behavior: ProfileWindowBehavior,
     histo_v_curve: Option<ItemHandle>,
     width: u32,
     height: u32,
@@ -12529,6 +12563,9 @@ impl ImageView {
             image_handle: None,
             histo_h_curve: None,
             histo_v_curve: None,
+            histo_h_profile: None,
+            histo_v_profile: None,
+            profile_behavior: ProfileWindowBehavior::default(),
             width: 0,
             height: 0,
             pixels: Vec::new(),
@@ -12978,6 +13015,7 @@ impl ImageView {
         // the profile curve plus the sum-axis tick labels. When the side
         // histograms are hidden (silx `setSideHistogramDisplayed(False)`), the
         // strips reserve no space and the image reclaims the freed width/height.
+        self.sync_embedded_profile();
         let show_histos = self.show_side_histograms;
         let histo_h_h = side_histogram_extent(show_histos, histo_height.unwrap_or(200.0));
         let histo_v_w = side_histogram_extent(show_histos, histo_width.unwrap_or(200.0));
@@ -13118,6 +13156,76 @@ impl ImageView {
         self.image_plot.profile_mode()
     }
 
+    /// Where profiles are shown (silx `getProfileWindowBehavior`).
+    pub fn profile_window_behavior(&self) -> ProfileWindowBehavior {
+        self.profile_behavior
+    }
+
+    /// Choose where profiles are shown (silx `setProfileWindowBehavior`).
+    /// Changing it clears the current profile.
+    pub fn set_profile_window_behavior(&mut self, behavior: ProfileWindowBehavior) {
+        if behavior == self.profile_behavior {
+            return;
+        }
+        self.image_plot.clear_profile();
+        self.profile_behavior = behavior;
+        self.image_plot
+            .set_profile_embedded(behavior == ProfileWindowBehavior::Embedded);
+        self.sync_embedded_profile();
+    }
+
+    /// The side plot holding the column sums (`X`, above the image) or the row
+    /// sums (`Y`, right of it) and, when embedded, the profile curve.
+    pub fn histogram_plot(&self, axis: ImageHistogramAxis) -> &Plot1D {
+        match axis {
+            ImageHistogramAxis::X => &self.histo_h,
+            ImageHistogramAxis::Y => &self.histo_v,
+        }
+    }
+
+    /// Mirror the image plot's horizontal / vertical / cross profile into the
+    /// side plots while [`ProfileWindowBehavior::Embedded`], and drop it
+    /// otherwise.
+    fn sync_embedded_profile(&mut self) {
+        let mut h = None;
+        let mut v = None;
+        if self.profile_behavior == ProfileWindowBehavior::Embedded {
+            let mut values = self.image_plot.profile.window.active_profile_values();
+            let index = |y: &[f64]| (0..y.len()).map(|i| i as f64).collect::<Vec<f64>>();
+            match (self.image_plot.profile_mode(), values.len()) {
+                (ProfileMode::Horizontal, 1) | (ProfileMode::Cross, 2) => {
+                    let y = values.remove(0);
+                    h = Some((index(&y), y));
+                }
+                (ProfileMode::Vertical, 1) => v = values.pop(),
+                _ => {}
+            }
+            if self.image_plot.profile_mode() == ProfileMode::Cross
+                && let Some(y) = values.pop()
+            {
+                v = Some(y);
+            }
+        }
+        let v = v.map(|y| {
+            (
+                y.clone(),
+                (0..y.len()).map(|i| i as f64).collect::<Vec<f64>>(),
+            )
+        });
+        sync_profile_curve(
+            &mut self.histo_h,
+            &mut self.histo_h_profile,
+            h,
+            Color32::RED,
+        );
+        sync_profile_curve(
+            &mut self.histo_v,
+            &mut self.histo_v_profile,
+            v,
+            Color32::RED,
+        );
+    }
+
     /// Set the active profile-extraction mode (silx `_ProfileToolBar` action
     /// toggle). [`ProfileMode::None`] disables the tool and closes the window.
     pub fn set_profile_mode(&mut self, mode: ProfileMode) {
@@ -13251,6 +13359,29 @@ impl ImageView {
             );
             self.histo_v_curve = Some(h);
         }
+    }
+}
+
+/// Show `data` as the side plot's profile curve, creating, updating or
+/// removing it.
+fn sync_profile_curve(
+    plot: &mut Plot1D,
+    slot: &mut Option<ItemHandle>,
+    data: Option<(Vec<f64>, Vec<f64>)>,
+    color: Color32,
+) {
+    match (data, *slot) {
+        (Some((x, y)), Some(handle)) => {
+            plot.update_curve_data(handle, &CurveData::new(x, y, color));
+        }
+        (Some((x, y)), None) => {
+            *slot = Some(plot.add_curve_with_legend(&x, &y, color, "profile"));
+        }
+        (None, Some(handle)) => {
+            plot.remove(handle);
+            *slot = None;
+        }
+        (None, None) => {}
     }
 }
 
