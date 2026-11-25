@@ -40,6 +40,15 @@ const IDENTITY: [[f32; 4]; 4] = [
 /// coverage `aa`). Source factor One, so alpha is not applied a second time.
 const SHADER_PREMULTIPLIED_BLEND: wgpu::BlendState = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
 
+/// Decimation bins per pixel column. silx draws every vertex; one min/max
+/// stroke per column leaves visible gaps where silx's overlapping strokes
+/// are solid, so bins are sub-pixel.
+const DECIMATE_BINS_PER_PX: u32 = 16;
+
+fn decimation_bins(columns: u32) -> u32 {
+    columns.saturating_mul(DECIMATE_BINS_PER_PX)
+}
+
 /// `log10(e) = 1 / ln(10)`, to turn a natural log into log10 — equals the
 /// literal `INV_LN10` in `curve.wgsl`, so CPU-side pixel projection (for dash
 /// arc length) matches the shader's `apply_scale` exactly.
@@ -1372,18 +1381,19 @@ impl GpuCurve {
         columns: u32,
     ) {
         // Decimate only when it strictly reduces the count and the envelope is
-        // valid; `2 * columns + 2` is the most points a decimation can emit, so
+        // valid; `2 * bins + 2` is the most points a decimation can emit, so
         // requiring more sources than that guarantees a reduction that fits.
         // Per-vertex color, dashing, and fill are excluded: the min/max envelope
         // drops and reorders vertices, which would unalign per-vertex colors,
         // break the cross-segment dash phase, and unalign the fill baseline.
+        let bins = decimation_bins(columns);
         let beneficial = self.symbol.is_none()
             && !self.vertex_color
             && !self.fill
             && self.line_style.dash_spec(self.width).is_none()
             && self.monotonic_x
             && columns > 0
-            && self.full_count as u64 > 2 * columns as u64 + 2;
+            && self.full_count as u64 > 2 * bins as u64 + 2;
 
         if !beneficial {
             // Restore the full source if a previous view had decimated it.
@@ -1403,7 +1413,7 @@ impl GpuCurve {
             return; // view unchanged since the last decimation
         }
 
-        let (dx, dy) = min_max_decimate(&self.src_x, &self.src_y, x_min, x_max, columns);
+        let (dx, dy) = min_max_decimate(&self.src_x, &self.src_y, x_min, x_max, bins);
         let positions = pack(&dx, &dy);
         if !positions.is_empty() {
             queue.write_buffer(&self.points, 0, bytemuck::cast_slice(&positions));
@@ -1634,6 +1644,14 @@ mod tests {
             other => panic!("unexpected factor {other:?}"),
         };
         src * f(state.color.src_factor) + dst * f(state.color.dst_factor)
+    }
+
+    #[test]
+    fn decimation_keeps_sub_pixel_strokes() {
+        // silx draws every vertex, so a dense curve is a pile of strokes at
+        // different sub-pixel x. One min/max stroke per pixel column leaves
+        // gaps between them; the bins must be finer than a pixel.
+        assert!(decimation_bins(480) > 480);
     }
 
     #[test]
