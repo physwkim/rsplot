@@ -139,6 +139,9 @@ pub use crate::widget::background_widget::{
 pub use crate::widget::colorbar::{ColorBarOrientation, ColorBarWidget, TickDisplay};
 pub use crate::widget::colormap_dialog::ColormapDialog;
 pub use crate::widget::complex_image_view::{ComplexImageView, ComplexMode, ComplexViewEvent};
+pub use crate::widget::curve_legends_widget::{
+    CurveLegendEntry, CurveLegendsWidget, legend_icon_shapes,
+};
 pub use crate::widget::curves_roi_widget::{
     CurveRoiEdit, CurveRoiRow, CurvesRoiAction, CurvesRoiColumn, CurvesRoiWidget,
 };
