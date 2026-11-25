@@ -10142,6 +10142,16 @@ impl DerefMut for Plot1D {
     }
 }
 
+/// The data shown by a [`ScatterView`] (silx `ScatterView.getData`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScatterData<'a> {
+    pub x: &'a [f64],
+    pub y: &'a [f64],
+    pub values: &'a [f64],
+    pub xerror: Option<&'a ErrorBars>,
+    pub yerror: Option<&'a ErrorBars>,
+}
+
 /// What lies under one pixel, as the interaction view asks for it.
 #[derive(Clone, Copy, Default)]
 struct ItemHits {
@@ -14009,6 +14019,10 @@ pub struct ScatterView {
     /// visualization-mode change can rebuild the grid image without re-supplying
     /// the data (silx caches the scatter data on the item).
     points: Option<(Vec<f64>, Vec<f64>, Vec<f64>)>,
+    /// Uncertainties of the last [`Self::set_data_with_errors`] (silx `Scatter`
+    /// `xerror` / `yerror`), drawn as error bars in `Points` mode.
+    xerror: Option<ErrorBars>,
+    yerror: Option<ErrorBars>,
     /// Active visualization mode (silx `Scatter.getVisualization`).
     visualization: ScatterVisualization,
     /// Target grid resolution `(rows, cols)` for the resolution-driven grid
@@ -14067,6 +14081,8 @@ impl ScatterView {
             irregular_grid_mesh: None,
             colormap: None,
             points: None,
+            xerror: None,
+            yerror: None,
             visualization: ScatterVisualization::Points,
             grid_resolution: (100, 100),
             mask: crate::widget::scatter_mask::ScatterMaskWidget::new(0),
@@ -14137,6 +14153,35 @@ impl ScatterView {
         values: &[f64],
         colormap: Colormap,
     ) -> Result<(), PlotDataError> {
+        self.set_data_with_errors(x, y, values, colormap, None, None)
+    }
+
+    /// [`Self::set_data`] with per-axis uncertainties (silx
+    /// `ScatterView.setData(xerror=, yerror=)`). `None` clears the error of that
+    /// axis; a per-point error array must have one entry per point.
+    pub fn set_data_with_errors(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        values: &[f64],
+        colormap: Colormap,
+        xerror: Option<ErrorBars>,
+        yerror: Option<ErrorBars>,
+    ) -> Result<(), PlotDataError> {
+        for error in [&xerror, &yerror].into_iter().flatten() {
+            let len = match error {
+                ErrorBars::Symmetric(_) => x.len(),
+                ErrorBars::PerPoint(e) => e.len(),
+                ErrorBars::Asymmetric { lower, upper } if lower.len() == upper.len() => lower.len(),
+                ErrorBars::Asymmetric { lower, .. } => lower.len(),
+            };
+            if len != x.len() {
+                return Err(PlotDataError::ImageDataLength {
+                    expected: x.len(),
+                    actual: len,
+                });
+            }
+        }
         if x.len() != y.len() || x.len() != values.len() {
             return Err(PlotDataError::ImageDataLength {
                 expected: x.len(),
@@ -14155,9 +14200,49 @@ impl ScatterView {
             self.mask.reset_len(x.len());
         }
         self.points = Some((x.to_vec(), y.to_vec(), values.to_vec()));
+        self.xerror = xerror;
+        self.yerror = yerror;
         self.colormap = Some(colormap);
         self.rebuild_visualization();
         Ok(())
+    }
+
+    /// Reset the scatter to no data (silx `ScatterView.setData(None, None, None)`).
+    pub fn clear_data(&mut self) {
+        self.points = None;
+        self.xerror = None;
+        self.yerror = None;
+        self.colormap = None;
+        self.irregular_grid_mesh = None;
+        self.mask.reset_len(0);
+        for handle in [
+            self.scatter_handle.take(),
+            self.grid_handle.take(),
+            self.triangles_handle.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.inner.remove(handle);
+        }
+    }
+
+    /// The displayed data (silx `ScatterView.getData`), `None` without data.
+    pub fn get_data(&self) -> Option<ScatterData<'_>> {
+        let (x, y, values) = self.points.as_ref()?;
+        Some(ScatterData {
+            x,
+            y,
+            values,
+            xerror: self.xerror.as_ref(),
+            yerror: self.yerror.as_ref(),
+        })
+    }
+
+    /// Replace the value colormap and redraw (silx `Scatter.setColormap`).
+    pub fn set_colormap(&mut self, colormap: Colormap) {
+        self.colormap = Some(colormap);
+        self.rebuild_visualization();
     }
 
     /// The active scatter visualization mode (silx `Scatter.getVisualization`).
@@ -14448,6 +14533,8 @@ impl ScatterView {
                 spec.line_style = LineStyle::None;
                 spec.symbol = Some(crate::core::items::Symbol::Circle);
                 spec.symbol_size = 6.0;
+                spec.x_error = self.xerror.clone();
+                spec.y_error = self.yerror.clone();
 
                 let handle = if let Some(h) = self.scatter_handle {
                     self.inner.update_curve_spec(h, spec);
