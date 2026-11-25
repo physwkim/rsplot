@@ -61,3 +61,47 @@ fn every_group_starts_with_silx_grip_dots() {
         }
     }
 }
+
+/// Toggle minor grid has no silx icon: it is drawn like `plot-grid` (green
+/// strokes) with more lines, not as a dark glyph that duplicates Toggle grid.
+#[test]
+fn minor_grid_icon_is_green_like_plot_grid() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let p = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let pc = p.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 100.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            let panel = ui.visuals().panel_fill;
+            ui.painter()
+                .rect_filled(ui.ctx().content_rect(), 0.0, panel);
+            let mut p = pc.borrow_mut();
+            p.set_toolbar_compact(false);
+            p.show_toolbar(ui);
+        });
+    h.ctx.set_visuals(egui::Visuals::light());
+    h.run();
+    let rect = h
+        .get_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| n.accesskit_node().label().as_deref() == Some("Toggle minor grid"))
+        .unwrap()
+        .rect();
+    let img = h.render().unwrap();
+    let (mut green, mut dark) = (0, 0);
+    for y in rect.min.y as u32..rect.max.y as u32 {
+        for x in rect.min.x as u32..rect.max.x as u32 {
+            let [r, g, b, _] = img.get_pixel(x, y).0.map(i32::from);
+            if g > r + 60 && g > b + 40 {
+                green += 1;
+            }
+            if r < 90 && g < 90 && b < 90 {
+                dark += 1;
+            }
+        }
+    }
+    assert!(green > 60, "green pixels {green}");
+    assert_eq!(dark, 0, "dark pixels");
+}

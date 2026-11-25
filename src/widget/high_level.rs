@@ -862,37 +862,31 @@ fn toolbar_icon_button(
             checked,
             true,
             tooltip,
-            |ui, rect, _, color| {
-                draw_grid_icon(
-                    ui.painter(),
-                    rect.shrink(2.0),
-                    egui::Stroke::new(1.6_f32, color),
-                    4,
-                );
-            },
+            |ui, rect, _, _| draw_minor_grid_icon(ui.painter(), rect),
         ),
     }
 }
 
-fn draw_grid_icon(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    stroke: egui::Stroke,
-    divisions: usize,
-) {
-    painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
-    for index in 1..divisions {
-        let t = index as f32 / divisions as f32;
-        let x = egui::lerp(rect.left()..=rect.right(), t);
-        let y = egui::lerp(rect.top()..=rect.bottom(), t);
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            stroke,
-        );
-        painter.line_segment(
-            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-            stroke,
-        );
+/// silx's `plot-grid` (three green lines each way, 32-unit viewBox) plus a
+/// thinner line midway between neighbours: the same glyph, denser.
+fn draw_minor_grid_icon(painter: &egui::Painter, rect: egui::Rect) {
+    let green = Color32::from_rgb(0x00, 0xA1, 0x4B);
+    let k = rect.width() / 32.0;
+    let major = egui::Stroke::new(1.5 * k, green);
+    let minor = egui::Stroke::new(0.75 * k, green.gamma_multiply(0.7));
+    let (v, h) = ([8.15_f32, 16.0, 23.511], [8.835_f32, 16.685, 24.195]);
+    let (vy, hx) = ((4.79_f32, 28.24_f32), (4.105_f32, 27.556_f32));
+    let at = |x: f32, y: f32| rect.min + egui::vec2(x * k, y * k);
+    let mids = |l: [f32; 3]| [(l[0] + l[1]) / 2.0, (l[1] + l[2]) / 2.0];
+    for (xs, stroke) in [(mids(v).to_vec(), minor), (v.to_vec(), major)] {
+        for x in xs {
+            painter.line_segment([at(x, vy.0), at(x, vy.1)], stroke);
+        }
+    }
+    for (ys, stroke) in [(mids(h).to_vec(), minor), (h.to_vec(), major)] {
+        for y in ys {
+            painter.line_segment([at(hx.0, y), at(hx.1, y)], stroke);
+        }
     }
 }
 
