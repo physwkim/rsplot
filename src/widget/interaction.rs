@@ -1034,6 +1034,9 @@ pub enum CursorShape {
     SizeNesw,
     /// Move in both axes (silx `CURSOR_SIZE_ALL`, Qt `SizeAllCursor`).
     SizeAll,
+    /// Pointing hand over a selectable item that cannot be dragged (silx
+    /// `CURSOR_POINTING`, Qt `PointingHandCursor`).
+    Pointing,
     /// The default arrow cursor (silx `CURSOR_DEFAULT`, Qt `ArrowCursor`).
     #[default]
     Default,
@@ -1051,6 +1054,7 @@ impl CursorShape {
             CursorShape::SizeNwse => egui::CursorIcon::ResizeNwSe,
             CursorShape::SizeNesw => egui::CursorIcon::ResizeNeSw,
             CursorShape::SizeAll => egui::CursorIcon::Move,
+            CursorShape::Pointing => egui::CursorIcon::PointingHand,
             CursorShape::Default => egui::CursorIcon::Default,
         }
     }

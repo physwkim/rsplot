@@ -259,6 +259,7 @@ pub struct DrawResponse {
 
 /// The caller-supplied callbacks [`apply_interaction`] consults.
 struct Hooks<'h> {
+    marker_selectable: Option<&'h dyn Fn(Pos2) -> bool>,
     menu_ext: Option<&'h mut dyn FnMut(&mut Ui)>,
     item_hit: Option<&'h dyn Fn(Pos2) -> bool>,
 }
@@ -280,6 +281,9 @@ pub struct PlotView<'a> {
     /// isSelectable)`). A left click on one is the item's, never half of a
     /// double click. Without it no click is treated as being on an item.
     item_hit: Option<&'a dyn Fn(Pos2) -> bool>,
+    /// Whether a selectable marker lies under a pixel. Over one that cannot be
+    /// dragged the pointing-hand cursor shows (silx `_setCursorForMarker`).
+    marker_selectable: Option<&'a dyn Fn(Pos2) -> bool>,
 }
 
 impl<'a> PlotView<'a> {
@@ -301,6 +305,14 @@ impl<'a> PlotView<'a> {
     /// one is not counted towards a double click (silx `ItemsInteraction.click`).
     pub fn with_item_hit(mut self, hit: &'a dyn Fn(Pos2) -> bool) -> Self {
         self.item_hit = Some(hit);
+        self
+    }
+
+    /// Tell the view which pixels lie on a selectable marker, so a marker that
+    /// cannot be dragged still shows the pointing cursor (silx
+    /// `_setCursorForMarker`, `PlotInteraction.py:1177-1179`).
+    pub fn with_marker_selectable(mut self, hit: &'a dyn Fn(Pos2) -> bool) -> Self {
+        self.marker_selectable = Some(hit);
         self
     }
 
@@ -329,6 +341,7 @@ impl<'a> PlotView<'a> {
         let hooks = Hooks {
             menu_ext: self.menu_ext,
             item_hit: self.item_hit,
+            marker_selectable: self.marker_selectable,
         };
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         cancel_on_mode_change(&response, interaction_mode);
@@ -1182,7 +1195,11 @@ fn apply_interaction(
     mode: PlotInteractionMode,
     hooks: Hooks<'_>,
 ) -> Interaction {
-    let Hooks { menu_ext, item_hit } = hooks;
+    let Hooks {
+        menu_ext,
+        item_hit,
+        marker_selectable,
+    } = hooks;
     // Interaction operates on the displayed view's limits (which fold in any
     // aspect-ratio expansion), so pan/zoom act on exactly what is on screen.
     let base = (view.x.min, view.x.max, view.y.min, view.y.max);
@@ -1593,6 +1610,13 @@ fn apply_interaction(
         if let Some(marker) = cursor_marker {
             ui.ctx()
                 .set_cursor_icon(interaction::marker_cursor(marker).to_egui());
+            marker_cursor_set = true;
+        } else if let Some(p) = response.hover_pos().filter(|p| area.contains(*p))
+            && !marker_dragging
+            && marker_selectable.is_some_and(|hit| hit(p))
+        {
+            ui.ctx()
+                .set_cursor_icon(interaction::CursorShape::Pointing.to_egui());
             marker_cursor_set = true;
         }
     }
@@ -2846,6 +2870,32 @@ mod tests {
         ));
         // ...but no longer reverts the view to the first-shown limits.
         assert_eq!(plot.limits, (5.0, 15.0, 5.0, 15.0));
+    }
+
+    #[test]
+    fn selectable_marker_that_cannot_be_dragged_shows_the_pointing_cursor() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r, area) = run_mode_frame(
+            &ctx,
+            &mut plot,
+            PlotInteractionMode::Select,
+            screen_input(screen),
+        );
+        let c = area.center();
+        let mut cursor = |selectable: bool| {
+            let hit = move |_p: Pos2| selectable;
+            let out = ctx.run_headless(move_to(screen, c), |ui| {
+                let _ = PlotView::new()
+                    .with_marker_selectable(&hit)
+                    .show_with_interaction(ui, &mut plot, PlotInteractionMode::Select);
+            });
+            out.platform_output.cursor_icon
+        };
+        assert_eq!(cursor(true), egui::CursorIcon::PointingHand);
+        assert_eq!(cursor(false), egui::CursorIcon::Default);
     }
 
     #[test]
