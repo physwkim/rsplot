@@ -3671,6 +3671,39 @@ mod tests {
     }
 
     #[test]
+    fn cut_plane_slices_match_silx_scalar_field_view() {
+        // silx ScalarFieldView.CutPlane.getImageData on
+        // d[z,y,x] = (3z + 5y + 7x) % 11, shape (4,5,6), nearest.
+        let (d, h, w) = (4usize, 5usize, 6usize);
+        let data: Vec<f32> = (0..d * h * w)
+            .map(|i| {
+                let (z, y, x) = (i / (h * w), (i / w) % h, i % w);
+                ((3 * z + 5 * y + 7 * x) % 11) as f32
+            })
+            .collect();
+        let mut field = ScalarField3D::new().with_data(&data, d, h, w);
+        field
+            .cut_plane_mut()
+            .set_interpolation(ImageInterpolation::Nearest);
+        let at = |field: &ScalarField3D, p: Vec3| field.value_at(p).unwrap();
+        // Plane y = 2 (silx image [x][z]); plane y = 2.5 gives the same slice.
+        for py in [2.0, 2.5] {
+            field.cut_plane_mut().set_point(Vec3::new(0.0, py, 0.0));
+            assert_eq!(at(&field, Vec3::new(0.5, py, 0.5)), 10.0); // [0][0]
+            assert_eq!(at(&field, Vec3::new(1.5, py, 2.5)), 1.0); // [1][2]
+            assert_eq!(at(&field, Vec3::new(5.5, py, 3.5)), 10.0); // [5][3]
+        }
+        // Plane x = 3 (silx image [z][y]): [0][0]=10, [1][2]=1, [3][4]=6.
+        assert_eq!(at(&field, Vec3::new(3.0, 0.5, 0.5)), 10.0);
+        assert_eq!(at(&field, Vec3::new(3.0, 2.5, 1.5)), 1.0);
+        assert_eq!(at(&field, Vec3::new(3.0, 4.5, 3.5)), 6.0);
+        // Plane z = 1 (silx image [y][x]): [0][0]=3, [1][1]=4, [4][5]=3.
+        assert_eq!(at(&field, Vec3::new(0.5, 0.5, 1.0)), 3.0);
+        assert_eq!(at(&field, Vec3::new(1.5, 1.5, 1.0)), 4.0);
+        assert_eq!(at(&field, Vec3::new(5.5, 4.5, 1.0)), 3.0);
+    }
+
+    #[test]
     fn pick_cut_plane_hidden_is_none_visible_hits_inside_box() {
         let mut field = ramp_field();
         // Default cut plane: normal (0,1,0) through the origin — through y = 0.
