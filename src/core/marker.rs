@@ -6,7 +6,7 @@
 //! so it is unit-testable; the widget's chrome draws the list each frame via
 //! [`crate::widget::chrome::draw_markers`]. silx selects the marker kind by which
 //! coordinate is `None` — `x` `None` ⇒ horizontal line, `y` `None` ⇒ vertical
-//! line, both set ⇒ a point marker drawn with a symbol (`doc/design.md` §8).
+//! line, both set ⇒ a point marker, drawn with its symbol if it has one (`doc/design.md` §8).
 
 use egui::{Color32, Pos2};
 
@@ -22,9 +22,10 @@ pub const DEFAULT_MARKER_SIZE: f32 = 10.0;
 /// `size / 2 + this`; a line's pick half-width is `this + line_width / 2`.
 pub const MARKER_PICK_TOLERANCE_PX: f32 = 5.0;
 
-/// What a marker is and where it sits. The illegal combinations (a line with a
-/// symbol, a point without one) are unrepresentable: only [`MarkerKind::Point`]
-/// carries a symbol/size, only the lines span an axis.
+/// What a marker is and where it sits. A line with a symbol is unrepresentable:
+/// only [`MarkerKind::Point`] carries a symbol/size, only the lines span an axis.
+/// A point's symbol is optional (silx `symbol=""`): without one it draws only
+/// its text.
 ///
 /// A point marker is drawn with the same [`Symbol`] catalog as a curve vertex:
 /// silx's `Marker` subclasses `SymbolSingleSizeMixIn(SymbolMixIn)`, so markers
@@ -33,12 +34,12 @@ pub const MARKER_PICK_TOLERANCE_PX: f32 = 5.0;
 /// than the GPU scatter SDF shader, but the symbol vocabulary is identical.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MarkerKind {
-    /// A point marker at data `(x, y)`, drawn with `symbol` at `size` (logical
+    /// A point marker at data `(x, y)`, drawn with `symbol` (if any) at `size` (logical
     /// points). silx: both `x` and `y` set.
     Point {
         x: f64,
         y: f64,
-        symbol: Symbol,
+        symbol: Option<Symbol>,
         size: f32,
     },
     /// A vertical line at data `x`, spanning the data-area height. silx: `y` `None`.
@@ -248,7 +249,7 @@ impl Marker {
         Self::with_kind(MarkerKind::Point {
             x,
             y,
-            symbol: Symbol::Circle,
+            symbol: Some(Symbol::Circle),
             size: DEFAULT_MARKER_SIZE,
         })
     }
@@ -304,9 +305,9 @@ impl Marker {
 
     /// Set the symbol of a point marker. No-op on the line kinds, which have no
     /// symbol.
-    pub fn with_symbol(mut self, symbol: Symbol) -> Self {
+    pub fn with_symbol(mut self, symbol: impl Into<Option<Symbol>>) -> Self {
         if let MarkerKind::Point { symbol: s, .. } = &mut self.kind {
-            *s = symbol;
+            *s = symbol.into();
         }
         self
     }
@@ -388,7 +389,8 @@ impl Marker {
         let tolerance = MARKER_PICK_TOLERANCE_PX + self.line_width.max(1.0) * 0.5;
         match self.kind {
             MarkerKind::Point { x, y, symbol, size } => {
-                let radius = symbol.render_size_px(size).max(1.0) * 0.5 + MARKER_PICK_TOLERANCE_PX;
+                let extent = symbol.map_or(0.0, |s| s.render_size_px(size).max(1.0));
+                let radius = extent * 0.5 + MARKER_PICK_TOLERANCE_PX;
                 transform.data_to_pixel(x, y).distance(cursor) <= radius
             }
             MarkerKind::VLine { x } => {
@@ -512,7 +514,7 @@ mod tests {
             MarkerKind::Point {
                 x: 1.0,
                 y: 2.0,
-                symbol: Symbol::Circle,
+                symbol: Some(Symbol::Circle),
                 size: DEFAULT_MARKER_SIZE,
             }
         );
@@ -540,10 +542,33 @@ mod tests {
             MarkerKind::Point {
                 x: 0.0,
                 y: 0.0,
-                symbol: Symbol::Diamond,
+                symbol: Some(Symbol::Diamond),
                 size: 12.0,
             }
         );
+    }
+
+    #[test]
+    fn point_marker_can_have_no_symbol() {
+        // silx `addMarker(symbol="")`: a point marker that draws only its text.
+        let m = Marker::point(1.0, 2.0).with_symbol(None);
+        assert!(matches!(m.kind, MarkerKind::Point { symbol: None, .. }));
+        // The default stays the circle, and a symbol can be set again.
+        assert!(matches!(
+            Marker::point(1.0, 2.0).kind,
+            MarkerKind::Point {
+                symbol: Some(Symbol::Circle),
+                ..
+            }
+        ));
+        let m = m.with_symbol(Symbol::Square);
+        assert!(matches!(
+            m.kind,
+            MarkerKind::Point {
+                symbol: Some(Symbol::Square),
+                ..
+            }
+        ));
     }
 
     #[test]

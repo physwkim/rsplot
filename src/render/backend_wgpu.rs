@@ -1009,11 +1009,10 @@ fn shape_from_spec(spec: ShapeSpec<'_>) -> Shape {
 fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
     let mut marker = match (spec.x, spec.y) {
         (Some(x), Some(y)) => {
-            let mut marker = Marker::point(x, y).with_symbol_size(spec.symbol_size);
-            if let Some(symbol) = spec.symbol {
-                marker = marker.with_symbol(symbol);
-            }
-            marker
+            // `None` is silx's `symbol=""`: a point drawn as its text only.
+            Marker::point(x, y)
+                .with_symbol(spec.symbol)
+                .with_symbol_size(spec.symbol_size)
         }
         (Some(x), None) => Marker::vline(x),
         (None, Some(y)) => Marker::hline(y),
@@ -1680,7 +1679,7 @@ mod tests {
             MarkerKind::Point {
                 x: 1.0,
                 y: 2.0,
-                symbol: Symbol::Diamond,
+                symbol: Some(Symbol::Diamond),
                 size: 11.0,
             }
         );
@@ -1718,7 +1717,7 @@ mod tests {
             MarkerKind::Point {
                 x: 0.0,
                 y: 0.0,
-                symbol: Symbol::CaretUp,
+                symbol: Some(Symbol::CaretUp),
                 size: 8.0,
             }
         );

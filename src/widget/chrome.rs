@@ -1728,7 +1728,9 @@ pub fn draw_markers(
                     continue;
                 }
                 let pos = snap_pos(pos, ppp);
-                draw_marker_symbol(painter, pos, symbol, size, m.color);
+                if let Some(symbol) = symbol {
+                    draw_marker_symbol(painter, pos, symbol, size, m.color);
+                }
                 if let Some(text) = &m.text {
                     // silx point pixel_offset is a fixed (10, 3); widen the X
                     // pad by the symbol radius so the label clears larger glyphs.
@@ -1736,7 +1738,10 @@ pub fn draw_markers(
                         painter,
                         pos,
                         m.text_anchor,
-                        (symbol.render_size_px(size) * 0.5 + 3.0, 3.0),
+                        (
+                            symbol.map_or(0.0, |s| s.render_size_px(size)) * 0.5 + 3.0,
+                            3.0,
+                        ),
                         text,
                         m.color,
                         m.bgcolor,
@@ -2514,6 +2519,31 @@ mod tests {
             .collect();
         assert!(texts.len() >= 10, "{} texts", texts.len());
         texts
+    }
+
+    /// A point marker without a symbol draws only its text, placed at silx's
+    /// fixed 3 px offset from the point (BackendOpenGL.py:491, 710-727).
+    #[test]
+    fn symbol_less_point_marker_draws_only_its_text() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
+        let marker = Marker::point(5.0, 5.0).with_symbol(None).with_text("label");
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+        });
+        let at = t.data_to_pixel(5.0, 5.0);
+        let mut texts = 0;
+        for s in &out.shapes {
+            match &s.shape {
+                egui::epaint::Shape::Text(tx) => {
+                    texts += 1;
+                    assert_eq!(tx.pos.x, snap_pos(at, 1.0).x + 3.0);
+                }
+                other => panic!("non-text shape {other:?}"),
+            }
+        }
+        assert_eq!(texts, 1);
     }
 
     /// silx anchors a tick label at the tick end with no extra gap: the x label's

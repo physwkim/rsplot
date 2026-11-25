@@ -348,6 +348,7 @@ silx의 frame은 screen-space로 그려진다(`_PlotFrameCore`, `BackendPygfx`
 `_updateFrame`/`_updateMarkers` 1644-1970). 우리는 이를 **egui `Painter`로 직접**
 그린다(wgpu 아님): 축선/눈금/그리드/제목/라벨/범례/컬러바/마커/ROI 핸들.
 
+- 점 마커의 심볼은 `Option<Symbol>`(silx `symbol=""`): `None`이면 텍스트만 그린다(오프셋 3px).
 - 눈금 위치 계산: nice-number 알고리즘(자체). log축은 데케이드 눈금.
 - 상호작용: `ui.allocate_rect(data_rect, Sense::drag())` →
   - drag: pan (limits 평행이동)

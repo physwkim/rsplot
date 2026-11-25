@@ -2825,7 +2825,7 @@ fn shape_spec_from_data(shape: &Shape) -> ShapeSpec<'_> {
 
 fn marker_spec_from_data(marker: &Marker) -> MarkerSpec<'_> {
     let (x, y, symbol, symbol_size) = match marker.kind {
-        MarkerKind::Point { x, y, symbol, size } => (Some(x), Some(y), Some(symbol), size),
+        MarkerKind::Point { x, y, symbol, size } => (Some(x), Some(y), symbol, size),
         MarkerKind::VLine { x } => (Some(x), None, None, 0.0),
         MarkerKind::HLine { y } => (None, Some(y), None, 0.0),
     };
