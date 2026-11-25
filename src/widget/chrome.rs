@@ -543,7 +543,9 @@ fn minor_ticks(axis: &Axis, major: &[(f64, String)]) -> Vec<f64> {
     }
 }
 
-/// Draw the frame, optional grid, ticks, and tick labels around the data area.
+/// Draw the frame, ticks, and tick labels around the data area. The grid is
+/// drawn separately by [`draw_grid_with_x_tick_mode`], which the caller paints
+/// under the plot items (silx draws it in the frame layer, below the items).
 ///
 /// `x_max_ticks` / `y_max_ticks` cap the number of major ticks on each axis.
 /// `None` adapts the count to the axis's pixel size (silx `niceNumbersAdaptative`,
@@ -552,7 +554,6 @@ pub fn draw_axes(
     painter: &Painter,
     t: &Transform,
     style: &Style,
-    grid_mode: GraphGrid,
     x_max_ticks: Option<usize>,
     y_max_ticks: Option<usize>,
 ) {
@@ -560,7 +561,6 @@ pub fn draw_axes(
         painter,
         t,
         style,
-        grid_mode,
         x_max_ticks,
         y_max_ticks,
         TickMode::Numeric,
@@ -598,38 +598,21 @@ impl LabelCull {
     }
 }
 
-/// As [`draw_axes`] but honoring the X-axis [`TickMode`]: with
-/// [`TickMode::TimeSeries`] the X tick positions and labels are produced by
-/// [`dtime_ticks`] (epoch-seconds data values) laid out in `x_time_zone`'s
-/// wall-clock calendar, mirroring silx's `NiceDateLocator` time-axis path
-/// (`backends/BackendMatplotlib.py:153-242`). silx supports the time-series
-/// mode on the X axis only, so the Y axis always uses numeric ticks. The
-/// default `Numeric` + [`TimeZone::Utc`] matches [`draw_axes`] exactly.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_axes_with_x_tick_mode(
+/// Major ticks of one axis: data value and label.
+type TickList = Vec<(f64, String)>;
+
+/// The major tick lists `(x, y)` of both axes, shared by the grid and the axes
+/// so both always sit on the same ticks.
+fn axis_tick_lists(
     painter: &Painter,
     t: &Transform,
-    style: &Style,
-    grid_mode: GraphGrid,
     x_max_ticks: Option<usize>,
     y_max_ticks: Option<usize>,
     x_tick_mode: TickMode,
     x_time_zone: TimeZone,
     x_time_offset: f64,
-) {
+) -> (TickList, TickList) {
     let area = t.area;
-    let axis = Stroke::new(1.0_f32, style.axis);
-    let grid = Stroke::new(1.0_f32, style.grid);
-    // `style.grid` is itself translucent (alpha 28), so a premultiplied read +
-    // rewrap would crush the minor-grid RGB toward black; `with_alpha` keeps the
-    // straight RGB and just halves the alpha.
-    let minor_grid = Stroke::new(
-        1.0_f32,
-        crate::core::color::with_alpha(style.grid, style.grid.a() / 2),
-    );
-    let font = FontId::proportional(11.0);
-    let tick_len = 4.0;
-
     // With no explicit cap, the tick count adapts to each axis's physical pixel
     // length (silx `niceNumbersAdaptative`, `GLPlotFrame.py:414-425`): 1.3 labels
     // per inch. egui `Rect` extents are logical points, so scale by
@@ -655,7 +638,45 @@ pub fn draw_axes_with_x_tick_mode(
     let y_ticks_n = y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(area.height()) * ppp));
     let xticks = axis_ticks_with_mode(&t.x, x_ticks_n, x_tick_mode, x_time_zone, x_time_offset);
     let yticks = axis_ticks_with_mode(&t.y, y_ticks_n, TickMode::Numeric, TimeZone::Utc, 0.0);
+    (xticks, yticks)
+}
 
+/// Draw the grid lines (major and/or minor per `grid_mode`) on the major ticks
+/// of [`draw_axes_with_x_tick_mode`]. silx paints the grid in the frame layer,
+/// under the plot items, so call this before the image/curve callbacks.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_grid_with_x_tick_mode(
+    painter: &Painter,
+    t: &Transform,
+    style: &Style,
+    grid_mode: GraphGrid,
+    x_max_ticks: Option<usize>,
+    y_max_ticks: Option<usize>,
+    x_tick_mode: TickMode,
+    x_time_zone: TimeZone,
+    x_time_offset: f64,
+) {
+    let area = t.area;
+    // Grid lines belong to the data layer: clipped to the data area, so a line
+    // on the frame edge does not bleed past it.
+    let painter = &painter.with_clip_rect(area);
+    let grid = Stroke::new(1.0_f32, style.grid);
+    // `style.grid` is itself translucent (alpha 28), so a premultiplied read +
+    // rewrap would crush the minor-grid RGB toward black; `with_alpha` keeps the
+    // straight RGB and just halves the alpha.
+    let minor_grid = Stroke::new(
+        1.0_f32,
+        crate::core::color::with_alpha(style.grid, style.grid.a() / 2),
+    );
+    let (xticks, yticks) = axis_tick_lists(
+        painter,
+        t,
+        x_max_ticks,
+        y_max_ticks,
+        x_tick_mode,
+        x_time_zone,
+        x_time_offset,
+    );
     if grid_mode.minor() {
         for xv in minor_ticks(&t.x, &xticks) {
             let px = t.data_to_pixel(xv, t.y.min).x;
@@ -678,6 +699,40 @@ pub fn draw_axes_with_x_tick_mode(
             painter.hline(area.x_range(), py, grid);
         }
     }
+}
+
+/// As [`draw_axes`] but honoring the X-axis [`TickMode`]: with
+/// [`TickMode::TimeSeries`] the X tick positions and labels are produced by
+/// [`dtime_ticks`] (epoch-seconds data values) laid out in `x_time_zone`'s
+/// wall-clock calendar, mirroring silx's `NiceDateLocator` time-axis path
+/// (`backends/BackendMatplotlib.py:153-242`). silx supports the time-series
+/// mode on the X axis only, so the Y axis always uses numeric ticks. The
+/// default `Numeric` + [`TimeZone::Utc`] matches [`draw_axes`] exactly.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_axes_with_x_tick_mode(
+    painter: &Painter,
+    t: &Transform,
+    style: &Style,
+    x_max_ticks: Option<usize>,
+    y_max_ticks: Option<usize>,
+    x_tick_mode: TickMode,
+    x_time_zone: TimeZone,
+    x_time_offset: f64,
+) {
+    let area = t.area;
+    let axis = Stroke::new(1.0_f32, style.axis);
+    let font = FontId::proportional(11.0);
+    let tick_len = 4.0;
+
+    let (xticks, yticks) = axis_tick_lists(
+        painter,
+        t,
+        x_max_ticks,
+        y_max_ticks,
+        x_tick_mode,
+        x_time_zone,
+        x_time_offset,
+    );
 
     painter.rect_stroke(
         area,

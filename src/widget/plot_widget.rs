@@ -411,6 +411,22 @@ impl<'a> PlotView<'a> {
                 plot_id: plot.id,
             },
         ));
+        // Grid in the frame layer: over the data background, under every item
+        // (silx paints the `GLPlotFrame` grid before the item pass). Hidden with
+        // the axes.
+        if axes_displayed {
+            chrome::draw_grid_with_x_tick_mode(
+                painter,
+                &transform,
+                &style,
+                plot.grid,
+                plot.x_max_ticks,
+                plot.y_max_ticks,
+                plot.x_tick_mode(),
+                plot.x_time_zone(),
+                plot.x_time_offset(),
+            );
+        }
         painter.add(egui_wgpu::Callback::new_paint_callback(
             area,
             ImageCallback {
@@ -458,7 +474,6 @@ impl<'a> PlotView<'a> {
                 painter,
                 &transform,
                 &style,
-                plot.grid,
                 plot.x_max_ticks,
                 plot.y_max_ticks,
                 plot.x_tick_mode(),
