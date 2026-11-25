@@ -182,13 +182,13 @@ impl Symbol {
     /// The only place symbol sizes become pixels: every drawing and picking
     /// consumer goes through here (or [`points_to_px`] for silx's override-free
     /// pick offset).
-    pub(crate) fn render_size_px(self, marker_size: f32) -> f32 {
+    pub(crate) fn render_size_px(self, marker_size: f32, pixels_per_point: f32) -> f32 {
         let pt = match self {
             Symbol::Pixel => 1.0,
             Symbol::Point => (0.5 * marker_size).ceil() + 1.0,
             _ => marker_size,
         };
-        let px = points_to_px(pt);
+        let px = points_to_px(pt) * pixels_per_point;
         match self {
             Symbol::Plus
             | Symbol::VerticalLine
@@ -737,12 +737,12 @@ mod tests {
         // Sizes are points; 96 dpi logical -> x96/72 (silx `size / 72 * dpi`).
         let px = points_to_px;
         // Pixel is a 1 pt symbol regardless of the requested size.
-        assert_eq!(Symbol::Pixel.render_size_px(7.0), px(1.0));
-        assert_eq!(Symbol::Pixel.render_size_px(20.0), px(1.0));
+        assert_eq!(Symbol::Pixel.render_size_px(7.0, 1.0), px(1.0));
+        assert_eq!(Symbol::Pixel.render_size_px(20.0, 1.0), px(1.0));
 
         // Point shrinks to ceil(0.5 * size) + 1 points *before* the conversion.
-        assert_eq!(Symbol::Point.render_size_px(7.0), px(5.0));
-        assert_eq!(Symbol::Point.render_size_px(8.0), px(5.0));
+        assert_eq!(Symbol::Point.render_size_px(7.0, 1.0), px(5.0));
+        assert_eq!(Symbol::Point.render_size_px(8.0, 1.0), px(5.0));
 
         // The 1px strokes round the converted size to the next odd integer:
         // 7 pt -> 9.33 px -> 9; 8 pt -> 10.67 px -> 11.
@@ -755,9 +755,14 @@ mod tests {
             Symbol::TickUp,
             Symbol::TickDown,
         ] {
-            assert_eq!(s.render_size_px(7.0), 9.0);
-            assert_eq!(s.render_size_px(8.0), 11.0);
+            assert_eq!(s.render_size_px(7.0, 1.0), 9.0);
+            assert_eq!(s.render_size_px(8.0, 1.0), 11.0);
         }
+
+        // The odd rounding happens in framebuffer pixels (silx rounds `size / 72 * dpi`):
+        // 6 pt is 8 px at 1x -> 9, and 16 px at 2x -> 17 (not 2 * 9).
+        assert_eq!(Symbol::Plus.render_size_px(6.0, 1.0), 9.0);
+        assert_eq!(Symbol::Plus.render_size_px(6.0, 2.0), 17.0);
 
         // Every other symbol is the plain points-to-pixels conversion.
         for s in [
@@ -771,8 +776,8 @@ mod tests {
             Symbol::CaretUp,
             Symbol::CaretDown,
         ] {
-            assert_eq!(s.render_size_px(7.0), px(7.0));
-            assert_eq!(s.render_size_px(8.0), px(8.0));
+            assert_eq!(s.render_size_px(7.0, 1.0), px(7.0));
+            assert_eq!(s.render_size_px(8.0, 1.0), px(8.0));
         }
     }
 

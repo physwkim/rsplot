@@ -393,7 +393,7 @@ impl Marker {
         let tolerance = MARKER_PICK_TOLERANCE_PX + self.line_width.max(1.0) * 0.5;
         match self.kind {
             MarkerKind::Point { x, y, symbol, size } => {
-                let extent = symbol.map_or(0.0, |s| s.render_size_px(size).max(1.0));
+                let extent = symbol.map_or(0.0, |s| s.render_size_px(size, 1.0).max(1.0));
                 let radius = extent * 0.5 + MARKER_PICK_TOLERANCE_PX;
                 transform.data_to_pixel(x, y).distance(cursor) <= radius
             }

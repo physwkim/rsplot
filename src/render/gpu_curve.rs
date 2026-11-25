@@ -1543,13 +1543,15 @@ impl GpuCurve {
         // odd) via `render_size_px`.
         let render_size = self
             .symbol
-            .map_or(self.marker_size, |s| s.render_size_px(self.marker_size));
+            .map_or(self.marker_size * pixels_per_point, |s| {
+                s.render_size_px(self.marker_size, pixels_per_point)
+            });
         let marker = MarkerParams {
             ortho,
             color: self.color,
             axis_log,
             viewport_px,
-            half_size_px: 0.5 * render_size * pixels_per_point,
+            half_size_px: 0.5 * render_size,
             symbol: self.symbol.map_or(0, Symbol::code),
             // Per-point marker color when the curve carries per-vertex colors
             // (silx scatter cloud), shared with the line pipeline's flag.

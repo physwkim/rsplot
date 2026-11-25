@@ -1626,7 +1626,8 @@ fn draw_styled_line(
 fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, color: Color32) {
     // `size` is in points; `render_size_px` applies silx's per-symbol overrides
     // and the points-to-pixels conversion.
-    let size = symbol.render_size_px(size);
+    let ppp = painter.ctx().pixels_per_point();
+    let size = symbol.render_size_px(size, ppp) / ppp;
     let r = (size * 0.5).max(1.0);
     let stroke = Stroke::new((size * 0.18).max(1.0), color);
     // Apex-then-arms helper for the open carets (mirrors the legend painter).

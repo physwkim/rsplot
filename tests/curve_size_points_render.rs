@@ -348,3 +348,25 @@ fn error_bar_cap_thickness_is_two_pixels_at_every_subpixel_phase() {
         assert!((t - 2.0).abs() < 0.12, "y {y}: cap thickness {t}, want 2.0");
     }
 }
+
+/// silx rounds the 1 px stroke symbols to the nearest odd integer of their
+/// *framebuffer* size (GLPlotCurve.py:900-906): 6 pt is 9 px at 1x, 17 px at 2x.
+#[test]
+fn plus_marker_size_rounds_to_odd_framebuffer_pixels() {
+    for (ppp, want) in [(1, 9), (2, 17)] {
+        let s = shot(ppp, |p| {
+            let mut c = CurveSpec::new(&[0.5], &[0.5], Color32::RED);
+            c.line_style = LineStyle::None;
+            c.symbol = Some(Symbol::Plus);
+            c.symbol_size = 6.0;
+            p.add_curve_spec(c);
+        });
+        let (cx, cy) = s.at(0.5, 0.5);
+        let (cx, cy) = (cx as usize, cy as usize);
+        let covered: Vec<usize> = (cx - 14..=cx + 14)
+            .filter(|&x| (cy - 2..=cy + 2).any(|y| s.cov(x, y) > 0.3))
+            .collect();
+        let len = covered.last().unwrap() - covered[0] + 1;
+        assert_eq!(len, want, "ppp {ppp}: arm spans {len} px, want {want}");
+    }
+}
