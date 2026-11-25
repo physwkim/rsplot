@@ -1631,11 +1631,7 @@ fn detect_pointer_event(
                 });
             }
         }
-        for button in [
-            egui::PointerButton::Primary,
-            egui::PointerButton::Secondary,
-            egui::PointerButton::Middle,
-        ] {
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
             if response.clicked_by(button) {
                 return Some(PlotPointerEvent::clicked(
                     MouseButton::from_egui(button),
@@ -2478,47 +2474,58 @@ mod tests {
     }
 
     #[test]
-    fn right_and_middle_click_emit_clicked_with_correct_button() {
-        // silx's prepareMouseSignal reports the actual button; detect_pointer_event
-        // maps Secondary/Middle through MouseButton::from_egui. Both paths are
-        // exercised here (the click test above only covers the left button).
+    fn middle_click_emits_no_click_event() {
+        let screen = egui::vec2(200.0, 200.0);
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let (_r0, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+        let resp = click_cycle(
+            &ctx,
+            &mut plot,
+            screen,
+            area.center(),
+            egui::PointerButton::Middle,
+        );
+        assert!(
+            !matches!(
+                resp.pointer_event,
+                Some(interaction::PlotPointerEvent::Clicked { .. })
+            ),
+            "{:?}",
+            resp.pointer_event
+        );
+    }
+
+    #[test]
+    fn right_click_emits_clicked_with_correct_button() {
+        // silx's ClickOrDrag clickButtons are (LEFT, RIGHT).
         let screen = egui::vec2(200.0, 200.0);
 
-        for (button, expected) in [
-            (
-                egui::PointerButton::Secondary,
-                interaction::MouseButton::Right,
-            ),
-            (
-                egui::PointerButton::Middle,
-                interaction::MouseButton::Middle,
-            ),
-        ] {
-            // A fresh context per button: the Secondary click opens the right-click
-            // context menu (silx `contextMenuEvent`), which would otherwise stay
-            // open and swallow the next iteration's click. silx emits the
-            // `mouseClicked` event AND shows the menu, so the Right click still
-            // reports its event here; isolating the contexts only prevents the
-            // open menu from leaking across the two independent button cases.
-            let ctx = egui::Context::default();
-            let mut plot = Plot::new(0);
-            plot.limits = (0.0, 10.0, 0.0, 10.0);
-            let (_r0, area) = run_frame(&ctx, &mut plot, screen_input(screen));
-            let px = area.center();
+        let (button, expected) = (
+            egui::PointerButton::Secondary,
+            interaction::MouseButton::Right,
+        );
+        // The Secondary click opens the right-click context menu (silx
+        // `contextMenuEvent`) and still reports its `mouseClicked` event.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let (_r0, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+        let px = area.center();
 
-            let resp = click_cycle(&ctx, &mut plot, screen, px, button);
-            match resp.pointer_event {
-                Some(interaction::PlotPointerEvent::Clicked {
-                    button: got, data, ..
-                }) => {
-                    assert_eq!(got, expected, "button for {button:?}");
-                    // Data coordinate is still the transform inverse of the pixel.
-                    let want = resp.transform.pixel_to_data(px);
-                    assert!((data.0 - want.0).abs() < 1e-6, "x {data:?} {want:?}");
-                    assert!((data.1 - want.1).abs() < 1e-6, "y {data:?} {want:?}");
-                }
-                other => panic!("expected Clicked({expected:?}), got {other:?}"),
+        let resp = click_cycle(&ctx, &mut plot, screen, px, button);
+        match resp.pointer_event {
+            Some(interaction::PlotPointerEvent::Clicked {
+                button: got, data, ..
+            }) => {
+                assert_eq!(got, expected, "button for {button:?}");
+                // Data coordinate is still the transform inverse of the pixel.
+                let want = resp.transform.pixel_to_data(px);
+                assert!((data.0 - want.0).abs() < 1e-6, "x {data:?} {want:?}");
+                assert!((data.1 - want.1).abs() < 1e-6, "y {data:?} {want:?}");
             }
+            other => panic!("expected Clicked({expected:?}), got {other:?}"),
         }
     }
 
