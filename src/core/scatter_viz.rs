@@ -174,11 +174,12 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
     let d = dx.max(dy).max(f64::MIN_POSITIVE);
     let mid_x = 0.5 * (min_x + max_x);
     let mid_y = 0.5 * (min_y + max_y);
-    // Three vertices well outside the bounding box. The factor 20 gives ample
-    // margin so the super-triangle contains the whole point set.
-    let st0 = [mid_x - 20.0 * d, mid_y - d];
-    let st1 = [mid_x, mid_y + 20.0 * d];
-    let st2 = [mid_x + 20.0 * d, mid_y - d];
+    // Super vertices only fix the directions of the points at infinity (see
+    // `in_cavity`). Off-axis slopes keep the three infinite chords from lying
+    // exactly along grid rows, columns or diagonals of the input.
+    let st0 = [mid_x - 20.0 * d, mid_y - 0.713 * d];
+    let st1 = [mid_x + 0.137 * d, mid_y + 20.0 * d];
+    let st2 = [mid_x + 20.3 * d, mid_y - 0.911 * d];
 
     // Working vertex list: input points first, then the three super vertices.
     let n = pts.len();
@@ -191,7 +192,7 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
     let s2 = n + 2;
 
     // Each triangle stored CCW.
-    let mut tris: Vec<[usize; 3]> = vec![ccw(&verts, [s0, s1, s2])];
+    let mut tris: Vec<[usize; 3]> = vec![[s0, s2, s1]];
 
     for ip in 0..n {
         let p = verts[ip];
@@ -199,7 +200,7 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
         // Find triangles whose circumcircle contains p ("bad" triangles).
         let mut bad: Vec<usize> = Vec::new();
         for (ti, t) in tris.iter().enumerate() {
-            if in_circumcircle(verts[t[0]], verts[t[1]], verts[t[2]], p) {
+            if in_cavity(&verts, n, t, p) {
                 bad.push(ti);
             }
         }
@@ -227,8 +228,10 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
         }
 
         // Re-triangulate the cavity by connecting p to each boundary edge.
+        // Boundary edges keep the CCW direction of their bad triangle, so
+        // `[a, b, ip]` is CCW by construction.
         for [a, b] in boundary {
-            tris.push(ccw(&verts, [a, b, ip]));
+            tris.push([a, b, ip]);
         }
     }
 
@@ -244,12 +247,30 @@ pub fn delaunay(x: &[f64], y: &[f64]) -> Triangulation {
     Triangulation { triangles }
 }
 
-/// Order a triangle's three vertices counter-clockwise (positive signed area).
-fn ccw(verts: &[[f64; 2]], t: [usize; 3]) -> [usize; 3] {
-    if orient2d(verts[t[0]], verts[t[1]], verts[t[2]]) < 0.0 {
-        [t[0], t[2], t[1]]
-    } else {
-        t
+/// Whether `p` lies in the circumcircle of CCW triangle `t`, with the three
+/// super-triangle vertices (indices `>= n`) taken as points at infinity so the
+/// result is the true Delaunay triangulation and keeps every convex-hull edge.
+/// A triangle with one infinite vertex is the open half-plane left of its real
+/// edge `(a, b)` (plus the open segment `a`-`b`); with two it is the open
+/// half-plane through the real vertex on the side of the infinite chord.
+fn in_cavity(verts: &[[f64; 2]], n: usize, t: &[usize; 3], p: [f64; 2]) -> bool {
+    let inf = [t[0] >= n, t[1] >= n, t[2] >= n];
+    match inf.iter().filter(|&&f| f).count() {
+        0 => in_circumcircle(verts[t[0]], verts[t[1]], verts[t[2]], p),
+        1 => {
+            let k = inf.iter().position(|&f| f).unwrap();
+            let (a, b) = (verts[t[(k + 1) % 3]], verts[t[(k + 2) % 3]]);
+            let o = orient2d(a, b, p);
+            o > 0.0
+                || (o == 0.0 && (p[0] - a[0]) * (p[0] - b[0]) + (p[1] - a[1]) * (p[1] - b[1]) < 0.0)
+        }
+        2 => {
+            let k = inf.iter().position(|&f| !f).unwrap();
+            let a = verts[t[k]];
+            let (si, sj) = (verts[t[(k + 1) % 3]], verts[t[(k + 2) % 3]]);
+            (sj[0] - si[0]) * (p[1] - a[1]) - (sj[1] - si[1]) * (p[0] - a[0]) < 0.0
+        }
+        _ => true,
     }
 }
 
@@ -1373,6 +1394,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Convex hull vertex indices (CCW, strictly convex) by monotone chain.
+    fn hull(x: &[f64], y: &[f64]) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..x.len()).collect();
+        idx.sort_by(|&a, &b| (x[a], y[a]).partial_cmp(&(x[b], y[b])).unwrap());
+        let o = |a: usize, b: usize, c: usize| orient2d([x[a], y[a]], [x[b], y[b]], [x[c], y[c]]);
+        let mut h: Vec<usize> = Vec::new();
+        for pass in 0..2 {
+            let start = h.len();
+            for &i in &idx {
+                while h.len() >= start + 2 && o(h[h.len() - 2], h[h.len() - 1], i) <= 0.0 {
+                    h.pop();
+                }
+                h.push(i);
+            }
+            h.pop();
+            idx.reverse();
+            let _ = pass;
+        }
+        h
+    }
+
+    /// Every convex-hull edge must carry a triangle, and the count must be the
+    /// Euler value `2n - 2 - h` (scipy.spatial.Delaunay on the same points).
+    fn assert_covers_hull(x: &[f64], y: &[f64]) {
+        let tri = delaunay(x, y);
+        let h = hull(x, y);
+        for k in 0..h.len() {
+            let (a, b) = (h[k], h[(k + 1) % h.len()]);
+            assert!(
+                tri.triangles
+                    .iter()
+                    .any(|t| t.contains(&a) && t.contains(&b)),
+                "no triangle on hull edge {a}-{b}"
+            );
+        }
+        assert_eq!(tri.len(), 2 * x.len() - 2 - h.len());
+    }
+
+    #[test]
+    fn delaunay_covers_every_hull_edge_random() {
+        let mut s: u64 = 12345;
+        let mut rnd = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for _ in 0..40 {
+            let (x, y): (Vec<f64>, Vec<f64>) =
+                (0..600).map(|_| (rnd() * 20.0, rnd() * 10.0)).unzip();
+            assert_covers_hull(&x, &y);
+        }
+    }
+
+    #[test]
+    fn delaunay_covers_nearly_collinear_hull_edge() {
+        // The top hull edge a-b is almost straight: the circle through a, b and
+        // the lone bulge point is far larger than any finite super-triangle.
+        let x = [0.0, 10.0, 5.0, 2.0, 8.0, 5.0];
+        let y = [0.0, 0.0, 1e-7, -3.0, -3.0, -6.0];
+        assert_covers_hull(&x, &y);
     }
 
     // --- SOLID --------------------------------------------------------------
