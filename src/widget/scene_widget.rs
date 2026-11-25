@@ -920,6 +920,21 @@ const VIEWPOINT_PRESETS: [(CameraFace, &str, &str); 7] = [
     (CameraFace::Side, "Side", "Side view"),
 ];
 
+/// Rotate / Pan mode buttons — silx `InteractiveModeToolBar`'s
+/// `RotateArcballAction` and `PanAction`. Returns `true` when the mode changed.
+pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
+    let before = scene.interactive_mode();
+    let mut mode = before;
+    ui.selectable_value(&mut mode, SceneInteractiveMode::Rotate, "Rotate")
+        .on_hover_text("Rotate the viewpoint. Press Ctrl to pan.");
+    ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
+        .on_hover_text("Pan the viewpoint. Press Ctrl to rotate.");
+    if mode != before {
+        scene.set_interactive_mode(mode);
+    }
+    mode != before
+}
+
 /// Draw a viewpoint drop-down menu button (port of silx
 /// `tools.ViewpointTools.ViewpointToolButton`): a `View` button whose menu sets
 /// one of the seven predefined viewpoints on `scene`. Returns the chosen

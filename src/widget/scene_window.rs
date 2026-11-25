@@ -26,7 +26,7 @@ use crate::render::gpu_scene3d::Scene3dId;
 use crate::widget::scalar_field_properties::ScalarFieldProperties;
 use crate::widget::scalar_field_view::ScalarFieldView;
 use crate::widget::scene_position_info::ScenePositionInfo;
-use crate::widget::scene_widget::viewpoint_menu;
+use crate::widget::scene_widget::{interactive_mode_buttons, viewpoint_menu};
 
 /// Default width (points) of the properties side column.
 const PROPERTIES_WIDTH: f32 = 200.0;
@@ -45,7 +45,12 @@ pub struct SceneWindow {
     /// Cursor position/value readout (silx `PositionInfoWidget` dock), fed each
     /// frame from the scene hover.
     position_info: ScenePositionInfo,
+    /// The "Rotate scene" animation is running (silx `RotateViewpoint`).
+    rotating: bool,
 }
+
+/// Speed of the "Rotate scene" animation, silx `RotateViewpoint._DEGREE_PER_SECONDS`.
+const ROTATE_DEGREES_PER_SECOND: f32 = 360.0 / 5.0;
 
 impl SceneWindow {
     /// Create a scene window bound to `id`, installing the 3D GPU resources into
@@ -56,6 +61,7 @@ impl SceneWindow {
             properties: ScalarFieldProperties::new(),
             show_properties: true,
             position_info: ScenePositionInfo::new(),
+            rotating: false,
         }
     }
 
@@ -97,10 +103,21 @@ impl SceneWindow {
         // Toolbar (top): viewpoint presets + a properties-panel toggle.
         egui::Panel::top(ui.id().with("scene_window_toolbar")).show(ui, |ui| {
             ui.horizontal(|ui| {
+                interactive_mode_buttons(ui, self.view.scene_mut());
                 viewpoint_menu(ui, self.view.scene_mut());
+                ui.toggle_value(&mut self.rotating, "Rotate scene")
+                    .on_hover_text("Rotate the 3D scene around the vertical axis");
                 ui.checkbox(&mut self.show_properties, "Properties");
             });
         });
+
+        if self.rotating {
+            let dt = ui.input(|i| i.stable_dt);
+            self.view
+                .scene_mut()
+                .rotate_scene(ROTATE_DEGREES_PER_SECOND * dt);
+            ui.request_repaint();
+        }
 
         // Properties (left), when shown.
         if self.show_properties {
