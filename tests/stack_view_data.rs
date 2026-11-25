@@ -104,23 +104,32 @@ fn a_title_callback_replaces_the_default_and_none_restores_it() {
 
 #[test]
 fn stack_and_frame_changes_are_reported_once_each() {
-    use rsplot::StackEvent;
+    use rsplot::StackViewEvent;
     let mut v = loaded();
-    assert_eq!(v.drain_stack_events(), vec![StackEvent::StackChanged(24)]);
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![StackViewEvent::StackChanged(24)]
+    );
     v.set_frame(1);
     v.set_frame(1);
-    assert_eq!(v.drain_stack_events(), vec![StackEvent::FrameChanged(1)]);
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![StackViewEvent::FrameChanged(1)]
+    );
     // A perspective change reloads the stack and resets the frame to 0.
     v.set_perspective(rsplot::StackPerspective::Axis1);
     assert_eq!(
         v.drain_stack_events(),
-        vec![StackEvent::FrameChanged(0), StackEvent::StackChanged(24)]
+        vec![
+            StackViewEvent::FrameChanged(0),
+            StackViewEvent::StackChanged(24)
+        ]
     );
 }
 
 #[test]
 fn set_volume_with_applies_perspective_and_calibrations_in_one_load() {
-    use rsplot::{Calibration, StackEvent, StackPerspective};
+    use rsplot::{Calibration, StackPerspective, StackViewEvent};
     let mut v = view();
     let cal = [
         Calibration::None,
@@ -143,7 +152,10 @@ fn set_volume_with_applies_perspective_and_calibrations_in_one_load() {
     assert_eq!(v.calibrations()[2], cal[2]);
     assert_eq!(v.frame_count(), 4);
     // One load reports one stack change, not one per applied option.
-    assert_eq!(v.drain_stack_events(), vec![StackEvent::StackChanged(24)]);
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![StackViewEvent::StackChanged(24)]
+    );
 }
 
 #[test]

@@ -15492,7 +15492,7 @@ pub fn calibrated_image_z(
 
 /// A change reported by [`StackView::drain_stack_events`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StackEvent {
+pub enum StackViewEvent {
     /// A stack was loaded or re-sliced; carries its element count (silx
     /// `sigStackChanged`).
     StackChanged(usize),
@@ -15549,7 +15549,7 @@ pub struct StackView {
     /// when no profile tool is active.
     profile_mode: ProfileMode,
     /// Changes since the last [`StackView::drain_stack_events`].
-    stack_events: Vec<StackEvent>,
+    stack_events: Vec<StackViewEvent>,
     /// The next image add keeps the current limits (silx `setStack(reset=False)`).
     keep_view_on_add: bool,
     /// Stack name used by the default title (silx `setStackName`).
@@ -15646,7 +15646,7 @@ impl StackView {
         self.dirty = true;
         // Pre-sliced frames are not volume-browsable; leave perspective mode.
         self.volume = None;
-        self.stack_events.push(StackEvent::StackChanged(
+        self.stack_events.push(StackViewEvent::StackChanged(
             expected.saturating_mul(self.frames.len()),
         ));
         Ok(())
@@ -15674,7 +15674,7 @@ impl StackView {
     /// arguments: `perspective` (`None` keeps the current one), `reset` (refit
     /// the view to the new stack; `false` keeps the current limits) and
     /// `calibrations` (`None` keeps the current ones). The whole load reports
-    /// one [`StackEvent::StackChanged`].
+    /// one [`StackViewEvent::StackChanged`].
     pub fn set_volume_with(
         &mut self,
         data: Vec<f32>,
@@ -15751,7 +15751,7 @@ impl StackView {
         self.frames = frames;
         self.goto_frame(0);
         self.stack_events
-            .push(StackEvent::StackChanged(d0 * d1 * d2));
+            .push(StackViewEvent::StackChanged(d0 * d1 * d2));
         // Frame dimensions change with perspective, so drop the old image item
         // and re-add it fresh on the next show().
         if let Some(handle) = self.image_handle.take() {
@@ -16171,18 +16171,18 @@ impl StackView {
     }
 
     /// The only writer of the browsed frame: marks the view dirty and queues
-    /// [`StackEvent::FrameChanged`] when the index actually changes.
+    /// [`StackViewEvent::FrameChanged`] when the index actually changes.
     fn goto_frame(&mut self, index: usize) {
         if index != self.current_frame {
             self.current_frame = index;
             self.dirty = true;
-            self.stack_events.push(StackEvent::FrameChanged(index));
+            self.stack_events.push(StackViewEvent::FrameChanged(index));
         }
     }
 
     /// Take the stack and frame changes queued since the last call (silx
     /// `sigStackChanged` / `sigFrameChanged`).
-    pub fn drain_stack_events(&mut self) -> Vec<StackEvent> {
+    pub fn drain_stack_events(&mut self) -> Vec<StackViewEvent> {
         mem::take(&mut self.stack_events)
     }
 
