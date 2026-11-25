@@ -503,6 +503,9 @@ pub struct ToolbarResponse {
     pub show_axis_changed: bool,
     /// Colorbar toggle was clicked (silx `ColorBarAction`).
     pub colorbar_changed: bool,
+    /// Colormap button was clicked (silx `ColormapAction`); `Plot2D` toggles
+    /// its colormap dialog.
+    pub colormap_clicked: bool,
     /// Curve-style cycle button was clicked (silx `CurveStyleAction`).
     pub curve_style_changed: bool,
     /// Zoom-in button was clicked (silx `ZoomInAction`).
@@ -573,6 +576,7 @@ enum ToolbarItem {
     InvertY,
     ShowAxis,
     Colorbar,
+    Colormap,
     Copy,
     Save,
     Print,
@@ -594,6 +598,13 @@ impl ToolbarItem {
             Self::Reset | Self::Zoom | Self::Pan | Self::InvertY | Self::Aspect
         )
     }
+}
+
+/// Which tool-opening toolbar buttons are drawn checked: the tool itself is
+/// owned by the wrapper (`Plot2D`), which sets this before each toolbar draw.
+#[derive(Clone, Copy, Debug, Default)]
+struct ToolChecks {
+    colormap: bool,
 }
 
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
@@ -629,7 +640,9 @@ impl ToolbarKind {
             Self::Curves => &[
                 Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, InvertX,
             ],
-            Self::Image => &[Reset, Aspect, InvertX, InvertY, ShowAxis, Colorbar],
+            Self::Image => &[
+                Reset, Colormap, Aspect, InvertX, InvertY, ShowAxis, Colorbar,
+            ],
         }
     }
 
@@ -683,6 +696,7 @@ enum ToolbarIcon {
     InvertY,
     ShowAxis,
     Colorbar,
+    Colormap,
     CurveStyle,
     ZoomIn,
     ZoomOut,
@@ -734,6 +748,7 @@ impl ToolbarIcon {
             Self::InvertY => "plot-yup",
             Self::ShowAxis => "axis",
             Self::Colorbar => "colorbar",
+            Self::Colormap => "colormap",
             Self::CurveStyle => "plot-toggle-points",
             Self::ZoomIn => "zoom-in",
             Self::ZoomOut => "zoom-out",
@@ -3491,6 +3506,9 @@ pub struct PlotWidget {
     toolbar_compact: bool,
     /// Which silx window's toolbar layout [`Self::show_toolbar`] follows.
     toolbar_kind: ToolbarKind,
+    /// Checked state of the toolbar buttons that open a tool owned by the
+    /// wrapping `Plot1D`/`Plot2D`, pushed in before each toolbar draw.
+    tool_checked: ToolChecks,
 }
 
 impl PlotWidget {
@@ -3531,6 +3549,7 @@ impl PlotWidget {
             last_pixels_per_point: 1.0,
             toolbar_compact: true,
             toolbar_kind: ToolbarKind::default(),
+            tool_checked: ToolChecks::default(),
         }
     }
 
@@ -6593,6 +6612,13 @@ impl PlotWidget {
                     out.colorbar_changed = true;
                 }
             }
+            ToolbarItem::Colormap => {
+                let open = self.tool_checked.colormap;
+                if toolbar_icon_button(ui, ToolbarIcon::Colormap, open, "Change colormap").clicked()
+                {
+                    out.colormap_clicked = true;
+                }
+            }
             ToolbarItem::CurveStyle => {
                 let has_curve = self.active_curve().is_some();
                 let curve_style_response = ui
@@ -8539,6 +8565,7 @@ impl DerefMut for Plot1D {
 /// High-level 2D plot. Methods are inherited from [`PlotWidget`] via `Deref`.
 pub struct Plot2D {
     inner: PlotWidget,
+    colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
 }
 
 impl Plot2D {
@@ -8551,7 +8578,81 @@ impl Plot2D {
         inner.set_keep_data_aspect_ratio(true);
         inner.set_y_inverted(true);
         inner.toolbar_kind = ToolbarKind::Image;
-        Self { inner }
+        Self {
+            inner,
+            colormap_dialog: crate::widget::colormap_dialog::ColormapDialog::for_plot(id),
+        }
+    }
+
+    /// Whether the colormap dialog the toolbar's colormap button opens is shown
+    /// (silx `ColormapAction`, checked while the dialog is visible).
+    pub fn colormap_dialog_open(&self) -> bool {
+        self.colormap_dialog.open
+    }
+
+    /// Show or hide the colormap dialog.
+    pub fn set_colormap_dialog_open(&mut self, open: bool) {
+        self.colormap_dialog.open = open;
+    }
+
+    /// The colormap dialog this plot owns.
+    pub fn colormap_dialog(&self) -> &crate::widget::colormap_dialog::ColormapDialog {
+        &self.colormap_dialog
+    }
+
+    /// Mutable access to the colormap dialog this plot owns.
+    pub fn colormap_dialog_mut(&mut self) -> &mut crate::widget::colormap_dialog::ColormapDialog {
+        &mut self.colormap_dialog
+    }
+
+    /// Draw the standard toolbar (silx `Plot2D`'s buttons) and the tool
+    /// windows its buttons open.
+    pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
+        let out = self.inner.show_toolbar(ui);
+        self.finish_toolbar(ui, &out);
+        out
+    }
+
+    /// Draw the standard toolbar plus caller controls in the same row, and
+    /// the tool windows.
+    pub fn show_toolbar_with<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        add_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+    ) -> (ToolbarResponse, R) {
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
+        let (out, extra) = self.inner.show_toolbar_with(ui, add_contents);
+        self.finish_toolbar(ui, &out);
+        (out, extra)
+    }
+
+    /// Draw the toolbar, its tool windows, then the plot.
+    pub fn show_with_toolbar(&mut self, ui: &mut egui::Ui) -> PlotWithToolbarResponse {
+        let toolbar = self.show_toolbar(ui);
+        let plot = self.inner.show(ui);
+        PlotWithToolbarResponse { toolbar, plot }
+    }
+
+    /// Draw the toolbar plus caller controls, its tool windows, then the plot.
+    pub fn show_with_toolbar_with<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+    ) -> (PlotWithToolbarResponse, R) {
+        let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
+        let plot = self.inner.show(ui);
+        (PlotWithToolbarResponse { toolbar, plot }, extra)
+    }
+
+    /// Apply the toolbar's tool-button clicks and draw the open tool windows.
+    fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
+        if out.colormap_clicked {
+            self.colormap_dialog.open = !self.colormap_dialog.open;
+        }
+        let mut dialog = std::mem::take(&mut self.colormap_dialog);
+        dialog.show(ui.ctx(), self);
+        self.colormap_dialog = dialog;
     }
 
     /// Add a scalar image using this plot's default colormap.
@@ -14414,10 +14515,12 @@ mod tests {
     fn every_toolbar_kind_keeps_every_button_once() {
         for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
             let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
-            assert_eq!(items.len(), 24, "{kind:?}");
+            // Colormap exists only where a wrapper owns the dialog (Plot2D).
+            let want = if kind == ToolbarKind::Image { 25 } else { 24 };
+            assert_eq!(items.len(), want, "{kind:?}");
             items.sort_by_key(|i| *i as u8);
             items.dedup();
-            assert_eq!(items.len(), 24, "{kind:?} repeats a button");
+            assert_eq!(items.len(), want, "{kind:?} repeats a button");
         }
     }
 

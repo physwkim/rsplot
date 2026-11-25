@@ -75,6 +75,7 @@ icon_table!(
     "profile1D",
     "profile2D",
     "colorbar",
+    "colormap",
     "aggregation-mode",
     "image-mask",
     "draw-pencil",

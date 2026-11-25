@@ -1,0 +1,53 @@
+//! Plot1D/Plot2D own their tools, as silx's `PlotWindow` does: a toolbar button
+//! opens the tool in silx's slot.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::Plot2D;
+use rsplot::egui;
+use rsplot::egui_wgpu::RendererOptions;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn plot2d_harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let pc = p.clone();
+    let h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 100.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            let mut p = pc.borrow_mut();
+            p.set_toolbar_compact(false);
+            p.show_toolbar(ui);
+        });
+    (p, h)
+}
+
+#[test]
+fn plot2d_colormap_button_toggles_its_own_dialog() {
+    let (p, mut h) = plot2d_harness();
+    h.run();
+    assert!(!p.borrow().colormap_dialog_open());
+    h.get_by_label("Change colormap").click();
+    h.run();
+    assert!(p.borrow().colormap_dialog_open());
+    // The open dialog covers the toolbar in this single-viewport harness, so
+    // press the button by keyboard.
+    h.get_by_label("Change colormap").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(!p.borrow().colormap_dialog_open());
+}
+
+#[test]
+fn plot2d_colormap_dialog_can_be_opened_by_api() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    assert!(p.borrow().colormap_dialog_open());
+}

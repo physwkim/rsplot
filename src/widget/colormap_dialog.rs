@@ -91,6 +91,17 @@ impl ColormapDialog {
         Self::default()
     }
 
+    /// A dialog for one plot, whose window id is unique to that plot.
+    pub(crate) fn for_plot(plot: crate::core::plot::PlotId) -> Self {
+        Self {
+            win: crate::widget::detached::DetachedWindow::new(
+                egui::Id::new(("colormap_dialog", plot)),
+                egui::vec2(320.0, 420.0),
+            ),
+            ..Self::default()
+        }
+    }
+
     /// Provide the data-distribution histogram to display behind the colormap
     /// range, mirroring silx `ColormapDialog.setHistogram(hist, bin_edges)`.
     /// `counts` are per-bin sample counts and `edges` the `counts.len() + 1` bin
@@ -126,22 +137,6 @@ impl ColormapDialog {
         self.gamma = cmap.gamma;
         self.nan_color = cmap.nan_color;
         self
-    }
-
-    /// A checkable toolbar button that shows/hides this dialog, mirroring silx
-    /// `ColormapAction` (`actions/control.py:352-448`): a checkable action whose
-    /// state tracks the colormap dialog's visibility. The button's selected
-    /// state reflects [`Self::open`]; clicking it flips it. Place it in a plot
-    /// toolbar row, e.g. inside [`PlotWidget::show_toolbar_with`](crate::PlotWidget::show_toolbar_with). Returns the button
-    /// response.
-    pub fn toggle_button(&mut self, ui: &mut egui::Ui) -> egui::Response {
-        let response = ui
-            .selectable_label(self.open, "Colormap")
-            .on_hover_text("Show/hide the colormap dialog");
-        if response.clicked() {
-            self.open = !self.open;
-        }
-        response
     }
 
     /// Show the Colormap dialog. If it's open and modified, updates the plot in real-time.

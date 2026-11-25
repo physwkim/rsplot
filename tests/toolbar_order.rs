@@ -128,6 +128,7 @@ fn plot2d_toolbar_follows_silx_plot2d() {
             labels(&INTERACTION),
             labels(&[
                 "Auto-scale the graph",
+                "Change colormap",
                 "Keep data aspect ratio",
                 "Invert X axis",
                 "Invert Y axis",
