@@ -16324,7 +16324,17 @@ impl StackView {
             {
                 self.goto_frame(self.current_frame + 1);
             }
-            ui.label(format!("{}/{}", self.current_frame + 1, n));
+            let mut number = self.current_frame + 1;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut number)
+                        .range(1..=n)
+                        .suffix(format!(" / {n}")),
+                )
+                .changed()
+            {
+                self.goto_frame(number - 1);
+            }
 
             // Per-frame aggregation selector (silx StackView
             // `AggregationModeAction` -> `_stackItem.setAggregationMode`,
