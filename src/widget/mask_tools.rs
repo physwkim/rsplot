@@ -653,23 +653,70 @@ impl MaskToolsWidget {
         self.is_dirty = false;
     }
 
+    /// A tool toggle: silx's icon (`drawActionGroup` / `browseAction`) when
+    /// silx has one for the tool, else its text.
+    fn tool_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        tool: MaskTool,
+        icon: Option<&'static str>,
+        text: &str,
+        tooltip: &str,
+    ) {
+        if crate::widget::icons::icon_or_text_button(
+            ui,
+            icon,
+            text,
+            self.active_tool == tool,
+            tooltip,
+        )
+        .clicked()
+        {
+            self.active_tool = tool;
+        }
+    }
+
     /// Show the masking tools toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Mask:");
 
-            ui.selectable_value(&mut self.active_tool, MaskTool::None, "○")
-                .on_hover_text("Disable masking");
-            ui.selectable_value(&mut self.active_tool, MaskTool::Pencil, "Pencil")
-                .on_hover_text("Draw mask (hold Ctrl to erase)");
-            ui.selectable_value(&mut self.active_tool, MaskTool::Eraser, "Eraser")
-                .on_hover_text("Erase mask (hold Ctrl to draw)");
-            ui.selectable_value(&mut self.active_tool, MaskTool::Rectangle, "Rectangle")
-                .on_hover_text("Draw a rectangular region with the Mask/Unmask state");
-            ui.selectable_value(&mut self.active_tool, MaskTool::Polygon, "Polygon")
-                .on_hover_text("Draw a polygonal region with the Mask/Unmask state");
-            ui.selectable_value(&mut self.active_tool, MaskTool::Ellipse, "Ellipse")
-                .on_hover_text("Draw an elliptical region with the Mask/Unmask state");
+            self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
+            self.tool_button(
+                ui,
+                MaskTool::Pencil,
+                Some("draw-pencil"),
+                "Pencil",
+                "Draw mask (hold Ctrl to erase)",
+            );
+            self.tool_button(
+                ui,
+                MaskTool::Eraser,
+                None,
+                "Eraser",
+                "Erase mask (hold Ctrl to draw)",
+            );
+            self.tool_button(
+                ui,
+                MaskTool::Rectangle,
+                Some("shape-rectangle"),
+                "Rectangle",
+                "Draw a rectangular region with the Mask/Unmask state",
+            );
+            self.tool_button(
+                ui,
+                MaskTool::Polygon,
+                Some("shape-polygon"),
+                "Polygon",
+                "Draw a polygonal region with the Mask/Unmask state",
+            );
+            self.tool_button(
+                ui,
+                MaskTool::Ellipse,
+                Some("shape-ellipse"),
+                "Ellipse",
+                "Draw an elliptical region with the Mask/Unmask state",
+            );
 
             // Mask vs. unmask direction for the shape draws (silx
             // `maskStateGroup`); Ctrl inverts it during a draw (silx
@@ -680,6 +727,10 @@ impl MaskToolsWidget {
             ui.selectable_value(&mut self.mask_state, false, "Unmask")
                 .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
 
+            // A `Slider` with text lays itself out in a non-wrapping child ui, so
+            // it overflows the window when it starts mid-row; each slider
+            // therefore begins its own row.
+            ui.end_row();
             ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
 
             // Per-level overlay color override (silx `getCurrentMaskColor` /
@@ -710,6 +761,7 @@ impl MaskToolsWidget {
             // _BaseMaskToolsWidget.py:554-577): the selected level renders at this
             // alpha, other masked levels at half. Routed through `set_transparency`
             // so the change clamps and re-renders the overlay LUT.
+            ui.end_row();
             let mut alpha = self.alpha;
             if ui
                 .add(egui::Slider::new(&mut alpha, 0.0..=1.0).text("Transparency"))
@@ -723,6 +775,7 @@ impl MaskToolsWidget {
                 // spin box for precise/large widths (_BaseMaskToolsWidget.py
                 // :822-846, synced via _pencilWidthChanged). Both edit the same
                 // `brush_size`, so egui keeps them in lockstep.
+                ui.end_row();
                 ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Brush size"));
                 ui.add(
                     egui::DragValue::new(&mut self.brush_size)
@@ -2289,6 +2342,15 @@ pub fn line_coords(row0: i64, col0: i64, row1: i64, col1: i64, width: i64) -> (V
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn toolbar_tool_buttons_paint_silx_icon_textures() {
+        // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
+        // and pencil are icon-only tool buttons; there is no eraser action.
+        let mut w = MaskToolsWidget::new(4, 4);
+        let n = crate::widget::icons::textured_meshes(|ui| w.show_toolbar(ui));
+        assert_eq!(n, 5);
+    }
+
     use super::*;
 
     #[test]

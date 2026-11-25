@@ -11005,12 +11005,17 @@ impl ImageView {
                 self.set_mask_draw(!in_mask_draw);
             }
             if in_mask_draw {
-                ui.selectable_value(
-                    &mut self.mask.active_tool,
-                    crate::widget::mask_tools::MaskTool::Pencil,
-                    "pencil",
+                if icons::icon_button(
+                    ui,
+                    "draw-pencil",
+                    self.mask.active_tool == crate::widget::mask_tools::MaskTool::Pencil,
+                    true,
+                    "Paint mask",
                 )
-                .on_hover_text("Paint mask");
+                .clicked()
+                {
+                    self.mask.active_tool = crate::widget::mask_tools::MaskTool::Pencil;
+                }
                 ui.selectable_value(
                     &mut self.mask.active_tool,
                     crate::widget::mask_tools::MaskTool::Eraser,
