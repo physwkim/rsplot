@@ -15538,6 +15538,11 @@ pub struct StackView {
     /// `Profile3DToolBar`'s `ProfileImageStack*ROI` actions); [`ProfileMode::None`]
     /// when no profile tool is active.
     profile_mode: ProfileMode,
+    /// Stack name used by the default title (silx `setStackName`).
+    stack_name: Option<String>,
+    /// User title generator taking the frame index (silx `setTitleCallback`);
+    /// `None` uses the default `"<name or Image> z=<z>"`.
+    title_callback: Option<Box<dyn Fn(usize) -> String>>,
     /// Whether the profile tool extracts a 1D current-frame profile or a 2D
     /// stacked profile (silx `_DefaultImageStackProfileRoiMixIn.profileType`).
     profile_dimension: StackProfileDimension,
@@ -15587,6 +15592,8 @@ impl StackView {
             aggregation: AggregationMode::None,
             aggregation_block: (1, 1),
             profile_mode: ProfileMode::None,
+            stack_name: None,
+            title_callback: None,
             profile_dimension: StackProfileDimension::default(),
             profile_drag_start: None,
             profile_current_roi: None,
@@ -16141,6 +16148,32 @@ impl StackView {
         Some((self.frames.concat(), shape))
     }
 
+    /// Name the stack in the default title (silx `setStackName`).
+    pub fn set_stack_name(&mut self, name: Option<&str>) {
+        self.stack_name = name.map(str::to_owned);
+        self.dirty = true;
+    }
+
+    /// Generate the plot title from the frame index (silx `setTitleCallback`).
+    /// `None` restores the default `"<name or Image> z=<z>"`; a callback that
+    /// returns an empty string shows no title.
+    pub fn set_title_callback(&mut self, callback: Option<Box<dyn Fn(usize) -> String>>) {
+        self.title_callback = callback;
+        self.dirty = true;
+    }
+
+    /// The title for frame `index` (silx `_titleCallback`).
+    fn frame_title(&self, index: usize) -> String {
+        match &self.title_callback {
+            Some(callback) => callback(index),
+            None => format!(
+                "{} z={}",
+                self.stack_name.as_deref().unwrap_or("Image"),
+                crate::widget::stats_widget::format_g_python(self.image_z(index), 6)
+            ),
+        }
+    }
+
     /// The colormap applied to the frames (silx `getColormap`).
     pub fn colormap(&self) -> &Colormap {
         &self.colormap
@@ -16291,6 +16324,8 @@ impl StackView {
             } else {
                 self.image_handle = Some(self.inner.add_image_spec(spec));
             }
+            let title = self.frame_title(self.current_frame);
+            self.inner.set_graph_title(title);
             // If a current-frame (2D) profile is open, re-derive it from the new
             // frame (silx recompute on frame/POSITION change). No-op when no
             // profile ROI has been drawn.

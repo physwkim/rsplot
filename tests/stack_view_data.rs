@@ -59,3 +59,45 @@ fn scale_colormap_range_without_a_stack_is_a_no_op() {
     let cm = v.colormap();
     assert_eq!((cm.vmin, cm.vmax), (5.0, 6.0));
 }
+
+fn frame(v: &mut StackView, t: f64) {
+    let ctx = rsplot::egui::Context::default();
+    let raw = rsplot::egui::RawInput {
+        time: Some(t),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw, |ui| {
+        v.show(ui);
+    });
+    out.textures_delta.clear();
+}
+
+fn loaded() -> StackView {
+    let mut v = view();
+    v.set_volume(vec![0.0; 24], [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v
+}
+
+#[test]
+fn the_default_title_names_the_stack_and_frame_z() {
+    let mut v = loaded();
+    frame(&mut v, 0.0);
+    assert_eq!(v.graph_title(), Some("Image z=0"));
+    v.set_stack_name(Some("scan"));
+    v.set_frame(1);
+    frame(&mut v, 0.1);
+    assert_eq!(v.graph_title(), Some("scan z=1"));
+}
+
+#[test]
+fn a_title_callback_replaces_the_default_and_none_restores_it() {
+    let mut v = loaded();
+    v.set_title_callback(Some(Box::new(|i| format!("frame #{i}"))));
+    v.set_frame(1);
+    frame(&mut v, 0.0);
+    assert_eq!(v.graph_title(), Some("frame #1"));
+    v.set_title_callback(None);
+    frame(&mut v, 0.1);
+    assert_eq!(v.graph_title(), Some("Image z=1"));
+}
