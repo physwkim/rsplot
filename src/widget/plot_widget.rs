@@ -481,7 +481,7 @@ impl<'a> PlotView<'a> {
                 plot.x_time_offset(),
             );
             if let Some(t_right) = &transform_right {
-                chrome::draw_y2_ticks(painter, t_right, &style);
+                chrome::draw_y2_ticks(painter, t_right, &style, plot.y_max_ticks);
             }
             // Extra stacked axes: each draws against its own transform at the
             // slot the layout reserved. An axis with no range (no transform) is
@@ -496,6 +496,7 @@ impl<'a> PlotView<'a> {
                         slot.label_x,
                         plot.extra[i].label.as_deref(),
                         &style,
+                        plot.y_max_ticks,
                     );
                 }
             }

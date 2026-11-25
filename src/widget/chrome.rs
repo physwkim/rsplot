@@ -576,6 +576,12 @@ impl LabelCull {
 /// Major ticks of one axis: data value and label.
 type TickList = Vec<(f64, String)>;
 
+/// The vertical tick count shared by the left, y2 and extra axes: the user cap,
+/// else silx's length-adaptive count (`_PlotAxis.py:452-461`).
+fn y_tick_count(y_max_ticks: Option<usize>, height: f32) -> usize {
+    y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(height)))
+}
+
 /// The major tick lists `(x, y)` of both axes, shared by the grid and the axes
 /// so both always sit on the same ticks.
 fn axis_tick_lists(
@@ -606,7 +612,7 @@ fn axis_tick_lists(
             adaptive_n_ticks(len_px)
         }
     });
-    let y_ticks_n = y_max_ticks.unwrap_or_else(|| adaptive_n_ticks(f64::from(area.height())));
+    let y_ticks_n = y_tick_count(y_max_ticks, area.height());
     let xticks = axis_ticks_with_mode(&t.x, x_ticks_n, x_tick_mode, x_time_zone, x_time_offset);
     let yticks = axis_ticks_with_mode(&t.y, y_ticks_n, TickMode::Numeric, TimeZone::Utc, 0.0);
     (xticks, yticks)
@@ -754,14 +760,14 @@ pub fn draw_axes_with_x_tick_mode(
 /// the right edge of the data area. `t` is the y2 transform (shared X, y2 as Y);
 /// no grid lines are drawn, to keep the right axis from cluttering the data area
 /// (`doc/design.md` §13 A5).
-pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style) {
+pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_ticks: Option<usize>) {
     let area = t.area;
     let axis = Stroke::new(1.0_f32, style.axis);
     let font = FontId::proportional(11.0);
     let tick_len = 4.0;
 
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, adaptive_n_ticks(f64::from(area.height()))) {
+    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height())) {
         let py = t.data_to_pixel(t.x.min, yv).y;
         painter.line_segment(
             [pos2(area.right(), py), pos2(area.right() + tick_len, py)],
@@ -794,6 +800,7 @@ pub fn draw_extra_y_ticks(
     label_x: f32,
     label: Option<&str>,
     style: &Style,
+    y_max_ticks: Option<usize>,
 ) {
     let area = t.area;
     let axis = Stroke::new(1.0_f32, style.axis);
@@ -805,7 +812,7 @@ pub fn draw_extra_y_ticks(
     painter.vline(baseline_x, area.y_range(), axis);
 
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, adaptive_n_ticks(f64::from(area.height()))) {
+    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height())) {
         let py = t.data_to_pixel(t.x.min, yv).y;
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
         let size = galley.size();
@@ -2322,7 +2329,7 @@ mod tests {
     /// like the left axis (silx `_PlotAxis.py:452-461`), not a fixed 6.
     #[test]
     fn secondary_y_axes_tick_count_follows_axis_length() {
-        let ticks_drawn = |height: f32, extra: bool| {
+        let ticks_drawn = |height: f32, extra: bool, cap: Option<usize>| {
             let ctx = egui::Context::default();
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let t = Transform::new(
@@ -2342,9 +2349,10 @@ mod tests {
                         500.0,
                         None,
                         &style,
+                        cap,
                     );
                 } else {
-                    draw_y2_ticks(ui.painter(), &t, &style);
+                    draw_y2_ticks(ui.painter(), &t, &style, cap);
                 }
             });
             out.shapes
@@ -2363,10 +2371,27 @@ mod tests {
                 );
                 axis_ticks(&t.y, adaptive_n_ticks(f64::from(height))).len()
             };
-            assert_eq!(ticks_drawn(height, false), want, "y2, height {height}");
+            assert_eq!(
+                ticks_drawn(height, false, None),
+                want,
+                "y2, height {height}"
+            );
+            // A user-set cap applies to every vertical axis.
+            let capped = {
+                let t = Transform::new(
+                    0.0,
+                    1.0,
+                    0.0,
+                    1.0,
+                    Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
+                );
+                axis_ticks(&t.y, 2).len()
+            };
+            assert_eq!(ticks_drawn(height, false, Some(2)), capped, "y2 cap");
+            assert_eq!(ticks_drawn(height, true, Some(2)), capped + 1, "extra cap");
             // The extra axis also draws its spine (one vline segment).
             assert_eq!(
-                ticks_drawn(height, true),
+                ticks_drawn(height, true, None),
                 want + 1,
                 "extra, height {height}"
             );
