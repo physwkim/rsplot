@@ -10,6 +10,7 @@ pub mod gpu_curve;
 pub mod gpu_image;
 pub mod gpu_scene3d;
 pub mod jpeg;
+pub mod nxdata;
 pub mod save;
 pub mod scene3d_items;
 pub mod volume_raycaster;

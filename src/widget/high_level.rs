@@ -3666,6 +3666,13 @@ pub struct PlotWidget {
     tool_checked: ToolChecks,
 }
 
+/// silx `NEXUS_HDF5_EXT` (io/utils.py:54), without the dot.
+const NEXUS_HDF5_EXT: &[&str] = &["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"];
+
+fn is_nexus_hdf5_ext(ext: &str) -> bool {
+    NEXUS_HDF5_EXT.iter().any(|e| e.eq_ignore_ascii_case(ext))
+}
+
 impl PlotWidget {
     /// Create a high-level plot widget backed by wgpu resources.
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
@@ -9327,7 +9334,98 @@ impl PlotWidget {
             std::fs::write(path, bytes)?;
             return Ok(true);
         }
+        if is_nexus_hdf5_ext(ext) {
+            return self.save_image_nxdata(path);
+        }
         Ok(false)
+    }
+
+    /// The active image (else the first one) as an NXdata group, as silx
+    /// `IMAGE_FILTER_NXDATA` writes it (actions/io.py:485-501): signal
+    /// `image`, axes `y` then `x` built from the image origin and scale.
+    fn save_image_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
+        use crate::render::nxdata::{NxArray, NxAxis, NxData, NxSignal, save_nxdata};
+
+        let Some(handle) = self.active_image().or_else(|| {
+            self.item_records
+                .iter()
+                .find(|r| r.kind == PlotItemKind::Image && (r.data.is_some() || r.rgba.is_some()))
+                .map(|r| r.handle)
+        }) else {
+            return Ok(false);
+        };
+        let rgba = self.item_record(handle).and_then(|r| r.rgba.as_ref());
+        let scalar: Vec<f32>;
+        let bytes: Vec<u8>;
+        let (rgba_shape, scalar_shape);
+        let (signal, width, height, origin, scale, interpretation);
+        if let Some(rgba) = rgba {
+            bytes = rgba.data.iter().flatten().copied().collect();
+            (width, height) = (rgba.width as usize, rgba.height as usize);
+            (origin, scale) = (rgba.attrs.origin, rgba.attrs.scale);
+            rgba_shape = [height, width, 4];
+            signal = NxSignal::U8(&bytes, &rgba_shape);
+            interpretation = "rgba-image";
+        } else if let Some(RetainedItemData::Image {
+            data,
+            width: w,
+            height: h,
+            origin: o,
+            scale: sc,
+            ..
+        }) = self.retained_data(handle)
+        {
+            scalar = data.iter().map(|&v| v as f32).collect();
+            (width, height, origin, scale) = (*w, *h, *o, *sc);
+            scalar_shape = [height, width];
+            signal = NxSignal::F32(&scalar, &scalar_shape);
+            interpretation = "image";
+        } else {
+            return Ok(false);
+        }
+        let xs: Vec<f64> = (0..width).map(|i| origin.0 + scale.0 * i as f64).collect();
+        let ys: Vec<f64> = (0..height).map(|i| origin.1 + scale.1 * i as f64).collect();
+        let (yshape, xshape) = ([height], [width]);
+        let plot = self.backend.plot();
+        let record = self.item_record(handle);
+        let xlabel = record
+            .and_then(|r| r.x_label.clone())
+            .or_else(|| plot.displayed_x_label())
+            .unwrap_or_default();
+        let ylabel = record
+            .and_then(|r| r.y_label.clone())
+            .or_else(|| plot.displayed_y_label())
+            .unwrap_or_default();
+        let data = NxData {
+            signal,
+            signal_name: "image",
+            signal_long_name: None,
+            signal_errors: None,
+            axes: vec![
+                NxAxis {
+                    name: "y",
+                    values: NxArray {
+                        data: &ys,
+                        shape: &yshape,
+                    },
+                    long_name: Some(&ylabel),
+                    errors: None,
+                },
+                NxAxis {
+                    name: "x",
+                    values: NxArray {
+                        data: &xs,
+                        shape: &xshape,
+                    },
+                    long_name: Some(&xlabel),
+                    errors: None,
+                },
+            ],
+            title: self.graph_title(),
+            interpretation: Some(interpretation),
+        };
+        save_nxdata(path, "/entry", &data)?;
+        Ok(true)
     }
 
     /// The active curve (else the first one) in a silx curve file format
@@ -9413,6 +9511,7 @@ impl PlotWidget {
             .add_filter("EPS figure", &["eps"])
             .add_filter("PDF figure", &["pdf"])
             .add_filter("Curve or image data", &["csv", "txt", "dat", "npy"])
+            .add_filter("NXdata (HDF5)", NEXUS_HDF5_EXT)
             .save_file()
         else {
             return Ok(false);

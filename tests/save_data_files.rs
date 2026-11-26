@@ -77,3 +77,46 @@ fn nothing_is_written_without_data() {
     assert!(!p.save_to_path(&path, (64, 64)).unwrap());
     assert!(!path.exists());
 }
+
+#[test]
+fn an_image_is_saved_as_nxdata_with_its_axes() {
+    use rust_hdf5::H5File;
+    let mut p = plot(false, true);
+    p.set_graph_title("T");
+    let dir = std::env::temp_dir().join(format!("rsplot-nx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for ext in ["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"] {
+        let path = dir.join(format!("i.{ext}"));
+        let _ = std::fs::remove_file(&path);
+        assert!(p.save_to_path(&path, (64, 64)).unwrap(), "{ext} not saved");
+        let f = H5File::open(&path).unwrap();
+        let g = f
+            .root_group()
+            .group("entry")
+            .unwrap()
+            .group("data0")
+            .unwrap();
+        assert_eq!(g.attr_string("signal").unwrap(), "image");
+        let img = f.dataset("entry/data0/image").unwrap();
+        assert_eq!(img.shape(), vec![2, 3]);
+        assert_eq!(img.read_raw::<f32>().unwrap(), IMG);
+        assert_eq!(
+            img.attr("interpretation").unwrap().read_string().unwrap(),
+            "image"
+        );
+        assert_eq!(
+            f.dataset("entry/data0/x")
+                .unwrap()
+                .read_raw::<f64>()
+                .unwrap(),
+            [0.0, 1.0, 2.0]
+        );
+        assert_eq!(
+            f.dataset("entry/data0/y")
+                .unwrap()
+                .read_raw::<f64>()
+                .unwrap(),
+            [0.0, 1.0]
+        );
+    }
+}
