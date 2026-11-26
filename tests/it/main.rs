@@ -138,6 +138,7 @@ mod stack_view_data;
 mod stack_view_frame_spin;
 mod toolbar_grip;
 mod toolbars;
+mod unique_legend;
 mod view_limits_repair;
 mod volume_opacity_physics;
 mod volume_raycaster_render;
