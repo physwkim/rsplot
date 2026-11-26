@@ -6,8 +6,8 @@ use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    Colormap, CurveFormat, ImageTextFormat, PlotWidget, YAxis, encode_curve, encode_image_npy,
-    encode_image_text,
+    Colormap, CurveFormat, ImageTextFormat, PlotWidget, YAxis, encode_curve, encode_image_edf,
+    encode_image_npy, encode_image_png, encode_image_text, encode_image_tiff,
 };
 
 const X: [f64; 3] = [1.0, 2.0, 3.0];
@@ -185,4 +185,31 @@ fn a_second_nxdata_save_appends_a_group_and_keeps_the_first() {
         assert_eq!(g.attr_string("NX_class").unwrap(), "NXdata");
         assert_eq!(g.attr_string("signal").unwrap(), "y");
     }
+}
+
+#[test]
+fn an_image_is_saved_as_edf_tiff_and_rgb_png() {
+    let p = plot(false, true);
+    let cm = Colormap::viridis(0.0, 6.0);
+    let rgb: Vec<u8> = IMG
+        .iter()
+        .flat_map(|&v| {
+            let c = cm.color_at(f64::from(v));
+            [c[0], c[1], c[2], c[3]]
+        })
+        .collect();
+    let dir = std::env::temp_dir().join(format!("rsplot-img-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str| {
+        let path = dir.join(name);
+        assert!(p.save_image_to_path(&path).unwrap(), "{name} not saved");
+        std::fs::read(path).unwrap()
+    };
+    assert_eq!(write("i.edf"), encode_image_edf(&IMG, 3, 2));
+    assert_eq!(write("i.tif"), encode_image_tiff(&IMG, 3, 2));
+    assert_eq!(write("i.png"), encode_image_png(&rgb, 3, 2).unwrap());
+    // save_to_path reaches the EDF image too; .png/.tif stay figure snapshots.
+    let path = dir.join("via.edf");
+    assert!(p.save_to_path(&path, (64, 64)).unwrap());
+    assert_eq!(std::fs::read(path).unwrap(), encode_image_edf(&IMG, 3, 2));
 }

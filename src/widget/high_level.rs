@@ -9218,15 +9218,53 @@ impl PlotWidget {
             std::fs::write(path, bytes)?;
             return Ok(true);
         }
-        if let Some(bytes) = self.image_file_bytes(ext) {
+        // Curve first, like the other shared extensions.
+        if is_nexus_hdf5_ext(ext) && self.save_curve_nxdata(path)? {
+            return Ok(true);
+        }
+        self.save_image_to_path(path)
+    }
+
+    /// Save the active image (else the first one) to `path` by extension (silx
+    /// `_saveImage`): `npy`, `dat`, `csv`, `edf`, `tif`/`tiff` (the `f32`
+    /// data), `png` (the displayed RGB, alpha dropped) or NXdata for an HDF5
+    /// extension. [`Self::save_to_path`] reads `png` and `tif` as figure
+    /// snapshots, so those two reach the image only through this method.
+    /// `Ok(false)` when there is no image or the extension is unknown.
+    pub fn save_image_to_path(&self, path: &Path) -> Result<bool, SaveError> {
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return Ok(false);
+        };
+        if let Some(bytes) = self.image_file_bytes(ext)? {
             std::fs::write(path, bytes)?;
             return Ok(true);
         }
         if is_nexus_hdf5_ext(ext) {
-            // Curve first, like the other shared extensions.
-            return Ok(self.save_curve_nxdata(path)? || self.save_image_nxdata(path)?);
+            return self.save_image_nxdata(path);
         }
         Ok(false)
+    }
+
+    /// The pixels the active image shows, as tightly packed RGBA8 with its
+    /// `(width, height)`: the colormapped scalar data, or the RGBA data.
+    fn displayed_image_rgba(&self, handle: ItemHandle) -> Option<(Vec<u8>, u32, u32)> {
+        if let Some(rgba) = self.item_record(handle).and_then(|r| r.rgba.as_ref()) {
+            let bytes = rgba.data.iter().flatten().copied().collect();
+            return Some((bytes, rgba.width, rgba.height));
+        }
+        let Some(RetainedItemData::Image {
+            data,
+            width,
+            height,
+            colormap,
+            ..
+        }) = self.retained_data(handle)
+        else {
+            return None;
+        };
+        let cm = colormap.resolve(data);
+        let bytes = data.iter().flat_map(|&v| cm.color_at(v)).collect();
+        Some((bytes, *width as u32, *height as u32))
     }
 
     /// The active image (else the first one) as an NXdata group, as silx
@@ -9406,17 +9444,30 @@ impl PlotWidget {
         ))
     }
 
-    /// The active image (else the first one) as npy (`.npy`), ASCII (`.dat`) or
-    /// CSV (`.csv`) (`_saveImage`, actions/io.py:443-540).
-    fn image_file_bytes(&self, ext: &str) -> Option<Vec<u8>> {
-        use crate::widget::actions::io::{ImageTextFormat, encode_image_npy, encode_image_text};
+    /// The active image (else the first one) as npy, ASCII/CSV, EDF, TIFF or
+    /// RGB PNG bytes for `ext` (`_saveImage`, actions/io.py:443-540); `None`
+    /// for another extension or without an image.
+    fn image_file_bytes(&self, ext: &str) -> Result<Option<Vec<u8>>, SaveError> {
+        use crate::widget::actions::io::{
+            ImageTextFormat, encode_image_edf, encode_image_npy, encode_image_png,
+            encode_image_text, encode_image_tiff,
+        };
 
-        let handle = self.active_image().or_else(|| {
+        let ext = ext.to_ascii_lowercase();
+        let Some(handle) = self.active_image().or_else(|| {
             self.item_records
                 .iter()
-                .find(|r| r.kind == PlotItemKind::Image && r.data.is_some())
+                .find(|r| r.kind == PlotItemKind::Image && (r.data.is_some() || r.rgba.is_some()))
                 .map(|r| r.handle)
-        })?;
+        }) else {
+            return Ok(None);
+        };
+        if ext == "png" {
+            let Some((rgba, width, height)) = self.displayed_image_rgba(handle) else {
+                return Ok(None);
+            };
+            return Ok(Some(encode_image_png(&rgba, width, height)?));
+        }
         let Some(RetainedItemData::Image {
             data,
             width,
@@ -9424,11 +9475,13 @@ impl PlotWidget {
             ..
         }) = self.retained_data(handle)
         else {
-            return None;
+            return Ok(None);
         };
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
-        match ext.to_ascii_lowercase().as_str() {
+        Ok(match ext.as_str() {
             "npy" => Some(encode_image_npy(&pixels, *width, *height)),
+            "edf" => Some(encode_image_edf(&pixels, *width, *height)),
+            "tif" | "tiff" => Some(encode_image_tiff(&pixels, *width, *height)),
             "dat" => Some(
                 encode_image_text(ImageTextFormat::Ascii, &pixels, *width, *height).into_bytes(),
             ),
@@ -9436,7 +9489,7 @@ impl PlotWidget {
                 encode_image_text(ImageTextFormat::CsvComma, &pixels, *width, *height).into_bytes(),
             ),
             _ => None,
-        }
+        })
     }
 
     /// Open a native save-file dialog (silx `SaveAction` file dialog) and save
@@ -9454,7 +9507,7 @@ impl PlotWidget {
             .add_filter("JPEG figure", &["jpg", "jpeg"])
             .add_filter("EPS figure", &["eps"])
             .add_filter("PDF figure", &["pdf"])
-            .add_filter("Curve or image data", &["csv", "txt", "dat", "npy"])
+            .add_filter("Curve or image data", &["csv", "txt", "dat", "npy", "edf"])
             .add_filter("NXdata (HDF5)", NEXUS_HDF5_EXT)
             .save_file()
         else {
