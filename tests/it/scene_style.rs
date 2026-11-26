@@ -46,3 +46,13 @@ fn axes_labels_default_empty_and_update_selectively() {
     w.set_axes_labels(None, Some("Y"), None);
     assert_eq!(w.axes_labels(), ("X (mm)", "Y", "Z"));
 }
+
+#[test]
+fn scene_projection_is_exported_from_the_crate_root() {
+    use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+    use rsplot::egui_wgpu::RendererOptions;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 901);
+    w.set_projection(rsplot::SceneProjection::Orthographic);
+    assert_eq!(w.projection(), rsplot::SceneProjection::Orthographic);
+}
