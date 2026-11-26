@@ -229,6 +229,8 @@ pub struct StatsWidget {
     /// x-range ROI `(from, to)` for curve, histogram and scatter items (silx
     /// `roi` of the stats contexts); ignored while `on_visible_data` is set.
     x_range_roi: Option<(f64, f64)>,
+    /// Sort column and direction (`true` ascending); `None` keeps item order.
+    sort: Option<(usize, bool)>,
     /// Pending recompute flag for manual mode.
     needs_update: bool,
     /// Last computed rows: `(label, stats)`.
@@ -256,6 +258,7 @@ impl StatsWidget {
             update_mode: UpdateMode::Auto,
             on_visible_data: false,
             x_range_roi: None,
+            sort: None,
             needs_update: true,
             rows: Vec::new(),
             kinds: Vec::new(),
@@ -414,6 +417,44 @@ impl StatsWidget {
         self.x_range_roi
     }
 
+    /// Sort the rows by column `col` (`(col, ascending)`), or restore item
+    /// order with `None`. The order is kept across [`Self::recompute`], like
+    /// Qt's sorting-enabled table. Formatted stat columns (Min, Max, Mean,
+    /// Std) compare by float value, others by text (silx `_FloatItem`).
+    pub fn sort_by_column(&mut self, sort: Option<(usize, bool)>) {
+        self.sort = sort;
+        self.apply_sort();
+    }
+
+    fn apply_sort(&mut self) {
+        let Some((col, ascending)) = self.sort else {
+            return;
+        };
+        let texts: Vec<String> = (0..self.rows.len())
+            .map(|i| self.row_texts(i).swap_remove(col))
+            .collect();
+        let numeric = col
+            .checked_sub(2)
+            .and_then(|n| STAT_COLUMNS.get(n))
+            .is_some_and(|name| ["min", "max", "mean", "std"].contains(name));
+        let mut order: Vec<usize> = (0..texts.len()).collect();
+        order.sort_by(|&a, &b| {
+            let ord = if numeric {
+                let f = |i: usize| texts[i].parse::<f64>().unwrap_or(f64::NAN);
+                f(a).partial_cmp(&f(b)).unwrap_or(std::cmp::Ordering::Equal)
+            } else {
+                texts[a].cmp(&texts[b])
+            };
+            if ascending { ord } else { ord.reverse() }
+        });
+        self.rows = order.iter().map(|&i| self.rows[i].clone()).collect();
+        self.kinds = order.iter().map(|&i| self.kinds[i]).collect();
+        self.custom_values = order
+            .iter()
+            .map(|&i| self.custom_values[i].clone())
+            .collect();
+    }
+
     /// Request a recompute on the next [`Self::recompute`] / [`Self::ui`] call,
     /// regardless of update mode (silx manual update button).
     pub fn request_update(&mut self) {
@@ -476,6 +517,7 @@ impl StatsWidget {
                     .collect(),
             );
         }
+        self.apply_sort();
         self.needs_update = false;
     }
 
@@ -522,7 +564,21 @@ impl StatsWidget {
                     .num_columns(columns.len())
                     .show(ui, |ui| {
                         for (n, title) in columns.iter().enumerate() {
-                            let response = ui.strong(title);
+                            let arrow = match self.sort {
+                                Some((c, true)) if c == n => " ^",
+                                Some((c, false)) if c == n => " v",
+                                _ => "",
+                            };
+                            let response = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{title}{arrow}")).strong(),
+                                )
+                                .sense(egui::Sense::click()),
+                            );
+                            if response.clicked() {
+                                let ascending = !matches!(self.sort, Some((c, true)) if c == n);
+                                self.sort_by_column(Some((n, ascending)));
+                            }
                             if let Some(d) = self.header_tooltip(n) {
                                 response.on_hover_text(d);
                             }
@@ -1056,6 +1112,38 @@ mod tests {
         w.recompute(&[("a", a(&[1.0, 9.0])), ("b", a(&[5.0, 7.0]))], None);
         let rows: Vec<_> = w.rows().iter().map(|r| (r.0.as_str(), r.1.max)).collect();
         assert_eq!(rows, [("a", Some(2.0)), ("b", Some(7.0))]);
+    }
+
+    #[test]
+    fn sorting_a_formatted_stat_column_compares_floats_not_text() {
+        // StatsTable sorts (setSortingEnabled(True)); StatFormatter's
+        // `_FloatItem.__lt__` orders by float value (statshandler.py:50-58),
+        // so "9.000" < "10.000" although "10.000" < "9.000" as text.
+        let mut w = StatsWidget::new();
+        let a = |ys: &'static [f64]| StatsInput::Curve {
+            xs: &[0.0, 1.0],
+            ys,
+        };
+        let inputs = [
+            ("b", a(&[0.0, 10.0])),
+            ("a", a(&[0.0, 9.0])),
+            ("c", a(&[0.0, 100.0])),
+        ];
+        let legends = |w: &StatsWidget| -> Vec<String> {
+            (0..w.rows().len())
+                .map(|i| w.row_texts(i)[0].clone())
+                .collect()
+        };
+        w.recompute(&inputs, None);
+        assert_eq!(legends(&w), ["b", "a", "c"]);
+        w.sort_by_column(Some((4, true)));
+        assert_eq!(legends(&w), ["a", "b", "c"]);
+        w.sort_by_column(Some((4, false)));
+        assert_eq!(legends(&w), ["c", "b", "a"]);
+        // Legend column: plain text order. The sort survives a recompute.
+        w.sort_by_column(Some((0, true)));
+        w.recompute(&inputs, None);
+        assert_eq!(legends(&w), ["a", "b", "c"]);
     }
 
     #[test]
