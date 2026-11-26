@@ -50,3 +50,14 @@ fn color_and_gap_color_are_set_per_curve() {
     assert!(plot.set_curve_gap_color(h, None));
     assert_eq!(plot.curve_data(h).unwrap().gap_color, None);
 }
+
+#[test]
+fn fill_and_baseline_are_set_per_curve() {
+    use rsplot::Baseline;
+    let (mut plot, h) = plot_with_curve();
+    assert!(plot.set_curve_fill(h, true));
+    assert!(plot.set_curve_baseline(h, Baseline::Scalar(0.5)));
+    let d = plot.curve_data(h).unwrap();
+    assert!(d.fill);
+    assert_eq!(d.baseline, Baseline::Scalar(0.5));
+}

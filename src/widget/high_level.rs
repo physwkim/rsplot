@@ -6248,6 +6248,17 @@ impl PlotWidget {
         self.edit_curve(handle, |d| d.gap_color = color)
     }
 
+    /// Fill the area between a curve and its baseline (silx `FillMixIn.setFill`).
+    pub fn set_curve_fill(&mut self, handle: ItemHandle, fill: bool) -> bool {
+        self.edit_curve(handle, |d| d.fill = fill)
+    }
+
+    /// Set the y target a filled curve extends to (silx
+    /// `BaselineMixIn._setBaseline`).
+    pub fn set_curve_baseline(&mut self, handle: ItemHandle, baseline: Baseline) -> bool {
+        self.edit_curve(handle, |d| d.baseline = baseline)
+    }
+
     /// Handles of every curve-like item that carries retained [`CurveData`]
     /// (curve, histogram, scatter) — the rsplot equivalent of the silx
     /// `SymbolMixIn` items a `SymbolToolButton` iterates over.
