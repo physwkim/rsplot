@@ -30,11 +30,11 @@ pub enum ComplexMode {
     SquareAmplitude,
     /// `log10(|z|)` — the base-10 log of the amplitude.
     Log10Amplitude,
-    /// HSV composite: hue from the phase, value from the linearly normalized
-    /// amplitude (silx `AMPLITUDE_PHASE`).
+    /// Phase-colormap colours with the linearly normalized amplitude in alpha
+    /// (silx `AMPLITUDE_PHASE`).
     AmplitudePhase,
-    /// HSV composite: hue from the phase, value from the log10-normalized
-    /// amplitude over a settable displayed range (silx `LOG10_AMPLITUDE_PHASE`,
+    /// Phase-colormap colours with the log10-normalized amplitude in alpha over
+    /// a settable displayed range (silx `LOG10_AMPLITUDE_PHASE`,
     /// see [`crate::widget::complex_image_view::complex_to_rgba_log`]).
     Log10AmplitudePhase,
 }
