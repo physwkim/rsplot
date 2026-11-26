@@ -79,6 +79,61 @@ fn with_alpha_of(picked: Color32, old: Color32) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, old.to_srgba_unmultiplied()[3])
 }
 
+/// `str(numpy.array(values))` for a float vector: shortest decimals, the point
+/// kept on whole numbers, the points aligned by padding.
+fn numpy_str(values: &[f32]) -> String {
+    let parts: Vec<(String, String)> = values
+        .iter()
+        .map(|v| {
+            let text = v.to_string();
+            match text.split_once('.') {
+                Some((int, frac)) => (int.to_owned(), frac.to_owned()),
+                None => (text, String::new()),
+            }
+        })
+        .collect();
+    let int_w = parts.iter().map(|(i, _)| i.len()).max().unwrap_or(0);
+    let frac_w = parts.iter().map(|(_, f)| f.len()).max().unwrap_or(0);
+    let items: Vec<String> = parts
+        .iter()
+        .map(|(i, f)| format!("{i:>int_w$}.{f:<frac_w$}"))
+        .collect();
+    format!("[{}]", items.join(" "))
+}
+
+/// silx `DataSetItem`: dtype, size (width first), offset, matrix and scale.
+fn data_rows(ui: &mut egui::Ui, view: &ScalarFieldView) {
+    let field = view.field();
+    let (depth, height, width) = field.dimensions();
+    let has_data = !field.is_empty();
+    let na = || "N/A".to_owned();
+    egui::Grid::new("scalar_field_data").show(ui, |ui| {
+        ui.label("dtype");
+        ui.label(if has_data { "float32".to_owned() } else { na() });
+        ui.end_row();
+        ui.label("size");
+        ui.label(if has_data {
+            format!("[{width}, {height}, {depth}]")
+        } else {
+            na()
+        });
+        ui.end_row();
+        ui.label("offset");
+        ui.label(numpy_str(&view.translation().to_array()));
+        ui.end_row();
+        ui.label("matrix");
+        ui.end_row();
+        for row in view.transform_matrix() {
+            ui.label("");
+            ui.label(numpy_str(&row));
+            ui.end_row();
+        }
+        ui.label("scale");
+        ui.label(numpy_str(&view.scale().to_array()));
+        ui.end_row();
+    });
+}
+
 /// Stateful properties panel for a [`ScalarFieldView`]. Construct with
 /// [`ScalarFieldProperties::new`], then call [`ui`](ScalarFieldProperties::ui)
 /// each frame with the view to control.
@@ -105,6 +160,10 @@ impl ScalarFieldProperties {
     /// Draw the panel, mutating `view` when any property changes. Returns `true` if a change was applied this frame.
     pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
         let mut changed = false;
+
+        ui.label("Data");
+        data_rows(ui, view);
+        ui.separator();
 
         ui.label("Cut plane");
 
@@ -485,6 +544,13 @@ mod tests {
             with_alpha_of(green, old).to_srgba_unmultiplied(),
             [0, 255, 0, 100]
         );
+    }
+
+    #[test]
+    fn numpy_str_aligns_the_points_like_numpy() {
+        assert_eq!(numpy_str(&[0.0, 1.0, -2.0]), "[ 0.  1. -2.]");
+        assert_eq!(numpy_str(&[1.0, 2.5, 3.0]), "[1.  2.5 3. ]");
+        assert_eq!(numpy_str(&[1.0, 0.0, 0.0]), "[1. 0. 0.]");
     }
 
     #[test]
