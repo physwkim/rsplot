@@ -122,8 +122,18 @@ fn stack_and_frame_changes_are_reported_once_each() {
         v.drain_stack_events(),
         vec![
             StackViewEvent::FrameChanged(0),
+            StackViewEvent::PlaneSelectionChanged(rsplot::StackPerspective::Axis1),
             StackViewEvent::StackChanged(24)
         ]
+    );
+    // Without a volume only the plane selection is reported.
+    let mut empty = view();
+    empty.set_perspective(rsplot::StackPerspective::Axis2);
+    assert_eq!(
+        empty.drain_stack_events(),
+        vec![StackViewEvent::PlaneSelectionChanged(
+            rsplot::StackPerspective::Axis2
+        )]
     );
 }
 

@@ -16086,6 +16086,10 @@ pub enum StackViewEvent {
     StackChanged(usize),
     /// The browsed frame changed to this index (silx `sigFrameChanged`).
     FrameChanged(usize),
+    /// The browsed dimension changed to this perspective (silx
+    /// `sigPlaneSelectionChanged`), reported before the re-sliced stack's
+    /// [`Self::StackChanged`].
+    PlaneSelectionChanged(StackPerspective),
 }
 
 /// A 3D image stack viewer with a frame-selection slider, mirroring silx
@@ -16301,6 +16305,8 @@ impl StackView {
         // The rebuild drops the image item, so the new perspective and
         // calibrations apply when it is re-added.
         self.rebuild_volume_frames();
+        self.stack_events
+            .push(StackViewEvent::StackChanged(expected));
         self.keep_view_on_add = !reset;
         Ok(())
     }
@@ -16320,8 +16326,14 @@ impl StackView {
             return;
         }
         self.perspective = perspective;
-        if self.volume.is_some() {
+        let size = self.volume.as_ref().map(|(_, [d0, d1, d2])| d0 * d1 * d2);
+        if size.is_some() {
             self.rebuild_volume_frames();
+        }
+        self.stack_events
+            .push(StackViewEvent::PlaneSelectionChanged(perspective));
+        if let Some(size) = size {
+            self.stack_events.push(StackViewEvent::StackChanged(size));
             self.inner.reset_zoom();
         }
     }
@@ -16333,7 +16345,6 @@ impl StackView {
             return;
         };
         let (data, shape) = (data.clone(), *shape);
-        let [d0, d1, d2] = shape;
         let n = stack_frame_count(shape, self.perspective);
         let mut frames = Vec::with_capacity(n);
         let (mut width, mut height) = (0u32, 0u32);
@@ -16348,8 +16359,6 @@ impl StackView {
         self.height = height;
         self.frames = frames;
         self.goto_frame(0);
-        self.stack_events
-            .push(StackViewEvent::StackChanged(d0 * d1 * d2));
         // Frame dimensions change with perspective, so drop the old image item
         // and re-add it fresh on the next show().
         if let Some(handle) = self.image_handle.take() {
