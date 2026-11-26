@@ -431,12 +431,13 @@ fn quadrilateral_grid_as_triangles(
 fn arrange_irregular_grid_points(
     x: &[f64],
     y: &[f64],
+    params: &GridParameters,
 ) -> Option<(Vec<[f64; 2]>, usize, usize, bool)> {
     let nbpoints = x.len();
     if nbpoints < 2 {
         return None;
     }
-    let grid = detect_regular_grid(x, y)?;
+    let grid = regular_grid_info(x, y, params)?;
     let (mut s0, mut s1) = grid.shape; // (rows, cols)
     let order = grid.order;
     // silx: grow the shape so it includes every point.
@@ -529,7 +530,12 @@ fn arrange_irregular_grid_points(
 /// do not form a guessable grid or fewer than two are given (silx renders a lone
 /// point as a square marker).
 #[must_use]
-pub fn irregular_grid_triangles(x: &[f64], y: &[f64], colors: &[Color32]) -> Option<Triangles> {
+pub fn irregular_grid_triangles(
+    x: &[f64],
+    y: &[f64],
+    colors: &[Color32],
+    params: &GridParameters,
+) -> Option<Triangles> {
     assert_eq!(x.len(), y.len(), "x and y must have the same length");
     assert_eq!(
         colors.len(),
@@ -537,7 +543,7 @@ pub fn irregular_grid_triangles(x: &[f64], y: &[f64], colors: &[Color32]) -> Opt
         "colors must have one entry per point"
     );
     let nbpoints = x.len();
-    let (points, dim0, dim1, swap_xy) = arrange_irregular_grid_points(x, y)?;
+    let (points, dim0, dim1, swap_xy) = arrange_irregular_grid_points(x, y, params)?;
     let (mut coords, mut indices) = quadrilateral_grid_as_triangles(&points, dim0, dim1);
     // Keep only the real points' quads (silx coords[:4*nb], indices[:2*nb]).
     coords.truncate(4 * nbpoints);
@@ -1052,6 +1058,104 @@ pub fn detect_regular_grid(x: &[f64], y: &[f64]) -> Option<RegularGrid> {
     } else {
         None
     }
+}
+
+/// The explicit regular-grid settings of a scatter (silx
+/// `VisualizationParameter.GRID_SHAPE`, `GRID_MAJOR_ORDER` and `GRID_BOUNDS`);
+/// each left `None` is guessed from the points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GridParameters {
+    /// `(rows, cols)` of the grid.
+    pub shape: Option<(usize, usize)>,
+    /// Major order of the points.
+    pub order: Option<GridMajorOrder>,
+    /// `((x_begin, y_begin), (x_end, y_end))`: the data coordinates of the first
+    /// and last grid cell centres.
+    pub bounds: Option<((f64, f64), (f64, f64))>,
+}
+
+/// silx `_RegularGridInfo`: the grid the points are placed on, shared by the
+/// REGULAR_GRID image, its pick and the IRREGULAR_GRID mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegularGridInfo {
+    /// `((x_begin, y_begin), (x_end, y_end))` cell-centre bounds.
+    pub bounds: ((f64, f64), (f64, f64)),
+    /// Data coordinate of the image's lower-left corner.
+    pub origin: (f64, f64),
+    /// Data-space size of one cell `(sx, sy)`.
+    pub scale: (f64, f64),
+    /// `(rows, cols)`, enlarged to hold every point.
+    pub shape: (usize, usize),
+    /// Major order of the points.
+    pub order: GridMajorOrder,
+}
+
+/// Per-axis grid bounds `(begin, end)`, ordered so the first sample is nearest
+/// `begin` (silx `__getRegularGridInfo`). `(0, 0)` for an empty or all-non-finite
+/// axis.
+pub(crate) fn grid_axis_bounds(coord: &[f64]) -> (f64, f64) {
+    let (min, max) = min_max(coord);
+    if min.is_nan() {
+        return (0.0, 0.0);
+    }
+    let first = coord.first().copied().unwrap_or(min);
+    if (first - min) < (max - first) {
+        (min, max)
+    } else {
+        (max, min)
+    }
+}
+
+/// silx `Scatter.__getRegularGridInfo`: the grid of `(x, y)` from the explicit
+/// `params`, guessing what they leave open. The shape is enlarged along the slow
+/// dimension when there are more points than cells; the scale is
+/// `(end - begin) / max(1, n - 1)` per axis, with silx's zero-scale fallbacks.
+///
+/// `None` when there are no points or a missing shape/order cannot be guessed.
+#[must_use]
+pub fn regular_grid_info(x: &[f64], y: &[f64], params: &GridParameters) -> Option<RegularGridInfo> {
+    assert_eq!(x.len(), y.len(), "x and y must have the same length");
+    if x.is_empty() {
+        return None;
+    }
+    let (mut shape, order) = match (params.shape, params.order) {
+        (Some(shape), Some(order)) => (shape, order),
+        (shape, order) => {
+            let guess = detect_regular_grid(x, y)?;
+            (shape.unwrap_or(guess.shape), order.unwrap_or(guess.order))
+        }
+    };
+    let n = x.len();
+    if n > shape.0 * shape.1 {
+        match order {
+            GridMajorOrder::Row => shape.0 = n.div_ceil(shape.1.max(1)),
+            GridMajorOrder::Column => shape.1 = n.div_ceil(shape.0.max(1)),
+        }
+    }
+    let bounds = params.bounds.unwrap_or_else(|| {
+        let (xb, xe) = grid_axis_bounds(x);
+        let (yb, ye) = grid_axis_bounds(y);
+        ((xb, yb), (xe, ye))
+    });
+    let (begin, end) = bounds;
+    let mut sx = (end.0 - begin.0) / shape.1.saturating_sub(1).max(1) as f64;
+    let mut sy = (end.1 - begin.1) / shape.0.saturating_sub(1).max(1) as f64;
+    match (sx == 0.0, sy == 0.0) {
+        (true, true) => {
+            sx = 1.0;
+            sy = 1.0;
+        }
+        (true, false) => sx = sy,
+        (false, true) => sy = sx,
+        (false, false) => {}
+    }
+    Some(RegularGridInfo {
+        bounds,
+        origin: (begin.0 - 0.5 * sx, begin.1 - 0.5 * sy),
+        scale: (sx, sy),
+        shape,
+        order,
+    })
 }
 
 /// Min and max of `array`, ignoring non-finite values (silx `min_max`).
@@ -2129,7 +2233,8 @@ mod tests {
         let x = [0.0, 1.0, 0.0, 1.0];
         let y = [0.0, 0.0, 1.0, 1.0];
         let colors = [Color32::RED, Color32::GREEN, Color32::BLUE, Color32::WHITE];
-        let mesh = irregular_grid_triangles(&x, &y, &colors).expect("buildable grid");
+        let mesh = irregular_grid_triangles(&x, &y, &colors, &GridParameters::default())
+            .expect("buildable grid");
         // 4 points -> 16 vertices, 8 triangles (2 per point).
         assert_eq!(mesh.x.len(), 16);
         assert_eq!(mesh.colors.len(), 16);
@@ -2146,7 +2251,8 @@ mod tests {
     fn irregular_grid_pick_maps_cursor_to_owning_cell() {
         let x = [0.0, 1.0, 0.0, 1.0];
         let y = [0.0, 0.0, 1.0, 1.0];
-        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4]).expect("buildable grid");
+        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4], &GridParameters::default())
+            .expect("buildable grid");
         // Each unit cell is centered on its data point (silx vertex // 4).
         assert_eq!(irregular_grid_pick(&mesh, 0.0, 0.0), Some(0));
         assert_eq!(irregular_grid_pick(&mesh, 1.0, 0.0), Some(1));
@@ -2157,11 +2263,27 @@ mod tests {
     }
 
     #[test]
+    fn irregular_grid_follows_the_explicit_major_order() {
+        // silx builds the mesh from the grid info, so GRID_MAJOR_ORDER = "row"
+        // changes the cells of points whose guess is column-major.
+        let (x, y) = ([0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+        let red = [Color32::RED; 4];
+        let auto = irregular_grid_triangles(&x, &y, &red, &GridParameters::default()).unwrap();
+        let params = GridParameters {
+            order: Some(GridMajorOrder::Row),
+            ..GridParameters::default()
+        };
+        let row = irregular_grid_triangles(&x, &y, &red, &params).unwrap();
+        assert_ne!(auto.x, row.x);
+    }
+
+    #[test]
     fn irregular_grid_single_line_builds_one_cell_per_point_and_picks() {
         // Collinear points fall back to silx's single-line grid (a 2xN strip).
         let x = [0.0, 1.0, 2.0, 3.0];
         let y = [0.0, 0.0, 0.0, 0.0];
-        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4]).expect("buildable line");
+        let mesh = irregular_grid_triangles(&x, &y, &[Color32::RED; 4], &GridParameters::default())
+            .expect("buildable line");
         assert_eq!(mesh.x.len(), 16, "4 points -> 16 vertices");
         assert_eq!(mesh.indices.len(), 8, "4 points -> 8 triangles");
         // Each data point lies inside its own cell.
@@ -2172,6 +2294,9 @@ mod tests {
     #[test]
     fn irregular_grid_triangles_none_for_too_few_points() {
         // A single point cannot form a quadrilateral mesh (silx renders a square).
-        assert!(irregular_grid_triangles(&[0.0], &[0.0], &[Color32::RED]).is_none());
+        assert!(
+            irregular_grid_triangles(&[0.0], &[0.0], &[Color32::RED], &GridParameters::default())
+                .is_none()
+        );
     }
 }

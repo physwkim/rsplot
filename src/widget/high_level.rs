@@ -15396,44 +15396,18 @@ impl ScatterVisualization {
 /// `origin = begin - 0.5 * scale`, with silx's zero-scale fallbacks.
 ///
 /// Returns `None` when no grid can be guessed (silx logs and skips the image).
-fn regular_grid_image(x: &[f64], y: &[f64], values: &[f64]) -> Option<GridImage> {
-    let grid = crate::core::scatter_viz::detect_regular_grid(x, y)?;
-    let (mut rows, mut cols) = grid.shape;
-
-    // silx enlarges the grid when there are more points than cells
-    // (scatter.py:426-436), keeping the slow dimension and growing the other.
-    let n = values.len();
-    if n > rows * cols {
-        match grid.order {
-            crate::core::scatter_viz::GridMajorOrder::Row => {
-                rows = n.div_ceil(cols.max(1));
-            }
-            crate::core::scatter_viz::GridMajorOrder::Column => {
-                cols = n.div_ceil(rows.max(1));
-            }
-        }
-    }
+fn regular_grid_image(
+    x: &[f64],
+    y: &[f64],
+    values: &[f64],
+    params: &crate::core::scatter_viz::GridParameters,
+) -> Option<GridImage> {
+    let grid = crate::core::scatter_viz::regular_grid_info(x, y, params)?;
+    let (rows, cols) = grid.shape;
     if rows == 0 || cols == 0 {
         return None;
     }
-
-    // silx bounds: per axis, the (min, max) ordered so the first point is
-    // nearest `begin` (scatter.py:441-447).
-    let (xb, xe) = grid_axis_bounds(x);
-    let (yb, ye) = grid_axis_bounds(y);
-    let mut sx = (xe - xb) / cols.saturating_sub(1).max(1) as f64;
-    let mut sy = (ye - yb) / rows.saturating_sub(1).max(1) as f64;
-    // silx zero-scale fallbacks (scatter.py:454-459).
-    match (sx == 0.0, sy == 0.0) {
-        (true, true) => {
-            sx = 1.0;
-            sy = 1.0;
-        }
-        (true, false) => sx = sy,
-        (false, true) => sy = sx,
-        (false, false) => {}
-    }
-    let origin = (xb - 0.5 * sx, yb - 0.5 * sy);
+    let (origin, scale) = (grid.origin, grid.scale);
 
     // Reshape the values into the row-major (rows, cols) grid. Row-major order
     // fills rows directly; column-major fills down columns (silx transpose,
@@ -15459,31 +15433,8 @@ fn regular_grid_image(x: &[f64], y: &[f64], values: &[f64]) -> Option<GridImage>
         data,
         shape: (rows, cols),
         origin,
-        scale: (sx, sy),
+        scale,
     })
-}
-
-/// Per-axis grid bounds `(begin, end)` for [`regular_grid_image`], ordered so the
-/// first sample is nearest `begin` (silx scatter.py:443-446). Falls back to
-/// `(0, 0)` for an empty/all-non-finite axis.
-fn grid_axis_bounds(coord: &[f64]) -> (f64, f64) {
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for &v in coord {
-        if v.is_finite() {
-            min = min.min(v);
-            max = max.max(v);
-        }
-    }
-    if min > max {
-        return (0.0, 0.0);
-    }
-    let first = coord.first().copied().unwrap_or(min);
-    if (first - min) < (max - first) {
-        (min, max)
-    } else {
-        (max, min)
-    }
 }
 
 /// Convert a [`BinnedStatistic`]'s chosen reduction into a [`GridImage`] for
@@ -15521,6 +15472,7 @@ fn scatter_grid_image(
     y: &[f64],
     values: &[f64],
     binned: &crate::core::scatter_viz::BinnedStatisticParams,
+    grid: &crate::core::scatter_viz::GridParameters,
 ) -> Option<GridImage> {
     match mode {
         // Points, SOLID, and IRREGULAR_GRID render through the CPU triangle path
@@ -15529,7 +15481,7 @@ fn scatter_grid_image(
         ScatterVisualization::Points
         | ScatterVisualization::Solid
         | ScatterVisualization::IrregularGrid => None,
-        ScatterVisualization::RegularGrid => regular_grid_image(x, y, values),
+        ScatterVisualization::RegularGrid => regular_grid_image(x, y, values, grid),
         ScatterVisualization::BinnedStatistic => binned
             .compute(x, y, values)
             .as_ref()
@@ -15714,6 +15666,9 @@ pub struct ScatterView {
     /// modes (silx `GRID_SHAPE` / `BINNED_STATISTIC_SHAPE`, default 100×100,
     /// scatter.py:476).
     binned: crate::core::scatter_viz::BinnedStatisticParams,
+    /// Explicit regular-grid settings (silx `GRID_SHAPE` / `GRID_MAJOR_ORDER` /
+    /// `GRID_BOUNDS`); unset fields are guessed from the points.
+    grid: crate::core::scatter_viz::GridParameters,
     /// The toolbar's silx `ScatterVisualizationToolButton`.
     scatter_toolbar: crate::widget::toolbars::ScatterToolBar,
     /// Per-point scatter mask, sized to the point count on [`Self::set_data`]
@@ -15770,6 +15725,7 @@ impl ScatterView {
             yerror: None,
             visualization: ScatterVisualization::Points,
             binned: Default::default(),
+            grid: Default::default(),
             scatter_toolbar: crate::widget::toolbars::ScatterToolBar::new(),
             mask: crate::widget::scatter_mask::ScatterMaskWidget::new(0),
             show_colorbar: true,
@@ -16125,6 +16081,19 @@ impl ScatterView {
         self.rebuild_visualization();
     }
 
+    /// The explicit regular-grid settings (silx `GRID_SHAPE`,
+    /// `GRID_MAJOR_ORDER` and `GRID_BOUNDS`).
+    pub fn grid_parameters(&self) -> crate::core::scatter_viz::GridParameters {
+        self.grid
+    }
+
+    /// Set the explicit regular-grid settings and re-render; `None` fields are
+    /// guessed from the points.
+    pub fn set_grid_parameters(&mut self, params: crate::core::scatter_viz::GridParameters) {
+        self.grid = params;
+        self.rebuild_visualization();
+    }
+
     /// The extent hint (silx `DATA_BOUNDS_HINT`).
     pub fn data_bounds_hint(&self) -> Option<crate::core::scatter_viz::DataBoundsHint> {
         self.binned.bounds_hint
@@ -16157,7 +16126,7 @@ impl ScatterView {
     /// [`Self::show`] renders through the image path.
     pub fn grid_image(&self) -> Option<GridImage> {
         let (x, y, values) = self.points.as_ref()?;
-        scatter_grid_image(self.visualization, x, y, values, &self.binned)
+        scatter_grid_image(self.visualization, x, y, values, &self.binned, &self.grid)
     }
 
     /// Render the retained points under the current visualization mode through
@@ -16185,7 +16154,14 @@ impl ScatterView {
 
         let grid = match self.visualization {
             ScatterVisualization::RegularGrid | ScatterVisualization::BinnedStatistic => {
-                scatter_grid_image(self.visualization, &x, &y, &values, &self.binned)
+                scatter_grid_image(
+                    self.visualization,
+                    &x,
+                    &y,
+                    &values,
+                    &self.binned,
+                    &self.grid,
+                )
             }
             _ => None,
         };
@@ -16296,7 +16272,8 @@ impl ScatterView {
                 // `_quadrilateral_grid_as_triangles`). `None` when the points do
                 // not form a guessable grid (or fewer than two): nothing is
                 // drawn, matching silx returning no item.
-                let Some(tri) = crate::core::scatter_viz::irregular_grid_triangles(&x, &y, &colors)
+                let Some(tri) =
+                    crate::core::scatter_viz::irregular_grid_triangles(&x, &y, &colors, &self.grid)
                 else {
                     if let Some(h) = self.triangles_handle.take() {
                         self.inner.remove(h);
@@ -16469,8 +16446,8 @@ impl ScatterView {
                 // maps straight to a source index by the grid major order
                 // (scatter.py:815-835). No pixel radius — like an image pick.
                 ScatterVisualization::RegularGrid => {
-                    let image = regular_grid_image(xs, ys, vs)?;
-                    let order = scatter_viz::detect_regular_grid(xs, ys)?.order;
+                    let image = regular_grid_image(xs, ys, vs, &self.grid)?;
+                    let order = scatter_viz::regular_grid_info(xs, ys, &self.grid)?.order;
                     scatter_viz::regular_grid_pick(&image, order, xs.len(), cx, cy)?
                 }
                 // BINNED_STATISTIC: every point in the cursor's bin is a
@@ -20235,7 +20212,8 @@ mod tests {
                 &x,
                 &y,
                 &v,
-                &BinnedStatisticParams::with_shape(4, 4)
+                &BinnedStatisticParams::with_shape(4, 4),
+                &Default::default()
             )
             .is_none()
         );
@@ -20258,7 +20236,8 @@ mod tests {
                 &x,
                 &y,
                 &v,
-                &BinnedStatisticParams::with_shape(4, 4)
+                &BinnedStatisticParams::with_shape(4, 4),
+                &Default::default()
             )
             .is_none()
         );
@@ -20278,6 +20257,7 @@ mod tests {
             &y,
             &v,
             &BinnedStatisticParams::with_shape(2, 2),
+            &Default::default(),
         )
         .expect("binned");
         assert_eq!(img.shape, (2, 2));
@@ -20305,7 +20285,15 @@ mod tests {
         let mut p = BinnedStatisticParams::with_shape(2, 3);
         p.bounds_hint = Some(hint);
         let image = |p: &BinnedStatisticParams| {
-            scatter_grid_image(ScatterVisualization::BinnedStatistic, &x, &y, &v, p).unwrap()
+            scatter_grid_image(
+                ScatterVisualization::BinnedStatistic,
+                &x,
+                &y,
+                &v,
+                p,
+                &Default::default(),
+            )
+            .unwrap()
         };
         p.function = F::Count;
         let img = image(&p);
@@ -20323,6 +20311,7 @@ mod tests {
     fn grid_axis_bounds_tie_keeps_silx_order() {
         // silx `__getRegularGridInfo`: (min, max) only when the first sample is
         // strictly nearer the minimum; at the midpoint it is (max, min).
+        use crate::core::scatter_viz::grid_axis_bounds;
         assert_eq!(grid_axis_bounds(&[1.0, 0.0, 2.0]), (2.0, 0.0));
         assert_eq!(grid_axis_bounds(&[0.5, 0.0, 2.0]), (0.0, 2.0));
     }
@@ -20334,10 +20323,44 @@ mod tests {
         let x = [0.0, 0.0, 1.0];
         let y = [0.0, 2.0, 4.0];
         let v = [1.0, 2.0, 3.0];
-        let img = regular_grid_image(&x, &y, &v).expect("line along y");
+        let img = regular_grid_image(&x, &y, &v, &Default::default()).expect("line along y");
         assert_eq!(img.shape, (3, 1));
         assert_eq!(img.scale, (1.0, 2.0));
         assert_eq!(img.origin, (-0.5, -1.0));
+    }
+
+    #[test]
+    fn regular_grid_explicit_parameters_override_the_guess() {
+        use crate::core::scatter_viz::{GridMajorOrder, GridParameters};
+        // silx GRID_BOUNDS: the image is placed on the given (begin, end).
+        let (x, y) = ([0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+        let v = [1.0, 2.0, 3.0, 4.0];
+        let params = GridParameters {
+            bounds: Some(((10.0, 20.0), (12.0, 24.0))),
+            ..GridParameters::default()
+        };
+        let img = regular_grid_image(&x, &y, &v, &params).expect("grid");
+        assert_eq!(img.scale, (2.0, 4.0));
+        assert_eq!(img.origin, (9.0, 18.0));
+        // silx GRID_MAJOR_ORDER: "row" reads the points row-major even though the
+        // guess is column-major.
+        let (x, y) = ([0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+        let auto = regular_grid_image(&x, &y, &v, &GridParameters::default()).expect("grid");
+        assert_eq!(auto.data, [1.0, 3.0, 2.0, 4.0]);
+        let params = GridParameters {
+            order: Some(GridMajorOrder::Row),
+            ..GridParameters::default()
+        };
+        let img = regular_grid_image(&x, &y, &v, &params).expect("grid");
+        assert_eq!(img.data, [1.0, 2.0, 3.0, 4.0]);
+        // silx GRID_SHAPE: too small a shape is enlarged along the slow dimension.
+        let (x, y) = ([0.0, 1.0, 2.0, 3.0, 4.0], [0.0; 5]);
+        let params = GridParameters {
+            shape: Some((1, 2)),
+            ..GridParameters::default()
+        };
+        let img = regular_grid_image(&x, &y, &[1.0; 5], &params).expect("grid");
+        assert_eq!(img.shape, (3, 2));
     }
 
     #[test]
@@ -20353,6 +20376,7 @@ mod tests {
             &y,
             &v,
             &BinnedStatisticParams::with_shape(0, 0),
+            &Default::default(),
         )
         .expect("grid detected");
         assert_eq!(img.shape, (2, 3));
@@ -20387,6 +20411,7 @@ mod tests {
             &y,
             &v,
             &BinnedStatisticParams::with_shape(0, 0),
+            &Default::default(),
         )
         .expect("grid detected");
         assert_eq!(img.shape, (3, 2));
@@ -20412,6 +20437,7 @@ mod tests {
             &y,
             &v,
             &BinnedStatisticParams::with_shape(0, 0),
+            &Default::default(),
         )
         .expect("line detected");
         // A monotonic X line -> shape (1, 5), fully filled.
