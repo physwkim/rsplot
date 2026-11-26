@@ -683,7 +683,7 @@ fn ordered_limits(a: f64, b: f64) -> (f64, f64) {
 /// A control-toolbar entry, in the `ToolbarKind` layouts below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-enum ToolbarItem {
+pub(crate) enum ToolbarItem {
     Zoom,
     Pan,
     Reset,
@@ -1052,7 +1052,7 @@ fn profile_mode_icon(mode: ProfileMode) -> &'static str {
 
 /// The wrapped row every plot toolbar lives in; Qt Fusion's `QToolBar` puts
 /// its buttons 1px apart.
-fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 1.0;
         ui.horizontal_wrapped(add);
@@ -7101,11 +7101,15 @@ impl PlotWidget {
             self.show_toolbar_groups(ui, out, &groups, |_| true);
         }
 
-        // The print dialog only signals the choice; this owner performs it.
-        // Pumped here every frame — the Print button may sit inside the (now
-        // closed) overflow menu while its dialog is still open. GPU readback,
-        // printer submission, and the rfd file dialog are native shims; their
-        // results are ignored here (the toolbar only reports).
+        self.pump_print_dialog(ui);
+    }
+
+    /// The print dialog only signals the choice; this owner performs it.
+    /// Pumped every frame — the Print button may sit inside the (now
+    /// closed) overflow menu while its dialog is still open. GPU readback,
+    /// printer submission, and the rfd file dialog are native shims; their
+    /// results are ignored here (the toolbar only reports).
+    pub(crate) fn pump_print_dialog(&mut self, ui: &mut egui::Ui) {
         if let Some(action) = self.print_dialog.show(ui.ctx()) {
             match action {
                 crate::widget::print_dialog::PrintDialogAction::Print { printer } => {
@@ -7145,7 +7149,7 @@ impl PlotWidget {
         }
     }
 
-    fn show_toolbar_item(
+    pub(crate) fn show_toolbar_item(
         &mut self,
         ui: &mut egui::Ui,
         item: ToolbarItem,
@@ -11273,9 +11277,8 @@ impl Plot2D {
     /// A drop-down tool button that sets the marker symbol and size of *every*
     /// curve-like item in the plot, mirroring silx `SymbolToolButton`
     /// (`PlotToolButtons.py:458-478`, instant-popup menu). The menu carries a
-    /// size [`egui::DragValue`] (silx's 1..20 size slider) followed by a "None"
-    /// entry (silx's empty symbol) and one entry per [`Symbol`]
-    /// ([`Symbol::ALL`], silx order). Picking a size drives
+    /// size [`egui::DragValue`] (silx's 1..20 size slider) followed by one entry
+    /// per [`Symbol::MENU`] item (silx order, ending with the empty "None"). Picking a size drives
     /// [`PlotWidget::set_all_symbol_sizes`]; picking a symbol drives
     /// [`PlotWidget::set_all_symbols`]. The pending size persists in egui temp
     /// memory keyed by the plot id so it survives across frames, like the other
@@ -11300,13 +11303,9 @@ impl Plot2D {
                 }
             });
             ui.separator();
-            if ui.button("None").clicked() {
-                self.set_all_symbols(None);
-                ui.close();
-            }
-            for symbol in Symbol::ALL {
-                if ui.button(symbol.name()).clicked() {
-                    self.set_all_symbols(Some(symbol));
+            for symbol in Symbol::MENU {
+                if ui.button(Symbol::menu_name(symbol)).clicked() {
+                    self.set_all_symbols(symbol);
                     ui.close();
                 }
             }
@@ -15427,7 +15426,7 @@ impl ScatterView {
                 self.rebuild_visualization();
             }
             C::Symbol(symbol) => {
-                self.inner.set_all_symbols(Some(symbol));
+                self.inner.set_all_symbols(symbol);
             }
             C::Size(size) => {
                 self.inner.set_all_symbol_sizes(size);

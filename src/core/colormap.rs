@@ -109,6 +109,21 @@ impl Normalization {
     }
 }
 
+/// Why a guarded [`Colormap`] setter refused, the silx `NotEditableError` /
+/// `ValueError` cases of `colors.py` `setVMin`/`setVMax`/`setVRange`/
+/// `setNormalization`/`setGammaNormalizationParameter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColormapError {
+    /// The colormap's [`editable`](Colormap::editable) flag is off.
+    NotEditable,
+    /// A bound is NaN or infinite.
+    NotFinite,
+    /// `vmin > vmax` for two pinned bounds.
+    VMinAboveVMax,
+    /// Gamma is negative or not finite.
+    InvalidGamma,
+}
+
 /// A named colormap in the built-in catalog. The perceptual maps are backed by
 /// `colorous` gradients; silx's analytic maps (`gray`, `red`, `green`, `blue`,
 /// `temperature`) and the matplotlib-derived `jet`/`hsv` are built by
@@ -1111,6 +1126,97 @@ impl Colormap {
         self.vmax_auto = false;
     }
 
+    /// silx `Colormap.setVRange(vmin, vmax)` (colors.py:759-796): `None`
+    /// autoscales that bound. Refuses a non-editable colormap, a non-finite
+    /// bound, or `vmin > vmax` between two pinned bounds, changing nothing.
+    pub fn try_set_vrange(
+        &mut self,
+        vmin: Option<f64>,
+        vmax: Option<f64>,
+    ) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        if vmin.is_some_and(|v| !v.is_finite()) || vmax.is_some_and(|v| !v.is_finite()) {
+            return Err(ColormapError::NotFinite);
+        }
+        if let (Some(lo), Some(hi)) = (vmin, vmax)
+            && lo > hi
+        {
+            return Err(ColormapError::VMinAboveVMax);
+        }
+        self.apply_bound(vmin, true);
+        self.apply_bound(vmax, false);
+        Ok(())
+    }
+
+    /// silx `Colormap.setVMin` (colors.py:609-627): `None` autoscales the
+    /// lower bound; a value above a pinned `vmax` is refused.
+    pub fn set_vmin(&mut self, vmin: Option<f64>) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        if let Some(lo) = vmin
+            && !self.vmax_auto
+            && lo > self.vmax
+        {
+            return Err(ColormapError::VMinAboveVMax);
+        }
+        self.apply_bound(vmin, true);
+        Ok(())
+    }
+
+    /// silx `Colormap.setVMax` (colors.py:636-654): `None` autoscales the
+    /// upper bound; a value below a pinned `vmin` is refused.
+    pub fn set_vmax(&mut self, vmax: Option<f64>) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        if let Some(hi) = vmax
+            && !self.vmin_auto
+            && hi < self.vmin
+        {
+            return Err(ColormapError::VMinAboveVMax);
+        }
+        self.apply_bound(vmax, false);
+        Ok(())
+    }
+
+    fn apply_bound(&mut self, bound: Option<f64>, lower: bool) {
+        let (value, auto) = if lower {
+            (&mut self.vmin, &mut self.vmin_auto)
+        } else {
+            (&mut self.vmax, &mut self.vmax_auto)
+        };
+        match bound {
+            Some(v) => {
+                *value = v;
+                *auto = false;
+            }
+            None => *auto = true,
+        }
+    }
+
+    /// silx `Colormap.setNormalization` (colors.py:526-541): refused when not
+    /// editable.
+    pub fn set_normalization(&mut self, normalization: Normalization) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        self.normalization = normalization;
+        Ok(())
+    }
+
+    /// silx `Colormap.setGammaNormalizationParameter` (colors.py:543-554):
+    /// negative or non-finite gamma is refused.
+    pub fn set_gamma(&mut self, gamma: f32) -> Result<(), ColormapError> {
+        if gamma < 0.0 || !gamma.is_finite() {
+            return Err(ColormapError::InvalidGamma);
+        }
+        self.gamma = gamma;
+        Ok(())
+    }
+
     /// Whether either bound autoscales to data ([`Self::vmin_auto`] /
     /// [`Self::vmax_auto`]) — silx `Colormap.vmin is None or vmax is None`.
     pub fn is_autoscale(&self) -> bool {
@@ -1450,6 +1556,63 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    /// silx `setVMin`/`setVMax`/`setVRange` (colors.py:609-796): `None` is
+    /// autoscale, a crossed or non-finite pair raises `ValueError`, and a
+    /// non-editable colormap raises `NotEditableError`.
+    #[test]
+    fn vrange_setters_validate_like_silx() {
+        let mut cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        assert_eq!(cm.try_set_vrange(Some(2.0), None), Ok(()));
+        assert!(!cm.vmin_auto && cm.vmax_auto && cm.vmin == 2.0);
+        assert_eq!(
+            cm.set_vmax(Some(1.0)),
+            Err(ColormapError::VMinAboveVMax),
+            "setVMax below the pinned vmin"
+        );
+        assert_eq!(cm.set_vmin(Some(3.0)), Ok(()));
+        assert_eq!(cm.set_vmax(Some(5.0)), Ok(()));
+        assert_eq!(cm.set_vmin(Some(6.0)), Err(ColormapError::VMinAboveVMax));
+        assert_eq!(
+            cm.try_set_vrange(Some(f64::NAN), Some(1.0)),
+            Err(ColormapError::NotFinite)
+        );
+        assert_eq!(
+            cm.try_set_vrange(Some(4.0), Some(1.0)),
+            Err(ColormapError::VMinAboveVMax)
+        );
+        assert_eq!((cm.vmin, cm.vmax), (3.0, 5.0), "failed sets change nothing");
+        assert_eq!(cm.set_vmin(None), Ok(()));
+        assert!(cm.vmin_auto);
+        cm.set_editable(false);
+        assert_eq!(cm.set_vmax(Some(9.0)), Err(ColormapError::NotEditable));
+        assert_eq!(
+            cm.try_set_vrange(None, None),
+            Err(ColormapError::NotEditable)
+        );
+    }
+
+    /// silx `setGammaNormalizationParameter` raises for negative or non-finite
+    /// gamma; `setNormalization` is guarded by `isEditable`.
+    #[test]
+    fn gamma_and_normalization_setters_follow_silx() {
+        let mut cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        assert_eq!(cm.set_gamma(-1.0), Err(ColormapError::InvalidGamma));
+        assert_eq!(
+            cm.set_gamma(f32::INFINITY),
+            Err(ColormapError::InvalidGamma)
+        );
+        assert_eq!(cm.set_gamma(3.0), Ok(()));
+        assert_eq!(cm.gamma, 3.0);
+        assert_eq!(cm.set_normalization(Normalization::Log), Ok(()));
+        assert_eq!(cm.normalization, Normalization::Log);
+        cm.set_editable(false);
+        assert_eq!(
+            cm.set_normalization(Normalization::Sqrt),
+            Err(ColormapError::NotEditable)
+        );
+        assert_eq!(cm.normalization, Normalization::Log);
+    }
+
     /// silx `getNColors(256)` over a 510-entry LUT reads entry `int(i * 510/255)`,
     /// and the CPU path bins `int(ratio * len)` over all 510 entries.
     #[test]

@@ -32,8 +32,8 @@ pub use crate::core::background::{
 };
 pub use crate::core::calibration::Calibration;
 pub use crate::core::colormap::{
-    AutoscaleMode, Colormap, ColormapName, DEFAULT_PERCENTILES, Normalization, register_colormap,
-    registered_colormap_cursor_color, registered_colormaps,
+    AutoscaleMode, Colormap, ColormapError, ColormapName, DEFAULT_PERCENTILES, Normalization,
+    register_colormap, registered_colormap_cursor_color, registered_colormaps,
 };
 pub use crate::core::colormap_io::{
     ColormapIoError, decode_colormap, encode_colormap, load_colormap, save_colormap,
@@ -223,6 +223,9 @@ pub use crate::widget::tool_buttons::{
     AspectToolButton, AxisOriginToolButton, AxisScaleToolButton, ProfileToolButton,
     RulerToolButton, ScatterToolChange, ScatterVisualizationToolButton, SymbolToolButton,
     SymbolToolChange,
+};
+pub use crate::widget::toolbars::{
+    CurveToolBar, ImageToolBar, InteractiveModeToolBar, OutputToolBar, ScatterToolBar,
 };
 pub use crate::widget::volume_raycaster::VolumeRaycaster;
 

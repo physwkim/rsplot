@@ -141,8 +141,9 @@ impl ProfileToolButton {
 /// size through separate slots, `_markerChanged` vs `_sizeChanged`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SymbolToolChange {
-    /// The user picked a new marker symbol (silx `_markerChanged`).
-    Symbol(Symbol),
+    /// The user picked a new marker symbol (silx `_markerChanged`); `None` is
+    /// silx's empty "None" symbol.
+    Symbol(Option<Symbol>),
     /// The user changed the marker size (silx `_sizeChanged`).
     Size(f32),
 }
@@ -156,14 +157,14 @@ pub enum SymbolToolChange {
 /// to apply it to its items.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SymbolToolButton {
-    symbol: Symbol,
+    symbol: Option<Symbol>,
     size: f32,
 }
 
 impl Default for SymbolToolButton {
     fn default() -> Self {
         Self {
-            symbol: Symbol::Circle,
+            symbol: Some(Symbol::Circle),
             size: Self::DEFAULT_SIZE,
         }
     }
@@ -186,12 +187,12 @@ impl SymbolToolButton {
     }
 
     /// The selected marker symbol.
-    pub fn symbol(&self) -> Symbol {
+    pub fn symbol(&self) -> Option<Symbol> {
         self.symbol
     }
 
     /// Set the selected marker symbol.
-    pub fn set_symbol(&mut self, symbol: Symbol) {
+    pub fn set_symbol(&mut self, symbol: Option<Symbol>) {
         self.symbol = symbol;
     }
 
@@ -206,7 +207,7 @@ impl SymbolToolButton {
     }
 
     /// Render the dropdown button (silx `SymbolToolButton` `InstantPopup` menu):
-    /// a size slider over the list of supported symbols ([`Symbol::ALL`]).
+    /// a size slider over the list of supported symbols ([`Symbol::MENU`]).
     /// Returns the [`SymbolToolChange`] the user made this frame, else `None`.
     /// GPU/UI — not covered by the tests.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
@@ -224,9 +225,9 @@ impl SymbolToolButton {
             }
             ui.separator();
             // Symbol list (silx `_addSymbolsToMenu`).
-            for symbol in Symbol::ALL {
+            for symbol in Symbol::MENU {
                 if ui
-                    .selectable_label(self.symbol == symbol, symbol.name())
+                    .selectable_label(self.symbol == symbol, Symbol::menu_name(symbol))
                     .clicked()
                 {
                     self.set_symbol(symbol);
@@ -455,8 +456,8 @@ pub enum ScatterToolChange {
     /// Binned-statistic grid is `n × n` and the mode becomes `BinnedStatistic`
     /// (silx `_binningChanged`).
     Bins(usize),
-    /// New marker symbol.
-    Symbol(Symbol),
+    /// New marker symbol; `None` is silx's empty "None" symbol.
+    Symbol(Option<Symbol>),
     /// New marker size.
     Size(f32),
 }
@@ -570,8 +571,8 @@ impl ScatterVisualizationToolButton {
         });
         ui.separator();
         ui.menu_button("Symbol", |ui| {
-            for symbol in Symbol::ALL {
-                if ui.button(symbol.name()).clicked() {
+            for symbol in Symbol::MENU {
+                if ui.button(Symbol::menu_name(symbol)).clicked() {
                     change = Some(ScatterToolChange::Symbol(symbol));
                     ui.close();
                 }
@@ -1058,7 +1059,7 @@ mod tests {
     #[test]
     fn symbol_button_defaults_to_circle_at_silx_size() {
         let b = SymbolToolButton::new();
-        assert_eq!(b.symbol(), Symbol::Circle);
+        assert_eq!(b.symbol(), Some(Symbol::Circle));
         assert_eq!(b.size(), 6.0);
     }
 
@@ -1076,8 +1077,11 @@ mod tests {
     #[test]
     fn symbol_set_symbol_updates_selection() {
         let mut b = SymbolToolButton::new();
-        b.set_symbol(Symbol::Diamond);
-        assert_eq!(b.symbol(), Symbol::Diamond);
+        b.set_symbol(Some(Symbol::Diamond));
+        assert_eq!(b.symbol(), Some(Symbol::Diamond));
+        // silx "None" entry: the empty symbol.
+        b.set_symbol(None);
+        assert_eq!(b.symbol(), None);
     }
 
     #[test]
