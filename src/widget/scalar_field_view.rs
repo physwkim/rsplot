@@ -274,6 +274,20 @@ impl ScalarFieldView {
         self.field().transform().translation()
     }
 
+    /// Set the scale applied to the whole scene including the axes (silx
+    /// `ScalarFieldView.setOuterScale`, `ScalarFieldView.py:1215-1225`),
+    /// useful when axis lengths in data space differ a lot. Always followed
+    /// by `centerScene`, as in silx.
+    pub fn set_outer_scale(&mut self, render_state: &RenderState, sx: f32, sy: f32, sz: f32) {
+        self.field_mut().transform_mut().set_outer_scale(sx, sy, sz);
+        self.transform_changed(render_state);
+    }
+
+    /// The scale set by [`set_outer_scale`](Self::set_outer_scale).
+    pub fn outer_scale(&self) -> Vec3 {
+        self.field().transform().outer_scale()
+    }
+
     /// Shared tail of the transform setters: the scene bounds follow the
     /// transformed volume box with the viewpoint reset (silx `centerScene`),
     /// and the geometry is re-baked through the new transform.
@@ -425,5 +439,32 @@ impl ScalarFieldView {
         }
         self.field_mut().cut_plane_mut().set_point(point);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_wgpu::RendererOptions;
+
+    fn view_with_ramp(id: Scene3dId) -> (RenderState, ScalarFieldView) {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            RendererOptions::default(),
+        );
+        let mut view = ScalarFieldView::new(&rs, id);
+        let data: Vec<f32> = (0..5 * 5 * 5).map(|i| i as f32).collect();
+        assert!(view.set_data(&rs, &data, 5, 5, 5));
+        (rs, view)
+    }
+
+    #[test]
+    fn outer_scale_scales_the_scene_bounds_and_reframes() {
+        let (rs, mut view) = view_with_ramp(80);
+        assert_eq!(view.outer_scale(), Vec3::new(1.0, 1.0, 1.0));
+        view.set_outer_scale(&rs, 2.0, 1.0, 0.5);
+        assert_eq!(view.outer_scale(), Vec3::new(2.0, 1.0, 0.5));
+        let (lo, hi) = view.field().bounds().expect("bounds");
+        assert_eq!((lo, hi), (Vec3::ZERO, Vec3::new(10.0, 5.0, 2.5)));
     }
 }
