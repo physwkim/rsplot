@@ -172,6 +172,15 @@ pub enum BandLines {
     },
 }
 
+/// Why [`Roi::set_range`] refused.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RoiRangeError {
+    /// `vmin > vmax`.
+    Inverted { vmin: f64, vmax: f64 },
+    /// The ROI is not a range.
+    NotARange,
+}
+
 impl Roi {
     /// The screen rectangle this ROI draws into. Bands span the data area on
     /// their free axis.
@@ -1010,6 +1019,22 @@ impl Roi {
             let major_angle = orientation + std::f64::consts::FRAC_PI_2;
             Some((radii.1, radii.0, major_angle.rem_euclid(turn)))
         }
+    }
+
+    /// silx `HorizontalRangeROI.setRange`: set the range of an X ([`Roi::VRange`])
+    /// or Y ([`Roi::HRange`]) range, refusing `vmin > vmax` (silx raises
+    /// `ValueError`) and leaving the ROI unchanged.
+    pub fn set_range(&mut self, vmin: f64, vmax: f64) -> Result<(), RoiRangeError> {
+        let slot = match self {
+            Roi::VRange { x } => x,
+            Roi::HRange { y } => y,
+            _ => return Err(RoiRangeError::NotARange),
+        };
+        if vmin > vmax {
+            return Err(RoiRangeError::Inverted { vmin, vmax });
+        }
+        *slot = (vmin, vmax);
+        Ok(())
     }
 
     /// silx `EllipseROI.setMajorRadius`: the radius of whichever axis is
@@ -3691,5 +3716,32 @@ mod tests {
         let (major, minor, angle) = e.ellipse_major_minor().unwrap();
         assert_eq!((major, minor), (4.0, 2.0));
         assert!((angle - FRAC_PI_2).abs() < 1e-12, "{angle}");
+    }
+
+    #[test]
+    fn set_range_rejects_an_inverted_range_and_keeps_the_old_one() {
+        let mut x = Roi::VRange { x: (0.0, 2.0) };
+        assert_eq!(
+            x.set_range(3.0, 1.0),
+            Err(RoiRangeError::Inverted {
+                vmin: 3.0,
+                vmax: 1.0
+            })
+        );
+        assert_eq!(x, Roi::VRange { x: (0.0, 2.0) });
+        assert_eq!(x.set_range(1.0, 3.0), Ok(()));
+        assert_eq!(x, Roi::VRange { x: (1.0, 3.0) });
+        // An empty range is allowed (silx only rejects vmin > vmax).
+        assert_eq!(x.set_range(2.0, 2.0), Ok(()));
+
+        let mut y = Roi::HRange { y: (0.0, 1.0) };
+        assert_eq!(y.set_range(-1.0, 5.0), Ok(()));
+        assert_eq!(y, Roi::HRange { y: (-1.0, 5.0) });
+
+        let mut not_a_range = Roi::HLine { y: 1.0 };
+        assert_eq!(
+            not_a_range.set_range(0.0, 1.0),
+            Err(RoiRangeError::NotARange)
+        );
     }
 }
