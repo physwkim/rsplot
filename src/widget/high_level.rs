@@ -14854,6 +14854,12 @@ impl ScatterView {
         }
     }
 
+    /// The plot item displaying the scatter, or `None` while no data is set
+    /// (silx `getScatterItem`, which creates an empty scatter instead).
+    pub fn scatter_item(&self) -> Option<ItemHandle> {
+        self.scatter_handle
+    }
+
     /// Whether the side colorbar column is shown (silx `ColorBarAction`).
     pub fn show_colorbar(&self) -> bool {
         self.show_colorbar

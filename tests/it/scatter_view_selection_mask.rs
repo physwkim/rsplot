@@ -35,3 +35,15 @@ fn scatter_with_points_rejects_a_mismatched_mask() {
     assert_eq!(v.selection_mask(), &[0, 0]);
     assert_eq!(v.set_selection_mask(&[0, 1]).unwrap(), 2);
 }
+
+#[test]
+fn scatter_item_is_the_displayed_scatter() {
+    let mut v = view();
+    assert_eq!(v.scatter_item(), None);
+    v.set_data(&[0.0], &[0.0], &[1.0], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let item = v.scatter_item().expect("scatter after set_data");
+    assert_eq!(v.item_legend(item), Some("scatter"));
+    v.clear_data();
+    assert_eq!(v.scatter_item(), None);
+}
