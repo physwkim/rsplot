@@ -132,6 +132,7 @@ mod scene_window_output;
 mod scene_window_render;
 mod select_draw_mode;
 mod shape_fill_hatch_render;
+mod shape_overlay_flag;
 mod stack_profile_window;
 mod stack_view_data;
 mod stack_view_frame_spin;

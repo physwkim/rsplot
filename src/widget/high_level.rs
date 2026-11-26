@@ -2662,7 +2662,7 @@ fn shape_spec_from_data(shape: &Shape) -> ShapeSpec<'_> {
         kind: shape.kind,
         color: shape.color,
         fill: shape.fill,
-        overlay: false,
+        overlay: shape.is_overlay,
         line_style: shape.line_style.clone(),
         line_width: shape.line_width,
         gap_color: shape.gap_color,

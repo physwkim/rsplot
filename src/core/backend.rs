@@ -205,7 +205,8 @@ pub struct ShapeSpec<'a> {
     pub kind: ShapeKind,
     pub color: Color32,
     pub fill: bool,
-    /// Preserved from silx. rsplot currently draws shapes in one overlay pass.
+    /// The layer the shape is drawn in: after the frame when `true`, with the
+    /// base items (z/insertion order) when `false` (silx `addShape(overlay=)`).
     pub overlay: bool,
     pub line_style: LineStyle,
     pub line_width: f32,

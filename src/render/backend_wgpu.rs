@@ -1050,7 +1050,6 @@ fn triangles_from_spec(spec: TriangleSpec<'_>) -> Triangles {
 }
 
 fn shape_from_spec(spec: ShapeSpec<'_>) -> Shape {
-    let _overlay = spec.overlay;
     let shape = match spec.kind {
         ShapeKind::Polygon => Shape::polygon(spec.x.to_vec(), spec.y.to_vec()),
         ShapeKind::Rectangle => {
@@ -1068,7 +1067,8 @@ fn shape_from_spec(spec: ShapeSpec<'_>) -> Shape {
         .with_color(spec.color)
         .with_fill(spec.fill)
         .with_line_style(spec.line_style)
-        .with_line_width(spec.line_width);
+        .with_line_width(spec.line_width)
+        .with_overlay(spec.overlay);
     if let Some(gap_color) = spec.gap_color {
         shape = shape.with_gap_color(gap_color);
     }
