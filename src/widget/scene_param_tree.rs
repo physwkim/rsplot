@@ -160,14 +160,64 @@ fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     };
     let (p, n) = (cp.plane().point(), cp.plane().normal());
     let stroke = cp.stroke_visible();
+    let mut equation = cp.plane().parameters();
+    let equation_before = equation;
+    let named = plane_name(&cp.plane().normal());
+    let mut chosen = named;
+    ComboBox::from_label("Plane")
+        .selected_text(named)
+        .show_ui(ui, |ui| {
+            for name in PLANE_NAMES {
+                ui.selectable_value(&mut chosen, name, name);
+            }
+        });
+    ui.horizontal(|ui| {
+        ui.label("Equation");
+        for c in &mut equation {
+            ui.add(DragValue::new(c).speed(0.01));
+        }
+    });
+    ui.label(equation_text(&equation_before));
     let (mut point, mut normal, mut outline) = ([p.x, p.y, p.z], [n.x, n.y, n.z], stroke);
     let point_changed = vec3_row(ui, "Point", &mut point);
     let normal_changed = vec3_row(ui, "Normal", &mut normal);
     ui.checkbox(&mut outline, "Outline");
+    let equation_changed = equation != equation_before;
+    if chosen != named
+        && let Some(n) = PLANE_NORMALS.iter().find(|(name, _)| *name == chosen)
+    {
+        let cp = tree.item_mut::<ClipPlane>(id).expect("clip plane");
+        cp.set_normal(Vec3::new(n.1[0], n.1[1], n.1[2]));
+    }
+    if equation_changed {
+        let cp = tree.item_mut::<ClipPlane>(id).expect("clip plane");
+        cp.set_parameters(equation);
+    }
     if point_changed || normal_changed || outline != stroke {
         let cp = tree.item_mut::<ClipPlane>(id).expect("clip plane");
         cp.set_point(Vec3::new(point[0], point[1], point[2]));
         cp.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
         cp.set_stroke_visible(outline);
     }
+}
+
+/// silx `PlaneRow._PLANES`: the named axis-aligned planes ("-" is any other).
+const PLANE_NAMES: [&str; 4] = ["Plane 0", "Plane 1", "Plane 2", "-"];
+const PLANE_NORMALS: [(&str, [f32; 3]); 3] = [
+    ("Plane 0", [1.0, 0.0, 0.0]),
+    ("Plane 1", [0.0, 1.0, 0.0]),
+    ("Plane 2", [0.0, 0.0, 1.0]),
+];
+
+fn plane_name(normal: &Vec3) -> &'static str {
+    let n = [normal.x, normal.y, normal.z];
+    PLANE_NORMALS
+        .iter()
+        .find(|(_, axis)| *axis == n)
+        .map_or("-", |(name, _)| name)
+}
+
+/// silx `PlaneEquationRow.data`: `{a:g}x {b:+g}y {c:+g}z {d:+g} = 0`.
+fn equation_text(p: &[f32; 4]) -> String {
+    format!("{}x {:+}y {:+}z {:+} = 0", p[0], p[1], p[2], p[3])
 }

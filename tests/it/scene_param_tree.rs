@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::{By, Queryable};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use rsplot::egui::accesskit::Role;
 use rsplot::{ClipPlane, ItemId, Scatter3D, SceneTree, Vec3, scene_param_tree};
 
@@ -90,4 +90,36 @@ fn clip_plane_rows_edit_the_plane() {
     h.get_by_label("Outline").click();
     h.run();
     assert!(!tree.borrow().item::<ClipPlane>(c).unwrap().stroke_visible());
+}
+
+#[test]
+fn clip_plane_shows_silx_plane_and_equation_rows() {
+    let mut t = SceneTree::new();
+    t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (_tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Equation");
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Plane");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("Plane 2"));
+    h.get_by_label("0x +0y +1z -0.5 = 0");
+}
+
+#[test]
+fn choosing_a_named_plane_sets_the_normal() {
+    let mut t = SceneTree::new();
+    let c = t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Plane").click();
+    h.run();
+    h.get_by_label("Plane 0").click();
+    h.run();
+    let n = tree.borrow().item::<ClipPlane>(c).unwrap().plane().normal();
+    assert_eq!(n, Vec3::new(1.0, 0.0, 0.0));
 }

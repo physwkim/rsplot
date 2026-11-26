@@ -5727,6 +5727,12 @@ impl ClipPlane {
         self.plane.set_normal(normal);
     }
 
+    /// Set the plane equation `a·x + b·y + c·z + d = 0`, normalised (silx
+    /// `PlaneMixIn.setParameters`).
+    pub fn set_parameters(&mut self, parameters: [f32; 4]) {
+        self.plane.set_parameters(parameters);
+    }
+
     /// Whether the plane outline is drawn (silx `setStrokeVisible`).
     pub fn set_stroke_visible(&mut self, visible: bool) {
         self.stroke_visible = visible;

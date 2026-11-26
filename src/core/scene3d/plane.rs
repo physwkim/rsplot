@@ -103,6 +103,18 @@ impl Plane {
         [n.x, n.y, n.z, -n.dot(self.point)]
     }
 
+    /// Set the plane from equation parameters `[a, b, c, d]` (silx
+    /// `Plane.parameters` setter): all four are divided by `‖(a, b, c)‖` when
+    /// non-zero, the normal is `(a, b, c)` and the point is `-d·normal`.
+    pub fn set_parameters(&mut self, parameters: [f32; 4]) {
+        let [a, b, c, d] = parameters;
+        let norm = Vec3::new(a, b, c).length();
+        let k = if norm != 0.0 { 1.0 / norm } else { 1.0 };
+        let normal = Vec3::new(a * k, b * k, c * k);
+        self.normal = normal;
+        self.point = normal * (-d * k);
+    }
+
     /// `true` when a plane is defined (`‖normal‖ ≠ 0`). silx `Plane.isPlane`.
     pub fn is_plane(&self) -> bool {
         self.normal.x != 0.0 || self.normal.y != 0.0 || self.normal.z != 0.0
@@ -219,6 +231,15 @@ pub fn box_plane_intersect(bounds: (Vec3, Vec3), plane_norm: Vec3, plane_pt: Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_parameters_normalizes_like_silx() {
+        let mut p = Plane::default();
+        p.set_parameters([0.0, 0.0, 2.0, -3.0]); // 2z - 3 = 0
+        assert_eq!(p.normal(), Vec3::new(0.0, 0.0, 1.0));
+        assert_eq!(p.point(), Vec3::new(0.0, 0.0, 1.5));
+        assert_eq!(p.parameters(), [0.0, 0.0, 1.0, -1.5]);
+    }
 
     fn approx(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-5
