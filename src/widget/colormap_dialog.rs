@@ -2,6 +2,33 @@ use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization
 use crate::core::histogram::compute_histogram;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
 
+/// What the histogram area shows (silx `ColormapDialog.DisplayMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// One bar over the data range.
+    #[default]
+    Range,
+    /// The distribution of the data.
+    Histogram,
+}
+
+impl DisplayMode {
+    /// The silx value (`"range"` / `"histogram"`).
+    pub fn name(self) -> &'static str {
+        match self {
+            DisplayMode::Range => "range",
+            DisplayMode::Histogram => "histogram",
+        }
+    }
+
+    /// Inverse of [`Self::name`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        [DisplayMode::Range, DisplayMode::Histogram]
+            .into_iter()
+            .find(|m| m.name() == name)
+    }
+}
+
 /// A widget for interactively configuring the colormap of a Plot2D.
 pub struct ColormapDialog {
     pub name: ColormapName,
@@ -52,6 +79,7 @@ pub struct ColormapDialog {
     /// Data set with [`Self::set_data`]; it replaces the plot's active image as
     /// the source of the histogram and of the autoscale (silx `setData`).
     data: Option<Vec<f64>>,
+    display_mode: DisplayMode,
     /// `[minimum, min_positive, maximum]` set with [`Self::set_data_range`]
     /// (silx `setDataRange`); it replaces the range computed from the data.
     data_range: Option<[f64; 3]>,
@@ -156,6 +184,7 @@ impl Default for ColormapDialog {
             no_real_data: false,
             histogram_norm: None,
             data: None,
+            display_mode: DisplayMode::default(),
             data_range: None,
             was_open: false,
             win: crate::widget::detached::DetachedWindow::new(
@@ -319,6 +348,34 @@ impl ColormapDialog {
         self.data = data;
         self.data_range = None;
         self.clear_histogram();
+    }
+
+    /// Show the data range or its histogram (silx `setDisplayMode`).
+    pub fn set_display_mode(&mut self, mode: DisplayMode) {
+        self.display_mode = mode;
+    }
+
+    /// The current display mode (silx `getDisplayMode`).
+    pub fn display_mode(&self) -> DisplayMode {
+        self.display_mode
+    }
+
+    /// The bins the histogram area draws: the histogram, or in
+    /// [`DisplayMode::Range`] one bin over the normalized data range (silx
+    /// `_updateDisplayMode`: `addHistogram([1], [xmin, xmax])`).
+    fn displayed_bins(&self) -> Option<(Vec<u64>, Vec<f64>)> {
+        let (counts, edges) = self.histogram.as_ref()?;
+        if self.display_mode == DisplayMode::Histogram {
+            return Some((counts.clone(), edges.clone()));
+        }
+        let (lo, hi) = match self.data_range {
+            Some(r) => range_for_norm(r, self.normalization)?,
+            None => {
+                let first = first_valid_bin(edges, counts.len(), self.normalization)?;
+                (edges[first], *edges.last()?)
+            }
+        };
+        Some((vec![1], vec![lo, hi]))
     }
 
     /// The data set with [`Self::set_data`].
@@ -614,6 +671,14 @@ impl ColormapDialog {
                 // available (user-set or auto-derived from the active image).
                 if self.histogram.is_some() {
                     ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.display_mode, DisplayMode::Range, "Range");
+                        ui.selectable_value(
+                            &mut self.display_mode,
+                            DisplayMode::Histogram,
+                            "Histogram",
+                        );
+                    });
                     changed |= self.draw_histogram_panel(ui);
                 }
 
@@ -801,7 +866,7 @@ impl ColormapDialog {
     /// `histogram / nanmax(histogram)`.
     fn draw_histogram_panel(&mut self, ui: &mut egui::Ui) -> bool {
         let (vmin, vmax) = (self.vmin, self.vmax);
-        let Some((counts, edges)) = &self.histogram else {
+        let Some((counts, edges)) = self.displayed_bins() else {
             return false;
         };
         if counts.is_empty() || edges.len() != counts.len() + 1 {
@@ -811,7 +876,7 @@ impl ColormapDialog {
         // current normalization before displaying (a user-set histogram can
         // carry log/sqrt-invalid bins; the auto-computed one is already
         // range-clipped, so its first valid bin is 0).
-        let Some(first) = first_valid_bin(edges, counts.len(), self.normalization) else {
+        let Some(first) = first_valid_bin(&edges, counts.len(), self.normalization) else {
             return false; // every bin invalid: nothing to display (silx (None, None))
         };
         let (counts, edges) = (&counts[first..], &edges[first..]);
@@ -1352,6 +1417,29 @@ mod tests {
 
         dialog.set_data(None);
         assert!(dialog.data().is_none() && dialog.data_range().is_none());
+    }
+
+    #[test]
+    fn display_mode_selects_one_range_bar_or_the_histogram() {
+        let mut dialog = ColormapDialog::new();
+        dialog.set_histogram(vec![3, 5], vec![1.0, 2.0, 4.0]);
+        assert_eq!(dialog.display_mode(), DisplayMode::Range);
+        assert_eq!(dialog.displayed_bins(), Some((vec![1], vec![1.0, 4.0])));
+
+        dialog.set_display_mode(DisplayMode::Histogram);
+        assert_eq!(
+            dialog.displayed_bins(),
+            Some((vec![3, 5], vec![1.0, 2.0, 4.0]))
+        );
+
+        dialog.set_display_mode(DisplayMode::Range);
+        dialog.set_data_range(Some([0.0, 0.5, 9.0]));
+        dialog.set_histogram(vec![3, 5], vec![1.0, 2.0, 4.0]);
+        assert_eq!(dialog.displayed_bins(), Some((vec![1], vec![0.0, 9.0])));
+        assert_eq!(
+            DisplayMode::from_name("histogram"),
+            Some(DisplayMode::Histogram)
+        );
     }
 
     // ── R2-24: normalization-dependent histogram range & validity ────────────
