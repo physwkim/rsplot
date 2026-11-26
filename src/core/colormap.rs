@@ -148,6 +148,8 @@ pub enum ColormapError {
     InvalidGamma,
     /// No usable colormap name was given.
     NoColormap,
+    /// The name is neither built in nor registered (silx `ValueError`).
+    UnknownName,
 }
 
 /// A named colormap in the built-in catalog. The perceptual maps are backed by
@@ -806,6 +808,41 @@ pub fn set_preferred_colormaps(names: &[&str]) -> Result<(), ColormapError> {
     Ok(())
 }
 
+/// silx `Colormap.getSupportedColormaps`: silx's registered LUT names in its
+/// order, then every other built-in and custom name sorted.
+pub fn supported_colormaps() -> Vec<String> {
+    const FIRST: [&str; 13] = [
+        "gray",
+        "reversed gray",
+        "red",
+        "green",
+        "blue",
+        "viridis",
+        "cividis",
+        "magma",
+        "inferno",
+        "plasma",
+        "temperature",
+        "twilight",
+        "twilight_shifted",
+    ];
+    let mut rest: Vec<String> = SILX_NAMES
+        .iter()
+        .map(|(n, _)| (*n).to_owned())
+        .chain(registered_colormaps())
+        .filter(|n| !FIRST.contains(&n.as_str()))
+        .collect();
+    rest.sort();
+    rest.dedup();
+    FIRST.iter().map(|n| (*n).to_owned()).chain(rest).collect()
+}
+
+/// silx `cursorColorForColormap`: the overlay colour for a colormap name,
+/// black for a name silx has no entry for.
+pub fn cursor_color_for_colormap(name: &str) -> [u8; 4] {
+    Colormap::from_name(name, 0.0, 1.0).map_or(DEFAULT_CURSOR_COLOR, |c| c.cursor_color)
+}
+
 /// The names of all currently registered custom colormaps, in sorted order
 /// (silx `get_registered_colormaps`).
 pub fn registered_colormaps() -> Vec<String> {
@@ -1122,6 +1159,27 @@ impl Colormap {
             }
             None => false,
         }
+    }
+
+    /// silx `Colormap.setName` by string: any built-in, `"reversed <name>"` or
+    /// registered name. Keeps the range, normalization and every other
+    /// setting; refused when not editable or the name is unknown.
+    pub fn set_colormap_name(&mut self, name: &str) -> Result<(), ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        let named = Colormap::from_name(name, 0.0, 1.0).ok_or(ColormapError::UnknownName)?;
+        self.lut = named.lut;
+        self.cursor_color = named.cursor_color;
+        Ok(())
+    }
+
+    /// silx `Colormap.getVRange`: the bounds, `None` for an autoscale bound.
+    pub fn vrange(&self) -> (Option<f64>, Option<f64>) {
+        (
+            (!self.vmin_auto).then_some(self.vmin),
+            (!self.vmax_auto).then_some(self.vmax),
+        )
     }
 
     /// silx `Colormap.getName`: the catalog or registered name whose LUT this
@@ -2090,6 +2148,55 @@ mod tests {
         dst.editable = false;
         assert_eq!(
             dst.restore_state(&src.save_state()),
+            Err(ColormapError::NotEditable)
+        );
+    }
+
+    #[test]
+    fn colormap_name_api_follows_silx() {
+        // silx Colormap.getSupportedColormaps / cursorColorForColormap /
+        // setName / getVRange (ref23 listing).
+        let all = supported_colormaps();
+        assert_eq!(
+            &all[..13],
+            [
+                "gray",
+                "reversed gray",
+                "red",
+                "green",
+                "blue",
+                "viridis",
+                "cividis",
+                "magma",
+                "inferno",
+                "plasma",
+                "temperature",
+                "twilight",
+                "twilight_shifted"
+            ]
+        );
+        assert!(all.contains(&"jet".to_owned()));
+        assert_eq!(cursor_color_for_colormap("blue"), [255, 255, 0, 255]);
+        assert_eq!(
+            cursor_color_for_colormap("reversed gray"),
+            [255, 102, 255, 255]
+        );
+        assert_eq!(cursor_color_for_colormap("nonexistent"), [0, 0, 0, 255]);
+        let mut cm = Colormap::autoscale(ColormapName::Gray);
+        cm.set_vmax(Some(4.0)).unwrap();
+        assert_eq!(cm.vrange(), (None, Some(4.0)));
+        cm.set_colormap_name("reversed viridis").unwrap();
+        assert_eq!(cm.name().as_deref(), Some("reversed viridis"));
+        cm.set_colormap_name("magma").unwrap();
+        assert_eq!(cm.name().as_deref(), Some("magma"));
+        assert_eq!(cm.vrange(), (None, Some(4.0)));
+        assert_eq!(
+            cm.set_colormap_name("nope"),
+            Err(ColormapError::UnknownName)
+        );
+        cm.editable = false;
+        assert_eq!(
+            cm.set_colormap_name("gray"),
             Err(ColormapError::NotEditable)
         );
     }
