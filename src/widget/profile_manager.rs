@@ -593,8 +593,8 @@ impl ProfileRoi {
                     (x1, y1),
                     self.params.n_points,
                 );
-                if sampled.values.iter().all(Option::is_none) {
-                    return None; // Profile outside the convex hull.
+                if !sampled.values.iter().flatten().any(|v| v.is_finite()) {
+                    return None; // silx: no finite value (outside the hull, or NaN values).
                 }
                 let (coords, _, axis) = sampled.dominant_axis_curve();
                 let x_label = match axis {
@@ -1999,6 +1999,16 @@ mod tests {
     fn scatter_profile_outside_the_hull_is_none() {
         let sc = scatter();
         let r = sroi(ScatterHLine, ProfileGeometry::Position(100.0), 7);
+        assert_eq!(r.compute_scatter(&sc, &labels(), &plot_limits()), None);
+    }
+
+    #[test]
+    fn scatter_profile_with_no_finite_value_is_none() {
+        // silx `_computeProfile`: `not numpy.any(numpy.isfinite(values))`
+        // covers NaN values inside the hull, not only samples outside it.
+        let mut sc = scatter();
+        sc.values = vec![f64::NAN; sc.x.len()].into();
+        let r = sroi(ScatterHLine, ProfileGeometry::Position(4.0), 7);
         assert_eq!(r.compute_scatter(&sc, &labels(), &plot_limits()), None);
     }
 
