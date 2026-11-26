@@ -85,6 +85,7 @@ mod reset_zoom_defaults;
 mod roi_band_unbounded_render;
 mod roi_color_stamp;
 mod roi_events;
+mod roi_insert_at;
 mod roi_limits;
 mod roi_line_width_render;
 mod roi_manager_render;

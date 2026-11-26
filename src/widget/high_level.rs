@@ -9401,8 +9401,24 @@ impl PlotWidget {
     }
 
     pub fn add_roi(&mut self, roi: Roi) -> usize {
-        self.backend.plot_mut().add_roi(ManagedRoi::new(roi));
-        let index = self.backend.plot().rois.len() - 1;
+        self.add_roi_at(usize::MAX, roi)
+    }
+
+    /// [`Self::add_roi`] at position `index` (silx `addRoi(index=)`); an index
+    /// past the end appends. ROIs from `index` on move up one place, and the
+    /// ruler line and current ROI keep pointing at the same ROIs.
+    pub fn add_roi_at(&mut self, index: usize, roi: Roi) -> usize {
+        self.add_managed_roi_at(index, ManagedRoi::new(roi))
+    }
+
+    /// [`Self::add_managed_roi`] at position `index`; see [`Self::add_roi_at`].
+    pub fn add_managed_roi_at(&mut self, index: usize, managed: ManagedRoi) -> usize {
+        let index = self.backend.plot_mut().insert_roi(index, managed);
+        if let Some(r) = self.ruler_roi.as_mut()
+            && *r >= index
+        {
+            *r += 1;
+        }
         self.events.push(PlotEvent::RoiAdded { index });
         index
     }
@@ -9451,10 +9467,7 @@ impl PlotWidget {
     /// styled/named ROI in one call; [`Self::add_roi`] adds bare geometry with
     /// default appearance.
     pub fn add_managed_roi(&mut self, managed: ManagedRoi) -> usize {
-        self.backend.plot_mut().add_roi(managed);
-        let index = self.backend.plot().rois.len() - 1;
-        self.events.push(PlotEvent::RoiAdded { index });
-        index
+        self.add_managed_roi_at(usize::MAX, managed)
     }
 
     /// Whether the ruler measurement tool is armed (silx

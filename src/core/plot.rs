@@ -728,6 +728,10 @@ impl<T> StackList<T> {
         self.0.push(item);
     }
 
+    fn insert(&mut self, index: usize, item: T) {
+        self.0.insert(index, item);
+    }
+
     /// Remove and return the item at `index`, shifting later items down.
     pub fn remove(&mut self, index: usize) -> T {
         self.0.remove(index)
@@ -1162,11 +1166,24 @@ impl Plot {
     /// Returns its index in [`Self::rois`]. An ROI without its own colour takes
     /// the current [`Self::roi_color`] now (silx `addRoi`), so a later change
     /// of the manager colour leaves it alone.
-    pub fn add_roi(&mut self, mut roi: ManagedRoi) -> usize {
+    pub fn add_roi(&mut self, roi: ManagedRoi) -> usize {
+        self.insert_roi(self.rois.len(), roi)
+    }
+
+    /// [`Self::add_roi`] at position `index` (silx `addRoi(index=)`); an index
+    /// past the end appends. The current ROI keeps pointing at the same ROI.
+    /// Returns the position the ROI took.
+    pub fn insert_roi(&mut self, index: usize, mut roi: ManagedRoi) -> usize {
+        let index = index.min(self.rois.len());
         roi.seq = self.next_draw_seq();
         roi.color.get_or_insert(self.roi_color);
-        self.rois.push(roi);
-        self.rois.len() - 1
+        self.rois.insert(index, roi);
+        if let Some(c) = self.current_roi.as_mut()
+            && *c >= index
+        {
+            *c += 1;
+        }
+        index
     }
 
     /// The base layer's items back to front (silx `_renderItems(overlay=False)`):
