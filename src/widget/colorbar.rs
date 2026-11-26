@@ -598,7 +598,7 @@ impl TickFormat {
         match self {
             TickFormat::Standard(nfrac) => format!("{v:.nfrac$}"),
             // silx `{0:.0e}` -> mantissa with no decimals plus exponent.
-            TickFormat::Scientific => format!("{v:.0e}"),
+            TickFormat::Scientific => python_exp(v, 0),
         }
     }
 }
@@ -769,6 +769,23 @@ fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
     out
 }
 
+/// Python `"%.{prec}e"` / `"{:.{prec}e}"`: the exponent carries a sign and at
+/// least two digits (Rust prints `1e4`, Python `1e+04`).
+fn python_exp(v: f64, prec: usize) -> String {
+    if v.is_nan() {
+        return "nan".to_owned();
+    }
+    let s = format!("{v:.prec$e}");
+    let Some((mantissa, exp)) = s.split_once('e') else {
+        return s;
+    };
+    let (sign, digits) = match exp.strip_prefix('-') {
+        Some(d) => ('-', d),
+        None => ('+', exp),
+    };
+    format!("{mantissa}e{sign}{digits:0>2}")
+}
+
 /// silx `ColorScaleBar._updateMinMax` end-label format: `%.7g` when the value is
 /// 0 or `0 <= log10(abs(v)) < 7`, else `%.2e`. Shared with
 /// [`crate::widget::histogram_colorbar`] for its end/handle value labels.
@@ -786,7 +803,7 @@ pub(crate) fn format_end_label(v: f64) -> String {
     if (0.0..7.0).contains(&log) {
         crate::widget::stats_widget::format_significant(v, 7)
     } else {
-        format!("{v:.2e}")
+        python_exp(v, 2)
     }
 }
 
@@ -971,7 +988,9 @@ mod tests {
     fn tick_format_renders_each_style() {
         assert_eq!(TickFormat::Standard(2).format(1.5), "1.50");
         assert_eq!(TickFormat::Standard(0).format(3.0), "3");
-        assert_eq!(TickFormat::Scientific.format(12345.0), "1e4");
+        assert_eq!(TickFormat::Scientific.format(12345.0), "1e+04");
+        assert_eq!(TickFormat::Scientific.format(0.0), "0e+00");
+        assert_eq!(TickFormat::Scientific.format(0.002), "2e-03");
     }
 
     // --- end-label format ------------------------------------------------
@@ -989,11 +1008,11 @@ mod tests {
     #[test]
     fn end_label_uses_scientific_for_large_and_small() {
         // log10(abs) >= 7 -> %.2e.
-        assert_eq!(format_end_label(1.0e8), "1.00e8");
+        assert_eq!(format_end_label(1.0e8), "1.00e+08");
         // log10(abs) < 0 -> %.2e (negative log10).
-        assert_eq!(format_end_label(0.5), "5.00e-1");
+        assert_eq!(format_end_label(0.5), "5.00e-01");
         // Negative large magnitude.
-        assert_eq!(format_end_label(-2.0e9), "-2.00e9");
+        assert_eq!(format_end_label(-2.0e9), "-2.00e+09");
     }
 
     #[test]
@@ -1003,7 +1022,7 @@ mod tests {
         assert_eq!(format_end_label(1.0), "1");
         assert_eq!(format_end_label(1234.5), "1234.5");
         // log10(0.001) = -3 is below the gate -> the `%.2e` branch.
-        assert_eq!(format_end_label(0.001), "1.00e-3");
+        assert_eq!(format_end_label(0.001), "1.00e-03");
         // R2-25: 9999999.9 is inside the `< 7` gate (log10 ≈ 6.9999999) but
         // its `%.7g` rounds up across the decade to 1e7 -> silx `"%.7g"` gives
         // "1e+07", not "10000000" (the pre-rounding-exponent bug).
