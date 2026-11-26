@@ -67,3 +67,13 @@ fn item_info_is_stored_per_item() {
     plot.remove(h);
     assert!(!plot.set_item_info(h, None));
 }
+
+#[test]
+fn set_position_moves_a_marker_that_is_not_draggable() {
+    // silx `MarkerBase.setPosition` is unconditional; `isDraggable` only gates
+    // the user's drag in the interaction.
+    let (mut plot, h) = plot_with_marker();
+    assert_eq!(plot.is_item_draggable(h), Some(false));
+    plot.set_marker_position(h, 5.0, 9.0);
+    assert_eq!(plot.marker_position(h), Some((5.0, 9.0)));
+}

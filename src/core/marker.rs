@@ -386,6 +386,31 @@ impl Marker {
         }
     }
 
+    /// X position in data coordinates (silx `getXPosition`); `None` for a
+    /// horizontal-line marker.
+    pub fn x_position(&self) -> Option<f64> {
+        match self.kind {
+            MarkerKind::Point { x, .. } | MarkerKind::VLine { x } => Some(x),
+            MarkerKind::HLine { .. } => None,
+        }
+    }
+
+    /// Y position in data coordinates (silx `getYPosition`); `None` for a
+    /// vertical-line marker.
+    pub fn y_position(&self) -> Option<f64> {
+        match self.kind {
+            MarkerKind::Point { y, .. } | MarkerKind::HLine { y } => Some(y),
+            MarkerKind::VLine { .. } => None,
+        }
+    }
+
+    /// Move the marker to data `(x, y)` through its [`constraint`](Self::constraint)
+    /// (silx `MarkerBase.setPosition`). A line marker takes only its own coordinate.
+    pub fn set_position(&mut self, x: f64, y: f64) {
+        let from = self.position();
+        self.drag(from, (x, y));
+    }
+
     /// Whether the cursor (screen pixels) hits this marker under `transform`,
     /// mirroring silx's per-kind marker pick test (`backends/BackendBase.py`
     /// `pickItems`). The geometry is projected to pixels and compared against the
@@ -436,8 +461,9 @@ impl Marker {
     /// - [`MarkerKind::VLine`] takes only the filtered X (silx `XMarker.setPosition`).
     /// - [`MarkerKind::HLine`] takes only the filtered Y (silx `YMarker.setPosition`).
     ///
-    /// This is a no-op when [`is_draggable`](Marker::is_draggable) is `false`,
-    /// matching silx, which moves the item on drag only if `isDraggable()`.
+    /// Moves the marker whether or not it [`is_draggable`](Marker::is_draggable):
+    /// silx `drag` is `setPosition`, and only the interaction checks
+    /// `isDraggable()` before it starts a drag.
     pub fn drag(&mut self, from: (f64, f64), to: (f64, f64)) {
         let constraint = self.constraint;
         self.drag_with(to, |x, y| apply_constraint(constraint, from, (x, y)));
@@ -458,15 +484,11 @@ impl Marker {
     /// state, not drawn geometry. The serializable presets live on the marker as
     /// [`MarkerConstraint`] and route here via [`drag`](Marker::drag).
     ///
-    /// As with [`drag`](Marker::drag), this is a no-op when
-    /// [`is_draggable`](Marker::is_draggable) is `false`, and only the
+    /// As with [`drag`](Marker::drag), only the
     /// coordinate(s) relevant to the marker kind are updated: a point takes both
     /// filtered coordinates, a vertical line only the filtered X, a horizontal
     /// line only the filtered Y.
     pub fn drag_with(&mut self, to: (f64, f64), constraint: impl Fn(f64, f64) -> (f64, f64)) {
-        if !self.is_draggable {
-            return;
-        }
         let (fx, fy) = constraint(to.0, to.1);
         match &mut self.kind {
             MarkerKind::Point { x, y, .. } => {
@@ -652,11 +674,31 @@ mod tests {
     }
 
     #[test]
-    fn drag_with_is_a_noop_when_not_draggable() {
-        // Mirrors `drag`: no movement unless `is_draggable`.
+    fn drag_with_moves_a_marker_that_is_not_draggable() {
+        // silx `drag` is `setPosition`; only the interaction checks `isDraggable`.
         let mut m = Marker::point(1.0, 2.0);
         m.drag_with((5.0, 6.0), |x, y| (x, y));
-        assert_eq!(m.position(), (1.0, 2.0));
+        assert_eq!(m.position(), (5.0, 6.0));
+    }
+
+    #[test]
+    fn set_position_applies_the_constraint_against_the_current_position() {
+        let mut m = Marker::point(1.0, 2.0).with_constraint(MarkerConstraint::Horizontal);
+        m.set_position(5.0, 9.0);
+        assert_eq!(m.position(), (1.0, 9.0));
+        let mut v = Marker::vline(1.0);
+        v.set_position(7.0, 9.0);
+        assert_eq!(v.kind, MarkerKind::VLine { x: 7.0 });
+    }
+
+    #[test]
+    fn line_markers_have_no_position_on_the_other_axis() {
+        // silx `getXPosition` / `getYPosition` are `None` on the unused axis.
+        assert_eq!(Marker::vline(3.0).x_position(), Some(3.0));
+        assert_eq!(Marker::vline(3.0).y_position(), None);
+        assert_eq!(Marker::hline(4.0).x_position(), None);
+        assert_eq!(Marker::hline(4.0).y_position(), Some(4.0));
+        assert_eq!(Marker::point(1.0, 2.0).y_position(), Some(2.0));
     }
 
     #[test]
@@ -699,16 +741,6 @@ mod tests {
         m.drag(from, (5.0, 6.0));
         // X moves to 5.0, Y stays at 2.0 (current).
         assert_eq!(m.position(), (5.0, 2.0));
-    }
-
-    #[test]
-    fn drag_non_draggable_is_a_noop() {
-        // Default is_draggable == false: drag must not move the marker.
-        let mut m = Marker::point(1.0, 2.0);
-        assert!(!m.is_draggable);
-        let from = m.position();
-        m.drag(from, (5.0, 6.0));
-        assert_eq!(m.position(), (1.0, 2.0));
     }
 
     #[test]
