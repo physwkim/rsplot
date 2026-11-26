@@ -62,7 +62,15 @@ pub struct SyncAxes {
     /// Synchronize the axis direction along the linked axes (silx
     /// `syncDirection`). Default `true`.
     pub sync_direction: bool,
+    /// Synchronize the center of the axes, each plot keeping its own range
+    /// (silx `syncCenter`, linear scale only). Exclusive with
+    /// [`Self::sync_limits`]. Default `false`.
+    pub sync_center: bool,
     synchronizing: bool,
+    /// Per-plot limits seen at the last center sync (the plots keep their own
+    /// ranges, so one shared "previous" value cannot detect the changed one).
+    prev_center_x: Vec<(f64, f64)>,
+    prev_center_y: Vec<(f64, f64)>,
     prev_x: Option<(f64, f64)>,
     prev_y: Option<(f64, f64)>,
     prev_x_scale: Option<Scale>,
@@ -79,7 +87,10 @@ impl Default for SyncAxes {
             sync_limits: true,
             sync_scale: true,
             sync_direction: true,
+            sync_center: false,
             synchronizing: true,
+            prev_center_x: Vec::new(),
+            prev_center_y: Vec::new(),
             prev_x: None,
             prev_y: None,
             prev_x_scale: None,
@@ -110,8 +121,25 @@ impl SyncAxes {
     }
 
     /// Enable or disable limit synchronization (silx `syncLimits`).
+    ///
+    /// Enabling it disables [`sync_center`](Self::sync_center) (silx asserts
+    /// the two are exclusive).
     pub fn with_sync_limits(mut self, on: bool) -> Self {
         self.sync_limits = on;
+        if on {
+            self.sync_center = false;
+        }
+        self
+    }
+
+    /// Enable or disable center synchronization (silx `syncCenter`).
+    ///
+    /// Enabling it disables [`sync_limits`](Self::sync_limits).
+    pub fn with_sync_center(mut self, on: bool) -> Self {
+        self.sync_center = on;
+        if on {
+            self.sync_limits = false;
+        }
         self
     }
 
@@ -157,6 +185,8 @@ impl SyncAxes {
     /// Reset the remembered state so the next [`sync`](Self::sync) call
     /// re-initializes from the first plot. Call this when replacing all plots.
     pub fn reset(&mut self) {
+        self.prev_center_x.clear();
+        self.prev_center_y.clear();
         self.prev_x = None;
         self.prev_y = None;
         self.prev_x_scale = None;
@@ -191,6 +221,16 @@ impl SyncAxes {
         }
 
         if self.sync_x {
+            if self.sync_center {
+                sync_center(
+                    plots,
+                    main,
+                    &mut self.prev_center_x,
+                    |p| (p.limits.0, p.limits.1),
+                    |p| p.x_scale,
+                    |p, (x0, x1)| p.limits = (x0, x1, p.limits.2, p.limits.3),
+                );
+            }
             if self.sync_limits {
                 sync_aspect(
                     plots,
@@ -223,6 +263,16 @@ impl SyncAxes {
         }
 
         if self.sync_y {
+            if self.sync_center {
+                sync_center(
+                    plots,
+                    main,
+                    &mut self.prev_center_y,
+                    |p| (p.limits.2, p.limits.3),
+                    |p| p.y_scale,
+                    |p, (y0, y1)| p.limits = (p.limits.0, p.limits.1, y0, y1),
+                );
+            }
             if self.sync_limits {
                 sync_aspect(
                     plots,
@@ -277,6 +327,41 @@ fn sync_aspect<T: Copy + PartialEq>(
         }
         *prev = Some(value);
     }
+}
+
+/// Center sync of one axis kind (silx `__axisCenterChanged`): the source is
+/// the plot forced by `main`, else the first whose limits differ from its own
+/// last-seen ones (the first plot on the first call); every other plot is
+/// moved so its center matches, keeping its own range. A non-linear source
+/// scale is not synchronized (silx raises `NotImplementedError`).
+fn sync_center(
+    plots: &mut [&mut Plot],
+    main: Option<usize>,
+    prev: &mut Vec<(f64, f64)>,
+    get: impl Fn(&Plot) -> (f64, f64),
+    scale: impl Fn(&Plot) -> Scale,
+    mut set: impl FnMut(&mut Plot, (f64, f64)),
+) {
+    let source = match main {
+        Some(m) => Some(m),
+        None if prev.len() != plots.len() => Some(0),
+        None => (0..plots.len()).find(|&i| get(plots[i]) != prev[i]),
+    };
+    let Some(source) = source else { return };
+    if scale(plots[source]) == Scale::Linear {
+        let (lo, hi) = get(plots[source]);
+        let center = (lo + hi) * 0.5;
+        for (i, plot) in plots.iter_mut().enumerate() {
+            if i == source {
+                continue;
+            }
+            let (a, b) = get(plot);
+            let half = (b - a) * 0.5;
+            let (a, b) = (center - half, center + half);
+            set(plot, if a > b { (b, a) } else { (a, b) });
+        }
+    }
+    *prev = plots.iter().map(|p| get(p)).collect();
 }
 
 #[cfg(test)]
@@ -484,5 +569,38 @@ mod tests {
         sync.synchronize(&mut [&mut a, &mut b], 1);
         assert_eq!(a.limits, (10.0, 20.0, 3.0, 4.0));
         assert_eq!(a.x_scale, Scale::Log10);
+    }
+
+    // silx syncCenter=True (axis.py:299-310, 335-343): the changed axis' center
+    // is applied to the others, each keeping its own range. Linear scale.
+    #[test]
+    fn sync_center_moves_others_keeping_their_own_range() {
+        let mut sync = SyncAxes::new()
+            .with_sync_limits(false)
+            .with_sync_center(true);
+        let mut a = plot_with_limits(0.0, 10.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 2.0, 0.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b]); // initialize: a is the reference
+        assert_eq!(b.limits.0, 4.0); // center 5, own width 2 -> [4, 6]
+        assert_eq!(b.limits.1, 6.0);
+
+        a.limits = (10.0, 20.0, 0.0, 1.0); // center 15
+        sync.sync(&mut [&mut a, &mut b]);
+        assert_eq!((b.limits.0, b.limits.1), (14.0, 16.0));
+        assert_eq!((a.limits.0, a.limits.1), (10.0, 20.0));
+
+        // b panned: a follows with its own width 10 (center 3 -> [-2, 8]).
+        b.limits = (2.0, 4.0, 0.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b]);
+        assert_eq!((a.limits.0, a.limits.1), (-2.0, 8.0));
+    }
+
+    // silx asserts syncLimits and syncCenter are exclusive (axis.py:80-83).
+    #[test]
+    fn sync_center_and_sync_limits_are_exclusive() {
+        let s = SyncAxes::new().with_sync_center(true);
+        assert!(s.sync_center && !s.sync_limits);
+        let s = s.with_sync_limits(true);
+        assert!(s.sync_limits && !s.sync_center);
     }
 }
