@@ -393,6 +393,25 @@ impl ScalarFieldProperties {
                 .set_orientation_indicator_visible(indicator);
             changed = true;
         }
+        // Light direction (silx DirectionalLightGroup: Azimuth / Altitude).
+        let (mut azimuth, mut altitude) = view.scene().light_angles();
+        ui.horizontal(|ui| {
+            ui.label("Light azimuth");
+            changed |= ui
+                .add(egui::DragValue::new(&mut azimuth).suffix("°"))
+                .changed();
+        });
+        ui.horizontal(|ui| {
+            ui.label("Light altitude");
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut altitude)
+                        .range(-90.0..=90.0)
+                        .suffix("°"),
+                )
+                .changed();
+        });
+        view.scene_mut().set_light_angles(azimuth, altitude);
         changed
     }
 }
