@@ -26,7 +26,7 @@ use egui_wgpu::RenderState;
 use crate::core::scene3d::interaction::unproject_window;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::picking_segment;
-use crate::render::gpu_scene3d::Scene3dId;
+use crate::render::gpu_scene3d::{ImageInterpolation, Scene3dId};
 use crate::render::scene3d_items::ScalarField3D;
 use crate::render::scene3d_tree::ItemId;
 use crate::widget::scene_widget::{SceneInteractiveMode, ScenePickKind, SceneWidget};
@@ -110,7 +110,13 @@ impl ScalarFieldView {
         // `viewport.light.shininess = 32` (ScalarFieldView.py:928); the plain
         // SceneWidget keeps the DirectionalLight default of 0 (off).
         scene.set_light_shininess(32.0);
-        let field_id = scene.add_item(ScalarField3D::new());
+        // silx `ScalarFieldView` cut plane is the scene primitive, which
+        // interpolates linearly; the standalone item starts nearest.
+        let mut field = ScalarField3D::new();
+        field
+            .cut_plane_mut()
+            .set_interpolation(ImageInterpolation::Linear);
+        let field_id = scene.add_item(field);
         let mut view = ScalarFieldView {
             scene,
             field_id,

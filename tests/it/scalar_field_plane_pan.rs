@@ -57,3 +57,20 @@ fn pan_plane_mode_swaps_stroke_and_box_colours_like_silx() {
     assert_eq!(view.field().cut_plane().stroke_color(), hl);
     assert_eq!(view.scene().foreground_color(), fg);
 }
+
+/// A standalone cut plane starts nearest (silx `InterpolationMixIn`); the
+/// ScalarFieldView's own plane starts linear (scene `CutPlane` primitive).
+#[test]
+fn view_cut_plane_starts_linear_while_the_bare_item_starts_nearest() {
+    use rsplot::{ImageInterpolation, ScalarField3D};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let view = ScalarFieldView::new(&rs, 64);
+    assert_eq!(
+        view.field().cut_plane().interpolation(),
+        ImageInterpolation::Linear
+    );
+    assert_eq!(
+        ScalarField3D::new().cut_plane().interpolation(),
+        ImageInterpolation::Nearest
+    );
+}

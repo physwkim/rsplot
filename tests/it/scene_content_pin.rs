@@ -153,7 +153,7 @@ const SCENES: [Scene; 5] = [
     ("solids", solids, 0xcbf6cca63ef34c74),
     ("images", images, 0xb0f44207975eaa10),
     ("scatter2d", scatter2d, 0x914e49cf70b07c93),
-    ("volume", volume, 0xdd9c727332a3acf5),
+    ("volume", volume, 0xad23800281d40727),
 ];
 
 #[test]

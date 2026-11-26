@@ -2333,7 +2333,7 @@ impl Default for CutPlane {
 
 impl CutPlane {
     /// A hidden cut plane with silx defaults: normal `(0, 1, 0)` through the
-    /// origin, the gray autoscale colormap, linear interpolation, and a visible
+    /// origin, the gray autoscale colormap, nearest interpolation, and a visible
     /// white contour stroke. The range autoscales to the volume when the owning
     /// [`ScalarField3D`] sets data (silx `ScalarFieldView` re-autoscales the
     /// cut-plane colormap on `_updateData`).
@@ -2341,7 +2341,7 @@ impl CutPlane {
         Self {
             plane: Plane::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
             colormap: Colormap::autoscale(ColormapName::Gray),
-            interpolation: ImageInterpolation::Linear,
+            interpolation: ImageInterpolation::Nearest,
             resolution: DEFAULT_CUT_PLANE_RESOLUTION,
             visible: false,
             stroke_color: Color32::WHITE,
@@ -4029,6 +4029,8 @@ mod tests {
         assert!(ImageData3D::new().colormap().is_autoscale());
         assert!(HeightMapData::new().colormap().is_autoscale());
         assert!(CutPlane::new().colormap().is_autoscale());
+        // silx `InterpolationMixIn` starts the item at 'nearest' (mixins.py:64).
+        assert_eq!(CutPlane::new().interpolation(), ImageInterpolation::Nearest);
         // Gray palette (silx `ColormapMixIn` default colormap name).
         assert_eq!(
             Scatter3D::new().colormap().lut,
@@ -4082,9 +4084,11 @@ mod tests {
 
     #[test]
     fn value_at_samples_inside_and_rejects_outside_the_box() {
-        let field = ramp_field();
-        // Voxel-centre convention: world (·,·,1.5) is exactly z-index 1 → value 1.0
-        // (the cut plane's default interpolation is trilinear).
+        let mut field = ramp_field();
+        field
+            .cut_plane_mut()
+            .set_interpolation(ImageInterpolation::Linear);
+        // Voxel-centre convention: world (·,·,1.5) is exactly z-index 1 → value 1.0.
         let v = field
             .value_at(Vec3::new(1.5, 1.5, 1.5))
             .expect("inside the box");
