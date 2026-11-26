@@ -392,6 +392,30 @@ fn snap_item_kind(kind: PlotItemKind) -> SnapItemKind {
     }
 }
 
+/// The property of an item that changed (silx `ItemChangedType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemChangedType {
+    Visible,
+    ZValue,
+    Colormap,
+    Symbol,
+    SymbolSize,
+    LineWidth,
+    LineStyle,
+    Color,
+    LineGapColor,
+    YAxis,
+    Fill,
+    Alpha,
+    Data,
+    Scale,
+    Text,
+    Position,
+    VisualizationMode,
+    ComplexMode,
+    BackgroundColor,
+}
+
 /// High-level events queued by [`PlotWidget`] for application code to drain.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlotEvent {
@@ -410,6 +434,11 @@ pub enum PlotEvent {
     ItemAboutToBeRemoved {
         handle: ItemHandle,
         kind: PlotItemKind,
+    },
+    /// One property of an item changed (silx `Item.sigItemChanged`).
+    ItemChanged {
+        handle: ItemHandle,
+        change: ItemChangedType,
     },
     /// An item was removed from the plot.
     ItemRemoved {
@@ -4251,7 +4280,7 @@ impl PlotWidget {
         if let Some(attrs) = &attrs {
             attrs.apply(&mut spec);
         }
-        self.update_image_spec(handle, spec)
+        self.update_image_spec_silent(handle, spec)
     }
 
     /// Visualization mode of a complex image (silx `getComplexMode`); `None`
@@ -4266,10 +4295,18 @@ impl PlotWidget {
             .item_record_mut(handle)
             .and_then(|r| r.complex.as_mut())
         {
+            Some(state) if state.mode == mode => return true,
             Some(state) => state.mode = mode,
             None => return false,
         }
-        self.refresh_complex_image(handle)
+        let refreshed = self.refresh_complex_image(handle);
+        if refreshed {
+            self.events.push(PlotEvent::ItemChanged {
+                handle,
+                change: ItemChangedType::ComplexMode,
+            });
+        }
+        refreshed
     }
 
     /// The complex data as `((width, height), row-major (re, im))` (silx
@@ -5147,7 +5184,14 @@ impl PlotWidget {
         let visual = curve_spec_legend_visual(&spec, kind);
         let data = curve_spec_retained_data(&spec);
         let curve_data = curve_data_from_spec_hl(&spec);
+        let changes = self.record_curve_data(handle).map_or_else(
+            || vec![ItemChangedType::Data],
+            |old| curve_changes(old, &curve_data),
+        );
         if self.backend.update_curve(handle, spec) {
+            for change in changes {
+                self.events.push(PlotEvent::ItemChanged { handle, change });
+            }
             self.update_item_record(handle, kind, bounds, stats, visual);
             self.set_retained_data(handle, Some(data));
             self.set_record_curve_data(handle, Some(curve_data));
@@ -5436,6 +5480,19 @@ impl PlotWidget {
 
     /// Replace an existing image by handle.
     pub fn update_image_spec(&mut self, handle: ItemHandle, spec: ImageSpec<'_>) -> bool {
+        let updated = self.update_image_spec_silent(handle, spec);
+        if updated {
+            self.events.push(PlotEvent::ItemChanged {
+                handle,
+                change: ItemChangedType::Data,
+            });
+        }
+        updated
+    }
+
+    /// [`Self::update_image_spec`] without the `ItemChanged` event, for callers
+    /// that report a more specific change themselves.
+    fn update_image_spec_silent(&mut self, handle: ItemHandle, spec: ImageSpec<'_>) -> bool {
         let bounds = image_spec_bounds(&spec);
         let stats = Some(image_spec_stats(&spec));
         let kind = self
@@ -5898,8 +5955,13 @@ impl PlotWidget {
         let Some(mut marker) = self.backend.marker(handle).cloned() else {
             return false;
         };
+        let before = marker.clone();
         edit(&mut marker);
+        let changes = marker_changes(&before, &marker);
         self.backend.update_marker(handle, marker);
+        for change in changes {
+            self.events.push(PlotEvent::ItemChanged { handle, change });
+        }
         true
     }
 
@@ -5940,8 +6002,16 @@ impl PlotWidget {
         let Some(mut marker) = self.backend.marker(handle).cloned() else {
             return false;
         };
-        marker.drag(marker.position(), (x, y));
+        let before = marker.position();
+        marker.drag(before, (x, y));
+        let moved = marker.position() != before;
         self.backend.update_marker(handle, marker);
+        if moved {
+            self.events.push(PlotEvent::ItemChanged {
+                handle,
+                change: ItemChangedType::Position,
+            });
+        }
         self.events.push(PlotEvent::MarkerMoved { handle });
         true
     }
@@ -6694,7 +6764,14 @@ impl PlotWidget {
     /// Show or hide an item. Hidden items are excluded from all draw passes.
     /// Returns `false` if the handle is unknown.
     pub fn set_item_visible(&mut self, handle: ItemHandle, visible: bool) -> bool {
+        let was_visible = self.backend.is_item_visible(handle);
         let changed = self.backend.set_item_visible(handle, visible);
+        if changed && was_visible != visible {
+            self.events.push(PlotEvent::ItemChanged {
+                handle,
+                change: ItemChangedType::Visible,
+            });
+        }
         // Hiding an invisible bounds item changes the autoscale range.
         if changed
             && self
@@ -6716,7 +6793,15 @@ impl PlotWidget {
     /// (images, curves), higher-z items are drawn on top.
     /// Returns `false` if the handle is unknown.
     pub fn set_item_z(&mut self, handle: ItemHandle, z: f32) -> bool {
-        self.backend.set_item_z(handle, z)
+        let before = self.backend.item_z(handle);
+        let changed = self.backend.set_item_z(handle, z);
+        if changed && self.backend.item_z(handle) != before {
+            self.events.push(PlotEvent::ItemChanged {
+                handle,
+                change: ItemChangedType::ZValue,
+            });
+        }
+        changed
     }
 
     /// Current z-value for an item.
@@ -17589,6 +17674,52 @@ fn roi_description(roi: &Roi) -> String {
             begin.0, begin.1, end.0, end.1
         ),
     }
+}
+
+/// The properties that differ between two states of a curve-like item.
+fn curve_changes(old: &CurveData, new: &CurveData) -> Vec<ItemChangedType> {
+    let mut out = Vec::new();
+    let mut check = |differs: bool, change| {
+        if differs {
+            out.push(change);
+        }
+    };
+    check(
+        old.x != new.x
+            || old.y != new.y
+            || old.colors != new.colors
+            || old.x_error != new.x_error
+            || old.y_error != new.y_error
+            || old.baseline != new.baseline,
+        ItemChangedType::Data,
+    );
+    check(old.color != new.color, ItemChangedType::Color);
+    check(old.line_style != new.line_style, ItemChangedType::LineStyle);
+    check(
+        old.gap_color != new.gap_color,
+        ItemChangedType::LineGapColor,
+    );
+    check(old.fill != new.fill, ItemChangedType::Fill);
+    check(old.width != new.width, ItemChangedType::LineWidth);
+    check(old.symbol != new.symbol, ItemChangedType::Symbol);
+    check(
+        old.marker_size != new.marker_size,
+        ItemChangedType::SymbolSize,
+    );
+    check(old.y_axis != new.y_axis, ItemChangedType::YAxis);
+    out
+}
+
+/// The properties that differ between two states of a marker.
+fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
+    let mut out = Vec::new();
+    if old.text != new.text {
+        out.push(ItemChangedType::Text);
+    }
+    if old.bgcolor != new.bgcolor {
+        out.push(ItemChangedType::BackgroundColor);
+    }
+    out
 }
 
 #[cfg(test)]

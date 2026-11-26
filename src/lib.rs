@@ -165,8 +165,8 @@ pub use crate::widget::fit_widget::{
 pub use crate::widget::high_level::{
     ActiveCurveSelectionMode, CompareAlignment, CompareImages, CompareImagesEvent, CompareMode,
     CurveStats, CurveStyle, HistogramAlign, ImageGeometry, ImageHistogramAxis,
-    ImageProfileHistogram, ImageStats, ImageView, ItemStats, LegendAction, LegendResponse, Plot1D,
-    Plot2D, PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow,
+    ImageProfileHistogram, ImageStats, ImageView, ItemChangedType, ItemStats, LegendAction,
+    LegendResponse, Plot1D, Plot2D, PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow,
     PlotWithToolbarResponse, ProfileMethod, ProfileMode, ProfileWindowBehavior, ScatterData,
     ScatterPick, ScatterView, ScatterVisualization, StackPerspective, StackProfile,
     StackProfileDimension, StackView, StackViewEvent, ToolbarResponse, ValueStats,

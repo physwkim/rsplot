@@ -6,6 +6,7 @@ mod curve_item_setters;
 mod fit_root_exports;
 mod image_aggregation_item;
 mod image_view_colors;
+mod item_changed_event;
 mod item_visible_bounds;
 mod line_item_setters;
 mod marker_being_dragged;
