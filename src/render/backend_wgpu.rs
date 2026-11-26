@@ -24,7 +24,7 @@ use crate::core::triangles::Triangles;
 use crate::render::gpu_curve::{CurveData, CurvePipeline, GpuCurve, gpu_color};
 use crate::render::gpu_image::{
     AggregationMode, GpuImage, ImageData, ImagePipeline, ImagePixels, aggregate_blocks,
-    colormap_for_rendering,
+    colormap_for_rendering, level_of_detail,
 };
 
 const OVERLAY_PICK_TOLERANCE_PX: f32 = 5.0;
@@ -194,7 +194,7 @@ impl WgpuResources {
     /// [`crate::render::save::save_graph`] (`doc/design.md` §13 E1).
     ///
     /// `bg` is the clear color as [`Self::encode_color`] encodes it for
-    /// `target_format`; the orthos/axis_log pairs
+    /// `target_format`; the orthos/axis_scale pairs
     /// are the same matrices the on-screen [`CurveCallback`] uses for each Y
     /// axis. Curves are drawn at whatever resolution they were last decimated
     /// to, and dashed lines reuse the dash arc length last computed for the
@@ -210,11 +210,11 @@ impl WgpuResources {
         size: (u32, u32),
         bg: [f32; 4],
         ortho_left: OrthoMatrix,
-        axis_log_left: [f32; 2],
+        axis_scale_left: [Scale; 2],
         ortho_right: OrthoMatrix,
-        axis_log_right: [f32; 2],
+        axis_scale_right: [Scale; 2],
         ortho_extra: &[OrthoMatrix],
-        axis_log_extra: &[[f32; 2]],
+        axis_scale_extra: &[[Scale; 2]],
     ) -> Result<Vec<u8>, crate::render::save::SaveError> {
         use crate::core::transform::YAxis;
         use crate::render::save::{padded_bytes_per_row, rows_to_rgba8};
@@ -243,21 +243,21 @@ impl WgpuResources {
         // Stamp the offscreen uniforms (line width uses the target pixel size).
         let viewport_px = [w as f32, h as f32];
         for image in &plot_data.images {
-            image.write_uniforms(queue, ortho_left, axis_log_left);
+            image.write_uniforms(queue, ortho_left, axis_scale_left);
         }
         for curve in &mut plot_data.curves {
-            let (ortho, axis_log) = match curve.y_axis {
-                YAxis::Left => (ortho_left, axis_log_left),
-                YAxis::Right => (ortho_right, axis_log_right),
+            let (ortho, axis_scale) = match curve.y_axis {
+                YAxis::Left => (ortho_left, axis_scale_left),
+                YAxis::Right => (ortho_right, axis_scale_right),
                 // An extra axis with no built matrix (unknown index / no range)
                 // falls back to the left axis, matching the on-screen path.
-                YAxis::Extra(n) => match (ortho_extra.get(n), axis_log_extra.get(n)) {
+                YAxis::Extra(n) => match (ortho_extra.get(n), axis_scale_extra.get(n)) {
                     (Some(&o), Some(&l)) => (o, l),
-                    _ => (ortho_left, axis_log_left),
+                    _ => (ortho_left, axis_scale_left),
                 },
             };
-            curve.sync_axis_log(queue, axis_log);
-            curve.write_uniforms(queue, ortho, axis_log, viewport_px, 1.0);
+            curve.sync_axis_scale(queue, axis_scale);
+            curve.write_uniforms(queue, ortho, axis_scale, viewport_px, 1.0);
         }
         let plot_data = self.plots.get(&plot_id).ok_or_else(no_data)?;
 
@@ -349,11 +349,92 @@ impl WgpuResources {
 
 #[derive(Clone, Debug)]
 enum BackendItem {
-    Curve { handle: ItemHandle, data: CurveData },
-    Image { handle: ItemHandle, data: ImageData },
-    Triangles { handle: ItemHandle, data: Triangles },
-    Shape { handle: ItemHandle, data: Shape },
-    Marker { handle: ItemHandle, data: Marker },
+    Curve {
+        handle: ItemHandle,
+        data: CurveData,
+    },
+    Image {
+        handle: ItemHandle,
+        data: AggregatedImage,
+    },
+    Triangles {
+        handle: ItemHandle,
+        data: Triangles,
+    },
+    Shape {
+        handle: ItemHandle,
+        data: Shape,
+    },
+    Marker {
+        handle: ItemHandle,
+        data: Marker,
+    },
+}
+
+/// An image and how it is reduced to screen resolution (silx
+/// `ImageDataAggregated`): `source` is the full-resolution image; what is
+/// uploaded is [`displayed`](Self::displayed) at the plot's level of detail.
+#[derive(Clone, Debug)]
+struct AggregatedImage {
+    source: ImageData,
+    aggregation: AggregationMode,
+    /// The level of detail last uploaded.
+    lod: std::cell::Cell<(u32, u32)>,
+    /// Aggregated images by level of detail (silx `__cacheLODData`); the item is
+    /// rebuilt when its data or mode changes, which drops it.
+    cache: std::cell::RefCell<HashMap<(u32, u32), ImageData>>,
+}
+
+impl AggregatedImage {
+    fn new(source: ImageData, aggregation: AggregationMode) -> Self {
+        Self {
+            source,
+            aggregation,
+            lod: std::cell::Cell::new((1, 1)),
+            cache: std::cell::RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Whether the level of detail applies: a scalar image with a mode set.
+    fn is_aggregated(&self) -> bool {
+        self.aggregation != AggregationMode::None
+            && matches!(self.source.pixels, ImagePixels::Scalar { .. })
+    }
+
+    /// The image to upload at `lod` (silx `_addBackendRenderer`): the blocks
+    /// reduced with the mode, the scale grown by the block so the image covers
+    /// the same extent. A block larger than the image is cut to it.
+    fn displayed(&self, lod: (u32, u32)) -> ImageData {
+        let ImagePixels::Scalar { data, colormap } = &self.source.pixels else {
+            return self.source.clone();
+        };
+        if !self.is_aggregated() {
+            return self.source.clone();
+        }
+        let (w, h) = (self.source.width, self.source.height);
+        let lod = (lod.0.clamp(1, w.max(1)), lod.1.clamp(1, h.max(1)));
+        if let Some(image) = self.cache.borrow().get(&lod) {
+            return image.clone();
+        }
+        let (agg, agg_w, agg_h) = aggregate_blocks(data, w, h, lod.0, lod.1, self.aggregation);
+        // A per-pixel alpha map is reduced by the same blocks (mean coverage).
+        let alpha_map = self
+            .source
+            .alpha_map
+            .as_ref()
+            .map(|am| aggregate_blocks(am, w, h, lod.0, lod.1, AggregationMode::Mean).0);
+        let mut image = ImageData::new(agg_w, agg_h, agg, (**colormap).clone());
+        image.alpha_map = alpha_map;
+        image.origin = self.source.origin;
+        image.scale = (
+            self.source.scale.0 * f64::from(lod.0),
+            self.source.scale.1 * f64::from(lod.1),
+        );
+        image.alpha = self.source.alpha;
+        image.interpolation = self.source.interpolation;
+        self.cache.borrow_mut().insert(lod, image.clone());
+        image
+    }
 }
 
 impl BackendItem {
@@ -428,8 +509,51 @@ impl WgpuBackend {
     /// last flush. Called once per frame by the widget before drawing, and by
     /// the save paths before reading pixels back; a no-op when nothing changed.
     pub fn flush_scene(&self) {
-        if self.scene_dirty.replace(false) {
+        let dirty = self.scene_dirty.replace(false);
+        if dirty || self.level_of_detail_changed() {
             self.sync_gpu_items();
+        }
+    }
+
+    /// The level of detail `image` is displayed at (silx `_getLevelOfDetails`):
+    /// from the size of a screen pixel in data units, `(1, 1)` without a plot
+    /// area or on a non-linear axis.
+    fn level_of_detail_of(&self, image: &AggregatedImage) -> (u32, u32) {
+        let Some(area) = self.last_data_area else {
+            return (1, 1);
+        };
+        if self.plot.x_scale != Scale::Linear
+            || self.plot.y_scale != Scale::Linear
+            || area.width() <= 0.0
+            || area.height() <= 0.0
+        {
+            return (1, 1);
+        }
+        let (xmin, xmax, ymin, ymax) = self.plot.limits;
+        let pixel = (
+            (xmax - xmin).abs() / f64::from(area.width()),
+            (ymax - ymin).abs() / f64::from(area.height()),
+        );
+        level_of_detail(pixel, image.source.scale)
+    }
+
+    /// Whether an aggregated image shown is displayed at a stale level of detail.
+    fn level_of_detail_changed(&self) -> bool {
+        self.visible_items_sorted_by_z().iter().any(|item| {
+            matches!(item, BackendItem::Image { data, .. }
+                if data.is_aggregated() && data.lod.get() != self.level_of_detail_of(data))
+        })
+    }
+
+    /// The size in pixels of the image `handle` as uploaded: its data size, or
+    /// the aggregated size at the current level of detail.
+    pub fn image_displayed_size(&self, handle: ItemHandle) -> Option<(u32, u32)> {
+        match self.find_item(handle)? {
+            BackendItem::Image { data, .. } => {
+                let image = data.displayed(data.lod.get());
+                Some((image.width, image.height))
+            }
+            _ => None,
         }
     }
 
@@ -540,7 +664,11 @@ impl WgpuBackend {
         let images: Vec<ImageData> = visible
             .iter()
             .filter_map(|item| match item {
-                BackendItem::Image { data, .. } => Some(data.clone()),
+                BackendItem::Image { data, .. } => {
+                    let lod = self.level_of_detail_of(data);
+                    data.lod.set(lod);
+                    Some(data.displayed(lod))
+                }
                 _ => None,
             })
             .collect();
@@ -609,7 +737,7 @@ impl WgpuBackend {
         }
         for item in visible.iter().rev() {
             if let BackendItem::Image { data, .. } = item
-                && let Some(cm) = data.colormap()
+                && let Some(cm) = data.source.colormap()
             {
                 colormap = Some(cm.clone());
                 break;
@@ -665,7 +793,7 @@ impl WgpuBackend {
         };
         *item = BackendItem::Image {
             handle,
-            data: image_data_from_spec(image),
+            data: image_from_spec(image),
         };
         self.sync_plot_items();
         self.scene_dirty.set(true);
@@ -738,7 +866,7 @@ impl Backend for WgpuBackend {
         let handle = self.alloc_handle(0.0);
         self.items.push(BackendItem::Image {
             handle,
-            data: image_data_from_spec(image),
+            data: image_from_spec(image),
         });
         self.sync_plot_items();
         self.scene_dirty.set(true);
@@ -804,12 +932,12 @@ impl Backend for WgpuBackend {
         }
     }
 
-    fn set_x_log(&mut self, on: bool) {
-        self.plot.x_scale = if on { Scale::Log10 } else { Scale::Linear };
+    fn set_x_scale(&mut self, scale: Scale) {
+        self.plot.x_scale = scale;
     }
 
-    fn set_y_log(&mut self, on: bool) {
-        self.plot.y_scale = if on { Scale::Log10 } else { Scale::Linear };
+    fn set_y_scale(&mut self, scale: Scale) {
+        self.plot.y_scale = scale;
     }
 
     fn set_x_inverted(&mut self, on: bool) {
@@ -880,7 +1008,7 @@ impl Backend for WgpuBackend {
             }
             BackendItem::Image { data, .. } => {
                 let transform = self.transform_for(YAxis::Left)?;
-                pick_image_pixel(data, &transform, p)
+                pick_image_pixel(&data.source, &transform, p)
                     .map(|(col, row)| PickResult::ImagePixel { col, row })
             }
             BackendItem::Triangles { handle, data } => {
@@ -984,11 +1112,9 @@ fn curve_data_from_spec(spec: CurveSpec<'_>) -> CurveData {
     curve
 }
 
-fn image_data_from_spec(spec: ImageSpec<'_>) -> ImageData {
-    // Scale grows with the aggregation block factor so the (downsampled) image
-    // covers the same data-space extent, mirroring silx
-    // ImageDataAggregated._addBackendRenderer: `scale = sx * lodx, sy * lody`.
-    let mut scale = spec.scale;
+/// The full-resolution image of `spec` with its aggregation mode; the level of
+/// detail is the backend's to choose at upload (silx `ImageDataAggregated`).
+fn image_from_spec(spec: ImageSpec<'_>) -> AggregatedImage {
     let mut image = match spec.pixels {
         ImagePixelsSpec::Scalar {
             width,
@@ -999,29 +1125,15 @@ fn image_data_from_spec(spec: ImageSpec<'_>) -> ImageData {
             // silx resolves the range over the item's full data, not the
             // aggregated level of detail.
             let colormap = colormap_for_rendering(*colormap, data);
-            let (bx, by) = spec.aggregation_block;
-            let (agg_data, agg_w, agg_h) =
-                aggregate_blocks(data, width, height, bx, by, spec.aggregation);
-            if spec.aggregation != AggregationMode::None {
-                scale = (scale.0 * bx.max(1) as f64, scale.1 * by.max(1) as f64);
-            }
-            // A per-pixel alpha map is at the original resolution; reduce it by
-            // the same blocks (mean coverage) when the data is aggregated so it
-            // matches the downsampled image dimensions.
-            let alpha_map = spec.alpha_map.map(|am| {
+            let mut img = ImageData::new(width, height, data.to_vec(), colormap);
+            img.alpha_map = spec.alpha_map.map(|am| {
                 assert_eq!(
                     am.len(),
                     (width as usize) * (height as usize),
                     "alpha_map length must equal width * height"
                 );
-                if spec.aggregation != AggregationMode::None {
-                    aggregate_blocks(am, width, height, bx, by, AggregationMode::Mean).0
-                } else {
-                    am.to_vec()
-                }
+                am.to_vec()
             });
-            let mut img = ImageData::new(agg_w, agg_h, agg_data, colormap);
-            img.alpha_map = alpha_map;
             img
         }
         // Aggregation is a scalar-data reduction; RGBA images are passed through
@@ -1033,10 +1145,10 @@ fn image_data_from_spec(spec: ImageSpec<'_>) -> ImageData {
         } => ImageData::rgba(width, height, data.to_vec()),
     };
     image.origin = spec.origin;
-    image.scale = scale;
+    image.scale = spec.scale;
     image.alpha = spec.alpha.clamp(0.0, 1.0);
     image.interpolation = spec.interpolation;
-    image
+    AggregatedImage::new(image, spec.aggregation)
 }
 
 fn triangles_from_spec(spec: TriangleSpec<'_>) -> Triangles {
@@ -1050,7 +1162,6 @@ fn triangles_from_spec(spec: TriangleSpec<'_>) -> Triangles {
 }
 
 fn shape_from_spec(spec: ShapeSpec<'_>) -> Shape {
-    let _overlay = spec.overlay;
     let shape = match spec.kind {
         ShapeKind::Polygon => Shape::polygon(spec.x.to_vec(), spec.y.to_vec()),
         ShapeKind::Rectangle => {
@@ -1068,7 +1179,8 @@ fn shape_from_spec(spec: ShapeSpec<'_>) -> Shape {
         .with_color(spec.color)
         .with_fill(spec.fill)
         .with_line_style(spec.line_style)
-        .with_line_width(spec.line_width);
+        .with_line_width(spec.line_width)
+        .with_overlay(spec.overlay);
     if let Some(gap_color) = spec.gap_color {
         shape = shape.with_gap_color(gap_color);
     }
@@ -1502,19 +1614,19 @@ pub(crate) struct DataCallback {
     pub range: std::ops::Range<usize>,
     /// Left (main) axis data→NDC matrix; used by `YAxis::Left` curves.
     pub ortho_left: OrthoMatrix,
-    /// Per-axis log flag `[x, y]` for the left axis.
-    pub axis_log_left: [f32; 2],
+    /// Per-axis scale `[x, y]` for the left axis.
+    pub axis_scale_left: [Scale; 2],
     /// Right (y2) axis data→NDC matrix; used by `YAxis::Right` curves. Equals
     /// `ortho_left` when the plot has no y2 axis.
     pub ortho_right: OrthoMatrix,
-    /// Per-axis log flag `[x, y]` for the right axis.
-    pub axis_log_right: [f32; 2],
+    /// Per-axis scale `[x, y]` for the right axis.
+    pub axis_scale_right: [Scale; 2],
     /// Per-extra-axis data→NDC matrices, indexed by `YAxis::Extra(n)`. A curve
     /// bound to an index past the end (or to an axis with no range) falls back
     /// to the left axis.
     pub ortho_extra: Vec<OrthoMatrix>,
-    /// Per-extra-axis log flag `[x, y]`, parallel to [`Self::ortho_extra`].
-    pub axis_log_extra: Vec<[f32; 2]>,
+    /// Per-extra-axis scale `[x, y]`, parallel to [`Self::ortho_extra`].
+    pub axis_scale_extra: Vec<[Scale; 2]>,
     /// Data-area size in physical pixels, for the pixel-space line expansion.
     pub viewport_px: [f32; 2],
     /// Visible data-x window `(x_min, x_max)`, shared by both axes, used to
@@ -1529,17 +1641,17 @@ pub(crate) struct DataCallback {
 }
 
 impl DataCallback {
-    /// Pick the (ortho, axis_log) pair matching a curve's bound axis.
-    fn matrices_for(&self, y_axis: crate::core::transform::YAxis) -> (OrthoMatrix, [f32; 2]) {
+    /// Pick the (ortho, axis_scale) pair matching a curve's bound axis.
+    fn matrices_for(&self, y_axis: crate::core::transform::YAxis) -> (OrthoMatrix, [Scale; 2]) {
         use crate::core::transform::YAxis;
         match y_axis {
-            YAxis::Left => (self.ortho_left, self.axis_log_left),
-            YAxis::Right => (self.ortho_right, self.axis_log_right),
+            YAxis::Left => (self.ortho_left, self.axis_scale_left),
+            YAxis::Right => (self.ortho_right, self.axis_scale_right),
             // Past-the-end / no-range extra axes fall back to the left matrix,
             // mirroring the right axis' y2-absent fallback.
-            YAxis::Extra(n) => match (self.ortho_extra.get(n), self.axis_log_extra.get(n)) {
+            YAxis::Extra(n) => match (self.ortho_extra.get(n), self.axis_scale_extra.get(n)) {
                 (Some(&o), Some(&l)) => (o, l),
-                _ => (self.ortho_left, self.axis_log_left),
+                _ => (self.ortho_left, self.axis_scale_left),
             },
         }
     }
@@ -1566,7 +1678,7 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                         plot_data.images[i].write_uniforms(
                             queue,
                             self.ortho_left,
-                            self.axis_log_left,
+                            self.axis_scale_left,
                         );
                     }
                     GpuSlot::Curve(i) => {
@@ -1575,14 +1687,14 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                         // view is steady), recompute the dash arc length for the
                         // view (a no-op for solid lines / a steady view), then
                         // stamp the per-frame uniforms.
-                        let (ortho, axis_log) = self.matrices_for(curve.y_axis);
-                        curve.sync_axis_log(queue, axis_log);
+                        let (ortho, axis_scale) = self.matrices_for(curve.y_axis);
+                        curve.sync_axis_scale(queue, axis_scale);
                         curve.ensure_decimated(queue, x_min, x_max, self.decimate_columns);
-                        curve.ensure_arclen(queue, ortho, axis_log, self.viewport_px);
+                        curve.ensure_arclen(queue, ortho, axis_scale, self.viewport_px);
                         curve.write_uniforms(
                             queue,
                             ortho,
-                            axis_log,
+                            axis_scale,
                             self.viewport_px,
                             screen_descriptor.pixels_per_point,
                         );
@@ -1695,7 +1807,7 @@ mod tests {
         spec.origin = (10.0, 20.0);
         spec.scale = (0.5, 2.0);
         spec.alpha = 1.5;
-        let image = image_data_from_spec(spec);
+        let image = image_from_spec(spec).displayed((1, 1));
 
         assert_eq!(image.width, 2);
         assert_eq!(image.height, 2);
@@ -1722,9 +1834,9 @@ mod tests {
             12.0, 13.0, 14.0, 15.0,
         ];
         let mut spec = ImageSpec::scalar(4, 4, &pixels, Colormap::viridis(0.0, 15.0))
-            .with_aggregation(AggregationMode::Max, (2, 2));
+            .with_aggregation(AggregationMode::Max);
         spec.scale = (1.0, 3.0);
-        let image = image_data_from_spec(spec);
+        let image = image_from_spec(spec).displayed((2, 2));
 
         assert_eq!((image.width, image.height), (2, 2));
         assert_eq!(image.scale, (2.0, 6.0)); // (1*2, 3*2)

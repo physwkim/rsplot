@@ -25,41 +25,24 @@ pub use crate::core::transform::{
 pub type Limits = (f64, f64, f64, f64);
 
 /// Translate a single axis range by a screen-space drag of `delta_px` pixels
-/// across an axis of `extent_px` pixels, mirroring silx `Pan.drag`
-/// (`PlotInteraction.py`). For a [`Scale::Log10`] axis the shift is applied in
-/// log10 space; for [`Scale::Linear`] it is a plain offset.
+/// across an axis of `extent_px` pixels, in the axis scale space, mirroring silx
+/// `Pan._axisDrag` (`PlotInteraction.py:262-280`): the drag is a delta in
+/// scaled space, subtracted from the scaled limits and reverted.
 ///
 /// `delta_px` is the pixel delta that should be *subtracted* from the range (the
-/// data point under the pointer follows the cursor). Returns the new
-/// `(min, max)`; on a log axis with a non-positive `min` or an out-of-range
-/// result the original range is kept (silx reverts in those cases).
+/// data point under the pointer follows the cursor). If either new bound leaves
+/// the scale's safe range (or is NaN) the original range is kept, as in silx.
 fn pan_axis(min: f64, max: f64, delta_px: f64, extent_px: f64, scale: Scale) -> (f64, f64) {
-    match scale {
-        Scale::Log10 if min > 0.0 && max > 0.0 => {
-            let log_min = min.log10();
-            let log_max = max.log10();
-            // Per-pixel log10 delta across the axis (the data-to-pixel mapping is
-            // linear in log space), matching silx `dx = log10(xData) - log10(lastX)`.
-            let d_log = delta_px * (log_max - log_min) / extent_px;
-            let new_min = 10f64.powf(log_min - d_log);
-            let new_max = 10f64.powf(log_max - d_log);
-            // silx keeps the axis only while both bounds stay in positive float32.
-            if new_min < FLOAT32_MINPOS || new_max > FLOAT32_SAFE_MAX {
-                (min, max)
-            } else {
-                (new_min, new_max)
-            }
-        }
-        _ => {
-            let offset = delta_px * (max - min) / extent_px;
-            let new_min = min - offset;
-            let new_max = max - offset;
-            if new_min < FLOAT32_SAFE_MIN || new_max > FLOAT32_SAFE_MAX {
-                (min, max)
-            } else {
-                (new_min, new_max)
-            }
-        }
+    let (s_min, s_max) = (scale.apply(min), scale.apply(max));
+    // The data-to-pixel mapping is linear in scaled space, so the scaled delta
+    // is the pixel fraction of the scaled span.
+    let delta = delta_px * (s_max - s_min) / extent_px;
+    let new_min = scale.revert(s_min - delta);
+    let new_max = scale.revert(s_max - delta);
+    if scale.in_safe_range(new_min) && scale.in_safe_range(new_max) {
+        (new_min, new_max)
+    } else {
+        (min, max)
     }
 }
 
@@ -82,54 +65,37 @@ pub fn pan(limits: Limits, area: Rect, delta_px: Vec2, x_scale: Scale, y_scale: 
     (new_x_min, new_x_max, new_y_min, new_y_max)
 }
 
-/// Scale a 1D range about an invariant `center` by `scale`, mirroring silx
-/// `scale1DRange` (`_utils/panzoom.py`). `scale < 1` zooms out (widens the
-/// span); `scale > 1` zooms in. On a log axis the operation is performed in
-/// log10 space and the result is clipped to the positive float32 range; on a
-/// linear axis it is clipped to the float32 range. A degenerate (`min == max`)
-/// range is returned unchanged.
+/// Scale a 1D range about an invariant `center` by `zoom`, in the axis scale
+/// space, mirroring silx `scale1DRange` (`_utils/panzoom.py:75-115`). `zoom > 1`
+/// zooms in (the scaled span is divided by it). Bounds that are not valid on the
+/// scale (a non-positive log bound, say) are replaced by `FLOAT32_MINPOS`, the
+/// result is clipped to the scale's safe range, and a non-finite result falls
+/// back to the scaled bounds, as silx does.
 ///
-/// Note silx's `scale` is the multiplicative *zoom factor* (`range / scale`),
-/// the reciprocal of the per-axis shrink ratio used by [`zoom_about`].
-fn scale1d_range(min: f64, max: f64, center: f64, scale: f64, is_log: bool) -> (f64, f64) {
-    let (mut min, mut center, mut max) = (min, center, max);
-    if is_log {
-        // Min and center can be <= 0 when autoscale is off and the axis switched
-        // to log; silx substitutes FLOAT32_MINPOS in that case.
-        min = if min > 0.0 {
-            min.log10()
+/// Note silx's `zoom` is the multiplicative *zoom factor*, the reciprocal of
+/// the per-axis shrink ratio used by [`zoom_about`].
+pub fn scale_1d_range(scale: Scale, min: f64, max: f64, center: f64, zoom: f64) -> (f64, f64) {
+    let to_scaled = |v: f64| {
+        if scale.is_valid(v) {
+            scale.apply(v)
         } else {
             FLOAT32_MINPOS
-        };
-        center = if center > 0.0 {
-            center.log10()
-        } else {
-            FLOAT32_MINPOS
-        };
-        max = if max > 0.0 {
-            max.log10()
-        } else {
-            FLOAT32_MINPOS
-        };
+        }
+    };
+    let (s_min, s_center, s_max) = (to_scaled(min), to_scaled(center), to_scaled(max));
+    if s_min == s_max {
+        return (s_min, s_max);
     }
 
-    if min == max {
-        return (min, max);
-    }
-
-    let offset = (center - min) / (max - min);
-    let range = (max - min) / scale;
-    let mut new_min = center - offset * range;
-    let mut new_max = center + (1.0 - offset) * range;
-
-    if is_log {
-        new_min = 10f64.powf(new_min).clamp(FLOAT32_MINPOS, FLOAT32_SAFE_MAX);
-        new_max = 10f64.powf(new_max).clamp(FLOAT32_MINPOS, FLOAT32_SAFE_MAX);
+    let offset = (s_center - s_min) / (s_max - s_min);
+    let range = (s_max - s_min) / zoom;
+    let new_min = scale.clip_to_safe(scale.revert(s_center - offset * range));
+    let new_max = scale.clip_to_safe(scale.revert(s_center + (1.0 - offset) * range));
+    if new_min.is_finite() && new_max.is_finite() {
+        (new_min, new_max)
     } else {
-        new_min = new_min.clamp(FLOAT32_SAFE_MIN, FLOAT32_SAFE_MAX);
-        new_max = new_max.clamp(FLOAT32_SAFE_MIN, FLOAT32_SAFE_MAX);
+        (s_min, s_max)
     }
-    (new_min, new_max)
 }
 
 /// Scale `limits` about a fixed data point `(cx, cy)`, mirroring silx
@@ -150,10 +116,8 @@ pub fn zoom_about(
     let (x_min, x_max, y_min, y_max) = limits;
     // silx `scale` is the reciprocal of our span-shrink `factor`.
     let silx_scale = 1.0 / factor;
-    let (new_x_min, new_x_max) =
-        scale1d_range(x_min, x_max, cx, silx_scale, x_scale == Scale::Log10);
-    let (new_y_min, new_y_max) =
-        scale1d_range(y_min, y_max, cy, silx_scale, y_scale == Scale::Log10);
+    let (new_x_min, new_x_max) = scale_1d_range(x_scale, x_min, x_max, cx, silx_scale);
+    let (new_y_min, new_y_max) = scale_1d_range(y_scale, y_min, y_max, cy, silx_scale);
     (new_x_min, new_x_max, new_y_min, new_y_max)
 }
 
@@ -221,56 +185,38 @@ pub fn zoom_view_about(
     // [`zoom_about`]).
     let silx_scale = 1.0 / factor;
     let (nx0, nx1) = if x_enabled {
-        scale1d_range(x_min, x_max, cx, silx_scale, x_scale == Scale::Log10)
+        scale_1d_range(x_scale, x_min, x_max, cx, silx_scale)
     } else {
         (x_min, x_max)
     };
     let (ny0, ny1) = if y_enabled {
-        scale1d_range(y_min, y_max, cy, silx_scale, y_scale == Scale::Log10)
+        scale_1d_range(y_scale, y_min, y_max, cy, silx_scale)
     } else {
         (y_min, y_max)
     };
     let next_y2 = match (y2, cy2) {
-        (Some((lo, hi)), Some(c)) if y_enabled => Some(scale1d_range(
-            lo,
-            hi,
-            c,
-            silx_scale,
-            y_scale == Scale::Log10,
-        )),
+        (Some((lo, hi)), Some(c)) if y_enabled => {
+            Some(scale_1d_range(y_scale, lo, hi, c, silx_scale))
+        }
         (y2, _) => y2,
     };
     ((nx0, nx1, ny0, ny1), next_y2)
 }
 
-/// Pan a single axis range by `pan_factor` (a signed proportion of the range),
-/// mirroring silx `applyPan` (`_utils/panzoom.py`). This is the arrow-key /
-/// programmatic pan path (distinct from the mouse-drag [`pan`]). For a log axis
-/// with a positive `min` the offset is applied in log10 space; otherwise it is a
-/// linear offset. Out-of-range results are discarded (the original range is
-/// kept), matching silx.
-pub fn apply_pan(min: f64, max: f64, pan_factor: f64, is_log10: bool) -> (f64, f64) {
-    if is_log10 && min > 0.0 {
-        // Negative range with log scale can happen via other backends; skip it.
-        let log_min = min.log10();
-        let log_max = max.log10();
-        let log_offset = pan_factor * (log_max - log_min);
-        let new_min = 10f64.powf(log_min + log_offset);
-        let new_max = 10f64.powf(log_max + log_offset);
-        if new_min > 0.0 && new_max.is_finite() {
-            (new_min, new_max)
-        } else {
-            (min, max)
-        }
+/// Pan a single axis range by `pan_factor` (a signed proportion of the scaled
+/// range), mirroring silx `applyPan` (`_utils/panzoom.py`). This is the arrow-key
+/// / programmatic pan path (distinct from the mouse-drag [`pan`]): the offset is
+/// applied in the axis scale space; a result invalid on the scale keeps the
+/// original range, and a valid one is clipped to the safe range.
+pub fn apply_pan(scale: Scale, min: f64, max: f64, pan_factor: f64) -> (f64, f64) {
+    let (s_min, s_max) = (scale.apply(min), scale.apply(max));
+    let offset = pan_factor * (s_max - s_min);
+    let new_min = scale.revert(s_min + offset);
+    let new_max = scale.revert(s_max + offset);
+    if scale.is_valid(new_min) && scale.is_valid(new_max) {
+        (scale.clip_to_safe(new_min), scale.clip_to_safe(new_max))
     } else {
-        let offset = pan_factor * (max - min);
-        let new_min = min + offset;
-        let new_max = max + offset;
-        if new_min > f64::NEG_INFINITY && new_max < f64::INFINITY {
-            (new_min, new_max)
-        } else {
-            (min, max)
-        }
+        (min, max)
     }
 }
 
@@ -499,6 +445,12 @@ pub enum DrawEvent {
     InProgress {
         mode: DrawMode,
         points: Vec<(f64, f64)>,
+        /// The points a ROI is built from (silx `xdata` / `ydata` of the
+        /// `drawingProgress` event, fed to `setFirstShapePoints`): the two
+        /// anchors of a two-point shape (an ellipse's are its centre and the
+        /// corner of its semi-axes box), the single captured point of a line,
+        /// every polygon vertex including the one tracking the cursor.
+        shape: Vec<(f64, f64)>,
     },
     /// The draw completed (silx `"drawingFinished"`), carrying the resolved
     /// [`DrawParams`].
@@ -519,8 +471,10 @@ const ELLIPSE_PREVIEW_POINTS: usize = 27;
 enum Phase {
     /// No active draw.
     Idle,
-    /// A two-point draw in progress: `start` captured, dragging to the end.
-    TwoPoint { start: DrawInput },
+    /// A two-point draw in progress: `start` captured. `selecting` is silx's
+    /// `Select` state (reached by a move or by the first release); only a
+    /// release there finishes the shape, so two clicks also draw it.
+    TwoPoint { start: DrawInput, selecting: bool },
     /// A one-point draw in progress (hline/vline): tracking the current point.
     OnePoint,
     /// A polygon in progress: `first` is the anchor (for the close test) and
@@ -601,7 +555,12 @@ impl DrawState {
     pub fn on_press(&mut self, input: DrawInput) -> Option<DrawEvent> {
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => {
-                self.phase = Phase::TwoPoint { start: input };
+                if matches!(self.phase, Phase::Idle) {
+                    self.phase = Phase::TwoPoint {
+                        start: input,
+                        selecting: false,
+                    };
+                }
                 None
             }
             DrawMode::HLine | DrawMode::VLine => {
@@ -647,8 +606,12 @@ impl DrawState {
     /// active, or `None` when idle.
     pub fn on_move(&mut self, input: DrawInput) -> Option<DrawEvent> {
         match self.mode {
-            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &self.phase {
-                Phase::TwoPoint { start } => Some(self.two_point_progress(*start, input)),
+            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
+                Phase::TwoPoint { start, selecting } => {
+                    *selecting = true;
+                    let start = *start;
+                    Some(self.two_point_progress(start, input))
+                }
                 _ => None,
             },
             DrawMode::HLine | DrawMode::VLine => match self.phase {
@@ -700,15 +663,18 @@ impl DrawState {
     /// `SelectPolygon.onRelease`.
     pub fn on_release(&mut self, input: DrawInput) -> Option<DrawEvent> {
         match self.mode {
-            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => {
-                match std::mem::replace(&mut self.phase, Phase::Idle) {
-                    Phase::TwoPoint { start } => Some(self.two_point_finished(start, input)),
-                    other => {
-                        self.phase = other;
-                        None
-                    }
+            DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
+                Phase::TwoPoint { selecting, .. } if !*selecting => {
+                    *selecting = true;
+                    None
                 }
-            }
+                Phase::TwoPoint { start, .. } => {
+                    let start = *start;
+                    self.phase = Phase::Idle;
+                    Some(self.two_point_finished(start, input))
+                }
+                _ => None,
+            },
             DrawMode::HLine | DrawMode::VLine => {
                 if matches!(self.phase, Phase::OnePoint) {
                     self.phase = Phase::Idle;
@@ -771,9 +737,17 @@ impl DrawState {
     }
 
     fn two_point_progress(&self, start: DrawInput, cur: DrawInput) -> DrawEvent {
+        let shape = match self.mode {
+            DrawMode::Ellipse => {
+                let (a, b) = ellipse_semi_axes(start.data, cur.data);
+                vec![start.data, (start.data.0 + a, start.data.1 + b)]
+            }
+            _ => vec![start.data, cur.data],
+        };
         DrawEvent::InProgress {
             mode: self.mode,
             points: self.two_point_preview(start.data, cur.data),
+            shape,
         }
     }
 
@@ -831,6 +805,7 @@ impl DrawState {
             // The pure machine has no plot bounds; the preview point is just the
             // captured coordinate. The widget extends it across the data area.
             points: vec![input.data],
+            shape: vec![input.data],
         }
     }
 
@@ -853,6 +828,7 @@ impl DrawState {
         };
         DrawEvent::InProgress {
             mode: DrawMode::Polygon,
+            shape: points.clone(),
             points,
         }
     }
@@ -913,6 +889,7 @@ impl DrawState {
         };
         DrawEvent::InProgress {
             mode: DrawMode::FreeHand,
+            shape: points.clone(),
             points,
         }
     }
@@ -1074,6 +1051,9 @@ pub enum CursorShape {
     SizeNesw,
     /// Move in both axes (silx `CURSOR_SIZE_ALL`, Qt `SizeAllCursor`).
     SizeAll,
+    /// Pointing hand over a selectable item that cannot be dragged (silx
+    /// `CURSOR_POINTING`, Qt `PointingHandCursor`).
+    Pointing,
     /// The default arrow cursor (silx `CURSOR_DEFAULT`, Qt `ArrowCursor`).
     #[default]
     Default,
@@ -1091,6 +1071,7 @@ impl CursorShape {
             CursorShape::SizeNwse => egui::CursorIcon::ResizeNwSe,
             CursorShape::SizeNesw => egui::CursorIcon::ResizeNeSw,
             CursorShape::SizeAll => egui::CursorIcon::Move,
+            CursorShape::Pointing => egui::CursorIcon::PointingHand,
             CursorShape::Default => egui::CursorIcon::Default,
         }
     }
@@ -1339,7 +1320,8 @@ pub fn roi_key_action(key: egui::Key, command: bool) -> Option<RoiKeyAction> {
 ///   `width = 0.1 * |end - begin|` (silx `BandGeometry.create` default width,
 ///   `items/_band_roi.py:64-66`).
 pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
-    match (kind, params) {
+    let two = |start: &(f64, f64), end: &(f64, f64)| [*start, *end];
+    let points: Vec<(f64, f64)> = match (kind, params) {
         (
             RoiDrawKind::Rect,
             DrawParams::Rectangle {
@@ -1348,63 +1330,163 @@ pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
                 width,
                 height,
             },
-        ) => Some(Roi::Rect {
-            x: (*x, x + width),
-            y: (*y, y + height),
-        }),
-        (RoiDrawKind::Line, DrawParams::Line { start, end }) => Some(Roi::Line {
-            start: *start,
-            end: *end,
-        }),
-        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => Some(Roi::Polygon {
-            vertices: vertices.clone(),
-        }),
-        (RoiDrawKind::Point, DrawParams::Point { x, y }) => Some(Roi::Point { x: *x, y: *y }),
-        (RoiDrawKind::Cross, DrawParams::Point { x, y }) => Some(Roi::Cross { center: (*x, *y) }),
-        (RoiDrawKind::Ellipse, DrawParams::Ellipse { center, semi_axes }) => Some(Roi::Ellipse {
-            center: *center,
-            radii: *semi_axes,
-            // silx's `SelectEllipse` interaction produces an axis-aligned ellipse;
-            // rotation comes later from dragging an axis handle off-axis.
-            orientation: 0.0,
-        }),
-        // Circle: center = first point, radius = distance to the second
-        // (silx CircleROI._setRay, items/roi.py:782).
-        (RoiDrawKind::Circle, DrawParams::Line { start, end }) => {
-            let r = (end.0 - start.0).hypot(end.1 - start.1);
-            Some(Roi::Circle {
-                center: *start,
-                radius: r,
-            })
+        ) => vec![(*x, *y), (x + width, y + height)],
+        (
+            RoiDrawKind::Line
+            | RoiDrawKind::Circle
+            | RoiDrawKind::HRange
+            | RoiDrawKind::VRange
+            | RoiDrawKind::Arc
+            | RoiDrawKind::Band,
+            DrawParams::Line { start, end },
+        ) => two(start, end).to_vec(),
+        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => vertices.clone(),
+        (RoiDrawKind::Point | RoiDrawKind::Cross, DrawParams::Point { x, y }) => vec![(*x, *y)],
+        // The `SelectEllipse` 2-point interaction: centre, then the corner of
+        // the semi-axes box.
+        (RoiDrawKind::Ellipse, DrawParams::Ellipse { center, semi_axes }) => {
+            vec![*center, (center.0 + semi_axes.0, center.1 + semi_axes.1)]
         }
-        // HRange: a Y band, bounded by the two endpoints' Ys (ordered).
-        (RoiDrawKind::HRange, DrawParams::Line { start, end }) => Some(Roi::HRange {
-            y: (start.1.min(end.1), start.1.max(end.1)),
-        }),
-        // VRange: an X band, bounded by the two endpoints' Xs (ordered).
-        (RoiDrawKind::VRange, DrawParams::Line { start, end }) => Some(Roi::VRange {
-            x: (start.0.min(end.0), start.0.max(end.0)),
-        }),
-        // HLine/VLine: a single full-span line at the captured position (silx
-        // `Horizontal/VerticalLineROI.setFirstShapePoints`, `items/roi.py:402`/`:473`).
-        (RoiDrawKind::HLine, DrawParams::HLine { y }) => Some(Roi::HLine { y: *y }),
-        (RoiDrawKind::VLine, DrawParams::VLine { x }) => Some(Roi::VLine { x: *x }),
-        // Arc: the faithful silx default arc from the 2 diameter points.
-        (RoiDrawKind::Arc, DrawParams::Line { start, end }) => {
-            Some(arc_from_two_points(*start, *end))
-        }
-        // Band: begin/end from the 2 points, default width = 0.1 * length.
-        (RoiDrawKind::Band, DrawParams::Line { start, end }) => {
-            let width = 0.1 * (end.0 - start.0).hypot(end.1 - start.1);
-            Some(Roi::Band {
-                begin: *start,
-                end: *end,
-                width: width.max(0.0),
-            })
-        }
+        (RoiDrawKind::HLine, DrawParams::HLine { y }) => vec![(0.0, *y)],
+        (RoiDrawKind::VLine, DrawParams::VLine { x }) => vec![(*x, 0.0)],
         // Any other (kind, params) pair cannot be produced by roi_draw_mode.
-        _ => None,
+        _ => return None,
+    };
+    roi_from_first_shape(kind, &points)
+}
+
+/// A new ROI of `kind` placed by `points` (silx `roiClass()` followed by
+/// `setFirstShapePoints(points)`); `None` when `points` does not suit the kind.
+pub fn roi_from_first_shape(kind: RoiDrawKind, points: &[(f64, f64)]) -> Option<Roi> {
+    let mut roi = roi_template(kind);
+    set_first_shape_points(&mut roi, points).then_some(roi)
+}
+
+/// An empty ROI of `kind`, the target of [`set_first_shape_points`].
+fn roi_template(kind: RoiDrawKind) -> Roi {
+    match kind {
+        RoiDrawKind::Rect => Roi::Rect {
+            x: (0.0, 0.0),
+            y: (0.0, 0.0),
+        },
+        RoiDrawKind::Line => Roi::Line {
+            start: (0.0, 0.0),
+            end: (0.0, 0.0),
+        },
+        RoiDrawKind::Polygon => Roi::Polygon { vertices: vec![] },
+        RoiDrawKind::Point => Roi::Point { x: 0.0, y: 0.0 },
+        RoiDrawKind::Cross => Roi::Cross { center: (0.0, 0.0) },
+        RoiDrawKind::Circle => Roi::Circle {
+            center: (0.0, 0.0),
+            radius: 0.0,
+        },
+        RoiDrawKind::Ellipse => Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (0.0, 0.0),
+            orientation: 0.0,
+        },
+        RoiDrawKind::HRange => Roi::HRange { y: (0.0, 0.0) },
+        RoiDrawKind::VRange => Roi::VRange { x: (0.0, 0.0) },
+        RoiDrawKind::HLine => Roi::HLine { y: 0.0 },
+        RoiDrawKind::VLine => Roi::VLine { x: 0.0 },
+        RoiDrawKind::Arc => arc_from_two_points((0.0, 0.0), (0.0, 0.0)),
+        RoiDrawKind::Band => Roi::Band {
+            begin: (0.0, 0.0),
+            end: (0.0, 0.0),
+            width: 0.0,
+        },
     }
+}
+
+/// Initialize `roi` from the points of its first interaction (silx
+/// `RegionOfInterest.setFirstShapePoints`, per class in `items/roi.py`,
+/// `items/_arc_roi.py`, `items/_band_roi.py`): the owner of how each kind turns
+/// a click or drag into geometry, so a live draw and a finished draw agree.
+/// Returns `false`, leaving `roi` unchanged, when `points` has the wrong
+/// length for the kind (silx asserts two points for the two-point kinds, one
+/// or more for the single-position ones).
+///
+/// - `Rect`: bounds of the two points (`_setBound`).
+/// - `Line`, `Band`: the two endpoints (`setEndPoints`); a band takes the
+///   default width, a tenth of its length.
+/// - `Polygon`: every point (`setPoints`).
+/// - `Point`, `Cross`: the first point.
+/// - `Circle`: centre the first point, radius the distance to the second
+///   (`_setRay`).
+/// - `Ellipse`: centre the first point, semi-axes the extents to the second;
+///   axis-aligned (see [`roi_draw_mode`]).
+/// - `HRange`, `VRange`: the ordered Ys / Xs of the two points.
+/// - `HLine`, `VLine`: the first point's Y / X.
+/// - `Arc`: the default arc through the two diameter points
+///   ([`arc_from_two_points`]).
+pub fn set_first_shape_points(roi: &mut Roi, points: &[(f64, f64)]) -> bool {
+    let two = match points {
+        [a, b] => Some((*a, *b)),
+        _ => None,
+    };
+    let first = points.first().copied();
+    match roi {
+        Roi::Rect { x, y } => {
+            let Some((a, b)) = two else { return false };
+            *x = (a.0.min(b.0), a.0.max(b.0));
+            *y = (a.1.min(b.1), a.1.max(b.1));
+        }
+        Roi::Line { start, end } => {
+            let Some((a, b)) = two else { return false };
+            (*start, *end) = (a, b);
+        }
+        Roi::Polygon { vertices } => *vertices = points.to_vec(),
+        Roi::Point { x, y } => {
+            let Some(p) = first else { return false };
+            (*x, *y) = p;
+        }
+        Roi::Cross { center } => {
+            let Some(p) = first else { return false };
+            *center = p;
+        }
+        Roi::Circle { center, radius } => {
+            let Some((a, b)) = two else { return false };
+            *center = a;
+            *radius = (b.0 - a.0).hypot(b.1 - a.1);
+        }
+        Roi::Ellipse {
+            center,
+            radii,
+            orientation,
+        } => {
+            let Some((a, b)) = two else { return false };
+            *center = a;
+            *radii = ((b.0 - a.0).abs(), (b.1 - a.1).abs());
+            *orientation = 0.0;
+        }
+        Roi::HRange { y } => {
+            let Some((a, b)) = two else { return false };
+            *y = (a.1.min(b.1), a.1.max(b.1));
+        }
+        Roi::VRange { x } => {
+            let Some((a, b)) = two else { return false };
+            *x = (a.0.min(b.0), a.0.max(b.0));
+        }
+        Roi::HLine { y } => {
+            let Some(p) = first else { return false };
+            *y = p.1;
+        }
+        Roi::VLine { x } => {
+            let Some(p) = first else { return false };
+            *x = p.0;
+        }
+        Roi::Arc { .. } => {
+            let Some((a, b)) = two else { return false };
+            *roi = arc_from_two_points(a, b);
+        }
+        Roi::Band { begin, end, width } => {
+            let Some((a, b)) = two else { return false };
+            *begin = a;
+            *end = b;
+            *width = 0.1 * (b.0 - a.0).hypot(b.1 - a.1);
+        }
+    }
+    true
 }
 
 /// The faithful silx `ArcROI` default geometry from two diameter points,
@@ -1648,7 +1730,8 @@ pub fn arc_three_point_grab(
 /// ThreePointMode Arc ([`arc_is_three_point`]) reshapes via
 /// [`arc_three_point_drag`] — the grabbed `Vertex(i)` is control point
 /// start/mid/end — re-fitting the circumcircle; every other ROI and mode (Arc
-/// PolarMode, Band, Rect, …) applies the polar/default [`Roi::move_edge`]. This
+/// PolarMode, Band, Rect, …) goes through [`ManagedRoi::drag_edge`] (polar/default
+/// [`Roi::move_edge`], or the Arc translation-mode move). This
 /// is the single owner of "how a grabbed handle edits the shape", so the live
 /// drag path never has to branch on the mode itself.
 pub fn roi_apply_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge, to: (f64, f64)) {
@@ -1657,7 +1740,7 @@ pub fn roi_apply_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge, to: (f64, f6
             managed.roi = arc_three_point_drag(&managed.roi, arc_control_point_for(i), to);
         }
     } else {
-        managed.roi.move_edge(edge, to);
+        managed.drag_edge(edge, to);
     }
 }
 
@@ -1736,7 +1819,7 @@ pub fn roi_grab_at(
         let edge = if arc_is_three_point(managed) {
             arc_three_point_grab(roi, transform, cursor, grab_px)
         } else {
-            roi.edge_at(transform, cursor, grab_px)
+            managed.edge_at(transform, cursor, grab_px)
         };
         if let Some(edge) = edge {
             return Some((i, RoiGrab::Edge(edge)));
@@ -1765,6 +1848,160 @@ impl MouseButton {
             egui::PointerButton::Primary => MouseButton::Left,
             egui::PointerButton::Middle => MouseButton::Middle,
             _ => MouseButton::Right,
+        }
+    }
+}
+
+/// silx `ClickOrDrag.DRAG_THRESHOLD_SQUARE_DIST` (`Interaction.py:228`): a press
+/// becomes a drag once the pointer is 5 px away from it, and a click is lost.
+pub const DRAG_THRESHOLD_SQUARE_DIST: f32 = 5.0 * 5.0;
+
+/// One step of silx's `ClickOrDrag` machine (`Interaction.py:218-290`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GestureEvent {
+    /// A press and release without a drag, on a click button.
+    Click { button: MouseButton, pos: Pos2 },
+    /// The drag begins, at the press position.
+    BeginDrag { button: MouseButton, init: Pos2 },
+    /// The pointer is at `pos` during a drag.
+    Drag { button: MouseButton, pos: Pos2 },
+    /// The button was released during a drag.
+    EndDrag {
+        button: MouseButton,
+        init: Pos2,
+        end: Pos2,
+    },
+}
+
+/// silx `ClickOrDrag`: left and right click, left/middle/right drag. (silx's
+/// pan/zoom tools use left+middle for drag; the right button also drags in
+/// rsplot, to pan.)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClickOrDrag {
+    state: ClickOrDragState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum ClickOrDragState {
+    #[default]
+    Idle,
+    /// Pressed, not yet [`DRAG_THRESHOLD_SQUARE_DIST`] away from `init`.
+    Pressed {
+        button: MouseButton,
+        init: Pos2,
+    },
+    Dragging {
+        button: MouseButton,
+        init: Pos2,
+    },
+}
+
+impl ClickOrDrag {
+    /// The button of the gesture in progress, if any.
+    pub fn active_button(&self) -> Option<MouseButton> {
+        match self.state {
+            ClickOrDragState::Idle => None,
+            ClickOrDragState::Pressed { button, .. }
+            | ClickOrDragState::Dragging { button, .. } => Some(button),
+        }
+    }
+
+    /// Whether a drag (past the threshold) is in progress.
+    pub fn is_dragging(&self) -> bool {
+        matches!(self.state, ClickOrDragState::Dragging { .. })
+    }
+
+    /// A button went down at `pos`; ignored while another gesture is active.
+    pub fn press(&mut self, pos: Pos2, button: MouseButton) {
+        if self.state == ClickOrDragState::Idle {
+            self.state = ClickOrDragState::Pressed { button, init: pos };
+        }
+    }
+
+    /// The pointer moved to `pos`.
+    pub fn move_to(&mut self, pos: Pos2, out: &mut Vec<GestureEvent>) {
+        match self.state {
+            ClickOrDragState::Pressed { button, init }
+                if (pos - init).length_sq() >= DRAG_THRESHOLD_SQUARE_DIST =>
+            {
+                self.state = ClickOrDragState::Dragging { button, init };
+                out.push(GestureEvent::BeginDrag { button, init });
+                out.push(GestureEvent::Drag { button, pos });
+            }
+            ClickOrDragState::Dragging { button, .. } => {
+                out.push(GestureEvent::Drag { button, pos });
+            }
+            _ => {}
+        }
+    }
+
+    /// `button` went up at `pos`.
+    pub fn release(&mut self, pos: Pos2, button: MouseButton, out: &mut Vec<GestureEvent>) {
+        match self.state {
+            ClickOrDragState::Pressed { button: b, .. } if b == button => {
+                if button != MouseButton::Middle {
+                    out.push(GestureEvent::Click { button, pos });
+                }
+                self.state = ClickOrDragState::Idle;
+            }
+            ClickOrDragState::Dragging { button: b, init } if b == button => {
+                out.push(GestureEvent::EndDrag {
+                    button,
+                    init,
+                    end: pos,
+                });
+                self.state = ClickOrDragState::Idle;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// silx `_PlotInteractionWithClickEvents._DOUBLE_CLICK_TIMEOUT` (seconds).
+pub const DOUBLE_CLICK_TIMEOUT: f64 = 0.4;
+
+/// What a left click amounts to once the previous click is taken into account.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LeftClick {
+    /// A plain `mouseClicked`.
+    Single,
+    /// A `mouseDoubleClicked`, at the position of the *first* click.
+    Double { pixel: Pos2, data: (f64, f64) },
+}
+
+/// The last left click that was not on an item, silx `_lastClick`
+/// (`PlotInteraction.py:198-242`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LastClick(Option<(f64, Pos2, (f64, f64))>);
+
+impl LastClick {
+    /// Classify a left click at `now` seconds on `pixel` / `data`. A click on an
+    /// item is handled by the item and never takes part in a double click, as in
+    /// silx where `ItemsInteraction.click` only forwards the clicks that picked
+    /// nothing to the pan/zoom click handler. A second click within
+    /// [`DOUBLE_CLICK_TIMEOUT`] of the first is a double click reported at the
+    /// first click's position, and clears the memory.
+    pub fn left_click(
+        &mut self,
+        now: f64,
+        pixel: Pos2,
+        data: (f64, f64),
+        over_item: bool,
+    ) -> LeftClick {
+        if over_item {
+            return LeftClick::Single;
+        }
+        match self.0.take() {
+            Some((time, first_pixel, first_data)) if now - time <= DOUBLE_CLICK_TIMEOUT => {
+                LeftClick::Double {
+                    pixel: first_pixel,
+                    data: first_data,
+                }
+            }
+            _ => {
+                self.0 = Some((now, pixel, data));
+                LeftClick::Single
+            }
         }
     }
 }
@@ -2193,10 +2430,133 @@ mod tests {
         assert_eq!(y2, Some((0.0, 100.0)));
     }
 
+    fn run_gesture(steps: &[(&str, Pos2, MouseButton)]) -> Vec<GestureEvent> {
+        let mut machine = ClickOrDrag::default();
+        let mut out = Vec::new();
+        for &(what, pos, button) in steps {
+            match what {
+                "press" => machine.press(pos, button),
+                "move" => machine.move_to(pos, &mut out),
+                _ => machine.release(pos, button, &mut out),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn drag_begins_at_5_px_not_before() {
+        use MouseButton::Left;
+        let (a, near, far) = (pos2(10.0, 10.0), pos2(14.0, 10.0), pos2(15.0, 10.0));
+        // 4 px: still a click on release.
+        assert_eq!(
+            run_gesture(&[("press", a, Left), ("move", near, Left), ("up", near, Left)]),
+            [GestureEvent::Click {
+                button: Left,
+                pos: near
+            }]
+        );
+        // 5 px (square distance 25): the drag begins at the press position and
+        // the first drag step is at the current one; no click follows.
+        assert_eq!(
+            run_gesture(&[("press", a, Left), ("move", far, Left), ("up", far, Left)]),
+            [
+                GestureEvent::BeginDrag {
+                    button: Left,
+                    init: a
+                },
+                GestureEvent::Drag {
+                    button: Left,
+                    pos: far
+                },
+                GestureEvent::EndDrag {
+                    button: Left,
+                    init: a,
+                    end: far
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn click_is_left_or_right_only() {
+        use MouseButton::{Left, Middle, Right};
+        let a = pos2(1.0, 1.0);
+        for (button, clicks) in [(Left, true), (Right, true), (Middle, false)] {
+            let out = run_gesture(&[("press", a, button), ("up", a, button)]);
+            assert_eq!(!out.is_empty(), clicks, "{button:?}");
+        }
+    }
+
+    #[test]
+    fn a_second_button_is_ignored_while_one_is_active() {
+        use MouseButton::{Left, Right};
+        let a = pos2(1.0, 1.0);
+        let out = run_gesture(&[
+            ("press", a, Left),
+            ("press", a, Right),
+            ("up", a, Right),
+            ("up", a, Left),
+        ]);
+        assert_eq!(
+            out,
+            [GestureEvent::Click {
+                button: Left,
+                pos: a
+            }]
+        );
+    }
+
+    #[test]
+    fn double_click_window_is_0_4_s_and_reports_the_first_click() {
+        let (a, b) = (pos2(10.0, 20.0), pos2(12.0, 22.0));
+        let mut last = LastClick::default();
+        assert_eq!(
+            last.left_click(1.0, a, (1.0, 2.0), false),
+            LeftClick::Single
+        );
+        // 0.35 s later: inside silx's 0.4 s window, reported at the first click.
+        assert_eq!(
+            last.left_click(1.35, b, (1.2, 2.2), false),
+            LeftClick::Double {
+                pixel: a,
+                data: (1.0, 2.0)
+            }
+        );
+        // The double click cleared the memory: the next click starts over.
+        assert_eq!(
+            last.left_click(1.4, b, (1.2, 2.2), false),
+            LeftClick::Single
+        );
+        // 0.5 s after that one is outside the window.
+        assert_eq!(
+            last.left_click(1.9, b, (1.2, 2.2), false),
+            LeftClick::Single
+        );
+    }
+
+    #[test]
+    fn click_on_an_item_never_makes_a_double_click() {
+        let a = pos2(10.0, 20.0);
+        let mut last = LastClick::default();
+        assert_eq!(
+            last.left_click(1.0, a, (0.0, 0.0), false),
+            LeftClick::Single
+        );
+        // The item click neither pairs with the first nor replaces it.
+        assert_eq!(last.left_click(1.1, a, (0.0, 0.0), true), LeftClick::Single);
+        assert_eq!(
+            last.left_click(1.2, a, (0.0, 0.0), false),
+            LeftClick::Double {
+                pixel: a,
+                data: (0.0, 0.0)
+            }
+        );
+    }
+
     #[test]
     fn apply_pan_linear_offsets_by_fraction() {
         // Linear: pan 10% of the [0, 10] span to the right.
-        let (lo, hi) = apply_pan(0.0, 10.0, 0.1, false);
+        let (lo, hi) = apply_pan(Scale::Linear, 0.0, 10.0, 0.1);
         assert!(
             (lo - 1.0).abs() <= 1e-12 && (hi - 11.0).abs() <= 1e-12,
             "{lo} {hi}"
@@ -2206,8 +2566,8 @@ mod tests {
     #[test]
     fn apply_pan_log_round_trips() {
         // Boundary: log pan +f then -f returns to the start in log space.
-        let (lo, hi) = apply_pan(1.0, 100.0, 0.25, true);
-        let (lo2, hi2) = apply_pan(lo, hi, -0.25, true);
+        let (lo, hi) = apply_pan(Scale::Log10, 1.0, 100.0, 0.25);
+        let (lo2, hi2) = apply_pan(Scale::Log10, lo, hi, -0.25);
         assert!(
             (lo2 - 1.0).abs() <= 1e-9 && (hi2 - 100.0).abs() <= 1e-9,
             "{lo2} {hi2}"
@@ -2218,14 +2578,37 @@ mod tests {
     }
 
     #[test]
-    fn apply_pan_log_nonpositive_min_falls_back_to_linear() {
-        // Boundary: a non-positive min on a log axis takes silx's linear branch.
-        let (lo, hi) = apply_pan(-1.0, 10.0, 0.1, true);
-        // Linear offset: 0.1 * (10 - -1) = 1.1.
-        assert!(
-            (lo - 0.1).abs() <= 1e-12 && (hi - 11.1).abs() <= 1e-12,
-            "{lo} {hi}"
+    fn apply_pan_log_nonpositive_min_keeps_range() {
+        // silx `applyPan`: a result invalid on the scale keeps the old range.
+        assert_eq!(apply_pan(Scale::Log10, -1.0, 10.0, 0.1), (-1.0, 10.0));
+    }
+
+    #[test]
+    fn apply_pan_asinh_offsets_in_asinh_space() {
+        // Expected values from silx `applyPan("asinh", ...)`.
+        let (lo, hi) = apply_pan(Scale::Asinh, -100.0, 100.0, 0.1);
+        assert!((lo - -34.65072192827356).abs() < 1e-9, "{lo}");
+        assert!((hi - 288.5477707810609).abs() < 1e-9, "{hi}");
+        let (lo, hi) = apply_pan(Scale::Asinh, 1.0, 50.0, -0.25);
+        assert!((lo - -0.04962089948562443).abs() < 1e-9, "{lo}");
+        assert!((hi - 19.697764252240137).abs() < 1e-9, "{hi}");
+    }
+
+    #[test]
+    fn drag_pan_asinh_moves_in_asinh_space() {
+        // silx `Pan._axisDrag`: dragging 10 px right of a 100 px axis spanning
+        // [-100, 100] (asinh) subtracts the scaled delta; reference computed with
+        // silx `axis_scale.apply/revert`.
+        let area = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let (x0, x1, _, _) = pan(
+            (-100.0, 100.0, 0.0, 1.0),
+            area,
+            Vec2::new(10.0, 0.0),
+            Scale::Asinh,
+            Scale::Linear,
         );
+        assert!((x0 - -288.54777078).abs() < 1e-6, "{x0}");
+        assert!((x1 - 34.65072193).abs() < 1e-6, "{x1}");
     }
 
     #[test]
@@ -2359,6 +2742,33 @@ mod tests {
     }
 
     #[test]
+    fn two_point_shapes_finish_on_the_second_click_not_the_first() {
+        // silx Select2Points: a press+release with no move leaves the Start state
+        // for Select without finishing; the next release ends the shape.
+        for mode in [DrawMode::Rectangle, DrawMode::Line, DrawMode::Ellipse] {
+            let mut s = DrawState::new(mode);
+            let a = di((2.0, 2.0), (20.0, 80.0));
+            let b = di((6.0, 7.0), (60.0, 30.0));
+            assert!(s.on_press(a).is_none());
+            assert!(
+                !matches!(s.on_release(a), Some(DrawEvent::Finished { .. })),
+                "{mode:?}: first click must not finish"
+            );
+            assert!(s.is_active(), "{mode:?}: still drawing after one click");
+            assert!(
+                s.on_move(b).is_some(),
+                "{mode:?}: preview follows the cursor"
+            );
+            assert!(s.on_press(b).is_none(), "{mode:?}: second press is ignored");
+            assert!(
+                matches!(s.on_release(b), Some(DrawEvent::Finished { .. })),
+                "{mode:?}: second click finishes"
+            );
+            assert!(!s.is_active());
+        }
+    }
+
+    #[test]
     fn rectangle_two_point_bounds() {
         // Drag from (8,1) to (2,9): finished rectangle is the ordered lower-left
         // corner plus width/height (silx prepareDrawingSignal "rectangle").
@@ -2398,6 +2808,7 @@ mod tests {
     fn line_two_point_endpoints() {
         let mut s = DrawState::new(DrawMode::Line);
         s.on_press(di((1.0, 2.0), (10.0, 20.0)));
+        s.on_move(di((3.0, 4.0), (30.0, 40.0)));
         let fin = s
             .on_release(di((3.0, 4.0), (30.0, 40.0)))
             .expect("finished");
@@ -2438,6 +2849,7 @@ mod tests {
         // Through the state machine the finished event carries center + semi-axes.
         let mut s = DrawState::new(DrawMode::Ellipse);
         s.on_press(di(center, (10.0, 20.0)));
+        s.on_move(di(point, (40.0, 60.0)));
         let fin = s.on_release(di(point, (40.0, 60.0))).expect("finished");
         match fin {
             DrawEvent::Finished {

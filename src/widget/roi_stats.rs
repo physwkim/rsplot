@@ -3,7 +3,7 @@
 //! tables.
 //!
 //! - [`image_roi_stats`] reduces a scalar image over every pixel whose
-//!   data-space center is inside the ROI (silx image-ROI statistics: count /
+//!   data-space position `origin + scale * index` is inside the ROI (silx image-ROI statistics: count /
 //!   min / max / mean / sum, plus the integral `sum × pixel_area`).
 //! - [`curve_roi_stats`] reduces a curve's `y` over the points whose `x` falls
 //!   in the ROI's `x`-span (silx `CurvesROIWidget` `computeRawAndNetCounts`
@@ -172,9 +172,9 @@ impl Accumulator {
 ///
 /// Visits every pixel `(col, row)` in row-major `data` (`data[row * width +
 /// col]`, row 0 at the bottom — matching [`crate::ImageData`]). A pixel
-/// contributes when its data-space **center** —
-/// `(origin.x + (col + 0.5)·scale.x, origin.y + (row + 0.5)·scale.y)` — is
-/// inside [`Roi::contains`]. The integral is `sum × pixel_area` with
+/// contributes when its data-space position —
+/// `(origin.x + col·scale.x, origin.y + row·scale.y)`, the pixel corner, as
+/// silx `_ImageContext` does — is inside [`Roi::contains`]. The integral is `sum × pixel_area` with
 /// `pixel_area = scale.x · scale.y` (its absolute value, so a flipped/negative
 /// scale still gives a non-negative area weight).
 ///
@@ -191,7 +191,7 @@ pub fn image_roi_stats(
 ) -> RoiStats {
     let mut acc = Accumulator::default();
     for row in 0..height {
-        let cy = origin[1] + (row as f64 + 0.5) * scale[1];
+        let cy = origin[1] + row as f64 * scale[1];
         let base = row * width;
         for col in 0..width {
             let idx = base + col;
@@ -199,7 +199,7 @@ pub fn image_roi_stats(
                 // Ragged / short buffer: nothing more to read in this row.
                 break;
             };
-            let cx = origin[0] + (col as f64 + 0.5) * scale[0];
+            let cx = origin[0] + col as f64 * scale[0];
             if roi.contains((cx, cy)) {
                 acc.push(value as f64, cx, Some(cy));
             }
@@ -227,6 +227,21 @@ pub fn curve_roi_stats(roi: &Roi, x: &[f64], y: &[f64]) -> RoiStats {
         for (&xi, &yi) in x.iter().zip(y.iter()) {
             if xi >= x0 && xi <= x1 {
                 acc.push(yi, xi, None);
+            }
+        }
+    }
+    acc.finish(1.0)
+}
+
+/// Statistics over a scatter's `values` inside the `x`-span of `roi`. Unlike
+/// [`curve_roi_stats`], the mask is silx's `_ScatterContext` `(x < from) |
+/// (x > to)` (stats.py:480-485), so a NaN `x` is kept.
+pub fn scatter_roi_stats(roi: &Roi, x: &[f64], y: &[f64], values: &[f64]) -> RoiStats {
+    let mut acc = Accumulator::default();
+    if let Some((x0, x1)) = roi_x_span(roi) {
+        for ((&xi, &yi), &vi) in x.iter().zip(y).zip(values) {
+            if !(xi < x0 || xi > x1) {
+                acc.push(vi, xi, Some(yi));
             }
         }
     }
@@ -412,11 +427,27 @@ mod tests {
     }
 
     #[test]
-    fn image_single_pixel_region() {
-        // A rect tightly around pixel (1, 2) center (1.5, 2.5): value = 2*4+1 = 9.
+    fn image_pixel_position_is_origin_plus_scale_times_index() {
+        // silx _ImageContext: mask and coords use `origin + scale * index`
+        // (the pixel corner, not its center). Pixel (1, 3) = 13 sits at (2.0, 7.0)
+        // with origin (1, 1) and scale (1, 2).
         let roi = Roi::Rect {
-            x: (1.4, 1.6),
-            y: (2.4, 2.6),
+            x: (1.9, 2.1),
+            y: (6.9, 7.1),
+        };
+        let s = image_roi_stats(&roi, &ramp_4x4(), 4, 4, [1.0, 1.0], [1.0, 2.0]);
+        assert_eq!(s.count, 1);
+        assert_eq!(s.sum, 13.0);
+        assert_eq!(s.coord_min.x, Some(2.0));
+        assert_eq!(s.coord_min.y, Some(7.0));
+    }
+
+    #[test]
+    fn image_single_pixel_region() {
+        // A rect tightly around pixel (1, 2) at (1, 2): value = 2*4+1 = 9.
+        let roi = Roi::Rect {
+            x: (0.9, 1.1),
+            y: (1.9, 2.1),
         };
         let s = image_roi_stats(&roi, &ramp_4x4(), 4, 4, [0.0, 0.0], [1.0, 1.0]);
         assert_eq!(s.count, 1);
@@ -429,7 +460,7 @@ mod tests {
 
     #[test]
     fn image_full_region_covers_every_pixel() {
-        // A rect that contains every pixel center [0.5, 3.5] in both axes.
+        // A rect that contains every pixel position [0, 3] in both axes.
         let roi = Roi::Rect {
             x: (0.0, 4.0),
             y: (0.0, 4.0),
@@ -445,30 +476,30 @@ mod tests {
 
     #[test]
     fn image_com_and_coords_are_value_weighted_in_data_space() {
-        // Full 4x4 ramp (value = 4*row+col, center (col+0.5, row+0.5)).
-        // COM_x = Σ v·(col+0.5) / Σ v = 260/120 = 13/6;
-        // COM_y = Σ v·(row+0.5) / Σ v = 320/120 = 8/3 (pulled toward the larger
-        // values, top-right). First min (value 0) at center (0.5, 0.5); first
-        // max (value 15) at center (3.5, 3.5).
+        // Full 4x4 ramp (value = 4*row+col, position (col, row)).
+        // COM_x = Σ v·col / Σ v = 200/120 = 5/3;
+        // COM_y = Σ v·row / Σ v = 260/120 = 13/6 (pulled toward the larger
+        // values, top-right). First min (value 0) at (0, 0); first max
+        // (value 15) at (3, 3).
         let roi = Roi::Rect {
             x: (0.0, 4.0),
             y: (0.0, 4.0),
         };
         let s = image_roi_stats(&roi, &ramp_4x4(), 4, 4, [0.0, 0.0], [1.0, 1.0]);
         assert!(
-            (s.com.x.unwrap() - 13.0 / 6.0).abs() < 1e-9,
+            (s.com.x.unwrap() - 5.0 / 3.0).abs() < 1e-9,
             "com.x = {:?}",
             s.com.x
         );
         assert!(
-            (s.com.y.unwrap() - 8.0 / 3.0).abs() < 1e-9,
+            (s.com.y.unwrap() - 13.0 / 6.0).abs() < 1e-9,
             "com.y = {:?}",
             s.com.y
         );
-        assert_eq!(s.coord_min.x, Some(0.5));
-        assert_eq!(s.coord_min.y, Some(0.5));
-        assert_eq!(s.coord_max.x, Some(3.5));
-        assert_eq!(s.coord_max.y, Some(3.5));
+        assert_eq!(s.coord_min.x, Some(0.0));
+        assert_eq!(s.coord_min.y, Some(0.0));
+        assert_eq!(s.coord_max.x, Some(3.0));
+        assert_eq!(s.coord_max.y, Some(3.0));
     }
 
     #[test]
@@ -513,9 +544,9 @@ mod tests {
         assert!(s.min.unwrap().is_nan());
         assert!(s.sum.is_nan());
         assert!(s.mean.unwrap().is_nan());
-        // First NaN pixel is (col 0, row 0) -> center (0.5, 0.5).
-        assert_eq!(s.coord_min.x, Some(0.5));
-        assert_eq!(s.coord_min.y, Some(0.5));
+        // First NaN pixel is (col 0, row 0) -> position (0, 0).
+        assert_eq!(s.coord_min.x, Some(0.0));
+        assert_eq!(s.coord_min.y, Some(0.0));
     }
 
     #[test]
@@ -524,7 +555,7 @@ mod tests {
         // skip the NaN (combo.min_max), coords report the NaN pixel first
         // (numpy argmin/argmax).
         let mut data = ramp_4x4();
-        data[2 * 4 + 1] = f32::NAN; // the pixel worth 9, center (1.5, 2.5)
+        data[2 * 4 + 1] = f32::NAN; // the pixel worth 9, at (1, 2)
         let roi = Roi::Rect {
             x: (0.0, 4.0),
             y: (0.0, 4.0),
@@ -535,8 +566,8 @@ mod tests {
         assert!(s.mean.unwrap().is_nan());
         assert_eq!(s.min, Some(0.0));
         assert_eq!(s.max, Some(15.0));
-        assert_eq!(s.coord_min.x, Some(1.5), "first NaN wins the coords");
-        assert_eq!(s.coord_min.y, Some(2.5));
+        assert_eq!(s.coord_min.x, Some(1.0), "first NaN wins the coords");
+        assert_eq!(s.coord_min.y, Some(2.0));
         assert_eq!(s.coord_max, s.coord_min);
     }
 
@@ -555,11 +586,11 @@ mod tests {
 
     #[test]
     fn image_circle_selects_fewer_than_its_bounding_rect() {
-        // Circle centered on pixel (1,1)'s center (1.5,1.5) radius 1.1 selects the
+        // Circle centered on pixel (1,1) at (1,1) radius 1.1 selects the
         // center pixel and its 4 edge neighbours (dist 1.0), not the 4 corners
         // (dist ~1.41). The bounding 3×3 rect would select all 9.
         let circle = Roi::Circle {
-            center: (1.5, 1.5),
+            center: (1.0, 1.0),
             radius: 1.1,
         };
         let s = image_roi_stats(&circle, &ramp_4x4(), 4, 4, [0.0, 0.0], [1.0, 1.0]);
@@ -568,8 +599,8 @@ mod tests {
         assert_eq!(s.sum, 25.0);
 
         let rect = Roi::Rect {
-            x: (0.0, 3.0),
-            y: (0.0, 3.0),
+            x: (0.0, 2.0),
+            y: (0.0, 2.0),
         };
         let sr = image_roi_stats(&rect, &ramp_4x4(), 4, 4, [0.0, 0.0], [1.0, 1.0]);
         assert_eq!(sr.count, 9);
@@ -577,15 +608,15 @@ mod tests {
 
     #[test]
     fn image_polygon_triangle_containment() {
-        // Lower-left triangle (0,0)-(4,0)-(0,4): selects pixel centers below the
-        // hypotenuse x + y < 4. Centers are at (col+0.5, row+0.5).
+        // Lower-left triangle (0,0)-(4,0)-(0,4): selects pixel positions below the
+        // hypotenuse x + y < 4. Positions are (col, row).
         let tri = Roi::Polygon {
             vertices: vec![(0.0, 0.0), (4.0, 0.0), (0.0, 4.0)],
         };
         let s = image_roi_stats(&tri, &ramp_4x4(), 4, 4, [0.0, 0.0], [1.0, 1.0]);
-        // Count of (col,row) with (col+0.5)+(row+0.5) < 4, i.e. col+row < 3:
-        // row0: col 0,1,2 (3); row1: col 0,1 (2); row2: col 0 (1); row3: none.
-        assert_eq!(s.count, 6);
+        // Count of (col,row) with col+row < 4 (the hypotenuse itself is outside):
+        // row0: 4; row1: 3; row2: 2; row3: 1.
+        assert_eq!(s.count, 10);
     }
 
     #[test]

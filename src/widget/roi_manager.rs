@@ -9,13 +9,15 @@
 //! This widget owns no ROI state — only its window's open/position — so there
 //! is one ROI collection, not two.
 
-use crate::core::roi::Roi;
+use crate::core::roi::{Roi, RoiInteractionMode};
 use crate::widget::icons;
 // `ManagedRoi`/`RoiLineStyle` live in `core::roi` (the geometry's home) so
 // `Plot::rois` can own them; re-exported here to keep the
 // `widget::roi_manager::{ManagedRoi, RoiLineStyle}` import path valid.
 pub use crate::core::roi::{ManagedRoi, RoiLineStyle};
-use crate::widget::high_level::Plot2D;
+use crate::widget::high_level::{Plot2D, PlotWidget};
+use crate::widget::interaction::RoiDrawKind;
+use crate::widget::plot_widget::PlotInteractionMode;
 
 /// A detached window that edits the plot's ROIs (silx `RegionOfInterestManager`
 /// table). Stateless beyond its window: every control mutates the plot's single
@@ -24,7 +26,29 @@ pub struct RoiManagerWidget {
     win: crate::widget::detached::DetachedWindow,
     /// Whether the detached manager window is shown.
     pub open: bool,
+    /// silx `CreateRoiModeAction.setSingleShot` for every creation action.
+    single_shot: bool,
+    /// `PlotResponse::roi_created` of the last plot frame, consumed by the next
+    /// [`Self::ui`] to stop a single-shot creation.
+    roi_created: bool,
 }
+
+/// The ROI kinds the manager offers creation actions for, in silx
+/// `RegionOfInterestManager.ROI_CLASSES` order.
+pub const CREATE_ROI_KINDS: [RoiDrawKind; 12] = [
+    RoiDrawKind::Point,
+    RoiDrawKind::Cross,
+    RoiDrawKind::Rect,
+    RoiDrawKind::Circle,
+    RoiDrawKind::Ellipse,
+    RoiDrawKind::Polygon,
+    RoiDrawKind::Line,
+    RoiDrawKind::HLine,
+    RoiDrawKind::VLine,
+    RoiDrawKind::Arc,
+    RoiDrawKind::HRange,
+    RoiDrawKind::Band,
+];
 
 impl Default for RoiManagerWidget {
     fn default() -> Self {
@@ -34,6 +58,8 @@ impl Default for RoiManagerWidget {
                 egui::vec2(320.0, 360.0),
             ),
             open: false,
+            single_shot: false,
+            roi_created: false,
         }
     }
 }
@@ -44,9 +70,45 @@ impl RoiManagerWidget {
         Self::default()
     }
 
+    /// silx `setSingleShot` on every creation action: creation stops after the
+    /// first ROI is finalized.
+    #[must_use]
+    pub fn with_single_shot(mut self, single_shot: bool) -> Self {
+        self.single_shot = single_shot;
+        self
+    }
+
+    /// Report the frame's `PlotResponse::roi_created` (call once per plot
+    /// frame, before [`Self::ui`]); a single-shot action stops on it.
+    pub fn set_roi_created(&mut self, created: Option<usize>) {
+        self.roi_created |= created.is_some();
+    }
+
+    /// The creation actions in silx order, carrying this manager's single-shot.
+    pub fn create_actions(&self) -> Vec<CreateRoiModeAction> {
+        CREATE_ROI_KINDS
+            .iter()
+            .map(|&k| CreateRoiModeAction::new(k).with_single_shot(self.single_shot))
+            .collect()
+    }
+
+    /// silx toolbar: one checkable "Add <ROI>" action per kind, then the
+    /// interaction-mode selector of the current ROI. Shared by [`Self::ui`] and
+    /// `PlotWidget::show_roi_manager`.
+    pub fn creation_toolbar(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) {
+        let roi_created = std::mem::take(&mut self.roi_created);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for action in self.create_actions() {
+                action.ui(ui, plot, roi_created);
+            }
+        });
+        RoiModeSelectorAction::ui(ui, plot);
+    }
+
     /// Show the ROI Manager floating window: a row per plot ROI (current-ROI
     /// radio, color swatch, name field, line width/style, fill toggle, remove
-    /// button), buttons to add each ROI kind centered on the plot view, and a
+    /// button), the silx creation actions and mode selector, and a
     /// clear-all button (silx `RegionOfInterestTableWidget` /
     /// `RegionOfInterestManager`). Every control edits `plot`'s ROIs directly.
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
@@ -63,239 +125,61 @@ impl RoiManagerWidget {
         self.win.apply_signals(&signals, &mut self.open);
     }
 
-    /// Render the manager controls into `ui`, editing `plot`'s ROIs. Seeds new
-    /// ROIs at the center of the plot's current view.
+    /// Render the manager controls into `ui`, editing `plot`'s ROIs: the
+    /// [`RegionOfInterestTableWidget`] rows, each followed by an "Appearance"
+    /// cell with the colour, line and fill controls.
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &mut Plot2D) {
-        let mut remove_idx: Option<usize> = None;
-        let mut make_current: Option<usize> = None;
-        // Per-row color fallback and the current selection, read before the
-        // mutable row loop (the Plot owns both).
+        // The plot owns the fallback colour; read it before the row loop.
         let default_color = plot.plot().roi_color;
-        let current = plot.current_roi();
-
-        egui::ScrollArea::vertical()
-            .max_height(220.0)
-            .show(ui, |ui| {
-                for (i, r) in plot.rois_mut().iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        // Current-ROI radio: selecting one deselects the rest.
-                        if ui
-                            .radio(r.selected, "")
-                            .on_hover_text("Make current")
-                            .clicked()
-                        {
-                            make_current = Some(i);
-                        }
-                        ui.label(roi_kind(&r.roi));
-                        // Per-ROI color (defaults to the plot's ROI color).
-                        let mut color = r.color.unwrap_or(default_color);
-                        if ui.color_edit_button_srgba(&mut color).changed() {
-                            r.color = Some(color);
-                        }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut r.name)
-                                .desired_width(70.0)
-                                .hint_text("name"),
-                        );
-                        // Line width (silx setLineWidth).
-                        ui.add(
-                            egui::DragValue::new(&mut r.line_width)
-                                .speed(0.1)
-                                .range(0.1..=20.0)
-                                .prefix("w "),
-                        )
-                        .on_hover_text("Line width");
-                        // Line style (silx setLineStyle).
-                        egui::ComboBox::from_id_salt(("roi_line_style", i))
-                            .selected_text(r.line_style.label())
-                            .width(36.0)
-                            .show_ui(ui, |ui| {
-                                for s in [
-                                    RoiLineStyle::Solid,
-                                    RoiLineStyle::Dashed,
-                                    RoiLineStyle::Dotted,
-                                ] {
-                                    ui.selectable_value(&mut r.line_style, s, s.label());
-                                }
-                            });
-                        // Gap color for dashed/dotted outlines (silx
-                        // setLineGapColor): a checkbox enables it, then a swatch
-                        // edits it. Only affects non-solid line styles.
-                        let mut has_gap = r.gap_color.is_some();
-                        if ui
-                            .checkbox(&mut has_gap, "gap")
-                            .on_hover_text("Fill dash/dot gaps with a color")
-                            .changed()
-                        {
-                            r.gap_color = has_gap.then_some(default_color);
-                        }
-                        if let Some(mut gap) = r.gap_color
-                            && ui.color_edit_button_srgba(&mut gap).changed()
-                        {
-                            r.gap_color = Some(gap);
-                        }
-                        // Fill toggle (silx setFill).
-                        ui.checkbox(&mut r.fill, "fill")
-                            .on_hover_text("Fill interior");
-                        if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
-                            .clicked()
-                        {
-                            remove_idx = Some(i);
-                        }
-                    });
-                }
-            });
-
-        if let Some(i) = make_current {
-            // Toggle: clicking the current ROI's radio clears the selection.
-            let next = if current == Some(i) { None } else { Some(i) };
-            plot.set_current_roi(next);
-        }
-        if let Some(idx) = remove_idx {
-            plot.remove_roi(idx);
-        }
-
-        // Seed new ROIs at the center of the current view.
-        let (x0, x1) = plot.x_limits();
-        let (y0, y1) = plot
-            .y_limits(crate::core::transform::YAxis::Left)
-            .unwrap_or((0.0, 1.0));
-        let cx = (x0 + x1) * 0.5;
-        let cy = (y0 + y1) * 0.5;
-        let dx = (x1 - x0) * 0.2;
-        let dy = (y1 - y0) * 0.2;
-
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-rectangle"),
-                "+ Rect",
-                false,
-                "Add rectangle ROI",
+        RegionOfInterestTableWidget::ui_with(ui, plot, Some("Appearance"), |ui, i, r| {
+            // Per-ROI color (defaults to the plot's ROI color).
+            let mut color = r.color.unwrap_or(default_color);
+            if ui.color_edit_button_srgba(&mut color).changed() {
+                r.color = Some(color);
+            }
+            // Line width (silx setLineWidth).
+            ui.add(
+                egui::DragValue::new(&mut r.line_width)
+                    .speed(0.1)
+                    .range(0.1..=20.0)
+                    .prefix("w "),
             )
-            .clicked()
-            {
-                plot.add_roi(Roi::Rect {
-                    x: (cx - dx, cx + dx),
-                    y: (cy - dy, cy + dy),
+            .on_hover_text("Line width");
+            // Line style (silx setLineStyle).
+            egui::ComboBox::from_id_salt(("roi_line_style", i))
+                .selected_text(r.line_style.label())
+                .width(36.0)
+                .show_ui(ui, |ui| {
+                    for s in [
+                        RoiLineStyle::Solid,
+                        RoiLineStyle::Dashed,
+                        RoiLineStyle::Dotted,
+                    ] {
+                        ui.selectable_value(&mut r.line_style, s, s.label());
+                    }
                 });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-range-horizontal"),
-                "+ HRange",
-                false,
-                "Add horizontal range ROI",
-            )
-            .clicked()
+            // Gap color for dashed/dotted outlines (silx setLineGapColor): a
+            // checkbox enables it, then a swatch edits it. Only affects
+            // non-solid line styles.
+            let mut has_gap = r.gap_color.is_some();
+            if ui
+                .checkbox(&mut has_gap, "gap")
+                .on_hover_text("Fill dash/dot gaps with a color")
+                .changed()
             {
-                plot.add_roi(Roi::HRange {
-                    y: (cy - dy, cy + dy),
-                });
+                r.gap_color = has_gap.then_some(default_color);
             }
-            if icons::icon_or_text_button(ui, None, "+ VRange", false, "Add vertical range ROI")
-                .clicked()
+            if let Some(mut gap) = r.gap_color
+                && ui.color_edit_button_srgba(&mut gap).changed()
             {
-                plot.add_roi(Roi::VRange {
-                    x: (cx - dx, cx + dx),
-                });
+                r.gap_color = Some(gap);
             }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-point"),
-                "+ Point",
-                false,
-                "Add point ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Point { x: cx, y: cy });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-cross"),
-                "+ Cross",
-                false,
-                "Add cross ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Cross { center: (cx, cy) });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-diagonal"),
-                "+ Line",
-                false,
-                "Add line ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Line {
-                    start: (cx - dx, cy),
-                    end: (cx + dx, cy),
-                });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-circle"),
-                "+ Circle",
-                false,
-                "Add circle ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Circle {
-                    center: (cx, cy),
-                    radius: dx.abs().max(dy.abs()),
-                });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-ellipse"),
-                "+ Ellipse",
-                false,
-                "Add ellipse ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Ellipse {
-                    center: (cx, cy),
-                    radii: (dx.abs(), dy.abs()),
-                    orientation: 0.0,
-                });
-            }
-            if icons::icon_or_text_button(ui, Some("add-shape-arc"), "+ Arc", false, "Add arc ROI")
-                .clicked()
-            {
-                // A quarter-ring centered on the view (silx ArcROI).
-                let r = dx.abs().max(dy.abs()).max(f64::EPSILON);
-                plot.add_roi(Roi::Arc {
-                    center: (cx, cy),
-                    // ring from 0.5r to r: radius (mean) 0.75r, weight (thickness) 0.5r.
-                    radius: r * 0.75,
-                    weight: r * 0.5,
-                    start_angle: 0.0,
-                    end_angle: std::f64::consts::FRAC_PI_2,
-                });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-rotated-rectangle"),
-                "+ Band",
-                false,
-                "Add band ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Band {
-                    begin: (cx - dx, cy),
-                    end: (cx + dx, cy),
-                    width: dy.abs(),
-                });
-            }
+            // Fill toggle (silx setFill).
+            ui.checkbox(&mut r.fill, "fill")
+                .on_hover_text("Fill interior");
         });
+
+        self.creation_toolbar(ui, plot);
 
         if !plot.rois().is_empty() && ui.button("Clear all").clicked() {
             plot.clear_rois();
@@ -303,13 +187,562 @@ impl RoiManagerWidget {
     }
 }
 
+/// One row of the ROI table, as silx `RegionOfInterestTableWidget._sync` fills
+/// it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoiTableRow {
+    /// Label column check state (`isVisible`).
+    pub visible: bool,
+    /// Label column text (`getName`).
+    pub name: String,
+    /// Edit column check state (`isEditable`).
+    pub editable: bool,
+    /// Kind column: the ROI class `SHORT_NAME`, capitalized.
+    pub kind: String,
+    /// Coordinates column: the readable `str(roi)` parameters.
+    pub coordinates: String,
+}
+
+/// A user edit in the ROI table, applied through the plot's owner APIs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RoiTableEdit {
+    /// The Label cell changed: silx sets both `setVisible` and `setName`.
+    Label {
+        index: usize,
+        visible: bool,
+        name: String,
+    },
+    /// The Edit cell was toggled (`setEditable`).
+    Editable { index: usize, editable: bool },
+    /// The delete button (`removeRoi`).
+    Delete { index: usize },
+    /// A row was clicked: make its ROI current (`setCurrentRoi`).
+    MakeCurrent { index: usize },
+    /// The current row was clicked again: no ROI is current.
+    ClearCurrent,
+}
+
+impl RoiTableEdit {
+    /// Apply the edit to `plot`.
+    pub fn apply(self, plot: &mut PlotWidget) {
+        match self {
+            RoiTableEdit::Label {
+                index,
+                visible,
+                name,
+            } => {
+                plot.set_roi_visible(index, visible);
+                plot.set_roi_name(index, name);
+            }
+            RoiTableEdit::Editable { index, editable } => {
+                if let Some(r) = plot.rois_mut().get_mut(index) {
+                    r.editable = editable;
+                }
+            }
+            RoiTableEdit::Delete { index } => plot.remove_roi(index),
+            RoiTableEdit::MakeCurrent { index } => plot.set_current_roi(Some(index)),
+            RoiTableEdit::ClearCurrent => plot.set_current_roi(None),
+        }
+    }
+}
+
+/// silx `RegionOfInterestTableWidget`: Label (visibility check and name), Edit,
+/// Kind, Coordinates and a delete column, one row per ROI of the plot.
+pub struct RegionOfInterestTableWidget;
+
+impl RegionOfInterestTableWidget {
+    /// The column headers (`RegionOfInterestTableWidget.__init__`).
+    pub const HEADERS: [&'static str; 5] = ["Label", "Edit", "Kind", "Coordinates", ""];
+
+    /// The table content for `plot`'s ROIs.
+    pub fn rows(plot: &PlotWidget) -> Vec<RoiTableRow> {
+        plot.rois()
+            .iter()
+            .map(|m| {
+                let kind = roi_kind(&m.roi);
+                let mut chars = kind.chars();
+                let kind = chars
+                    .next()
+                    .map(|c| c.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default();
+                RoiTableRow {
+                    visible: m.visible,
+                    name: m.name.clone(),
+                    editable: m.editable,
+                    kind,
+                    coordinates: roi_description(&m.roi),
+                }
+            })
+            .collect()
+    }
+
+    /// Draw the table and apply the user's edits to `plot`. Clicking the
+    /// coordinates makes the row's ROI current (highlighted while it is);
+    /// clicking the current one again clears the selection.
+    pub fn ui(ui: &mut egui::Ui, plot: &mut PlotWidget) {
+        Self::ui_with(ui, plot, None, |_, _, _| {});
+    }
+
+    /// [`Self::ui`] with one extra column after the delete button, titled
+    /// `extra_header`, whose cell `extra` fills for each ROI (given its index).
+    pub fn ui_with(
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        extra_header: Option<&str>,
+        mut extra: impl FnMut(&mut egui::Ui, usize, &mut ManagedRoi),
+    ) {
+        let rows = Self::rows(plot);
+        let current = plot.current_roi();
+        let mut edits = Vec::new();
+        egui::ScrollArea::vertical()
+            .max_height(200.0)
+            .show(ui, |ui| {
+                egui::Grid::new("roi_manager_table")
+                    .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for h in Self::HEADERS {
+                            ui.label(h);
+                        }
+                        if let Some(h) = extra_header {
+                            ui.label(h);
+                        }
+                        ui.end_row();
+                        for (index, row) in rows.iter().enumerate() {
+                            let (mut visible, mut name) = (row.visible, row.name.clone());
+                            let changed = ui
+                                .horizontal(|ui| {
+                                    let a = ui.checkbox(&mut visible, "").changed();
+                                    let b = ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut name)
+                                                .desired_width(90.0)
+                                                .hint_text("(unnamed)"),
+                                        )
+                                        .changed();
+                                    a || b
+                                })
+                                .inner;
+                            if changed {
+                                edits.push(RoiTableEdit::Label {
+                                    index,
+                                    visible,
+                                    name,
+                                });
+                            }
+                            let mut editable = row.editable;
+                            if ui.checkbox(&mut editable, "").changed() {
+                                edits.push(RoiTableEdit::Editable { index, editable });
+                            }
+                            ui.label(&row.kind);
+                            if ui
+                                .selectable_label(current == Some(index), &row.coordinates)
+                                .on_hover_text("Make current")
+                                .clicked()
+                            {
+                                edits.push(if current == Some(index) {
+                                    RoiTableEdit::ClearCurrent
+                                } else {
+                                    RoiTableEdit::MakeCurrent { index }
+                                });
+                            }
+                            if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
+                                .clicked()
+                            {
+                                edits.push(RoiTableEdit::Delete { index });
+                            }
+                            if extra_header.is_some() {
+                                ui.horizontal(|ui| {
+                                    if let Some(r) = plot.rois_mut().get_mut(index) {
+                                        extra(ui, index, r);
+                                    }
+                                });
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        for edit in edits {
+            edit.apply(plot);
+        }
+    }
+}
+
+/// silx `RoiModeSelector` (`tools/roi.py`): a "Mode:" label and a combo of the
+/// ROI's available interaction modes, each with its description as tooltip.
+/// Like silx it is not shown at all when the ROI offers one mode or none.
+pub struct RoiModeSelector;
+
+impl RoiModeSelector {
+    /// silx `setRoi`: visible only for a ROI with more than one mode.
+    pub fn is_visible(roi: &ManagedRoi) -> bool {
+        roi.available_interaction_modes().len() > 1
+    }
+
+    /// Draw the selector for `roi`; returns the mode the user picked this frame
+    /// (silx `__modeSelected` → `roi.setInteractionMode`). It does not apply it:
+    /// the caller sets it on the plot so the change event fires.
+    pub fn ui(
+        ui: &mut egui::Ui,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+        roi: &ManagedRoi,
+    ) -> Option<RoiInteractionMode> {
+        if !Self::is_visible(roi) {
+            return None;
+        }
+        let current = roi.interaction_mode();
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.label("Mode:");
+            egui::ComboBox::from_id_salt(id_salt)
+                .selected_text(current.map_or("", RoiInteractionMode::label))
+                .show_ui(ui, |ui| {
+                    for &mode in roi.available_interaction_modes() {
+                        if ui
+                            .selectable_label(current == Some(mode), mode.label())
+                            .on_hover_text(mode.description())
+                            .clicked()
+                            && current != Some(mode)
+                        {
+                            picked = Some(mode);
+                        }
+                    }
+                });
+        });
+        picked
+    }
+}
+
+/// silx `RoiModeSelectorAction`: a [`RoiModeSelector`] bound to the plot's
+/// current ROI (silx follows `roiManager.sigCurrentRoiChanged`; here the plot's
+/// current ROI is read each frame, so nothing can go stale).
+pub struct RoiModeSelectorAction;
+
+impl RoiModeSelectorAction {
+    /// Show the selector for `plot`'s current ROI and apply a pick through
+    /// [`Plot2D::set_roi_interaction_mode`]. Shows nothing without a current
+    /// ROI.
+    pub fn ui(ui: &mut egui::Ui, plot: &mut PlotWidget) {
+        let Some(index) = plot.current_roi() else {
+            return;
+        };
+        let Some(roi) = plot.rois().get(index) else {
+            return;
+        };
+        if let Some(mode) = RoiModeSelector::ui(ui, ("roi_mode_selector", index), roi) {
+            plot.set_roi_interaction_mode(index, mode);
+        }
+    }
+}
+
+/// What a [`CreateRoiModeAction`] does to the plot's interactive mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeChange {
+    /// Leave the mode as it is.
+    Keep,
+    /// Create ROIs of this kind.
+    Start(RoiDrawKind),
+    /// Stop creating and go back to the last zoom or pan mode (silx
+    /// `resetInteractiveMode`).
+    Reset,
+}
+
+impl ModeChange {
+    /// Apply the change to `plot`.
+    pub fn apply(self, plot: &mut PlotWidget) {
+        match self {
+            ModeChange::Keep => {}
+            ModeChange::Start(kind) => {
+                plot.set_interaction_mode(PlotInteractionMode::RoiCreate(kind));
+            }
+            ModeChange::Reset => plot.reset_interactive_mode(),
+        }
+    }
+}
+
+/// silx `CreateRoiModeAction` (`tools/roi.py`): the checkable "Add <NAME>" action
+/// that arms creation of one ROI kind on the plot. It keeps no checked flag of
+/// its own — it is checked exactly while the plot is in
+/// [`PlotInteractionMode::RoiCreate`] for its kind, so it cannot drift from the
+/// plot. The transitions are pure functions of the plot's mode; [`Self::ui`]
+/// applies them to a [`Plot2D`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreateRoiModeAction {
+    kind: RoiDrawKind,
+    single_shot: bool,
+}
+
+impl CreateRoiModeAction {
+    pub fn new(kind: RoiDrawKind) -> Self {
+        Self {
+            kind,
+            single_shot: false,
+        }
+    }
+
+    /// silx `setSingleShot`: stop creating after the first ROI is finalized.
+    #[must_use]
+    pub fn with_single_shot(mut self, single_shot: bool) -> Self {
+        self.single_shot = single_shot;
+        self
+    }
+
+    /// silx `getSingleShot`.
+    pub fn single_shot(&self) -> bool {
+        self.single_shot
+    }
+
+    pub fn kind(&self) -> RoiDrawKind {
+        self.kind
+    }
+
+    /// The silx ROI class `NAME` of the kind (`items/roi.py`); the kinds silx has
+    /// no class for (`HRange`, the Y band; silx's `HorizontalRangeROI` spans X and
+    /// is our `VRange`) get an equivalent name.
+    pub fn roi_name(&self) -> &'static str {
+        match self.kind {
+            RoiDrawKind::Point => "point markers",
+            RoiDrawKind::Cross => "cross marker",
+            RoiDrawKind::Line => "line ROI",
+            RoiDrawKind::HLine => "horizontal line ROI",
+            RoiDrawKind::VLine => "vertical line ROI",
+            RoiDrawKind::Rect => "rectangle ROI",
+            RoiDrawKind::Circle => "circle ROI",
+            RoiDrawKind::Ellipse => "ellipse ROI",
+            RoiDrawKind::Polygon => "polygon ROI",
+            RoiDrawKind::HRange => "vertical range ROI",
+            RoiDrawKind::VRange => "horizontal range ROI",
+            RoiDrawKind::Arc => "arc ROI",
+            RoiDrawKind::Band => "band ROI",
+        }
+    }
+
+    /// silx `CreateRoiModeAction.__init__`: `"Add " + roiClass.NAME`.
+    pub fn text(&self) -> String {
+        format!("Add {}", self.roi_name())
+    }
+
+    /// silx tooltip: `"Enables the creation of " + NAME` hint.
+    pub fn tooltip(&self) -> String {
+        format!("Add a new {}", self.roi_name())
+    }
+
+    /// The silx ROI class `ICON`, or `add-shape-unknown` (silx's fallback) for
+    /// a kind silx has no class for.
+    pub fn icon_name(&self) -> &'static str {
+        match self.kind {
+            RoiDrawKind::Point => "add-shape-point",
+            RoiDrawKind::Cross => "add-shape-cross",
+            RoiDrawKind::Line => "add-shape-diagonal",
+            RoiDrawKind::HLine => "add-shape-horizontal",
+            RoiDrawKind::VLine => "add-shape-vertical",
+            RoiDrawKind::Rect => "add-shape-rectangle",
+            RoiDrawKind::Circle => "add-shape-circle",
+            RoiDrawKind::Ellipse => "add-shape-ellipse",
+            RoiDrawKind::Polygon => "add-shape-polygon",
+            RoiDrawKind::VRange => "add-range-horizontal",
+            RoiDrawKind::Arc => "add-shape-arc",
+            RoiDrawKind::Band => "add-shape-rotated-rectangle",
+            RoiDrawKind::HRange => "add-shape-unknown",
+        }
+    }
+
+    /// Checked while the plot is creating this kind.
+    pub fn is_checked(&self, mode: PlotInteractionMode) -> bool {
+        mode == PlotInteractionMode::RoiCreate(self.kind)
+    }
+
+    /// What the user setting the action to `checked` does to the plot (silx
+    /// `_modeChanged`: check → `roiManager.start`, uncheck → `stop` only when
+    /// this action is the source). Unchecking leaves any other mode alone.
+    pub fn change_on_toggle(&self, mode: PlotInteractionMode, checked: bool) -> ModeChange {
+        if checked {
+            ModeChange::Start(self.kind)
+        } else if self.is_checked(mode) {
+            ModeChange::Reset
+        } else {
+            ModeChange::Keep
+        }
+    }
+
+    /// What a finalized ROI does to the plot (silx `finalizeRoi`): a
+    /// single-shot action stops creating, anything else keeps going.
+    pub fn change_on_roi_created(&self, mode: PlotInteractionMode) -> ModeChange {
+        if self.single_shot && self.is_checked(mode) {
+            ModeChange::Reset
+        } else {
+            ModeChange::Keep
+        }
+    }
+
+    /// Draw the toggle button and apply a click to `plot`. `roi_created` is
+    /// [`PlotResponse::roi_created`](crate::PlotResponse) of the frame, which
+    /// drives the single-shot stop. Falls back to the text button when the icon
+    /// is not bundled.
+    pub fn ui(
+        &self,
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        roi_created: bool,
+    ) -> egui::Response {
+        if roi_created {
+            self.change_on_roi_created(plot.interaction_mode())
+                .apply(plot);
+        }
+        let checked = self.is_checked(plot.interaction_mode());
+        let icon = icons::svg_source(self.icon_name())
+            .is_some()
+            .then(|| self.icon_name());
+        let response = icons::icon_or_text_button(ui, icon, &self.text(), checked, &self.tooltip());
+        if response.clicked() {
+            self.change_on_toggle(plot.interaction_mode(), !checked)
+                .apply(plot);
+        }
+        response
+    }
+}
+
+/// The ROI's parameters as silx's table "Coordinates" column shows them
+/// (`RegionOfInterestTableWidget._getReadableRoiDescription`: the text between
+/// the parentheses of `str(roi)`, title-cased).
+pub fn roi_description(roi: &Roi) -> String {
+    let f = |v: f64| format!("{v:.6}");
+    let s = match roi {
+        Roi::Point { x, y } => format!("{} {}", f(*x), f(*y)),
+        Roi::Cross { center } => format!("{} {}", f(center.0), f(center.1)),
+        Roi::Line { start, end } => format!(
+            "start: {} {}; end: {} {}",
+            f(start.0),
+            f(start.1),
+            f(end.0),
+            f(end.1)
+        ),
+        Roi::HLine { y } => format!("y: {}", f(*y)),
+        Roi::VLine { x } => format!("x: {}", f(*x)),
+        Roi::Rect { x, y } => format!(
+            "origin: {} {}; width: {}; height: {}",
+            f(x.0),
+            f(y.0),
+            f(x.1 - x.0),
+            f(y.1 - y.0)
+        ),
+        Roi::Circle { center, radius } => format!(
+            "center: {} {}; radius: {};",
+            f(center.0),
+            f(center.1),
+            f(*radius)
+        ),
+        Roi::Ellipse { center, .. } => {
+            // silx reports the major / minor radius and the major axis angle.
+            let (major, minor, orientation) = roi.ellipse_major_minor().unwrap_or_default();
+            format!(
+                "center: {} {}; major radius: {}: minor radius: {}; orientation: {}",
+                f(center.0),
+                f(center.1),
+                f(major),
+                f(minor),
+                f(orientation)
+            )
+        }
+        Roi::Polygon { vertices } => vertices
+            .iter()
+            .map(|v| format!("{} {}", f(v.0), f(v.1)))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Roi::HRange { y } => format!("min: {}; max: {}", f(y.0), f(y.1)),
+        Roi::VRange { x } => format!("min: {}; max: {}", f(x.0), f(x.1)),
+        Roi::Arc {
+            center,
+            radius,
+            weight,
+            start_angle,
+            end_angle,
+        } => format!(
+            "center: {} {}; radius: {} {}; angles: {} {}",
+            f(center.0),
+            f(center.1),
+            f((radius - weight / 2.0).max(0.0)),
+            f(radius + weight / 2.0),
+            f(*start_angle),
+            f(*end_angle)
+        ),
+        // silx `BandROI.__str__` formats with `%g`, not `%f`.
+        Roi::Band { begin, end, width } => format!(
+            "begin=({}, {}), end=({}, {}), width={}",
+            fmt_g(begin.0),
+            fmt_g(begin.1),
+            fmt_g(end.0),
+            fmt_g(end.1),
+            fmt_g(*width)
+        ),
+    };
+    title_case(&s)
+}
+
+/// Python `"%g"`: six significant digits, trailing zeros dropped, exponent
+/// form below 1e-4 and from 1e6.
+fn fmt_g(v: f64) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return if v == 0.0 { "0".into() } else { format!("{v}") };
+    }
+    let exp = format!("{v:.5e}")
+        .split('e')
+        .nth(1)
+        .and_then(|e| e.parse::<i32>().ok())
+        .unwrap_or(0);
+    if !(-4..6).contains(&exp) {
+        let sci = format!("{v:.5e}");
+        let (mantissa, _) = sci.split_once('e').unwrap_or((&sci, ""));
+        let mantissa = if mantissa.contains('.') {
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            mantissa
+        };
+        return format!(
+            "{mantissa}e{}{:02}",
+            if exp < 0 { '-' } else { '+' },
+            exp.abs()
+        );
+    }
+    let decimals = (5 - exp).max(0) as usize;
+    let fixed = format!("{v:.decimals$}");
+    if fixed.contains('.') {
+        fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        fixed
+    }
+}
+
+/// Python `str.title()`: the first letter of each alphabetic run upper-cased,
+/// the rest lower-cased.
+fn title_case(s: &str) -> String {
+    let mut prev_alpha = false;
+    s.chars()
+        .map(|c| {
+            let out = if c.is_alphabetic() {
+                if prev_alpha {
+                    c.to_lowercase().next().unwrap_or(c)
+                } else {
+                    c.to_uppercase().next().unwrap_or(c)
+                }
+            } else {
+                c
+            };
+            prev_alpha = c.is_alphabetic();
+            out
+        })
+        .collect()
+}
+
 /// A short human-readable kind label for a ROI, for the list UI (silx
 /// `RegionOfInterest.SHORT_NAME`).
 fn roi_kind(roi: &Roi) -> &'static str {
     match roi {
         Roi::Rect { .. } => "rectangle",
-        Roi::HRange { .. } => "hrange",
-        Roi::VRange { .. } => "vrange",
+        // silx `HorizontalRangeROI` ("hrange") spans X: our `VRange`. The Y
+        // range has no silx class.
+        Roi::VRange { .. } => "hrange",
+        Roi::HRange { .. } => "vrange",
         Roi::HLine { .. } => "hline",
         Roi::VLine { .. } => "vline",
         Roi::Point { .. } => "point",
@@ -320,5 +753,371 @@ fn roi_kind(roi: &Roi) -> &'static str {
         Roi::Ellipse { .. } => "ellipse",
         Roi::Arc { .. } => "arc",
         Roi::Band { .. } => "band",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x_range_kind_carries_the_silx_horizontal_range_class_icon_and_name() {
+        // silx HorizontalRangeROI spans an X range with two vertical markers:
+        // our VRange. The Y-range kind has no silx class.
+        let x_range = CreateRoiModeAction::new(RoiDrawKind::VRange);
+        assert_eq!(x_range.icon_name(), "add-range-horizontal");
+        assert_eq!(x_range.roi_name(), "horizontal range ROI");
+        let y_range = CreateRoiModeAction::new(RoiDrawKind::HRange);
+        assert_eq!(y_range.icon_name(), "add-shape-unknown");
+        assert_ne!(y_range.roi_name(), x_range.roi_name());
+    }
+
+    #[test]
+    fn every_creation_action_has_a_bundled_icon() {
+        for kind in CREATE_ROI_KINDS {
+            let a = CreateRoiModeAction::new(kind);
+            assert!(
+                icons::svg_source(a.icon_name()).is_some(),
+                "{kind:?}: {}",
+                a.icon_name()
+            );
+        }
+    }
+
+    #[test]
+    fn manager_offers_one_creation_action_per_silx_roi_class_with_single_shot() {
+        let m = RoiManagerWidget::new().with_single_shot(true);
+        let actions = m.create_actions();
+        assert_eq!(actions.len(), 12);
+        assert_eq!(actions[0].kind(), RoiDrawKind::Point);
+        assert_eq!(actions[11].kind(), RoiDrawKind::Band);
+        assert!(actions.iter().all(CreateRoiModeAction::single_shot));
+        assert!(
+            RoiManagerWidget::new()
+                .create_actions()
+                .iter()
+                .all(|a| !a.single_shot())
+        );
+    }
+
+    #[test]
+    fn roi_created_is_latched_until_the_next_ui() {
+        let mut m = RoiManagerWidget::new();
+        m.set_roi_created(None);
+        assert!(!m.roi_created);
+        m.set_roi_created(Some(0));
+        m.set_roi_created(None);
+        assert!(m.roi_created);
+    }
+
+    #[test]
+    fn create_roi_mode_action_text_and_icon_follow_the_silx_class() {
+        let a = CreateRoiModeAction::new(RoiDrawKind::Rect);
+        assert_eq!(a.text(), "Add rectangle ROI");
+        assert_eq!(a.icon_name(), "add-shape-rectangle");
+        let a = CreateRoiModeAction::new(RoiDrawKind::Band);
+        assert_eq!(a.text(), "Add band ROI");
+        assert_eq!(a.icon_name(), "add-shape-rotated-rectangle");
+        assert_eq!(
+            CreateRoiModeAction::new(RoiDrawKind::Point).text(),
+            "Add point markers"
+        );
+        assert_eq!(
+            CreateRoiModeAction::new(RoiDrawKind::HRange).icon_name(),
+            "add-shape-unknown"
+        );
+    }
+
+    #[test]
+    fn create_roi_mode_action_checked_state_is_the_plot_mode() {
+        let a = CreateRoiModeAction::new(RoiDrawKind::Circle);
+        let armed = PlotInteractionMode::RoiCreate(RoiDrawKind::Circle);
+        assert!(a.is_checked(armed));
+        assert!(!a.is_checked(PlotInteractionMode::RoiCreate(RoiDrawKind::Rect)));
+        assert!(!a.is_checked(PlotInteractionMode::Zoom));
+        assert_eq!(
+            a.change_on_toggle(PlotInteractionMode::Zoom, true),
+            ModeChange::Start(RoiDrawKind::Circle)
+        );
+        assert_eq!(a.change_on_toggle(armed, false), ModeChange::Reset);
+        // Unchecking while another action's creation runs does not stop it.
+        let other = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
+        assert_eq!(a.change_on_toggle(other, false), ModeChange::Keep);
+    }
+
+    #[test]
+    fn unchecking_returns_to_the_last_pan_or_zoom_mode() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = PlotWidget::new(&rs, 0);
+        plot.set_interaction_mode(PlotInteractionMode::Pan);
+        let a = CreateRoiModeAction::new(RoiDrawKind::Rect).with_single_shot(true);
+
+        a.change_on_toggle(plot.interaction_mode(), true)
+            .apply(&mut plot);
+        assert_eq!(
+            plot.interaction_mode(),
+            PlotInteractionMode::RoiCreate(RoiDrawKind::Rect)
+        );
+        a.change_on_toggle(plot.interaction_mode(), false)
+            .apply(&mut plot);
+        assert_eq!(plot.interaction_mode(), PlotInteractionMode::Pan);
+
+        a.change_on_toggle(plot.interaction_mode(), true)
+            .apply(&mut plot);
+        a.change_on_roi_created(plot.interaction_mode())
+            .apply(&mut plot);
+        assert_eq!(plot.interaction_mode(), PlotInteractionMode::Pan);
+    }
+
+    #[test]
+    fn create_roi_mode_action_single_shot_stops_after_the_first_roi() {
+        let armed = PlotInteractionMode::RoiCreate(RoiDrawKind::Line);
+        let a = CreateRoiModeAction::new(RoiDrawKind::Line);
+        assert!(!a.single_shot());
+        assert_eq!(a.change_on_roi_created(armed), ModeChange::Keep);
+        let a = a.with_single_shot(true);
+        assert_eq!(a.change_on_roi_created(armed), ModeChange::Reset);
+        // A ROI created under another action's session is not ours to stop.
+        let other = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
+        assert_eq!(a.change_on_roi_created(other), ModeChange::Keep);
+    }
+
+    #[test]
+    fn mode_selector_is_visible_only_with_several_modes() {
+        let arc = ManagedRoi::new(Roi::Arc {
+            center: (0.0, 0.0),
+            radius: 1.0,
+            weight: 0.5,
+            start_angle: 0.0,
+            end_angle: 1.0,
+        });
+        assert!(RoiModeSelector::is_visible(&arc));
+        let rect = ManagedRoi::new(Roi::Rect {
+            x: (0.0, 1.0),
+            y: (0.0, 1.0),
+        });
+        assert!(!RoiModeSelector::is_visible(&rect));
+        let mut band = ManagedRoi::new(Roi::Band {
+            begin: (0.0, 0.0),
+            end: (1.0, 0.0),
+            width: 1.0,
+        });
+        assert!(RoiModeSelector::is_visible(&band));
+        // Restricted to one mode the selector hides, as silx's does.
+        band.set_available_interaction_modes(&[RoiInteractionMode::BandUnbounded]);
+        assert!(!RoiModeSelector::is_visible(&band));
+    }
+
+    #[test]
+    fn description_is_the_title_cased_str_params() {
+        // silx `_getReadableRoiDescription`: params of `str(roi)`, `.title()`.
+        assert_eq!(
+            roi_description(&Roi::Rect {
+                x: (1.0, 4.0),
+                y: (2.0, 3.0)
+            }),
+            "Origin: 1.000000 2.000000; Width: 3.000000; Height: 1.000000"
+        );
+        assert_eq!(roi_description(&Roi::HLine { y: 2.5 }), "Y: 2.500000");
+        assert_eq!(roi_description(&Roi::VLine { x: -1.0 }), "X: -1.000000");
+        assert_eq!(
+            roi_description(&Roi::Point { x: 1.0, y: 2.0 }),
+            "1.000000 2.000000"
+        );
+        assert_eq!(
+            roi_description(&Roi::Line {
+                start: (0.0, 1.0),
+                end: (2.0, 3.0)
+            }),
+            "Start: 0.000000 1.000000; End: 2.000000 3.000000"
+        );
+        assert_eq!(
+            roi_description(&Roi::Circle {
+                center: (1.0, 2.0),
+                radius: 3.0
+            }),
+            "Center: 1.000000 2.000000; Radius: 3.000000;"
+        );
+        assert_eq!(
+            roi_description(&Roi::VRange { x: (1.0, 2.0) }),
+            "Min: 1.000000; Max: 2.000000"
+        );
+        assert_eq!(
+            roi_description(&Roi::Polygon {
+                vertices: vec![(0.0, 1.0), (2.0, 3.0)]
+            }),
+            "0.000000 1.000000; 2.000000 3.000000"
+        );
+    }
+
+    #[test]
+    fn ellipse_and_band_descriptions_follow_silx_str() {
+        // silx `EllipseROI.__str__` reports major/minor radius and the major
+        // axis angle; `BandROI.__str__` formats with `%g`.
+        assert_eq!(
+            roi_description(&Roi::Ellipse {
+                center: (1.0, 2.0),
+                radii: (2.0, 5.0),
+                orientation: 0.0
+            }),
+            "Center: 1.000000 2.000000; Major Radius: 5.000000: Minor Radius: 2.000000; \
+             Orientation: 1.570796"
+        );
+        assert_eq!(
+            roi_description(&Roi::Band {
+                begin: (0.0, 1.5),
+                end: (2.0, 3.0),
+                width: 0.00001
+            }),
+            "Begin=(0, 1.5), End=(2, 3), Width=1E-05"
+        );
+    }
+
+    #[test]
+    fn kind_label_is_the_silx_short_name() {
+        // silx `HorizontalRangeROI.SHORT_NAME` is "hrange" and spans X: our
+        // VRange.
+        assert_eq!(roi_kind(&Roi::VRange { x: (0.0, 1.0) }), "hrange");
+    }
+
+    fn test_plot() -> PlotWidget {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        PlotWidget::new(&rs, 0)
+    }
+
+    #[test]
+    fn table_rows_follow_the_silx_columns() {
+        let mut plot = test_plot();
+        let a = plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        plot.set_roi_name(a, "box");
+        plot.set_roi_visible(a, false);
+        let b = plot.add_roi(Roi::VRange { x: (0.0, 2.0) });
+        plot.rois_mut()[b].editable = false;
+
+        assert_eq!(
+            RegionOfInterestTableWidget::HEADERS,
+            ["Label", "Edit", "Kind", "Coordinates", ""]
+        );
+        let rows = RegionOfInterestTableWidget::rows(&plot);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (
+                rows[0].visible,
+                rows[0].name.as_str(),
+                rows[0].kind.as_str()
+            ),
+            (false, "box", "Rectangle")
+        );
+        assert_eq!(
+            rows[0].coordinates,
+            "Origin: 1.000000 2.000000; Width: 3.000000; Height: 1.000000"
+        );
+        assert_eq!((rows[1].editable, rows[1].kind.as_str()), (false, "Hrange"));
+    }
+
+    #[test]
+    fn table_edits_change_the_roi_like_silx_item_changed() {
+        let mut plot = test_plot();
+        let a = plot.add_roi(Roi::HLine { y: 1.0 });
+        let b = plot.add_roi(Roi::VLine { x: 2.0 });
+
+        // Column 0 sets both the visibility and the name.
+        RoiTableEdit::Label {
+            index: a,
+            visible: false,
+            name: "h".into(),
+        }
+        .apply(&mut plot);
+        assert!(!plot.rois()[a].visible);
+        assert_eq!(plot.rois()[a].name, "h");
+
+        RoiTableEdit::Editable {
+            index: b,
+            editable: false,
+        }
+        .apply(&mut plot);
+        assert!(!plot.rois()[b].editable);
+
+        // The delete button removes the row's ROI.
+        RoiTableEdit::Delete { index: a }.apply(&mut plot);
+        assert_eq!(plot.rois().len(), 1);
+        assert_eq!(plot.rois()[0].roi, Roi::VLine { x: 2.0 });
+    }
+
+    #[test]
+    fn rect_description_keeps_the_given_origin_and_signed_size() {
+        // silx `RectangleROI.setGeometry(origin, size)` stores the origin as
+        // given; a negative size is not normalised, and `str()` reports both.
+        let reversed = Roi::Rect {
+            x: (4.0, 1.0),
+            y: (3.0, 2.0),
+        };
+        assert_eq!(
+            roi_description(&reversed),
+            "Origin: 4.000000 3.000000; Width: -3.000000; Height: -1.000000"
+        );
+        // The label handle sits on that origin too.
+        assert_eq!(reversed.label_position(), Some((4.0, 3.0)));
+    }
+
+    #[test]
+    fn manager_rows_come_from_the_table_and_keep_the_appearance_controls() {
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::RefCell, rc::Rc};
+
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = Plot2D::new(&rs, 0);
+        let rect = Roi::Rect {
+            x: (1.0, 2.0),
+            y: (1.0, 2.0),
+        };
+        let coords = roi_description(&rect);
+        plot.add_roi(rect);
+        let other = plot.add_roi(Roi::Rect {
+            x: (5.0, 6.0),
+            y: (5.0, 6.0),
+        });
+        let other_coords = roi_description(&plot.rois()[other].roi);
+
+        let app = Rc::new(RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.ui(ui, plot);
+            });
+        harness.step();
+
+        for header in ["Label", "Edit", "Kind", "Coordinates"] {
+            assert!(harness.query_by_label(header).is_some(), "{header}");
+        }
+        assert!(harness.query_by_label(&coords).is_some());
+        // The appearance controls stay next to the table columns.
+        assert!(harness.query_all_by_label("fill").count() >= 2);
+
+        harness.get_by_label(&other_coords).click();
+        harness.run();
+        assert_eq!(app.borrow().1.current_roi(), Some(other));
+        // Clicking the current row again clears the selection.
+        harness.get_by_label(&other_coords).click();
+        harness.run();
+        assert_eq!(app.borrow().1.current_roi(), None);
     }
 }

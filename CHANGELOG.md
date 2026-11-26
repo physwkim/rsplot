@@ -11,6 +11,14 @@ library), **rsdm** (a PyDM-style EPICS display layer built on rsplot), and
 
 ## [Unreleased]
 
+### Changed
+
+- **rsplot**: every widget's `show_toolbar` is built from the silx toolbars of
+  `widget/toolbars.rs` (interactive mode, curve/image/scatter, output) in silx
+  order, with the buttons silx does not show in a trailing `…` menu.
+  `PlotWidget::set_toolbar_compact` / `toolbar_compact` are removed; the full
+  silx row is always drawn.
+
 ## [0.6.1] - 2026-10-18
 
 ### Fixed

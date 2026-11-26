@@ -6,16 +6,15 @@
 //! [`ComplexMode`]; switching modes recomputes the displayed image in place
 //! without resetting the zoom.
 //!
-//! Scalar modes feed a colormapped `f32` image to the plot; `AMPLITUDE_PHASE`
-//! feeds an HSV-composite RGBA image. silx maps the phase through a `hsv`
-//! colormap over `[-pi, pi]`, which is what the [`phase_hsv_lut`] /
-//! [`hsv_to_rgb`] helpers reproduce here (the crate colormap catalog has no
-//! `hsv` entry).
+//! Scalar modes feed a colormapped `f32` image to the plot; the two amplitude
+//! and phase modes feed an RGBA image whose colour is the phase through the
+//! mode's phase colormap (default `hsv` over `[-pi, pi]`) and whose alpha is
+//! the amplitude, as silx `_complex2rgbalin` / `_complex2rgbalog` do.
 
 use egui_wgpu::RenderState;
 
 use crate::core::backend::{ImageSpec, ItemHandle};
-use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName};
+use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::high_level::{Plot2D, PlotDataError};
 use crate::widget::plot_widget::PlotResponse;
@@ -26,61 +25,16 @@ use crate::widget::plot_widget::PlotResponse;
 // existing call sites.
 pub use crate::core::complex::ComplexMode;
 
-/// Map an HSV triple to sRGB bytes (saturation and value in `[0, 1]`, hue
-/// wrapped into `[0, 1)`).
-///
-/// This is the standard HSV→RGB conversion silx's `hsv` colormap performs;
-/// at `s == 1`, `v == 1` it sweeps the full hue circle (red → yellow → green →
-/// cyan → blue → magenta → red), which is how silx color-codes the phase.
-pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
-    let h = h.rem_euclid(1.0) * 6.0;
-    let sector = h.floor();
-    let f = h - sector;
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - s * f);
-    let t = v * (1.0 - s * (1.0 - f));
-    let (r, g, b) = match sector as i32 % 6 {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    };
-    [
-        (r * 255.0).round().clamp(0.0, 255.0) as u8,
-        (g * 255.0).round().clamp(0.0, 255.0) as u8,
-        (b * 255.0).round().clamp(0.0, 255.0) as u8,
-    ]
-}
-
-/// Build the 256-entry `hsv` LUT silx uses for the phase colormap: hue swept
-/// linearly across `[0, 1]` at full saturation and value.
-pub fn phase_hsv_lut() -> [[u8; 4]; 256] {
-    let mut lut = [[0u8; 4]; 256];
-    for (i, entry) in lut.iter_mut().enumerate() {
-        let [r, g, b] = hsv_to_rgb(i as f32 / 255.0, 1.0, 1.0);
-        *entry = [r, g, b, 255];
-    }
-    lut
-}
-
 /// The silx phase colormap: an `hsv` LUT over the fixed range `[-pi, pi]`.
 ///
 /// Used by [`ComplexMode::Phase`] (and the phase channel of the composite),
 /// matching silx `Colormap(name="hsv", vmin=-numpy.pi, vmax=numpy.pi)`.
 pub fn phase_colormap() -> Colormap {
-    // Build through the constructor so colormap fields (gamma, nan_color, and
-    // any added later) take their defaults, then install the bespoke phase hsv
-    // LUT over the fixed [-pi, pi] range.
-    Colormap {
-        lut: phase_hsv_lut(),
-        ..Colormap::new(
-            ColormapName::Hsv,
-            -std::f64::consts::PI,
-            std::f64::consts::PI,
-        )
-    }
+    Colormap::new(
+        ColormapName::Hsv,
+        -std::f64::consts::PI,
+        std::f64::consts::PI,
+    )
 }
 
 /// The colormap a scalar [`ComplexMode`] displays through: the fixed `hsv`
@@ -89,109 +43,227 @@ pub fn phase_colormap() -> Colormap {
 /// non-phase scalar modes and fills only its unpinned bounds from the data
 /// (`getColormapRange`). An auto default tracks the data; a user-pinned range
 /// survives. Pure (no GPU), so the range derivation is unit-testable.
-fn scalar_mode_colormap(mode: ComplexMode, base: &Colormap, scalar: &[f32]) -> Colormap {
-    if mode == ComplexMode::Phase {
-        phase_colormap()
-    } else {
-        let data: Vec<f64> = scalar.iter().map(|&v| f64::from(v)).collect();
-        base.resolved(AutoscaleMode::MinMax, &data)
+fn scalar_mode_colormap(base: &Colormap, scalar: &[f32]) -> Colormap {
+    let data: Vec<f64> = scalar.iter().map(|&v| f64::from(v)).collect();
+    base.resolve(&data)
+}
+
+/// One colormap per [`ComplexMode`] (silx `ImageComplexData._colormaps`,
+/// items/complex.py:135-143): the phase modes default to the fixed hsv phase
+/// map, the scalar modes to gray autoscale; each can be replaced on its own.
+#[derive(Clone, Debug)]
+pub(crate) struct ModeColormaps([Colormap; 8]);
+
+impl ModeColormaps {
+    pub(crate) fn index(mode: ComplexMode) -> usize {
+        ComplexMode::ALL
+            .iter()
+            .position(|&m| m == mode)
+            .expect("ComplexMode::ALL lists every mode")
+    }
+
+    pub(crate) fn get(&self, mode: ComplexMode) -> &Colormap {
+        &self.0[Self::index(mode)]
+    }
+
+    pub(crate) fn set(&mut self, mode: ComplexMode, colormap: Colormap) {
+        self.0[Self::index(mode)] = colormap;
     }
 }
 
-/// Build the `AMPLITUDE_PHASE` RGBA composite for row-major complex `data`.
-///
-/// Hue is the phase `atan2(im, re)` mapped from `[-pi, pi]` to `[0, 1]`,
-/// saturation is `1`, and value is the amplitude `hypot(re, im)` normalized to
-/// its maximum over the whole array (matching the task's HSV mapping; silx's
-/// `_complex2rgbalin` puts the same normalized amplitude in the alpha channel).
-/// Alpha is fully opaque. When the data is empty or the max amplitude is `0`,
-/// all values are taken as `0`.
-pub fn amplitude_phase_rgba(data: &[(f32, f32)]) -> Vec<[u8; 4]> {
-    let max_amp = data
-        .iter()
-        .map(|&(re, im)| re.hypot(im))
-        .fold(0.0f32, f32::max);
+impl Default for ModeColormaps {
+    fn default() -> Self {
+        Self(ComplexMode::ALL.map(|m| match m {
+            ComplexMode::Phase | ComplexMode::AmplitudePhase | ComplexMode::Log10AmplitudePhase => {
+                phase_colormap()
+            }
+            _ => Colormap::autoscale(ColormapName::Gray),
+        }))
+    }
+}
 
+/// The image a complex item uploads: a scalar map with its resolved colormap,
+/// or an RGBA composite.
+pub(crate) enum ComplexRender {
+    Scalar(Vec<f32>, Colormap),
+    Rgba(Vec<[u8; 4]>),
+}
+
+/// The state of a complex image (silx `ImageComplexData`): the data, the mode,
+/// one colormap per mode and the log-amplitude range. The displayed image is
+/// derived from it here only — by [`ComplexImageView`] and by the complex items
+/// of a [`PlotWidget`](crate::widget::high_level::PlotWidget) alike.
+#[derive(Clone, Debug)]
+pub(crate) struct ComplexImageState {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) data: Vec<(f32, f32)>,
+    pub(crate) mode: ComplexMode,
+    /// One colormap per mode; settings persist across mode and data changes.
+    /// A range follows silx `getColormapRange` per bound: an *auto* bound
+    /// (`Colormap::autoscale`, silx `vmin`/`vmax = None`) re-derives from each
+    /// scalar image, a bound the user pinned is kept. The RGBA composite modes
+    /// do not use theirs.
+    pub(crate) colormaps: ModeColormaps,
+    /// Displayed max amplitude for [`ComplexMode::Log10AmplitudePhase`] (silx
+    /// `smax`): `None` autoscales to the data max.
+    pub(crate) max_amplitude: Option<f32>,
+    /// Displayed range in log10 units for [`ComplexMode::Log10AmplitudePhase`]
+    /// (silx `dlogs`/`delta`, default [`DEFAULT_AMPLITUDE_DELTA`]).
+    pub(crate) delta: f32,
+}
+
+impl ComplexImageState {
+    /// Absolute mode, silx's default colormaps and amplitude range.
+    pub(crate) fn new(width: u32, height: u32, data: &[(f32, f32)]) -> Self {
+        Self {
+            width,
+            height,
+            data: data.to_vec(),
+            mode: ComplexMode::Absolute,
+            colormaps: ModeColormaps::default(),
+            max_amplitude: None,
+            delta: DEFAULT_AMPLITUDE_DELTA,
+        }
+    }
+
+    /// silx `getDisplayedData` for the current mode.
+    pub(crate) fn displayed(&self) -> ComplexDisplayedData {
+        if self.mode.is_rgba() {
+            let cm = self.colormaps.get(self.mode);
+            ComplexDisplayedData::Rgba(match self.mode {
+                ComplexMode::Log10AmplitudePhase => complex_to_rgba_log(
+                    cm,
+                    &self.data,
+                    0.0,
+                    f64::from(self.delta),
+                    self.max_amplitude.map(f64::from),
+                ),
+                _ => complex_to_rgba_lin(cm, &self.data, 1.0, None),
+            })
+        } else {
+            ComplexDisplayedData::Scalar(
+                self.data
+                    .iter()
+                    .map(|&(re, im)| self.mode.to_scalar(re, im))
+                    .collect(),
+            )
+        }
+    }
+
+    /// What is uploaded to draw the image: the displayed data, a scalar map
+    /// with its colormap resolved against it.
+    pub(crate) fn render(&self) -> ComplexRender {
+        match self.displayed() {
+            ComplexDisplayedData::Rgba(rgba) => ComplexRender::Rgba(rgba),
+            ComplexDisplayedData::Scalar(pixels) => {
+                let colormap = scalar_mode_colormap(self.colormaps.get(self.mode), &pixels);
+                ComplexRender::Scalar(pixels, colormap)
+            }
+        }
+    }
+}
+
+/// What `ComplexImageView.sigDataChanged` / `sigVisualizationModeChanged`
+/// carry (ComplexImageView.py:272-280); read with
+/// [`ComplexImageView::drain_events`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ComplexViewEvent {
+    /// The data was replaced.
+    DataChanged,
+    /// The visualization mode changed to this one.
+    VisualizationModeChanged(ComplexMode),
+}
+
+/// The image a [`ComplexImageView`] displays (silx `getDisplayedData`): the
+/// mode's scalar map, or the RGBA composite of the two amplitude-phase modes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ComplexDisplayedData {
+    Scalar(Vec<f32>),
+    Rgba(Vec<[u8; 4]>),
+}
+
+/// `_phase2rgb`: the phase of each sample through `colormap` (silx
+/// `colormap.applyToData(numpy.angle(data))`, so an autoscale colormap fits the
+/// phases).
+fn phase_to_rgba(colormap: &Colormap, data: &[(f32, f32)]) -> Vec<[u8; 4]> {
+    let phase: Vec<f64> = data
+        .iter()
+        .map(|&(re, im)| f64::from(im).atan2(f64::from(re)))
+        .collect();
+    let cm = colormap.resolve(&phase);
+    phase.iter().map(|&p| cm.color_at(p)).collect()
+}
+
+fn amplitudes(data: &[(f32, f32)], smax: Option<f64>) -> Vec<f64> {
     data.iter()
         .map(|&(re, im)| {
-            let phase = im.atan2(re);
-            // Map [-pi, pi] -> [0, 1]; +pi and -pi share the same hue (red).
-            let hue = (phase + std::f32::consts::PI) / (2.0 * std::f32::consts::PI);
-            let value = if max_amp > 0.0 {
-                re.hypot(im) / max_amp
-            } else {
-                0.0
-            };
-            let [r, g, b] = hsv_to_rgb(hue, 1.0, value);
-            [r, g, b, 255]
+            let a = f64::from(re).hypot(f64::from(im));
+            match smax {
+                Some(m) if a > m => m,
+                _ => a,
+            }
         })
         .collect()
+}
+
+/// numpy `max`: NaN propagates.
+fn np_max(values: &[f64]) -> f64 {
+    values.iter().copied().fold(f64::NEG_INFINITY, |m, v| {
+        if m.is_nan() || v.is_nan() {
+            f64::NAN
+        } else {
+            m.max(v)
+        }
+    })
+}
+
+/// silx `_complex2rgbalin`: phase colours, alpha `255 * (|z| / max|z|) ** gamma`
+/// (`smax` caps the amplitude first). The float-to-uint8 store truncates, and
+/// a NaN (all-zero data) stores 0.
+pub fn complex_to_rgba_lin(
+    phase_colormap: &Colormap,
+    data: &[(f32, f32)],
+    gamma: f64,
+    smax: Option<f64>,
+) -> Vec<[u8; 4]> {
+    let mut rgba = phase_to_rgba(phase_colormap, data);
+    let a = amplitudes(data, smax);
+    let max = np_max(&a);
+    for (px, a) in rgba.iter_mut().zip(a) {
+        px[3] = (255.0 * (a / max).powf(gamma)) as u8;
+    }
+    rgba
+}
+
+/// silx `_complex2rgbalog`: phase colours, alpha from `log10(|z| + 1e-20)`
+/// shifted so the maximum sits at `dlogs` (`smax` caps the amplitude first):
+/// `255 * (amin + a / dlogs * (1 - amin) * (a > 0))`, truncated to uint8.
+pub fn complex_to_rgba_log(
+    phase_colormap: &Colormap,
+    data: &[(f32, f32)],
+    amin: f64,
+    dlogs: f64,
+    smax: Option<f64>,
+) -> Vec<[u8; 4]> {
+    let mut rgba = phase_to_rgba(phase_colormap, data);
+    let logs: Vec<f64> = amplitudes(data, smax)
+        .iter()
+        .map(|a| (a + 1e-20).log10())
+        .collect();
+    let shift = np_max(&logs) - dlogs;
+    for (px, l) in rgba.iter_mut().zip(logs) {
+        let a = l - shift;
+        let gate = if a > 0.0 { 1.0 } else { 0.0 };
+        px[3] = (255.0 * (amin + a / dlogs * (1.0 - amin) * gate)) as u8;
+    }
+    rgba
 }
 
 /// silx default displayed amplitude range in log10 units
 /// (`_AmplitudeRangeDialog` `displayedRange` default `(None, 2)`,
 /// `ImageComplexData._setAmplitudeRangeInfo` `delta=2`).
 pub const DEFAULT_AMPLITUDE_DELTA: f32 = 2.0;
-
-/// Build the LOG10 `AMPLITUDE_PHASE` RGBA composite for row-major complex
-/// `data`, porting the amplitude math of silx `_complex2rgbalog`
-/// (items/complex.py:62-82) with a runtime-settable displayed amplitude range.
-///
-/// `max_amplitude` is silx `smax` (the dialog's "Displayed Max."): `Some(m)`
-/// clamps every amplitude above `m` down to `m` (so the brightest pixels
-/// saturate); `None` autoscales to the data's own maximum amplitude. `delta` is
-/// silx `dlogs` (the dialog's "Displayed delta (log10 unit)", default
-/// [`DEFAULT_AMPLITUDE_DELTA`], `>= 1` per the silx validator): the number of
-/// log10 orders of magnitude shown below the (clamped) maximum.
-///
-/// The amplitude is taken to `a = log10(|z| + 1e-20)`, shifted so the maximum
-/// maps to `delta` (silx `a -= a.max() - dlogs`), then normalized to `a / delta`
-/// clamped to `[0, 1]`. Like [`amplitude_phase_rgba`], that normalized amplitude
-/// drives the HSV *value* channel (rsplot's opaque-RGBA convention) rather than
-/// silx's alpha channel; the clamping + log-window normalization is the faithful
-/// silx port. Hue is the phase, saturation `1`, alpha opaque. Empty data yields
-/// an empty vector. Uniform-amplitude data maps every pixel to full value (the
-/// silx degenerate case where `a.max()` equals every `a`).
-pub fn amplitude_phase_log_rgba(
-    data: &[(f32, f32)],
-    max_amplitude: Option<f32>,
-    delta: f32,
-) -> Vec<[u8; 4]> {
-    if data.is_empty() {
-        return Vec::new();
-    }
-    // Amplitudes, optionally clamped to the displayed max (silx `smax`), then
-    // taken to log10 with the silx `+ 1e-20` floor so zero amplitudes are well
-    // defined.
-    let logs: Vec<f32> = data
-        .iter()
-        .map(|&(re, im)| {
-            let mut a = re.hypot(im);
-            if let Some(m) = max_amplitude
-                && a > m
-            {
-                a = m;
-            }
-            (a + 1e-20_f32).log10()
-        })
-        .collect();
-    let log_max = logs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-
-    data.iter()
-        .zip(logs)
-        .map(|(&(re, im), log_a)| {
-            // Shift so the max maps to `delta`, display `delta` orders of
-            // magnitude, then normalize into [0, 1] (silx `a/dlogs`, with the
-            // `(a > 0)` mask folded into the lower clamp).
-            let a = log_a - (log_max - delta);
-            let value = (a / delta).clamp(0.0, 1.0);
-            let phase = im.atan2(re);
-            let hue = (phase + std::f32::consts::PI) / (2.0 * std::f32::consts::PI);
-            let [r, g, b] = hsv_to_rgb(hue, 1.0, value);
-            [r, g, b, 255]
-        })
-        .collect()
-}
 
 /// The maximum finite amplitude `|z|` over `data`, or `0.0` when there is no
 /// finite sample. Used to seed the "Displayed Max." field when the user leaves
@@ -239,26 +311,12 @@ pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> Option<Comple
 /// ```
 pub struct ComplexImageView {
     plot: Plot2D,
-    width: u32,
-    height: u32,
-    data: Vec<(f32, f32)>,
-    mode: ComplexMode,
-    /// The base colormap shared by every non-phase scalar mode (ABSOLUTE /
-    /// REAL / IMAGINARY / SQUARE_AMPLITUDE), matching silx's single
-    /// `ColormapMixIn` colormap object reused across those modes. Its
-    /// name/normalization/gamma persist across mode and data changes. Its range
-    /// follows silx `getColormapRange` per bound: an *auto* bound (the default
-    /// `Colormap::autoscale`, silx `vmin`/`vmax = None`) re-derives from each
-    /// scalar image, while a bound the user pinned via [`Self::set_colormap`] is
-    /// kept. [`ComplexMode::Phase`] ignores this and uses the fixed hsv phase
-    /// colormap.
-    colormap: Colormap,
-    /// Displayed max amplitude for [`ComplexMode::Log10AmplitudePhase`] (silx
-    /// `smax`): `None` autoscales to the data max.
-    max_amplitude: Option<f32>,
-    /// Displayed range in log10 units for [`ComplexMode::Log10AmplitudePhase`]
-    /// (silx `dlogs`/`delta`, default [`DEFAULT_AMPLITUDE_DELTA`]).
-    delta: f32,
+    state: ComplexImageState,
+    /// Offset of the image (silx `setOrigin`), default `(0, 0)`.
+    origin: (f64, f64),
+    /// Pixel size (silx `setScale`), default `(1, 1)`.
+    scale: (f64, f64),
+    events: Vec<ComplexViewEvent>,
     image_handle: Option<ItemHandle>,
     dirty: bool,
 }
@@ -271,16 +329,10 @@ impl ComplexImageView {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         Self {
             plot: Plot2D::new(render_state, id),
-            width: 0,
-            height: 0,
-            data: Vec::new(),
-            mode: ComplexMode::Absolute,
-            // silx's scalar-mode default colormap is the plot default: gray
-            // with autoscale (vmin/vmax = None), re-ranged per image.
-            colormap: Colormap::autoscale(ColormapName::Gray),
-            // silx default amplitude range: autoscale max, 2 log10 decades.
-            max_amplitude: None,
-            delta: DEFAULT_AMPLITUDE_DELTA,
+            state: ComplexImageState::new(0, 0, &[]),
+            origin: (0.0, 0.0),
+            scale: (1.0, 1.0),
+            events: Vec::new(),
             image_handle: None,
             dirty: false,
         }
@@ -303,23 +355,57 @@ impl ComplexImageView {
                 actual: data.len(),
             });
         }
-        self.width = width;
-        self.height = height;
-        self.data = data.to_vec();
+        self.state.width = width;
+        self.state.height = height;
+        self.state.data = data.to_vec();
         self.dirty = true;
+        self.events.push(ComplexViewEvent::DataChanged);
         Ok(())
     }
 
     /// The current visualization mode.
     pub fn mode(&self) -> ComplexMode {
-        self.mode
+        self.state.mode
     }
 
     /// Set the visualization mode, recomputing the displayed image on the next
     /// [`Self::show`] without resetting the zoom.
     pub fn set_mode(&mut self, mode: ComplexMode) {
-        if mode != self.mode {
-            self.mode = mode;
+        if mode != self.state.mode {
+            self.state.mode = mode;
+            self.dirty = true;
+            self.events
+                .push(ComplexViewEvent::VisualizationModeChanged(mode));
+        }
+    }
+
+    /// Take the pending [`ComplexViewEvent`]s, oldest first.
+    pub fn drain_events(&mut self) -> Vec<ComplexViewEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The image offset (silx `getOrigin`).
+    pub fn origin(&self) -> (f64, f64) {
+        self.origin
+    }
+
+    /// Set the image offset (silx `setOrigin`).
+    pub fn set_origin(&mut self, origin: (f64, f64)) {
+        if origin != self.origin {
+            self.origin = origin;
+            self.dirty = true;
+        }
+    }
+
+    /// The pixel size (silx `getScale`).
+    pub fn scale(&self) -> (f64, f64) {
+        self.scale
+    }
+
+    /// Set the pixel size (silx `setScale`).
+    pub fn set_scale(&mut self, scale: (f64, f64)) {
+        if scale != self.scale {
+            self.scale = scale;
             self.dirty = true;
         }
     }
@@ -333,9 +419,9 @@ impl ComplexImageView {
     /// dialog's "Displayed delta (log10 unit)", `>= 1`). Recomputes the image on
     /// the next [`Self::show`] when in the log composite mode.
     pub fn set_amplitude_range_info(&mut self, max_amplitude: Option<f32>, delta: f32) {
-        if self.max_amplitude != max_amplitude || self.delta != delta {
-            self.max_amplitude = max_amplitude;
-            self.delta = delta;
+        if self.state.max_amplitude != max_amplitude || self.state.delta != delta {
+            self.state.max_amplitude = max_amplitude;
+            self.state.delta = delta;
             // Only the log composite uses this range; flagging dirty is harmless
             // for other modes (the recomputed image is identical) but avoids a
             // mode check here.
@@ -348,7 +434,7 @@ impl ComplexImageView {
     /// `ImageComplexData._getAmplitudeRangeInfo`); `max` is `None` when
     /// autoscaling to the data max.
     pub fn amplitude_range_info(&self) -> (Option<f32>, f32) {
-        (self.max_amplitude, self.delta)
+        (self.state.max_amplitude, self.state.delta)
     }
 
     /// Access the underlying [`Plot2D`].
@@ -364,7 +450,7 @@ impl ComplexImageView {
     /// Render the complex image in `ui`, rebuilding the displayed image first
     /// if the data or mode changed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
-        if self.dirty && !self.data.is_empty() {
+        if self.dirty && !self.state.data.is_empty() {
             self.rebuild_image();
             self.dirty = false;
         }
@@ -376,20 +462,19 @@ impl ComplexImageView {
     /// Call before [`Self::show`].
     pub fn show_mode_controls(&mut self, ui: &mut egui::Ui) -> ComplexMode {
         egui::ComboBox::from_label("Complex mode")
-            .selected_text(self.mode.label())
+            .selected_text(self.state.mode.label())
             .show_ui(ui, |ui| {
                 for mode in ComplexMode::ALL {
                     if ui
-                        .selectable_label(self.mode == mode, mode.label())
+                        .selectable_label(self.state.mode == mode, mode.label())
                         .clicked()
-                        && self.mode != mode
+                        && self.state.mode != mode
                     {
-                        self.mode = mode;
-                        self.dirty = true;
+                        self.set_mode(mode);
                     }
                 }
             });
-        self.mode
+        self.state.mode
     }
 
     /// A horizontal toolbar of selectable mode buttons (one per
@@ -400,10 +485,10 @@ impl ComplexImageView {
     ///
     /// Call before [`Self::show`].
     pub fn show_mode_toolbar(&mut self, ui: &mut egui::Ui) -> ComplexMode {
-        if let Some(picked) = mode_toolbar_ui(ui, self.mode) {
+        if let Some(picked) = mode_toolbar_ui(ui, self.state.mode) {
             self.set_mode(picked);
         }
-        self.mode
+        self.state.mode
     }
 
     /// Inline controls for the displayed amplitude range used by
@@ -419,7 +504,7 @@ impl ComplexImageView {
     /// Call before [`Self::show`].
     pub fn show_amplitude_range_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let mut autoscale = self.max_amplitude.is_none();
+            let mut autoscale = self.state.max_amplitude.is_none();
             if ui
                 .checkbox(&mut autoscale, "autoscale")
                 .on_hover_text("Autoscale the displayed max to the data's max amplitude")
@@ -427,29 +512,30 @@ impl ComplexImageView {
             {
                 // Leaving autoscale seeds the max from the data; entering it
                 // clears the max to None (silx `_autoscaleCheckBoxToggled`).
-                let max = (!autoscale).then(|| data_max_amplitude(&self.data));
-                self.set_amplitude_range_info(max, self.delta);
+                let max = (!autoscale).then(|| data_max_amplitude(&self.state.data));
+                self.set_amplitude_range_info(max, self.state.delta);
             }
 
             ui.label("Displayed Max.:");
             let mut max_val = self
+                .state
                 .max_amplitude
-                .unwrap_or_else(|| data_max_amplitude(&self.data));
+                .unwrap_or_else(|| data_max_amplitude(&self.state.data));
             if ui
                 .add_enabled(!autoscale, egui::DragValue::new(&mut max_val).speed(0.1))
                 .changed()
                 && !autoscale
             {
-                self.set_amplitude_range_info(Some(max_val.max(0.0)), self.delta);
+                self.set_amplitude_range_info(Some(max_val.max(0.0)), self.state.delta);
             }
 
             ui.label("Displayed delta (log10 unit):");
-            let mut delta = self.delta;
+            let mut delta = self.state.delta;
             if ui
                 .add(egui::DragValue::new(&mut delta).speed(0.1))
                 .changed()
             {
-                self.set_amplitude_range_info(self.max_amplitude, delta.max(1.0));
+                self.set_amplitude_range_info(self.state.max_amplitude, delta.max(1.0));
             }
         });
     }
@@ -457,81 +543,86 @@ impl ComplexImageView {
     /// Recompute the displayed image for the current mode and update the plot
     /// in place (reusing the existing item handle so the zoom is preserved).
     fn rebuild_image(&mut self) {
-        if self.mode.is_rgba() {
-            let rgba = match self.mode {
-                ComplexMode::Log10AmplitudePhase => {
-                    amplitude_phase_log_rgba(&self.data, self.max_amplitude, self.delta)
-                }
-                _ => amplitude_phase_rgba(&self.data),
-            };
-            self.set_rgba_image(&rgba);
-        } else {
-            let scalar: Vec<f32> = self
-                .data
-                .iter()
-                .map(|&(re, im)| self.mode.to_scalar(re, im))
-                .collect();
-            let colormap = self.scalar_colormap(&scalar);
-            self.set_scalar_image(&scalar, colormap);
+        match self.state.render() {
+            ComplexRender::Rgba(rgba) => self.set_rgba_image(&rgba),
+            ComplexRender::Scalar(scalar, colormap) => self.set_scalar_image(&scalar, colormap),
         }
     }
 
-    /// The colormap for the current scalar mode against `scalar` — delegates to
-    /// the pure [`scalar_mode_colormap`] with this view's mode and persistent
-    /// base colormap.
-    fn scalar_colormap(&self, scalar: &[f32]) -> Colormap {
-        scalar_mode_colormap(self.mode, &self.colormap, scalar)
+    /// The displayed data for the current mode (silx `getDisplayedData`).
+    pub fn displayed_data(&self) -> ComplexDisplayedData {
+        self.state.displayed()
     }
 
-    /// The base colormap shared by the non-phase scalar modes (silx
-    /// `getColormap`).
+    /// The complex data as `((width, height), row-major (re, im))` (silx
+    /// `getData`).
+    pub fn data(&self) -> ((u32, u32), &[(f32, f32)]) {
+        ((self.state.width, self.state.height), &self.state.data)
+    }
+
+    /// The colormap of the current mode (silx `getColormap()`).
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
+        self.state.colormaps.get(self.state.mode)
     }
 
-    /// Set the base colormap for the non-phase scalar modes (silx
-    /// `setColormap`); the setting persists across mode switches. The
-    /// name / normalization / gamma / NaN color are always honored. Each *auto*
-    /// bound (silx `vmin`/`vmax = None`) re-derives from each scalar image; a
-    /// bound pinned on `colormap` is kept across data and mode changes (silx
-    /// `getColormapRange`). Pass a [`Colormap::autoscale`] for the silx-default
-    /// tracking behavior, or a pinned `Colormap::new`/`viridis` to fix the
-    /// range. [`ComplexMode::Phase`] is unaffected (it uses the fixed hsv phase
-    /// colormap).
+    /// The colormap of `mode` (silx `getColormap(mode)`).
+    pub fn colormap_for_mode(&self, mode: ComplexMode) -> &Colormap {
+        self.state.colormaps.get(mode)
+    }
+
+    /// Set the colormap of the current mode (silx `setColormap`); each mode
+    /// keeps its own. Name / normalization / gamma / NaN color are honored;
+    /// each *auto* bound re-derives from each scalar image, a pinned one is
+    /// kept (silx `getColormapRange`). Unused by the RGBA composite modes.
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.colormap = colormap;
-        self.dirty = true;
+        self.set_colormap_for_mode(self.state.mode, colormap);
+    }
+
+    /// Set the colormap of a specific mode (silx `setColormap(cm, mode)`).
+    pub fn set_colormap_for_mode(&mut self, mode: ComplexMode, colormap: Colormap) {
+        self.state.colormaps.set(mode, colormap);
+        if mode == self.state.mode {
+            self.dirty = true;
+        }
     }
 
     /// Upload or replace the scalar image, preserving the zoom on update.
     fn set_scalar_image(&mut self, scalar: &[f32], colormap: Colormap) {
-        if let Some(handle) = self.image_handle {
-            let spec = ImageSpec::scalar(self.width, self.height, scalar, colormap.clone());
-            if self.plot.update_image_spec(handle, spec) {
-                return;
-            }
+        let spec = self.scalar_spec(scalar, colormap.clone());
+        if let Some(handle) = self.image_handle
+            && self.plot.update_image_spec(handle, spec)
+        {
+            return;
         }
-        let handle = self
-            .plot
-            .try_add_image(self.width, self.height, scalar, colormap)
-            .expect("scalar length validated by set_data");
-        self.image_handle = Some(handle);
+        let spec = self.scalar_spec(scalar, colormap);
+        self.image_handle = Some(self.plot.add_image_spec(spec));
     }
 
     /// Upload or replace the RGBA composite image, preserving the zoom on
     /// update.
     fn set_rgba_image(&mut self, rgba: &[[u8; 4]]) {
-        if let Some(handle) = self.image_handle {
-            let spec = ImageSpec::rgba(self.width, self.height, rgba);
-            if self.plot.update_image_spec(handle, spec) {
-                return;
-            }
+        let spec = self.rgba_spec(rgba);
+        if let Some(handle) = self.image_handle
+            && self.plot.update_image_spec(handle, spec)
+        {
+            return;
         }
-        let handle = self
-            .plot
-            .try_add_rgba_image(self.width, self.height, rgba)
-            .expect("rgba length validated by set_data");
-        self.image_handle = Some(handle);
+        let spec = self.rgba_spec(rgba);
+        self.image_handle = Some(self.plot.add_image_spec(spec));
+    }
+
+    fn scalar_spec<'a>(&self, scalar: &'a [f32], colormap: Colormap) -> ImageSpec<'a> {
+        let mut spec = ImageSpec::scalar(self.state.width, self.state.height, scalar, colormap);
+        spec.origin = self.origin;
+        spec.scale = self.scale;
+        spec
+    }
+
+    fn rgba_spec<'a>(&self, rgba: &'a [[u8; 4]]) -> ImageSpec<'a> {
+        let mut spec = ImageSpec::rgba(self.state.width, self.state.height, rgba);
+        spec.origin = self.origin;
+        spec.scale = self.scale;
+        spec
     }
 }
 
@@ -694,59 +785,59 @@ mod tests {
         assert_eq!(ComplexMode::AmplitudePhase.to_scalar(3.0, 4.0), 0.0);
     }
 
-    // ── AMPLITUDE_PHASE HSV mapping at boundary phases ──────────────────────
+    // ── composites: phase colormap RGB, amplitude in alpha (silx) ───────────
 
-    #[test]
-    fn amplitude_phase_hue_at_zero_phase_is_cyan() {
-        // phase 0 -> hue 0.5 (mid of [-pi,pi]->[0,1]) -> cyan; |z| = max -> v = 1.
-        // Use a single sample so it is the max amplitude (value = 1).
-        let rgba = amplitude_phase_rgba(&[(1.0, 0.0)]);
-        // hue = (0 + pi)/(2pi) = 0.5 -> hsv(0.5,1,1) = cyan (0,255,255).
-        assert_eq!(rgba, vec![[0, 255, 255, 255]]);
+    /// Reference rows from silx `_complex2rgbalin/_complex2rgbalog` with the
+    /// `hsv` `[-pi, pi]` phase colormap over this data.
+    fn silx_data() -> Vec<(f32, f32)> {
+        vec![
+            (1.0, 0.0),
+            (0.0, 1.0),
+            (-1.0, 0.0),
+            (2.0, -2.0),
+            (0.0, 0.0),
+            (0.01, 0.01),
+            (3.0, 4.0),
+            (-0.5, -1e-9),
+        ]
     }
 
     #[test]
-    fn amplitude_phase_hue_at_plus_half_pi() {
-        // phase +pi/2 -> hue (pi/2 + pi)/(2pi) = 0.75 -> hsv(0.75,1,1):
-        // h*6 = 4.5 (sector 4, f = 0.5) -> (t, p, v) = (0.5, 0, 1) -> violet.
-        let rgba = amplitude_phase_rgba(&[(0.0, 1.0)]);
-        assert_eq!(rgba, vec![[128, 0, 255, 255]]);
+    fn linear_composite_matches_silx_complex2rgbalin() {
+        let rgba = complex_to_rgba_lin(&phase_colormap(), &silx_data(), 1.0, None);
+        let expected: [[u8; 4]; 8] = [
+            [0, 255, 246, 51],
+            [114, 0, 255, 51],
+            [255, 0, 24, 51],
+            [0, 255, 57, 144],
+            [0, 255, 246, 0],
+            [0, 75, 255, 0],
+            [0, 45, 255, 255],
+            [255, 0, 0, 25],
+        ];
+        assert_eq!(rgba, expected);
+        // All-zero data: 0/0 -> NaN alpha casts to 0.
+        let zeros = complex_to_rgba_lin(&phase_colormap(), &[(0.0, 0.0), (0.0, 0.0)], 1.0, None);
+        assert_eq!(zeros, vec![[0, 255, 246, 0]; 2]);
+        assert!(complex_to_rgba_lin(&phase_colormap(), &[], 1.0, None).is_empty());
     }
 
     #[test]
-    fn amplitude_phase_hue_at_minus_pi() {
-        // phase -pi -> hue 0.0 -> hsv(0,1,1) = red (255,0,0).
-        let rgba = amplitude_phase_rgba(&[(-1.0, 0.0)]);
-        // atan2(0, -1) = +pi in IEEE, but -0.0 imaginary gives -pi; use exact -pi sample.
-        let rgba_neg = amplitude_phase_rgba(&[(-1.0, -0.0)]);
-        // +pi maps to hue 1.0 == 0.0 (red) and -pi maps to hue 0.0 (red): both red.
-        assert_eq!(rgba, vec![[255, 0, 0, 255]]);
-        assert_eq!(rgba_neg, vec![[255, 0, 0, 255]]);
+    fn log_composite_matches_silx_complex2rgbalog() {
+        let d = silx_data();
+        let cm = phase_colormap();
+        let two = complex_to_rgba_log(&cm, &d, 0.0, 2.0, None);
+        let alphas: Vec<u8> = two.iter().map(|p| p[3]).collect();
+        assert_eq!(alphas, [165, 165, 165, 223, 0, 0, 255, 127]);
+        assert_eq!(two[3][..3], [0, 255, 57]);
+        let capped = complex_to_rgba_log(&cm, &d, 0.0, 3.0, Some(2.0));
+        let alphas: Vec<u8> = capped.iter().map(|p| p[3]).collect();
+        assert_eq!(alphas, [229, 229, 229, 255, 0, 72, 255, 203]);
+        // Uniform amplitude: every pixel saturates.
+        let uni = complex_to_rgba_log(&cm, &[(5.0, 0.0), (5.0, 0.0)], 0.0, 2.0, None);
+        assert_eq!(uni, vec![[0, 255, 246, 255]; 2]);
+        assert!(complex_to_rgba_log(&cm, &[], 0.0, 2.0, None).is_empty());
     }
-
-    #[test]
-    fn amplitude_phase_value_scales_with_amplitude() {
-        // Two samples: max amplitude 2 at phase 0 (cyan, v=1); half amplitude 1
-        // at phase 0 (v=0.5 -> half-bright cyan).
-        let rgba = amplitude_phase_rgba(&[(2.0, 0.0), (1.0, 0.0)]);
-        assert_eq!(rgba[0], [0, 255, 255, 255]);
-        // v = 0.5: hsv(0.5, 1, 0.5) -> (0, 128, 128) after rounding.
-        assert_eq!(rgba[1], [0, 128, 128, 255]);
-    }
-
-    #[test]
-    fn amplitude_phase_empty_is_empty() {
-        assert!(amplitude_phase_rgba(&[]).is_empty());
-    }
-
-    #[test]
-    fn amplitude_phase_zero_amplitude_is_black() {
-        // max_amp == 0 -> value 0 everywhere -> black.
-        let rgba = amplitude_phase_rgba(&[(0.0, 0.0), (0.0, 0.0)]);
-        assert_eq!(rgba, vec![[0, 0, 0, 255], [0, 0, 0, 255]]);
-    }
-
-    // ── LOG10_AMPLITUDE_PHASE composite (silx _complex2rgbalog) ─────────────
 
     #[test]
     fn log10_amplitude_phase_mode_is_rgba_with_no_scalar() {
@@ -759,68 +850,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn log_composite_empty_is_empty() {
-        assert!(amplitude_phase_log_rgba(&[], None, DEFAULT_AMPLITUDE_DELTA).is_empty());
-    }
-
-    #[test]
-    fn log_composite_normalizes_over_delta_decades() {
-        // delta = 2 decades. Max amplitude 100 (phase 0) -> value 1 (full cyan);
-        // amplitude 10 is one decade below the max -> a = 1, value = 1/2 ->
-        // half-bright cyan. Autoscale (max = None).
-        let rgba = amplitude_phase_log_rgba(&[(100.0, 0.0), (10.0, 0.0)], None, 2.0);
-        assert_eq!(rgba[0], [0, 255, 255, 255]);
-        assert_eq!(rgba[1], [0, 128, 128, 255]);
-    }
-
-    #[test]
-    fn log_composite_floor_below_window_is_zero() {
-        // amplitude 1 is two decades below max 100 with delta = 2 -> a = 0 ->
-        // value clamped to 0 -> black.
-        let rgba = amplitude_phase_log_rgba(&[(100.0, 0.0), (1.0, 0.0)], None, 2.0);
-        assert_eq!(rgba[0], [0, 255, 255, 255]);
-        assert_eq!(rgba[1], [0, 0, 0, 255]);
-    }
-
-    #[test]
-    fn log_composite_clamps_to_displayed_max() {
-        // Without clamping, amplitude 10 sits two decades below the 1000 max
-        // (delta 2) and floors to 0. Clamping the displayed max to 100 lifts the
-        // reference to 100, so amplitude 10 is only one decade below -> value 0.5.
-        let data = [(1000.0, 0.0), (10.0, 0.0)];
-        let uncapped = amplitude_phase_log_rgba(&data, None, 2.0);
-        assert_eq!(uncapped[1], [0, 0, 0, 255]);
-        let capped = amplitude_phase_log_rgba(&data, Some(100.0), 2.0);
-        assert_eq!(capped[0], [0, 255, 255, 255]); // 1000 saturates to 100
-        assert_eq!(capped[1], [0, 128, 128, 255]); // 10 -> one decade below 100
-    }
-
-    #[test]
-    fn log_composite_uniform_amplitude_is_full_value() {
-        // silx degenerate case: every amplitude equal -> a.max() == every a ->
-        // value 1 for all pixels.
-        let rgba = amplitude_phase_log_rgba(&[(5.0, 0.0), (5.0, 0.0)], None, 2.0);
-        assert_eq!(rgba, vec![[0, 255, 255, 255], [0, 255, 255, 255]]);
-    }
-
-    #[test]
-    fn log_composite_zero_amplitude_matches_silx_degenerate() {
-        // All zeros: log10(0 + 1e-20) is uniform, so the silx shift maps every
-        // pixel to full value (matching _complex2rgbalog alpha == 255).
-        let rgba = amplitude_phase_log_rgba(&[(0.0, 0.0), (0.0, 0.0)], None, 2.0);
-        assert_eq!(rgba, vec![[0, 255, 255, 255], [0, 255, 255, 255]]);
-    }
-
     // ── hsv LUT / phase colormap ────────────────────────────────────────────
-
-    #[test]
-    fn hsv_lut_endpoints_are_red() {
-        // Full hue sweep is cyclic: index 0 and the wrapped end are both red.
-        let lut = phase_hsv_lut();
-        assert_eq!(lut[0], [255, 0, 0, 255]);
-        assert_eq!(hsv_to_rgb(1.0, 1.0, 1.0), [255, 0, 0]);
-    }
 
     #[test]
     fn phase_colormap_range_is_minus_pi_to_pi() {
@@ -834,7 +864,7 @@ mod tests {
         // The persistent default (gray autoscale) re-ranges to each scalar
         // image (silx ColormapMixIn vmin/vmax = None).
         let base = Colormap::autoscale(ColormapName::Gray);
-        let cm = scalar_mode_colormap(ComplexMode::Absolute, &base, &[2.0, 8.0, 5.0]);
+        let cm = scalar_mode_colormap(&base, &[2.0, 8.0, 5.0]);
         assert_eq!((cm.vmin, cm.vmax), (2.0, 8.0));
         assert!(cm.is_autoscale(), "flags preserved for the next rebuild");
     }
@@ -844,21 +874,39 @@ mod tests {
         // A user who pins vmin/vmax via set_colormap keeps that range across
         // data changes — silx getColormapRange fills only the None bounds.
         let base = Colormap::new(ColormapName::Viridis, 0.0, 100.0);
-        let cm = scalar_mode_colormap(ComplexMode::Real, &base, &[3.0, 7.0]);
+        let cm = scalar_mode_colormap(&base, &[3.0, 7.0]);
         assert_eq!((cm.vmin, cm.vmax), (0.0, 100.0));
         // A different image does not move the pinned range either.
-        let cm2 = scalar_mode_colormap(ComplexMode::Real, &base, &[-50.0, 900.0]);
+        let cm2 = scalar_mode_colormap(&base, &[-50.0, 900.0]);
         assert_eq!((cm2.vmin, cm2.vmax), (0.0, 100.0));
     }
 
     #[test]
-    fn scalar_mode_phase_ignores_the_base_colormap() {
-        // Phase always uses the fixed [-pi, pi] hsv colormap regardless of base.
-        let base = Colormap::new(ColormapName::Viridis, 0.0, 1.0);
-        let cm = scalar_mode_colormap(ComplexMode::Phase, &base, &[100.0, 200.0]);
-        assert_eq!(cm.vmin, -std::f64::consts::PI);
-        assert_eq!(cm.vmax, std::f64::consts::PI);
-        assert_eq!(cm.lut, phase_colormap().lut);
+    fn each_mode_keeps_its_own_colormap() {
+        let mut cms = ModeColormaps::default();
+        // Phase defaults to the fixed hsv map over [-pi, pi]; the rest to gray.
+        let phase = cms.get(ComplexMode::Phase);
+        assert_eq!(
+            (phase.vmin, phase.vmax),
+            (-std::f64::consts::PI, std::f64::consts::PI)
+        );
+        assert_eq!(phase.lut, phase_colormap().lut);
+        assert!(cms.get(ComplexMode::Real).is_autoscale());
+        // Setting Real leaves Absolute and Phase alone.
+        cms.set(
+            ComplexMode::Real,
+            Colormap::new(ColormapName::Viridis, 0.0, 9.0),
+        );
+        assert_eq!(cms.get(ComplexMode::Real).vmax, 9.0);
+        assert!(cms.get(ComplexMode::Absolute).is_autoscale());
+        assert_eq!(cms.get(ComplexMode::Phase).lut, phase_colormap().lut);
+        // A colormap set for Phase is the one scalar_mode_colormap resolves.
+        cms.set(
+            ComplexMode::Phase,
+            Colormap::autoscale(ColormapName::Viridis),
+        );
+        let cm = scalar_mode_colormap(cms.get(ComplexMode::Phase), &[1.0, 5.0]);
+        assert_eq!((cm.vmin, cm.vmax), (1.0, 5.0));
     }
 
     #[test]

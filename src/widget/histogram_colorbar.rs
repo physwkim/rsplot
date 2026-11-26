@@ -457,7 +457,7 @@ impl HistogramColorBar {
             let value = frac_to_value(frac, lo, hi, norm);
             let idx =
                 ((self.colormap.normalize(value) * 255.0).round() as i32).clamp(0, 255) as usize;
-            let c = self.colormap.lut[idx];
+            let c = self.colormap.sample(idx, 256);
             painter.rect_filled(
                 Rect::from_min_max(pos2(bar_rect.left(), y0), pos2(bar_rect.right(), y0 + 1.0)),
                 egui::CornerRadius::ZERO,

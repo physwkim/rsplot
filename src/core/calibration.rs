@@ -13,8 +13,8 @@
 //! affine pair below ([`Calibration::None`] and [`Calibration::Linear`]) is the
 //! complete set StackView can act on; the silx "drop non-affine for graph axes"
 //! filter is structurally a no-op here because every variant is affine. The
-//! array/function calibrations are intentionally not ported (no affine slope to
-//! feed the image scale, so StackView would ignore them anyway).
+//! array and function calibrations are the standalone [`ArrayCalibration`] and
+//! [`FunctionCalibration`] types; StackView does not take them.
 
 /// An affine axis calibration `x ↦ a + b·x`, mirroring the affine subset of
 /// `silx.math.calibration` (`NoCalibration` and `LinearCalibration`).
@@ -64,6 +64,101 @@ impl Calibration {
     }
 }
 
+/// Why an [`ArrayCalibration`] was refused or applied wrongly (silx raises
+/// `ValueError`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalibrationError {
+    /// The calibration array is empty.
+    Empty,
+    /// The input is neither the calibration array's length nor a valid index.
+    SizeMismatch,
+}
+
+/// silx `ArrayCalibration`: a one-to-one mapping `x ↦ x'` given by an array,
+/// applied to an axis of the same length or to a single index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrayCalibration {
+    values: Vec<f64>,
+}
+
+impl ArrayCalibration {
+    /// Build from the calibration array; empty input is refused.
+    pub fn new(values: Vec<f64>) -> Result<Self, CalibrationError> {
+        if values.is_empty() {
+            return Err(CalibrationError::Empty);
+        }
+        Ok(Self { values })
+    }
+
+    /// Calibrate the entire axis `x` (silx `__call__` on an array): `x` must
+    /// have the calibration array's length; the result is the array itself.
+    pub fn apply_axis(&self, x: &[f64]) -> Result<&[f64], CalibrationError> {
+        if x.len() == self.values.len() {
+            Ok(&self.values)
+        } else {
+            Err(CalibrationError::SizeMismatch)
+        }
+    }
+
+    /// Calibrate one value by index (silx `__call__` on an `int`).
+    pub fn apply_index(&self, index: usize) -> Result<f64, CalibrationError> {
+        self.values
+            .get(index)
+            .copied()
+            .ok_or(CalibrationError::SizeMismatch)
+    }
+
+    /// silx `is_affine`: at least two values, all `numpy.allclose` to the
+    /// `linspace` between the first and last (`rtol 1e-5`, `atol 1e-8`).
+    pub fn is_affine(&self) -> bool {
+        let n = self.values.len();
+        if n < 2 {
+            return false;
+        }
+        let (first, last) = (self.values[0], self.values[n - 1]);
+        self.values.iter().enumerate().all(|(i, &v)| {
+            let expected = first + (last - first) * i as f64 / (n - 1) as f64;
+            (v - expected).abs() <= 1e-8 + 1e-5 * expected.abs()
+        })
+    }
+
+    /// silx `get_slope`: the spacing when affine, `None` where silx raises.
+    pub fn slope(&self) -> Option<f64> {
+        self.is_affine().then(|| self.values[1] - self.values[0])
+    }
+}
+
+/// silx `FunctionCalibration`: `x ↦ f(x)` for a caller function.
+pub struct FunctionCalibration {
+    function: Box<dyn Fn(f64) -> f64>,
+    is_affine: bool,
+}
+
+impl FunctionCalibration {
+    /// `is_affine` is the caller's claim, as in silx (default `false`).
+    pub fn new(function: impl Fn(f64) -> f64 + 'static, is_affine: bool) -> Self {
+        Self {
+            function: Box::new(function),
+            is_affine,
+        }
+    }
+
+    /// silx `__call__`.
+    pub fn apply(&self, x: f64) -> f64 {
+        (self.function)(x)
+    }
+
+    /// silx `is_affine`.
+    pub fn is_affine(&self) -> bool {
+        self.is_affine
+    }
+
+    /// silx `get_slope`: `f(2) - f(1)` when affine, `None` where silx raises.
+    pub fn slope(&self) -> Option<f64> {
+        self.is_affine.then(|| self.apply(2.0) - self.apply(1.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +186,33 @@ mod tests {
     #[test]
     fn default_is_no_calibration() {
         assert_eq!(Calibration::default(), Calibration::None);
+    }
+
+    /// Values from silx `ArrayCalibration` / `FunctionCalibration`.
+    #[test]
+    fn array_and_function_calibrations_follow_silx() {
+        for (v, affine, slope) in [
+            (vec![1.0, 3.0, 5.0, 7.0], true, Some(2.0)),
+            (vec![1.0, 2.0, 4.0], false, None),
+            (vec![5.0], false, None),
+            (vec![0.0, 1.0, 2.000001, 3.0], true, Some(1.0)),
+            (vec![0.0, 1.0, 2.01, 3.0], false, None),
+        ] {
+            let c = ArrayCalibration::new(v.clone()).unwrap();
+            assert_eq!((c.is_affine(), c.slope()), (affine, slope), "{v:?}");
+        }
+        let c = ArrayCalibration::new(vec![1.0, 3.0, 5.0]).unwrap();
+        assert_eq!(c.apply_axis(&[0.0; 3]), Ok(&[1.0, 3.0, 5.0][..]));
+        assert_eq!(c.apply_index(2), Ok(5.0));
+        assert_eq!(
+            c.apply_axis(&[1.0, 2.0]),
+            Err(CalibrationError::SizeMismatch)
+        );
+        assert_eq!(c.apply_index(3), Err(CalibrationError::SizeMismatch));
+        assert_eq!(ArrayCalibration::new(vec![]), Err(CalibrationError::Empty));
+        let f = FunctionCalibration::new(|x| 3.0 * x + 1.0, true);
+        assert_eq!((f.apply(2.0), f.slope()), (7.0, Some(3.0)));
+        let g = FunctionCalibration::new(|x| x * x, false);
+        assert_eq!((g.is_affine(), g.slope()), (false, None));
     }
 }

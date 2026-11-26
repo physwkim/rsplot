@@ -22,8 +22,8 @@ use std::num::NonZeroU64;
 
 use egui_wgpu::wgpu;
 
-use crate::core::colormap::{AutoscaleMode, Colormap};
-use crate::core::transform::{DataOffset, OrthoMatrix};
+use crate::core::colormap::Colormap;
+use crate::core::transform::{DataOffset, OrthoMatrix, Scale, scale_codes};
 
 /// How an image's data is resampled to screen pixels (silx image
 /// `interpolation`). [`Nearest`](InterpolationMode::Nearest) is the silx default
@@ -69,6 +69,22 @@ pub enum AggregationMode {
     Mean,
     /// Reduce each block to its minimum (NaNs ignored).
     Min,
+}
+
+/// silx `ImageDataAggregated._getLevelOfDetails`: the block factors that bring
+/// an image of pixel `scale` down to screen resolution, given the size of a
+/// screen pixel in data units — `max(1, ceil(units per pixel / scale))` per
+/// axis.
+pub fn level_of_detail(pixel_size: (f64, f64), scale: (f64, f64)) -> (u32, u32) {
+    let lod = |unit: f64, scale: f64| -> u32 {
+        let n = (unit / scale).ceil();
+        if n.is_finite() && n >= 1.0 {
+            n.min(f64::from(u32::MAX)) as u32
+        } else {
+            1
+        }
+    };
+    (lod(pixel_size.0, scale.0), lod(pixel_size.1, scale.1))
 }
 
 /// Block-downsample a row-major `width × height` scalar field by integer factors
@@ -211,8 +227,8 @@ fn srgb_u8_to_linear_rgba(c: [u8; 4]) -> [f32; 4] {
 struct ImageParams {
     ortho: [[f32; 4]; 4],
     rect: [f32; 4],
-    /// 1.0 if that axis is log10, else 0.0 (x, y).
-    axis_log: [f32; 2],
+    /// Per-axis scale code (x, y): 0 linear, 1 log10, 2 asinh.
+    axis_scale: [u32; 2],
     alpha: f32,
     /// Normalization transform applied to `vmin` (the LUT-coordinate origin).
     cmap_min: f32,
@@ -246,8 +262,8 @@ struct ImageParams {
 struct ImageRgbaParams {
     ortho: [[f32; 4]; 4],
     rect: [f32; 4],
-    /// 1.0 if that axis is log10, else 0.0 (x, y).
-    axis_log: [f32; 2],
+    /// Per-axis scale code (x, y): 0 linear, 1 log10, 2 asinh.
+    axis_scale: [u32; 2],
     alpha: f32,
     _pad: f32,
 }
@@ -303,7 +319,7 @@ pub(crate) fn colormap_for_rendering(colormap: Colormap, data: &[f32]) -> Colorm
         return colormap;
     }
     let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
-    let mut cm = colormap.resolved(AutoscaleMode::default(), &values);
+    let mut cm = colormap.resolve(&values);
     cm.set_vrange(cm.vmin, cm.vmax);
     cm
 }
@@ -417,11 +433,23 @@ impl ImagePipeline {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot image"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/image.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/image.wgsl")
+                )
+                .into(),
+            ),
         });
         let rgba_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot image rgba"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/image_rgba.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/axis_scale.wgsl"),
+                    include_str!("shaders/image_rgba.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let bind_group_layout =
@@ -803,7 +831,7 @@ impl GpuImage {
                         origin: wgpu::Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
-                    bytemuck::cast_slice(&colormap.lut),
+                    bytemuck::cast_slice(&colormap.n_colors(256)),
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(4 * 256),
@@ -1050,7 +1078,7 @@ impl GpuImage {
             origin: DataOffset::new(ox, oy),
         };
         // Seed each tile's params; the per-frame transform overwrites `ortho`.
-        gpu.write_uniforms(queue, IDENTITY, [0.0, 0.0]);
+        gpu.write_uniforms(queue, IDENTITY, [Scale::Linear; 2]);
         gpu
     }
 
@@ -1124,15 +1152,15 @@ impl GpuImage {
     }
 
     /// Update the per-frame data->NDC transform and axis-scale flags on every
-    /// tile (and re-stamp the static fields). `axis_log` is `[x, y]` with 1.0
-    /// for a log10 axis, matching the plot's transform.
+    /// tile (and re-stamp the static fields). `axis_scale` is the `[x, y]`
+    /// scales of the plot's transform.
     pub(crate) fn write_uniforms(
         &self,
         queue: &wgpu::Queue,
         ortho: OrthoMatrix,
-        axis_log: [f32; 2],
+        axis_scale: [Scale; 2],
     ) {
-        let offset = self.origin.for_axes(axis_log);
+        let offset = self.origin.for_axes(axis_scale);
         let ortho = offset.compose(&ortho);
         for tile in &self.tiles {
             let r = tile.rect;
@@ -1152,7 +1180,7 @@ impl GpuImage {
                     let params = ImageParams {
                         ortho,
                         rect,
-                        axis_log,
+                        axis_scale: scale_codes(axis_scale),
                         alpha: self.alpha,
                         cmap_min,
                         cmap_one_over_range,
@@ -1169,7 +1197,7 @@ impl GpuImage {
                     let params = ImageRgbaParams {
                         ortho,
                         rect,
-                        axis_log,
+                        axis_scale: scale_codes(axis_scale),
                         alpha: self.alpha,
                         _pad: 0.0,
                     };

@@ -6,7 +6,7 @@
 //! Cursor `crosshair` · Grid `plot-grid` · ShowAxis `axis` ·
 //! Aspect `shape-circle-solid` off / `shape-ellipse-solid` on ·
 //! LogX `plot-xlog` · LogY `plot-ylog` (PlotWindow) ·
-//! ScaleX `xscale-linear`/`xscale-log` · ScaleY `yscale-linear`/`yscale-log` ·
+//! ScaleX `xscale-linear`/`-log`/`-asinh` · ScaleY `yscale-linear`/`-log`/`-asinh` ·
 //! InvertX `plot-xright` normal / `plot-xleft` inverted ·
 //! InvertY `plot-yup` normal / `plot-ydown` inverted ·
 //! CurveStyle `plot-toggle-points` · ZoomIn `zoom-in` · ZoomOut `zoom-out` ·
@@ -52,13 +52,17 @@ icon_table!(
     "plot-ylog",
     "xscale-linear",
     "xscale-log",
+    "xscale-asinh",
     "yscale-linear",
     "yscale-log",
+    "yscale-asinh",
     "plot-xleft",
     "plot-xright",
     "plot-yup",
     "plot-ydown",
     "plot-toggle-points",
+    "eye",
+    "plot-symbols",
     "zoom-in",
     "zoom-out",
     "zoom-back",
@@ -100,9 +104,13 @@ icon_table!(
     "add-shape-ellipse",
     "add-shape-arc",
     "add-shape-rotated-rectangle",
+    "add-shape-horizontal",
+    "add-shape-vertical",
+    "add-shape-polygon",
+    "add-shape-unknown",
 );
 
-fn svg_source(name: &str) -> Option<&'static str> {
+pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
     ICONS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 

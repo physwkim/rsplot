@@ -10,6 +10,7 @@ use egui::{Color32, Rect};
 use crate::core::backend::ItemHandle;
 use crate::core::colormap::Colormap;
 use crate::core::dtime_ticks::TimeZone;
+use crate::core::items::LineStyle;
 use crate::core::marker::Marker;
 use crate::core::roi::{DEFAULT_ROI_COLOR, ManagedRoi};
 use crate::core::shape::{DrawSeq, Line, Shape};
@@ -312,25 +313,119 @@ pub struct DataMargins {
 }
 
 impl DataMargins {
-    /// Expand `(lo, hi)` on a single axis by the low/high ratios, in log space
-    /// when `is_log` (silx `addMarginsToLimits`). For a log axis with a
-    /// non-positive bound the margin is skipped (silx "Do not apply margins if
-    /// limits < 0").
-    fn expand_axis(lo: f64, hi: f64, low_ratio: f64, high_ratio: f64, is_log: bool) -> (f64, f64) {
-        if !is_log {
-            let range = hi - lo;
-            (lo - low_ratio * range, hi + high_ratio * range)
-        } else if lo > 0.0 && hi > 0.0 {
-            let lo_log = lo.log10();
-            let hi_log = hi.log10();
-            let range_log = hi_log - lo_log;
-            (
-                10f64.powf(lo_log - low_ratio * range_log),
-                10f64.powf(hi_log + high_ratio * range_log),
-            )
+    /// Expand `(lo, hi)` on a single axis by the low/high ratios in the axis
+    /// scale space, mirroring silx `_addMargins` (`_utils/__init__.py`): limits
+    /// invalid on the scale (a non-positive log bound) and results outside its
+    /// safe range leave the limits unchanged.
+    fn expand_axis(lo: f64, hi: f64, low_ratio: f64, high_ratio: f64, scale: Scale) -> (f64, f64) {
+        if !scale.is_valid(lo) || !scale.is_valid(hi) {
+            return (lo, hi);
+        }
+        let (s_lo, s_hi) = (scale.apply(lo), scale.apply(hi));
+        let range = s_hi - s_lo;
+        let new_lo = scale.revert(s_lo - low_ratio * range);
+        let new_hi = scale.revert(s_hi + high_ratio * range);
+        if scale.in_safe_range(new_lo) && scale.in_safe_range(new_hi) {
+            (new_lo, new_hi)
         } else {
             (lo, hi)
         }
+    }
+}
+
+/// silx `DEFAULT_PLOT_CURVE_COLORS` (`_config.py:86`): the matplotlib 2.0 cycle.
+const DEFAULT_CURVE_COLORS: [(u8, u8, u8); 10] = [
+    (0x1f, 0x77, 0xb4),
+    (0xff, 0x7f, 0x0e),
+    (0x2c, 0xa0, 0x2c),
+    (0xd6, 0x27, 0x28),
+    (0x94, 0x67, 0xbd),
+    (0x8c, 0x56, 0x4b),
+    (0xe3, 0x77, 0xc2),
+    (0x7f, 0x7f, 0x7f),
+    (0xbc, 0xbd, 0x22),
+    (0x17, 0xbe, 0xcf),
+];
+
+/// silx `PlotWidget._styleList`: the line styles tried once the colours run out.
+const CURVE_CYCLE_STYLES: [LineStyle; 4] = [
+    LineStyle::Solid,
+    LineStyle::Dashed,
+    LineStyle::DashDot,
+    LineStyle::Dotted,
+];
+
+/// The colour and line style given to curves added without them (silx
+/// `PlotWidget._colorIndex`/`_styleIndex`/`_getColorAndStyle`).
+#[derive(Clone, Debug, Default)]
+pub struct CurveColorCycle {
+    color_index: usize,
+    style_index: usize,
+    /// The colour list (silx `_defaultColors`); `None` is
+    /// `DEFAULT_PLOT_CURVE_COLORS`.
+    colors: Option<Vec<Color32>>,
+}
+
+impl CurveColorCycle {
+    /// The colours the cycle draws from (silx `getDefaultColors`).
+    pub fn colors(&self) -> Vec<Color32> {
+        match &self.colors {
+            Some(colors) => colors.clone(),
+            None => DEFAULT_CURVE_COLORS
+                .iter()
+                .map(|&(r, g, b)| Color32::from_rgb(r, g, b))
+                .collect(),
+        }
+    }
+
+    /// Replace the colour list and restart the cycle (silx `setDefaultColors`);
+    /// `None` restores the silx defaults. An empty list is refused (`false`):
+    /// silx would raise on the first curve.
+    pub fn set_colors(&mut self, colors: Option<Vec<Color32>>) -> bool {
+        if colors.as_ref().is_some_and(Vec::is_empty) {
+            return false;
+        }
+        self.colors = colors;
+        self.color_index = 0;
+        self.style_index = 0;
+        true
+    }
+
+    /// Start again from the first colour and the solid style (silx
+    /// `_resetColorAndStyle`).
+    pub fn reset(&mut self) {
+        self.color_index = 0;
+        self.style_index = 0;
+    }
+
+    /// The next colour and style. Colours are looped first, then styles. A colour
+    /// equal to `skip` (silx: the active-curve colour) is passed over for the
+    /// next one; `plot_lines == false` gives [`LineStyle::None`].
+    pub fn next(&mut self, skip: Option<Color32>, plot_lines: bool) -> (Color32, LineStyle) {
+        let palette = self.colors();
+        let n = palette.len();
+        // silx: "handle list length updated".
+        if self.color_index >= n {
+            self.color_index = 0;
+        }
+        let mut picked = None;
+        // One pass over the colours at most: silx would recurse forever on a
+        // palette made only of the skipped colour.
+        for _ in 0..n {
+            let color = palette[self.color_index];
+            let style = CURVE_CYCLE_STYLES[self.style_index].clone();
+            self.color_index += 1;
+            if self.color_index >= n {
+                self.color_index = 0;
+                self.style_index = (self.style_index + 1) % CURVE_CYCLE_STYLES.len();
+            }
+            picked = Some((color, style));
+            if Some(color) != skip {
+                break;
+            }
+        }
+        let (color, style) = picked.expect("palette is not empty");
+        (color, if plot_lines { style } else { LineStyle::None })
     }
 }
 
@@ -340,6 +435,8 @@ pub struct Plot {
     pub id: PlotId,
     /// Data-area background color (maps to silx `setBackgroundColors`' data background).
     pub data_background: Color32,
+    /// Colour and style handed to curves added without them.
+    pub curve_cycle: CurveColorCycle,
     /// Chrome background color — the surround behind the gutters, axes and
     /// labels (silx `setBackgroundColors`' first colour). `None` (the default)
     /// paints nothing there, so the host panel's fill shows through.
@@ -397,16 +494,17 @@ pub struct Plot {
     /// zoom, the toolbar Home/Zoom buttons, and the context menu still work); the
     /// whole wheel handler — including the momentum settle guard — is then skipped.
     pub scroll_zoom: bool,
-    /// X-axis scale (linear or log10) (`doc/design.md` §13 A3).
+    /// X-axis scale (linear, log10 or asinh) (`doc/design.md` §13 A3).
     pub x_scale: Scale,
-    /// Y-axis scale (linear or log10).
+    /// Y-axis scale (linear, log10 or asinh).
     pub y_scale: Scale,
     /// Reverse the X-axis on-screen direction (`doc/design.md` §13 A2).
     pub x_inverted: bool,
     /// Reverse the Y-axis on-screen direction.
     pub y_inverted: bool,
     /// Keep data square on screen by expanding the tighter axis' display range
-    /// (silx `setKeepDataAspectRatio`). Only honored when both axes are linear
+    /// (silx `setKeepDataAspectRatio`). Only a request: read
+    /// [`Plot::keeps_data_aspect`], which also needs both axes linear
     /// (`doc/design.md` §13 A4).
     pub keep_aspect: bool,
     /// Secondary right Y axis limits `(y2_min, y2_max)`, or `None` for no y2
@@ -436,10 +534,9 @@ pub struct Plot {
     /// updates that ROI's geometry in place and the widget reports the changed
     /// index (`doc/design.md` §13 C3).
     pub rois: StackList<ManagedRoi>,
-    /// Default ROI outline color applied to ROIs without an explicit color
-    /// override (silx `RegionOfInterestManager.getColor`/`setColor`, default
-    /// red). The render resolves each ROI's color as
-    /// `managed.color.unwrap_or(roi_color)`.
+    /// Colour stamped onto an ROI without its own when it is added (silx
+    /// `RegionOfInterestManager.getColor`/`setColor`, default red). Changing
+    /// it does not recolour ROIs already added.
     pub roi_color: Color32,
     /// Index of the current/highlighted ROI, or `None` (silx
     /// `RegionOfInterestManager.getCurrentRoi`). Private so
@@ -631,6 +728,10 @@ impl<T> StackList<T> {
         self.0.push(item);
     }
 
+    fn insert(&mut self, index: usize, item: T) {
+        self.0.insert(index, item);
+    }
+
     /// Remove and return the item at `index`, shifting later items down.
     pub fn remove(&mut self, index: usize) -> T {
         self.0.remove(index)
@@ -667,12 +768,13 @@ impl<T> std::ops::DerefMut for StackList<T> {
 }
 
 impl Plot {
-    /// Create a plot with the given id, a default dark background, unit limits,
+    /// Create a plot with the given id, silx's white data background, unit limits,
     /// no margins, and no colorbar.
     pub fn new(id: PlotId) -> Self {
         Self {
             id,
-            data_background: Color32::from_rgb(16, 16, 24),
+            data_background: Color32::WHITE,
+            curve_cycle: CurveColorCycle::default(),
             background: None,
             limits: (0.0, 1.0, 0.0, 1.0),
             margins: Margins::ZERO,
@@ -753,10 +855,47 @@ impl Plot {
     /// invariant "exactly the current ROI is highlighted" holds by construction.
     pub fn set_current_roi(&mut self, index: Option<usize>) {
         self.current_roi = match index {
-            Some(i) if i < self.rois.len() => Some(i),
+            Some(i) if i < self.rois.len() => Some(self.focus_target(i)),
             _ => None,
         };
         self.sync_roi_selection();
+    }
+
+    /// The ROI selected when `index` is: the end of its focus-proxy chain (silx
+    /// `setCurrentRoi`). Terminates because `set_roi_focus_proxy` keeps the
+    /// chains acyclic.
+    fn focus_target(&self, mut index: usize) -> usize {
+        while let Some(next) = self.rois[index].focus_proxy {
+            index = next;
+        }
+        index
+    }
+
+    /// Make `proxy` the ROI selected in place of the one at `index` (silx
+    /// `setFocusProxy`), or clear it with `None`. Rejected (`false`, nothing
+    /// changed) for an out-of-range index, or a proxy that is out of range or
+    /// would close a cycle; silx instead raises when selection follows a chain
+    /// deeper than 10.
+    pub fn set_roi_focus_proxy(&mut self, index: usize, proxy: Option<usize>) -> bool {
+        if index >= self.rois.len() {
+            return false;
+        }
+        if let Some(mut p) = proxy {
+            if p >= self.rois.len() {
+                return false;
+            }
+            loop {
+                if p == index {
+                    return false;
+                }
+                match self.rois[p].focus_proxy {
+                    Some(next) => p = next,
+                    None => break,
+                }
+            }
+        }
+        self.rois[index].focus_proxy = proxy;
+        true
     }
 
     /// Mirror [`Self::current_roi`] onto each ROI's `selected` flag so exactly
@@ -779,12 +918,27 @@ impl Plot {
             return;
         }
         self.rois.remove(index);
+        // A proxy whose target is gone is dropped (silx weakref); later targets
+        // shift down.
+        for r in self.rois.iter_mut() {
+            r.focus_proxy = match r.focus_proxy {
+                Some(p) if p == index => None,
+                Some(p) if p > index => Some(p - 1),
+                other => other,
+            };
+        }
         self.current_roi = match self.current_roi {
             Some(c) if c == index => None,
             Some(c) if c > index => Some(c - 1),
             other => other,
         };
         self.sync_roi_selection();
+    }
+
+    /// Index of the ROI the user is drawing (silx `_drawnROI`), if any.
+    #[must_use]
+    pub fn drawn_roi(&self) -> Option<usize> {
+        self.rois.iter().position(ManagedRoi::is_being_created)
     }
 
     /// Remove every ROI and clear the current selection (silx
@@ -1061,11 +1215,35 @@ impl Plot {
     }
 
     /// Append a region of interest, stacked above every item added before it.
-    /// Returns its index in [`Self::rois`].
-    pub fn add_roi(&mut self, mut roi: ManagedRoi) -> usize {
+    /// Returns its index in [`Self::rois`]. An ROI without its own colour takes
+    /// the current [`Self::roi_color`] now (silx `addRoi`), so a later change
+    /// of the manager colour leaves it alone.
+    pub fn add_roi(&mut self, roi: ManagedRoi) -> usize {
+        self.insert_roi(self.rois.len(), roi)
+    }
+
+    /// [`Self::add_roi`] at position `index` (silx `addRoi(index=)`); an index
+    /// past the end appends. The current ROI keeps pointing at the same ROI.
+    /// Returns the position the ROI took.
+    pub fn insert_roi(&mut self, index: usize, mut roi: ManagedRoi) -> usize {
+        let index = index.min(self.rois.len());
         roi.seq = self.next_draw_seq();
-        self.rois.push(roi);
-        self.rois.len() - 1
+        roi.color.get_or_insert(self.roi_color);
+        roi.focus_proxy = None;
+        self.rois.insert(index, roi);
+        for r in self.rois.iter_mut() {
+            if let Some(p) = r.focus_proxy.as_mut()
+                && *p >= index
+            {
+                *p += 1;
+            }
+        }
+        if let Some(c) = self.current_roi.as_mut()
+            && *c >= index
+        {
+            *c += 1;
+        }
+        index
     }
 
     /// The base layer's items back to front (silx `_renderItems(overlay=False)`):
@@ -1269,9 +1447,9 @@ impl Plot {
 
         // Then the data margins (setLimits margins=True; addMarginsToLimits
         // respects log axes, and y2 reuses the Y margin ratios).
-        (x_min, x_max) = DataMargins::expand_axis(x_min, x_max, m.x_min, m.x_max, x_is_log);
-        (y_min, y_max) = DataMargins::expand_axis(y_min, y_max, m.y_min, m.y_max, y_is_log);
-        (y2_min, y2_max) = DataMargins::expand_axis(y2_min, y2_max, m.y_min, m.y_max, y_is_log);
+        (x_min, x_max) = DataMargins::expand_axis(x_min, x_max, m.x_min, m.x_max, self.x_scale);
+        (y_min, y_max) = DataMargins::expand_axis(y_min, y_max, m.y_min, m.y_max, self.y_scale);
+        (y2_min, y2_max) = DataMargins::expand_axis(y2_min, y2_max, m.y_min, m.y_max, self.y_scale);
 
         self.limits = (x_min, x_max, y_min, y_max);
         if self.y2.is_some() || data.y2.is_some() {
@@ -1340,6 +1518,13 @@ impl Plot {
         // guard after calling this; `zoom_back` arms its own.
     }
 
+    /// Whether the aspect lock is in effect: the flag, and both axes linear
+    /// (silx `BackendOpenGL.isKeepDataAspectRatio`, any non-linear scale
+    /// disables it). The `keep_aspect` field is only the request.
+    pub fn keeps_data_aspect(&self) -> bool {
+        self.keep_aspect && self.x_scale == Scale::Linear && self.y_scale == Scale::Linear
+    }
+
     /// Build the data↔screen transform for the given data-area rect, honoring
     /// the per-axis scale, inversion, and (linear-only) aspect-ratio lock.
     ///
@@ -1347,8 +1532,7 @@ impl Plot {
     /// it is the same view used for rendering, chrome, and pointer mapping —
     /// and resizing never compounds the expansion (`doc/design.md` §13 A4).
     pub fn transform(&self, area: Rect) -> Transform {
-        let linear = self.x_scale == Scale::Linear && self.y_scale == Scale::Linear;
-        let (x_min, x_max, y_min, y_max) = if self.keep_aspect && linear {
+        let (x_min, x_max, y_min, y_max) = if self.keeps_data_aspect() {
             keep_aspect_limits(self.limits, area)
         } else {
             self.limits
@@ -1446,7 +1630,7 @@ impl Plot {
                 // PlotWidget.py:2705-2712): a single-point `(v, v)` range
                 // becomes a ±10% window instead of a degenerate span.
                 let (lo, hi) = clamp_axis_limits(lo, hi, is_log);
-                ax.range = Some(DataMargins::expand_axis(lo, hi, m.y_min, m.y_max, is_log));
+                ax.range = Some(DataMargins::expand_axis(lo, hi, m.y_min, m.y_max, ax.scale));
             }
         }
     }
@@ -2108,9 +2292,9 @@ mod tests {
         plot.add_line(Line::new(0.0, 1.0));
         assert_eq!(plot.lines().len(), 2);
         // lines_mut allows in-place edits.
-        plot.lines_mut()[1].intercept = 2.0;
-        assert_eq!(plot.lines()[1].intercept, 2.0);
-        assert!(!plot.lines()[0].slope.is_finite());
+        plot.lines_mut()[1].set_intercept(2.0);
+        assert_eq!(plot.lines()[1].intercept(), 2.0);
+        assert!(!plot.lines()[0].slope().is_finite());
     }
 
     #[test]
@@ -2219,11 +2403,29 @@ mod tests {
     }
 
     #[test]
+    fn data_margins_asinh_expand_in_asinh_space() {
+        // Expected values from silx `_addMargins("asinh", ...)`.
+        let (lo, hi) = DataMargins::expand_axis(-100.0, 100.0, 0.1, 0.2, Scale::Asinh);
+        assert!((lo - -288.5477707810609).abs() < 1e-9, "{lo}");
+        assert!((hi - 832.5820459107742).abs() < 1e-9, "{hi}");
+        let (lo, hi) = DataMargins::expand_axis(0.0, 1e6, 0.05, 0.05, Scale::Asinh);
+        assert!((lo - -0.7907550659979667).abs() < 1e-9, "{lo}");
+        assert!((hi - 2065625.0885502477).abs() < 1e-3, "{hi}");
+    }
+
+    #[test]
+    fn data_margins_log_expand_in_log_space() {
+        let (lo, hi) = DataMargins::expand_axis(1.0, 100.0, 0.1, 0.2, Scale::Log10);
+        assert!((lo - 0.6309573444801932).abs() < 1e-12, "{lo}");
+        assert!((hi - 251.18864315095797).abs() < 1e-9, "{hi}");
+    }
+
+    #[test]
     fn data_margins_log_skips_nonpositive_bound() {
         // Boundary: log axis with a non-positive lower bound -> margin skipped
         // (silx "Do not apply margins if limits < 0"), but the bound itself is
         // still the refit value.
-        let (lo, hi) = DataMargins::expand_axis(0.0, 100.0, 0.1, 0.1, true);
+        let (lo, hi) = DataMargins::expand_axis(0.0, 100.0, 0.1, 0.1, Scale::Log10);
         assert_eq!((lo, hi), (0.0, 100.0));
     }
 
@@ -2292,6 +2494,31 @@ mod tests {
         // Only y2 refit.
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
         assert_eq!(plot.y2, Some((100.0, 200.0)));
+    }
+
+    #[test]
+    fn keep_aspect_is_off_for_any_non_linear_axis() {
+        // silx BackendOpenGL.isKeepDataAspectRatio (line 1619): False when any
+        // axis scale is not linear, whatever the flag says.
+        for (xs, ys, on) in [
+            (Scale::Linear, Scale::Linear, true),
+            (Scale::Linear, Scale::Asinh, false),
+            (Scale::Asinh, Scale::Linear, false),
+            (Scale::Log10, Scale::Linear, false),
+        ] {
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.keep_aspect = true;
+            plot.x_scale = xs;
+            plot.y_scale = ys;
+            assert_eq!(plot.keeps_data_aspect(), on, "{xs:?} {ys:?}");
+            let t = plot.transform(area());
+            assert_eq!(
+                (t.x.min, t.x.max) != (0.0, 10.0) || (t.y.min, t.y.max) != (0.0, 10.0),
+                on,
+                "{xs:?} {ys:?}"
+            );
+        }
     }
 
     #[test]

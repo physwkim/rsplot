@@ -1,0 +1,870 @@
+//! Property panel over a [`SceneTree`] — port of silx `plot3d.ParamTreeView`
+//! on the `SceneModel` (`_model/items.py`: `Item3DRow`, `GroupItemRow`,
+//! `DataItem3DBoundingBoxRow`, `DataItem3DTransformRow`, `PlaneRow`).
+//!
+//! Each node is a collapsible row with a visibility checkbox and a selectable
+//! label; beneath it sit the bounding-box toggle and the transform. A
+//! [`ClipPlane`] adds its point, normal and outline rows. The tree is only
+//! written when a widget reports a change, so an idle panel leaves
+//! [`SceneTree::revision`] alone.
+
+use egui::collapsing_header::CollapsingState;
+use egui::{Color32, ComboBox, DragValue, Ui};
+
+use crate::core::colormap::{Colormap, ColormapName};
+use crate::core::scene3d::mat4::Vec3;
+use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
+use crate::render::gpu_scene3d::{ImageInterpolation, PointMarker};
+use crate::render::scene3d_items::{
+    ClipPlane, ComplexCutPlane, ComplexIsosurface, CutPlane, ImageData3D, ImageRgba3D, Isosurface,
+    ScalarField3D, Scatter2D, Scatter2DVisualization,
+};
+use crate::render::scene3d_tree::{ItemId, SceneTree};
+use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
+use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
+
+/// Show every node of `tree` from its root (silx `ParamTreeView` over
+/// `SceneModel`'s scene group). Clicking a label makes the node current.
+pub fn scene_param_tree(ui: &mut Ui, tree: &mut SceneTree) {
+    let root = tree.root();
+    node_ui(ui, tree, root);
+}
+
+/// silx `SceneModel` `Settings`: the scene widget's style rows.
+pub fn scene_settings(ui: &mut Ui, widget: &mut SceneWidget) {
+    let rs = widget.render_state().clone();
+    let colour_row = |ui: &mut Ui, name: &str, mut c: Color32| -> Option<Color32> {
+        ui.horizontal(|ui| {
+            ui.label(name);
+            ui.color_edit_button_srgba(&mut c).changed()
+        })
+        .inner
+        .then_some(c)
+    };
+    if let Some(c) = colour_row(ui, "Background", widget.background()) {
+        widget.set_background(c);
+    }
+    if let Some(c) = colour_row(ui, "Foreground", widget.foreground_color()) {
+        widget.set_foreground_color(&rs, c);
+    }
+    if let Some(c) = colour_row(ui, "Text", widget.text_color()) {
+        widget.set_text_color(&rs, c);
+    }
+    if let Some(c) = colour_row(ui, "Highlight", widget.tree().highlight_color()) {
+        widget.tree_mut().set_highlight_color(c);
+    }
+    let mut indicator = widget.is_orientation_indicator_visible();
+    if ui.checkbox(&mut indicator, "Axes Indicator").changed() {
+        widget.set_orientation_indicator_visible(indicator);
+    }
+    let mut light = widget.light_mode() == LightMode::Directional;
+    if ui.checkbox(&mut light, "Light").changed() {
+        widget.set_light_mode(if light {
+            LightMode::Directional
+        } else {
+            LightMode::None
+        });
+    }
+    // silx `ProxyRow(editorHint=(-90, 90))`: integer sliders.
+    let (azimuth, altitude) = widget.light_angles();
+    let (mut az, mut alt) = (azimuth.round() as i32, altitude.round() as i32);
+    let az_changed = ui
+        .horizontal(|ui| {
+            ui.label("Azimuth");
+            ui.add(egui::Slider::new(&mut az, -90..=90)).changed()
+        })
+        .inner;
+    let alt_changed = ui
+        .horizontal(|ui| {
+            ui.label("Altitude");
+            ui.add(egui::Slider::new(&mut alt, -90..=90)).changed()
+        })
+        .inner;
+    if az_changed || alt_changed {
+        widget.set_light_angles(az as f32, alt as f32);
+    }
+    let mut fog = widget.fog_mode() == FogMode::Linear;
+    if ui.checkbox(&mut fog, "Fog").changed() {
+        widget.set_fog_mode(if fog { FogMode::Linear } else { FogMode::None });
+    }
+}
+
+/// What the group properties panel will apply on its next "Set" click.
+pub struct GroupPropertiesState {
+    /// Colormap the shared dialog edits and every item of the group receives.
+    pub colormap: Colormap,
+    /// The shared colormap dialog (silx `GroupPropertiesWidget._colormapDialog`).
+    dialog: ColormapDialog,
+    /// The group `dialog` was last loaded for.
+    dialog_group: Option<ItemId>,
+    /// Marker to give every scatter.
+    pub marker: PointMarker,
+    /// Marker size in pixels, `1..=MAX_MARKER_SIZE`.
+    pub marker_size: u32,
+    /// Line width in pixels, `1..=MAX_LINE_WIDTH`.
+    pub line_width: u32,
+}
+
+/// silx `GroupPropertiesWidget.MAX_MARKER_SIZE`.
+pub const MAX_MARKER_SIZE: u32 = 20;
+/// silx `GroupPropertiesWidget.MAX_LINE_WIDTH`.
+pub const MAX_LINE_WIDTH: u32 = 10;
+
+impl Default for GroupPropertiesState {
+    fn default() -> Self {
+        Self {
+            colormap: Colormap::autoscale(ColormapName::Gray),
+            dialog: {
+                let mut dialog = ColormapDialog::new();
+                dialog.modal = true;
+                dialog
+            },
+            dialog_group: None,
+            marker: PointMarker::Circle,
+            marker_size: 1,
+            line_width: 1,
+        }
+    }
+}
+
+/// The silx `SymbolMixIn` symbols, in its order, with their menu names.
+const MARKER_NAMES: [(PointMarker, &str); 10] = [
+    (PointMarker::Circle, "Circle"),
+    (PointMarker::Diamond, "Diamond"),
+    (PointMarker::Square, "Square"),
+    (PointMarker::Plus, "Plus"),
+    (PointMarker::Cross, "Cross"),
+    (PointMarker::Asterisk, "Star"),
+    (PointMarker::VLine, "Vertical Line"),
+    (PointMarker::HLine, "Horizontal Line"),
+    (PointMarker::Point, "Point"),
+    (PointMarker::Pixel, "Pixel"),
+];
+
+/// Set colormap, marker, marker size and line width for all items of `group`
+/// (silx `GroupPropertiesWidget`); each "Set" button applies one property.
+pub fn scene_group_properties(
+    ui: &mut Ui,
+    tree: &mut SceneTree,
+    group: ItemId,
+    state: &mut GroupPropertiesState,
+) {
+    if state.dialog_group != Some(group) {
+        state.dialog.set_colormap(&state.colormap);
+        state.dialog_group = Some(group);
+    }
+    if ui.button("Set colormap").clicked() {
+        state.dialog.open = true;
+    }
+    let source = ColormapSource {
+        pixels: None,
+        image_width: 0,
+        stats_range: None,
+        visible_bounds: None,
+    };
+    // silx `exec()`: the group changes only when the dialog is accepted. Edits
+    // stay in the dialog; Cancel or closing the window reverts it.
+    let was_open = state.dialog.open;
+    let mut scratch = state.colormap.clone();
+    state.dialog.show_colormap(ui.ctx(), &mut scratch, &source);
+    if was_open && !state.dialog.open {
+        // Closing the window is a reject; OK has already stored the edit.
+        state.dialog.reset();
+        let accepted = state.dialog.colormap();
+        if accepted != state.colormap {
+            tree.set_group_colormap(group, &accepted);
+            state.colormap = accepted;
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label("Marker");
+        let shown = MARKER_NAMES
+            .iter()
+            .find(|(m, _)| *m == state.marker)
+            .map_or("", |(_, n)| n);
+        ComboBox::from_id_salt("group_marker")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for (m, n) in MARKER_NAMES {
+                    ui.selectable_value(&mut state.marker, m, n);
+                }
+            });
+        if ui.button("Set marker").clicked() {
+            tree.set_group_marker(group, state.marker);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Marker Size");
+        ui.add(egui::Slider::new(
+            &mut state.marker_size,
+            1..=MAX_MARKER_SIZE,
+        ));
+        if ui.button("Set marker size").clicked() {
+            tree.set_group_marker_size(group, state.marker_size as f32);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Line Width");
+        ui.add(egui::Slider::new(&mut state.line_width, 1..=MAX_LINE_WIDTH));
+        if ui.button("Set line width").clicked() {
+            tree.set_group_line_width(group, state.line_width as f32);
+        }
+    });
+}
+
+fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let state = CollapsingState::load_with_default_open(ui.ctx(), ui.id().with(id), true);
+    let mut visible = tree.is_visible(id);
+    let mut clicked = false;
+    let mut removed = false;
+    let label = tree.label(id).unwrap_or_default().to_owned();
+    let selected = tree.selection().current() == Some(id);
+    state
+        .show_header(ui, |ui| {
+            ui.checkbox(&mut visible, "");
+            clicked = ui.selectable_label(selected, label).clicked();
+        })
+        .body(|ui| {
+            if tree.is_data_item(id) {
+                bbox_row(ui, tree, id);
+                transform_rows(ui, tree, id);
+            }
+            clip_plane_rows(ui, tree, id);
+            if let IsosurfaceEdit::Delete = isosurface_rows(ui, tree, id) {
+                removed = true;
+                return;
+            }
+            add_isosurface_row(ui, tree, id);
+            cut_plane_rows(ui, tree, id);
+            interpolation_row(ui, tree, id);
+            scatter2d_rows(ui, tree, id);
+            complex_isosurface_rows(ui, tree, id);
+            for child in tree.children(id) {
+                node_ui(ui, tree, child);
+            }
+        });
+    if removed {
+        tree.remove(id);
+        return;
+    }
+    if visible != tree.is_visible(id) {
+        tree.set_visible(id, visible);
+    }
+    if clicked {
+        tree.set_current_item(Some(id));
+    }
+}
+
+fn bbox_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let mut on = tree.is_bbox_visible(id);
+    if ui.checkbox(&mut on, "Bounding box").changed() {
+        tree.set_bbox_visible(id, on);
+    }
+}
+
+fn transform_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(current) = tree.transform(id) else {
+        return;
+    };
+    let mut t = *current;
+    ui.collapsing("Transform", |ui| transform_ui(ui, &mut t));
+    if &t != tree.transform(id).expect("node exists") {
+        *tree.transform_mut(id).expect("node exists") = t;
+    }
+}
+
+fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
+    let tr = t.translation();
+    let mut v = [tr.x, tr.y, tr.z];
+    if vec3_row(ui, "Translation", &mut v) {
+        t.set_translation(v[0], v[1], v[2]);
+    }
+
+    let centre = t.rotation_center();
+    let mut next = centre;
+    ui.collapsing("Center", |ui| {
+        for (axis, c) in ["X axis", "Y axis", "Z axis"].iter().zip(next.iter_mut()) {
+            center_row(ui, axis, c);
+        }
+    });
+    if next != centre {
+        t.set_rotation_center(next[0], next[1], next[2]);
+    }
+
+    let (angle, axis) = t.rotation();
+    let mut a = angle;
+    let mut ax = [axis.x, axis.y, axis.z];
+    ui.horizontal(|ui| {
+        ui.label("Rotation");
+        ui.add(DragValue::new(&mut a).suffix("°"));
+    });
+    let axis_changed = vec3_row(ui, "Axis", &mut ax);
+    if a != angle || axis_changed {
+        t.set_rotation(a, Vec3::new(ax[0], ax[1], ax[2]));
+    }
+
+    let s = t.scale();
+    let mut sv = [s.x, s.y, s.z];
+    if vec3_row(ui, "Scale", &mut sv) {
+        apply_scale(t, sv);
+    }
+
+    let m = t.matrix();
+    let mut mm = m;
+    ui.collapsing("Matrix", |ui| {
+        for row in mm.iter_mut() {
+            ui.horizontal(|ui| {
+                for v in row.iter_mut() {
+                    ui.add(DragValue::new(v).speed(0.01));
+                }
+            });
+        }
+    });
+    if mm != m {
+        t.set_matrix(Some(mm));
+    }
+}
+
+/// silx `DataItem3DTransformRow._setScale`: a scale with a zero component is
+/// ignored (the panel snaps back to the item's scale on the next frame).
+fn apply_scale(t: &mut Item3DTransform, s: [f32; 3]) -> bool {
+    if s.contains(&0.0) {
+        return false;
+    }
+    t.set_scale(s[0], s[1], s[2]);
+    true
+}
+
+fn vec3_row(ui: &mut Ui, name: &str, v: &mut [f32; 3]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(name);
+        for c in v.iter_mut() {
+            changed |= ui.add(DragValue::new(c).speed(0.01)).changed();
+        }
+    });
+    changed
+}
+
+/// silx offers Origin / Lower / Center / Upper per axis; "Origin" is the
+/// absolute position `0`, any other absolute value is shown as itself.
+fn center_row(ui: &mut Ui, name: &str, c: &mut RotationCenter) {
+    let text = match c {
+        RotationCenter::Absolute(v) if *v == 0.0 => "Origin".to_owned(),
+        RotationCenter::Absolute(v) => v.to_string(),
+        RotationCenter::Lower => "Lower".to_owned(),
+        RotationCenter::Center => "Center".to_owned(),
+        RotationCenter::Upper => "Upper".to_owned(),
+    };
+    ui.horizontal(|ui| {
+        ui.label(name);
+        // silx's editor also accepts any number: an absolute centre is edited
+        // in place.
+        if let RotationCenter::Absolute(v) = c {
+            ui.add(DragValue::new(v).speed(0.01));
+        }
+        ComboBox::from_id_salt(name)
+            .selected_text(text)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(c, RotationCenter::Absolute(0.0), "Origin");
+                ui.selectable_value(c, RotationCenter::Lower, "Lower");
+                ui.selectable_value(c, RotationCenter::Center, "Center");
+                ui.selectable_value(c, RotationCenter::Upper, "Upper");
+            });
+    });
+}
+
+fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(cp) = tree.item::<ClipPlane>(id) else {
+        return;
+    };
+    let (p, n) = (cp.plane().point(), cp.plane().normal());
+    let stroke = cp.stroke_visible();
+    let mut equation = cp.plane().parameters();
+    let equation_before = equation;
+    let named = plane_name(&cp.plane().normal());
+    let mut chosen = named;
+    ComboBox::from_label("Plane")
+        .selected_text(named)
+        .show_ui(ui, |ui| {
+            for name in PLANE_NAMES {
+                ui.selectable_value(&mut chosen, name, name);
+            }
+        });
+    ui.horizontal(|ui| {
+        ui.label("Equation");
+        for c in &mut equation {
+            ui.add(DragValue::new(c).speed(0.01));
+        }
+    });
+    ui.label(equation_text(&equation_before));
+    let (mut point, mut normal, mut outline) = ([p.x, p.y, p.z], [n.x, n.y, n.z], stroke);
+    let point_changed = vec3_row(ui, "Point", &mut point);
+    let normal_changed = vec3_row(ui, "Normal", &mut normal);
+    ui.checkbox(&mut outline, "Outline");
+    let equation_changed = equation != equation_before;
+    if chosen != named
+        && let Some(n) = PLANE_NORMALS.iter().find(|(name, _)| *name == chosen)
+    {
+        let cp = tree.item_mut::<ClipPlane>(id).expect("clip plane");
+        cp.set_normal(Vec3::new(n.1[0], n.1[1], n.1[2]));
+    }
+    if equation_changed {
+        let cp = tree.item_mut::<ClipPlane>(id).expect("clip plane");
+        cp.set_parameters(equation);
+    }
+    // Each row writes only its own property, as silx's rows do.
+    if point_changed || normal_changed || outline != stroke {
+        let cp = tree.item_mut::<ClipPlane>(id).expect("clip plane");
+        if point_changed {
+            cp.set_point(Vec3::new(point[0], point[1], point[2]));
+        }
+        if normal_changed {
+            cp.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
+        }
+        if outline != stroke {
+            cp.set_stroke_visible(outline);
+        }
+    }
+}
+
+/// An iso-surface node's level and colour (its visibility is the node's own
+/// checkbox).
+fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceEdit {
+    let Some(iso) = tree.item::<Isosurface>(id) else {
+        return IsosurfaceEdit::None;
+    };
+    let (mut level, mut color) = (iso.level(), iso.color());
+    let before = (level, color);
+    ui.horizontal(|ui| {
+        ui.add(DragValue::new(&mut level).speed(0.01));
+        ui.color_edit_button_srgba(&mut color);
+    });
+    // silx `IsosurfaceRow` "Opacity": a 0-255 row on the colour's alpha.
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    let mut alpha = a;
+    ui.add(egui::Slider::new(&mut alpha, 0..=255).text("Opacity"));
+    if alpha != a {
+        color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
+    }
+    // Each property is written on its own, as silx's rows do: `set_level`
+    // drops an auto-level function, which a colour edit must not.
+    if (level, color) != before {
+        let iso = tree.item_mut::<Isosurface>(id).expect("iso-surface");
+        if level != before.0 {
+            iso.set_level(level);
+        }
+        if color != before.1 {
+            iso.set_color(color);
+        }
+    }
+    // silx `RemoveIsosurfaceRow`.
+    if ui.button("Delete").clicked() {
+        IsosurfaceEdit::Delete
+    } else {
+        IsosurfaceEdit::None
+    }
+}
+
+/// A scalar-field node's "+" button (silx `IsoSurfaceAddRemoveWidget`): a new
+/// iso-surface at the mean of the data range (`[0, 1]` without data), blue.
+fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(field) = tree.item::<ScalarField3D>(id) else {
+        return;
+    };
+    if ui.button("Add iso-surface").clicked() {
+        let (min, max) = field
+            .data_range()
+            .map_or((0.0, 1.0), |(lo, _, hi)| (lo, hi));
+        let iso = Isosurface::new(0.5 * (min + max), Color32::from_rgb(0, 0, 255));
+        if tree.add(id, iso).is_some() {
+            tree.sync_children();
+        }
+    }
+}
+
+/// What the iso-surface rows ask the node to do after they are drawn.
+enum IsosurfaceEdit {
+    None,
+    Delete,
+}
+
+/// A cut-plane node's point and normal (its visibility is the node's own
+/// checkbox); the cut plane of a complex field is the same rows.
+fn cut_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    fn plane_of(tree: &mut SceneTree, id: ItemId) -> Option<&mut CutPlane> {
+        if tree.item::<CutPlane>(id).is_some() {
+            tree.item_mut::<CutPlane>(id)
+        } else {
+            tree.item_mut::<ComplexCutPlane>(id)
+                .map(ComplexCutPlane::cut_plane_mut)
+        }
+    }
+    let Some(cut) = tree.item::<CutPlane>(id).or_else(|| {
+        tree.item::<ComplexCutPlane>(id)
+            .map(ComplexCutPlane::cut_plane)
+    }) else {
+        return;
+    };
+    let (p, n) = (cut.plane().point(), cut.plane().normal());
+    let (mut point, mut normal) = ([p.x, p.y, p.z], [n.x, n.y, n.z]);
+    let (point_before, normal_before) = (point, normal);
+    vec3_row(ui, "Cut point", &mut point);
+    vec3_row(ui, "Cut normal", &mut normal);
+    if point != point_before || normal != normal_before {
+        let cut = plane_of(tree, id).expect("cut plane");
+        if point != point_before {
+            cut.set_point(Vec3::new(point[0], point[1], point[2]));
+        }
+        if normal != normal_before {
+            cut.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
+        }
+    }
+}
+
+/// silx `InterpolationRow`: the sampling mode of the `InterpolationMixIn`
+/// items (images and cut planes).
+fn interpolation_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let current = if let Some(i) = tree.item::<ImageData3D>(id) {
+        i.interpolation()
+    } else if let Some(i) = tree.item::<ImageRgba3D>(id) {
+        i.interpolation()
+    } else if let Some(i) = tree.item::<CutPlane>(id) {
+        i.interpolation()
+    } else if let Some(i) = tree.item::<ComplexCutPlane>(id) {
+        i.cut_plane().interpolation()
+    } else {
+        return;
+    };
+    let mut picked = current;
+    ComboBox::from_label("Interpolation")
+        .selected_text(match current {
+            ImageInterpolation::Nearest => "nearest",
+            ImageInterpolation::Linear => "linear",
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut picked, ImageInterpolation::Nearest, "nearest");
+            ui.selectable_value(&mut picked, ImageInterpolation::Linear, "linear");
+        });
+    if picked == current {
+        return;
+    }
+    if let Some(i) = tree.item_mut::<ImageData3D>(id) {
+        i.set_interpolation(picked);
+    } else if let Some(i) = tree.item_mut::<ImageRgba3D>(id) {
+        i.set_interpolation(picked);
+    } else if let Some(i) = tree.item_mut::<CutPlane>(id) {
+        i.set_interpolation(picked);
+    } else if let Some(i) = tree.item_mut::<ComplexCutPlane>(id) {
+        i.cut_plane_mut().set_interpolation(picked);
+    }
+}
+
+/// silx `initScatter2DNode`: Mode, Height map, Symbol, Symbol size and Line
+/// width; the last three follow `isPropertyEnabled` for the current mode.
+fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(sc) = tree.item::<Scatter2D>(id) else {
+        return;
+    };
+    let mode = sc.visualization();
+    let (mut new_mode, mut height) = (mode, sc.is_height_map());
+    let (mut marker, mut size, mut width) = (sc.marker(), sc.size(), sc.line_width());
+    let before = (new_mode, height, marker, size, width);
+    ComboBox::from_label("Mode")
+        .selected_text(match mode {
+            Scatter2DVisualization::Points => "points",
+            Scatter2DVisualization::Lines => "lines",
+            Scatter2DVisualization::Solid => "solid",
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Points, "points");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Lines, "lines");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Solid, "solid");
+        });
+    ui.checkbox(&mut height, "Height map");
+    let points = mode == Scatter2DVisualization::Points;
+    ui.add_enabled_ui(points, |ui| {
+        let shown = MARKER_NAMES
+            .iter()
+            .find(|(m, _)| *m == marker)
+            .map_or("", |(_, n)| n);
+        ComboBox::from_label("Symbol")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for (m, n) in MARKER_NAMES {
+                    ui.selectable_value(&mut marker, m, n);
+                }
+            });
+        ui.add(
+            egui::Slider::new(&mut size, 1.0..=MAX_MARKER_SIZE as f32)
+                .step_by(1.0)
+                .text("Symbol size"),
+        );
+    });
+    ui.add_enabled_ui(mode == Scatter2DVisualization::Lines, |ui| {
+        ui.add(
+            egui::Slider::new(&mut width, 1.0..=MAX_LINE_WIDTH as f32)
+                .step_by(1.0)
+                .text("Line width"),
+        );
+    });
+    if (new_mode, height, marker, size, width) == before {
+        return;
+    }
+    let sc = tree.item_mut::<Scatter2D>(id).expect("scatter2d");
+    if new_mode != before.0 {
+        sc.set_visualization(new_mode);
+    }
+    if height != before.1 {
+        sc.set_height_map(height);
+    }
+    if marker != before.2 {
+        sc.set_marker(marker);
+    }
+    if size != before.3 {
+        sc.set_size(size);
+    }
+    if width != before.4 {
+        sc.set_line_width(width);
+    }
+}
+
+/// A colormapped complex iso-surface's level (colour comes from its colormap).
+fn complex_isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(iso) = tree.item::<ComplexIsosurface>(id) else {
+        return;
+    };
+    let mut level = iso.level();
+    let before = level;
+    ui.horizontal(|ui| {
+        ui.add(DragValue::new(&mut level).speed(0.01));
+    });
+    if level != before {
+        tree.item_mut::<ComplexIsosurface>(id)
+            .expect("iso-surface")
+            .set_level(level);
+    }
+}
+
+/// silx `PlaneRow._PLANES`: the named axis-aligned planes ("-" is any other).
+const PLANE_NAMES: [&str; 4] = ["Plane 0", "Plane 1", "Plane 2", "-"];
+const PLANE_NORMALS: [(&str, [f32; 3]); 3] = [
+    ("Plane 0", [1.0, 0.0, 0.0]),
+    ("Plane 1", [0.0, 1.0, 0.0]),
+    ("Plane 2", [0.0, 0.0, 1.0]),
+];
+
+fn plane_name(normal: &Vec3) -> &'static str {
+    let n = [normal.x, normal.y, normal.z];
+    PLANE_NORMALS
+        .iter()
+        .find(|(_, axis)| *axis == n)
+        .map_or("-", |(name, _)| name)
+}
+
+/// Python's `format(v, "g")` / `format(v, "+g")`: six significant digits,
+/// trailing zeros dropped, exponent form below 1e-4 or from 1e6 on.
+fn fmt_g(v: f32, plus: bool) -> String {
+    let v = f64::from(v);
+    let sign = if plus && !v.is_sign_negative() {
+        "+"
+    } else {
+        ""
+    };
+    if v == 0.0 {
+        return format!("{sign}{}", if v.is_sign_negative() { "-0" } else { "0" });
+    }
+    let exp = format!("{:.5e}", v.abs());
+    let (mantissa, e) = exp.split_once('e').expect("exponent form");
+    let e: i32 = e.parse().expect("exponent");
+    let body = if (-4..6).contains(&e) {
+        let digits = (5 - e).max(0) as usize;
+        let fixed = format!("{:.digits$}", v.abs());
+        if fixed.contains('.') {
+            fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            fixed
+        }
+    } else {
+        let m = if mantissa.contains('.') {
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            mantissa
+        };
+        format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
+    };
+    let neg = if v < 0.0 { "-" } else { "" };
+    format!("{sign}{neg}{body}")
+}
+
+/// silx `PlaneEquationRow.data`: `{a:g}x {b:+g}y {c:+g}z {d:+g} = 0`.
+fn equation_text(p: &[f32; 4]) -> String {
+    format!(
+        "{}x {}y {}z {} = 0",
+        fmt_g(p[0], false),
+        fmt_g(p[1], true),
+        fmt_g(p[2], true),
+        fmt_g(p[3], true)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// silx `SceneModel` `Settings`: Axes Indicator, Light and Fog are
+    /// checkable rows on the scene widget.
+    #[test]
+    fn settings_rows_toggle_the_scene_widget_styles() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut widget = SceneWidget::new(&rs, 98);
+        let mut harness = Harness::new_ui(|ui| scene_settings(ui, &mut widget));
+        harness.step();
+        harness.get_by_label("Fog").click();
+        harness.run();
+        harness.get_by_label("Light").click();
+        harness.run();
+        harness.get_by_label("Axes Indicator").click();
+        harness.run();
+        drop(harness);
+        assert_eq!(widget.fog_mode(), FogMode::Linear);
+        assert_eq!(widget.light_mode(), LightMode::None);
+        assert!(!widget.is_orientation_indicator_visible());
+    }
+
+    /// Reference strings are Python's `f"{v:g}"` / `f"{v:+g}"` of float32 values.
+    #[test]
+    fn plane_equation_uses_python_g_formatting() {
+        assert_eq!(equation_text(&[0.0, 0.0, 1.0, -0.5]), "0x +0y +1z -0.5 = 0");
+        assert_eq!(
+            equation_text(&[1.0 / 3.0, -2.0 / 3.0, 1e-7, 123456.0]),
+            "0.333333x -0.666667y +1e-07z +123456 = 0"
+        );
+        assert_eq!(
+            equation_text(&[1234567.0, 0.0001, 0.00001, -1e10]),
+            "1.23457e+06x +0.0001y +1e-05z -1e+10 = 0"
+        );
+    }
+
+    #[test]
+    fn group_properties_buttons_apply_the_chosen_values_to_the_group() {
+        use crate::render::scene3d_items::Scatter3D;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut t = SceneTree::new();
+        let a = t.add_to_root(Scatter3D::new().with_data(&[0.0], &[0.0], &[0.0], &[0.0]));
+        let tree = Rc::new(RefCell::new(t));
+        let state = Rc::new(RefCell::new(GroupPropertiesState {
+            marker: PointMarker::Diamond,
+            marker_size: 9,
+            ..Default::default()
+        }));
+        let (t2, s2) = (tree.clone(), state.clone());
+        let mut h = Harness::builder().build_ui(move |ui| {
+            let root = t2.borrow().root();
+            scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut s2.borrow_mut());
+        });
+        h.run();
+        h.get_by_label("Set marker").click();
+        h.get_by_label("Set marker size").click();
+        h.run();
+        let tree = tree.borrow();
+        let s = tree.item::<Scatter3D>(a).unwrap();
+        assert_eq!((s.marker(), s.size()), (PointMarker::Diamond, 9.0));
+    }
+
+    /// Open the group dialog over two scatters and pick Viridis in it; returns
+    /// the harness, the tree and the two scatter ids.
+    fn group_dialog_with_viridis_picked() -> (
+        egui_kittest::Harness<'static>,
+        std::rc::Rc<std::cell::RefCell<SceneTree>>,
+        [ItemId; 2],
+    ) {
+        use crate::render::scene3d_items::Scatter3D;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut t = SceneTree::new();
+        let a = t.add_to_root(Scatter3D::new().with_data(&[0.0], &[0.0], &[0.0], &[0.0]));
+        let b = t.add_to_root(Scatter3D::new().with_data(&[1.0], &[1.0], &[1.0], &[1.0]));
+        let tree = Rc::new(RefCell::new(t));
+        let state = Rc::new(RefCell::new(GroupPropertiesState::default()));
+        let t2 = tree.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(600.0, 800.0))
+            .build_ui(move |ui| {
+                let root = t2.borrow().root();
+                scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut state.borrow_mut());
+            });
+        h.run();
+        h.get_by_label("Set colormap").click();
+        h.run();
+        h.get_by_value("Gray").click();
+        h.run();
+        h.get_by_label(ColormapName::Viridis.label()).click();
+        h.run();
+        (h, tree, [a, b])
+    }
+
+    #[test]
+    fn the_dialog_edit_reaches_every_item_only_on_ok() {
+        use crate::render::scene3d_items::Scatter3D;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, tree, ids) = group_dialog_with_viridis_picked();
+        let gray = Colormap::autoscale(ColormapName::Gray).lut;
+        for id in ids {
+            assert_eq!(
+                tree.borrow().item::<Scatter3D>(id).unwrap().colormap().lut,
+                gray,
+                "an edit must wait for OK"
+            );
+        }
+        h.get_by_label("OK").click();
+        h.run();
+        let want = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
+        for id in ids {
+            assert_eq!(
+                tree.borrow().item::<Scatter3D>(id).unwrap().colormap().lut,
+                want
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_leaves_the_items_and_the_dialog_as_they_were() {
+        use crate::render::scene3d_items::Scatter3D;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, tree, ids) = group_dialog_with_viridis_picked();
+        h.get_by_label("Cancel").click();
+        h.run();
+        let gray = Colormap::autoscale(ColormapName::Gray).lut;
+        for id in ids {
+            assert_eq!(
+                tree.borrow().item::<Scatter3D>(id).unwrap().colormap().lut,
+                gray
+            );
+        }
+        // Reopened, the dialog shows the colormap it was cancelled back to.
+        h.get_by_label("Set colormap").click();
+        h.run();
+        h.get_by_value("Gray");
+    }
+
+    #[test]
+    fn a_zero_scale_component_is_rejected() {
+        let mut t = Item3DTransform::default();
+        assert!(!apply_scale(&mut t, [2.0, 0.0, 3.0]));
+        assert_eq!(t.scale(), Vec3::new(1.0, 1.0, 1.0));
+        assert!(apply_scale(&mut t, [2.0, 4.0, 3.0]));
+        assert_eq!(t.scale(), Vec3::new(2.0, 4.0, 3.0));
+    }
+}

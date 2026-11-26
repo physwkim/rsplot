@@ -52,10 +52,58 @@ impl TriangleHit {
 /// the same un-projection the pan/zoom interaction uses
 /// ([`Camera::pan`](super::camera::Camera::pan)).
 pub fn picking_segment(camera: &Camera, ndc: (f32, f32)) -> Option<(Vec3, Vec3)> {
+    picking_segment_in(camera, ndc, (-1.0, 1.0))
+}
+
+/// [`picking_segment`] limited to the NDC depth range `z_range = (near, far)`
+/// (silx `PickContext.setNDCZRange`, which a `ClipPlane` narrows).
+pub fn picking_segment_in(
+    camera: &Camera,
+    ndc: (f32, f32),
+    z_range: (f32, f32),
+) -> Option<(Vec3, Vec3)> {
     let inv = camera.matrix().inverse()?;
-    let near = inv.transform_point(Vec3::new(ndc.0, ndc.1, -1.0), true);
-    let far = inv.transform_point(Vec3::new(ndc.0, ndc.1, 1.0), true);
+    let near = inv.transform_point(Vec3::new(ndc.0, ndc.1, z_range.0), true);
+    let far = inv.transform_point(Vec3::new(ndc.0, ndc.1, z_range.1), true);
     Some((near, far))
+}
+
+/// Port of silx `clipSegmentToBounds`: the part of the segment inside the
+/// axis-aligned `bounds`, or `None` unless the segment's *line* meets the box
+/// boundary in exactly two distinct points (silx tests the line, not the
+/// segment, and a grazing line yields `None`).
+pub fn clip_segment_to_bounds(segment: (Vec3, Vec3), bounds: (Vec3, Vec3)) -> Option<(Vec3, Vec3)> {
+    let (p0, p1) = segment;
+    let delta = p1 - p0;
+    let (d, o, lo, hi) = (
+        delta.to_array(),
+        p0.to_array(),
+        bounds.0.to_array(),
+        bounds.1.to_array(),
+    );
+    let mut offsets = Vec::new();
+    for bound in [lo, hi] {
+        for dim in 0..3 {
+            if d[dim] == 0.0 {
+                continue; // silx: NaN offset, never inside
+            }
+            let offset = (bound[dim] - o[dim]) / d[dim];
+            let mut point: [f32; 3] = std::array::from_fn(|k| offset * d[k] + o[k]);
+            point[dim] = bound[dim]; // avoid precision error, as silx
+            if (0..3).all(|k| lo[k] <= point[k] && point[k] <= hi[k]) {
+                offsets.push(offset);
+            }
+        }
+    }
+    offsets.sort_by(f32::total_cmp);
+    offsets.dedup();
+    let [t0, t1] = offsets[..] else {
+        return None;
+    };
+    // p1 first: it is computed from the original p0.
+    let end = if t1 < 1.0 { p0 + delta * t1 } else { p1 };
+    let start = if t0 > 0.0 { p0 + delta * t0 } else { p0 };
+    Some((start, end))
 }
 
 /// Intersect the segment `(s0, s1)` with each triangle in `triangles`

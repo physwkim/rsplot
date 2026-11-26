@@ -1,0 +1,407 @@
+//! The property panel over the item tree (silx `ParamTreeView` on the
+//! `SceneModel`): one row per node with its visibility and selection, and the
+//! node's bounding-box, transform and clip-plane parameters beneath it.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, NodeT, Queryable};
+use rsplot::egui::accesskit::Role;
+use rsplot::{
+    ClipPlane, CutPlane, Isosurface, ItemId, ScalarField3D, Scatter3D, SceneTree, Vec3,
+    scene_param_tree,
+};
+
+fn scatter() -> Scatter3D {
+    Scatter3D::new().with_data(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0])
+}
+
+fn harness(tree: SceneTree) -> (Rc<RefCell<SceneTree>>, Harness<'static>) {
+    let tree = Rc::new(RefCell::new(tree));
+    let t = tree.clone();
+    let h = Harness::builder()
+        .with_size(rsplot::egui::vec2(400.0, 600.0))
+        .build_ui(move |ui| {
+            scene_param_tree(ui, &mut t.borrow_mut());
+        });
+    (tree, h)
+}
+
+fn two_items() -> (SceneTree, ItemId, ItemId) {
+    let mut t = SceneTree::new();
+    let a = t.add_to_root(scatter());
+    let b = t.add_to_root(scatter());
+    (t, a, b)
+}
+
+#[test]
+fn an_untouched_panel_leaves_the_tree_alone() {
+    let (t, _, _) = two_items();
+    let (tree, mut h) = harness(t);
+    let before = tree.borrow().revision();
+    h.run();
+    h.run();
+    assert_eq!(tree.borrow().revision(), before);
+}
+
+#[test]
+fn row_checkbox_toggles_visibility() {
+    let (t, a, b) = two_items();
+    let (tree, mut h) = harness(t);
+    h.run();
+    // Per node: visibility, then its bounding-box toggle; nodes root, a, b.
+    let boxes: Vec<_> = h.query_all(By::new().role(Role::CheckBox)).collect();
+    boxes[2].click();
+    h.run();
+    assert!(!tree.borrow().is_visible(a));
+    assert!(tree.borrow().is_visible(b));
+}
+
+#[test]
+fn clicking_a_label_selects_the_item() {
+    let (t, a, b) = two_items();
+    let (tree, mut h) = harness(t);
+    h.run();
+    let label = tree.borrow().label(b).unwrap().to_owned();
+    h.get_by_label(&label).click();
+    h.run();
+    assert_eq!(tree.borrow().selection().current(), Some(b));
+    assert_ne!(tree.borrow().selection().current(), Some(a));
+}
+
+#[test]
+fn bounding_box_row_toggles_the_box() {
+    let mut t = SceneTree::new();
+    let a = t.add_to_root(scatter());
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_all_by_label("Bounding box").nth(1).unwrap().click();
+    h.run();
+    assert!(tree.borrow().is_bbox_visible(a));
+}
+
+#[test]
+fn clip_plane_rows_edit_the_plane() {
+    let mut t = SceneTree::new();
+    let c = t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Outline").click();
+    h.run();
+    assert!(!tree.borrow().item::<ClipPlane>(c).unwrap().stroke_visible());
+}
+
+#[test]
+fn clip_plane_shows_silx_plane_and_equation_rows() {
+    let mut t = SceneTree::new();
+    t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (_tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Equation");
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Plane");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("Plane 2"));
+    h.get_by_label("0x +0y +1z -0.5 = 0");
+}
+
+#[test]
+fn choosing_a_named_plane_sets_the_normal() {
+    let mut t = SceneTree::new();
+    let c = t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Plane").click();
+    h.run();
+    h.get_by_label("Plane 0").click();
+    h.run();
+    let n = tree.borrow().item::<ClipPlane>(c).unwrap().plane().normal();
+    assert_eq!(n, Vec3::new(1.0, 0.0, 0.0));
+}
+
+#[test]
+fn a_scalar_field_shows_its_cut_plane_and_isosurfaces_as_child_nodes() {
+    let mut t = SceneTree::new();
+    let field = ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
+    let id = t.add_to_root(field);
+    let iso = t
+        .add(id, Isosurface::new(3.0, rsplot::egui::Color32::RED))
+        .unwrap();
+    let cut = t.children(id)[0];
+    assert!(t.item::<CutPlane>(cut).is_some());
+    assert!(!t.is_visible(cut));
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Cut point");
+    h.get_by_label("Cut normal");
+    h.get_by_label("Isosurface");
+    let tree = tree.borrow();
+    assert_eq!(tree.parent(iso), Some(id));
+    assert!(tree.is_visible(iso), "an iso-surface is shown by default");
+}
+
+/// silx `IsosurfaceRow` writes only the edited property: `setColor` leaves the
+/// level (and an auto-level function) alone.
+#[test]
+fn editing_an_isosurface_colour_keeps_its_auto_level() {
+    use rsplot::egui::Key;
+    let mut t = SceneTree::new();
+    let field = ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
+    let id = t.add_to_root(field);
+    let mut iso = Isosurface::new(3.0, rsplot::egui::Color32::RED);
+    iso.set_auto_level(|d| d[0]);
+    let iso = t.add(id, iso).unwrap();
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role(Role::ColorWell).click();
+    h.run();
+    let spins: Vec<_> = h.query_all(By::new().role(Role::SpinButton)).collect();
+    let red = &spins[spins.len() - 4];
+    red.focus();
+    h.run();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    let tree = tree.borrow();
+    let iso = tree.item::<Isosurface>(iso).unwrap();
+    assert_eq!(iso.color().r(), 254, "the colour edit did not land");
+    assert!(iso.is_auto_level(), "a colour edit dropped the auto-level");
+}
+
+/// silx writes each clip-plane row on its own: editing Outline must leave the
+/// point and normal exactly as they were (no renormalising rewrite).
+#[test]
+fn clip_plane_outline_edit_leaves_point_and_normal_bit_exact() {
+    for normal in [
+        Vec3::new(1.0, 2.0, 2.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(0.3, -0.7, 0.9),
+        Vec3::new(5.0, 3.0, 1.0),
+        Vec3::new(2.0, 7.0, -4.0),
+    ] {
+        let mut t = SceneTree::new();
+        let c = t.add_to_root(ClipPlane::new(Vec3::new(0.1, 0.2, 0.3), normal));
+        let (tree, mut h) = harness(t);
+        h.run();
+        let before = tree.borrow().item::<ClipPlane>(c).unwrap().plane().normal();
+        h.get_by_label("Outline").click();
+        h.run();
+        let after = tree.borrow().item::<ClipPlane>(c).unwrap().plane().normal();
+        assert_eq!(
+            before.to_array().map(f32::to_bits),
+            after.to_array().map(f32::to_bits)
+        );
+    }
+}
+
+/// silx `nodeFromItem` adds the bounding-box and transform rows only for a
+/// `DataItem3D`; a clip plane is a plain `Item3D` and gets neither.
+#[test]
+fn bbox_and_transform_rows_only_on_data_items() {
+    let mut t = SceneTree::new();
+    t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (_tree, mut h) = harness(t);
+    h.run();
+    // Only the scene root's own rows remain.
+    assert_eq!(h.query_all_by_label("Bounding box").count(), 1);
+    assert_eq!(h.query_all_by_label("Transform").count(), 1);
+
+    let (t, _, _) = two_items();
+    let (_tree, mut h) = harness(t);
+    h.run();
+    assert_eq!(h.query_all_by_label("Bounding box").count(), 3);
+    assert_eq!(h.query_all_by_label("Transform").count(), 3);
+}
+
+fn field_with_isosurface() -> (SceneTree, ItemId, ItemId) {
+    let mut t = SceneTree::new();
+    let field = ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
+    let id = t.add_to_root(field);
+    let iso = t
+        .add(
+            id,
+            Isosurface::new(3.0, rsplot::egui::Color32::from_rgb(10, 20, 30)),
+        )
+        .unwrap();
+    (t, id, iso)
+}
+
+/// silx `RemoveIsosurfaceRow`: a "Delete" button removes the iso-surface.
+#[test]
+fn isosurface_delete_button_removes_the_item() {
+    let (t, _, iso) = field_with_isosurface();
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Delete").click();
+    h.run();
+    assert!(tree.borrow().item::<Isosurface>(iso).is_none());
+}
+
+/// silx `IsosurfaceRow` "Opacity" row (0-255) writes the colour's alpha only.
+#[test]
+fn isosurface_opacity_row_sets_the_alpha_and_keeps_the_rgb() {
+    use rsplot::egui::Key;
+    let (t, _, iso) = field_with_isosurface();
+    let (tree, mut h) = harness(t);
+    h.run();
+    let slider = h.get_by_role_and_label(Role::Slider, "Opacity");
+    slider.focus();
+    h.run();
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    let tree = tree.borrow();
+    let c = tree.item::<Isosurface>(iso).unwrap().color();
+    assert_eq!(c.to_srgba_unmultiplied(), [10, 20, 30, 254]);
+}
+
+/// silx `IsoSurfaceAddRemoveWidget.__addClicked`: "+" adds an iso-surface at
+/// the mean of the data range, coloured `#0000FF`.
+#[test]
+fn scalar_field_add_isosurface_button_adds_one_at_the_data_mean() {
+    let mut t = SceneTree::new();
+    let field = ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
+    let id = t.add_to_root(field);
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Add iso-surface").click();
+    h.run();
+    h.run();
+    let tree = tree.borrow();
+    let isos: Vec<_> = tree
+        .children(id)
+        .into_iter()
+        .filter_map(|c| tree.item::<Isosurface>(c))
+        .collect();
+    assert_eq!(isos.len(), 1);
+    assert_eq!(isos[0].level(), 3.5);
+    assert_eq!(isos[0].color(), rsplot::egui::Color32::from_rgb(0, 0, 255));
+}
+
+fn scatter2d() -> rsplot::Scatter2D {
+    rsplot::Scatter2D::new().with_data(&[0.0, 1.0, 0.0], &[0.0, 0.0, 1.0], &[0.0, 1.0, 2.0])
+}
+
+/// silx `initScatter2DNode`: a "Mode" combo picks the visualization.
+#[test]
+fn scatter2d_mode_combo_sets_the_visualization() {
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(scatter2d());
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+    h.run();
+    h.get_by_label("lines").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::Scatter2D>(id)
+            .unwrap()
+            .visualization(),
+        rsplot::Scatter2DVisualization::Lines
+    );
+}
+
+/// silx `HeightMapRow`: a "Height map" checkbox.
+#[test]
+fn scatter2d_height_map_checkbox_toggles_the_height_map() {
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(scatter2d());
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Height map").click();
+    h.run();
+    assert!(
+        tree.borrow()
+            .item::<rsplot::Scatter2D>(id)
+            .unwrap()
+            .is_height_map()
+    );
+}
+
+/// silx `isPropertyEnabled`: the Line width row is live only in lines mode, the
+/// Symbol size row only in points mode.
+#[test]
+fn scatter2d_rows_are_enabled_by_the_visualization_mode() {
+    use rsplot::egui::Key;
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(scatter2d());
+    let (tree, mut h) = harness(t);
+    h.run();
+    // Points mode: Line width disabled, so a key press leaves it unchanged.
+    let w0 = tree
+        .borrow()
+        .item::<rsplot::Scatter2D>(id)
+        .unwrap()
+        .line_width();
+    let slider = h.get_by_role_and_label(Role::Slider, "Line width");
+    slider.focus();
+    h.run();
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::Scatter2D>(id)
+            .unwrap()
+            .line_width(),
+        w0
+    );
+    tree.borrow_mut()
+        .item_mut::<rsplot::Scatter2D>(id)
+        .unwrap()
+        .set_visualization(rsplot::Scatter2DVisualization::Lines);
+    h.run();
+    let slider = h.get_by_role_and_label(Role::Slider, "Line width");
+    slider.focus();
+    h.run();
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::Scatter2D>(id)
+            .unwrap()
+            .line_width(),
+        w0 + 1.0
+    );
+}
+
+/// silx `InterpolationRow`: image and cut-plane nodes get an "Interpolation"
+/// combo.
+#[test]
+fn image_node_interpolation_combo_sets_the_mode() {
+    use rsplot::ImageInterpolation;
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(rsplot::ImageData3D::new());
+    let cut = t.add_to_root(CutPlane::new());
+    let (tree, mut h) = harness(t);
+    h.run();
+    let combos = h.get_all_by_role_and_label(Role::ComboBox, "Interpolation");
+    assert_eq!(combos.count(), 2);
+    h.get_all_by_role_and_label(Role::ComboBox, "Interpolation")
+        .next()
+        .unwrap()
+        .click();
+    h.run();
+    h.get_by_label("linear").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::ImageData3D>(id)
+            .unwrap()
+            .interpolation(),
+        ImageInterpolation::Linear
+    );
+    assert_eq!(
+        tree.borrow().item::<CutPlane>(cut).unwrap().interpolation(),
+        ImageInterpolation::Nearest
+    );
+}

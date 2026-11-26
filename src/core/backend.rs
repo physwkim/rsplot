@@ -14,7 +14,7 @@ use crate::core::colormap::Colormap;
 use crate::core::items::{Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol};
 use crate::core::marker::MarkerConstraint;
 use crate::core::shape::ShapeKind;
-use crate::core::transform::{Margins, YAxis};
+use crate::core::transform::{Margins, Scale, YAxis};
 use crate::render::gpu_image::{AggregationMode, InterpolationMode};
 use crate::render::save::SaveFormat;
 
@@ -109,16 +109,11 @@ pub struct ImageSpec<'a> {
     /// Data-to-screen interpolation (silx image `interpolation`, default
     /// [`Nearest`](InterpolationMode::Nearest)).
     pub interpolation: InterpolationMode,
-    /// Block aggregation applied to a scalar field before upload (silx
-    /// `ImageDataAggregated`, default [`None`](AggregationMode::None)). Ignored
-    /// for an RGBA image.
+    /// Aggregation of a scalar field to screen resolution (silx
+    /// `ImageDataAggregated`, default [`None`](AggregationMode::None)): the
+    /// backend reduces the data by the level of detail the plot's pixel size
+    /// asks for. Ignored for an RGBA image.
     pub aggregation: AggregationMode,
-    /// Per-axis block factors `(block_x, block_y)` for [`aggregation`], mirroring
-    /// silx's level-of-detail `(lodx, lody)`. Each must be `>= 1`; `(1, 1)` is a
-    /// no-op even with an aggregation mode set.
-    ///
-    /// [`aggregation`]: ImageSpec::aggregation
-    pub aggregation_block: (u32, u32),
     /// Optional per-pixel alpha map (silx `ImageData.setAlphaData`), row-major
     /// and length `width * height`, each in `[0, 1]`, multiplied into the global
     /// [`alpha`](Self::alpha) per pixel. `None` (the default) is a uniform global
@@ -141,7 +136,6 @@ impl<'a> ImageSpec<'a> {
             alpha: 1.0,
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
-            aggregation_block: (1, 1),
             alpha_map: None,
         }
     }
@@ -159,7 +153,6 @@ impl<'a> ImageSpec<'a> {
             alpha: 1.0,
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
-            aggregation_block: (1, 1),
             alpha_map: None,
         }
     }
@@ -170,11 +163,10 @@ impl<'a> ImageSpec<'a> {
         self
     }
 
-    /// Set the block aggregation and per-axis block factors `(block_x, block_y)`
-    /// applied to a scalar field before upload (silx `ImageDataAggregated`).
-    pub fn with_aggregation(mut self, mode: AggregationMode, block: (u32, u32)) -> Self {
+    /// Set the aggregation of a scalar field to screen resolution (silx
+    /// `ImageDataAggregated.setAggregationMode`).
+    pub fn with_aggregation(mut self, mode: AggregationMode) -> Self {
         self.aggregation = mode;
-        self.aggregation_block = block;
         self
     }
 
@@ -205,7 +197,8 @@ pub struct ShapeSpec<'a> {
     pub kind: ShapeKind,
     pub color: Color32,
     pub fill: bool,
-    /// Preserved from silx. rsplot currently draws shapes in one overlay pass.
+    /// The layer the shape is drawn in: after the frame when `true`, with the
+    /// base items (z/insertion order) when `false` (silx `addShape(overlay=)`).
     pub overlay: bool,
     pub line_style: LineStyle,
     pub line_width: f32,
@@ -263,8 +256,8 @@ pub trait Backend {
     fn set_limits(&mut self, xmin: f64, xmax: f64, ymin: f64, ymax: f64, y2: Option<(f64, f64)>);
     fn x_limits(&self) -> (f64, f64);
     fn y_limits(&self, axis: YAxis) -> Option<(f64, f64)>;
-    fn set_x_log(&mut self, on: bool);
-    fn set_y_log(&mut self, on: bool);
+    fn set_x_scale(&mut self, scale: Scale);
+    fn set_y_scale(&mut self, scale: Scale);
     fn set_x_inverted(&mut self, on: bool);
     fn set_y_inverted(&mut self, on: bool);
     fn set_keep_data_aspect_ratio(&mut self, on: bool);

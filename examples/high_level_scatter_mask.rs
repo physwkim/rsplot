@@ -111,9 +111,7 @@ fn build_colors(
     values
         .iter()
         .map(|&v| {
-            let t = colormap.normalize(v);
-            let idx = (t * 255.0).clamp(0.0, 255.0) as usize;
-            let [r, g, b, _] = colormap.lut[idx];
+            let [r, g, b, _] = colormap.color_at(v);
             let a = if v >= lo && v <= hi {
                 alpha
             } else {

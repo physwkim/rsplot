@@ -416,8 +416,15 @@ fn format_axis_log_tick(v: f64) -> String {
 /// Tick values plus their formatted labels for one axis: "nice" numbers on a
 /// linear axis, one-per-decade on a log axis. The default [`TickMode::Numeric`]
 /// path is unchanged.
-fn axis_ticks(axis: &Axis, max_ticks: usize) -> Vec<(f64, String)> {
-    axis_ticks_with_mode(axis, max_ticks, TickMode::Numeric, TimeZone::Utc, 0.0)
+fn axis_ticks(axis: &Axis, max_ticks: usize, length_in: f64) -> Vec<(f64, String)> {
+    axis_ticks_with_mode(
+        axis,
+        max_ticks,
+        length_in,
+        TickMode::Numeric,
+        TimeZone::Utc,
+        0.0,
+    )
 }
 
 /// As [`axis_ticks`] but honoring the axis [`TickMode`]. With
@@ -441,6 +448,7 @@ fn axis_ticks(axis: &Axis, max_ticks: usize) -> Vec<(f64, String)> {
 fn axis_ticks_with_mode(
     axis: &Axis,
     max_ticks: usize,
+    length_in: f64,
     tick_mode: TickMode,
     tz: TimeZone,
     time_offset: f64,
@@ -476,6 +484,7 @@ fn axis_ticks_with_mode(
             .collect();
     }
     match axis.scale {
+        Scale::Asinh => asinh_ticks(axis, length_in),
         Scale::Linear => {
             let (ticks, step) = nice_ticks(axis.min, axis.max, max_ticks);
             ticks
@@ -488,6 +497,69 @@ fn axis_ticks_with_mode(
             .map(|v| (v, format_axis_log_tick(v)))
             .collect(),
     }
+}
+
+/// silx asinh axis ticks (`_PlotFrameCore.py:394-457`): linear in asinh space,
+/// reverted and snapped to `sign·10^floor(log10|v|)`, deduplicated, with 0 added
+/// across zero and ticks within 0.5 in of 0 dropped. Fewer than two survivors
+/// fall back to the linear-in-asinh-space ticks (labels use [`format_tick`]).
+fn asinh_ticks(axis: &Axis, length_in: f64) -> Vec<(f64, String)> {
+    let (lo, hi) = (axis.min, axis.max);
+    if lo == hi || !lo.is_finite() || !hi.is_finite() {
+        return Vec::new();
+    }
+    let n_ticks = (2 * ((1.3 * length_in).round_ties_even() as i64) / 2 + 1).max(3) as usize;
+    let (smin, smax) = (Scale::Asinh.apply(lo), Scale::Asinh.apply(hi));
+    let linspace: Vec<f64> = (0..n_ticks)
+        .map(|i| {
+            if i == n_ticks - 1 {
+                smax
+            } else {
+                smin + i as f64 * ((smax - smin) / (n_ticks - 1) as f64)
+            }
+        })
+        .map(|s| Scale::Asinh.revert(s))
+        .collect();
+    let mut ticks: Vec<f64> = linspace
+        .iter()
+        .map(|&v| v.signum() * 10f64.powf(v.abs().log10().floor()))
+        .map(|v| if v.is_nan() { 0.0 } else { v })
+        .filter(|v| v.is_finite() && lo <= *v && *v <= hi)
+        .collect();
+    let crossing = lo * hi < 0.0;
+    if crossing {
+        ticks.push(0.0);
+    }
+    ticks.sort_by(f64::total_cmp);
+    ticks.dedup();
+    if crossing {
+        ticks.retain(|&v| {
+            let d = length_in * (Scale::Asinh.apply(v) / (smax - smin)).abs();
+            d == 0.0 || d >= 0.5
+        });
+    }
+    if ticks.len() >= 2 {
+        return ticks
+            .into_iter()
+            .map(|v| {
+                let label = if v == 0.0 {
+                    "0".to_string()
+                } else {
+                    let sign = if v < 0.0 { "-" } else { "" };
+                    format!("{sign}1e{}", v.abs().log10().floor() as i32)
+                };
+                (v, label)
+            })
+            .collect();
+    }
+    let step = linspace
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(f64::INFINITY, f64::min);
+    linspace
+        .into_iter()
+        .map(|v| (v, format_tick(v, step)))
+        .collect()
 }
 
 fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
@@ -518,7 +590,7 @@ fn log_minor_ticks(axis: &Axis) -> Vec<f64> {
 /// only (`_PlotAxis._ticksGenerator`); linear axes have none.
 fn minor_ticks(axis: &Axis) -> Vec<f64> {
     match axis.scale {
-        Scale::Linear => Vec::new(),
+        Scale::Linear | Scale::Asinh => Vec::new(),
         Scale::Log10 => log_minor_ticks(axis),
     }
 }
@@ -606,6 +678,12 @@ fn tick_y(t: &Transform, v: f64, ppp: f32) -> f32 {
     lo + frac * len
 }
 
+/// Axis length in inches over [`tick_span`] — silx `axisLengthInches`
+/// (`_PlotFrameCore.py:398`), at the same logical dpi as [`adaptive_n_ticks`].
+fn axis_length_in(len: f32, ppp: f32) -> f64 {
+    f64::from(tick_span(0.0, len, ppp).1) / f64::from(crate::core::items::LOGICAL_DPI)
+}
+
 /// The vertical tick count shared by the left, y2 and extra axes: the user cap,
 /// else silx's length-adaptive count (`_PlotAxis.py:452-461`) over the
 /// [`tick_span`] length.
@@ -645,8 +723,22 @@ fn axis_tick_lists(
         }
     });
     let y_ticks_n = y_tick_count(y_max_ticks, area.height(), ppp);
-    let xticks = axis_ticks_with_mode(&t.x, x_ticks_n, x_tick_mode, x_time_zone, x_time_offset);
-    let yticks = axis_ticks_with_mode(&t.y, y_ticks_n, TickMode::Numeric, TimeZone::Utc, 0.0);
+    let xticks = axis_ticks_with_mode(
+        &t.x,
+        x_ticks_n,
+        axis_length_in(area.width(), ppp),
+        x_tick_mode,
+        x_time_zone,
+        x_time_offset,
+    );
+    let yticks = axis_ticks_with_mode(
+        &t.y,
+        y_ticks_n,
+        axis_length_in(area.height(), ppp),
+        TickMode::Numeric,
+        TimeZone::Utc,
+        0.0,
+    );
     (xticks, yticks)
 }
 
@@ -879,7 +971,11 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
         );
     }
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
+    for (yv, label) in axis_ticks(
+        &t.y,
+        y_tick_count(y_max_ticks, area.height(), ppp),
+        axis_length_in(area.height(), ppp),
+    ) {
         let py = tick_y(t, yv, ppp);
         let mark_y = hline_pos(py, ppp);
         painter.line_segment(
@@ -943,7 +1039,11 @@ pub fn draw_extra_y_ticks(
         );
     }
     let mut cull = LabelCull::default();
-    for (yv, label) in axis_ticks(&t.y, y_tick_count(y_max_ticks, area.height(), ppp)) {
+    for (yv, label) in axis_ticks(
+        &t.y,
+        y_tick_count(y_max_ticks, area.height(), ppp),
+        axis_length_in(area.height(), ppp),
+    ) {
         let py = tick_y(t, yv, ppp);
         let mark_y = hline_pos(py, ppp);
         let galley = painter.layout_no_wrap(label, font.clone(), style.text);
@@ -1185,8 +1285,25 @@ pub fn draw_rois(
             continue;
         }
         let appearance = roi_appearance(r, default_color);
-        draw_roi(painter, t, &r.roi, &appearance, style, r.interaction_mode());
+        let mode = r.interaction_mode();
+        let handles = displayed_handles(&r.roi, mode, r.handles());
+        draw_roi_with_handles(painter, t, &r.roi, &appearance, style, mode, &handles);
     }
+}
+
+/// The handles to draw: an Arc in ThreePointMode shows its three control points
+/// (silx `ArcROI._interactiveModeUpdated`), every other ROI `managed_handles`.
+fn displayed_handles(
+    roi: &Roi,
+    mode: Option<RoiInteractionMode>,
+    managed_handles: Vec<RoiHandle>,
+) -> Vec<RoiHandle> {
+    if mode == Some(RoiInteractionMode::ArcThreePoint)
+        && let Some(h) = interaction::arc_three_point_handles(roi)
+    {
+        return h.to_vec();
+    }
+    managed_handles
 }
 
 /// Resolve a [`ManagedRoi`]'s drawing overrides into a [`RoiAppearance`] (silx
@@ -1198,7 +1315,7 @@ pub fn draw_rois(
 fn roi_appearance(managed: &ManagedRoi, default_color: Color32) -> RoiAppearance<'_> {
     RoiAppearance {
         color: Some(managed.color.unwrap_or(default_color)),
-        name: (!managed.name.is_empty()).then_some(managed.name.as_str()),
+        name: (!managed.text().is_empty()).then_some(managed.text()),
         selected: managed.selected,
         line_width: Some(managed.line_width),
         line_style: Some(managed.line_style.to_line_style()),
@@ -1261,32 +1378,6 @@ fn arc_outline(
     pts
 }
 
-/// Draw the handle glyphs of a ROI in `color`, one per [`RoiHandle`]. Mirrors
-/// the silx handle markers (`items/_roi_base.py` `addHandle`/`addTranslateHandle`):
-/// a translate or center handle is a `+` (silx `"+"`), every other handle (shape
-/// vertex / band edge) is a small filled square (silx default `"s"`).
-///
-/// In silx **ThreePointMode** an Arc shows its three control-point handles
-/// instead of the four polar handles ([`RoiInteractionMode::ArcThreePoint`]); the
-/// handle set is otherwise [`Roi::handles`].
-fn draw_roi_handles(
-    painter: &Painter,
-    t: &Transform,
-    roi: &Roi,
-    color: Color32,
-    mode: Option<RoiInteractionMode>,
-) {
-    let three_point = mode == Some(RoiInteractionMode::ArcThreePoint);
-    let handles = match three_point
-        .then(|| interaction::arc_three_point_handles(roi))
-        .flatten()
-    {
-        Some(h) => h.to_vec(),
-        None => roi.handles(),
-    };
-    draw_handle_glyphs(painter, t, &handles, color, &[]);
-}
-
 /// A handle marker other than the kind's default (silx `Marker.setSymbol`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HandleSymbol {
@@ -1340,6 +1431,21 @@ pub fn draw_roi(
     appearance: &RoiAppearance,
     style: &Style,
     mode: Option<RoiInteractionMode>,
+) {
+    let handles = displayed_handles(roi, mode, roi.handles());
+    draw_roi_with_handles(painter, t, roi, appearance, style, mode, &handles);
+}
+
+/// [`draw_roi`] with the handle set given by the caller (a [`ManagedRoi`]'s
+/// mode-aware [`ManagedRoi::handles`]).
+fn draw_roi_with_handles(
+    painter: &Painter,
+    t: &Transform,
+    roi: &Roi,
+    appearance: &RoiAppearance,
+    style: &Style,
+    mode: Option<RoiInteractionMode>,
+    handles: &[RoiHandle],
 ) {
     let color = appearance.color.unwrap_or(style.axis);
     // Base width from the appearance (silx default 1.0); a selected/current ROI
@@ -1588,9 +1694,14 @@ pub fn draw_roi(
     // A PointROI's own symbol doubles as its handle (silx `PointROI` is a single
     // marker, not a `HandleBasedROI`), so it is not drawn over again.
     if !matches!(roi, Roi::Point { .. }) {
-        draw_roi_handles(painter, t, roi, color, mode);
+        draw_handle_glyphs(painter, t, handles, color, &[]);
     }
 
+    // silx puts the label on the ROI's label handle (`Roi::label_position`).
+    let label_anchor = roi
+        .label_position()
+        .map(|(x, y)| overlay_px(painter, t, x, y))
+        .or(label_anchor);
     if let (Some(name), Some(anchor)) = (appearance.name.filter(|s| !s.is_empty()), label_anchor) {
         draw_marker_label(
             painter,
@@ -1924,7 +2035,7 @@ fn draw_marker<'a>(
             }
             MarkerKind::VLine { .. } => {
                 let px = m.screen_x(t).expect("vline marker has a screen x");
-                if px < area.left() || px > area.right() {
+                if !(area.left()..=area.right()).contains(&px) {
                     return;
                 }
                 let px = snap_device_px(px, ppp);
@@ -1952,7 +2063,7 @@ fn draw_marker<'a>(
             }
             MarkerKind::HLine { .. } => {
                 let py = m.screen_y(t).expect("hline marker has a screen y");
-                if py < area.top() || py > area.bottom() {
+                if !(area.top()..=area.bottom()).contains(&py) {
                     return;
                 }
                 let py = snap_device_px(py, ppp);
@@ -2172,7 +2283,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             ShapeKind::HLine => {
                 for &yv in &s.y {
                     let py = overlay_px(&painter, t, t.x.min, yv).y;
-                    if py < area.top() || py > area.bottom() {
+                    if !(area.top()..=area.bottom()).contains(&py) {
                         continue;
                     }
                     draw_styled_line(
@@ -2188,7 +2299,7 @@ pub fn draw_shapes(painter: &Painter, t: &Transform, shapes: &[Shape], overlay: 
             ShapeKind::VLine => {
                 for &xv in &s.x {
                     let px = overlay_px(&painter, t, xv, t.y.min).x;
-                    if px < area.left() || px > area.right() {
+                    if !(area.left()..=area.right()).contains(&px) {
                         continue;
                     }
                     draw_styled_line(
@@ -2406,7 +2517,7 @@ pub fn draw_colorbar(painter: &Painter, rect: Rect, cmap: &Colormap, style: &Sty
     for i in 0..n {
         // i = 0 at the top maps to LUT 255 (vmax); i = n-1 to LUT 0 (vmin).
         let lut_idx = (255 * (n - 1 - i) / (n - 1)).min(255);
-        let c = cmap.lut[lut_idx];
+        let c = cmap.sample(lut_idx, 256);
         let y0 = rect.top() + i as f32 * strip_h;
         let strip = Rect::from_min_max(
             pos2(rect.left(), y0),
@@ -2661,7 +2772,7 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0)).len()
+                axis_ticks(&t.y, adaptive_n_ticks(f64::from(height) + 1.0), 4.0).len()
             };
             assert_eq!(
                 ticks_drawn(height, false, None),
@@ -2677,7 +2788,7 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                axis_ticks(&t.y, 2).len()
+                axis_ticks(&t.y, 2, 4.0).len()
             };
             assert_eq!(ticks_drawn(height, false, Some(2)), capped, "y2 cap");
             assert_eq!(ticks_drawn(height, true, Some(2)), capped + 1, "extra cap");
@@ -2768,6 +2879,53 @@ mod tests {
             .collect();
         assert!(texts.len() >= 10, "{} texts", texts.len());
         texts
+    }
+
+    /// silx skips a marker whose coordinate is invalid on its axis scale
+    /// (BackendOpenGL.py:627, `axis_scale.isValid`). On a log axis 0 maps to NaN,
+    /// which no `<`/`>` range test rejects.
+    #[test]
+    fn line_markers_at_zero_on_a_log_axis_are_not_drawn() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+        let mut t = Transform::new(1.0, 100.0, 1.0, 100.0, area);
+        t.x.scale = Scale::Log10;
+        t.y.scale = Scale::Log10;
+        for (marker, want_drawn) in [
+            (Marker::hline(0.0), false),
+            (Marker::vline(0.0), false),
+            (Marker::hline(10.0), true),
+        ] {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+            });
+            assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", marker.kind);
+        }
+        // The HLine / VLine shapes take the same range test.
+        for (shape, want_drawn) in [
+            (Shape::hlines(vec![0.0]), false),
+            (Shape::vlines(vec![0.0]), false),
+            (Shape::hlines(vec![10.0]), true),
+            (Shape::vlines(vec![10.0]), true),
+        ] {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_overlay_items(
+                    ui.painter(),
+                    &t,
+                    None,
+                    &OverlayItems {
+                        shapes: std::slice::from_ref(&shape),
+                        lines: &[],
+                        markers: &[],
+                        rois: &[],
+                    },
+                    Color32::WHITE,
+                    &Style::from_visuals(&egui::Visuals::dark()),
+                );
+            });
+            assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", shape.kind);
+        }
     }
 
     /// A point marker without a symbol draws only its text. silx puts a
@@ -3261,6 +3419,52 @@ mod tests {
         assert!(c.admit(70.0, 80.0));
     }
 
+    /// silx `ArcROI._interactiveModeUpdated`: in translation mode only the mid
+    /// handle (a `+`) and the centre remain; start/end/weight squares are hidden.
+    #[test]
+    fn draw_rois_arc_translation_mode_shows_only_the_mid_and_centre_plus_handles() {
+        use crate::core::roi::ManagedRoi;
+        let glyphs = |mode: RoiInteractionMode| {
+            let mut m = ManagedRoi::new(Roi::Arc {
+                center: (0.5, 0.5),
+                radius: 0.3,
+                weight: 0.1,
+                start_angle: 0.0,
+                end_angle: std::f64::consts::PI,
+            });
+            assert!(m.set_interaction_mode(mode));
+            let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+            let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_rois(
+                    ui.painter(),
+                    &t,
+                    std::slice::from_ref(&m),
+                    Color32::RED,
+                    &Style::from_visuals(&egui::Visuals::dark()),
+                )
+            });
+            let (mut plus, mut squares) = (0, 0);
+            for s in &out.shapes {
+                match &s.shape {
+                    egui::epaint::Shape::LineSegment { points, .. }
+                        if points[0].y == points[1].y
+                            && (points[1].x - points[0].x).abs() == 8.0 =>
+                    {
+                        plus += 1
+                    }
+                    egui::epaint::Shape::Rect(r) if r.rect.size() == vec2(6.0, 6.0) => squares += 1,
+                    _ => {}
+                }
+            }
+            (plus, squares)
+        };
+        assert_eq!(glyphs(RoiInteractionMode::ArcTranslation), (2, 0));
+        let (_, polar_squares) = glyphs(RoiInteractionMode::ArcPolar);
+        assert_eq!(polar_squares, 4, "polar mode keeps its four vertex handles");
+    }
+
     #[test]
     fn roi_appearance_resolves_color_fallback_and_name() {
         use crate::core::roi::{ManagedRoi, RoiLineStyle};
@@ -3319,6 +3523,143 @@ mod tests {
         }
         for w in ticks.windows(2) {
             assert!((w[1] - w[0] - step).abs() <= step * 1e-6, "uneven spacing");
+        }
+    }
+
+    /// Expected values come from silx's `PlotAxisCore._ticksGenerator` with
+    /// `scale="asinh"`, dpi 100 and the axis `inches` long. The last two cases
+    /// take silx's linear-in-asinh fallback, whose labels are matplotlib's, so
+    /// only their positions are compared.
+    #[test]
+    fn asinh_ticks_match_silx() {
+        type Case = (f64, f64, f64, &'static [(f64, &'static str)]);
+        let cases: &[Case] = &[
+            (
+                -1000.0,
+                1000.0,
+                4.0,
+                &[
+                    (-1000.0, "-1e3"),
+                    (-10.0, "-1e1"),
+                    (0.0, "0"),
+                    (10.0, "1e1"),
+                    (1000.0, "1e3"),
+                ],
+            ),
+            (
+                -5.0,
+                2000.0,
+                4.0,
+                &[(0.0, "0"), (10.0, "1e1"), (100.0, "1e2"), (1000.0, "1e3")],
+            ),
+            (
+                1.0,
+                1e6,
+                4.0,
+                &[
+                    (1.0, "1e0"),
+                    (10.0, "1e1"),
+                    (100.0, "1e2"),
+                    (1000.0, "1e3"),
+                    (10000.0, "1e4"),
+                    (1e6, "1e6"),
+                ],
+            ),
+            (
+                -1e5,
+                -1.0,
+                4.0,
+                &[
+                    (-1e5, "-1e5"),
+                    (-1e4, "-1e4"),
+                    (-1000.0, "-1e3"),
+                    (-100.0, "-1e2"),
+                    (-10.0, "-1e1"),
+                    (-1.0, "-1e0"),
+                ],
+            ),
+            (
+                -1e-3,
+                1e-3,
+                3.0,
+                &[(-1e-3, "-1e-3"), (0.0, "0"), (1e-3, "1e-3")],
+            ),
+            (
+                -100.0,
+                100.0,
+                8.0,
+                &[
+                    (-100.0, "-1e2"),
+                    (-10.0, "-1e1"),
+                    (-1.0, "-1e0"),
+                    (0.0, "0"),
+                    (1.0, "1e0"),
+                    (10.0, "1e1"),
+                    (100.0, "1e2"),
+                ],
+            ),
+            (
+                0.0,
+                1e4,
+                5.0,
+                &[
+                    (0.0, "0"),
+                    (1.0, "1e0"),
+                    (10.0, "1e1"),
+                    (100.0, "1e2"),
+                    (1000.0, "1e3"),
+                ],
+            ),
+            (
+                -1e4,
+                0.0,
+                5.0,
+                &[
+                    (-1000.0, "-1e3"),
+                    (-100.0, "-1e2"),
+                    (-10.0, "-1e1"),
+                    (-1.0, "-1e0"),
+                    (0.0, "0"),
+                ],
+            ),
+            (
+                0.001,
+                0.002,
+                3.0,
+                &[
+                    (0.001, ""),
+                    (0.0012499998671878236, ""),
+                    (0.0014999998125004568, ""),
+                    (0.0017499998515628603, ""),
+                    (0.002, ""),
+                ],
+            ),
+            (
+                -3.0,
+                7.0,
+                2.0,
+                &[
+                    (-3.0, ""),
+                    (-0.33699716650642975, ""),
+                    (1.4322731612405086, ""),
+                    (7.0, ""),
+                ],
+            ),
+        ];
+        for &(lo, hi, inches, want) in cases {
+            let mut axis = Axis::linear(lo, hi);
+            axis.scale = Scale::Asinh;
+            let got = asinh_ticks(&axis, inches);
+            assert_eq!(got.len(), want.len(), "{lo}..{hi}: {got:?}");
+            for ((gv, gl), (wv, wl)) in got.iter().zip(want) {
+                assert!(
+                    (gv - wv).abs() <= 1e-12 * wv.abs().max(1e-300),
+                    "{lo}..{hi}: {gv} vs {wv}"
+                );
+                if !wl.is_empty() {
+                    assert_eq!(gl, wl, "{lo}..{hi}");
+                }
+            }
         }
     }
 
@@ -3499,7 +3840,7 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(!ticks.is_empty(), "time-series ticks empty");
         // The week window selects the Days unit -> ISO date labels "YYYY-MM-DD".
         for (_, label) in &ticks {
@@ -3536,7 +3877,7 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(!ticks.is_empty(), "time-series ticks empty");
         for (pos, label) in &ticks {
             assert!(
@@ -3567,7 +3908,7 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let abs = axis_ticks_with_mode(&abs_axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let abs = axis_ticks_with_mode(&abs_axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         // Relative layout: the X values are epoch - offset (start at 0); the offset
         // is supplied so the labels still read absolute.
         let rel_axis = Axis {
@@ -3576,7 +3917,14 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let rel = axis_ticks_with_mode(&rel_axis, 8, TickMode::TimeSeries, TimeZone::Utc, offset);
+        let rel = axis_ticks_with_mode(
+            &rel_axis,
+            8,
+            4.0,
+            TickMode::TimeSeries,
+            TimeZone::Utc,
+            offset,
+        );
         assert_eq!(abs.len(), rel.len());
         assert!(!rel.is_empty());
         for ((abs_pos, abs_label), (rel_pos, rel_label)) in abs.iter().zip(&rel) {
@@ -3609,8 +3957,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let few = axis_ticks_with_mode(&axis, 5, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let many = axis_ticks_with_mode(&axis, 15, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let few = axis_ticks_with_mode(&axis, 5, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let many = axis_ticks_with_mode(&axis, 15, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(
             many.len() > few.len(),
             "TimeSeries must honor max_ticks: 15 -> {} ticks vs 5 -> {} ticks",
@@ -3629,8 +3977,8 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let numeric = axis_ticks_with_mode(&axis, 8, TickMode::Numeric, TimeZone::Utc, 0.0);
-        let default_path = axis_ticks(&axis, 8);
+        let numeric = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
+        let default_path = axis_ticks(&axis, 8, 4.0);
         assert_eq!(numeric, default_path);
         // And the labels are plain numbers, not dates (no '-' separators after a
         // possible leading sign).
@@ -3652,8 +4000,8 @@ mod tests {
             scale: Scale::Log10,
             inverted: false,
         };
-        let ts = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
-        let log = axis_ticks_with_mode(&axis, 8, TickMode::Numeric, TimeZone::Utc, 0.0);
+        let ts = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let log = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::Numeric, TimeZone::Utc, 0.0);
         assert_eq!(ts, log, "log axis should ignore TimeSeries");
     }
 
@@ -3675,8 +4023,9 @@ mod tests {
             scale: Scale::Linear,
             inverted: false,
         };
-        let jst_ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, jst, 0.0);
-        let utc_ticks = axis_ticks_with_mode(&axis, 8, TickMode::TimeSeries, TimeZone::Utc, 0.0);
+        let jst_ticks = axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, jst, 0.0);
+        let utc_ticks =
+            axis_ticks_with_mode(&axis, 8, 4.0, TickMode::TimeSeries, TimeZone::Utc, 0.0);
         assert!(!jst_ticks.is_empty(), "zoned ticks empty");
         // Every tick sits at local midnight in the zone, and the first label is
         // the zone-local ISO date.

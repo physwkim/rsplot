@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use egui::Color32;
 
-use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName};
+use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::complex::ComplexMode;
 use crate::core::scatter_viz::delaunay;
 use crate::core::scene3d::marching_cubes::isosurface as marching_cubes_isosurface;
@@ -18,16 +18,17 @@ use crate::core::scene3d::mat4::{Mat4, Vec3, mat4_rotate};
 use crate::core::scene3d::plane::{Plane, box_plane_intersect, segment_plane_intersect};
 use crate::core::scene3d::transform::Item3DTransform;
 use crate::render::gpu_scene3d::{
-    ImageInterpolation, PointMarker, Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh,
-    flat_normal,
+    ImageInterpolation, PLANE_OUTLINE_WIDTH_PX, PointMarker, Scene3dGeometry, Scene3dImageLayer,
+    Scene3dTexturedMesh, flat_normal,
 };
+use crate::render::scene3d_tree::SceneItem;
 
 /// silx's default plot symbol size in pixels (`_config.DEFAULT_PLOT_SYMBOL_SIZE`).
 pub const DEFAULT_SCATTER3D_SIZE: f32 = 6.0;
 
-/// The autoscale mode a colormapped 3D item uses to refresh its auto bounds on
-/// data change — silx's default `Colormap.MINMAX` (`Colormap._DEFAULT_MODE`).
-const DEFAULT_COLORMAP_AUTOSCALE_MODE: AutoscaleMode = AutoscaleMode::MinMax;
+/// Pick half-extent in pixels of a height-map vertex: silx `_HeightMap._pickFull`
+/// adds 1 px to its 0 threshold (`items/image.py:225`).
+const HEIGHT_MAP_PICK_PX: f32 = 1.0;
 
 /// Append `build`'s raw geometry through `transform` — the single owner of the
 /// bake-time transform application. silx applies the `DataItem3D` transform
@@ -96,6 +97,8 @@ pub struct Scatter3D {
     colormap: Colormap,
     marker: PointMarker,
     size: f32,
+    sizes: Option<Vec<f32>>,
+    size_scale: f32,
     transform: Item3DTransform,
 }
 
@@ -106,6 +109,36 @@ impl Default for Scatter3D {
 }
 
 impl Scatter3D {
+    /// Point x coordinates (silx `Scatter3D.getXData`).
+    pub fn x_data(&self) -> &[f32] {
+        &self.x
+    }
+
+    /// Point y coordinates (silx `getYData`).
+    pub fn y_data(&self) -> &[f32] {
+        &self.y
+    }
+
+    /// Point z coordinates (silx `getZData`).
+    pub fn z_data(&self) -> &[f32] {
+        &self.z
+    }
+
+    /// Point values (silx `getValueData`).
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// The marker shape (silx `getSymbol`).
+    pub fn marker(&self) -> PointMarker {
+        self.marker
+    }
+
+    /// The single marker size in pixels (silx `getSymbolSize`).
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
     /// An empty scatter with silx defaults: the gray colormap over `[0, 1]`,
     /// circle markers at [`DEFAULT_SCATTER3D_SIZE`].
     pub fn new() -> Self {
@@ -117,6 +150,8 @@ impl Scatter3D {
             colormap: Colormap::autoscale(ColormapName::Gray),
             marker: PointMarker::Circle,
             size: DEFAULT_SCATTER3D_SIZE,
+            sizes: None,
+            size_scale: 1.0,
             transform: Item3DTransform::default(),
         }
     }
@@ -171,17 +206,15 @@ impl Scatter3D {
     /// silx `_syncSceneColormap` pushing `getColormapRange(data)` on every data
     /// or colormap change. A no-op for a fully pinned colormap.
     fn resolve_colormap(&mut self) {
-        self.colormap = self
-            .colormap
-            .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &self.values);
+        self.colormap = self.colormap.resolve(&self.values);
     }
 
     /// Fit the colormap's value range to the current data with `mode` (silx's
     /// colormap autoscale over the value array), returning the new `(vmin, vmax)`.
     /// With no data the range falls back to the autoscale default, matching
     /// [`AutoscaleMode::range`].
-    pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.values);
+    pub fn autoscale_colormap(&mut self) -> (f64, f64) {
+        let (vmin, vmax) = self.colormap.autoscale_range(&self.values);
         self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
@@ -201,6 +234,43 @@ impl Scatter3D {
     /// to be non-negative.
     pub fn set_size(&mut self, size: f32) {
         self.size = size.max(0.0);
+        self.sizes = None;
+    }
+
+    /// Give every point its own marker size in pixels (silx `setSymbolSize`
+    /// with an array); a later [`set_size`](Self::set_size) goes back to one
+    /// size. Points past the end of `sizes` take the single size.
+    pub fn set_sizes(&mut self, sizes: &[f32]) {
+        self.sizes = Some(sizes.iter().map(|s| s.max(0.0)).collect());
+    }
+
+    /// The per-point sizes, if set (silx `getSymbolSize` on an array).
+    pub fn sizes(&self) -> Option<&[f32]> {
+        self.sizes.as_deref()
+    }
+
+    /// Multiplier applied to every drawn marker size (silx
+    /// `SymbolMixIn.setSymbolSizeScaleFactor`), default 1.
+    pub fn set_size_scale_factor(&mut self, factor: f32) {
+        self.size_scale = factor;
+    }
+
+    /// The marker size scale factor.
+    pub fn size_scale_factor(&self) -> f32 {
+        self.size_scale
+    }
+
+    /// Marker and drawn size of point `i`: silx `_getSceneSymbol` size times
+    /// the scale factor.
+    fn symbol_at(&self, i: usize) -> (PointMarker, f32) {
+        let size = self
+            .sizes
+            .as_ref()
+            .and_then(|s| s.get(i))
+            .copied()
+            .unwrap_or(self.size);
+        let (marker, size) = self.marker.scene_symbol(size);
+        (marker, size * self.size_scale)
     }
 
     /// Builder form of [`set_size`](Self::set_size).
@@ -252,11 +322,12 @@ impl Scatter3D {
         append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
             for i in 0..self.len() {
                 let [r, gr, b, a] = self.colormap.color_at(self.values[i]);
+                let (marker, size) = self.symbol_at(i);
                 g.add_point(
                     [self.x[i], self.y[i], self.z[i]],
                     Color32::from_rgba_unmultiplied(r, gr, b, a),
-                    self.size,
-                    self.marker,
+                    size,
+                    marker,
                 );
             }
         });
@@ -305,6 +376,8 @@ pub struct Scatter2D {
     colormap: Colormap,
     marker: PointMarker,
     size: f32,
+    sizes: Option<Vec<f32>>,
+    size_scale: f32,
     line_width: f32,
     height_map: bool,
     visualization: Scatter2DVisualization,
@@ -318,6 +391,31 @@ impl Default for Scatter2D {
 }
 
 impl Scatter2D {
+    /// Point x coordinates (silx `Scatter2D.getXData`).
+    pub fn x_data(&self) -> &[f64] {
+        &self.x
+    }
+
+    /// Point y coordinates (silx `getYData`).
+    pub fn y_data(&self) -> &[f64] {
+        &self.y
+    }
+
+    /// Point values (silx `getValueData`).
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// The marker shape (silx `getSymbol`).
+    pub fn marker(&self) -> PointMarker {
+        self.marker
+    }
+
+    /// The single marker size in pixels (silx `getSymbolSize`).
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
     /// An empty scatter with silx defaults: the gray colormap over `[0, 1]`,
     /// circle markers at [`DEFAULT_SCATTER3D_SIZE`], POINTS visualization, flat
     /// (not height-map).
@@ -329,6 +427,8 @@ impl Scatter2D {
             colormap: Colormap::autoscale(ColormapName::Gray),
             marker: PointMarker::Circle,
             size: DEFAULT_SCATTER3D_SIZE,
+            sizes: None,
+            size_scale: 1.0,
             line_width: DEFAULT_SCATTER2D_LINE_WIDTH,
             height_map: false,
             visualization: Scatter2DVisualization::Points,
@@ -384,15 +484,13 @@ impl Scatter2D {
     /// Refresh the colormap's autoscale bounds from the current values (silx
     /// `_syncSceneColormap`); a no-op for a pinned colormap.
     fn resolve_colormap(&mut self) {
-        self.colormap = self
-            .colormap
-            .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &self.values);
+        self.colormap = self.colormap.resolve(&self.values);
     }
 
     /// Fit the colormap's value range to the current data with `mode`, returning
     /// the new `(vmin, vmax)` (as [`Scatter3D::autoscale_colormap`]).
-    pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.values);
+    pub fn autoscale_colormap(&mut self) -> (f64, f64) {
+        let (vmin, vmax) = self.colormap.autoscale_range(&self.values);
         self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
@@ -445,6 +543,43 @@ impl Scatter2D {
     /// (silx `SymbolMixIn.setSymbolSize`), clamped to be non-negative.
     pub fn set_size(&mut self, size: f32) {
         self.size = size.max(0.0);
+        self.sizes = None;
+    }
+
+    /// Give every point its own marker size in pixels (silx `setSymbolSize`
+    /// with an array); a later [`set_size`](Self::set_size) goes back to one
+    /// size. Points past the end of `sizes` take the single size.
+    pub fn set_sizes(&mut self, sizes: &[f32]) {
+        self.sizes = Some(sizes.iter().map(|s| s.max(0.0)).collect());
+    }
+
+    /// The per-point sizes, if set (silx `getSymbolSize` on an array).
+    pub fn sizes(&self) -> Option<&[f32]> {
+        self.sizes.as_deref()
+    }
+
+    /// Multiplier applied to every drawn marker size (silx
+    /// `SymbolMixIn.setSymbolSizeScaleFactor`), default 1.
+    pub fn set_size_scale_factor(&mut self, factor: f32) {
+        self.size_scale = factor;
+    }
+
+    /// The marker size scale factor.
+    pub fn size_scale_factor(&self) -> f32 {
+        self.size_scale
+    }
+
+    /// Marker and drawn size of point `i`: silx `_getSceneSymbol` size times
+    /// the scale factor.
+    fn symbol_at(&self, i: usize) -> (PointMarker, f32) {
+        let size = self
+            .sizes
+            .as_ref()
+            .and_then(|s| s.get(i))
+            .copied()
+            .unwrap_or(self.size);
+        let (marker, size) = self.marker.scene_symbol(size);
+        (marker, size * self.size_scale)
     }
 
     /// Builder form of [`set_size`](Self::set_size).
@@ -538,11 +673,12 @@ impl Scatter2D {
             Scatter2DVisualization::Points => {
                 for i in 0..self.len() {
                     let [r, g, b, a] = self.colormap.color_at(self.values[i]);
+                    let (marker, size) = self.symbol_at(i);
                     geometry.add_point(
                         self.position(i),
                         Color32::from_rgba_unmultiplied(r, g, b, a),
-                        self.size,
-                        self.marker,
+                        size,
+                        marker,
                     );
                 }
             }
@@ -557,11 +693,12 @@ impl Scatter2D {
                     }
                 }
                 for (a, b) in edges {
-                    geometry.add_line_gradient(
+                    geometry.add_wide_line_gradient(
                         self.position(a),
                         self.position(b),
                         self.color_rgba(a),
                         self.color_rgba(b),
+                        self.line_width,
                     );
                 }
                 // silx picks LINES mode at the data points (5 px square), not
@@ -581,7 +718,7 @@ impl Scatter2D {
                         self.color_rgba(i2),
                     ];
                     let normal = flat_normal(p[0], p[1], p[2]);
-                    geometry.add_mesh_triangle_rgba(p, rgba, [normal; 3]);
+                    geometry.add_mesh_triangle_rgba_indexed(p, rgba, [normal; 3], [i0, i1, i2]);
                 }
             }
         }
@@ -709,6 +846,26 @@ impl Default for Mesh3D {
 }
 
 impl Mesh3D {
+    /// Vertex positions (silx `Mesh.getPositionData`).
+    pub fn position_data(&self) -> &[[f32; 3]] {
+        &self.positions
+    }
+
+    /// Vertex colours (silx `getColorData`).
+    pub fn color_data(&self) -> &MeshColor {
+        &self.colors
+    }
+
+    /// Vertex normals, if any (silx `getNormalData`).
+    pub fn normal_data(&self) -> Option<&[[f32; 3]]> {
+        self.normals.as_deref()
+    }
+
+    /// Vertex indices, if any (silx `getIndices`).
+    pub fn indices(&self) -> Option<&[u32]> {
+        self.indices.as_deref()
+    }
+
     /// An empty mesh (white, `Triangles` mode).
     pub fn new() -> Self {
         Self {
@@ -781,9 +938,13 @@ impl Mesh3D {
 
     /// Axis-aligned scene bounds `(min, max)` through the item's transform
     /// (silx `DataItem3D` bounds, `transformed=True`), or `None` when empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        positions_bounds(&self.positions)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform
-            .transform_bounds(positions_bounds(&self.positions))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append this mesh's triangles to `geometry` for upload via
@@ -844,6 +1005,26 @@ impl Default for ColormapMesh3D {
 }
 
 impl ColormapMesh3D {
+    /// Vertex positions (silx `ColormapMesh.getPositionData`).
+    pub fn position_data(&self) -> &[[f32; 3]] {
+        &self.positions
+    }
+
+    /// Vertex values (silx `getValueData`).
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// Vertex normals, if any (silx `getNormalData`).
+    pub fn normal_data(&self) -> Option<&[[f32; 3]]> {
+        self.normals.as_deref()
+    }
+
+    /// Vertex indices, if any (silx `getIndices`).
+    pub fn indices(&self) -> Option<&[u32]> {
+        self.indices.as_deref()
+    }
+
     /// An empty colormap mesh with silx defaults: the gray colormap over
     /// `[0, 1]`, `Triangles` mode.
     pub fn new() -> Self {
@@ -926,15 +1107,13 @@ impl ColormapMesh3D {
     /// Refresh the colormap's autoscale bounds from the current values (silx
     /// `_syncSceneColormap`); a no-op for a pinned colormap.
     fn resolve_colormap(&mut self) {
-        self.colormap = self
-            .colormap
-            .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &self.values);
+        self.colormap = self.colormap.resolve(&self.values);
     }
 
     /// Fit the colormap's value range to the current data with `mode`, returning
     /// the new `(vmin, vmax)` (as [`Scatter3D::autoscale_colormap`]).
-    pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.values);
+    pub fn autoscale_colormap(&mut self) -> (f64, f64) {
+        let (vmin, vmax) = self.colormap.autoscale_range(&self.values);
         self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
@@ -956,9 +1135,13 @@ impl ColormapMesh3D {
 
     /// Axis-aligned scene bounds `(min, max)` through the item's transform
     /// (silx `DataItem3D` bounds, `transformed=True`), or `None` when empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        positions_bounds(&self.positions)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform
-            .transform_bounds(positions_bounds(&self.positions))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append this mesh's triangles (coloured through the colormap) to `geometry`.
@@ -1217,6 +1400,10 @@ impl Box3D {
         self.mesh.bounds()
     }
 
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.mesh.raw_bounds()
+    }
+
     /// Append the box triangles to `geometry`.
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
         self.mesh.append_to(geometry);
@@ -1336,6 +1523,10 @@ impl Cylinder3D {
         self.mesh.bounds()
     }
 
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.mesh.raw_bounds()
+    }
+
     /// Append the cylinder triangles to `geometry`.
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
         self.mesh.append_to(geometry);
@@ -1452,6 +1643,10 @@ impl Hexagon3D {
         self.mesh.bounds()
     }
 
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.mesh.raw_bounds()
+    }
+
     /// Append the prism triangles to `geometry`.
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
         self.mesh.append_to(geometry);
@@ -1528,6 +1723,26 @@ impl Default for ImageData3D {
 }
 
 impl ImageData3D {
+    /// The pixel values, row-major (silx `ImageData.getData`).
+    pub fn data(&self) -> &[f64] {
+        &self.data
+    }
+
+    /// World position of the image's first pixel corner.
+    pub fn origin(&self) -> [f32; 3] {
+        self.origin
+    }
+
+    /// World size of one pixel along x and y.
+    pub fn scale(&self) -> [f32; 2] {
+        self.scale
+    }
+
+    /// The sampling mode (silx `getInterpolation`).
+    pub fn interpolation(&self) -> ImageInterpolation {
+        self.interpolation
+    }
+
     /// An empty image with silx defaults: gray over `[0, 1]`, origin `(0,0,0)`,
     /// unit pixel scale, nearest sampling.
     pub fn new() -> Self {
@@ -1588,15 +1803,13 @@ impl ImageData3D {
     /// Refresh the colormap's autoscale bounds from the current data (silx
     /// `_syncSceneColormap`); a no-op for a pinned colormap.
     fn resolve_colormap(&mut self) {
-        self.colormap = self
-            .colormap
-            .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &self.data);
+        self.colormap = self.colormap.resolve(&self.data);
     }
 
     /// Fit the colormap's value range to the current data with `mode`, returning
     /// the new `(vmin, vmax)`.
-    pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.data);
+    pub fn autoscale_colormap(&mut self) -> (f64, f64) {
+        let (vmin, vmax) = self.colormap.autoscale_range(&self.data);
         self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
     }
@@ -1647,13 +1860,13 @@ impl ImageData3D {
     /// World bounds `(min, max)` of the image quad through the item's
     /// transform (silx `DataItem3D` bounds, `transformed=True`), or `None`
     /// when empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        image_bounds(self.width, self.height, self.origin, self.scale)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform.transform_bounds(image_bounds(
-            self.width,
-            self.height,
-            self.origin,
-            self.scale,
-        ))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append this image as a colormapped layer to `geometry`.
@@ -1758,6 +1971,11 @@ impl ImageRgba3D {
         self
     }
 
+    /// The texture filtering (silx `getInterpolation`).
+    pub fn interpolation(&self) -> ImageInterpolation {
+        self.interpolation
+    }
+
     /// Set the texture filtering.
     pub fn set_interpolation(&mut self, interpolation: ImageInterpolation) {
         self.interpolation = interpolation;
@@ -1767,6 +1985,11 @@ impl ImageRgba3D {
     pub fn with_interpolation(mut self, interpolation: ImageInterpolation) -> Self {
         self.interpolation = interpolation;
         self
+    }
+
+    /// The pixel at `(row, col)` (silx `_Image._pickFull` data).
+    pub fn pixel(&self, row: usize, col: usize) -> Option<Color32> {
+        (col < self.width && row < self.height).then(|| self.pixels[row * self.width + col])
     }
 
     /// Image dimensions `(width, height)` in pixels.
@@ -1782,13 +2005,13 @@ impl ImageRgba3D {
     /// World bounds `(min, max)` of the image quad through the item's
     /// transform (silx `DataItem3D` bounds, `transformed=True`), or `None`
     /// when empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        image_bounds(self.width, self.height, self.origin, self.scale)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform.transform_bounds(image_bounds(
-            self.width,
-            self.height,
-            self.origin,
-            self.scale,
-        ))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append this image as an RGBA layer to `geometry`.
@@ -1871,6 +2094,16 @@ impl Default for HeightMapData {
 }
 
 impl HeightMapData {
+    /// The height grid, row-major (silx `HeightMapData.getData`).
+    pub fn height_data(&self) -> &[f32] {
+        &self.heights
+    }
+
+    /// The value grid driving the colormap, row-major.
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
     /// An empty height map with gray over `[0, 1]`.
     pub fn new() -> Self {
         Self {
@@ -1939,9 +2172,7 @@ impl HeightMapData {
     /// Refresh the colormap's autoscale bounds from the current colormapped data
     /// (silx `_syncSceneColormap`); a no-op for a pinned colormap.
     fn resolve_colormap(&mut self) {
-        self.colormap = self
-            .colormap
-            .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &self.values);
+        self.colormap = self.colormap.resolve(&self.values);
     }
 
     /// Read-only access to the colormap.
@@ -1955,10 +2186,21 @@ impl HeightMapData {
     }
 
     /// Fit the colormap's value range to the colormapped data with `mode`.
-    pub fn autoscale_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
-        let (vmin, vmax) = self.colormap.autoscale_range(mode, &self.values);
+    pub fn autoscale_colormap(&mut self) -> (f64, f64) {
+        let (vmin, vmax) = self.colormap.autoscale_range(&self.values);
         self.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
+    }
+
+    /// The colormapped value drawn at height-field pixel `(row, col)`, after
+    /// the nearest-neighbour resample onto the height grid.
+    pub fn value_at_pixel(&self, row: usize, col: usize) -> Option<f64> {
+        if col >= self.h_width || row >= self.h_height || self.values.is_empty() {
+            return None;
+        }
+        let vr = nearest_src_index(row, self.h_height, self.v_height);
+        let vc = nearest_src_index(col, self.h_width, self.v_width);
+        self.values.get(vr * self.v_width + vc).copied()
     }
 
     /// Height-field dimensions `(width, height)`.
@@ -1975,12 +2217,13 @@ impl HeightMapData {
     /// item's transform (silx `DataItem3D` bounds, `transformed=True`), or
     /// `None` when the height field is empty (independent of whether colour
     /// data is set).
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        height_grid_bounds(&self.heights, self.h_width, self.h_height)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform.transform_bounds(height_grid_bounds(
-            &self.heights,
-            self.h_width,
-            self.h_height,
-        ))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append the height field as colormapped square points to `geometry`.
@@ -1996,11 +2239,12 @@ impl HeightMapData {
                     let vc = nearest_src_index(col, self.h_width, self.v_width);
                     let z = self.heights[row * self.h_width + col];
                     let [r, gr, b, a] = self.colormap.color_at(self.values[vr * self.v_width + vc]);
-                    g.add_point(
+                    g.add_point_picked(
                         [col as f32, row as f32, z],
                         Color32::from_rgba_unmultiplied(r, gr, b, a),
                         1.0,
                         PointMarker::Square,
+                        HEIGHT_MAP_PICK_PX,
                     );
                 }
             }
@@ -2083,6 +2327,17 @@ impl HeightMapRGBA {
         self
     }
 
+    /// The colour drawn at height-field pixel `(row, col)`, after the
+    /// nearest-neighbour resample onto the height grid.
+    pub fn color_at_pixel(&self, row: usize, col: usize) -> Option<Color32> {
+        if col >= self.h_width || row >= self.h_height || self.colors.is_empty() {
+            return None;
+        }
+        let cr = nearest_src_index(row, self.h_height, self.c_height);
+        let cc = nearest_src_index(col, self.h_width, self.c_width);
+        self.colors.get(cr * self.c_width + cc).copied()
+    }
+
     /// Height-field dimensions `(width, height)`.
     pub fn dimensions(&self) -> (usize, usize) {
         (self.h_width, self.h_height)
@@ -2096,12 +2351,13 @@ impl HeightMapRGBA {
     /// World bounds `(min, max)` of the height-field point grid through the
     /// item's transform (silx `DataItem3D` bounds, `transformed=True`), or
     /// `None` when the height field is empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        height_grid_bounds(&self.heights, self.h_width, self.h_height)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform.transform_bounds(height_grid_bounds(
-            &self.heights,
-            self.h_width,
-            self.h_height,
-        ))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append the height field as RGBA square points to `geometry`.
@@ -2117,7 +2373,13 @@ impl HeightMapRGBA {
                     let cc = nearest_src_index(col, self.h_width, self.c_width);
                     let z = self.heights[row * self.h_width + col];
                     let color = self.colors[cr * self.c_width + cc];
-                    g.add_point([col as f32, row as f32, z], color, 1.0, PointMarker::Square);
+                    g.add_point_picked(
+                        [col as f32, row as f32, z],
+                        color,
+                        1.0,
+                        PointMarker::Square,
+                        HEIGHT_MAP_PICK_PX,
+                    );
                 }
             }
         });
@@ -2161,11 +2423,7 @@ pub struct Isosurface {
     level: f32,
     auto: Option<fn(&[f32]) -> f32>,
     color: Color32,
-    /// Whether the surface is emitted (silx `Item3D.setVisible`,
-    /// `items/core.py:183-231`; default `True`). Hiding a surface keeps its
-    /// level/colour while suppressing its geometry — the counterpart of the
-    /// sibling owned child [`CutPlane`]'s `visible` flag.
-    visible: bool,
+    transform: Item3DTransform,
 }
 
 impl Isosurface {
@@ -2175,7 +2433,7 @@ impl Isosurface {
             level,
             auto: None,
             color,
-            visible: true,
+            transform: Item3DTransform::default(),
         }
     }
 
@@ -2186,7 +2444,7 @@ impl Isosurface {
             level: f32::NAN,
             auto: Some(auto),
             color,
-            visible: true,
+            transform: Item3DTransform::default(),
         }
     }
 
@@ -2223,23 +2481,53 @@ impl Isosurface {
         self.color = color;
     }
 
-    /// Whether the surface is emitted (silx `Item3D.isVisible`, default `true`).
-    pub fn is_visible(&self) -> bool {
-        self.visible
-    }
-
-    /// Show or hide the surface (silx `Item3D.setVisible`): a hidden surface
-    /// keeps its level/colour but contributes no geometry.
-    pub fn set_visible(&mut self, visible: bool) {
-        self.visible = visible;
-    }
-
     /// Re-resolve an auto-level against `data` (called by the parent on data
     /// change). Fixed levels are left unchanged.
-    fn resolve(&mut self, data: &[f32]) {
+    pub fn resolve(&mut self, data: &[f32]) {
         if let Some(f) = self.auto {
             self.level = f(data);
         }
+    }
+}
+
+impl SceneItem for Isosurface {
+    fn is_data_item(&self) -> bool {
+        false
+    }
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
+        let Some(volume) = parent_volume(parent) else {
+            return;
+        };
+        append_solid_isosurface(geometry, volume, self);
+    }
+    fn parent_changed(&mut self, parent: &dyn SceneItem) {
+        if let Some(volume) = parent_volume(parent) {
+            self.resolve(&volume.data);
+        }
+    }
+    /// silx draws iso-surfaces from the highest level to the lowest
+    /// (`_updateIsosurfaces` sorts by `-level`).
+    fn draw_order(&self) -> f32 {
+        -self.level
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "Isosurface"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 
@@ -2275,7 +2563,9 @@ pub struct CutPlane {
     colormap: Colormap,
     interpolation: ImageInterpolation,
     resolution: usize,
-    visible: bool,
+    /// Required by [`SceneItem`]; a child is drawn through its parent's
+    /// transform stack, so this stays identity.
+    transform: Item3DTransform,
     /// Colour of the plane/box intersection contour (silx `PlaneInGroup` line
     /// colour, `primitives.py:1008` — default white `(1., 1., 1., 1.)`).
     stroke_color: Color32,
@@ -2298,7 +2588,7 @@ impl Default for CutPlane {
 
 impl CutPlane {
     /// A hidden cut plane with silx defaults: normal `(0, 1, 0)` through the
-    /// origin, the gray autoscale colormap, linear interpolation, and a visible
+    /// origin, the gray autoscale colormap, nearest interpolation, and a visible
     /// white contour stroke. The range autoscales to the volume when the owning
     /// [`ScalarField3D`] sets data (silx `ScalarFieldView` re-autoscales the
     /// cut-plane colormap on `_updateData`).
@@ -2306,9 +2596,9 @@ impl CutPlane {
         Self {
             plane: Plane::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
             colormap: Colormap::autoscale(ColormapName::Gray),
-            interpolation: ImageInterpolation::Linear,
+            interpolation: ImageInterpolation::Nearest,
             resolution: DEFAULT_CUT_PLANE_RESOLUTION,
-            visible: false,
+            transform: Item3DTransform::default(),
             stroke_color: Color32::WHITE,
             stroke_visible: true,
             display_values_below_min: true,
@@ -2375,16 +2665,6 @@ impl CutPlane {
     /// Set the grid resolution (clamped to ≥ 1).
     pub fn set_resolution(&mut self, resolution: usize) {
         self.resolution = resolution.max(1);
-    }
-
-    /// Whether the cut plane is drawn (silx `setVisible`).
-    pub fn is_visible(&self) -> bool {
-        self.visible
-    }
-
-    /// Show or hide the cut plane (silx `setVisible`).
-    pub fn set_visible(&mut self, visible: bool) {
-        self.visible = visible;
     }
 
     /// The colour of the plane's border stroke — the plane/box intersection
@@ -2578,6 +2858,60 @@ fn build_cut_plane_mesh(
     })
 }
 
+/// Re-range an autoscale cut-plane colormap to `data` (silx re-autoscales the
+/// cut plane on `_updateData`); a no-op for a pinned colormap or no data.
+fn resolve_cut_plane_colormap(cut_plane: &mut CutPlane, data: &[f32]) {
+    if data.is_empty() || !cut_plane.colormap.is_autoscale() {
+        return;
+    }
+    let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
+    cut_plane.colormap = cut_plane.colormap.resolve(&values);
+}
+
+/// The samples of a scalar volume, `(depth, height, width)` row-major with
+/// `width` contiguous, and their data range. The data of a [`ScalarField3D`]
+/// and the current projection of a [`ComplexField3D`].
+#[derive(Clone, Debug, Default)]
+struct Volume {
+    data: Vec<f32>,
+    depth: usize,
+    height: usize,
+    width: usize,
+    data_range: Option<(f32, f32, f32)>,
+}
+
+impl Volume {
+    /// Replace the samples; `false` (nothing changed) unless `data` holds
+    /// `depth * height * width` samples and every dimension is `>= 2` (silx
+    /// asserts `min(shape) >= 2`).
+    fn set(&mut self, data: &[f32], depth: usize, height: usize, width: usize) -> bool {
+        if depth < 2 || height < 2 || width < 2 || data.len() != depth * height * width {
+            return false;
+        }
+        self.data = data.to_vec();
+        self.depth = depth;
+        self.height = height;
+        self.width = width;
+        self.data_range = compute_data_range(&self.data);
+        true
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The raw volume box `(0,0,0)..(width,height,depth)` in the voxel frame.
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        if self.data.is_empty() {
+            return None;
+        }
+        Some((
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(self.width as f32, self.height as f32, self.depth as f32),
+        ))
+    }
+}
+
 /// A 3D scalar field on a regular grid, rendered as marching-cubes iso-surfaces.
 ///
 /// Port of silx `plot3d.items.volume.ScalarField3D`. Holds the `(depth, height,
@@ -2595,13 +2929,11 @@ fn build_cut_plane_mesh(
 /// the plane with `copy=False`).
 #[derive(Clone, Debug)]
 pub struct ScalarField3D {
-    data: Vec<f32>,
-    depth: usize,
-    height: usize,
-    width: usize,
-    data_range: Option<(f32, f32, f32)>,
-    isosurfaces: Vec<Isosurface>,
-    cut_plane: CutPlane,
+    /// silx `ScalarFieldView._selectedRange`: `((zmin, zmax), (ymin, ymax),
+    /// (xmin, xmax))` array indices of the selection box.
+    selected_range: Option<[[usize; 2]; 3]>,
+    selection_color: Color32,
+    volume: Volume,
     transform: Item3DTransform,
 }
 
@@ -2615,13 +2947,9 @@ impl ScalarField3D {
     /// An empty scalar field with no iso-surfaces and a hidden cut plane.
     pub fn new() -> Self {
         Self {
-            data: Vec::new(),
-            depth: 0,
-            height: 0,
-            width: 0,
-            data_range: None,
-            isosurfaces: Vec::new(),
-            cut_plane: CutPlane::new(),
+            selected_range: None,
+            selection_color: Color32::WHITE,
+            volume: Volume::default(),
             transform: Item3DTransform::default(),
         }
     }
@@ -2631,21 +2959,85 @@ impl ScalarField3D {
     /// `data.len() != depth*height*width` or any dimension is `< 2` (silx asserts
     /// `min(shape) >= 2`). Setting data re-resolves every auto-level iso-surface.
     pub fn set_data(&mut self, data: &[f32], depth: usize, height: usize, width: usize) -> bool {
-        if depth < 2 || height < 2 || width < 2 || data.len() != depth * height * width {
+        if !self.volume.set(data, depth, height, width) {
             return false;
         }
-        self.data = data.to_vec();
-        self.depth = depth;
-        self.height = height;
-        self.width = width;
-        self.data_range = compute_data_range(&self.data);
-        let data = std::mem::take(&mut self.data);
-        for iso in &mut self.isosurfaces {
-            iso.resolve(&data);
+        // silx re-applies the previous selection so it is clipped to the new
+        // array range.
+        if let Some([z, y, x]) = self.selected_range {
+            self.set_selected_region(
+                Some((z[0] as i64, z[1] as i64)),
+                Some((y[0] as i64, y[1] as i64)),
+                Some((x[0] as i64, x[1] as i64)),
+            );
         }
-        self.data = data;
-        self.resolve_cut_plane_colormap();
         true
+    }
+
+    /// Remove the field data (silx `setData(None)`): no samples, no data
+    /// range, no bounds. Iso-surfaces and the cut plane keep their settings.
+    pub fn clear_data(&mut self) {
+        self.volume.clear();
+        self.selected_range = None;
+    }
+
+    /// Set the selected region as array-index ranges `(min, max)` per axis,
+    /// clipped to the data shape with `min <= max` (silx
+    /// `ScalarFieldView.setSelectedRegion`, `ScalarFieldView.py:1416-1470`).
+    /// A `None` range takes the whole axis; all three `None` clears the
+    /// selection. Without data a selection cannot be built (silx raises), so
+    /// nothing changes. Returns whether the selection changed.
+    pub fn set_selected_region(
+        &mut self,
+        z: Option<(i64, i64)>,
+        y: Option<(i64, i64)>,
+        x: Option<(i64, i64)>,
+    ) -> bool {
+        let new = if z.is_none() && y.is_none() && x.is_none() {
+            None
+        } else if self.volume.data.is_empty() {
+            return false;
+        } else {
+            let clip = |r: Option<(i64, i64)>, n: usize| {
+                let (a, b) = r.unwrap_or((0, n as i64));
+                [
+                    a.min(b).max(0) as usize,
+                    (a.max(b).min(n as i64)).max(0) as usize,
+                ]
+            };
+            Some([
+                clip(z, self.volume.depth),
+                clip(y, self.volume.height),
+                clip(x, self.volume.width),
+            ])
+        };
+        let changed = new != self.selected_range;
+        self.selected_range = new;
+        changed
+    }
+
+    /// The selected region (silx `getSelectedRegion`), or `None`.
+    pub fn selected_region(&self) -> Option<SelectedRegion> {
+        let range = self.selected_range?;
+        // silx transforms the box with the data group's transforms, which
+        // exclude the view's outer scale.
+        let mut group = self.transform;
+        group.set_outer_scale(1.0, 1.0, 1.0);
+        let lo = Vec3::new(range[2][0] as f32, range[1][0] as f32, range[0][0] as f32);
+        let hi = Vec3::new(range[2][1] as f32, range[1][1] as f32, range[0][1] as f32);
+        let (blo, bhi) = group.transform_bounds(Some((lo, hi)))?;
+        Some(SelectedRegion {
+            array_range: range,
+            data_range: [[blo.x, bhi.x], [blo.y, bhi.y], [blo.z, bhi.z]],
+            translation: self.transform.translation(),
+            scale: self.transform.scale(),
+        })
+    }
+
+    /// Colour of the selection box outline (silx `_selectionBox.strokeColor`,
+    /// the view's foreground colour).
+    pub fn set_selection_color(&mut self, color: Color32) {
+        self.selection_color = color;
     }
 
     /// Builder form of [`set_data`](Self::set_data); inconsistent data leaves the
@@ -2657,129 +3049,30 @@ impl ScalarField3D {
 
     /// Field dimensions `(depth, height, width)`.
     pub fn dimensions(&self) -> (usize, usize, usize) {
-        (self.depth, self.height, self.width)
+        (self.volume.depth, self.volume.height, self.volume.width)
     }
 
     /// Read-only access to the field samples (`zyx`, `width` contiguous).
     pub fn data(&self) -> &[f32] {
-        &self.data
+        &self.volume.data
     }
 
     /// The data range as `(min, min_positive, max)` over finite samples, or
     /// `None` when empty / all non-finite (silx `getDataRange`; `min_positive` is
     /// NaN when no sample is positive).
     pub fn data_range(&self) -> Option<(f32, f32, f32)> {
-        self.data_range
+        self.volume.data_range
     }
 
     /// True when no field data is set.
     pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
-    }
-
-    /// Add a fixed-level iso-surface, returning its index (silx `addIsosurface`).
-    pub fn add_isosurface(&mut self, level: f32, color: Color32) -> usize {
-        self.isosurfaces.push(Isosurface::new(level, color));
-        self.isosurfaces.len() - 1
-    }
-
-    /// Add an auto-level iso-surface (silx `addIsosurface` with a callable),
-    /// resolving the level against the current data immediately. Returns its
-    /// index.
-    pub fn add_auto_isosurface(&mut self, auto: fn(&[f32]) -> f32, color: Color32) -> usize {
-        let mut iso = Isosurface::new_auto(auto, color);
-        if !self.data.is_empty() {
-            iso.resolve(&self.data);
-        }
-        self.isosurfaces.push(iso);
-        self.isosurfaces.len() - 1
-    }
-
-    /// All iso-surfaces, in insertion order.
-    pub fn isosurfaces(&self) -> &[Isosurface] {
-        &self.isosurfaces
-    }
-
-    /// Mutable access to one iso-surface (e.g. to change its level or colour).
-    pub fn isosurface_mut(&mut self, index: usize) -> Option<&mut Isosurface> {
-        self.isosurfaces.get_mut(index)
-    }
-
-    /// Remove the iso-surface at `index` (silx `removeIsosurface`); out-of-range
-    /// is a no-op returning `false`.
-    pub fn remove_isosurface(&mut self, index: usize) -> bool {
-        if index < self.isosurfaces.len() {
-            self.isosurfaces.remove(index);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Remove all iso-surfaces (silx `clearIsosurfaces`).
-    pub fn clear_isosurfaces(&mut self) {
-        self.isosurfaces.clear();
-    }
-
-    /// Read-only access to the cut plane (silx `getCutPlanes()[0]`).
-    pub fn cut_plane(&self) -> &CutPlane {
-        &self.cut_plane
-    }
-
-    /// Mutable access to the cut plane — set its position/normal, colormap,
-    /// interpolation, resolution, or visibility.
-    pub fn cut_plane_mut(&mut self) -> &mut CutPlane {
-        &mut self.cut_plane
-    }
-
-    /// Set the cut plane's colormap and resolve its autoscale bounds against the
-    /// field (silx `ScalarFieldView.setColormap` → `_syncSceneColormap`). Prefer
-    /// this over `cut_plane_mut().set_colormap`, which cannot see the volume and
-    /// so leaves an autoscale colormap at its placeholder range.
-    pub fn set_cut_plane_colormap(&mut self, colormap: Colormap) {
-        self.cut_plane.colormap = colormap;
-        self.resolve_cut_plane_colormap();
-    }
-
-    /// Refresh only the cut plane colormap's autoscale bounds from the volume
-    /// (silx re-autoscales the cut plane on `_updateData`); a no-op for a pinned
-    /// colormap or an empty field.
-    fn resolve_cut_plane_colormap(&mut self) {
-        if self.data.is_empty() || !self.cut_plane.colormap.is_autoscale() {
-            return;
-        }
-        let values: Vec<f64> = self.data.iter().map(|&v| v as f64).collect();
-        self.cut_plane.colormap = self
-            .cut_plane
-            .colormap
-            .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &values);
-    }
-
-    /// Fit the cut plane's colormap range to the field with `mode` (silx
-    /// autoscales the cut-plane colormap over the volume data), returning the new
-    /// `(vmin, vmax)`. A no-op leaving the range unchanged when the field is
-    /// empty.
-    pub fn autoscale_cut_plane_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
-        if self.data.is_empty() {
-            let cm = &self.cut_plane.colormap;
-            return (cm.vmin, cm.vmax);
-        }
-        let values: Vec<f64> = self.data.iter().map(|&v| v as f64).collect();
-        let (vmin, vmax) = self.cut_plane.colormap.autoscale_range(mode, &values);
-        self.cut_plane.colormap.set_vrange(vmin, vmax);
-        (vmin, vmax)
+        self.volume.data.is_empty()
     }
 
     /// The raw volume box `(0,0,0)..(width,height,depth)` in the object (voxel)
     /// frame, or `None` when no data is set.
-    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
-        if self.data.is_empty() {
-            return None;
-        }
-        Some((
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(self.width as f32, self.height as f32, self.depth as f32),
-        ))
+    pub(crate) fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.volume.raw_bounds()
     }
 
     /// The volume bounding box through the item's transform (silx
@@ -2793,7 +3086,7 @@ impl ScalarField3D {
     /// path, else through the inverse of the composed item transform. `None`
     /// when the composed matrix is singular (e.g. a zero scale) — nothing is
     /// pickable then.
-    fn scene_to_object(&self, p: Vec3) -> Option<Vec3> {
+    pub(crate) fn scene_to_object(&self, p: Vec3) -> Option<Vec3> {
         if self.transform.is_identity() {
             return Some(p);
         }
@@ -2804,9 +3097,14 @@ impl ScalarField3D {
         Some(inv.transform_point(p, false))
     }
 
-    /// [`value_at`](Self::value_at) with `obj` already in the object (voxel)
-    /// frame — the single box test + sampler both pick paths share.
-    fn value_at_object(&self, obj: Vec3) -> Option<f32> {
+    /// The field value at `obj` in the object (voxel) frame, sampled with
+    /// `interpolation`; `None` outside the volume box. The single box test and
+    /// sampler the cut plane's raster and pick share.
+    pub(crate) fn value_at_object(
+        &self,
+        obj: Vec3,
+        interpolation: ImageInterpolation,
+    ) -> Option<f32> {
         let (min, max) = self.raw_bounds()?;
         if obj.x < min.x
             || obj.y < min.y
@@ -2818,58 +3116,41 @@ impl ScalarField3D {
             return None;
         }
         Some(sample_field_value(
-            &self.data,
-            self.depth,
-            self.height,
-            self.width,
+            &self.volume.data,
+            self.volume.depth,
+            self.volume.height,
+            self.volume.width,
             obj,
-            self.cut_plane.interpolation(),
+            interpolation,
         ))
     }
 
-    /// Sample the field value at scene position `world` (inverse-mapped through
-    /// the item transform into the voxel frame), or `None` when the field is
-    /// empty or the position lies outside the volume box. Uses the cut plane's
-    /// interpolation (nearest vs trilinear) so a picked value matches the slice
-    /// the user sees. The single field sampler (`sample_field_value`, the same
-    /// owner the cut-plane raster uses), with an explicit box test so a point
-    /// past the edge reads `None` rather than the clamped edge voxel.
-    pub fn value_at(&self, world: Vec3) -> Option<f32> {
-        self.value_at_object(self.scene_to_object(world)?)
+    /// The voxel value a cut-plane pick at scene position `world` reports: silx
+    /// `CutPlane._pickFull` returns `int(point)` per axis as the data index (floor
+    /// in the voxel frame, no interpolation) and rejects a negative coordinate or
+    /// an index past the extent. `None` when the field is empty.
+    pub fn cut_plane_value_at(&self, world: Vec3) -> Option<f32> {
+        let p = self.scene_to_object(world)?;
+        voxel_at(&self.volume.data, self.dimensions(), p, false)
     }
 
-    /// Intersect the picking `segment` (`(near, far)` in scene space) with the
-    /// cut plane, returning the scene position of the hit when the cut plane is
-    /// **visible** and the hit lies inside the volume box, else `None`. Port of
-    /// silx `items.volume.CutPlane._pickFull` (segment/plane intersection, then
-    /// a data-bounds test — silx converts the pick ray into each object's frame
-    /// first, so the segment is mapped through the inverse item transform and
-    /// the hit mapped back). Pair with [`value_at`](Self::value_at) for the
-    /// sampled value at the hit — the value the colormapped slice shows there.
-    pub fn pick_cut_plane(&self, segment: (Vec3, Vec3)) -> Option<Vec3> {
-        if !self.cut_plane.is_visible() || self.data.is_empty() {
-            return None;
-        }
-        let a = self.scene_to_object(segment.0)?;
-        let b = self.scene_to_object(segment.1)?;
-        let plane = self.cut_plane.plane();
-        let hit = segment_plane_intersect(a, b, plane.normal(), plane.point())
-            .into_iter()
-            .find(|&hit| self.value_at_object(hit).is_some())?;
-        Some(if self.transform.is_identity() {
-            hit
-        } else {
-            self.transform
-                .composed_matrix(self.raw_bounds())
-                .transform_point(hit, false)
-        })
+    /// The voxel value an iso-surface pick at scene position `world` reports:
+    /// silx `Isosurface._pickFull` returns `round(marching-cubes position)` as
+    /// the data index (numpy rounds half to even), and the picking result's data
+    /// is the volume at that index — no interpolation. Marching-cubes
+    /// coordinates are the scene's minus the `(0.5, 0.5, 0.5)` offset
+    /// (`ScalarField3D._isogroup`). `None` when the field is empty or the index
+    /// falls outside it.
+    pub fn isosurface_value_at(&self, world: Vec3) -> Option<f32> {
+        let p = self.scene_to_object(world)?;
+        voxel_at(&self.volume.data, self.dimensions(), p, true)
     }
 
     /// Append every iso-surface's triangles to `geometry`. Iso-surfaces are
     /// emitted from highest level to lowest (silx `_updateIsosurfaces` sorts by
     /// `-level`); a non-finite level or an empty surface is skipped.
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
-        if self.data.is_empty() {
+        if self.volume.data.is_empty() {
             return;
         }
         append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
@@ -2881,24 +3162,40 @@ impl ScalarField3D {
     /// iso-surface and cut-plane emission is factored into free helpers so
     /// [`ComplexField3D`] can reuse them with per-child mode projections.
     fn append_raw(&self, geometry: &mut Scene3dGeometry) {
-        append_solid_isosurfaces(
-            geometry,
-            &self.data,
-            self.depth,
-            self.height,
-            self.width,
-            &self.isosurfaces,
-        );
-        append_cut_plane(
-            geometry,
-            &self.data,
-            self.depth,
-            self.height,
-            self.width,
-            &self.cut_plane,
-            self.raw_bounds(),
-        );
+        if let Some([z, y, x]) = self.selected_range {
+            let lo = [x[0] as f32, y[0] as f32, z[0] as f32];
+            let hi = [x[1] as f32, y[1] as f32, z[1] as f32];
+            let corner = |i: usize| {
+                [
+                    if i & 1 == 0 { lo[0] } else { hi[0] },
+                    if i & 2 == 0 { lo[1] } else { hi[1] },
+                    if i & 4 == 0 { lo[2] } else { hi[2] },
+                ]
+            };
+            for i in 0..8usize {
+                for bit in [1usize, 2, 4] {
+                    if i & bit == 0 {
+                        geometry.add_line(corner(i), corner(i | bit), self.selection_color);
+                    }
+                }
+            }
+        }
     }
+}
+
+/// The selected region of a [`ScalarField3D`] (silx
+/// `ScalarFieldView.SelectedRegion`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectedRegion {
+    /// `((zmin, zmax), (ymin, ymax), (xmin, xmax))` array indices.
+    pub array_range: [[usize; 2]; 3],
+    /// `((xmin, xmax), (ymin, ymax), (zmin, zmax))` in data coordinates: the
+    /// bounding box of the selection under the data transform.
+    pub data_range: [[f32; 2]; 3],
+    /// Offset from array to data coordinates `(ox, oy, oz)`.
+    pub translation: Vec3,
+    /// Scale from array to data coordinates `(sx, sy, sz)`.
+    pub scale: Vec3,
 }
 
 /// Map a marching-cubes triangle to world-space vertex positions: each zyx voxel
@@ -2919,36 +3216,37 @@ fn iso_triangle_normals(normals: &[[f32; 3]], tri: &[u32]) -> [[f32; 3]; 3] {
     })
 }
 
-/// Emit solid iso-surfaces of a `(depth, height, width)` field to `geometry`,
-/// geometry sampled from `data`. Surfaces are drawn from highest level to lowest
-/// (silx `_updateIsosurfaces` sorts by `-level`); a non-finite level or an empty
-/// surface is skipped. Shared by [`ScalarField3D`] and [`ComplexField3D`] (silx
-/// extracts every surface from the parent-mode field).
-fn append_solid_isosurfaces(
-    geometry: &mut Scene3dGeometry,
-    data: &[f32],
-    depth: usize,
-    height: usize,
-    width: usize,
-    isosurfaces: &[Isosurface],
-) {
-    let mut order: Vec<usize> = (0..isosurfaces.len()).collect();
-    order.sort_by(|&a, &b| isosurfaces[b].level.total_cmp(&isosurfaces[a].level));
-    for i in order {
-        let iso = &isosurfaces[i];
-        if !iso.visible || !iso.level.is_finite() {
-            continue;
-        }
-        let Some((vertices, normals, indices)) =
-            marching_cubes_isosurface(data, depth, height, width, iso.level, true)
-        else {
-            continue;
-        };
-        for tri in indices.as_chunks::<3>().0 {
-            let p = iso_triangle_positions(&vertices, tri);
-            let n = iso_triangle_normals(&normals, tri);
-            geometry.add_mesh_triangle(p, iso.color, n);
-        }
+/// The scalar volume a [`ScalarField3D`] or [`ComplexField3D`] (its current
+/// mode's projection) hands to its iso-surface and cut-plane children.
+fn parent_volume(parent: &dyn SceneItem) -> Option<&Volume> {
+    let any = parent.as_any();
+    any.downcast_ref::<ScalarField3D>()
+        .map(|f| &f.volume)
+        .or_else(|| any.downcast_ref::<ComplexField3D>().map(|f| &f.volume))
+}
+
+/// Emit one solid iso-surface of `volume` (silx `Isosurface._updateScenePrimitive`):
+/// a lit mesh in the iso colour; a non-finite level or an empty surface emits
+/// nothing. The tree draws sibling surfaces from the highest level to the lowest
+/// (`SceneItem::draw_order`, silx `_updateIsosurfaces` sorts by `-level`).
+fn append_solid_isosurface(geometry: &mut Scene3dGeometry, volume: &Volume, iso: &Isosurface) {
+    if !iso.level.is_finite() {
+        return;
+    }
+    let Some((vertices, normals, indices)) = marching_cubes_isosurface(
+        &volume.data,
+        volume.depth,
+        volume.height,
+        volume.width,
+        iso.level,
+        true,
+    ) else {
+        return;
+    };
+    for tri in indices.as_chunks::<3>().0 {
+        let p = iso_triangle_positions(&vertices, tri);
+        let n = iso_triangle_normals(&normals, tri);
+        geometry.add_mesh_triangle(p, iso.color, n);
     }
 }
 
@@ -2966,7 +3264,7 @@ fn append_colormapped_isosurface(
     iso: &ComplexIsosurface,
 ) {
     let level = iso.level();
-    if !iso.is_visible() || !level.is_finite() {
+    if !level.is_finite() {
         return;
     }
     let (depth, height, width) = dims;
@@ -3015,16 +3313,13 @@ fn append_cut_plane(
     cut_plane: &CutPlane,
     raw_bounds: Option<(Vec3, Vec3)>,
 ) {
-    if !cut_plane.visible {
-        return;
-    }
     if let Some(mesh) = build_cut_plane_mesh(data, depth, height, width, cut_plane) {
         geometry.add_textured_mesh(mesh);
     }
     // Border stroke: the plane/box intersection contour as a closed line loop
     // (silx PlaneInGroup.contourVertices, primitives.py:1082-1101
     // `boxPlaneIntersect` over the parent data bounds → `Lines(mode="loop")`).
-    // Drawn 1px like the rest of the line chrome; the contour is built in the
+    // Drawn 2px (`PlaneInGroup._width`); the contour is built in the
     // voxel frame like the slice itself.
     if cut_plane.stroke_visible
         && let Some(bounds) = raw_bounds
@@ -3034,13 +3329,158 @@ fn append_cut_plane(
         if contour.len() >= 3 {
             for (i, &a) in contour.iter().enumerate() {
                 let b = contour[(i + 1) % contour.len()];
-                geometry.add_line(a.to_array(), b.to_array(), cut_plane.stroke_color);
+                geometry.add_wide_line(
+                    a.to_array(),
+                    b.to_array(),
+                    cut_plane.stroke_color,
+                    PLANE_OUTLINE_WIDTH_PX,
+                );
             }
         }
     }
 }
 
 impl_item3d_transform!(ScalarField3D);
+
+/// The cut plane reads its data from the [`ScalarField3D`] it is a child of
+/// (silx wires it with `copy=False`), so every operation that needs the volume
+/// takes the parent.
+impl CutPlane {
+    /// Orient the plane along `normal` and move it to the volume centre (silx
+    /// `PlaneOrientationItem`: `setNormal` then `moveToCenter`). The point is
+    /// in the voxel frame, like [`CutPlane::set_point`].
+    pub fn set_orientation(&mut self, field: &ScalarField3D, normal: Vec3) {
+        self.set_normal(normal);
+        if let Some((lo, hi)) = field.raw_bounds() {
+            self.set_point((lo + hi) * 0.5);
+        }
+    }
+
+    /// Clip the plane's point into the volume's bounding box (silx
+    /// `CutPlane._keepPlaneInBBox`, run on data and transform changes). The box
+    /// is the transformed data bounds, so the clip happens in scene space.
+    pub fn keep_in_bbox(&mut self, field: &ScalarField3D) {
+        let (Some((lo, hi)), Some(raw)) = (field.bounds(), field.raw_bounds()) else {
+            return;
+        };
+        let matrix = field.transform.composed_matrix(Some(raw));
+        let Some(inverse) = matrix.inverse() else {
+            return;
+        };
+        let p = matrix.transform_point(self.plane.point(), false);
+        let clipped = Vec3::new(
+            p.x.clamp(lo.x, hi.x),
+            p.y.clamp(lo.y, hi.y),
+            p.z.clamp(lo.z, hi.z),
+        );
+        if clipped != p {
+            self.set_point(inverse.transform_point(clipped, false));
+        }
+    }
+
+    /// Set the colormap and resolve its autoscale bounds against `field` (silx
+    /// `ScalarFieldView.setColormap` → `_syncSceneColormap`). Prefer this over
+    /// [`set_colormap`](Self::set_colormap), which cannot see the volume and so
+    /// leaves an autoscale colormap at its placeholder range.
+    pub fn set_colormap_for(&mut self, field: &ScalarField3D, colormap: Colormap) {
+        self.colormap = colormap;
+        resolve_cut_plane_colormap(self, &field.volume.data);
+    }
+
+    /// Fit the colormap range to `field` (silx autoscales the
+    /// cut-plane colormap over the volume data), returning the new `(vmin,
+    /// vmax)`; the range is left unchanged when the field is empty.
+    pub fn autoscale_colormap(&mut self, field: &ScalarField3D) -> (f64, f64) {
+        if field.volume.data.is_empty() {
+            return (self.colormap.vmin, self.colormap.vmax);
+        }
+        let values: Vec<f64> = field.volume.data.iter().map(|&v| f64::from(v)).collect();
+        let (vmin, vmax) = self.colormap.autoscale_range(&values);
+        self.colormap.set_vrange(vmin, vmax);
+        (vmin, vmax)
+    }
+
+    /// Sample `field` at scene position `world` (inverse-mapped through the
+    /// field's transform into the voxel frame) with this plane's interpolation,
+    /// so a picked value matches the slice the user sees; `None` when the field
+    /// is empty or the position lies outside the volume box.
+    pub fn value_at(&self, field: &ScalarField3D, world: Vec3) -> Option<f32> {
+        field.value_at_object(field.scene_to_object(world)?, self.interpolation)
+    }
+
+    /// Intersect the picking `segment` (`(near, far)` in scene space) with the
+    /// plane, returning the scene position of the hit when it lies inside the
+    /// volume box. Port of silx `items.volume.CutPlane._pickFull`: the pick ray
+    /// is mapped into the field's frame, intersected, and the hit mapped back.
+    pub fn pick(&self, field: &ScalarField3D, segment: (Vec3, Vec3)) -> Option<Vec3> {
+        if field.volume.data.is_empty() {
+            return None;
+        }
+        let a = field.scene_to_object(segment.0)?;
+        let b = field.scene_to_object(segment.1)?;
+        let hit = segment_plane_intersect(a, b, self.plane.normal(), self.plane.point())
+            .into_iter()
+            .find(|&hit| {
+                field
+                    .value_at_object(hit, ImageInterpolation::Nearest)
+                    .is_some()
+            })?;
+        Some(if field.transform.is_identity() {
+            hit
+        } else {
+            field
+                .transform
+                .composed_matrix(field.raw_bounds())
+                .transform_point(hit, false)
+        })
+    }
+}
+
+impl SceneItem for CutPlane {
+    fn is_data_item(&self) -> bool {
+        false
+    }
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
+        let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() else {
+            return;
+        };
+        let volume = &field.volume;
+        append_cut_plane(
+            geometry,
+            &volume.data,
+            volume.depth,
+            volume.height,
+            volume.width,
+            self,
+            field.raw_bounds(),
+        );
+    }
+    fn parent_changed(&mut self, parent: &dyn SceneItem) {
+        if let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() {
+            resolve_cut_plane_colormap(self, &field.volume.data);
+            self.keep_in_bbox(field);
+        }
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "CutPlane"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
 
 /// Compute `(min, min_positive, max)` over the finite samples (silx
 /// `ScalarField3D._computeRangeFromData` via `min_max(..., min_positive=True,
@@ -3145,16 +3585,6 @@ impl ComplexIsosurface {
         self.iso.is_auto_level()
     }
 
-    /// Whether the surface is emitted (silx `Item3D.isVisible`, default `true`).
-    pub fn is_visible(&self) -> bool {
-        self.iso.is_visible()
-    }
-
-    /// Show or hide the surface (silx `Item3D.setVisible`).
-    pub fn set_visible(&mut self, visible: bool) {
-        self.iso.set_visible(visible);
-    }
-
     /// The colour mode used to colour the surface.
     pub fn color_mode(&self) -> ComplexMode {
         self.color_mode
@@ -3200,9 +3630,179 @@ impl ComplexIsosurface {
     fn resolve(&mut self, geom_data: &[f32], color_data: &[f32]) {
         self.iso.resolve(geom_data);
         let values: Vec<f64> = color_data.iter().map(|&v| f64::from(v)).collect();
-        self.colormap = self
-            .colormap
-            .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &values);
+        self.colormap = self.colormap.resolve(&values);
+    }
+}
+
+impl SceneItem for ComplexIsosurface {
+    fn is_data_item(&self) -> bool {
+        false
+    }
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
+        let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() else {
+            return;
+        };
+        let Some(color_data) = field.projected_data(self.color_mode) else {
+            return;
+        };
+        append_colormapped_isosurface(
+            geometry,
+            &field.volume.data,
+            &color_data,
+            (field.depth, field.height, field.width),
+            self,
+        );
+    }
+    fn parent_changed(&mut self, parent: &dyn SceneItem) {
+        if let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() {
+            let color_data = field.projected_data(self.color_mode).unwrap_or_default();
+            self.resolve(&field.volume.data, &color_data);
+        }
+    }
+    fn draw_order(&self) -> f32 {
+        -self.level()
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.iso.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.iso.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "ComplexIsosurface"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// The sample of `data` (`zyx`, `width` contiguous) a pick at voxel-frame point
+/// `p` reports: silx `CutPlane._pickFull` floors each coordinate (`int(point)`),
+/// `Isosurface._pickFull` rounds half to even after the `0.5` marching-cubes
+/// offset. `None` for a negative coordinate or one past the extent.
+fn voxel_at(
+    data: &[f32],
+    (depth, height, width): (usize, usize, usize),
+    p: Vec3,
+    rounded: bool,
+) -> Option<f32> {
+    let index = |v: f32, n: usize| {
+        let i = if rounded {
+            (v - 0.5).round_ties_even()
+        } else {
+            v
+        };
+        (i >= 0.0 && (i as usize) < n).then_some(i as usize)
+    };
+    let (x, y, z) = (index(p.x, width)?, index(p.y, height)?, index(p.z, depth)?);
+    data.get((z * height + y) * width + x).copied()
+}
+
+/// The cut plane of a [`ComplexField3D`] (silx `ComplexCutPlane`, a
+/// `ComplexMixIn`): a [`CutPlane`] that may slice a different complex mode than
+/// its field, e.g. PHASE through an ABSOLUTE iso-surface. Hidden by default.
+#[derive(Clone, Debug, Default)]
+pub struct ComplexCutPlane {
+    cut: CutPlane,
+    /// `None` follows the field's mode.
+    mode: Option<ComplexMode>,
+}
+
+impl ComplexCutPlane {
+    /// A cut plane following the field's mode.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The plane's geometry, colormap and interpolation.
+    pub fn cut_plane(&self) -> &CutPlane {
+        &self.cut
+    }
+
+    /// Mutable access to the plane.
+    pub fn cut_plane_mut(&mut self) -> &mut CutPlane {
+        &mut self.cut
+    }
+
+    /// The plane's own complex mode (silx `ComplexCutPlane.getComplexMode`):
+    /// `None` follows the field's mode.
+    pub fn complex_mode(&self) -> Option<ComplexMode> {
+        self.mode
+    }
+
+    /// Give the plane its own complex mode (silx `setComplexMode`), or `None` to
+    /// follow the field. Only [`ComplexField3D::SUPPORTED_MODES`] are accepted;
+    /// an unsupported mode is ignored and `false` returned.
+    pub fn set_complex_mode(&mut self, mode: Option<ComplexMode>) -> bool {
+        if mode.is_some_and(|m| !ComplexField3D::SUPPORTED_MODES.contains(&m)) {
+            return false;
+        }
+        self.mode = mode;
+        true
+    }
+
+    /// The samples this plane slices: its own mode's projection, or the field's
+    /// current one (silx `_syncDataWithParent`: `getData(mode)` and
+    /// `getDataRange(mode)`).
+    fn data_of<'a>(&self, field: &'a ComplexField3D) -> std::borrow::Cow<'a, [f32]> {
+        match self.mode {
+            Some(m) if m != field.mode => {
+                std::borrow::Cow::Owned(field.projected_data(m).unwrap_or_default())
+            }
+            _ => std::borrow::Cow::Borrowed(&field.volume.data),
+        }
+    }
+}
+
+impl SceneItem for ComplexCutPlane {
+    fn is_data_item(&self) -> bool {
+        false
+    }
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
+        let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() else {
+            return;
+        };
+        append_cut_plane(
+            geometry,
+            &self.data_of(field),
+            field.depth,
+            field.height,
+            field.width,
+            &self.cut,
+            field.raw_bounds(),
+        );
+    }
+    fn parent_changed(&mut self, parent: &dyn SceneItem) {
+        if let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() {
+            let data = self.data_of(field).into_owned();
+            resolve_cut_plane_colormap(&mut self.cut, &data);
+        }
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.cut.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.cut.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "ComplexCutPlane"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 
@@ -3213,20 +3813,13 @@ impl ComplexIsosurface {
 /// Port of silx `plot3d.items.volume.ComplexField3D` (+ `ComplexMixIn`). Holds
 /// the `(depth, height, width)` complex field as parallel real/imaginary arrays
 /// (`zyx`, `width` contiguous) and an inner `ScalarField3D` carrying the current
-/// projection. [`set_complex_mode`](Self::set_complex_mode) reprojects and, as in
-/// silx, clears every iso-surface (their levels were tied to the old mode's
-/// range); the cut plane persists across a mode change. Solid iso-surfaces and
-/// the cut plane's geometry/colormap are reached through
-/// [`field`](Self::field) / [`field_mut`](Self::field_mut).
-///
-/// Per-child complex modes (silx `ComplexCutPlane` / `ComplexIsosurface`, both
-/// `ComplexMixIn`s) let a child show a *different* mode than the field:
-/// [`set_cut_plane_mode`](Self::set_cut_plane_mode) slices e.g. PHASE through an
-/// ABSOLUTE volume, and [`add_colormapped_isosurface`](Self::add_colormapped_isosurface)
-/// extracts a surface from the field mode but colours it by another mode's values
-/// through a [`Colormap`] (the classic "iso-surface of amplitude coloured by
-/// phase"). Solid iso-surfaces (silx colour mode NONE) stay plain [`Isosurface`]s
-/// on the inner field; colormapped ones are [`ComplexIsosurface`]s owned here.
+/// projection. Its cut plane ([`ComplexCutPlane`], hidden) and iso-surfaces are
+/// child nodes: solid ones (silx colour mode NONE) are plain [`Isosurface`]s,
+/// colormapped ones [`ComplexIsosurface`]s, which extract the surface from the
+/// field mode but colour it by their own mode's values. Changing the mode goes
+/// through `SceneTree::set_complex_mode`, which, as silx's `setComplexMode`,
+/// removes every iso-surface (their levels were tied to the old mode's range)
+/// and keeps the cut plane.
 ///
 /// The mode is the shared silx `ComplexMode` ([`crate::core::complex`]); the six
 /// scalar modes (`Absolute`, `Phase`, `Real`, `Imaginary`, `SquareAmplitude`,
@@ -3243,15 +3836,9 @@ pub struct ComplexField3D {
     height: usize,
     width: usize,
     mode: ComplexMode,
-    /// The cut plane's own complex mode (silx `ComplexCutPlane`, a `ComplexMixIn`):
-    /// `None` follows the field's `mode`, `Some(m)` slices `m`'s projection so the
-    /// slice can show e.g. PHASE while the iso-surfaces sit on ABSOLUTE.
-    cut_plane_mode: Option<ComplexMode>,
-    /// Colormapped iso-surfaces (silx `ComplexIsosurface` with colour mode ≠
-    /// NONE): geometry from the field's `mode`, colour from each surface's own
-    /// mode. Solid iso-surfaces live on the inner `field` (colour mode NONE).
-    colormapped_isosurfaces: Vec<ComplexIsosurface>,
-    field: ScalarField3D,
+    /// The current mode's projection.
+    volume: Volume,
+    transform: Item3DTransform,
 }
 
 impl Default for ComplexField3D {
@@ -3261,6 +3848,16 @@ impl Default for ComplexField3D {
 }
 
 impl ComplexField3D {
+    /// The modes silx plot3d `ComplexMixIn` supports (`_SUPPORTED_COMPLEX_MODES`);
+    /// the two hue composites and log10 amplitude are 2D-only.
+    pub const SUPPORTED_MODES: [ComplexMode; 5] = [
+        ComplexMode::Real,
+        ComplexMode::Imaginary,
+        ComplexMode::Absolute,
+        ComplexMode::Phase,
+        ComplexMode::SquareAmplitude,
+    ];
+
     /// An empty complex field with the default mode (amplitude, silx
     /// `ABSOLUTE`) and a hidden cut plane.
     pub fn new() -> Self {
@@ -3271,9 +3868,8 @@ impl ComplexField3D {
             depth: 0,
             height: 0,
             width: 0,
-            cut_plane_mode: None,
-            colormapped_isosurfaces: Vec::new(),
-            field: ScalarField3D::new(),
+            volume: Volume::default(),
+            transform: Item3DTransform::default(),
         }
     }
 
@@ -3326,18 +3922,20 @@ impl ComplexField3D {
         self.mode
     }
 
-    /// Set the complex visualisation mode (silx `setComplexMode`). Changing it
-    /// clears every iso-surface — solid and colormapped (their levels were tied
-    /// to the previous mode's value range) — and reprojects the field; the cut
-    /// plane is kept. A no-op when the mode is unchanged.
-    pub fn set_complex_mode(&mut self, mode: ComplexMode) {
-        if mode == self.mode {
-            return;
+    /// Reproject the field to `mode` (silx `setComplexMode`); the tree entry
+    /// point `SceneTree::set_complex_mode` also clears the iso-surface children.
+    /// A no-op when the mode is unchanged.
+    ///
+    /// Only [`SUPPORTED_MODES`](Self::SUPPORTED_MODES) are accepted (silx asserts
+    /// the mode is in `supportedComplexModes()`); returns `true` when the mode
+    /// changed, `false` when it was unchanged or unsupported.
+    pub(crate) fn set_complex_mode(&mut self, mode: ComplexMode) -> bool {
+        if mode == self.mode || !Self::SUPPORTED_MODES.contains(&mode) {
+            return false;
         }
         self.mode = mode;
-        self.field.clear_isosurfaces();
-        self.colormapped_isosurfaces.clear();
         self.reproject();
+        true
     }
 
     /// The projected real field of `mode` (silx `getData(mode=…)`), or `None`
@@ -3363,6 +3961,34 @@ impl ComplexField3D {
         compute_data_range(&data)
     }
 
+    /// The voxel value a pick on `plane` at scene position `world` reports: the
+    /// plane's own mode's projection at the floored voxel (silx
+    /// `CutPlane._pickFull` over `ComplexCutPlane` data).
+    pub fn cut_plane_value_at(&self, plane: &ComplexCutPlane, world: Vec3) -> Option<f32> {
+        let p = self.scene_to_object(world)?;
+        voxel_at(&plane.data_of(self), self.dimensions(), p, false)
+    }
+
+    /// The voxel value an iso-surface pick at scene position `world` reports:
+    /// the field's current projection at the rounded voxel (silx
+    /// `ComplexIsosurface._syncDataWithParent` keeps the parent's mode data).
+    pub fn isosurface_value_at(&self, world: Vec3) -> Option<f32> {
+        let p = self.scene_to_object(world)?;
+        voxel_at(&self.volume.data, self.dimensions(), p, true)
+    }
+
+    /// `p` in the object (voxel) frame, `None` when the transform is singular.
+    fn scene_to_object(&self, p: Vec3) -> Option<Vec3> {
+        if self.transform.is_identity() {
+            return Some(p);
+        }
+        let inv = self
+            .transform
+            .composed_matrix(self.raw_bounds())
+            .inverse()?;
+        Some(inv.transform_point(p, false))
+    }
+
     /// Field dimensions `(depth, height, width)`.
     pub fn dimensions(&self) -> (usize, usize, usize) {
         (self.depth, self.height, self.width)
@@ -3373,180 +3999,37 @@ impl ComplexField3D {
         self.re.is_empty()
     }
 
-    /// Read-only access to the inner scalar field (the current projection, its
-    /// iso-surfaces, and the cut plane).
-    pub fn field(&self) -> &ScalarField3D {
-        &self.field
-    }
-
-    /// Mutable access to the inner scalar field — add/remove *solid* iso-surfaces
-    /// (silx colour mode NONE), set the cut plane's geometry/colormap/stroke. The
-    /// field data itself is owned here and refreshed on
-    /// `set_data`/`set_complex_mode`; do not call its `set_data` directly.
-    /// Colormapped iso-surfaces and the cut plane's own complex mode are managed
-    /// through this type's own methods, not the inner field.
-    pub fn field_mut(&mut self) -> &mut ScalarField3D {
-        &mut self.field
-    }
-
-    /// The cut plane's own complex mode (silx `ComplexCutPlane.getComplexMode`):
-    /// `None` follows the field's mode, `Some(m)` slices `m`'s projection.
-    pub fn cut_plane_mode(&self) -> Option<ComplexMode> {
-        self.cut_plane_mode
-    }
-
-    /// Give the cut plane its own complex mode (silx `ComplexCutPlane.setComplexMode`)
-    /// so it can show a different projection than the iso-surfaces — e.g. a PHASE
-    /// slice through an ABSOLUTE iso-surface. `None` (the default) makes the slice
-    /// follow the field's own mode.
-    pub fn set_cut_plane_mode(&mut self, mode: Option<ComplexMode>) {
-        self.cut_plane_mode = mode;
-    }
-
-    /// Add a colormapped iso-surface (silx `ComplexIsosurface` with colour mode ≠
-    /// NONE); returns its index. The surface geometry is taken from the field's
-    /// own mode; the colour from `iso`'s mode. The auto-level and an autoscale
-    /// colormap are resolved immediately against the current data.
-    pub fn add_colormapped_isosurface(&mut self, mut iso: ComplexIsosurface) -> usize {
-        if !self.re.is_empty() {
-            let color_data = self.projected_data(iso.color_mode).unwrap_or_default();
-            iso.resolve(self.field.data(), &color_data);
-        }
-        self.colormapped_isosurfaces.push(iso);
-        self.colormapped_isosurfaces.len() - 1
-    }
-
-    /// The colormapped iso-surfaces (silx colour mode ≠ NONE).
-    pub fn colormapped_isosurfaces(&self) -> &[ComplexIsosurface] {
-        &self.colormapped_isosurfaces
-    }
-
-    /// Mutable access to a colormapped iso-surface by index, or `None` when out of
-    /// range. Level/colormap edits take effect on the next data change or append.
-    pub fn colormapped_isosurface_mut(&mut self, index: usize) -> Option<&mut ComplexIsosurface> {
-        self.colormapped_isosurfaces.get_mut(index)
-    }
-
-    /// Remove a colormapped iso-surface by index (a no-op when out of range).
-    pub fn remove_colormapped_isosurface(&mut self, index: usize) {
-        if index < self.colormapped_isosurfaces.len() {
-            self.colormapped_isosurfaces.remove(index);
-        }
-    }
-
-    /// Remove every colormapped iso-surface.
-    pub fn clear_colormapped_isosurfaces(&mut self) {
-        self.colormapped_isosurfaces.clear();
+    /// The current mode's projection of the field, `zyx` with `width`
+    /// contiguous.
+    pub fn data(&self) -> &[f32] {
+        &self.volume.data
     }
 
     /// The volume bounding box through the item's transform, or `None` when no
     /// data is set.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.field.bounds()
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
-    /// Append the field's geometry to `geometry`: solid iso-surfaces (from the
-    /// field's own mode), colormapped iso-surfaces (geometry from the field mode,
-    /// colour from each surface's own mode), then the cut plane (sliced from its
-    /// own mode when set, otherwise the field mode). The iso-surface geometry and
-    /// cut-plane slice are built through the same free helpers as
-    /// [`ScalarField3D::append_to`], with the per-child mode projections silx's
-    /// `ComplexCutPlane`/`ComplexIsosurface` supply.
-    pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
-        if self.field.data().is_empty() {
-            return;
-        }
-        append_with_transform(
-            self.field.transform(),
-            self.field.raw_bounds(),
-            geometry,
-            |g| self.append_raw(g),
-        );
-    }
-
-    /// Build the raw (voxel-frame) geometry — see [`Self::append_to`].
-    fn append_raw(&self, geometry: &mut Scene3dGeometry) {
-        let (depth, height, width) = (self.depth, self.height, self.width);
-        // Solid iso-surfaces (silx colour mode NONE), geometry from the field's
-        // own-mode projection held by the inner field.
-        append_solid_isosurfaces(
-            geometry,
-            self.field.data(),
-            depth,
-            height,
-            width,
-            &self.field.isosurfaces,
-        );
-        // Colormapped iso-surfaces: geometry from the field mode, colour from each
-        // surface's own mode (silx `ComplexIsosurface._updateScenePrimitive`).
-        for iso in &self.colormapped_isosurfaces {
-            let Some(color_data) = self.projected_data(iso.color_mode) else {
-                continue;
-            };
-            append_colormapped_isosurface(
-                geometry,
-                self.field.data(),
-                &color_data,
-                (depth, height, width),
-                iso,
-            );
-        }
-        // The cut plane. With its own mode set (silx `ComplexCutPlane`), it slices
-        // that mode's projection AND takes that mode's data range
-        // (`_syncDataWithParent`: `getData(mode)` + `getDataRange(mode)`), so an
-        // autoscale slice colormap re-ranges to the override mode's data. When no
-        // own mode is set (or it equals the field mode) the inner field's slice
-        // and colormap are used directly.
-        match self.cut_plane_mode {
-            Some(mode) if mode != self.mode => {
-                if let Some(data) = self.projected_data(mode) {
-                    let mut cut_plane = self.field.cut_plane().clone();
-                    let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
-                    *cut_plane.colormap_mut() = self
-                        .field
-                        .cut_plane()
-                        .colormap()
-                        .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &values);
-                    append_cut_plane(
-                        geometry,
-                        &data,
-                        depth,
-                        height,
-                        width,
-                        &cut_plane,
-                        self.field.raw_bounds(),
-                    );
-                }
-            }
-            _ => append_cut_plane(
-                geometry,
-                self.field.data(),
-                depth,
-                height,
-                width,
-                self.field.cut_plane(),
-                self.field.raw_bounds(),
-            ),
-        }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.volume.raw_bounds()
     }
 
     /// The item's transform stack (silx `DataItem3D` transforms,
     /// `items/core.py:288-315`), delegated to the inner [`ScalarField3D`] so
     /// bounds, geometry, and the cut-plane pick follow it by construction.
     pub fn transform(&self) -> &Item3DTransform {
-        self.field.transform()
+        &self.transform
     }
 
     /// Mutable access to the transform stack (silx setters,
     /// `items/core.py:335-485`).
     pub fn transform_mut(&mut self) -> &mut Item3DTransform {
-        self.field.transform_mut()
+        &mut self.transform
     }
 
-    /// Push the current mode's projection into the inner scalar field, then
-    /// re-resolve every colormapped iso-surface: its auto level against the
-    /// field-mode geometry and an autoscale colormap against its own colour
-    /// mode's projection (silx `ComplexIsosurface._syncDataWithParent`).
+    /// Store the current mode's projection; the children re-resolve against it
+    /// on the next `SceneTree::sync_children` (silx `_syncDataWithParent`).
     fn reproject(&mut self) {
         let data: Vec<f32> = self
             .re
@@ -3554,22 +4037,522 @@ impl ComplexField3D {
             .zip(&self.im)
             .map(|(&r, &i)| self.mode.to_scalar(r, i))
             .collect();
-        self.field
-            .set_data(&data, self.depth, self.height, self.width);
-        for i in 0..self.colormapped_isosurfaces.len() {
-            let color_mode = self.colormapped_isosurfaces[i].color_mode;
-            let color_data = self.projected_data(color_mode).unwrap_or_default();
-            self.colormapped_isosurfaces[i].resolve(&data, &color_data);
+        self.volume.set(&data, self.depth, self.height, self.width);
+    }
+}
+
+/// Pre-built [`Scene3dGeometry`] as a scene item: custom primitives (lines,
+/// triangles, image layers…) with a transform stack. Its bounds are those of
+/// the wrapped geometry.
+#[derive(Clone, Debug, Default)]
+pub struct GeometryItem {
+    geometry: Scene3dGeometry,
+    transform: Item3DTransform,
+}
+
+impl GeometryItem {
+    /// Wrap `geometry`.
+    pub fn new(geometry: Scene3dGeometry) -> Self {
+        GeometryItem {
+            geometry,
+            transform: Item3DTransform::default(),
         }
+    }
+
+    /// Append the primitives through the item's transform.
+    pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
+            g.extend_from(&self.geometry)
+        });
+    }
+
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.geometry.bounds()
+    }
+}
+
+impl SceneItem for GeometryItem {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        GeometryItem::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        GeometryItem::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "GeometryItem"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Scatter3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Scatter3D::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Scatter3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Scatter3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Scatter3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Scatter3D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Scatter2D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Scatter2D::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Scatter2D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Scatter2D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Scatter2D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Scatter2D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Mesh3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Mesh3D::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Mesh3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Mesh3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Mesh3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Mesh3D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ColormapMesh3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        ColormapMesh3D::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ColormapMesh3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ColormapMesh3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ColormapMesh3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ColormapMesh"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Box3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Box3D::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Box3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Box3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Box3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Box"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Cylinder3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Cylinder3D::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Cylinder3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Cylinder3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Cylinder3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Cylinder"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Hexagon3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Hexagon3D::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Hexagon3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Hexagon3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Hexagon3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Hexagon"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ImageData3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        ImageData3D::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ImageData3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ImageData3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ImageData3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ImageData"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ImageRgba3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        ImageRgba3D::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ImageRgba3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ImageRgba3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ImageRgba3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ImageRgba"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for HeightMapData {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        HeightMapData::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        HeightMapData::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        HeightMapData::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        HeightMapData::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "HeightMapData"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for HeightMapRGBA {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        HeightMapRGBA::append_to(self, geometry);
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        HeightMapRGBA::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        HeightMapRGBA::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        HeightMapRGBA::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "HeightMapRGBA"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ScalarField3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        ScalarField3D::append_to(self, geometry);
+    }
+    /// silx `ScalarField3D.__init__` creates its cut plane, hidden.
+    fn default_children(&self) -> Vec<(Box<dyn SceneItem>, bool)> {
+        vec![(Box::new(CutPlane::new()), false)]
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ScalarField3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ScalarField3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ScalarField3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ScalarField3D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ComplexField3D {
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    /// silx `ComplexField3D.__init__` creates its cut plane, hidden.
+    fn default_children(&self) -> Vec<(Box<dyn SceneItem>, bool)> {
+        vec![(Box::new(ComplexCutPlane::new()), false)]
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ComplexField3D::raw_bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ComplexField3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ComplexField3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ComplexField3D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::scene3d_tree::{ItemId, SceneTree};
+
+    #[test]
+    fn data_getters_return_what_was_set() {
+        let pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let s3 = Scatter3D::new()
+            .with_data(&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0], &[7.0, 8.0])
+            .with_marker(PointMarker::Plus)
+            .with_size(9.0);
+        assert_eq!(s3.x_data(), &[1.0, 2.0]);
+        assert_eq!(s3.y_data(), &[3.0, 4.0]);
+        assert_eq!(s3.z_data(), &[5.0, 6.0]);
+        assert_eq!(s3.value_data(), &[7.0, 8.0]);
+        assert_eq!((s3.marker(), s3.size()), (PointMarker::Plus, 9.0));
+
+        let s2 = Scatter2D::new().with_data(&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0]);
+        assert_eq!(
+            (s2.x_data(), s2.y_data(), s2.value_data()),
+            (&[1.0, 2.0][..], &[3.0, 4.0][..], &[5.0, 6.0][..])
+        );
+
+        let mesh = Mesh3D::new().with_data(
+            &pos,
+            MeshColor::Uniform(Color32::RED),
+            None,
+            MeshDrawMode::Triangles,
+            Some(&[0, 1, 2]),
+        );
+        assert_eq!(mesh.position_data(), &pos);
+        assert!(matches!(mesh.color_data(), MeshColor::Uniform(c) if *c == Color32::RED));
+        assert_eq!(
+            (mesh.normal_data(), mesh.indices()),
+            (None, Some(&[0u32, 1, 2][..]))
+        );
+
+        let cm =
+            ColormapMesh3D::new().with_data(&pos, &[1.0, 2.0, 3.0], None, MeshDrawMode::Fan, None);
+        assert_eq!(cm.position_data(), &pos);
+        assert_eq!(cm.value_data(), &[1.0, 2.0, 3.0]);
+        assert!(cm.indices().is_none());
+
+        let img = ImageData3D::new().with_data(&[1.0, 2.0, 3.0, 4.0], 2, 2);
+        assert_eq!(img.data(), &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!((img.origin(), img.scale()), ([0.0; 3], [1.0; 2]));
+
+        let hm = HeightMapData::new().with_data(&[1.0, 2.0, 3.0, 4.0], 2, 2);
+        assert_eq!(hm.height_data(), &[1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn scatter_sizes_array_and_scale_factor_set_each_drawn_marker_size() {
+        let (x, y, z, v) = ([0.0, 1.0, 2.0], [0.0; 3], [0.0; 3], [0.0, 1.0, 2.0]);
+        let mut s3 = Scatter3D::new().with_data(&x, &y, &z, &v);
+        let (x2, y2) = ([0.0f64, 1.0, 2.0], [0.0f64; 3]);
+        let mut s2 = Scatter2D::new().with_data(&x2, &y2, &v);
+        s3.set_sizes(&[2.0, 4.0, 8.0]);
+        s2.set_sizes(&[2.0, 4.0, 8.0]);
+        s3.set_size_scale_factor(2.0);
+        s2.set_size_scale_factor(2.0);
+        let sizes = |f: &dyn Fn(&mut Scene3dGeometry)| {
+            let mut g = Scene3dGeometry::new();
+            f(&mut g);
+            g.points.iter().map(|p| p.size).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&|g| s3.append_to(g)), vec![4.0, 8.0, 16.0]);
+        assert_eq!(sizes(&|g| s2.append_to(g)), vec![4.0, 8.0, 16.0]);
+        assert_eq!(s3.sizes(), Some(&[2.0, 4.0, 8.0][..]));
+        // A single size replaces the array; '.' keeps silx's ceil(size/2)+1.
+        s3.set_size(6.0);
+        s3.set_marker(PointMarker::Point);
+        assert!(s3.sizes().is_none());
+        assert_eq!(sizes(&|g| s3.append_to(g)), vec![8.0; 3]);
+    }
+
+    /// The 2 px plane outline's endpoints, flattened (it lives in `wide_lines`).
+    fn outline(g: &Scene3dGeometry) -> Vec<crate::render::gpu_scene3d::Scene3dVertex> {
+        g.wide_lines.iter().flat_map(|w| [w.a, w.b]).collect()
+    }
 
     /// A 3×3×3 ramp field whose value equals its `z` index (so a known world
     /// position has a predictable sample): `data[z][y][x] = z`.
+    /// A scalar field in a scene tree with its cut-plane child node, as the
+    /// widgets use it.
+    struct Rig {
+        tree: SceneTree,
+        field: ItemId,
+        cut: ItemId,
+    }
+
+    impl Rig {
+        fn new(field: ScalarField3D) -> Self {
+            let mut tree = SceneTree::new();
+            let field = tree.add_to_root(field);
+            let cut = tree.children(field)[0];
+            Rig { tree, field, cut }
+        }
+        fn field(&self) -> &ScalarField3D {
+            self.tree.item(self.field).unwrap()
+        }
+        fn field_mut(&mut self) -> &mut ScalarField3D {
+            self.tree.item_mut(self.field).unwrap()
+        }
+        fn cut(&mut self) -> &CutPlane {
+            self.tree.sync_children();
+            self.tree.item(self.cut).unwrap()
+        }
+        fn cut_mut(&mut self) -> &mut CutPlane {
+            self.tree.sync_children();
+            self.tree.item_mut(self.cut).unwrap()
+        }
+        fn with_cut<R>(&mut self, f: impl FnOnce(&mut CutPlane, &ScalarField3D) -> R) -> R {
+            let (cut, field) = self
+                .tree
+                .child_with_parent_mut::<CutPlane, ScalarField3D>(self.cut)
+                .unwrap();
+            f(cut, field)
+        }
+        fn show(&mut self, visible: bool) {
+            self.tree.set_visible(self.cut, visible);
+        }
+        fn add_iso(&mut self, iso: Isosurface) -> ItemId {
+            self.tree.add(self.field, iso).unwrap()
+        }
+        fn isos(&mut self) -> Vec<(ItemId, &Isosurface)> {
+            self.tree.sync_children();
+            self.tree
+                .children(self.field)
+                .into_iter()
+                .filter_map(|id| Some((id, self.tree.item::<Isosurface>(id)?)))
+                .collect()
+        }
+        fn geometry(&mut self) -> Scene3dGeometry {
+            self.tree.sync_children();
+            self.tree.geometry()
+        }
+    }
+
     fn ramp_field() -> ScalarField3D {
         let (d, h, w) = (3usize, 3usize, 3usize);
         let mut data = vec![0.0f32; d * h * w];
@@ -3593,6 +4576,8 @@ mod tests {
         assert!(ImageData3D::new().colormap().is_autoscale());
         assert!(HeightMapData::new().colormap().is_autoscale());
         assert!(CutPlane::new().colormap().is_autoscale());
+        // silx `InterpolationMixIn` starts the item at 'nearest' (mixins.py:64).
+        assert_eq!(CutPlane::new().interpolation(), ImageInterpolation::Nearest);
         // Gray palette (silx `ColormapMixIn` default colormap name).
         assert_eq!(
             Scatter3D::new().colormap().lut,
@@ -3628,79 +4613,190 @@ mod tests {
         // The cut-plane colormap defaults to autoscale and, per silx
         // ScalarFieldView, re-ranges to the volume when data is set. The ramp
         // field spans z = 0..2, so MINMAX → (0, 2).
-        let field = ramp_field();
-        let cm = field.cut_plane().colormap();
+        let mut rig = Rig::new(ramp_field());
+        let cm = rig.cut().colormap();
         assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0));
+    }
+
+    #[test]
+    fn cut_plane_child_re_ranges_when_the_parent_data_changes() {
+        // silx re-autoscales the cut plane on the parent's `sigItemChanged`.
+        let mut rig = Rig::new(ramp_field());
+        assert_eq!(rig.cut().colormap().vmax, 2.0);
+        let data: Vec<f32> = (0..27).map(|i| i as f32).collect();
+        rig.field_mut().set_data(&data, 3, 3, 3);
+        let cm = rig.cut().colormap();
+        assert_eq!((cm.vmin, cm.vmax), (0.0, 26.0));
     }
 
     #[test]
     fn set_cut_plane_colormap_resolves_against_the_volume() {
         // Swapping to another autoscale colormap re-ranges against the field
         // (not the placeholder [0, 1]).
-        let mut field = ramp_field();
-        field.set_cut_plane_colormap(Colormap::autoscale(ColormapName::Viridis));
-        let cm = field.cut_plane().colormap();
+        let mut rig = Rig::new(ramp_field());
+        rig.with_cut(|cut, field| {
+            cut.set_colormap_for(field, Colormap::autoscale(ColormapName::Viridis))
+        });
+        let cm = rig.cut().colormap();
         assert_eq!(cm.lut, Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut);
         assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0));
     }
 
     #[test]
     fn value_at_samples_inside_and_rejects_outside_the_box() {
-        let field = ramp_field();
-        // Voxel-centre convention: world (·,·,1.5) is exactly z-index 1 → value 1.0
-        // (the cut plane's default interpolation is trilinear).
-        let v = field
-            .value_at(Vec3::new(1.5, 1.5, 1.5))
-            .expect("inside the box");
+        let mut rig = Rig::new(ramp_field());
+        rig.cut_mut().set_interpolation(ImageInterpolation::Linear);
+        let at = |rig: &mut Rig, p: Vec3| rig.with_cut(|cut, field| cut.value_at(field, p));
+        // Voxel-centre convention: world (·,·,1.5) is exactly z-index 1 → value 1.0.
+        let v = at(&mut rig, Vec3::new(1.5, 1.5, 1.5)).expect("inside the box");
         assert!((v - 1.0).abs() < 1e-5, "sampled {v}");
         // World z = 2.0 is half-way between z-index 1 (=1) and 2 (=2) → 1.5.
-        let mid = field.value_at(Vec3::new(1.5, 1.5, 2.0)).expect("inside");
+        let mid = at(&mut rig, Vec3::new(1.5, 1.5, 2.0)).expect("inside");
         assert!((mid - 1.5).abs() < 1e-5, "sampled {mid}");
         // The voxel centre at z-index 2 reads exactly 2.0.
-        let top = field.value_at(Vec3::new(1.5, 1.5, 2.5)).expect("inside");
+        let top = at(&mut rig, Vec3::new(1.5, 1.5, 2.5)).expect("inside");
         assert!((top - 2.0).abs() < 1e-5, "sampled {top}");
         // Outside the (0,0,0)..(3,3,3) box → None (no edge-clamp leak).
-        assert!(field.value_at(Vec3::new(3.5, 1.0, 1.0)).is_none());
-        assert!(field.value_at(Vec3::new(-0.1, 1.0, 1.0)).is_none());
+        assert!(at(&mut rig, Vec3::new(3.5, 1.0, 1.0)).is_none());
+        assert!(at(&mut rig, Vec3::new(-0.1, 1.0, 1.0)).is_none());
         // Empty field → None.
+        let mut empty = Rig::new(ScalarField3D::new());
+        assert!(at(&mut empty, Vec3::new(1.0, 1.0, 1.0)).is_none());
+    }
+
+    #[test]
+    fn selected_region_is_clipped_defaulted_and_kept_through_set_data() {
+        let mut f = ramp_field();
+        assert!(f.selected_region().is_none());
+        // 3x3x3 ramp: z beyond the shape is clipped, reversed y is ordered,
+        // None x takes the whole axis.
+        assert!(f.set_selected_region(Some((-2, 9)), Some((2, 1)), None));
+        let r = f.selected_region().expect("region");
+        assert_eq!(r.array_range, [[0, 3], [1, 2], [0, 3]]);
+        assert_eq!(r.data_range, [[0.0, 3.0], [1.0, 2.0], [0.0, 3.0]]);
+        assert!(!f.set_selected_region(Some((0, 3)), Some((1, 2)), None));
+        // Shrinking the data clips the kept selection (silx setData).
+        assert!(f.set_data(&[0.0; 8], 2, 2, 2));
+        assert_eq!(
+            f.selected_region().unwrap().array_range,
+            [[0, 2], [1, 2], [0, 2]]
+        );
+        assert!(f.set_selected_region(None, None, None));
+        assert!(f.selected_region().is_none());
+    }
+
+    #[test]
+    fn selected_region_draws_a_twelve_edge_box() {
+        let mut f = ramp_field();
+        let mut g = Scene3dGeometry::new();
+        f.append_to(&mut g);
+        let before = g.lines.len();
+        f.set_selected_region(Some((1, 2)), Some((1, 2)), Some((1, 2)));
+        let mut g = Scene3dGeometry::new();
+        f.append_to(&mut g);
+        assert_eq!(g.lines.len() - before, 12 * 2);
+    }
+
+    #[test]
+    fn set_cut_plane_orientation_sets_the_normal_and_centres_the_plane() {
+        // silx `PlaneOrientationItem.__editorChanged`: setNormal + moveToCenter.
+        let mut rig = Rig::new(ramp_field());
+        rig.with_cut(|cut, field| cut.set_orientation(field, Vec3::new(1.0, 0.0, 0.0)));
+        let plane = rig.cut().plane();
+        assert_eq!(plane.normal(), Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(plane.point(), Vec3::new(1.5, 1.5, 1.5));
+    }
+
+    #[test]
+    fn cut_plane_value_at_is_the_floor_index_voxel_regardless_of_interpolation() {
+        let mut rig = Rig::new(ramp_field());
+        rig.cut_mut().set_interpolation(ImageInterpolation::Linear);
+        let field = rig.field();
+        // z = 2.0 interpolates to 1.5, but silx reads the voxel int(2.0) = 2.
+        assert_eq!(
+            field.cut_plane_value_at(Vec3::new(1.5, 1.5, 2.0)),
+            Some(2.0)
+        );
+        assert_eq!(
+            field.cut_plane_value_at(Vec3::new(1.5, 1.5, 1.99)),
+            Some(1.0)
+        );
+        // silx rejects a negative coordinate and an index past the extent.
         assert!(
-            ScalarField3D::new()
-                .value_at(Vec3::new(1.0, 1.0, 1.0))
+            field
+                .cut_plane_value_at(Vec3::new(-0.1, 1.0, 1.0))
                 .is_none()
         );
+        assert!(field.cut_plane_value_at(Vec3::new(3.0, 1.0, 1.0)).is_none());
+    }
+
+    #[test]
+    fn cut_plane_slices_match_silx_scalar_field_view() {
+        // silx ScalarFieldView.CutPlane.getImageData on
+        // d[z,y,x] = (3z + 5y + 7x) % 11, shape (4,5,6), nearest.
+        let (d, h, w) = (4usize, 5usize, 6usize);
+        let data: Vec<f32> = (0..d * h * w)
+            .map(|i| {
+                let (z, y, x) = (i / (h * w), (i / w) % h, i % w);
+                ((3 * z + 5 * y + 7 * x) % 11) as f32
+            })
+            .collect();
+        let mut field = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        field
+            .cut_mut()
+            .set_interpolation(ImageInterpolation::Nearest);
+        let at =
+            |rig: &mut Rig, p: Vec3| rig.with_cut(|cut, field| cut.value_at(field, p)).unwrap();
+        // Plane y = 2 (silx image [x][z]); plane y = 2.5 gives the same slice.
+        for py in [2.0, 2.5] {
+            field.cut_mut().set_point(Vec3::new(0.0, py, 0.0));
+            assert_eq!(at(&mut field, Vec3::new(0.5, py, 0.5)), 10.0); // [0][0]
+            assert_eq!(at(&mut field, Vec3::new(1.5, py, 2.5)), 1.0); // [1][2]
+            assert_eq!(at(&mut field, Vec3::new(5.5, py, 3.5)), 10.0); // [5][3]
+        }
+        // Plane x = 3 (silx image [z][y]): [0][0]=10, [1][2]=1, [3][4]=6.
+        assert_eq!(at(&mut field, Vec3::new(3.0, 0.5, 0.5)), 10.0);
+        assert_eq!(at(&mut field, Vec3::new(3.0, 2.5, 1.5)), 1.0);
+        assert_eq!(at(&mut field, Vec3::new(3.0, 4.5, 3.5)), 6.0);
+        // Plane z = 1 (silx image [y][x]): [0][0]=3, [1][1]=4, [4][5]=3.
+        assert_eq!(at(&mut field, Vec3::new(0.5, 0.5, 1.0)), 3.0);
+        assert_eq!(at(&mut field, Vec3::new(1.5, 1.5, 1.0)), 4.0);
+        assert_eq!(at(&mut field, Vec3::new(5.5, 4.5, 1.0)), 3.0);
     }
 
     #[test]
     fn pick_cut_plane_hidden_is_none_visible_hits_inside_box() {
-        let mut field = ramp_field();
+        let mut rig = Rig::new(ramp_field());
         // Default cut plane: normal (0,1,0) through the origin — through y = 0.
         // Move it to y = 1.5 (mid-volume) so a ray along -Y crosses it inside the box.
-        field.cut_plane_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
+        rig.cut_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
 
         // A segment piercing the plane at world (1.5, 1.5, 1.5).
         let seg = (Vec3::new(1.5, 3.0, 1.5), Vec3::new(1.5, 0.0, 1.5));
 
-        // Hidden by default → no pick.
-        assert!(field.pick_cut_plane(seg).is_none());
-
-        field.cut_plane_mut().set_visible(true);
-        let hit = field
-            .pick_cut_plane(seg)
+        // The plane is hidden by default and a hidden node is not picked.
+        assert!(!rig.tree.is_drawn(rig.cut));
+        rig.show(true);
+        assert!(rig.tree.is_drawn(rig.cut));
+        let hit = rig
+            .with_cut(|cut, field| cut.pick(field, seg))
             .expect("visible plane is crossed inside the box");
         assert!((hit.y - 1.5).abs() < 1e-5, "hit on the plane: {hit:?}");
         // The sampled value there matches value_at: world z = 1.5 is z-index 1 → 1.0.
-        let value = field.value_at(hit).expect("hit is inside the box");
+        let value = rig
+            .with_cut(|cut, field| cut.value_at(field, hit))
+            .expect("hit is inside the box");
         assert!((value - 1.0).abs() < 1e-5, "value {value}");
     }
 
     #[test]
     fn pick_cut_plane_outside_box_is_none() {
-        let mut field = ramp_field();
-        field.cut_plane_mut().set_visible(true);
+        let mut rig = Rig::new(ramp_field());
+        rig.show(true);
         // Plane at y = 1.5, but the ray crosses it far outside the x/z box extent.
-        field.cut_plane_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
+        rig.cut_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
         let seg = (Vec3::new(9.0, 3.0, 9.0), Vec3::new(9.0, 0.0, 9.0));
-        assert!(field.pick_cut_plane(seg).is_none());
+        assert!(rig.with_cut(|cut, field| cut.pick(field, seg)).is_none());
     }
 
     #[test]
@@ -3708,8 +4804,11 @@ mod tests {
         // A translated field (silx DataItem3D setTranslation): bounds, the
         // scene-frame value sampler, and the cut-plane pick must all read the
         // same composed transform — one owner, no per-path drift.
-        let mut field = ramp_field();
-        field.transform_mut().set_translation(10.0, 0.0, 0.0);
+        let mut rig = Rig::new(ramp_field());
+        rig.field_mut()
+            .transform_mut()
+            .set_translation(10.0, 0.0, 0.0);
+        let field = rig.field();
 
         // Bounds follow the transform.
         let (lo, hi) = field.bounds().expect("has data");
@@ -3718,29 +4817,33 @@ mod tests {
 
         // value_at takes scene coordinates: the voxel-frame sample (1.5,1.5,1.5)
         // (= value 1.0) now lives at x + 10; the raw location reads None.
-        let v = field
-            .value_at(Vec3::new(11.5, 1.5, 1.5))
-            .expect("inside the translated box");
+        let at = |rig: &mut Rig, p: Vec3| rig.with_cut(|cut, field| cut.value_at(field, p));
+        let v = at(&mut rig, Vec3::new(11.5, 1.5, 1.5)).expect("inside the translated box");
         assert!((v - 1.0).abs() < 1e-5, "sampled {v}");
-        assert!(field.value_at(Vec3::new(1.5, 1.5, 1.5)).is_none());
+        assert!(at(&mut rig, Vec3::new(1.5, 1.5, 1.5)).is_none());
 
         // Cut plane at voxel-frame y = 1.5: a scene-frame segment over the
         // translated box hits it, and the hit comes back in scene coordinates.
-        field.cut_plane_mut().set_visible(true);
-        field.cut_plane_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
+        rig.show(true);
+        rig.cut_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
         let seg = (Vec3::new(11.5, 3.0, 1.5), Vec3::new(11.5, 0.0, 1.5));
-        let hit = field.pick_cut_plane(seg).expect("crosses inside the box");
+        let hit = rig
+            .with_cut(|cut, field| cut.pick(field, seg))
+            .expect("crosses inside the box");
         assert!(
             (hit.x - 11.5).abs() < 1e-4 && (hit.y - 1.5).abs() < 1e-4,
             "scene-frame hit: {hit:?}"
         );
         // Feeding the returned scene position back into value_at agrees.
-        let value = field.value_at(hit).expect("hit inside the box");
+        let value = at(&mut rig, hit).expect("hit inside the box");
         assert!((value - 1.0).abs() < 1e-5, "value {value}");
 
         // The same segment placed over the RAW (untransformed) box misses.
         let raw_seg = (Vec3::new(1.5, 3.0, 1.5), Vec3::new(1.5, 0.0, 1.5));
-        assert!(field.pick_cut_plane(raw_seg).is_none());
+        assert!(
+            rig.with_cut(|cut, field| cut.pick(field, raw_seg))
+                .is_none()
+        );
     }
 
     #[test]
@@ -3793,7 +4896,7 @@ mod tests {
     fn autoscale_colormap_fits_value_range() {
         let mut s =
             Scatter3D::new().with_data(&[0.0, 1.0, 2.0], &[0.0; 3], &[0.0; 3], &[-5.0, 0.0, 10.0]);
-        let (vmin, vmax) = s.autoscale_colormap(AutoscaleMode::MinMax);
+        let (vmin, vmax) = s.autoscale_colormap();
         assert_eq!((vmin, vmax), (-5.0, 10.0));
         assert_eq!(s.colormap().vmin, -5.0);
         assert_eq!(s.colormap().vmax, 10.0);
@@ -3805,14 +4908,15 @@ mod tests {
         // (`setVRange`), so the next data update must not re-autoscale it.
         let mut s =
             Scatter3D::new().with_data(&[0.0, 1.0, 2.0], &[0.0; 3], &[0.0; 3], &[-5.0, 0.0, 10.0]);
-        let fitted = s.autoscale_colormap(AutoscaleMode::MinMax);
+        let fitted = s.autoscale_colormap();
         s.set_data(&[0.0, 1.0], &[0.0; 2], &[0.0; 2], &[100.0, 200.0]);
         assert_eq!((s.colormap().vmin, s.colormap().vmax), fitted);
 
-        let mut field = ramp_field();
-        let fitted = field.autoscale_cut_plane_colormap(AutoscaleMode::MinMax);
-        field.set_cut_plane_colormap(field.cut_plane().colormap().clone());
-        let cm = field.cut_plane().colormap();
+        let mut rig = Rig::new(ramp_field());
+        let fitted = rig.with_cut(|cut, field| cut.autoscale_colormap(field));
+        let pinned = rig.cut().colormap().clone();
+        rig.with_cut(|cut, field| cut.set_colormap_for(field, pinned));
+        let cm = rig.cut().colormap();
         assert_eq!((cm.vmin, cm.vmax), fitted);
         assert!(!cm.is_autoscale());
     }
@@ -3875,6 +4979,23 @@ mod tests {
         assert_eq!(g2.points[0].pos[2], 0.0);
         assert_eq!(g2.points[1].pos[2], 2.0);
         assert_eq!(g2.points[2].pos[2], 4.0);
+    }
+
+    #[test]
+    fn scatter2d_lines_wider_than_one_pixel_use_the_wide_line_channel() {
+        let s = Scatter2D::new()
+            .with_data(
+                &[0.0, 1.0, 0.0, 1.0],
+                &[0.0, 0.0, 1.0, 1.0],
+                &[0.0, 1.0, 2.0, 3.0],
+            )
+            .with_visualization(Scatter2DVisualization::Lines)
+            .with_line_width(3.0);
+        let mut g = Scene3dGeometry::new();
+        s.append_to(&mut g);
+        assert!(g.lines.is_empty());
+        assert_eq!(g.wide_lines.len(), 5);
+        assert!(g.wide_lines.iter().all(|w| w.width == 3.0));
     }
 
     #[test]
@@ -4138,7 +5259,7 @@ mod tests {
             MeshDrawMode::Triangles,
             None
         ));
-        let (vmin, vmax) = m.autoscale_colormap(AutoscaleMode::MinMax);
+        let (vmin, vmax) = m.autoscale_colormap();
         assert_eq!((vmin, vmax), (-3.0, 7.0));
     }
 
@@ -4462,45 +5583,51 @@ mod tests {
     }
 
     #[test]
-    fn add_remove_clear_isosurfaces() {
+    fn isosurfaces_are_field_children_that_can_be_added_and_removed() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        let i0 = sf.add_isosurface(0.5, Color32::RED);
-        let i1 = sf.add_isosurface(0.25, DEFAULT_ISOSURFACE_COLOR);
-        assert_eq!((i0, i1), (0, 1));
-        assert_eq!(sf.isosurfaces().len(), 2);
-        assert_eq!(sf.isosurfaces()[0].level(), 0.5);
-        assert_eq!(sf.isosurfaces()[1].color(), DEFAULT_ISOSURFACE_COLOR);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        let a = rig.add_iso(Isosurface::new(0.5, Color32::RED));
+        let b = rig.add_iso(Isosurface::new(0.25, DEFAULT_ISOSURFACE_COLOR));
+        assert_eq!(rig.tree.parent(a), Some(rig.field));
+        let isos = rig.isos();
+        assert_eq!(isos.len(), 2);
+        assert_eq!(isos[0].1.level(), 0.5);
+        assert_eq!(isos[1].1.color(), DEFAULT_ISOSURFACE_COLOR);
 
-        sf.isosurface_mut(0).unwrap().set_level(0.75);
-        assert_eq!(sf.isosurfaces()[0].level(), 0.75);
+        rig.tree.item_mut::<Isosurface>(a).unwrap().set_level(0.75);
+        assert_eq!(rig.isos()[0].1.level(), 0.75);
 
-        assert!(sf.remove_isosurface(0));
-        assert!(!sf.remove_isosurface(5));
-        assert_eq!(sf.isosurfaces().len(), 1);
-        sf.clear_isosurfaces();
-        assert!(sf.isosurfaces().is_empty());
+        assert!(rig.tree.remove(b));
+        assert_eq!(rig.isos().len(), 1);
+        assert!(rig.tree.remove(a));
+        assert!(rig.isos().is_empty());
     }
 
     #[test]
-    fn auto_level_resolves_on_data_and_on_add() {
+    fn auto_level_resolves_when_the_child_joins_and_when_the_data_changes() {
         let (data, d, h, w) = blob_field();
-        // mean = 27/125 = 0.216; std = sqrt(mean*(1-mean)) for a 0/1 field.
         let expect = mean_plus_std(&data);
         assert!(expect.is_finite() && expect > 0.0);
 
-        // Auto added before data → NaN until data is set, then resolved.
-        let mut sf = ScalarField3D::new();
-        sf.add_auto_isosurface(mean_plus_std, DEFAULT_ISOSURFACE_COLOR);
-        assert!(sf.isosurfaces()[0].level().is_nan());
-        assert!(sf.set_data(&data, d, h, w));
-        assert!((sf.isosurfaces()[0].level() - expect).abs() < 1e-6);
+        // Added before data → NaN until the field has data, then resolved.
+        let mut rig = Rig::new(ScalarField3D::new());
+        rig.add_iso(Isosurface::new_auto(
+            mean_plus_std,
+            DEFAULT_ISOSURFACE_COLOR,
+        ));
+        assert!(rig.isos()[0].1.level().is_nan());
+        assert!(rig.field_mut().set_data(&data, d, h, w));
+        let iso = rig.isos()[0].1;
+        assert!((iso.level() - expect).abs() < 1e-6);
+        assert!(iso.is_auto_level());
 
-        // Auto added after data → resolved immediately.
-        let mut sf2 = ScalarField3D::new().with_data(&data, d, h, w);
-        sf2.add_auto_isosurface(mean_plus_std, DEFAULT_ISOSURFACE_COLOR);
-        assert!((sf2.isosurfaces()[0].level() - expect).abs() < 1e-6);
-        assert!(sf2.isosurfaces()[0].is_auto_level());
+        // Added after data → resolved on the next sync.
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        rig.add_iso(Isosurface::new_auto(
+            mean_plus_std,
+            DEFAULT_ISOSURFACE_COLOR,
+        ));
+        assert!((rig.isos()[0].1.level() - expect).abs() < 1e-6);
     }
 
     #[test]
@@ -4514,11 +5641,9 @@ mod tests {
     #[test]
     fn isosurface_emits_swapped_offset_triangles() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        sf.add_isosurface(0.5, DEFAULT_ISOSURFACE_COLOR);
-
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        rig.add_iso(Isosurface::new(0.5, DEFAULT_ISOSURFACE_COLOR));
+        let g = rig.geometry();
 
         // The closed surface of a 3×3×3 block has triangles (3 mesh vertices each).
         assert!(!g.meshes.is_empty(), "isosurface produced triangles");
@@ -4556,65 +5681,72 @@ mod tests {
 
     #[test]
     fn hidden_isosurface_emits_no_geometry_but_keeps_level_and_colour() {
-        // R3-8: silx Item3D.setVisible(False) suppresses a surface's geometry
-        // while keeping its level/colour — the CutPlane visibility contract now
-        // extended to isosurfaces.
+        // silx Item3D.setVisible(False) suppresses a surface's geometry while
+        // keeping its level/colour; here the node carries the flag.
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        let idx = sf.add_isosurface(0.5, DEFAULT_ISOSURFACE_COLOR);
-
-        let mut visible = Scene3dGeometry::new();
-        sf.append_to(&mut visible);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        let id = rig.add_iso(Isosurface::new(0.5, DEFAULT_ISOSURFACE_COLOR));
         assert!(
-            !visible.meshes.is_empty(),
+            !rig.geometry().meshes.is_empty(),
             "visible surface emits triangles"
         );
 
-        sf.isosurface_mut(idx).unwrap().set_visible(false);
-        assert!(!sf.isosurfaces()[idx].is_visible());
-        // Level and colour are retained across the hide.
-        assert_eq!(sf.isosurfaces()[idx].level(), 0.5);
-        assert_eq!(sf.isosurfaces()[idx].color(), DEFAULT_ISOSURFACE_COLOR);
+        rig.tree.set_visible(id, false);
+        let iso = rig.isos()[0].1;
+        assert_eq!(iso.level(), 0.5);
+        assert_eq!(iso.color(), DEFAULT_ISOSURFACE_COLOR);
+        assert!(
+            rig.geometry().meshes.is_empty(),
+            "hidden surface emits no geometry"
+        );
+    }
 
-        let mut hidden = Scene3dGeometry::new();
-        sf.append_to(&mut hidden);
-        assert!(hidden.meshes.is_empty(), "hidden surface emits no geometry");
+    #[test]
+    fn isosurfaces_are_drawn_from_the_highest_level_to_the_lowest() {
+        let (data, d, h, w) = blob_field();
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        let low = Color32::RED;
+        let high = Color32::BLUE;
+        // Inserted low first: the draw order must still put the high one first.
+        rig.add_iso(Isosurface::new(0.25, low));
+        rig.add_iso(Isosurface::new(0.75, high));
+        let g = rig.geometry();
+        let first = egui::Rgba::from(high).to_array();
+        let last = egui::Rgba::from(low).to_array();
+        assert_eq!(g.meshes.first().unwrap().color, first);
+        assert_eq!(g.meshes.last().unwrap().color, last);
     }
 
     #[test]
     fn non_finite_level_emits_nothing() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        sf.add_isosurface(f32::NAN, DEFAULT_ISOSURFACE_COLOR);
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        rig.add_iso(Isosurface::new(f32::NAN, DEFAULT_ISOSURFACE_COLOR));
+        let g = rig.geometry();
         assert!(g.meshes.is_empty(), "NaN level → no triangles");
     }
 
     #[test]
     fn cut_plane_hidden_by_default_emits_nothing() {
         let (data, d, h, w) = blob_field();
-        let sf = ScalarField3D::new().with_data(&data, d, h, w);
-        assert!(!sf.cut_plane().is_visible(), "cut plane hidden by default");
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        assert!(!rig.tree.is_visible(rig.cut), "cut plane hidden by default");
+        let g = rig.geometry();
         assert!(g.textured_meshes.is_empty(), "hidden cut plane → no mesh");
     }
 
     #[test]
     fn cut_plane_config_setters() {
-        let mut sf = ScalarField3D::new();
-        let cp = sf.cut_plane_mut();
-        cp.set_visible(true);
+        let mut sf = Rig::new(ScalarField3D::new());
+        let cp = sf.cut_mut();
         cp.set_point(Vec3::new(1.0, 2.0, 3.0));
         cp.set_normal(Vec3::new(0.0, 0.0, 2.0)); // normalised to (0,0,1)
         cp.set_interpolation(ImageInterpolation::Nearest);
         cp.set_resolution(0); // clamps to ≥1
-        assert!(sf.cut_plane().is_visible());
-        assert_eq!(sf.cut_plane().plane().point().to_array(), [1.0, 2.0, 3.0]);
-        assert_eq!(sf.cut_plane().plane().normal().to_array(), [0.0, 0.0, 1.0]);
-        assert_eq!(sf.cut_plane().interpolation(), ImageInterpolation::Nearest);
-        assert_eq!(sf.cut_plane().resolution(), 1);
+        assert_eq!(sf.cut().plane().point().to_array(), [1.0, 2.0, 3.0]);
+        assert_eq!(sf.cut().plane().normal().to_array(), [0.0, 0.0, 1.0]);
+        assert_eq!(sf.cut().interpolation(), ImageInterpolation::Nearest);
+        assert_eq!(sf.cut().resolution(), 1);
     }
 
     #[test]
@@ -4674,17 +5806,16 @@ mod tests {
     #[test]
     fn visible_axis_cut_plane_emits_textured_mesh() {
         let (data, d, h, w) = blob_field(); // 5×5×5, central 3×3×3 block = 1.0
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        sf.autoscale_cut_plane_colormap(AutoscaleMode::MinMax);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        sf.with_cut(|cut, field| cut.autoscale_colormap(field));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5));
             cp.set_resolution(16);
-            cp.set_visible(true);
         }
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        sf.show(true);
+        let g = sf.geometry();
         assert_eq!(g.textured_meshes.len(), 1, "one cut-plane mesh");
         let m = &g.textured_meshes[0];
         // The z=2.5 plane ∩ the box is a square (4 contour verts) → fan = 2
@@ -4712,20 +5843,19 @@ mod tests {
         // 0.) { discard; }` on the normalized value, punching texels whose raw
         // value clamps to vmin (or below) out of the slice.
         let (data, d, h, w) = blob_field(); // background 0.0, central block 1.0
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             // vmin 0.5 → the 0.0 background (and the block/background trilinear
             // fringe below 0.5) normalizes to 0.
             cp.set_colormap(Colormap::new(ColormapName::Gray, 0.5, 1.0));
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5)); // z=2.5 slices the block
             cp.set_resolution(16);
-            cp.set_visible(true);
         }
-        let transparent = |sf: &ScalarField3D| -> usize {
-            let mut g = Scene3dGeometry::new();
-            sf.append_to(&mut g);
+        sf.show(true);
+        let transparent = |sf: &mut Rig| -> usize {
+            let g = sf.geometry();
             g.textured_meshes[0]
                 .pixels
                 .as_chunks::<4>()
@@ -4735,13 +5865,16 @@ mod tests {
                 .count()
         };
         // Default (display on): below-min texels are drawn opaque, none discarded.
-        assert_eq!(transparent(&sf), 0, "default draws below-min texels opaque");
-        sf.cut_plane_mut().set_display_values_below_min(false);
-        let holes = transparent(&sf);
+        assert_eq!(
+            transparent(&mut sf),
+            0,
+            "default draws below-min texels opaque"
+        );
+        sf.cut_mut().set_display_values_below_min(false);
+        let holes = transparent(&mut sf);
         assert!(holes > 0, "below-min discard punches transparent texels");
         // The above-vmin block core stays opaque (not everything discarded).
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let g = sf.geometry();
         let opaque = g.textured_meshes[0]
             .pixels
             .as_chunks::<4>()
@@ -4761,25 +5894,24 @@ mod tests {
     #[test]
     fn autoscale_cut_plane_colormap_fits_data_range() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        let (vmin, vmax) = sf.autoscale_cut_plane_colormap(AutoscaleMode::MinMax);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        let (vmin, vmax) = sf.with_cut(|cut, field| cut.autoscale_colormap(field));
         assert_eq!((vmin, vmax), (0.0, 1.0));
-        assert_eq!(sf.cut_plane().colormap().vmin, 0.0);
-        assert_eq!(sf.cut_plane().colormap().vmax, 1.0);
+        assert_eq!(sf.cut().colormap().vmin, 0.0);
+        assert_eq!(sf.cut().colormap().vmax, 1.0);
     }
 
     #[test]
     fn cut_plane_not_slicing_the_volume_emits_nothing() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 100.0)); // z=100, outside the box
-            cp.set_visible(true);
         }
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        sf.show(true);
+        let g = sf.geometry();
         assert!(
             g.textured_meshes.is_empty(),
             "plane misses the volume → no mesh"
@@ -4788,32 +5920,68 @@ mod tests {
     }
 
     #[test]
+    fn cut_plane_stroke_lies_on_the_transformed_outer_box_like_silx() {
+        // silx ScalarFieldView on a (4, 5, 6) volume, scale (2, 3, 0.5),
+        // translation (1, -1, 2), plane normal x: `_planeStroke.contourVertices`
+        // are the corners of the plane ∩ outer data box in scene coordinates
+        // (x = 5, y ∈ [-1, 14], z ∈ [2, 4]); the data plane's own stroke is off.
+        let (d, h, w) = (4, 5, 6);
+        let data = vec![0.0_f32; d * h * w];
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        sf.field_mut().transform_mut().set_scale(2.0, 3.0, 0.5);
+        sf.field_mut()
+            .transform_mut()
+            .set_translation(1.0, -1.0, 2.0);
+        {
+            let cp = sf.cut_mut();
+            cp.set_normal(Vec3::new(1.0, 0.0, 0.0));
+            cp.set_point(Vec3::new(2.0, 1.0, 1.0));
+        }
+        sf.show(true);
+        let g = sf.geometry();
+        let key = |p: [f32; 3]| p.map(|v| (v * 1000.0).round() as i32);
+        let mut got: Vec<[i32; 3]> = outline(&g).iter().map(|v| key(v.pos)).collect();
+        got.sort_unstable();
+        got.dedup();
+        let mut want: Vec<[i32; 3]> = [
+            [5.0, -1.0, 2.0],
+            [5.0, 14.0, 2.0],
+            [5.0, 14.0, 4.0],
+            [5.0, -1.0, 4.0],
+        ]
+        .map(key)
+        .to_vec();
+        want.sort_unstable();
+        assert_eq!(got, want);
+        assert_eq!(outline(&g).len(), 8, "one closed loop, no second stroke");
+    }
+
+    #[test]
     fn visible_cut_plane_emits_white_contour_stroke() {
         // silx PlaneInGroup: the visible plane draws its plane/box intersection
         // as a closed white line loop (primitives.py:1082-1126).
         let (data, d, h, w) = blob_field(); // 5×5×5
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5));
-            cp.set_visible(true);
         }
-        assert!(sf.cut_plane().is_stroke_visible(), "stroke on by default");
-        assert_eq!(sf.cut_plane().stroke_color(), Color32::WHITE);
+        sf.show(true);
+        assert!(sf.cut().is_stroke_visible(), "stroke on by default");
+        assert_eq!(sf.cut().stroke_color(), Color32::WHITE);
 
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let g = sf.geometry();
         // z=2.5 ∩ box = a square → 4 contour vertices → 4 loop segments.
-        assert_eq!(g.lines.len(), 8, "4 closed-loop segments, 2 verts each");
+        assert_eq!(outline(&g).len(), 8, "4 closed-loop segments, 2 verts each");
         let white = egui::Rgba::from(Color32::WHITE).to_array();
-        for v in &g.lines {
+        for v in &outline(&g) {
             assert_eq!(v.color, white, "stroke is white by default");
             assert!((v.pos[2] - 2.5).abs() < 1e-4, "stroke lies on the plane");
         }
         // Closed loop: every endpoint appears exactly twice.
         let mut counts: Vec<([i32; 3], usize)> = Vec::new();
-        for v in &g.lines {
+        for v in &outline(&g) {
             let key = [0, 1, 2].map(|k| (v.pos[k] * 1024.0).round() as i32);
             match counts.iter_mut().find(|(p, _)| *p == key) {
                 Some((_, n)) => *n += 1,
@@ -4830,33 +5998,30 @@ mod tests {
     #[test]
     fn cut_plane_stroke_color_and_visibility_api() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5));
-            cp.set_visible(true);
             cp.set_stroke_color(Color32::RED); // ScalarFieldView.setStrokeColor
         }
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        sf.show(true);
+        let g = sf.geometry();
         let red = egui::Rgba::from(Color32::RED).to_array();
-        assert!(!g.lines.is_empty());
-        assert!(g.lines.iter().all(|v| v.color == red));
+        assert!(!outline(&g).is_empty());
+        assert!(outline(&g).iter().all(|v| v.color == red));
 
         // strokeVisible = False suppresses the contour but keeps the slice.
-        sf.cut_plane_mut().set_stroke_visible(false);
-        let mut g2 = Scene3dGeometry::new();
-        sf.append_to(&mut g2);
-        assert!(g2.lines.is_empty(), "stroke hidden → no loop");
+        sf.cut_mut().set_stroke_visible(false);
+        let g2 = sf.geometry();
+        assert!(outline(&g2).is_empty(), "stroke hidden → no loop");
         assert_eq!(g2.textured_meshes.len(), 1, "slice still drawn");
 
         // Hidden plane: neither slice nor stroke.
-        sf.cut_plane_mut().set_stroke_visible(true);
-        sf.cut_plane_mut().set_visible(false);
-        let mut g3 = Scene3dGeometry::new();
-        sf.append_to(&mut g3);
-        assert!(g3.lines.is_empty() && g3.textured_meshes.is_empty());
+        sf.cut_mut().set_stroke_visible(true);
+        sf.show(false);
+        let g3 = sf.geometry();
+        assert!(outline(&g3).is_empty() && g3.textured_meshes.is_empty());
     }
 
     /// A 2×2×2 complex field with one distinctive sample (`3 + 4i`) so each
@@ -4868,6 +6033,63 @@ mod tests {
         re[0] = 3.0;
         im[0] = 4.0;
         (re, im, d, h, w)
+    }
+
+    /// A complex field in a tree with its hidden cut-plane child.
+    struct CRig {
+        tree: SceneTree,
+        field: ItemId,
+        cut: ItemId,
+    }
+
+    impl CRig {
+        fn new(field: ComplexField3D) -> Self {
+            let mut tree = SceneTree::new();
+            let field = tree.add_to_root(field);
+            let cut = tree.children(field)[0];
+            CRig { tree, field, cut }
+        }
+        fn field(&mut self) -> &ComplexField3D {
+            self.tree.sync_children();
+            self.tree.item(self.field).unwrap()
+        }
+        fn cut(&mut self) -> &ComplexCutPlane {
+            self.tree.sync_children();
+            self.tree.item(self.cut).unwrap()
+        }
+        fn cut_mut(&mut self) -> &mut ComplexCutPlane {
+            self.tree.item_mut(self.cut).unwrap()
+        }
+        fn add_iso(&mut self, level: f32) -> ItemId {
+            self.tree
+                .add(self.field, Isosurface::new(level, DEFAULT_ISOSURFACE_COLOR))
+                .unwrap()
+        }
+        fn add_colormapped(&mut self, iso: ComplexIsosurface) -> ItemId {
+            self.tree.add(self.field, iso).unwrap()
+        }
+        fn colormapped(&mut self) -> Vec<&ComplexIsosurface> {
+            self.tree.sync_children();
+            self.tree
+                .children(self.field)
+                .into_iter()
+                .filter_map(|id| self.tree.item::<ComplexIsosurface>(id))
+                .collect()
+        }
+        fn isos(&self) -> usize {
+            self.tree
+                .children(self.field)
+                .into_iter()
+                .filter(|&id| self.tree.item::<Isosurface>(id).is_some())
+                .count()
+        }
+        fn geometry(&mut self) -> Scene3dGeometry {
+            self.tree.sync_children();
+            self.tree.geometry()
+        }
+        fn set_mode(&mut self, mode: ComplexMode) -> bool {
+            self.tree.set_complex_mode(self.field, mode)
+        }
     }
 
     #[test]
@@ -4903,7 +6125,7 @@ mod tests {
         let cf = ComplexField3D::new().with_data(&re, &im, d, h, w);
         // Default amplitude: sample 0 → 5, the rest 0 → range (0, 5, 5).
         assert_eq!(cf.complex_mode(), ComplexMode::Absolute);
-        assert_eq!(cf.field().data()[0], 5.0);
+        assert_eq!(cf.data()[0], 5.0);
         assert_eq!(
             cf.data_range_for(ComplexMode::Absolute),
             Some((0.0, 5.0, 5.0))
@@ -4920,39 +6142,32 @@ mod tests {
     #[test]
     fn set_complex_mode_reprojects_and_clears_isosurfaces() {
         let (re, im, d, h, w) = complex_field();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, d, h, w);
-        cf.field_mut().add_isosurface(2.0, DEFAULT_ISOSURFACE_COLOR);
-        assert_eq!(cf.field().isosurfaces().len(), 1);
-        assert_eq!(cf.field().data()[0], 5.0); // amplitude
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, d, h, w));
+        rig.add_iso(2.0);
+        assert_eq!(rig.isos(), 1);
+        assert_eq!(rig.field().data()[0], 5.0); // amplitude
 
-        // Switching mode reprojects the inner field and clears iso-surfaces.
-        cf.set_complex_mode(ComplexMode::SquareAmplitude);
-        assert_eq!(cf.complex_mode(), ComplexMode::SquareAmplitude);
-        assert_eq!(cf.field().data()[0], 25.0);
-        assert!(
-            cf.field().isosurfaces().is_empty(),
-            "mode change clears iso-surfaces (silx setComplexMode)"
-        );
+        // Switching mode reprojects the field and clears the iso-surfaces.
+        assert!(rig.set_mode(ComplexMode::SquareAmplitude));
+        assert_eq!(rig.field().complex_mode(), ComplexMode::SquareAmplitude);
+        assert_eq!(rig.field().data()[0], 25.0);
+        assert_eq!(rig.isos(), 0, "mode change clears iso-surfaces (silx)");
 
         // Same-mode set is a no-op (keeps any newly added iso-surfaces).
-        cf.field_mut()
-            .add_isosurface(10.0, DEFAULT_ISOSURFACE_COLOR);
-        cf.set_complex_mode(ComplexMode::SquareAmplitude);
-        assert_eq!(
-            cf.field().isosurfaces().len(),
-            1,
-            "unchanged mode is a no-op"
-        );
+        rig.add_iso(10.0);
+        assert!(!rig.set_mode(ComplexMode::SquareAmplitude));
+        assert_eq!(rig.isos(), 1, "unchanged mode is a no-op");
     }
 
     #[test]
     fn complex_field_cut_plane_persists_across_mode_change() {
         let (re, im, d, h, w) = complex_field();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, d, h, w);
-        cf.field_mut().cut_plane_mut().set_visible(true);
-        cf.set_complex_mode(ComplexMode::Phase);
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, d, h, w));
+        rig.tree.set_visible(rig.cut, true);
+        rig.set_mode(ComplexMode::Phase);
+        assert!(rig.tree.contains(rig.cut));
         assert!(
-            cf.field().cut_plane().is_visible(),
+            rig.tree.is_visible(rig.cut),
             "the cut plane survives a mode change (only iso-surfaces are cleared)"
         );
     }
@@ -4975,47 +6190,48 @@ mod tests {
         (re, im)
     }
 
+    fn real_iso(colormap: Colormap) -> ComplexIsosurface {
+        ComplexIsosurface::new(
+            1.5,
+            ComplexMode::Real,
+            colormap,
+            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+        )
+    }
+
     #[test]
     fn colormapped_iso_colormap_tracks_its_own_colour_mode() {
         // R2-49: an iso-surface's geometry is the field mode (Absolute), but its
         // colour comes from its own mode. An autoscale colormap must range over
         // the COLOUR mode's data (Real, 0..2), not the field mode (Absolute).
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        let i = cf.add_colormapped_isosurface(ComplexIsosurface::new(
-            1.5,
-            ComplexMode::Real,
-            Colormap::autoscale(ColormapName::Viridis),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
-        ));
-        let cm = cf.colormapped_isosurfaces()[i].colormap();
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.add_colormapped(real_iso(Colormap::autoscale(ColormapName::Viridis)));
+        let cm = rig.colormapped()[0].colormap();
         assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0));
     }
 
     #[test]
     fn colormapped_iso_colormap_re_resolves_on_data_change() {
-        // Added before data (unresolved), then resolved by the first set_data and
-        // re-resolved when data changes (silx `_syncDataWithParent` on reproject).
-        let mut cf = ComplexField3D::new();
-        cf.add_colormapped_isosurface(ComplexIsosurface::new(
-            1.5,
-            ComplexMode::Real,
-            Colormap::autoscale(ColormapName::Viridis),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
-        ));
+        // Added before data (unresolved), then resolved once the field has data
+        // and re-resolved when it changes (silx `_syncDataWithParent`).
+        let mut rig = CRig::new(ComplexField3D::new());
+        rig.add_colormapped(real_iso(Colormap::autoscale(ColormapName::Viridis)));
         let (re, im) = ramp_complex_3();
-        cf.set_data(&re, &im, 3, 3, 3);
-        assert_eq!(
-            {
-                let cm = cf.colormapped_isosurfaces()[0].colormap();
-                (cm.vmin, cm.vmax)
-            },
-            (0.0, 2.0)
-        );
+        let field = rig.field;
+        rig.tree
+            .item_mut::<ComplexField3D>(field)
+            .unwrap()
+            .set_data(&re, &im, 3, 3, 3);
+        let cm = rig.colormapped()[0].colormap();
+        assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0));
         // Double every Real value (re *= 2) → Real range 0..4.
         let re2: Vec<f32> = re.iter().map(|&v| v * 2.0).collect();
-        cf.set_data(&re2, &im, 3, 3, 3);
-        let cm = cf.colormapped_isosurfaces()[0].colormap();
+        rig.tree
+            .item_mut::<ComplexField3D>(field)
+            .unwrap()
+            .set_data(&re2, &im, 3, 3, 3);
+        let cm = rig.colormapped()[0].colormap();
         assert_eq!((cm.vmin, cm.vmax), (0.0, 4.0));
     }
 
@@ -5023,14 +6239,9 @@ mod tests {
     fn colormapped_iso_pinned_colormap_survives_data() {
         // A pinned range is not touched by autoscale on set_data.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.add_colormapped_isosurface(ComplexIsosurface::new(
-            1.5,
-            ComplexMode::Real,
-            Colormap::new(ColormapName::Viridis, -10.0, 10.0),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
-        ));
-        let cm = cf.colormapped_isosurfaces()[0].colormap();
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.add_colormapped(real_iso(Colormap::new(ColormapName::Viridis, -10.0, 10.0)));
+        let cm = rig.colormapped()[0].colormap();
         assert_eq!((cm.vmin, cm.vmax), (-10.0, 10.0));
     }
 
@@ -5038,26 +6249,22 @@ mod tests {
     fn set_complex_mode_clears_colormapped_isosurfaces() {
         // silx clears every iso-surface on a mode change — colormapped included.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.add_colormapped_isosurface(ComplexIsosurface::new(
-            1.5,
-            ComplexMode::Real,
-            Colormap::autoscale(ColormapName::Viridis),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
-        ));
-        assert_eq!(cf.colormapped_isosurfaces().len(), 1);
-        cf.set_complex_mode(ComplexMode::Real);
-        assert!(cf.colormapped_isosurfaces().is_empty());
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.add_colormapped(real_iso(Colormap::autoscale(ColormapName::Viridis)));
+        assert_eq!(rig.colormapped().len(), 1);
+        assert!(rig.set_mode(ComplexMode::Real));
+        assert!(rig.colormapped().is_empty());
     }
 
     #[test]
     fn cut_plane_mode_defaults_to_none_and_round_trips() {
-        let mut cf = ComplexField3D::new();
-        assert_eq!(cf.cut_plane_mode(), None);
-        cf.set_cut_plane_mode(Some(ComplexMode::Phase));
-        assert_eq!(cf.cut_plane_mode(), Some(ComplexMode::Phase));
-        cf.set_cut_plane_mode(None);
-        assert_eq!(cf.cut_plane_mode(), None);
+        let mut cp = ComplexCutPlane::new();
+        assert_eq!(cp.complex_mode(), None);
+        assert!(cp.set_complex_mode(Some(ComplexMode::Phase)));
+        assert!(!cp.set_complex_mode(Some(ComplexMode::AmplitudePhase)));
+        assert_eq!(cp.complex_mode(), Some(ComplexMode::Phase));
+        assert!(cp.set_complex_mode(None));
+        assert_eq!(cp.complex_mode(), None);
     }
 
     #[test]
@@ -5065,15 +6272,14 @@ mod tests {
         // The surface (Absolute crosses 1.5) is emitted as lit triangles whose
         // colours vary with the colour mode (Imaginary = x) along the surface.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.add_colormapped_isosurface(ComplexIsosurface::new(
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.add_colormapped(ComplexIsosurface::new(
             1.5,
             ComplexMode::Imaginary,
             Colormap::autoscale(ColormapName::Viridis),
             Color32::from_rgba_unmultiplied(0, 0, 0, 128),
         ));
-        let mut g = Scene3dGeometry::new();
-        cf.append_to(&mut g);
+        let g = rig.geometry();
         assert!(
             !g.meshes.is_empty(),
             "colormapped iso-surface emits lit mesh triangles"
@@ -5088,32 +6294,24 @@ mod tests {
 
     #[test]
     fn hidden_colormapped_isosurface_emits_no_geometry() {
-        // R3-8: the visibility flag reaches ComplexField3D's colormapped
-        // isosurfaces too (via the embedded Isosurface).
+        // The node's visibility reaches the colormapped iso-surfaces too.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        let idx = cf.add_colormapped_isosurface(ComplexIsosurface::new(
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        let id = rig.add_colormapped(ComplexIsosurface::new(
             1.5,
             ComplexMode::Imaginary,
             Colormap::autoscale(ColormapName::Viridis),
             Color32::from_rgba_unmultiplied(0, 0, 0, 128),
         ));
-
-        let mut visible = Scene3dGeometry::new();
-        cf.append_to(&mut visible);
         assert!(
-            !visible.meshes.is_empty(),
+            !rig.geometry().meshes.is_empty(),
             "visible surface emits triangles"
         );
-
-        cf.colormapped_isosurface_mut(idx)
-            .unwrap()
-            .set_visible(false);
-        assert!(!cf.colormapped_isosurfaces()[idx].is_visible());
-
-        let mut hidden = Scene3dGeometry::new();
-        cf.append_to(&mut hidden);
-        assert!(hidden.meshes.is_empty(), "hidden surface emits no geometry");
+        rig.tree.set_visible(id, false);
+        assert!(
+            rig.geometry().meshes.is_empty(),
+            "hidden surface emits no geometry"
+        );
     }
 
     #[test]
@@ -5122,19 +6320,17 @@ mod tests {
         // iso-surfaces. Overriding its mode changes the sliced texture; the same
         // mode as the field falls back to the field slice.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.field_mut().cut_plane_mut().set_visible(true);
-        cf.field_mut()
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.tree.set_visible(rig.cut, true);
+        rig.cut_mut()
             .cut_plane_mut()
             .set_point(Vec3::new(0.0, 1.5, 0.0));
 
-        let mut g_default = Scene3dGeometry::new();
-        cf.append_to(&mut g_default);
+        let g_default = rig.geometry();
         assert_eq!(g_default.textured_meshes.len(), 1, "field-mode slice");
 
-        cf.set_cut_plane_mode(Some(ComplexMode::Real));
-        let mut g_real = Scene3dGeometry::new();
-        cf.append_to(&mut g_real);
+        rig.cut_mut().set_complex_mode(Some(ComplexMode::Real));
+        let g_real = rig.geometry();
         assert_eq!(g_real.textured_meshes.len(), 1);
         assert_ne!(
             g_default.textured_meshes[0].pixels, g_real.textured_meshes[0].pixels,
@@ -5142,12 +6338,123 @@ mod tests {
         );
 
         // Own mode == field mode (Absolute) short-circuits to the field slice.
-        cf.set_cut_plane_mode(Some(ComplexMode::Absolute));
-        let mut g_same = Scene3dGeometry::new();
-        cf.append_to(&mut g_same);
+        rig.cut_mut().set_complex_mode(Some(ComplexMode::Absolute));
+        let g_same = rig.geometry();
         assert_eq!(
             g_same.textured_meshes[0].pixels, g_default.textured_meshes[0].pixels,
             "own mode equal to the field mode uses the field slice"
         );
+    }
+
+    #[test]
+    fn cut_plane_with_its_own_mode_ranges_over_that_modes_data() {
+        // silx `ComplexCutPlane._syncDataWithParent` takes `getDataRange(mode)`.
+        let (re, im) = ramp_complex_3();
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.cut_mut()
+            .cut_plane_mut()
+            .set_colormap(Colormap::autoscale(ColormapName::Viridis));
+        rig.cut_mut().set_complex_mode(Some(ComplexMode::Real));
+        let cm = rig.cut().cut_plane().colormap();
+        assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0), "Real = z ∈ [0, 2]");
+    }
+}
+
+/// A clipping plane (silx `items/clipplane.py`): the items that follow it in
+/// its group, and their descendants, are cut away on the negative side of the
+/// plane; the plane's outline with the group's bounds is drawn, in the tree's
+/// foreground colour (its highlight colour while selected). The plane is
+/// in the frame of the group holding it, moved by the item's own transform
+/// (silx's `ClipPlane` is an `Item3D` with none, so this goes beyond silx).
+#[derive(Clone, Debug)]
+pub struct ClipPlane {
+    plane: Plane,
+    stroke_visible: bool,
+    transform: Item3DTransform,
+}
+
+impl ClipPlane {
+    /// A plane through `point` with `normal`; a zero normal is no plane and
+    /// clips nothing. The outline is white and visible, as silx's default.
+    pub fn new(point: Vec3, normal: Vec3) -> Self {
+        ClipPlane {
+            plane: Plane::new(point, normal),
+            stroke_visible: true,
+            transform: Item3DTransform::default(),
+        }
+    }
+
+    /// The plane (point and unit normal).
+    pub fn plane(&self) -> &Plane {
+        &self.plane
+    }
+
+    /// The plane as drawn, clipped and picked: [`plane`](Self::plane) moved by
+    /// the item's transform, in the frame of the holding group.
+    pub fn effective_plane(&self) -> Plane {
+        if self.transform.is_identity() {
+            return self.plane;
+        }
+        let m = self.transform.composed_matrix(None);
+        Plane::new(
+            m.transform_point(self.plane.point(), false),
+            m.transform_normal(self.plane.normal()),
+        )
+    }
+
+    /// Set a point of the plane.
+    pub fn set_point(&mut self, point: Vec3) {
+        self.plane.set_point(point);
+    }
+
+    /// Set the normal; it is normalised, a zero normal removes the plane.
+    pub fn set_normal(&mut self, normal: Vec3) {
+        self.plane.set_normal(normal);
+    }
+
+    /// Set the plane equation `a·x + b·y + c·z + d = 0`, normalised (silx
+    /// `PlaneMixIn.setParameters`).
+    pub fn set_parameters(&mut self, parameters: [f32; 4]) {
+        self.plane.set_parameters(parameters);
+    }
+
+    /// Whether the plane outline is drawn (silx `setStrokeVisible`).
+    pub fn set_stroke_visible(&mut self, visible: bool) {
+        self.stroke_visible = visible;
+    }
+
+    /// Whether the plane outline is drawn.
+    pub fn stroke_visible(&self) -> bool {
+        self.stroke_visible
+    }
+}
+
+impl SceneItem for ClipPlane {
+    fn is_data_item(&self) -> bool {
+        false
+    }
+    /// Draws nothing here: the tree draws the outline against its group's
+    /// bounds and applies the clip to the siblings that follow.
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "ClipPlane"
+    }
+    fn as_clip_plane(&self) -> Option<&ClipPlane> {
+        Some(self)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }

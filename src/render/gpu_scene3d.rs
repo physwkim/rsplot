@@ -49,6 +49,65 @@ pub struct Scene3dVertex {
     pub color: [f32; 4],
 }
 
+/// silx `PlaneInGroup._width`: outline width of a cut plane / clip plane.
+pub(crate) const PLANE_OUTLINE_WIDTH_PX: f32 = 2.0;
+
+/// One wide line segment (one instance): both endpoints and the width in
+/// physical pixels. `repr(C)` so the 72-byte stride matches
+/// `SCENE3D_WIDE_LINE_ATTRS` and `scene3d_wide_lines.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Scene3dWideLine {
+    pub a: Scene3dVertex,
+    pub b: Scene3dVertex,
+    pub width: f32,
+    /// Dash `[on, off]` lengths in physical pixels measured along the line on
+    /// screen from `a`; `[0, 0]` is solid.
+    pub dash: [f32; 2],
+    /// Fraction of the line as first drawn at which `a` now sits: clipping
+    /// moves `a` along the line, and the dash phase is still counted from where
+    /// the line started (silx discards clipped fragments instead of cutting).
+    pub dash_t0: f32,
+}
+
+const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 7] = [
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 0,
+        shader_location: 0,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 12,
+        shader_location: 1,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 28,
+        shader_location: 2,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 40,
+        shader_location: 3,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32,
+        offset: 56,
+        shader_location: 4,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x2,
+        offset: 60,
+        shader_location: 5,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32,
+        offset: 68,
+        shader_location: 6,
+    },
+];
+
 /// Vertex attributes for [`Scene3dVertex`]: position at location 0 (offset 0),
 /// color at location 1 (offset 12). Kept as a `'static` const so the
 /// [`wgpu::VertexBufferLayout`] can borrow it for pipeline creation.
@@ -87,12 +146,29 @@ pub enum PointMarker {
     HLine,
     /// `'|'` — vertical line.
     VLine,
+    /// `'.'` — a point: a circle of `ceil(size / 2) + 1` pixels (silx
+    /// `SymbolMixIn._getSceneSymbol`, mimicking matplotlib).
+    Point,
+    /// `','` — a one-pixel square, whatever the size.
+    Pixel,
 }
 
 impl PointMarker {
-    /// The `marker` id handed to the GPU; must match `scene3d_points.wgsl`.
-    pub fn id(self) -> u32 {
+    /// The marker and pixel size the scene actually draws for an item symbol of
+    /// `size` (silx `SymbolMixIn._getSceneSymbol`): `Point` and `Pixel` are
+    /// item-level symbols drawn as a small circle and a 1 px square.
+    pub fn scene_symbol(self, size: f32) -> (PointMarker, f32) {
         match self {
+            PointMarker::Point => (PointMarker::Circle, (0.5 * size).ceil() + 1.0),
+            PointMarker::Pixel => (PointMarker::Square, 1.0),
+            other => (other, size),
+        }
+    }
+
+    /// The `marker` id handed to the GPU; must match `scene3d_points.wgsl`.
+    /// `Point` and `Pixel` have none of their own: see [`Self::scene_symbol`].
+    pub fn id(self) -> u32 {
+        match self.scene_symbol(0.0).0 {
             PointMarker::Circle => 0,
             PointMarker::Diamond => 1,
             PointMarker::Square => 2,
@@ -101,6 +177,7 @@ impl PointMarker {
             PointMarker::Asterisk => 5,
             PointMarker::HLine => 6,
             PointMarker::VLine => 7,
+            PointMarker::Point | PointMarker::Pixel => unreachable!("mapped by scene_symbol"),
         }
     }
 }
@@ -264,6 +341,43 @@ pub struct Scene3dTexturedMesh {
     pub interpolation: ImageInterpolation,
 }
 
+/// One text label (silx `Text2D`): a premultiplied-linear RGBA8 bitmap drawn
+/// as a screen-aligned quad of its own pixel size, centred on the world
+/// position `anchor` and depth-tested there.
+#[derive(Clone, Debug)]
+pub struct Scene3dLabel {
+    /// World position the bitmap is centred on.
+    pub anchor: [f32; 3],
+    /// Bitmap width in pixels.
+    pub width: u32,
+    /// Bitmap height in pixels.
+    pub height: u32,
+    /// Premultiplied-linear RGBA8, row 0 first, `width · height · 4` bytes.
+    pub pixels: Vec<u8>,
+}
+
+/// Instance data of one label quad: anchor and size in pixels. `repr(C)` to
+/// match `scene3d_text.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Scene3dLabelInstance {
+    anchor: [f32; 3],
+    size: [f32; 2],
+}
+
+const SCENE3D_LABEL_ATTRS: [wgpu::VertexAttribute; 2] = [
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 0,
+        shader_location: 0,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x2,
+        offset: 12,
+        shader_location: 1,
+    },
+];
+
 /// Params block for `scene3d.wgsl` **and** `scene3d_image.wgsl` (the image
 /// pipeline binds the same buffer at group 0): the column-major, clip-corrected
 /// MVP plus the linear-fog datum. Bound as a read-only storage buffer like every
@@ -295,9 +409,12 @@ struct Scene3dMeshParams {
     normal_mat: [[f32; 4]; 4],
     fog_info: [f32; 4],
     fog_color: [f32; 4],
-    /// `(shininess, 0, 0, 0)` — 0 disables the specular term, the silx
-    /// `DirectionalLight` default (function.py:296-300).
+    /// `(shininess, on, 0, 0)` — shininess 0 disables the specular term, the
+    /// silx `DirectionalLight` default (function.py:296-300); `on` 0 returns
+    /// the colour unlit (`fragmentShaderFunctionNoop`).
     light: [f32; 4],
+    /// The light's direction in the camera frame (xyz; w unused).
+    light_dir: [f32; 4],
 }
 
 /// Params block for `scene3d_points.wgsl` (read-only storage, as
@@ -315,6 +432,13 @@ struct Scene3dPointParams {
     _pad: [f32; 2],
 }
 
+/// `mesh_data_index` value of a mesh vertex that is not a data point.
+pub(crate) const NO_DATA_INDEX: u32 = u32::MAX;
+
+/// Lower bound, in pixels, of the scatter-point pick threshold: silx
+/// `_getPickingDistances` is `max(size / 2, 3)`.
+pub const PICK_POINT_MIN_PX: f32 = 3.0;
+
 /// CPU-side geometry for one scene: a flat line-list and a flat triangle-list,
 /// each vertex carrying its own color. Build with [`Scene3dGeometry::add_line`]
 /// / [`Scene3dGeometry::add_triangle`], then upload via [`set_scene3d`].
@@ -322,19 +446,29 @@ struct Scene3dPointParams {
 pub struct Scene3dGeometry {
     /// Pairs of vertices, each pair one line segment (`LineList` topology).
     pub(crate) lines: Vec<Scene3dVertex>,
+    /// Line segments wider than one pixel, drawn as screen-space quads.
+    pub(crate) wide_lines: Vec<Scene3dWideLine>,
     /// Triples of vertices, each triple one triangle (`TriangleList` topology),
     /// flat-shaded (no lighting) — chrome and simple fills.
     pub(crate) triangles: Vec<Scene3dVertex>,
     /// Scatter points, each drawn as a billboarded marker sprite.
     pub(crate) points: Vec<Scene3dPoint>,
+    /// Pick half-extent in pixels of each entry of `points` (parallel): silx
+    /// `_getPickingDistances` for scatters, 1 px for height-map vertices.
+    pub(crate) point_pick_px: Vec<f32>,
     /// Triples of vertices, each triple one triangle of a **lit** mesh (carries
     /// per-vertex normals; `TriangleList` topology).
     pub(crate) meshes: Vec<Scene3dMeshVertex>,
+    /// Item data index of each `meshes` vertex ([`NO_DATA_INDEX`] when the
+    /// vertex is not a data point); parallel to `meshes`.
+    pub(crate) mesh_data_index: Vec<u32>,
     /// Textured image quads (one texture each), drawn after the opaque geometry.
     pub(crate) images: Vec<Scene3dImageLayer>,
     /// Textured arbitrary-triangle meshes (one texture each), drawn in the same
     /// alpha-blended textured pass as the image quads. Used by the cut plane.
     pub(crate) textured_meshes: Vec<Scene3dTexturedMesh>,
+    /// Text labels (silx `Text2D`), drawn depth-tested after the textured pass.
+    pub(crate) labels: Vec<Scene3dLabel>,
     /// Pick-only data-point anchors: positions that are hit-testable but draw
     /// nothing. Emitted by `Scatter2D` in LINES mode, where silx picks at the
     /// data points (5 px square) rather than along the segments
@@ -351,22 +485,28 @@ impl Scene3dGeometry {
     /// True when there is nothing to draw or pick.
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
+            && self.wide_lines.is_empty()
             && self.triangles.is_empty()
             && self.points.is_empty()
             && self.meshes.is_empty()
             && self.images.is_empty()
             && self.textured_meshes.is_empty()
+            && self.labels.is_empty()
             && self.line_pick_anchors.is_empty()
     }
 
     /// Drop all geometry, keeping allocated capacity for reuse.
     pub fn clear(&mut self) {
         self.lines.clear();
+        self.wide_lines.clear();
         self.triangles.clear();
         self.points.clear();
+        self.point_pick_px.clear();
         self.meshes.clear();
+        self.mesh_data_index.clear();
         self.images.clear();
         self.textured_meshes.clear();
+        self.labels.clear();
         self.line_pick_anchors.clear();
     }
 
@@ -386,12 +526,17 @@ impl Scene3dGeometry {
     /// items) forwards every primitive kind, not a hand-picked subset.
     pub fn extend_from(&mut self, other: &Scene3dGeometry) {
         self.lines.extend_from_slice(&other.lines);
+        self.wide_lines.extend_from_slice(&other.wide_lines);
         self.triangles.extend_from_slice(&other.triangles);
         self.points.extend_from_slice(&other.points);
+        self.point_pick_px.extend_from_slice(&other.point_pick_px);
         self.meshes.extend_from_slice(&other.meshes);
+        self.mesh_data_index
+            .extend_from_slice(&other.mesh_data_index);
         self.images.extend_from_slice(&other.images);
         self.textured_meshes
             .extend_from_slice(&other.textured_meshes);
+        self.labels.extend_from_slice(&other.labels);
         self.line_pick_anchors
             .extend_from_slice(&other.line_pick_anchors);
     }
@@ -421,12 +566,23 @@ impl Scene3dGeometry {
         out
     }
 
-    /// World-space scatter-point positions (the `points` channel), for
-    /// threshold picking. Used by [`crate::SceneWidget::pick`].
-    pub fn pick_points(&self) -> Vec<Vec3> {
+    /// Data index of vertex `corner` of pick triangle `triangle` (an index into
+    /// [`Self::pick_triangles`]), if that vertex is an item data point.
+    pub fn pick_triangle_data_index(&self, triangle: usize, corner: usize) -> Option<usize> {
+        let first_mesh = triangle.checked_sub(self.triangles.len() / 3)?;
+        match self.mesh_data_index.get(first_mesh * 3 + corner) {
+            Some(&i) if i != NO_DATA_INDEX => Some(i as usize),
+            _ => None,
+        }
+    }
+
+    /// World-space scatter-point positions and their pixel pick half-extents
+    /// (the `points` channel), for threshold picking. Used by [`crate::SceneWidget::pick`].
+    pub fn pick_points(&self) -> Vec<(Vec3, f32)> {
         self.points
             .iter()
-            .map(|p| Vec3::from_array(p.pos))
+            .zip(&self.point_pick_px)
+            .map(|(p, &pick_px)| (Vec3::from_array(p.pos), pick_px))
             .collect()
     }
 
@@ -461,6 +617,10 @@ impl Scene3dGeometry {
         for v in &mut self.lines {
             map(&mut v.pos);
         }
+        for w in &mut self.wide_lines {
+            map(&mut w.a.pos);
+            map(&mut w.b.pos);
+        }
         for v in &mut self.triangles {
             map(&mut v.pos);
         }
@@ -469,6 +629,9 @@ impl Scene3dGeometry {
         }
         for a in &mut self.line_pick_anchors {
             map(a);
+        }
+        for l in &mut self.labels {
+            map(&mut l.anchor);
         }
         let inverse = m.inverse();
         for v in &mut self.meshes {
@@ -509,6 +672,203 @@ impl Scene3dGeometry {
         }
     }
 
+    /// Axis-aligned bounds of every vertex, point, anchor and textured
+    /// position (image layers by their quad); `None` when empty.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut acc: Option<(Vec3, Vec3)> = None;
+        let mut grow = |p: [f32; 3]| {
+            let v = Vec3::from_array(p);
+            acc = Some(match acc {
+                None => (v, v),
+                Some((lo, hi)) => (
+                    Vec3::new(lo.x.min(v.x), lo.y.min(v.y), lo.z.min(v.z)),
+                    Vec3::new(hi.x.max(v.x), hi.y.max(v.y), hi.z.max(v.z)),
+                ),
+            });
+        };
+        self.lines.iter().for_each(|v| grow(v.pos));
+        self.wide_lines.iter().for_each(|w| {
+            grow(w.a.pos);
+            grow(w.b.pos);
+        });
+        self.triangles.iter().for_each(|v| grow(v.pos));
+        self.points.iter().for_each(|v| grow(v.pos));
+        self.meshes.iter().for_each(|v| grow(v.pos));
+        self.line_pick_anchors.iter().for_each(|&p| grow(p));
+        for mesh in &self.textured_meshes {
+            mesh.vertices.iter().for_each(|&p| grow(p));
+        }
+        for layer in &self.images {
+            let [ox, oy, oz] = layer.origin;
+            grow([ox, oy, oz]);
+            grow([
+                ox + layer.width as f32 * layer.scale[0],
+                oy + layer.height as f32 * layer.scale[1],
+                oz,
+            ]);
+        }
+        acc
+    }
+
+    /// Keep only the part on the positive side of the plane `(point, normal)`,
+    /// cutting lines and triangles at the plane and interpolating colour,
+    /// normal and texture coordinate (silx `ClippingPlane`: a fragment is
+    /// discarded when `normal·(p − point) < 1e-4`). Points and pick anchors
+    /// are kept or dropped whole; an image layer the plane crosses becomes a
+    /// textured mesh.
+    pub fn clip_to_half_space(&mut self, point: Vec3, normal: Vec3) {
+        let side = |p: [f32; 3]| normal.dot(Vec3::from_array(p) - point) - CLIP_EPSILON;
+        let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+            [
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t,
+                a[2] + (b[2] - a[2]) * t,
+            ]
+        };
+        let mix4 = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] {
+            std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+        };
+        let vertex = |a: &Scene3dVertex, b: &Scene3dVertex, t: f32| Scene3dVertex {
+            pos: mix(a.pos, b.pos, t),
+            color: mix4(a.color, b.color, t),
+        };
+
+        let mut lines = Vec::with_capacity(self.lines.len());
+        for seg in self.lines.as_chunks::<2>().0 {
+            let (sa, sb) = (side(seg[0].pos), side(seg[1].pos));
+            match (sa >= 0.0, sb >= 0.0) {
+                (true, true) => lines.extend_from_slice(seg),
+                (false, false) => {}
+                (true, false) => lines.extend([seg[0], vertex(&seg[0], &seg[1], sa / (sa - sb))]),
+                (false, true) => lines.extend([vertex(&seg[0], &seg[1], sa / (sa - sb)), seg[1]]),
+            }
+        }
+        self.lines = lines;
+
+        let mut wide = Vec::with_capacity(self.wide_lines.len());
+        for w in &self.wide_lines {
+            let (sa, sb) = (side(w.a.pos), side(w.b.pos));
+            let cut = |keep: &Scene3dVertex, drop: &Scene3dVertex, sk: f32, sd: f32| {
+                vertex(keep, drop, sk / (sk - sd))
+            };
+            match (sa >= 0.0, sb >= 0.0) {
+                (true, true) => wide.push(*w),
+                (false, false) => {}
+                (true, false) => wide.push(Scene3dWideLine {
+                    b: cut(&w.a, &w.b, sa, sb),
+                    ..*w
+                }),
+                (false, true) => wide.push(Scene3dWideLine {
+                    a: cut(&w.b, &w.a, sb, sa),
+                    dash_t0: w.dash_t0 + (1.0 - w.dash_t0) * (sa / (sa - sb)),
+                    ..*w
+                }),
+            }
+        }
+        self.wide_lines = wide;
+
+        let mut triangles = Vec::with_capacity(self.triangles.len());
+        for tri in self.triangles.as_chunks::<3>().0 {
+            let poly = clip_polygon(tri, |v| side(v.pos), vertex);
+            fan_triangulate(&poly, &mut triangles);
+        }
+        self.triangles = triangles;
+
+        let mesh_vertex = |a: &(Scene3dMeshVertex, u32), b: &(Scene3dMeshVertex, u32), t: f32| {
+            let normal = mix(a.0.normal, b.0.normal, t);
+            (
+                Scene3dMeshVertex {
+                    pos: mix(a.0.pos, b.0.pos, t),
+                    color: mix4(a.0.color, b.0.color, t),
+                    normal,
+                },
+                // The data point silx's `_pickSolid` would name for this spot of
+                // the original triangle: the nearer endpoint of the cut edge.
+                if t < 0.5 { a.1 } else { b.1 },
+            )
+        };
+        let mut meshes = Vec::with_capacity(self.meshes.len());
+        let mut mesh_data_index = Vec::with_capacity(self.mesh_data_index.len());
+        for (tri, idx) in self
+            .meshes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(self.mesh_data_index.as_chunks::<3>().0)
+        {
+            let tri: [(Scene3dMeshVertex, u32); 3] = std::array::from_fn(|i| (tri[i], idx[i]));
+            let poly = clip_polygon(&tri, |v| side(v.0.pos), mesh_vertex);
+            let mut out = Vec::new();
+            fan_triangulate(&poly, &mut out);
+            for (v, i) in out {
+                meshes.push(v);
+                mesh_data_index.push(i);
+            }
+        }
+        self.meshes = meshes;
+        self.mesh_data_index = mesh_data_index;
+
+        let keep: Vec<bool> = self.points.iter().map(|p| side(p.pos) >= 0.0).collect();
+        let mut flags = keep.iter();
+        self.points.retain(|_| *flags.next().unwrap());
+        let mut flags = keep.iter();
+        self.point_pick_px.retain(|_| *flags.next().unwrap());
+        self.line_pick_anchors.retain(|&p| side(p) >= 0.0);
+
+        // Image layers the plane crosses become textured meshes so they can be cut.
+        let mut meshes = std::mem::take(&mut self.textured_meshes);
+        for layer in std::mem::take(&mut self.images) {
+            let [ox, oy, oz] = layer.origin;
+            let (x1, y1) = (
+                ox + layer.width as f32 * layer.scale[0],
+                oy + layer.height as f32 * layer.scale[1],
+            );
+            let kept = [[ox, oy], [x1, oy], [x1, y1], [ox, y1]]
+                .iter()
+                .filter(|c| side([c[0], c[1], oz]) >= 0.0)
+                .count();
+            match kept {
+                4 => self.images.push(layer),
+                0 => {}
+                _ => meshes.push(image_layer_to_textured_mesh(&layer, &Mat4::IDENTITY)),
+            }
+        }
+        let textured_vertex = |a: &([f32; 3], [f32; 2]), b: &([f32; 3], [f32; 2]), t: f32| {
+            (
+                mix(a.0, b.0, t),
+                [
+                    a.1[0] + (b.1[0] - a.1[0]) * t,
+                    a.1[1] + (b.1[1] - a.1[1]) * t,
+                ],
+            )
+        };
+        for mut mesh in meshes {
+            let mut vertices = Vec::new();
+            let mut uvs = Vec::new();
+            for (tri, uv) in mesh
+                .vertices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(mesh.uvs.as_chunks::<3>().0)
+            {
+                let tri: [([f32; 3], [f32; 2]); 3] = std::array::from_fn(|i| (tri[i], uv[i]));
+                let poly = clip_polygon(&tri, |v| side(v.0), textured_vertex);
+                let mut out = Vec::new();
+                fan_triangulate(&poly, &mut out);
+                for (p, uv) in out {
+                    vertices.push(p);
+                    uvs.push(uv);
+                }
+            }
+            if !vertices.is_empty() {
+                mesh.vertices = vertices;
+                mesh.uvs = uvs;
+                self.textured_meshes.push(mesh);
+            }
+        }
+    }
+
     /// World-space pick-only anchors (see [`Self::add_line_pick_anchor`]).
     pub fn line_pick_anchors(&self) -> &[[f32; 3]] {
         &self.line_pick_anchors
@@ -518,6 +878,97 @@ impl Scene3dGeometry {
     pub fn add_line(&mut self, a: [f32; 3], b: [f32; 3], color: Color32) {
         let rgba = egui::Rgba::from(color).to_array();
         self.add_line_rgba(a, b, rgba);
+    }
+
+    /// Append `text` (silx `Text2D`, centred on `anchor`) rasterized at `size`
+    /// points in `color`. An empty string adds nothing.
+    pub fn add_text(&mut self, anchor: [f32; 3], text: &str, size: f32, color: Color32) {
+        if let Some(bitmap) = crate::render::text_raster::rasterize_text(text, size, color) {
+            self.labels.push(Scene3dLabel {
+                anchor,
+                width: bitmap.width,
+                height: bitmap.height,
+                pixels: bitmap.pixels,
+            });
+        }
+    }
+
+    /// Append the text of a LabelledAxes `chrome` — axis names and tick values
+    /// — as `Text2D` billboards in `color` (silx `Font(size=10)`,
+    /// `scene/axes.py:48`).
+    pub fn add_axes_text(
+        &mut self,
+        chrome: &crate::core::scene3d::axes::AxesChrome,
+        color: Color32,
+    ) {
+        for label in chrome.axis_labels.iter().chain(&chrome.tick_labels) {
+            self.add_text(label.position.to_array(), &label.text, 10.0, color);
+        }
+    }
+
+    /// Append a line segment `a→b` in one solid [`Color32`], `width` physical
+    /// pixels across (GL `glLineWidth`).
+    pub fn add_wide_line(&mut self, a: [f32; 3], b: [f32; 3], color: Color32, width: f32) {
+        let rgba = egui::Rgba::from(color).to_array();
+        self.add_wide_line_gradient(a, b, rgba, rgba, width);
+    }
+
+    /// [`Self::add_wide_line`] with per-endpoint linear-premultiplied RGBA.
+    /// A width of one pixel or less is the plain hardware line, which is the
+    /// same picture.
+    pub fn add_wide_line_gradient(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        rgba_a: [f32; 4],
+        rgba_b: [f32; 4],
+        width: f32,
+    ) {
+        if width <= 1.0 {
+            self.add_line_gradient(a, b, rgba_a, rgba_b);
+            return;
+        }
+        self.push_wide_line(a, b, rgba_a, rgba_b, width, [0.0, 0.0]);
+    }
+
+    /// A line segment `a→b` dashed `on` pixels drawn / `off` pixels skipped,
+    /// counted along the line on screen from `a` (silx `DashedLines`, whose
+    /// fragment shader dashes in screen space), `width` pixels across.
+    pub fn add_dashed_line(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        color: Color32,
+        width: f32,
+        on: f32,
+        off: f32,
+    ) {
+        let rgba = egui::Rgba::from(color).to_array();
+        self.push_wide_line(a, b, rgba, rgba, width.max(1.0), [on, off]);
+    }
+
+    fn push_wide_line(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        rgba_a: [f32; 4],
+        rgba_b: [f32; 4],
+        width: f32,
+        dash: [f32; 2],
+    ) {
+        self.wide_lines.push(Scene3dWideLine {
+            a: Scene3dVertex {
+                pos: a,
+                color: rgba_a,
+            },
+            b: Scene3dVertex {
+                pos: b,
+                color: rgba_b,
+            },
+            width,
+            dash,
+            dash_t0: 0.0,
+        });
     }
 
     /// Append a line segment `a→b` with explicit linear-premultiplied RGBA.
@@ -574,6 +1025,20 @@ impl Scene3dGeometry {
         self.add_point_rgba(pos, rgba, size, marker);
     }
 
+    /// [`Self::add_point`] with an explicit pixel pick half-extent (silx
+    /// `_pickPoints` threshold) instead of `max(size / 2, PICK_POINT_MIN_PX)`.
+    pub fn add_point_picked(
+        &mut self,
+        pos: [f32; 3],
+        color: Color32,
+        size: f32,
+        marker: PointMarker,
+        pick_px: f32,
+    ) {
+        let rgba = egui::Rgba::from(color).to_array();
+        self.add_point_rgba_picked(pos, rgba, size, marker, pick_px);
+    }
+
     /// Append one scatter point with explicit linear-premultiplied RGBA.
     pub fn add_point_rgba(
         &mut self,
@@ -582,12 +1047,29 @@ impl Scene3dGeometry {
         size: f32,
         marker: PointMarker,
     ) {
+        let (marker, size) = marker.scene_symbol(size);
+        self.add_point_rgba_picked(pos, rgba, size, marker, (size / 2.0).max(PICK_POINT_MIN_PX));
+    }
+
+    /// [`Self::add_point_rgba`] with an explicit pick half-extent in pixels
+    /// (silx `_pickPoints` threshold) instead of the scatter rule
+    /// `max(size / 2, PICK_POINT_MIN_PX)`.
+    pub fn add_point_rgba_picked(
+        &mut self,
+        pos: [f32; 3],
+        rgba: [f32; 4],
+        size: f32,
+        marker: PointMarker,
+        pick_px: f32,
+    ) {
+        let (marker, size) = marker.scene_symbol(size);
         self.points.push(Scene3dPoint {
             pos,
             color: rgba,
             size,
             marker: marker.id(),
         });
+        self.point_pick_px.push(pick_px);
     }
 
     /// Append one lit-mesh triangle with explicit per-vertex positions, linear-
@@ -604,6 +1086,24 @@ impl Scene3dGeometry {
                 color: rgba[i],
                 normal: normals[i],
             });
+            self.mesh_data_index.push(NO_DATA_INDEX);
+        }
+    }
+
+    /// [`Self::add_mesh_triangle_rgba`] whose vertices are the item's data
+    /// points `data_index`, so a pick can report the nearest one (silx
+    /// `Scatter._pickSolid`).
+    pub fn add_mesh_triangle_rgba_indexed(
+        &mut self,
+        positions: [[f32; 3]; 3],
+        rgba: [[f32; 4]; 3],
+        normals: [[f32; 3]; 3],
+        data_index: [usize; 3],
+    ) {
+        self.add_mesh_triangle_rgba(positions, rgba, normals);
+        let n = self.mesh_data_index.len();
+        for (slot, i) in self.mesh_data_index[n - 3..].iter_mut().zip(data_index) {
+            *slot = i as u32;
         }
     }
 
@@ -631,6 +1131,26 @@ impl Scene3dGeometry {
     ) {
         let n = flat_normal(a, b, c);
         self.add_mesh_triangle([a, b, c], color, [n; 3]);
+    }
+
+    /// Append the twelve edges of the box `bounds` in `color` (silx
+    /// `primitives.Box` stroke, the item bounding box of `GroupBBox`).
+    pub fn add_wire_box(&mut self, bounds: (Vec3, Vec3), color: Color32) {
+        let (lo, hi) = bounds;
+        let c = |i: usize| {
+            [
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            ]
+        };
+        for i in 0..8usize {
+            for bit in [1usize, 2, 4] {
+                if i & bit == 0 {
+                    self.add_line(c(i), c(i | bit), color);
+                }
+            }
+        }
     }
 
     /// Append the bounding-box wireframe + RGB axes for `bounds`, the scene's
@@ -710,6 +1230,7 @@ struct Scene3dPipeline {
     point_bgl: wgpu::BindGroupLayout,
     /// Depth-tested, alpha-blended billboarded point-sprite pipeline.
     point_pipeline: wgpu::RenderPipeline,
+    wide_line_pipeline: wgpu::RenderPipeline,
     /// `group(0)` layout for the mesh params block (MVP + normal matrix + fog + light).
     mesh_bgl: wgpu::BindGroupLayout,
     /// Depth-tested, headlight-shaded `TriangleList` mesh pipeline (no culling).
@@ -718,6 +1239,8 @@ struct Scene3dPipeline {
     image_tex_bgl: wgpu::BindGroupLayout,
     /// Depth-tested, alpha-blended textured-quad pipeline (group 0 = scene MVP).
     image_pipeline: wgpu::RenderPipeline,
+    /// Depth-tested text-label billboard pipeline (group 0 = point params).
+    label_pipeline: wgpu::RenderPipeline,
     /// Nearest-filtering, clamp-to-edge sampler for crisp image pixels.
     image_sampler_nearest: wgpu::Sampler,
     /// Linear-filtering, clamp-to-edge sampler for smooth images.
@@ -769,9 +1292,19 @@ impl Scene3dPipeline {
             label: Some("rsplot scene3d points"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/scene3d_points.wgsl").into()),
         });
+        let wide_line_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rsplot scene3d wide lines"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("shaders/scene3d_wide_lines.wgsl").into(),
+            ),
+        });
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot scene3d mesh"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/scene3d_mesh.wgsl").into()),
+        });
+        let text_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rsplot scene3d text"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/scene3d_text.wgsl").into()),
         });
         let image_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot scene3d image"),
@@ -933,6 +1466,47 @@ impl Scene3dPipeline {
             cache: None,
         });
 
+        // Wide lines: instanced screen-space quads over the point params block.
+        let wide_line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rsplot scene3d wide lines"),
+            layout: Some(&point_layout),
+            vertex: wgpu::VertexState {
+                module: &wide_line_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Scene3dWideLine>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &SCENE3D_WIDE_LINE_ATTRS,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &wide_line_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: offscreen_format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Shaded meshes: their own params block (MVP + normal matrix + fog +
         // shininess) and a depth-tested, premultiplied-alpha-blended, double-sided
         // triangle pipeline with headlight lighting in the fragment shader.
@@ -1080,6 +1654,54 @@ impl Scene3dPipeline {
             multiview_mask: None,
             cache: None,
         });
+        // Text labels: the point pipeline's params block (group 0, has the
+        // viewport) plus the label bitmap (group 1); one instance per label.
+        let label_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("rsplot scene3d text layout"),
+            bind_group_layouts: &[Some(&point_bgl), Some(&image_tex_bgl)],
+            immediate_size: 0,
+        });
+        let label_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rsplot scene3d text"),
+            layout: Some(&label_layout),
+            vertex: wgpu::VertexState {
+                module: &text_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Scene3dLabelInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &SCENE3D_LABEL_ATTRS,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &text_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: offscreen_format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            // Tested against the scene but never written, so a label does not
+            // hide what is drawn behind its transparent texels.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let image_sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("rsplot scene3d image sampler (nearest)"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1174,10 +1796,12 @@ impl Scene3dPipeline {
             tri_pipeline,
             point_bgl,
             point_pipeline,
+            wide_line_pipeline,
             mesh_bgl,
             mesh_pipeline,
             image_tex_bgl,
             image_pipeline,
+            label_pipeline,
             image_sampler_nearest,
             image_sampler_linear,
             blit_bgl,
@@ -1208,6 +1832,9 @@ struct Scene3dGpu {
     /// Line vertices; `None` while empty (skip the draw).
     line_vbuf: Option<wgpu::Buffer>,
     line_count: u32,
+    /// Per-instance wide-line segments; `None` while empty.
+    wide_line_vbuf: Option<wgpu::Buffer>,
+    wide_line_count: u32,
     /// Triangle vertices; `None` while empty (skip the draw).
     tri_vbuf: Option<wgpu::Buffer>,
     tri_count: u32,
@@ -1227,6 +1854,8 @@ struct Scene3dGpu {
     mesh_count: u32,
     /// Uploaded image layers (texture + quad), drawn in order after the meshes.
     images: Vec<Scene3dImageGpu>,
+    /// Uploaded text labels (bitmap + one instance each), drawn last.
+    labels: Vec<Scene3dImageGpu>,
     /// Pixel size of the current offscreen target (`[0, 0]` until first sized).
     size: [u32; 2],
     /// Offscreen color view (`Scene3dPipeline::offscreen_format`); the blit
@@ -1287,6 +1916,8 @@ impl Scene3dGpu {
             scene_bind_group,
             line_vbuf: None,
             line_count: 0,
+            wide_line_vbuf: None,
+            wide_line_count: 0,
             tri_vbuf: None,
             tri_count: 0,
             point_params_buf,
@@ -1298,6 +1929,7 @@ impl Scene3dGpu {
             mesh_vbuf: None,
             mesh_count: 0,
             images: Vec::new(),
+            labels: Vec::new(),
             size: [0, 0],
             color_view: None,
             depth_view: None,
@@ -1316,6 +1948,13 @@ impl Scene3dGpu {
     ) {
         self.line_vbuf = make_vertex_buffer(device, queue, &geometry.lines, "rsplot scene3d lines");
         self.line_count = geometry.lines.len() as u32;
+        self.wide_line_vbuf = make_vertex_buffer(
+            device,
+            queue,
+            &geometry.wide_lines,
+            "rsplot scene3d wide lines",
+        );
+        self.wide_line_count = geometry.wide_lines.len() as u32;
         self.tri_vbuf =
             make_vertex_buffer(device, queue, &geometry.triangles, "rsplot scene3d tris");
         self.tri_count = geometry.triangles.len() as u32;
@@ -1338,6 +1977,11 @@ impl Scene3dGpu {
                     .iter()
                     .filter_map(|mesh| build_textured_mesh_gpu(device, queue, pipeline, mesh)),
             )
+            .collect();
+        self.labels = geometry
+            .labels
+            .iter()
+            .filter_map(|label| build_label_gpu(device, queue, pipeline, label))
             .collect();
     }
 
@@ -1452,6 +2096,14 @@ impl Scene3dGpu {
             rp.set_vertex_buffer(0, buf.slice(..));
             rp.draw(0..self.line_count, 0..1);
         }
+        if let (Some(buf), true) = (&self.wide_line_vbuf, self.wide_line_count > 0) {
+            rp.set_pipeline(&pipeline.wide_line_pipeline);
+            rp.set_bind_group(0, &self.point_bind_group, &[]);
+            rp.set_vertex_buffer(0, buf.slice(..));
+            rp.draw(0..6, 0..self.wide_line_count);
+            // Restore the scene bind group for the pipelines that follow.
+            rp.set_bind_group(0, &self.scene_bind_group, &[]);
+        }
         // Shaded meshes (own bind group: MVP + normal matrix). Opaque; depth test
         // resolves occlusion against the flat triangles and lines above.
         if let (Some(buf), true) = (&self.mesh_vbuf, self.mesh_count > 0) {
@@ -1480,6 +2132,16 @@ impl Scene3dGpu {
             rp.set_bind_group(0, &self.point_bind_group, &[]);
             rp.set_vertex_buffer(0, buf.slice(..));
             rp.draw(0..6, 0..self.point_count);
+        }
+        // Text labels after everything: depth-tested billboards, never writing depth.
+        if !self.labels.is_empty() {
+            rp.set_pipeline(&pipeline.label_pipeline);
+            rp.set_bind_group(0, &self.point_bind_group, &[]);
+            for label in &self.labels {
+                rp.set_bind_group(1, &label.bind_group, &[]);
+                rp.set_vertex_buffer(0, label.vbuf.slice(..));
+                rp.draw(0..6, 0..1);
+            }
         }
     }
 
@@ -1702,6 +2364,38 @@ fn axis_aligned_positive_scale(m: &Mat4) -> Option<(f32, f32, f32)> {
         .then_some((r[0][0], r[1][1], r[2][2]))
 }
 
+/// silx `ClippingPlane.isClipped`: a position is clipped when its signed
+/// distance to the plane is below this.
+const CLIP_EPSILON: f32 = 1e-4;
+
+/// Sutherland–Hodgman against one half-space: `side(v) >= 0` is kept, and
+/// `lerp(a, b, t)` makes the vertex at fraction `t` of the edge `a → b`.
+fn clip_polygon<V: Copy>(
+    poly: &[V],
+    side: impl Fn(&V) -> f32,
+    lerp: impl Fn(&V, &V, f32) -> V,
+) -> Vec<V> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for (i, cur) in poly.iter().enumerate() {
+        let prev = &poly[(i + poly.len() - 1) % poly.len()];
+        let (sp, sc) = (side(prev), side(cur));
+        if (sc >= 0.0) != (sp >= 0.0) {
+            out.push(lerp(prev, cur, sp / (sp - sc)));
+        }
+        if sc >= 0.0 {
+            out.push(*cur);
+        }
+    }
+    out
+}
+
+/// Append the triangle fan `(0, i, i + 1)` of the convex `poly`.
+fn fan_triangulate<V: Copy>(poly: &[V], out: &mut Vec<V>) {
+    for i in 1..poly.len().saturating_sub(1) {
+        out.extend([poly[0], poly[i], poly[i + 1]]);
+    }
+}
+
 /// Convert an axis-aligned image layer into the equivalent textured-mesh quad
 /// with its corners mapped through `m` — the same two triangles and corner UVs
 /// [`build_image_gpu`] would emit, so the rendered pixels are unchanged.
@@ -1774,6 +2468,35 @@ fn build_image_gpu(
         v(ox, y1, 0.0, 1.0),
     ];
     let vbuf = make_vertex_buffer(device, queue, &verts, "rsplot scene3d image quad")?;
+    Some(Scene3dImageGpu {
+        vbuf,
+        bind_group,
+        vertex_count: 6,
+    })
+}
+
+/// Build the GPU state of one [`Scene3dLabel`]: its bitmap bind group and a
+/// one-instance buffer (anchor + pixel size). `None` for a bad bitmap.
+fn build_label_gpu(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    pipeline: &Scene3dPipeline,
+    label: &Scene3dLabel,
+) -> Option<Scene3dImageGpu> {
+    let bind_group = build_image_texture_bind_group(
+        device,
+        queue,
+        pipeline,
+        &label.pixels,
+        label.width,
+        label.height,
+        ImageInterpolation::Nearest,
+    )?;
+    let instance = Scene3dLabelInstance {
+        anchor: label.anchor,
+        size: [label.width as f32, label.height as f32],
+    };
+    let vbuf = make_vertex_buffer(device, queue, &[instance], "rsplot scene3d label")?;
     Some(Scene3dImageGpu {
         vbuf,
         bind_group,
@@ -2098,12 +2821,33 @@ impl Scene3dFog {
 /// `ScalarFieldView`, `ScalarFieldView.py:928`). The default — no fog,
 /// shininess 0 — matches the silx `Plot3DWidget` defaults, which is what the
 /// plain [`paint_scene3d`] / [`snapshot_scene3d`] entry points use.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scene3dShading {
     /// Linear fog for this frame; `None` = off (silx `FogMode.NONE`).
     pub fog: Option<Scene3dFog>,
     /// Phong shininess exponent for lit meshes; `0` disables specular.
     pub shininess: f32,
+    /// Directional light on (silx `Plot3DWidget.setLightMode`; default on).
+    pub lighting: bool,
+    /// Direction the light travels, in the camera frame (silx
+    /// `viewport.light.direction`, default `(0, 0, -1)`: a headlight).
+    pub light_direction: [f32; 3],
+}
+
+impl Default for Scene3dShading {
+    fn default() -> Self {
+        Self {
+            fog: None,
+            shininess: 0.0,
+            lighting: true,
+            light_direction: [0.0, 0.0, -1.0],
+        }
+    }
+}
+
+/// The mesh shader's `light` uniform: `(shininess, on, 0, 0)`.
+fn mesh_light(shininess: f32, lighting: bool) -> [f32; 4] {
+    [shininess, if lighting { 1.0 } else { 0.0 }, 0.0, 0.0]
 }
 
 /// Build the per-frame render request: camera matrices at the target size,
@@ -2143,6 +2887,8 @@ fn build_frame(
         ],
         fog_color: [fog.color[0], fog.color[1], fog.color[2], 0.0],
         shininess: shading.shininess,
+        lighting: shading.lighting,
+        light_direction: shading.light_direction,
         overview: overview.map(|ov_id| build_overview_frame(ov_id, &cam)),
     }
 }
@@ -2272,6 +3018,10 @@ struct Scene3dFrame {
     fog_color: [f32; 4],
     /// Phong shininess for lit meshes (0 = no specular).
     shininess: f32,
+    /// Directional light on.
+    lighting: bool,
+    /// Light direction in the camera frame.
+    light_direction: [f32; 3],
     /// The orientation indicator's second pass (silx `_OverviewViewport`);
     /// `None` when hidden.
     overview: Option<Scene3dOverviewFrame>,
@@ -2291,6 +3041,8 @@ impl Scene3dFrame {
             self.fog_info,
             self.fog_color,
             self.shininess,
+            self.lighting,
+            self.light_direction,
             [self.size_px[0] as f32, self.size_px[1] as f32],
         );
     }
@@ -2322,6 +3074,8 @@ impl Scene3dOverviewFrame {
             [0.0; 4],
             [0.0; 4],
             0.0,
+            true,
+            [0.0, 0.0, -1.0],
             [OVERVIEW_SIZE_PX as f32, OVERVIEW_SIZE_PX as f32],
         );
     }
@@ -2373,6 +3127,8 @@ fn write_scene_uniforms(
     fog_info: [f32; 4],
     fog_color: [f32; 4],
     shininess: f32,
+    lighting: bool,
+    light_direction: [f32; 3],
     viewport: [f32; 2],
 ) {
     let params = Scene3dParams {
@@ -2400,7 +3156,13 @@ fn write_scene_uniforms(
         normal_mat: view,
         fog_info,
         fog_color,
-        light: [shininess, 0.0, 0.0, 0.0],
+        light: mesh_light(shininess, lighting),
+        light_dir: [
+            light_direction[0],
+            light_direction[1],
+            light_direction[2],
+            0.0,
+        ],
     };
     queue.write_buffer(&scene.mesh_params_buf, 0, bytemuck::bytes_of(&mesh_params));
 }
@@ -2449,6 +3211,56 @@ impl egui_wgpu::CallbackTrait for Scene3dCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_and_pixel_symbols_draw_as_silx_scene_symbols() {
+        // silx `_getSceneSymbol`: "." → circle of ceil(size/2)+1, "," → 1 px square.
+        let mut g = Scene3dGeometry::new();
+        g.add_point([0.0; 3], Color32::WHITE, 7.0, PointMarker::Point);
+        g.add_point([0.0; 3], Color32::WHITE, 7.0, PointMarker::Pixel);
+        assert_eq!(
+            (g.points[0].marker, g.points[0].size),
+            (PointMarker::Circle.id(), 5.0)
+        );
+        assert_eq!(
+            (g.points[1].marker, g.points[1].size),
+            (PointMarker::Square.id(), 1.0)
+        );
+        // Picking uses the scene size, as silx `_getPickingDistances`.
+        assert_eq!(
+            g.point_pick_px,
+            vec![PICK_POINT_MIN_PX.max(2.5), PICK_POINT_MIN_PX.max(0.5)]
+        );
+    }
+
+    #[test]
+    fn clipping_a_mesh_gives_cut_vertices_the_nearer_data_index() {
+        let mut g = Scene3dGeometry::new();
+        let white = [1.0; 4];
+        let up = [0.0, 0.0, 1.0];
+        // Vertices 7, 8, 9 at x = 0, 4, 0; the plane x = 1 keeps x >= 1.
+        g.add_mesh_triangle_rgba_indexed(
+            [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
+            [white; 3],
+            [up; 3],
+            [7, 8, 9],
+        );
+        g.clip_to_half_space(Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let n = g.pick_triangles().len() * 3;
+        let by_x = |x: f32| {
+            let v = g
+                .meshes
+                .iter()
+                .position(|v| (v.pos[0] - x).abs() < 1e-3 && v.pos[1].abs() < 1e-3)
+                .expect("vertex");
+            g.mesh_data_index[v]
+        };
+        assert_eq!(n, g.mesh_data_index.len());
+        // (1, 0) is a quarter along the edge from vertex 7 to 8.
+        assert_eq!(by_x(1.0), 7);
+        // (4, 0) is the kept data vertex.
+        assert_eq!(by_x(4.0), 8);
+    }
 
     use crate::core::scene3d::mat4::{mat4_rotate, mat4_scale, mat4_translate};
 

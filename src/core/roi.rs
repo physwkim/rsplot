@@ -172,6 +172,15 @@ pub enum BandLines {
     },
 }
 
+/// Why [`Roi::set_range`] refused.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RoiRangeError {
+    /// `vmin > vmax`.
+    Inverted { vmin: f64, vmax: f64 },
+    /// The ROI is not a range.
+    NotARange,
+}
+
 impl Roi {
     /// The screen rectangle this ROI draws into. Bands span the data area on
     /// their free axis.
@@ -955,6 +964,133 @@ impl Roi {
         }
     }
 
+    /// Where silx puts the label handle (`_handleLabel.setPosition`) in data
+    /// space: the point itself, the middle of a line, the origin corner of a
+    /// rectangle, the centre of a circle or ellipse, and the lowest vertex
+    /// (first on a tie) of a polygon or band. `None` for the full-span kinds
+    /// (lines, ranges) and the arc, whose label sits on a marker or on the
+    /// outline.
+    pub fn label_position(&self) -> Option<(f64, f64)> {
+        let lowest = |pts: &[(f64, f64)]| {
+            pts.iter()
+                .copied()
+                .reduce(|best, p| if p.1 < best.1 { p } else { best })
+        };
+        match self {
+            Roi::Point { x, y } => Some((*x, *y)),
+            Roi::Cross { center } => Some(*center),
+            Roi::Line { start, end } => Some(((start.0 + end.0) * 0.5, (start.1 + end.1) * 0.5)),
+            Roi::Rect { x, y } => Some((x.0, y.0)),
+            Roi::Circle { center, .. } | Roi::Ellipse { center, .. } => Some(*center),
+            Roi::Polygon { vertices } => lowest(vertices),
+            Roi::Band { .. } => band_corners(self).and_then(|c| lowest(&c)),
+            Roi::Arc {
+                center,
+                radius,
+                weight,
+                start_angle,
+                end_angle,
+            } => lowest(&arc_shape_points(
+                *center,
+                *radius,
+                *weight,
+                *start_angle,
+                *end_angle,
+            )),
+            _ => None,
+        }
+    }
+
+    /// `(major radius, minor radius, orientation)` of an [`Roi::Ellipse`] as
+    /// silx reports them (`getMajorRadius`, `getMinorRadius`, `getOrientation`):
+    /// the orientation is the angle of the major axis in `[0, 2π)`, whichever of
+    /// `radii.0` / `radii.1` that is. `None` for other kinds.
+    pub fn ellipse_major_minor(&self) -> Option<(f64, f64, f64)> {
+        let Roi::Ellipse {
+            radii, orientation, ..
+        } = self
+        else {
+            return None;
+        };
+        let turn = std::f64::consts::TAU;
+        if radii.0 >= radii.1 {
+            Some((radii.0, radii.1, orientation.rem_euclid(turn)))
+        } else {
+            let major_angle = orientation + std::f64::consts::FRAC_PI_2;
+            Some((radii.1, radii.0, major_angle.rem_euclid(turn)))
+        }
+    }
+
+    /// silx `HorizontalRangeROI.setRange`: set the range of an X ([`Roi::VRange`])
+    /// or Y ([`Roi::HRange`]) range, refusing `vmin > vmax` (silx raises
+    /// `ValueError`) and leaving the ROI unchanged.
+    pub fn set_range(&mut self, vmin: f64, vmax: f64) -> Result<(), RoiRangeError> {
+        let slot = match self {
+            Roi::VRange { x } => x,
+            Roi::HRange { y } => y,
+            _ => return Err(RoiRangeError::NotARange),
+        };
+        if vmin > vmax {
+            return Err(RoiRangeError::Inverted { vmin, vmax });
+        }
+        *slot = (vmin, vmax);
+        Ok(())
+    }
+
+    /// silx `EllipseROI.setMajorRadius`: the radius of whichever axis is
+    /// currently the major one (`radii.1` when the radii are equal). The
+    /// major-axis angle silx reports is kept, so the stored orientation is
+    /// recomputed if the roles of the axes swap. No-op for other kinds.
+    pub fn set_ellipse_major_radius(&mut self, radius: f64) {
+        if let Roi::Ellipse { radii, .. } = self {
+            let new = if radii.0 > radii.1 {
+                (radius, radii.1)
+            } else {
+                (radii.0, radius)
+            };
+            self.set_ellipse_radii_keeping_major_angle(new);
+        }
+    }
+
+    /// silx `EllipseROI.setMinorRadius`; see [`Roi::set_ellipse_major_radius`].
+    pub fn set_ellipse_minor_radius(&mut self, radius: f64) {
+        if let Roi::Ellipse { radii, .. } = self {
+            let new = if radii.0 > radii.1 {
+                (radii.0, radius)
+            } else {
+                (radius, radii.1)
+            };
+            self.set_ellipse_radii_keeping_major_angle(new);
+        }
+    }
+
+    /// silx `EllipseROI.setOrientation`: `angle` is the major axis' angle,
+    /// stored modulo 2π. No-op for other kinds.
+    pub fn set_ellipse_orientation(&mut self, angle: f64) {
+        if let Roi::Ellipse {
+            radii, orientation, ..
+        } = self
+        {
+            let turn = std::f64::consts::TAU;
+            let shift = if radii.1 > radii.0 {
+                std::f64::consts::FRAC_PI_2
+            } else {
+                0.0
+            };
+            *orientation = angle.rem_euclid(turn) - shift;
+        }
+    }
+
+    fn set_ellipse_radii_keeping_major_angle(&mut self, new: (f64, f64)) {
+        let Some((_, _, major_angle)) = self.ellipse_major_minor() else {
+            return;
+        };
+        if let Roi::Ellipse { radii, .. } = self {
+            *radii = new;
+        }
+        self.set_ellipse_orientation(major_angle);
+    }
+
     /// The draggable handles this ROI exposes, in data space (silx
     /// `HandleBasedROI` markers; `items/_roi_base.py`). Pure geometry: no
     /// pointer/event state. Handle roles mirror silx (`addHandle` "default"
@@ -1018,12 +1154,19 @@ impl Roi {
                 v(*end),
                 translate(((start.0 + end.0) * 0.5, (start.1 + end.1) * 0.5)),
             ],
-            // PolygonROI: N vertices + a translate center handle (silx places
-            // the translate handle at the first vertex; empty polygon has none).
+            // PolygonROI: N vertices + a translate handle at the centre of the
+            // vertices' bounding box (silx `PolygonROI.setPoints`); an empty
+            // polygon has none.
             Roi::Polygon { vertices } => {
                 let mut hs: Vec<RoiHandle> = vertices.iter().map(|&p| v(p)).collect();
                 if let Some(&first) = vertices.first() {
-                    hs.push(translate(first));
+                    let (lo, hi) = vertices.iter().fold((first, first), |(lo, hi), p| {
+                        (
+                            (lo.0.min(p.0), lo.1.min(p.1)),
+                            (hi.0.max(p.0), hi.1.max(p.1)),
+                        )
+                    });
+                    hs.push(translate(((lo.0 + hi.0) * 0.5, (lo.1 + hi.1) * 0.5)));
                 }
                 hs
             }
@@ -1258,6 +1401,9 @@ pub struct ManagedRoi {
     pub color: Option<Color32>,
     /// Display name (may be empty).
     pub name: String,
+    /// Label override (silx `setText`); `None` shows the name. Read through
+    /// [`Self::text`].
+    text: Option<String>,
     /// Whether this ROI is the highlighted/current one.
     pub selected: bool,
     /// Outline line width in logical points (silx `setLineWidth`, default 1.0).
@@ -1277,12 +1423,32 @@ pub struct ManagedRoi {
     /// the list — the ruler tool hides its measurement on disarm and reshows
     /// it on re-arm.
     pub visible: bool,
+    /// Whether the user may move or resize the ROI (silx `setEditable`,
+    /// `items/_roi_base.py:407-422`). silx defaults to `false` and leaves
+    /// turning it on to the application; rsplot defaults to `true` because every
+    /// ROI its tools create has always been editable.
+    pub editable: bool,
+    /// Whether a click or grab on the ROI makes it the current one (silx
+    /// `setSelectable`, default `false`; `_roi_base.py:425-441`).
+    pub selectable: bool,
+    /// The ROI that becomes current when this one is selected (silx
+    /// `setFocusProxy`), as an index into the plot's ROI list. Written only by
+    /// `Plot::set_roi_focus_proxy`, which keeps it acyclic, and re-indexed by
+    /// `Plot::insert_roi` / `Plot::remove_roi`.
+    pub(crate) focus_proxy: Option<usize>,
     /// Current handle-editing mode (silx `InteractionModeMixIn.__modeId`).
     /// Private so the invariant `interaction_mode ∈ roi.available_interaction_modes()`
     /// (or `None` for kinds without modes) holds by construction — read it with
     /// [`Self::interaction_mode`] and change it through the validated
     /// [`Self::set_interaction_mode`].
     interaction_mode: Option<RoiInteractionMode>,
+    /// Band modes the application restricted the ROI to (silx
+    /// `BandROI.setAvailableInteractionModes`); `None` offers every mode of the
+    /// kind. Invariant: `interaction_mode` is always in
+    /// [`Self::available_interaction_modes`].
+    available_modes: Option<Vec<RoiInteractionMode>>,
+    /// The ROI is still being drawn (silx `creationStarted` .. `creationFinalized`).
+    being_created: bool,
     /// Stacking order among overlay items (see [`DrawSeq`]).
     pub(crate) seq: DrawSeq,
 }
@@ -1298,15 +1464,52 @@ impl ManagedRoi {
             roi,
             color: None,
             name: String::new(),
+            text: None,
             selected: false,
             line_width: DEFAULT_ROI_LINE_WIDTH,
             line_style: RoiLineStyle::default(),
             gap_color: None,
             fill: false,
             visible: true,
+            editable: true,
+            selectable: false,
+            focus_proxy: None,
             interaction_mode,
+            available_modes: None,
+            being_created: false,
             seq: DrawSeq::default(),
         }
+    }
+
+    /// Whether the user is still drawing this ROI (silx `isBeingCreated`).
+    #[must_use]
+    pub fn is_being_created(&self) -> bool {
+        self.being_created
+    }
+
+    /// silx `creationStarted` (`true`) / `creationFinalized` (`false`).
+    pub(crate) fn set_being_created(&mut self, being_created: bool) {
+        self.being_created = being_created;
+    }
+
+    /// The ROI selected in place of this one (silx `getFocusProxy`), or
+    /// `None`.
+    #[must_use]
+    pub fn focus_proxy(&self) -> Option<usize> {
+        self.focus_proxy
+    }
+
+    /// The displayed label (silx `getText`): the override set by
+    /// [`Self::set_text`], else the name.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        self.text.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Override the displayed label (silx `setText`); `None` goes back to the
+    /// name.
+    pub fn set_text(&mut self, text: Option<String>) {
+        self.text = text;
     }
 
     /// The current handle-editing mode (silx
@@ -1317,18 +1520,101 @@ impl ManagedRoi {
         self.interaction_mode
     }
 
+    /// The modes the user may pick: the application's restriction
+    /// ([`Self::set_available_interaction_modes`]) or every mode of the kind.
+    #[must_use]
+    pub fn available_interaction_modes(&self) -> &[RoiInteractionMode] {
+        self.available_modes
+            .as_deref()
+            .unwrap_or_else(|| self.roi.available_interaction_modes())
+    }
+
+    /// Restrict a band ROI to `modes` (silx `BandROI.setAvailableInteractionModes`),
+    /// listed in the band's own order; when the current mode drops out the first
+    /// remaining one becomes current. Returns `false` and changes nothing for a
+    /// non-band ROI, an empty list or a mode foreign to the band — silx raises
+    /// `ValueError` for the foreign case and `IndexError` for the empty one.
+    pub fn set_available_interaction_modes(&mut self, modes: &[RoiInteractionMode]) -> bool {
+        if !matches!(self.roi, Roi::Band { .. }) || modes.is_empty() {
+            return false;
+        }
+        let all = self.roi.available_interaction_modes();
+        if !modes.iter().all(|m| all.contains(m)) {
+            return false;
+        }
+        let kept: Vec<RoiInteractionMode> =
+            all.iter().copied().filter(|m| modes.contains(m)).collect();
+        if !self.interaction_mode.is_some_and(|m| kept.contains(&m)) {
+            self.interaction_mode = kept.first().copied();
+        }
+        self.available_modes = Some(kept);
+        true
+    }
+
     /// Switch the handle-editing mode (silx
     /// `InteractionModeMixIn.setInteractionMode`). Returns `false` and leaves
     /// the mode unchanged if `mode` is not one of this ROI's
     /// [`Roi::available_interaction_modes`] — silx raises in that case, but a
     /// rejecting setter keeps the by-construction invariant without a panic.
     pub fn set_interaction_mode(&mut self, mode: RoiInteractionMode) -> bool {
-        if self.roi.available_interaction_modes().contains(&mode) {
+        if self.available_interaction_modes().contains(&mode) {
             self.interaction_mode = Some(mode);
             true
         } else {
             false
         }
+    }
+
+    /// The draggable handles in the current interaction mode (silx
+    /// `ArcROI._interactiveModeUpdated`): in [`RoiInteractionMode::ArcTranslation`]
+    /// the start, end and weight handles are hidden and the mid handle becomes a
+    /// translate (`"+"`) handle next to the centre one. Every other mode shows
+    /// the shape's own [`Roi::handles`]; ThreePoint's control points are laid out
+    /// by `widget::interaction::arc_three_point_handles`.
+    #[must_use]
+    pub fn handles(&self) -> Vec<RoiHandle> {
+        if self.arc_move_mode()
+            && let (Some(mid), Roi::Arc { center, .. }) = (arc_vertex_pos(&self.roi, 0), &self.roi)
+        {
+            let translate = |p: (f64, f64)| RoiHandle {
+                pos: [p.0, p.1],
+                kind: HandleKind::Translate,
+            };
+            return vec![translate(mid), translate(*center)];
+        }
+        self.roi.handles()
+    }
+
+    /// [`Roi::edge_at`] restricted to the handles [`Self::handles`] shows: in
+    /// `ArcTranslation` only the mid handle (`Vertex(0)`) is grabbable.
+    #[must_use]
+    pub fn edge_at(&self, t: &Transform, cursor: Pos2, grab_px: f32) -> Option<RoiEdge> {
+        let edge = self.roi.edge_at(t, cursor, grab_px)?;
+        if self.arc_move_mode() && edge != RoiEdge::Vertex(0) {
+            return None;
+        }
+        Some(edge)
+    }
+
+    /// Apply a handle drag to `to` (silx `ArcROI.handleDragUpdated`): in
+    /// `ArcTranslation` the mid handle moves the whole arc by the drag delta and
+    /// the hidden handles do nothing; otherwise [`Roi::move_edge`]. The
+    /// ThreePoint reshape stays in `widget::interaction::roi_apply_edge_drag`.
+    pub fn drag_edge(&mut self, edge: RoiEdge, to: (f64, f64)) {
+        if self.arc_move_mode() {
+            if edge == RoiEdge::Vertex(0)
+                && let Some(mid) = arc_vertex_pos(&self.roi, 0)
+            {
+                self.roi.translate(to.0 - mid.0, to.1 - mid.1);
+            }
+            return;
+        }
+        self.roi.move_edge(edge, to);
+    }
+
+    fn arc_move_mode(&self) -> bool {
+        matches!(self.roi, Roi::Arc { .. })
+            && self.interaction_mode == Some(RoiInteractionMode::ArcTranslation)
     }
 }
 
@@ -1347,6 +1633,64 @@ pub fn arc_inner_radius(radius: f64, weight: f64) -> f64 {
 #[must_use]
 pub fn arc_outer_radius(radius: f64, weight: f64) -> f64 {
     radius + weight * 0.5
+}
+
+/// The points silx samples for an arc's outline (`ArcROI._createShapeFromGeometry`
+/// kinds circle / donut / arc / camembert), in silx's order so that a first-
+/// minimum pick agrees with `numpy.nanargmin`.
+fn arc_shape_points(
+    center: (f64, f64),
+    radius: f64,
+    weight: f64,
+    start: f64,
+    end: f64,
+) -> Vec<(f64, f64)> {
+    let at = |r: f64, a: f64| (center.0 + a.cos() * r, center.1 + a.sin() * r);
+    let inner = radius - weight * 0.5;
+    let outer = radius + weight * 0.5;
+    let closed = (end - start).abs() >= std::f64::consts::TAU;
+    if closed {
+        let angles: Vec<f64> = (0..50)
+            .map(|i| i as f64 * std::f64::consts::TAU / 49.0)
+            .collect();
+        if weight <= 0.0 || weight * 0.5 >= radius {
+            return angles.iter().map(|&a| at(outer, a)).collect();
+        }
+        let mut pts: Vec<(f64, f64)> = angles.iter().rev().map(|&a| at(inner, a)).collect();
+        pts.extend(angles.iter().map(|&a| at(outer, a)));
+        return pts;
+    }
+    if start == end {
+        return vec![at(inner, start), at(outer, start)];
+    }
+    let sign = (end - start).signum();
+    let delta = (0.1f64).min((start - end).abs() / 100.0) * sign;
+    let mut angles = Vec::new();
+    let mut i = 0.0;
+    while (start + i * delta - end) * sign < 0.0 {
+        angles.push(start + i * delta);
+        i += 1.0;
+    }
+    if angles.last() != Some(&end) {
+        angles.push(end);
+    }
+    let (start_pt, end_pt) = (at(radius, start), at(radius, end));
+    if weight * 0.5 < radius {
+        let mut pts = vec![end_pt];
+        for &a in &angles {
+            pts.insert(1, at(inner, a));
+        }
+        pts.push(start_pt);
+        pts.extend(angles.iter().map(|&a| at(outer, a)));
+        pts.push(end_pt);
+        pts
+    } else {
+        let mut pts = vec![center, start_pt];
+        pts.extend(angles.iter().map(|&a| at(outer, a)));
+        pts.push(end_pt);
+        pts.push(center);
+        pts
+    }
 }
 
 /// Data-space position of arc shape-vertex `index`, mirroring silx `ArcROI`'s
@@ -3113,6 +3457,322 @@ mod tests {
         assert_eq!(
             RoiInteractionMode::BandUnbounded.description(),
             "Band is unbounded on both sides"
+        );
+    }
+
+    // --- Arc MoveMode (silx ArcROI._interactiveModeUpdated / handleDragUpdated) ---
+
+    fn move_mode_arc() -> ManagedRoi {
+        let mut m = ManagedRoi::new(sample_arc());
+        assert!(m.set_interaction_mode(RoiInteractionMode::ArcTranslation));
+        m
+    }
+
+    #[test]
+    fn arc_move_mode_keeps_only_the_mid_and_move_handles() {
+        let m = move_mode_arc();
+        let hs = m.handles();
+        assert_eq!(hs.len(), 2, "start, end and weight handles are hidden");
+        assert!(hs.iter().all(|h| h.kind == HandleKind::Translate));
+        let mid = arc_vertex_pos(&m.roi, 0).unwrap();
+        assert_eq!(hs[0].pos, [mid.0, mid.1]);
+        assert_eq!(hs[1].pos, [0.0, 0.0]);
+        // Every other mode keeps the shape's own handles.
+        let polar = ManagedRoi::new(sample_arc());
+        assert_eq!(polar.handles(), polar.roi.handles());
+    }
+
+    #[test]
+    fn arc_move_mode_grabs_only_the_mid_handle() {
+        let t = t();
+        let m = move_mode_arc();
+        let on = |p: (f64, f64)| t.data_to_pixel(p.0, p.1);
+        let mid = arc_vertex_pos(&m.roi, 0).unwrap();
+        let start = arc_vertex_pos(&m.roi, 2).unwrap();
+        assert_eq!(m.edge_at(&t, on(mid), 3.0), Some(RoiEdge::Vertex(0)));
+        assert_eq!(
+            m.edge_at(&t, on(start), 3.0),
+            None,
+            "start handle is hidden"
+        );
+        // The same cursor grabs the start handle outside MoveMode.
+        let polar = ManagedRoi::new(sample_arc());
+        assert_eq!(polar.edge_at(&t, on(start), 3.0), Some(RoiEdge::Vertex(2)));
+    }
+
+    #[test]
+    fn arc_move_mode_mid_drag_translates_the_whole_arc() {
+        let mut m = move_mode_arc();
+        let mid = arc_vertex_pos(&m.roi, 0).unwrap();
+        m.drag_edge(RoiEdge::Vertex(0), (mid.0 + 2.0, mid.1 - 1.0));
+        let Roi::Arc {
+            center,
+            radius,
+            weight,
+            start_angle,
+            end_angle,
+        } = m.roi
+        else {
+            panic!("not an arc")
+        };
+        assert_eq!(center, (2.0, -1.0));
+        assert_eq!((radius, weight), (1.5, 1.0));
+        assert_eq!((start_angle, end_angle), (0.0, std::f64::consts::FRAC_PI_2));
+        // The hidden handles cannot reshape the arc.
+        let before = m.roi.clone();
+        m.drag_edge(RoiEdge::Vertex(2), (9.0, 9.0));
+        assert_eq!(m.roi, before);
+    }
+
+    #[test]
+    fn drag_edge_outside_move_mode_is_move_edge() {
+        let mut m = ManagedRoi::new(sample_arc());
+        let mut expected = sample_arc();
+        expected.move_edge(RoiEdge::Vertex(1), (4.0, 0.0));
+        m.drag_edge(RoiEdge::Vertex(1), (4.0, 0.0));
+        assert_eq!(m.roi, expected);
+    }
+
+    // --- BandROI.setAvailableInteractionModes ---
+
+    #[test]
+    fn band_available_modes_can_be_restricted_to_a_subset() {
+        let mut m = ManagedRoi::new(sample_band());
+        assert_eq!(m.available_interaction_modes().len(), 2);
+        // Restricting to a set without the current mode switches to its first.
+        assert!(m.set_available_interaction_modes(&[RoiInteractionMode::BandUnbounded]));
+        assert_eq!(
+            m.available_interaction_modes(),
+            &[RoiInteractionMode::BandUnbounded]
+        );
+        assert_eq!(
+            m.interaction_mode(),
+            Some(RoiInteractionMode::BandUnbounded)
+        );
+        // The mode outside the restriction is now rejected.
+        assert!(!m.set_interaction_mode(RoiInteractionMode::BandBounded));
+        // Restoring both modes re-allows it.
+        assert!(m.set_available_interaction_modes(&[
+            RoiInteractionMode::BandBounded,
+            RoiInteractionMode::BandUnbounded
+        ]));
+        assert!(m.set_interaction_mode(RoiInteractionMode::BandBounded));
+    }
+
+    #[test]
+    fn available_modes_reject_foreign_empty_and_non_band() {
+        let mut band = ManagedRoi::new(sample_band());
+        assert!(!band.set_available_interaction_modes(&[RoiInteractionMode::ArcPolar]));
+        assert!(!band.set_available_interaction_modes(&[]));
+        assert_eq!(band.available_interaction_modes().len(), 2);
+        // silx only offers the setter on BandROI.
+        let mut arc = ManagedRoi::new(sample_arc());
+        assert!(!arc.set_available_interaction_modes(&[RoiInteractionMode::ArcPolar]));
+        assert_eq!(arc.available_interaction_modes().len(), 3);
+    }
+
+    #[test]
+    fn managed_roi_is_editable_by_default() {
+        assert!(
+            ManagedRoi::new(Roi::Rect {
+                x: (0.0, 1.0),
+                y: (0.0, 1.0)
+            })
+            .editable
+        );
+    }
+
+    #[test]
+    fn text_overrides_the_name_until_cleared() {
+        let mut m = ManagedRoi::new(Roi::Point { x: 0.0, y: 0.0 });
+        m.name = "a".into();
+        assert_eq!(m.text(), "a");
+        m.set_text(Some("b".into()));
+        assert_eq!(m.text(), "b");
+        m.name = "c".into();
+        assert_eq!(m.text(), "b");
+        m.set_text(None);
+        assert_eq!(m.text(), "c");
+    }
+
+    #[test]
+    fn ellipse_major_minor_orientation_follow_silx_getters() {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let e = |radii, orientation| Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii,
+            orientation,
+        };
+        assert_eq!(
+            e((4.0, 2.0), -FRAC_PI_2).ellipse_major_minor(),
+            Some((4.0, 2.0, TAU - FRAC_PI_2))
+        );
+        // The second semi-axis is the major one: the major axis is 90° on.
+        let (major, minor, angle) = e((2.0, 5.0), 0.0).ellipse_major_minor().unwrap();
+        assert_eq!((major, minor), (5.0, 2.0));
+        assert!((angle - FRAC_PI_2).abs() < 1e-12);
+        let (_, _, angle) = e((2.0, 5.0), PI).ellipse_major_minor().unwrap();
+        assert!((angle - 1.5 * PI).abs() < 1e-12);
+        assert_eq!(Roi::Point { x: 0.0, y: 0.0 }.ellipse_major_minor(), None);
+    }
+
+    #[test]
+    fn label_position_follows_each_silx_label_handle() {
+        let p = |roi: Roi| roi.label_position();
+        assert_eq!(p(Roi::Point { x: 1.0, y: 2.0 }), Some((1.0, 2.0)));
+        assert_eq!(
+            p(Roi::Line {
+                start: (0.0, 0.0),
+                end: (2.0, 4.0)
+            }),
+            Some((1.0, 2.0))
+        );
+        assert_eq!(
+            p(Roi::Rect {
+                x: (3.0, 1.0),
+                y: (5.0, 2.0)
+            }),
+            Some((3.0, 5.0))
+        );
+        assert_eq!(
+            p(Roi::Circle {
+                center: (1.0, 1.0),
+                radius: 3.0
+            }),
+            Some((1.0, 1.0))
+        );
+        // The lowest vertex, the first one on a tie.
+        assert_eq!(
+            p(Roi::Polygon {
+                vertices: vec![(0.0, 3.0), (1.0, 1.0), (2.0, 1.0)]
+            }),
+            Some((1.0, 1.0))
+        );
+        // Horizontal band of width 2 along y = 0: lowest corners are y = -1.
+        assert_eq!(
+            p(Roi::Band {
+                begin: (0.0, 0.0),
+                end: (4.0, 0.0),
+                width: 2.0
+            }),
+            Some((0.0, -1.0))
+        );
+        assert_eq!(p(Roi::HLine { y: 1.0 }), None);
+    }
+
+    #[test]
+    fn polygon_translate_handle_sits_at_the_bounding_box_centre() {
+        // silx `PolygonROI.setPoints`: the "+" handle is at (min + max) / 2.
+        let poly = Roi::Polygon {
+            vertices: vec![(0.0, 0.0), (4.0, 0.0), (4.0, 2.0)],
+        };
+        let handle = poly.handles().pop().unwrap();
+        assert_eq!(handle.kind, HandleKind::Translate);
+        assert_eq!(handle.pos, [2.0, 1.0]);
+    }
+
+    #[test]
+    fn arc_label_sits_at_the_lowest_point_of_the_outline() {
+        use std::f64::consts::PI;
+        // Lower half ring, radius 5 weight 2: the outer rim bottoms out at
+        // (0, -6) (silx `ArcROI._updateShape`, nanargmin of the outline).
+        let lower = Roi::Arc {
+            center: (0.0, 0.0),
+            radius: 5.0,
+            weight: 2.0,
+            start_angle: PI,
+            end_angle: 2.0 * PI,
+        };
+        let (x, y) = lower.label_position().unwrap();
+        assert!(x.abs() < 1e-9 && (y + 6.0).abs() < 1e-9, "({x}, {y})");
+
+        // Upper half ring: the lowest points are the three at y == 0 on the
+        // start side; silx keeps the first of them, the inner rim point.
+        let upper = Roi::Arc {
+            center: (0.0, 0.0),
+            radius: 5.0,
+            weight: 2.0,
+            start_angle: 0.0,
+            end_angle: PI,
+        };
+        let (x, y) = upper.label_position().unwrap();
+        assert!((x - 4.0).abs() < 1e-9 && y.abs() < 1e-9, "({x}, {y})");
+
+        // Full circle (weight wider than the radius): bottom of the rim.
+        let disc = Roi::Arc {
+            center: (1.0, 2.0),
+            radius: 1.0,
+            weight: 4.0,
+            start_angle: 0.0,
+            end_angle: 2.0 * PI,
+        };
+        let (_, y) = disc.label_position().unwrap();
+        assert!((y - (2.0 - 3.0)).abs() < 0.01, "{y}");
+    }
+
+    #[test]
+    fn ellipse_radius_setters_keep_silx_major_minor_roles() {
+        use std::f64::consts::FRAC_PI_2;
+        let ellipse = || Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (4.0, 2.0),
+            orientation: 0.0,
+        };
+
+        // Major 4 along x. Shrinking the major radius below the minor one
+        // makes the other axis the major: silx keeps the orientation value,
+        // so the major axis is now the (formerly minor) 2-long one at angle 0.
+        let mut e = ellipse();
+        e.set_ellipse_major_radius(1.0);
+        assert_eq!(e.ellipse_major_minor(), Some((2.0, 1.0, 0.0)));
+
+        // Growing the minor radius past the major one swaps the roles.
+        let mut e = ellipse();
+        e.set_ellipse_minor_radius(6.0);
+        assert_eq!(e.ellipse_major_minor(), Some((6.0, 4.0, 0.0)));
+
+        // Orientation is the major-axis angle, stored modulo 2π, whichever
+        // axis is major.
+        let mut e = ellipse();
+        e.set_ellipse_orientation(-FRAC_PI_2);
+        let (major, minor, angle) = e.ellipse_major_minor().unwrap();
+        assert_eq!((major, minor), (4.0, 2.0));
+        assert!((angle - 3.0 * FRAC_PI_2).abs() < 1e-12, "{angle}");
+        let mut e = Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (2.0, 4.0),
+            orientation: 0.0,
+        };
+        e.set_ellipse_orientation(FRAC_PI_2);
+        let (major, minor, angle) = e.ellipse_major_minor().unwrap();
+        assert_eq!((major, minor), (4.0, 2.0));
+        assert!((angle - FRAC_PI_2).abs() < 1e-12, "{angle}");
+    }
+
+    #[test]
+    fn set_range_rejects_an_inverted_range_and_keeps_the_old_one() {
+        let mut x = Roi::VRange { x: (0.0, 2.0) };
+        assert_eq!(
+            x.set_range(3.0, 1.0),
+            Err(RoiRangeError::Inverted {
+                vmin: 3.0,
+                vmax: 1.0
+            })
+        );
+        assert_eq!(x, Roi::VRange { x: (0.0, 2.0) });
+        assert_eq!(x.set_range(1.0, 3.0), Ok(()));
+        assert_eq!(x, Roi::VRange { x: (1.0, 3.0) });
+        // An empty range is allowed (silx only rejects vmin > vmax).
+        assert_eq!(x.set_range(2.0, 2.0), Ok(()));
+
+        let mut y = Roi::HRange { y: (0.0, 1.0) };
+        assert_eq!(y.set_range(-1.0, 5.0), Ok(()));
+        assert_eq!(y, Roi::HRange { y: (-1.0, 5.0) });
+
+        let mut not_a_range = Roi::HLine { y: 1.0 };
+        assert_eq!(
+            not_a_range.set_range(0.0, 1.0),
+            Err(RoiRangeError::NotARange)
         );
     }
 }

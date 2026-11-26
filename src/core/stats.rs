@@ -231,6 +231,24 @@ impl Stats {
         acc.finish(count)
     }
 
+    /// Compute scatter statistics restricted to an x-range ROI `[from, to]`.
+    ///
+    /// Mirrors silx `_ScatterContext` ROI masking (stats.py:480-485): the mask
+    /// is `(x < from) | (x > to)`, so a NaN x is **kept**, unlike the curve
+    /// mask (`~((from <= x) & (x <= to))`) which drops it.
+    pub fn for_scatter_roi(xs: &[f64], ys: &[f64], values: &[f64], from: f64, to: f64) -> Self {
+        let count = xs.len().min(ys.len()).min(values.len());
+        let mut acc = Accumulator::default();
+        for i in 0..count {
+            let x = xs[i];
+            if x < from || x > to {
+                continue;
+            }
+            acc.push(values[i], x, Some(ys[i]));
+        }
+        acc.finish(count)
+    }
+
     /// Compute the full statistic set for a 2D scalar image in row-major
     /// order (`data[row * width + col]`), with pixel `(col, row)` mapped to
     /// data coords by `origin + scale * index`.
@@ -275,27 +293,17 @@ impl Stats {
                 let (lx, hx) = order(x_range.0, x_range.1);
                 let (ly, hy) = order(y_range.0, y_range.1);
                 // silx: index = int((value - origin) / scale) (stats.py:554-557).
-                // A negative scale flips the order, so re-order the indices.
                 let to_ix = |v: f64| ((v - origin.0) / scale.0) as i64;
                 let to_iy = |v: f64| ((v - origin.1) / scale.1) as i64;
-                let mut ix0 = to_ix(lx);
-                let mut ix1 = to_ix(hx);
-                let mut iy0 = to_iy(ly);
-                let mut iy1 = to_iy(hy);
-                if ix0 > ix1 {
-                    std::mem::swap(&mut ix0, &mut ix1);
-                }
-                if iy0 > iy1 {
-                    std::mem::swap(&mut iy0, &mut iy1);
-                }
+                let (ix0, ix1, iy0, iy1) = (to_ix(lx), to_ix(hx), to_iy(ly), to_iy(hy));
                 // silx clips to [0, size-1] (stats.py:559-560).
                 let cx0 = ix0.clamp(0, width as i64 - 1);
                 let cx1 = ix1.clamp(0, width as i64 - 1);
                 let cy0 = iy0.clamp(0, height as i64 - 1);
                 let cy1 = iy1.clamp(0, height as i64 - 1);
                 // silx collapses to empty when xmax <= xmin or ymax <= ymin
-                // *after* clipping (stats.py:562-566): a single-column or
-                // single-row selection counts as empty.
+                // *after* clipping, without reordering (stats.py:562-566): a
+                // single-column/row or negative-scale selection is empty.
                 if cx1 <= cx0 || cy1 <= cy0 {
                     return Stats {
                         count,
@@ -466,6 +474,21 @@ fn order(a: f64, b: f64) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
+    /// silx `_ScatterContext` ROI mask is `(x < from) | (x > to)`, so a NaN x
+    /// stays included (unlike the curve mask). Values from numpy.
+    #[test]
+    fn scatter_roi_keeps_nan_x_like_silx() {
+        let xs = [0.0, 1.0, f64::NAN, 5.0];
+        let ys = [0.0, 1.0, 2.0, 3.0];
+        let v = [1.0, 2.0, 3.0, 4.0];
+        let s = Stats::for_scatter_roi(&xs, &ys, &v, 0.0, 2.0);
+        assert_eq!(s.included_count, 3);
+        assert_eq!(s.sum, Some(6.0));
+        assert_eq!(s.mean, Some(2.0));
+        assert_eq!((s.min, s.max), (Some(1.0), Some(3.0)));
+        assert!(s.com.x.unwrap().is_nan());
+    }
+
     use super::*;
 
     fn approx(a: f64, b: f64) {
@@ -924,6 +947,26 @@ mod tests {
             StatScope::OnLimits {
                 x_range: (0.0, 1.0),
                 y_range: (0.0, 1.0),
+            },
+        );
+        assert_eq!(s.min, None);
+        assert_eq!(s.included_count, 0);
+    }
+
+    #[test]
+    fn image_on_limits_negative_scale_yields_empty() {
+        // silx `_ImageContext.clipData` clips xmin/xmax without reordering:
+        // a negative x scale gives xmax < xmin, which is the empty selection.
+        let data = vec![1.0; 16];
+        let s = Stats::for_image(
+            &data,
+            4,
+            4,
+            (3.0, 0.0),
+            (-1.0, 1.0),
+            StatScope::OnLimits {
+                x_range: (0.0, 3.0),
+                y_range: (0.0, 3.0),
             },
         );
         assert_eq!(s.min, None);

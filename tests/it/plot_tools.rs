@@ -1,0 +1,468 @@
+//! Plot1D/Plot2D own their tools, as silx's `PlotWindow` does: a toolbar button
+//! opens the tool in silx's slot.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileData, ProfileRoiKind};
+use rsplot::{Plot2D, ProfileMethod, ProfileMode};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn plot2d_harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let pc = p.clone();
+    let h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 100.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            let mut p = pc.borrow_mut();
+            p.show_with_toolbar(ui);
+        });
+    (p, h)
+}
+
+#[test]
+fn plot2d_colormap_button_toggles_its_own_dialog() {
+    let (p, mut h) = plot2d_harness();
+    h.run();
+    assert!(!p.borrow().colormap_dialog_open());
+    h.get_by_label("Change colormap").click();
+    h.run();
+    assert!(p.borrow().colormap_dialog_open());
+    // The open dialog covers the toolbar in this single-viewport harness, so
+    // press the button by keyboard.
+    h.get_by_label("Change colormap").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(!p.borrow().colormap_dialog_open());
+}
+
+#[test]
+fn plot2d_colormap_dialog_can_be_opened_by_api() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    assert!(p.borrow().colormap_dialog_open());
+}
+
+#[test]
+fn plot2d_mask_button_toggles_its_own_tools() {
+    let (p, mut h) = plot2d_harness();
+    h.run();
+    assert!(!p.borrow().mask_tools_open());
+    h.get_by_label("Display/hide mask tools").click();
+    h.run();
+    assert!(p.borrow().mask_tools_open());
+    h.get_by_label("Display/hide mask tools").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(!p.borrow().mask_tools_open());
+}
+
+#[test]
+fn plot2d_mask_follows_the_active_image_shape() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    assert_eq!((p.borrow().mask().width, p.borrow().mask().height), (4, 3));
+}
+
+#[test]
+fn plot2d_profile_button_and_menu_select_the_mode() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
+    h.get_by_label("Profile modes").click();
+    h.run();
+    h.get_by_label("Line profile").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::Line);
+    // The button toggles the tool off, and back on to the chosen mode.
+    h.get_by_label("Profile tool").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
+    h.get_by_label("Profile tool").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::Line);
+}
+
+#[test]
+fn plot2d_profile_editor_sets_the_profile_method() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    h.run();
+    assert_eq!(p.borrow().profile_params().method, ProfileMethod::Mean);
+    h.get_by_label("Compute profile mean").click();
+    h.run();
+    h.get_by_label("Compute profile sum").click();
+    h.run();
+    assert_eq!(p.borrow().profile_params().method, ProfileMethod::Sum);
+}
+
+#[test]
+fn plot2d_profile_menu_offers_the_cross() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    h.get_by_label("Profile modes").click();
+    h.run();
+    h.get_by_label("Cross profile").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::Cross);
+}
+
+#[test]
+fn plot2d_directed_line_profile_keeps_the_drawn_direction() {
+    let (p, mut h) = plot2d_harness();
+    let ramp: Vec<f32> = (0..16).map(|i| (i % 4) as f32).collect();
+    p.borrow_mut().try_add_default_image(4, 4, &ramp).unwrap();
+    h.run();
+    h.get_by_label("Profile modes").click();
+    h.run();
+    h.get_by_label("Directed line profile").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::DirectedLine);
+    let first_profile = |h: &mut Harness<'static>, kind: ProfileRoiKind| -> Vec<f64> {
+        let id = p.borrow_mut().profile_manager_mut().add_roi(
+            ManagedKind::Roi(kind),
+            ManagedGeometry::Segment {
+                start: (3.0, 3.0),
+                end: (0.0, 0.0),
+            },
+        );
+        h.run();
+        match p.borrow().profile_manager().profile(id) {
+            Some(ProfileData::Curve(c)) => c
+                .profile
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .collect(),
+            other => panic!("no curve profile: {other:?}"),
+        }
+    };
+    let y = first_profile(&mut h, ProfileRoiKind::ImageDirectedLine);
+    assert!(y.first() > y.last(), "{y:?}");
+    // The plain line orders its endpoints left to right.
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    let y = first_profile(&mut h, ProfileRoiKind::ImageLine);
+    assert!(y.first() < y.last(), "{y:?}");
+}
+
+#[test]
+fn plot2d_clear_profile_button_drops_the_profile_and_the_mode() {
+    let (p, mut h) = plot2d_harness();
+    let ramp: Vec<f32> = (0..16).map(|i| (i % 4) as f32).collect();
+    p.borrow_mut().try_add_default_image(4, 4, &ramp).unwrap();
+    h.run();
+    // Nothing to clear yet: the button is disabled (silx `_ClearAction`).
+    // kittest exposes the disabled flag only through its Debug output.
+    assert!(format!("{:?}", h.get_by_label("Clear the profiles")).contains("disabled: true"));
+    p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    p.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageLine),
+        ManagedGeometry::Segment {
+            start: (0.0, 0.0),
+            end: (3.0, 3.0),
+        },
+    );
+    h.run();
+    assert_eq!(p.borrow().profile_windows().rois().len(), 1);
+    h.get_by_label("Clear the profiles").click();
+    h.run();
+    assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
+    assert!(p.borrow().profile_manager().rois().is_empty());
+    assert!(p.borrow().profile_windows().rois().is_empty());
+}
+
+fn plot1d_harness() -> (Rc<RefCell<rsplot::Plot1D>>, Harness<'static>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let p = Rc::new(RefCell::new(rsplot::Plot1D::new(&rs, 0)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let pc = p.clone();
+    let h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 600.0))
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            let mut p = pc.borrow_mut();
+            p.show_with_toolbar(ui);
+        });
+    (p, h)
+}
+
+#[test]
+fn plot1d_roi_button_opens_the_curve_roi_table() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| v * 2.0).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &y, egui::Color32::BLUE, "c");
+        p.set_active_curve(Some(curve));
+    }
+    p.borrow_mut()
+        .add_managed_roi(rsplot::ManagedRoi::new(rsplot::Roi::VRange {
+            x: (2.0, 5.0),
+        }));
+    h.run();
+    assert!(!p.borrow().curves_roi_open());
+    assert!(h.query_by_label("Raw Counts").is_none());
+    h.get_by_label("Regions Of Interest").click();
+    h.run();
+    assert!(p.borrow().curves_roi_open());
+    assert!(h.query_by_label("Raw Counts").is_some());
+    assert_eq!(p.borrow().curves_roi_widget().rows().len(), 1);
+}
+
+#[test]
+fn plot1d_fit_button_opens_the_fit_on_the_active_curve_and_overlays_the_result() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=100).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| 2.0 * v + 1.0).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &y, egui::Color32::BLUE, "line");
+        p.set_active_item(Some(curve));
+        p.set_graph_x_limits(20.0, 40.0);
+    }
+    h.run();
+    assert!(!p.borrow().fit_open());
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(p.borrow().fit_open());
+    // silx FitAction: the fit range follows the visible X window.
+    let limits = p.borrow().x_limits();
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some(limits));
+    // A finished fit overlays `Fit <legend>` on the plot (FitAction.handle_signal).
+    p.borrow_mut().fit_widget_mut().perform_fit_choice();
+    h.run();
+    assert!(p.borrow().curve_by_legend("Fit <line>").is_some());
+}
+
+/// silx `FitAction.setXRangeUpdatedOnZoom` / `setFittedItemUpdatedFromActiveCurve`
+/// both default to off: the fit keeps its range and curve until enabled.
+#[test]
+fn plot1d_fit_follows_zoom_and_active_curve_only_when_enabled() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=100).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| 2.0 * v + 1.0).collect();
+    let (a, b) = {
+        let mut p = p.borrow_mut();
+        let a = p.add_curve_with_legend(&x, &y, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&x, &y, egui::Color32::RED, "b");
+        p.set_active_item(Some(a));
+        p.set_graph_x_limits(20.0, 40.0);
+        (a, b)
+    };
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(!p.borrow().is_x_range_updated_on_zoom());
+    assert!(!p.borrow().is_fitted_item_updated_from_active_curve());
+
+    p.borrow_mut().set_graph_x_limits(50.0, 60.0);
+    p.borrow_mut().set_active_item(Some(b));
+    h.run();
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some((20.0, 40.0)));
+    assert_eq!(p.borrow().fit_target(), Some(a));
+
+    p.borrow_mut().set_x_range_updated_on_zoom(true);
+    p.borrow_mut()
+        .set_fitted_item_updated_from_active_curve(true);
+    h.run();
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some((50.0, 60.0)));
+    assert_eq!(p.borrow().fit_target(), Some(b));
+}
+
+fn roi_names(p: &Rc<RefCell<rsplot::Plot1D>>) -> Vec<String> {
+    p.borrow().rois().iter().map(|r| r.name.clone()).collect()
+}
+
+/// silx `CurvesROIWidget` buttons: Add ROI / Delete ROI / Reset, and the INI
+/// file written by Save is read back by Load.
+#[test]
+fn plot1d_roi_window_buttons_add_delete_reset_save_load() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| v * 2.0).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &y, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+        p.set_curves_roi_open(true);
+    }
+    h.run();
+    // The first ROI is the default one, spanning all the curves (silx `_add`).
+    h.get_by_label("Add ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+    assert_eq!(p.borrow().curves_roi_widget().rows()[0].from, 0.0);
+    assert_eq!(p.borrow().curves_roi_widget().rows()[0].to, 9.0);
+    h.get_by_label("Add ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR", "newroi 1"]);
+    // Delete removes the selected row; with none selected it does nothing.
+    h.get_by_label("Delete ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p).len(), 2);
+    h.get_by_label("newroi 1").click();
+    h.run();
+    h.get_by_label("Delete ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+
+    let path = std::env::temp_dir().join(format!("rsplot_rois_{}.ini", std::process::id()));
+    p.borrow().save_curves_rois(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[ROI.roidict.ICR]\ntype = Default\nname = ICR\nfrom = 0.0\nto = 9.0"));
+    h.get_by_label("Add ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p).len(), 2);
+    p.borrow_mut().load_curves_rois(&path).unwrap();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+    std::fs::remove_file(&path).ok();
+
+    // Reset leaves only the default ROI.
+    h.get_by_label("Add ROI").click();
+    h.run();
+    h.get_by_label("Reset").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+}
+
+/// silx `FitAction._initFit`: with several curves and none active the fit asks
+/// which one to fit; Cancel leaves the fit closed, OK fits the chosen curve.
+#[test]
+fn plot1d_fit_asks_which_curve_when_several_and_none_active() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    let (a, b) = {
+        let mut p = p.borrow_mut();
+        let a = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+        (a, b)
+    };
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(!p.borrow().fit_open());
+    assert!(p.borrow().fit_picker_open());
+    p.borrow_mut().cancel_fit_picker();
+    assert!(!p.borrow().fit_picker_open() && !p.borrow().fit_open());
+
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    {
+        let mut p = p.borrow_mut();
+        let dialog = p.fit_picker_mut().unwrap();
+        let index = dialog.items().iter().position(|i| i.label == "b").unwrap();
+        dialog.set_selected(index, true);
+        p.accept_fit_picker();
+    }
+    h.run();
+    assert!(p.borrow().fit_open() && !p.borrow().fit_picker_open());
+    assert_eq!(p.borrow().fit_target(), Some(b));
+    let _ = a;
+}
+
+/// silx `_getUniqueCurveOrHistogram` counts only visible items: with one of two
+/// curves hidden the visible one is fitted directly, with no picker.
+#[test]
+fn plot1d_fit_ignores_hidden_curves_when_choosing_the_item() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    let visible = {
+        let mut p = p.borrow_mut();
+        let a = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&x, &x, egui::Color32::RED, "b");
+        p.set_active_item(None);
+        p.set_item_visible(a, false);
+        b
+    };
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(!p.borrow().fit_picker_open());
+    assert!(p.borrow().fit_open());
+    assert_eq!(p.borrow().fit_target(), Some(visible));
+}
+
+#[test]
+fn plot2d_profile_drag_adds_one_roi_and_moves_it_on_the_next_drag() {
+    use rsplot::YAxis;
+    let (p, mut h) = plot2d_harness();
+    let ramp: Vec<f32> = (0..16).map(|i| (i % 4) as f32).collect();
+    p.borrow_mut().try_add_default_image(4, 4, &ramp).unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    h.run();
+    h.run();
+    let drag = |h: &mut Harness<'static>, x: f64, y: f64| {
+        let a = p.borrow().data_to_pixel(x, y, YAxis::Left).unwrap();
+        let b = p.borrow().data_to_pixel(x + 0.5, y, YAxis::Left).unwrap();
+        h.hover_at(a);
+        h.step();
+        h.drag_at(a);
+        h.step();
+        for t in [0.2f32, 0.5, 0.8, 1.0] {
+            h.hover_at(a + (b - a) * t);
+            h.step();
+        }
+        h.drop_at(b);
+        h.step();
+        h.step();
+    };
+    drag(&mut h, 0.2, 1.5);
+    let rois = p.borrow().profile_manager().rois();
+    assert_eq!(rois.len(), 1);
+    assert_eq!(p.borrow().profile_windows().rois(), rois);
+    // The popup window opened by the first drag covers the left of the plot.
+    drag(&mut h, 3.0, 2.5);
+    assert_eq!(p.borrow().profile_manager().rois(), rois);
+    let Some(rsplot::widget::profile_manager::ManagedGeometry::Position(y)) =
+        p.borrow().profile_manager().geometry(rois[0])
+    else {
+        panic!("a horizontal profile sits at a position");
+    };
+    assert!((2.0..3.0).contains(&y), "{y}");
+}
+
+#[test]
+fn colormap_dialog_gamma_box_is_disabled_unless_the_normalization_is_gamma() {
+    use rsplot::Normalization;
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    let disabled_boxes = |h: &Harness<'_>| {
+        h.query_all_by_role(egui::accesskit::Role::SpinButton)
+            .filter(|n| n.accesskit_node().is_disabled())
+            .count()
+    };
+    assert!(h.query_by_label("Gamma:").is_some(), "always listed");
+    let linear = disabled_boxes(&h);
+
+    p.borrow_mut().colormap_dialog_mut().normalization = Normalization::Gamma;
+    h.run();
+    assert!(h.query_by_label("Gamma:").is_some());
+    assert_eq!(disabled_boxes(&h) + 1, linear, "the gamma box is enabled");
+}

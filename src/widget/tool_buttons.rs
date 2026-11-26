@@ -5,11 +5,19 @@
 //! be dropped into any toolbar, rather than being baked into one view panel:
 //!
 //! - [`ProfileToolButton`] — pick the profile dimension (1D vs 2D), silx
-//!   `ProfileToolButton` (`PlotToolButtons.py:304-391`).
+//!   `ProfileToolButton` (`PlotToolButtons.py:460-548`).
+//! - [`ProfileOptionToolButton`] — pick the profile reduction (sum or mean),
+//!   silx `ProfileOptionToolButton` (`PlotToolButtons.py:383-458`).
 //! - [`SymbolToolButton`] — pick the marker symbol and its size, silx
-//!   `SymbolToolButton` (`PlotToolButtons.py:394-477`).
+//!   `SymbolToolButton` (`PlotToolButtons.py:550-634`).
+//! - [`AspectToolButton`] — keep or release the data aspect ratio, silx
+//!   `AspectToolButton` (`PlotToolButtons.py:57-125`).
+//! - [`AxisOriginToolButton`] — invert an axis, silx `X/YAxisOriginToolButton`
+//!   (`PlotToolButtons.py:127-225`).
+//! - [`ScatterVisualizationToolButton`] — scatter mode, binned statistic, symbol
+//!   and size, silx `ScatterVisualizationToolButton` (`PlotToolButtons.py:636-742`).
 //! - [`AxisScaleToolButton`] — pick an axis' scale, silx
-//!   `XAxisScaleToolButton`/`YAxisScaleToolButton` (`PlotToolButtons.py:227-380`).
+//!   `XAxisScaleToolButton`/`YAxisScaleToolButton` (`PlotToolButtons.py:227-381`).
 //!
 //! Each splits into a pure, headlessly-tested state core (the selected value,
 //! its setters/clamps, and the silx label/catalog mappings) and an egui `ui`
@@ -17,11 +25,14 @@
 //! unverified; the state core is unit-tested.
 
 use crate::core::items::{DEFAULT_PLOT_SYMBOL_SIZE, Symbol};
+use crate::core::scatter_viz::BinnedStatisticFunction;
 use crate::core::transform::Scale;
+use crate::widget::high_level::{ProfileMethod, ScatterVisualization};
+use crate::widget::icons;
 
 /// silx `ProfileToolButton`: a dropdown toolbar button switching the profile
 /// dimension between **1D** (one profile on the visible image) and **2D** (one
-/// 1D profile for each image in a stack). silx `PlotToolButtons.py:304-391`.
+/// 1D profile for each image in a stack). silx `PlotToolButtons.py:460-548`.
 ///
 /// The dimension is `1` or `2` (silx `getDimension`/`setDimension`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +48,9 @@ impl Default for ProfileToolButton {
 }
 
 impl ProfileToolButton {
+    /// silx `menu.setTitle("Select profile dimension")`.
+    pub const MENU_TITLE: &'static str = "Select profile dimension";
+
     /// A 1D-profile button (the silx default).
     pub fn new() -> Self {
         Self::default()
@@ -79,24 +93,145 @@ impl ProfileToolButton {
     /// Returns `Some(new_dimension)` if the user changed it this frame (silx
     /// `sigDimensionChanged`), else `None`. GPU/UI — not covered by the tests.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<u8> {
+        let face = icons::icon_button(
+            ui,
+            Self::icon_name(self.dimension),
+            false,
+            true,
+            Self::state_tooltip(self.dimension),
+        );
         let mut changed = None;
-        let title = if self.dimension == 2 { "2D" } else { "1D" };
-        ui.menu_button(title, |ui| {
-            for dim in [1u8, 2u8] {
-                let selected = self.dimension == dim;
-                let resp = ui
-                    .selectable_label(selected, Self::action_label(dim))
-                    .on_hover_text(Self::state_tooltip(dim));
-                if resp.clicked() {
-                    if self.set_dimension(dim) {
-                        changed = Some(dim);
-                    }
-                    ui.close();
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    /// silx `STATE[(dim, "icon")]`.
+    pub fn icon_name(dimension: u8) -> &'static str {
+        match dimension {
+            2 => "profile2D",
+            _ => "profile1D",
+        }
+    }
+
+    /// silx's menu: a titled, checkable action per dimension, each with its icon.
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<u8> {
+        let mut changed = None;
+        ui.label(Self::MENU_TITLE);
+        for dim in [1u8, 2u8] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, Self::icon_name(dim), icons::IconMode::Normal);
+                    ui.selectable_label(self.dimension == dim, Self::action_label(dim))
+                        .on_hover_text(Self::state_tooltip(dim))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_dimension(dim) {
+                    changed = Some(dim);
                 }
+                ui.close();
             }
-        })
-        .response
-        .on_hover_text(Self::state_tooltip(self.dimension));
+        }
+        changed
+    }
+}
+
+/// silx `ProfileOptionToolButton` (`PlotToolButtons.py:383-458`): a dropdown
+/// choosing how a profile band is reduced, sum or mean (default mean). The menu
+/// lists sum first, as silx does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProfileOptionToolButton {
+    method: ProfileMethod,
+}
+
+impl ProfileOptionToolButton {
+    /// A button on the silx default, mean.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The reduction in use (silx `getMethod`).
+    pub fn method(&self) -> ProfileMethod {
+        self.method
+    }
+
+    /// silx `setSum`. Returns `true` if the method changed (`sigMethodChanged`).
+    pub fn set_sum(&mut self) -> bool {
+        self.set_method(ProfileMethod::Sum)
+    }
+
+    /// silx `setMean`. Returns `true` if the method changed (`sigMethodChanged`).
+    pub fn set_mean(&mut self) -> bool {
+        self.set_method(ProfileMethod::Mean)
+    }
+
+    /// silx `setMethod`. Returns `true` if the method changed.
+    pub fn set_method(&mut self, method: ProfileMethod) -> bool {
+        let changed = method != self.method;
+        self.method = method;
+        changed
+    }
+
+    /// silx `STATE[(method, "icon")]`.
+    pub fn icon_name(method: ProfileMethod) -> &'static str {
+        match method {
+            ProfileMethod::Sum => "math-sigma",
+            ProfileMethod::Mean => "math-mean",
+        }
+    }
+
+    /// silx `STATE[(method, "action")]`.
+    pub fn action_label(method: ProfileMethod) -> &'static str {
+        match method {
+            ProfileMethod::Sum => "Compute profile sum",
+            ProfileMethod::Mean => "Compute profile mean",
+        }
+    }
+
+    /// silx `STATE[(method, "state")]`.
+    pub fn state_tooltip(method: ProfileMethod) -> &'static str {
+        Self::action_label(method)
+    }
+
+    /// Render the `InstantPopup` button; returns `Some(new_method)` when the
+    /// user picked a different one (silx `sigMethodChanged`). GPU/UI — only the
+    /// painted icons are tested.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ProfileMethod> {
+        let face = icons::icon_button(
+            ui,
+            Self::icon_name(self.method),
+            false,
+            true,
+            Self::state_tooltip(self.method),
+        );
+        let mut changed = None;
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<ProfileMethod> {
+        let mut changed = None;
+        for method in [ProfileMethod::Sum, ProfileMethod::Mean] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, Self::icon_name(method), icons::IconMode::Normal);
+                    ui.selectable_label(self.method == method, Self::action_label(method))
+                        .on_hover_text(Self::state_tooltip(method))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_method(method) {
+                    changed = Some(method);
+                }
+                ui.close();
+            }
+        }
         changed
     }
 }
@@ -105,14 +240,15 @@ impl ProfileToolButton {
 /// size through separate slots, `_markerChanged` vs `_sizeChanged`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SymbolToolChange {
-    /// The user picked a new marker symbol (silx `_markerChanged`).
-    Symbol(Symbol),
+    /// The user picked a new marker symbol (silx `_markerChanged`); `None` is
+    /// silx's empty "None" symbol.
+    Symbol(Option<Symbol>),
     /// The user changed the marker size (silx `_sizeChanged`).
     Size(f32),
 }
 
 /// silx `SymbolToolButton`: a dropdown toolbar button controlling the marker
-/// **symbol** and its **size**. silx `PlotToolButtons.py:394-477`: a size slider
+/// **symbol** and its **size**. silx `PlotToolButtons.py:550-634`: a size slider
 /// (range `1..=20`) above the list of supported symbols.
 ///
 /// silx applies the choice to every `SymbolMixIn` item in the plot; this widget
@@ -120,14 +256,14 @@ pub enum SymbolToolChange {
 /// to apply it to its items.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SymbolToolButton {
-    symbol: Symbol,
+    symbol: Option<Symbol>,
     size: f32,
 }
 
 impl Default for SymbolToolButton {
     fn default() -> Self {
         Self {
-            symbol: Symbol::Circle,
+            symbol: Some(Symbol::Circle),
             size: Self::DEFAULT_SIZE,
         }
     }
@@ -141,18 +277,21 @@ impl SymbolToolButton {
     /// Default symbol size, the slider's initial value (silx PlotToolButtons.py:567).
     pub const DEFAULT_SIZE: f32 = DEFAULT_PLOT_SYMBOL_SIZE;
 
+    /// silx `setToolTip`.
+    pub const TOOLTIP: &'static str = "Set symbol size and marker";
+
     /// A button defaulting to a circle at the silx default size.
     pub fn new() -> Self {
         Self::default()
     }
 
     /// The selected marker symbol.
-    pub fn symbol(&self) -> Symbol {
+    pub fn symbol(&self) -> Option<Symbol> {
         self.symbol
     }
 
     /// Set the selected marker symbol.
-    pub fn set_symbol(&mut self, symbol: Symbol) {
+    pub fn set_symbol(&mut self, symbol: Option<Symbol>) {
         self.symbol = symbol;
     }
 
@@ -167,12 +306,13 @@ impl SymbolToolButton {
     }
 
     /// Render the dropdown button (silx `SymbolToolButton` `InstantPopup` menu):
-    /// a size slider over the list of supported symbols ([`Symbol::ALL`]).
+    /// a size slider over the list of supported symbols ([`Symbol::MENU`]).
     /// Returns the [`SymbolToolChange`] the user made this frame, else `None`.
     /// GPU/UI — not covered by the tests.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
+        let face = icons::icon_button(ui, "plot-symbols", false, true, Self::TOOLTIP);
         let mut change = None;
-        ui.menu_button(self.symbol.name(), |ui| {
+        egui::Popup::menu(&face).show(|ui| {
             // Size slider (silx `_addSizeSliderToMenu`, range 1..=20).
             let mut size = self.size;
             if ui
@@ -184,9 +324,9 @@ impl SymbolToolButton {
             }
             ui.separator();
             // Symbol list (silx `_addSymbolsToMenu`).
-            for symbol in Symbol::ALL {
+            for symbol in Symbol::MENU {
                 if ui
-                    .selectable_label(self.symbol == symbol, symbol.name())
+                    .selectable_label(self.symbol == symbol, Symbol::menu_name(symbol))
                     .clicked()
                 {
                     self.set_symbol(symbol);
@@ -199,18 +339,369 @@ impl SymbolToolButton {
     }
 }
 
+/// silx `AspectToolButton` (`PlotToolButtons.py:57-125`): a dropdown choosing
+/// whether the plot keeps the data aspect ratio. The face icon and tooltip
+/// follow the state; the host applies a returned change to the plot
+/// and feeds external changes back through [`Self::set_keep`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AspectToolButton {
+    keep: bool,
+}
+
+impl AspectToolButton {
+    /// A button in the "not kept" state (the plot default).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the data aspect ratio is kept.
+    pub fn keep(&self) -> bool {
+        self.keep
+    }
+
+    /// Mirror the plot's `isKeepDataAspectRatio` (silx `_keepDataAspectRatioChanged`).
+    /// Returns `true` if the shown state changed.
+    pub fn set_keep(&mut self, keep: bool) -> bool {
+        let changed = keep != self.keep;
+        self.keep = keep;
+        changed
+    }
+
+    /// silx `STATE[(keep, "icon")]`.
+    pub fn icon_name(keep: bool) -> &'static str {
+        if keep {
+            "shape-circle-solid"
+        } else {
+            "shape-ellipse-solid"
+        }
+    }
+
+    /// silx `STATE[(keep, "action")]` (the misspelt "Do no keep" is silx's text).
+    pub fn action_label(keep: bool) -> &'static str {
+        if keep {
+            "Keep data aspect ratio"
+        } else {
+            "Do no keep data aspect ratio"
+        }
+    }
+
+    /// silx `STATE[(keep, "state")]`.
+    pub fn state_tooltip(keep: bool) -> &'static str {
+        if keep {
+            "Aspect ratio is kept"
+        } else {
+            "Aspect ratio is not kept"
+        }
+    }
+
+    /// Render the `InstantPopup` button; returns `Some(new_keep)` when the user
+    /// picked a different state (silx `triggered` → `setKeepDataAspectRatio`).
+    /// GPU/UI — only the painted icons are tested.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let face = icons::icon_button(
+            ui,
+            Self::icon_name(self.keep),
+            false,
+            true,
+            Self::state_tooltip(self.keep),
+        );
+        let mut changed = None;
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let mut changed = None;
+        for keep in [true, false] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, Self::icon_name(keep), icons::IconMode::Normal);
+                    ui.selectable_label(self.keep == keep, Self::action_label(keep))
+                        .on_hover_text(Self::state_tooltip(keep))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_keep(keep) {
+                    changed = Some(keep);
+                }
+                ui.close();
+            }
+        }
+        changed
+    }
+}
+
+/// silx `XAxisOriginToolButton` / `YAxisOriginToolButton`
+/// (`PlotToolButtons.py:127-225`, states from `_utils/axis_orientation_states.py`):
+/// a dropdown choosing whether one axis is inverted. Menu order is silx's:
+/// not inverted first, then inverted. The host applies a returned change to
+/// the axis and feeds external changes back through [`Self::set_inverted`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisOriginToolButton {
+    y_axis: bool,
+    inverted: bool,
+}
+
+impl AxisOriginToolButton {
+    /// X-axis origin button (silx `XAxisOriginToolButton`), not inverted.
+    pub fn x_axis() -> Self {
+        Self {
+            y_axis: false,
+            inverted: false,
+        }
+    }
+
+    /// Y-axis origin button (silx `YAxisOriginToolButton`), not inverted.
+    pub fn y_axis() -> Self {
+        Self {
+            y_axis: true,
+            inverted: false,
+        }
+    }
+
+    /// Whether the axis is shown inverted.
+    pub fn inverted(&self) -> bool {
+        self.inverted
+    }
+
+    /// Mirror the axis' `isInverted` (silx `_axisInvertedChanged`). Returns
+    /// `true` if the shown state changed.
+    pub fn set_inverted(&mut self, inverted: bool) -> bool {
+        let changed = inverted != self.inverted;
+        self.inverted = inverted;
+        changed
+    }
+
+    /// silx `*_AXIS_STATE[inverted]["icon"]`.
+    pub fn icon_name(&self, inverted: bool) -> &'static str {
+        match (self.y_axis, inverted) {
+            (false, true) => "plot-xleft",
+            (false, false) => "plot-xright",
+            (true, true) => "plot-ydown",
+            (true, false) => "plot-yup",
+        }
+    }
+
+    /// silx `*_AXIS_STATE[inverted]["action"]`.
+    pub fn action_label(&self, inverted: bool) -> &'static str {
+        match (self.y_axis, inverted) {
+            (false, true) => "Set X-axis origin on the right",
+            (false, false) => "Set X-axis origin on the left",
+            (true, true) => "Set Y-axis origin at the top",
+            (true, false) => "Set Y-axis origin at the bottom",
+        }
+    }
+
+    /// silx `*_AXIS_STATE[inverted]["state"]`.
+    pub fn state_tooltip(&self, inverted: bool) -> &'static str {
+        match (self.y_axis, inverted) {
+            (false, true) => "X-axis origin is on the right",
+            (false, false) => "X-axis origin is on the left",
+            (true, true) => "Y-axis origin is at the top",
+            (true, false) => "Y-axis origin is at the bottom",
+        }
+    }
+
+    /// Render the `InstantPopup` button; returns `Some(new_inverted)` when the
+    /// user picked a different state. GPU/UI — only the painted icons are tested.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let face = icons::icon_button(
+            ui,
+            self.icon_name(self.inverted),
+            false,
+            true,
+            self.state_tooltip(self.inverted),
+        );
+        let mut changed = None;
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let mut changed = None;
+        for inverted in [false, true] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, self.icon_name(inverted), icons::IconMode::Normal);
+                    ui.selectable_label(self.inverted == inverted, self.action_label(inverted))
+                        .on_hover_text(self.state_tooltip(inverted))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_inverted(inverted) {
+                    changed = Some(inverted);
+                }
+                ui.close();
+            }
+        }
+        changed
+    }
+}
+
+/// A change emitted by [`ScatterVisualizationToolButton::ui`]. The host applies
+/// it to every scatter item (silx `_visualizationChanged`, `_binningChanged`,
+/// `_markerChanged`, `_sizeChanged`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScatterToolChange {
+    /// Set the visualization mode; for `BinnedStatistic` the reduction comes
+    /// with it (silx sets `BINNED_STATISTIC_FUNCTION` first, then the mode).
+    Visualization(ScatterVisualization, Option<BinnedStatisticFunction>),
+    /// Binned-statistic grid is `n × n` and the mode becomes `BinnedStatistic`
+    /// (silx `_binningChanged`).
+    Bins(usize),
+    /// New marker symbol; `None` is silx's empty "None" symbol.
+    Symbol(Option<Symbol>),
+    /// New marker size.
+    Size(f32),
+}
+
+/// silx `ScatterVisualizationToolButton` (`PlotToolButtons.py:636-742`): one
+/// dropdown for the scatter visualization mode, the binned-statistic reduction
+/// and bin count, and the marker symbol and size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScatterVisualizationToolButton {
+    bins: usize,
+    size: f32,
+}
+
+impl Default for ScatterVisualizationToolButton {
+    fn default() -> Self {
+        Self {
+            bins: Self::DEFAULT_BINS,
+            size: SymbolToolButton::DEFAULT_SIZE,
+        }
+    }
+}
+
+impl ScatterVisualizationToolButton {
+    /// Range of the "N Bins" slider (silx `slider.setRange(10, 1000)`).
+    pub const BINS_RANGE: std::ops::RangeInclusive<usize> = 10..=1000;
+    /// Initial "N Bins" slider value (silx `slider.setValue(100)`).
+    pub const DEFAULT_BINS: usize = 100;
+    /// silx `setToolTip`.
+    pub const TOOLTIP: &'static str = "Set scatter visualization mode, symbol marker and size";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Modes listed directly in the menu: every visualization except
+    /// `BinnedStatistic`, which has its own submenu.
+    pub fn menu_modes() -> impl Iterator<Item = ScatterVisualization> {
+        ScatterVisualization::ALL
+            .into_iter()
+            .filter(|m| *m != ScatterVisualization::BinnedStatistic)
+    }
+
+    /// silx `mode.value.capitalize()` — the Python enum value with only its
+    /// first letter upper-cased, so `regular_grid` reads `"Regular_grid"`.
+    pub fn mode_label(mode: ScatterVisualization) -> &'static str {
+        match mode {
+            ScatterVisualization::Points => "Points",
+            ScatterVisualization::Solid => "Solid",
+            ScatterVisualization::RegularGrid => "Regular_grid",
+            ScatterVisualization::IrregularGrid => "Irregular_grid",
+            ScatterVisualization::BinnedStatistic => "Binned_statistic",
+        }
+    }
+
+    /// The reductions of the "Binned Statistic" submenu with silx's labels
+    /// (`("mean", "count", "sum")` capitalized).
+    pub const REDUCTIONS: [(BinnedStatisticFunction, &'static str); 3] = [
+        (BinnedStatisticFunction::Mean, "Mean"),
+        (BinnedStatisticFunction::Count, "Count"),
+        (BinnedStatisticFunction::Sum, "Sum"),
+    ];
+
+    /// Current "N Bins" slider value.
+    pub fn bins(&self) -> usize {
+        self.bins
+    }
+
+    /// Set the bin count, clamped to [`Self::BINS_RANGE`].
+    pub fn set_bins(&mut self, bins: usize) {
+        self.bins = bins.clamp(*Self::BINS_RANGE.start(), *Self::BINS_RANGE.end());
+    }
+
+    /// Render the `InstantPopup` button; returns the change made this frame.
+    /// GPU/UI — only the painted icons are tested.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ScatterToolChange> {
+        let face = icons::icon_button(ui, "eye", false, true, Self::TOOLTIP);
+        let mut change = None;
+        egui::Popup::menu(&face).show(|ui| change = self.menu_ui(ui));
+        change
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<ScatterToolChange> {
+        let mut change = None;
+        for mode in Self::menu_modes() {
+            if ui.button(Self::mode_label(mode)).clicked() {
+                change = Some(ScatterToolChange::Visualization(mode, None));
+                ui.close();
+            }
+        }
+        ui.menu_button("Binned Statistic", |ui| {
+            for (func, label) in Self::REDUCTIONS {
+                if ui.button(label).clicked() {
+                    change = Some(ScatterToolChange::Visualization(
+                        ScatterVisualization::BinnedStatistic,
+                        Some(func),
+                    ));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.menu_button("N Bins", |ui| {
+                let mut bins = self.bins;
+                if ui
+                    .add(egui::Slider::new(&mut bins, Self::BINS_RANGE))
+                    .drag_stopped()
+                {
+                    self.set_bins(bins);
+                    change = Some(ScatterToolChange::Bins(self.bins));
+                }
+            });
+        });
+        ui.separator();
+        ui.menu_button("Symbol", |ui| {
+            for symbol in Symbol::MENU {
+                if ui.button(Symbol::menu_name(symbol)).clicked() {
+                    change = Some(ScatterToolChange::Symbol(symbol));
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Symbol Size", |ui| {
+            let mut size = self.size;
+            if ui
+                .add(egui::Slider::new(
+                    &mut size,
+                    SymbolToolButton::MIN_SIZE..=SymbolToolButton::MAX_SIZE,
+                ))
+                .changed()
+            {
+                self.size = size.clamp(SymbolToolButton::MIN_SIZE, SymbolToolButton::MAX_SIZE);
+                change = Some(ScatterToolChange::Size(self.size));
+            }
+        });
+        change
+    }
+}
+
 /// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`
-/// (`PlotToolButtons.py:227-380`): a dropdown toolbar button choosing one
+/// (`PlotToolButtons.py:227-381`): a dropdown toolbar button choosing one
 /// axis' scale. The selected scale is mirrored onto the button (silx swaps
 /// the icon and tooltip in `_yAxisScaleChanged`); the host applies a returned
 /// change to the plot axis and feeds external scale changes back through
 /// [`Self::set_scale`] (silx `sigScaleChanged → _connectPlot` tracking).
 ///
-/// silx's menus offer a third state, `asinh` — NOT offered here: the OpenGL
-/// backend rsplot ports raises `NotImplementedError` for asinh axis scales
-/// (`BackendOpenGL.py:1555-1571`; only the matplotlib backend implements
-/// them), so the entry would be a guaranteed error on the reference backend
-/// and rsplot's axis [`Scale`] is `Linear`/`Log10` accordingly (R2-16).
+/// The menu offers silx's third state, `asinh`, with its own icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AxisScaleToolButton {
     /// `true` drives the Y axis (silx `YAxisScaleToolButton`), `false` the X.
@@ -263,8 +754,21 @@ impl AxisScaleToolButton {
         let name = match scale {
             Scale::Linear => "Linear",
             Scale::Log10 => "Logarithmic",
+            Scale::Asinh => "Arcsinh",
         };
         format!("{name} {}-axis", self.axis_letter())
+    }
+
+    /// The silx icon of a scale (`STATE[(scale, "icon")]`, `xscale-*` / `yscale-*`).
+    pub fn icon_name(&self, scale: Scale) -> &'static str {
+        match (self.y_axis, scale) {
+            (false, Scale::Linear) => "xscale-linear",
+            (false, Scale::Log10) => "xscale-log",
+            (false, Scale::Asinh) => "xscale-asinh",
+            (true, Scale::Linear) => "yscale-linear",
+            (true, Scale::Log10) => "yscale-log",
+            (true, Scale::Asinh) => "yscale-asinh",
+        }
     }
 
     /// The tooltip/status text for a scale (silx `STATE[(scale, "state")]`,
@@ -273,40 +777,55 @@ impl AxisScaleToolButton {
         let name = match scale {
             Scale::Linear => "linear",
             Scale::Log10 => "logarithmic",
+            Scale::Asinh => "arcsinh",
         };
         format!("{}-axis scale is {name}", self.axis_letter())
     }
 
-    /// Render the dropdown button (silx `InstantPopup` menu of scale actions).
-    /// Returns `Some(new_scale)` if the user changed it this frame (the silx
-    /// action `triggered` → `axis.setScale(...)` the host must apply), else
-    /// `None`. GPU/UI — not covered by the tests.
+    /// Render the button as silx's `InstantPopup` tool button: the face shows
+    /// the icon of the current scale ([`Self::icon_name`]) and a click opens
+    /// the menu of scale actions. Returns `Some(new_scale)` if the user changed
+    /// it this frame (the silx action `triggered` → `axis.setScale(...)` the
+    /// host must apply), else `None`. GPU/UI — only the painted icons are tested.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Scale> {
+        let face = icons::icon_button(
+            ui,
+            self.icon_name(self.scale),
+            false,
+            true,
+            &self.state_tooltip(self.scale),
+        );
         let mut changed = None;
-        let title = match self.scale {
-            Scale::Linear => "Lin",
-            Scale::Log10 => "Log",
-        };
-        ui.menu_button(title, |ui| {
-            for scale in [Scale::Linear, Scale::Log10] {
-                let resp = ui
-                    .selectable_label(self.scale == scale, self.action_label(scale))
-                    .on_hover_text(self.state_tooltip(scale));
-                if resp.clicked() {
-                    if self.set_scale(scale) {
-                        changed = Some(scale);
-                    }
-                    ui.close();
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    /// The menu of scale actions: each entry shows its icon and silx's label.
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<Scale> {
+        let mut changed = None;
+        for scale in [Scale::Linear, Scale::Log10, Scale::Asinh] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, self.icon_name(scale), icons::IconMode::Normal);
+                    ui.selectable_label(self.scale == scale, self.action_label(scale))
+                        .on_hover_text(self.state_tooltip(scale))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_scale(scale) {
+                    changed = Some(scale);
                 }
+                ui.close();
             }
-        })
-        .response
-        .on_hover_text(self.state_tooltip(self.scale));
+        }
         changed
     }
 }
 
-/// silx `RulerToolButton` (`tools/RulerToolButton.py:83-181`): a **checkable**
+/// silx `RulerToolButton` (`tools/RulerToolButton.py:83-179`): a **checkable**
 /// toolbar button that, while active, lets the user measure the distance between
 /// two points by drawing a line ROI whose label shows the distance.
 ///
@@ -379,6 +898,239 @@ mod tests {
     use super::*;
 
     #[test]
+    fn profile_option_button_follows_silx_states() {
+        // silx `ProfileOptionToolButton`: starts on "mean"; only sum or mean.
+        let mut b = ProfileOptionToolButton::new();
+        assert_eq!(b.method(), ProfileMethod::Mean);
+        assert_eq!(
+            ProfileOptionToolButton::state_tooltip(ProfileMethod::Mean),
+            "Compute profile mean"
+        );
+        assert_eq!(
+            ProfileOptionToolButton::icon_name(ProfileMethod::Sum),
+            "math-sigma"
+        );
+        assert_eq!(
+            ProfileOptionToolButton::icon_name(ProfileMethod::Mean),
+            "math-mean"
+        );
+        assert!(b.set_sum());
+        assert_eq!(b.method(), ProfileMethod::Sum);
+        assert!(!b.set_sum(), "no change, no sigMethodChanged");
+        assert!(b.set_mean());
+        assert_eq!(b.method(), ProfileMethod::Mean);
+    }
+
+    #[test]
+    fn profile_option_button_face_and_menu_entries_paint_icons() {
+        let mut b = ProfileOptionToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            2
+        );
+    }
+
+    #[test]
+    fn scale_button_face_and_menu_entries_paint_icons() {
+        let mut b = AxisScaleToolButton::y_axis();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            3
+        );
+    }
+
+    #[test]
+    fn scale_icons_follow_silx_and_are_bundled() {
+        for (b, axis) in [
+            (AxisScaleToolButton::x_axis(), "x"),
+            (AxisScaleToolButton::y_axis(), "y"),
+        ] {
+            for (scale, suffix) in [
+                (Scale::Linear, "linear"),
+                (Scale::Log10, "log"),
+                (Scale::Asinh, "asinh"),
+            ] {
+                let name = b.icon_name(scale);
+                assert_eq!(name, format!("{axis}scale-{suffix}"));
+                assert!(crate::widget::icons::svg_source(name).is_some(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn aspect_button_states_match_silx() {
+        let mut b = AspectToolButton::new();
+        assert!(!b.keep());
+        assert!(!b.set_keep(false));
+        assert!(b.set_keep(true));
+        assert_eq!(AspectToolButton::icon_name(true), "shape-circle-solid");
+        assert_eq!(AspectToolButton::icon_name(false), "shape-ellipse-solid");
+        assert_eq!(
+            AspectToolButton::action_label(true),
+            "Keep data aspect ratio"
+        );
+        assert_eq!(
+            AspectToolButton::action_label(false),
+            "Do no keep data aspect ratio"
+        );
+        assert_eq!(
+            AspectToolButton::state_tooltip(true),
+            "Aspect ratio is kept"
+        );
+        assert_eq!(
+            AspectToolButton::state_tooltip(false),
+            "Aspect ratio is not kept"
+        );
+    }
+
+    #[test]
+    fn aspect_button_face_and_menu_paint_icons() {
+        let mut b = AspectToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            2
+        );
+    }
+
+    #[test]
+    fn axis_origin_states_match_silx() {
+        let x = AxisOriginToolButton::x_axis();
+        let y = AxisOriginToolButton::y_axis();
+        assert!(!x.inverted() && !y.inverted());
+        assert_eq!(x.icon_name(true), "plot-xleft");
+        assert_eq!(x.icon_name(false), "plot-xright");
+        assert_eq!(y.icon_name(true), "plot-ydown");
+        assert_eq!(y.icon_name(false), "plot-yup");
+        assert_eq!(x.action_label(true), "Set X-axis origin on the right");
+        assert_eq!(x.action_label(false), "Set X-axis origin on the left");
+        assert_eq!(y.action_label(true), "Set Y-axis origin at the top");
+        assert_eq!(y.action_label(false), "Set Y-axis origin at the bottom");
+        assert_eq!(x.state_tooltip(true), "X-axis origin is on the right");
+        assert_eq!(y.state_tooltip(false), "Y-axis origin is at the bottom");
+        let mut y = y;
+        assert!(!y.set_inverted(false));
+        assert!(y.set_inverted(true));
+    }
+
+    #[test]
+    fn axis_origin_face_and_menu_paint_icons() {
+        let mut b = AxisOriginToolButton::y_axis();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            2
+        );
+    }
+
+    #[test]
+    fn scatter_visualization_menu_matches_silx() {
+        use ScatterVisualization as V;
+        let modes: Vec<_> = ScatterVisualizationToolButton::menu_modes().collect();
+        assert_eq!(
+            modes,
+            [V::Points, V::Solid, V::RegularGrid, V::IrregularGrid],
+            "every mode but BinnedStatistic"
+        );
+        let labels: Vec<_> = modes
+            .iter()
+            .map(|m| ScatterVisualizationToolButton::mode_label(*m))
+            .collect();
+        assert_eq!(
+            labels,
+            ["Points", "Solid", "Regular_grid", "Irregular_grid"],
+            "silx str.capitalize() keeps the underscore"
+        );
+        let reductions: Vec<_> = ScatterVisualizationToolButton::REDUCTIONS
+            .iter()
+            .map(|(_, l)| *l)
+            .collect();
+        assert_eq!(reductions, ["Mean", "Count", "Sum"]);
+    }
+
+    #[test]
+    fn scatter_visualization_bins_follow_silx_slider() {
+        let mut b = ScatterVisualizationToolButton::new();
+        assert_eq!(b.bins(), 100);
+        b.set_bins(1);
+        assert_eq!(b.bins(), 10);
+        b.set_bins(5000);
+        assert_eq!(b.bins(), 1000);
+        b.set_bins(250);
+        assert_eq!(b.bins(), 250);
+    }
+
+    #[test]
+    fn scatter_visualization_button_face_paints_the_eye_icon() {
+        assert!(icons::svg_source("eye").is_some());
+        let mut b = ScatterVisualizationToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
+        );
+    }
+
+    #[test]
+    fn profile_and_symbol_faces_paint_silx_icons() {
+        assert_eq!(ProfileToolButton::icon_name(1), "profile1D");
+        assert_eq!(ProfileToolButton::icon_name(2), "profile2D");
+        assert_eq!(ProfileToolButton::MENU_TITLE, "Select profile dimension");
+        assert_eq!(SymbolToolButton::TOOLTIP, "Set symbol size and marker");
+        let mut p = ProfileToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                p.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                p.menu_ui(ui);
+            }),
+            2
+        );
+        let mut s = SymbolToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                s.ui(ui);
+            }),
+            1
+        );
+    }
+
+    #[test]
     fn profile_button_defaults_to_1d() {
         assert_eq!(ProfileToolButton::new().dimension(), 1);
     }
@@ -447,7 +1199,7 @@ mod tests {
     #[test]
     fn symbol_button_defaults_to_circle_at_silx_size() {
         let b = SymbolToolButton::new();
-        assert_eq!(b.symbol(), Symbol::Circle);
+        assert_eq!(b.symbol(), Some(Symbol::Circle));
         assert_eq!(b.size(), 6.0);
     }
 
@@ -465,8 +1217,11 @@ mod tests {
     #[test]
     fn symbol_set_symbol_updates_selection() {
         let mut b = SymbolToolButton::new();
-        b.set_symbol(Symbol::Diamond);
-        assert_eq!(b.symbol(), Symbol::Diamond);
+        b.set_symbol(Some(Symbol::Diamond));
+        assert_eq!(b.symbol(), Some(Symbol::Diamond));
+        // silx "None" entry: the empty symbol.
+        b.set_symbol(None);
+        assert_eq!(b.symbol(), None);
     }
 
     #[test]

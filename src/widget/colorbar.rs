@@ -51,6 +51,25 @@ pub struct ColorBarWidget {
     /// Legend/title drawn beside the bar (rotated when vertical). Empty hides
     /// it (silx `setLegend(None)`).
     pub legend: String,
+    /// Whether the min/max end labels show (silx `setMinMaxVisible`).
+    pub min_max_visible: bool,
+    /// Fixed tick count; `None` derives it from [`Self::ticks_density`]
+    /// (silx `_TickBar.setTicksNumber`).
+    pub ticks_number: Option<usize>,
+    /// Ticks per pixel used when [`Self::ticks_number`] is `None` (silx
+    /// `setTicksDensity`).
+    pub ticks_density: f64,
+    /// Forced tick label format; `None` guesses (silx `setDisplayType`).
+    pub display_type: Option<TickDisplay>,
+}
+
+/// A forced tick label format (silx `_TickBar.setDisplayType`: `'std'`/`'e'`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TickDisplay {
+    /// Fixed-point with the layout's fractional digits (`'std'`).
+    Standard,
+    /// Scientific, `{:.0e}` (`'e'`).
+    Scientific,
 }
 
 /// Tick line length in points (silx `_TickBar._LINE_WIDTH`).
@@ -72,7 +91,80 @@ impl ColorBarWidget {
             colormap,
             orientation: ColorBarOrientation::Vertical,
             legend: String::new(),
+            min_max_visible: true,
+            ticks_number: None,
+            ticks_density: DEFAULT_TICK_DENSITY,
+            display_type: None,
         }
+    }
+
+    /// Show or hide the min/max end labels (silx `setMinMaxVisible`).
+    pub fn with_min_max_visible(mut self, visible: bool) -> Self {
+        self.min_max_visible = visible;
+        self
+    }
+
+    /// Fix the number of ticks, or `None` to follow the density (silx
+    /// `setTicksNumber`).
+    pub fn with_ticks_number(mut self, n: Option<usize>) -> Self {
+        self.ticks_number = n;
+        self
+    }
+
+    /// Ticks per pixel when the count is not fixed (silx `setTicksDensity`);
+    /// negative values are ignored, as silx raises on them.
+    pub fn with_ticks_density(mut self, density: f64) -> Self {
+        if density >= 0.0 {
+            self.ticks_density = density;
+        }
+        self
+    }
+
+    /// Force the tick label format (silx `setDisplayType`).
+    pub fn with_display_type(mut self, display: Option<TickDisplay>) -> Self {
+        self.display_type = display;
+        self
+    }
+
+    /// The tick count for a bar `length` pixels long.
+    fn nb_ticks(&self, length: f64) -> usize {
+        self.ticks_number
+            .unwrap_or_else(|| optimal_nb_ticks(length, self.ticks_density))
+    }
+
+    /// The colormap value at fraction `frac` along the bar (0 = `vmin`, 1 =
+    /// `vmax`), clipped to `[0, 1]` — silx
+    /// `_ColorScale.getValueFromRelativePosition`.
+    pub fn value_at_frac(&self, frac: f64) -> f64 {
+        let frac = frac.clamp(0.0, 1.0);
+        let cm = &self.colormap;
+        match cm.normalization {
+            // The gamma ratio is `x^gamma` on the linear range.
+            Normalization::Gamma => {
+                cm.vmin + (cm.vmax - cm.vmin) * frac.powf(1.0 / f64::from(cm.gamma))
+            }
+            norm => {
+                let (lo, hi) = (norm.transform(cm.vmin), norm.transform(cm.vmax));
+                norm.inverse_transform(lo + (hi - lo) * frac)
+            }
+        }
+    }
+
+    /// Full-precision `repr` of the `(min, max)` values, the end labels'
+    /// tooltips (silx `_updateMinMax`: `setToolTip(repr(value))`).
+    pub fn end_label_tooltips(&self) -> (String, String) {
+        use crate::widget::stats_widget::python_repr_float as repr;
+        (repr(self.colormap.vmin), repr(self.colormap.vmax))
+    }
+
+    /// The `(min, max)` end-label texts, `None` when hidden.
+    fn end_label_texts(&self) -> Option<(String, String)> {
+        self.min_max_visible.then(|| {
+            (
+                format_end_label(self.colormap.vmin),
+                format_end_label(self.colormap.vmax),
+            )
+        })
     }
 
     /// Set the orientation (builder form).
@@ -99,6 +191,37 @@ impl ColorBarWidget {
         let fg = ui.visuals().text_color();
         let painter = ui.painter_at(rect);
         self.paint(&painter, rect, fg);
+        // Hover over the gradient shows the value under the pointer (silx
+        // `_ColorScale.mouseMoveEvent`); over an end label, its full value.
+        let bar_rect = self.bar_rect(self.split_legend(rect).0);
+        if let Some(pos) = response.hover_pos() {
+            if bar_rect.contains(pos) {
+                let frac = match self.orientation {
+                    ColorBarOrientation::Vertical => {
+                        (bar_rect.bottom() - pos.y) / bar_rect.height()
+                    }
+                    ColorBarOrientation::Horizontal => (pos.x - bar_rect.left()) / bar_rect.width(),
+                };
+                let text = crate::widget::stats_widget::python_repr_float(
+                    self.value_at_frac(f64::from(frac)),
+                );
+                return response.on_hover_text_at_pointer(text);
+            }
+            if self.min_max_visible && !bar_rect.contains(pos) {
+                let (lo, hi) = self.end_label_tooltips();
+                let near_max = match self.orientation {
+                    ColorBarOrientation::Vertical => pos.y < bar_rect.center().y,
+                    ColorBarOrientation::Horizontal => pos.x > bar_rect.center().x,
+                };
+                let on_labels = match self.orientation {
+                    ColorBarOrientation::Vertical => pos.x > bar_rect.right(),
+                    ColorBarOrientation::Horizontal => pos.y > bar_rect.bottom(),
+                };
+                if on_labels {
+                    return response.on_hover_text_at_pointer(if near_max { hi } else { lo });
+                }
+            }
+        }
         response
     }
 
@@ -201,7 +324,7 @@ impl ColorBarWidget {
         let step = length / n as f32;
         for i in 0..n {
             // i = 0 at the low-value end -> LUT 0 (vmin); i = n-1 -> LUT 255.
-            let c = self.colormap.lut[i];
+            let c = self.colormap.sample(i, 256);
             let color = Color32::from_rgb(c[0], c[1], c[2]);
             let strip = match self.orientation {
                 ColorBarOrientation::Vertical => {
@@ -230,7 +353,7 @@ impl ColorBarWidget {
             return;
         }
         let length = self.bar_length(bar_rect) as f64;
-        let nticks = optimal_nb_ticks(length, DEFAULT_TICK_DENSITY);
+        let nticks = self.nb_ticks(length);
         let layout = self.tick_layout(nticks);
         let stroke = Stroke::new(1.0_f32, fg);
         let font = FontId::proportional(TICK_FONT_SIZE);
@@ -342,8 +465,9 @@ impl ColorBarWidget {
     /// `ColorScaleBar._updateMinMax`).
     fn paint_end_labels(&self, painter: &egui::Painter, bar_rect: Rect, fg: Color32) {
         let font = FontId::proportional(TICK_FONT_SIZE);
-        let max_text = format_end_label(self.colormap.vmax);
-        let min_text = format_end_label(self.colormap.vmin);
+        let Some((min_text, max_text)) = self.end_label_texts() else {
+            return;
+        };
         match self.orientation {
             ColorBarOrientation::Vertical => {
                 painter.text(
@@ -415,11 +539,12 @@ impl ColorBarWidget {
     /// Compute the tick values, sub-ticks, and label format for the current
     /// range under the colormap's normalization (silx `_TickBar.computeTicks`).
     fn tick_layout(&self, nticks: usize) -> TickLayout {
-        tick_layout(
+        tick_layout_with(
             self.colormap.vmin,
             self.colormap.vmax,
             self.colormap.normalization,
             nticks,
+            self.display_type,
         )
     }
 }
@@ -491,7 +616,19 @@ struct TickLayout {
 /// (silx `_TickBar.computeTicks`). Log normalization uses decade layout, every
 /// other normalization (linear/sqrt/gamma/arcsinh) falls back to linear nice
 /// numbers, matching silx where only `LogarithmicNormalization` branches.
+#[cfg(test)]
 fn tick_layout(vmin: f64, vmax: f64, norm: Normalization, nticks: usize) -> TickLayout {
+    tick_layout_with(vmin, vmax, norm, nticks, None)
+}
+
+/// [`tick_layout`] with a forced label format (silx `_getFormat`).
+fn tick_layout_with(
+    vmin: f64,
+    vmax: f64,
+    norm: Normalization,
+    nticks: usize,
+    forced: Option<TickDisplay>,
+) -> TickLayout {
     if vmin == vmax {
         // No range: no ticks (silx returns empty tuples).
         return TickLayout {
@@ -507,7 +644,11 @@ fn tick_layout(vmin: f64, vmax: f64, norm: Normalization, nticks: usize) -> Tick
             (ticks, Vec::new(), nfrac)
         }
     };
-    let format = guess_format(&ticks, nfrac);
+    let format = match forced {
+        None => guess_format(&ticks, nfrac),
+        Some(TickDisplay::Standard) => TickFormat::Standard(nfrac),
+        Some(TickDisplay::Scientific) => TickFormat::Scientific,
+    };
     TickLayout {
         ticks,
         sub_ticks,
@@ -957,5 +1098,63 @@ mod tests {
             (oc - center).length() > 10.0,
             "old offset should be visibly off-center, got {oc:?} vs {center:?}"
         );
+    }
+
+    // --- hover value, end-label tooltips, min/max, ticks number, display type
+
+    #[test]
+    fn value_at_frac_reverts_the_normalization_like_silx() {
+        // ColorScaleBar.getValueFromRelativePosition (ColorBar.py:600-620).
+        let lin = ColorBarWidget::new(Colormap::viridis(10.0, 20.0));
+        assert_eq!(lin.value_at_frac(0.5), 15.0);
+        assert_eq!(lin.value_at_frac(2.0), 20.0, "frac is clipped to [0, 1]");
+        let log = ColorBarWidget::new(
+            Colormap::viridis(1.0, 100.0).with_normalization(Normalization::Log),
+        );
+        assert!((log.value_at_frac(0.5) - 10.0).abs() < 1e-9);
+        let gamma = ColorBarWidget::new(
+            Colormap::viridis(0.0, 1.0)
+                .with_normalization(Normalization::Gamma)
+                .with_gamma(2.0),
+        );
+        assert!((gamma.value_at_frac(0.25) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn end_label_tooltips_are_full_precision_reprs() {
+        // ColorBar.py:434-436: tooltip = repr(value).
+        let w = ColorBarWidget::new(Colormap::viridis(0.1234567891, 1e-5));
+        let (lo, hi) = w.end_label_tooltips();
+        assert_eq!(lo, "0.1234567891");
+        assert_eq!(hi, "1e-05");
+    }
+
+    #[test]
+    fn min_max_labels_can_be_hidden() {
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        assert_eq!(w.end_label_texts(), Some(("0".into(), "1".into())));
+        let w = w.with_min_max_visible(false);
+        assert_eq!(w.end_label_texts(), None);
+    }
+
+    #[test]
+    fn ticks_number_overrides_the_density() {
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        assert_eq!(w.nb_ticks(400.0), 6);
+        assert_eq!(w.with_ticks_number(Some(3)).nb_ticks(400.0), 3);
+        let dense = ColorBarWidget::new(Colormap::viridis(0.0, 1.0)).with_ticks_density(0.03);
+        assert_eq!(dense.nb_ticks(400.0), 12);
+    }
+
+    #[test]
+    fn forced_display_type_overrides_the_guess() {
+        let std = ColorBarWidget::new(Colormap::viridis(0.0, 1e9))
+            .with_display_type(Some(TickDisplay::Standard))
+            .tick_layout(5);
+        assert!(matches!(std.format, TickFormat::Standard(_)));
+        let sci = ColorBarWidget::new(Colormap::viridis(0.0, 1.0))
+            .with_display_type(Some(TickDisplay::Scientific))
+            .tick_layout(5);
+        assert_eq!(sci.format, TickFormat::Scientific);
     }
 }

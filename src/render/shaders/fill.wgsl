@@ -10,20 +10,15 @@
 struct Params {
     ortho: mat4x4<f32>,
     color: vec4<f32>,        // premultiplied RGBA (target encoding)
-    axis_log: vec2<f32>,     // 1.0 if that axis is log10, else 0.0
+    axis_scale: vec2<u32>, // per axis: 0 linear, 1 log10, 2 asinh
 };
 
 @group(0) @binding(0) var<storage, read> params: Params;
 @group(0) @binding(1) var<storage, read> points: array<vec2<f32>>;
 @group(0) @binding(2) var<storage, read> baseline: array<f32>;
 
-const INV_LN10: f32 = 0.4342944819032518;
-
 fn apply_scale(p: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(
-        select(p.x, log(p.x) * INV_LN10, params.axis_log.x > 0.5),
-        select(p.y, log(p.y) * INV_LN10, params.axis_log.y > 0.5),
-    );
+    return axis_apply(p, params.axis_scale);
 }
 
 @vertex

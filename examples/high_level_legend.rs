@@ -235,14 +235,26 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::ItemAdded { handle, kind } => format!("added {kind:?} #{handle}"),
         PlotEvent::ItemUpdated { handle, kind } => format!("updated {kind:?} #{handle}"),
         PlotEvent::ItemRemoved { handle, kind } => format!("removed {kind:?} #{handle}"),
+        PlotEvent::ItemChanged { handle, change } => format!("changed {change:?} #{handle}"),
         PlotEvent::ActiveItemChanged { previous, current } => {
             format!("active {previous:?} -> {current:?}")
         }
+        PlotEvent::CurrentItemChanged { previous, current } => {
+            format!("current {previous:?} -> {current:?}")
+        }
+        PlotEvent::SelectedItemsChanged => "selected items changed".to_string(),
         PlotEvent::LimitsChanged { x, y, y2 } => {
             format!("limits x{x:?} y{y:?} y2{y2:?}")
         }
         PlotEvent::RoiAdded { index } => format!("roi added #{index}"),
         PlotEvent::RoiChanged { index } => format!("roi changed #{index}"),
+        PlotEvent::RoiRegionChanged { index } => format!("roi region changed #{index}"),
+        PlotEvent::RoiEditingStarted { index } => format!("roi editing started #{index}"),
+        PlotEvent::RoiEditingFinished { index } => format!("roi editing finished #{index}"),
+        PlotEvent::RoiItemChanged { index, change } => {
+            format!("roi item changed #{index}: {change:?}")
+        }
+        PlotEvent::RoiCreationStarted { index } => format!("roi creation started #{index}"),
         PlotEvent::RoiCreated { index } => format!("roi created #{index}"),
         PlotEvent::DrawingProgress { mode, points } => {
             format!("drawing {mode:?} ({} pts)", points.len())
@@ -256,6 +268,14 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::RoiInteractionModeChanged { index, mode } => {
             format!("roi #{index} mode {}", mode.label())
         }
+        PlotEvent::InteractiveModeChanged { mode, select_draw } => {
+            format!("interactive mode {mode:?} select-draw {select_draw:?}")
+        }
+        PlotEvent::GraphGridChanged { mode } => format!("grid {mode:?}"),
+        PlotEvent::GraphCursorChanged { enabled } => format!("cursor {enabled}"),
+        PlotEvent::KeepDataAspectRatioChanged { enabled } => format!("keep aspect {enabled}"),
+        PlotEvent::ItemAboutToBeRemoved { handle, .. } => format!("about to remove #{handle}"),
+        PlotEvent::PanWithArrowKeysChanged { enabled } => format!("arrow pan {enabled}"),
         PlotEvent::MarkerMoved { handle } => format!("marker moved #{handle}"),
         PlotEvent::MarkerDragStarted { handle } => format!("marker drag start #{handle}"),
         PlotEvent::MarkerDragFinished { handle } => format!("marker drag finish #{handle}"),

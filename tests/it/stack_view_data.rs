@@ -1,0 +1,335 @@
+//! silx `StackView.getData` / `getColormap` / `scaleColormapRangeToStack`.
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Colormap, StackView};
+
+fn view() -> StackView {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    StackView::new(&rs, 0)
+}
+
+#[test]
+fn get_data_is_none_until_a_stack_is_set() {
+    assert!(view().get_data().is_none());
+}
+
+#[test]
+fn get_data_returns_a_volume_as_it_was_set() {
+    let mut v = view();
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data.clone(), [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    assert_eq!(v.get_data(), Some((data, [2, 3, 4])));
+}
+
+#[test]
+fn get_data_flattens_frames_as_frames_height_width() {
+    let mut v = view();
+    v.set_stack(
+        3,
+        2,
+        vec![vec![0.0; 6], vec![1.0; 6]],
+        Colormap::viridis(0.0, 1.0),
+    )
+    .unwrap();
+    let (data, shape) = v.get_data().unwrap();
+    assert_eq!(shape, [2, 2, 3]);
+    assert_eq!(data[..6], [0.0; 6]);
+    assert_eq!(data[6..], [1.0; 6]);
+}
+
+#[test]
+fn scale_colormap_range_to_stack_pins_the_stack_range() {
+    let mut v = view();
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.scale_colormap_range_to_stack();
+    let cm = v.colormap();
+    assert_eq!((cm.vmin, cm.vmax), (0.0, 23.0));
+}
+
+#[test]
+fn scale_colormap_range_without_a_stack_is_a_no_op() {
+    let mut v = view();
+    v.set_colormap(Colormap::viridis(5.0, 6.0));
+    v.scale_colormap_range_to_stack();
+    let cm = v.colormap();
+    assert_eq!((cm.vmin, cm.vmax), (5.0, 6.0));
+}
+
+fn frame(v: &mut StackView, t: f64) {
+    let ctx = rsplot::egui::Context::default();
+    let raw = rsplot::egui::RawInput {
+        time: Some(t),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw, |ui| {
+        v.show(ui);
+    });
+    out.textures_delta.clear();
+}
+
+fn loaded() -> StackView {
+    let mut v = view();
+    v.set_volume(vec![0.0; 24], [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v
+}
+
+#[test]
+fn the_default_title_names_the_stack_and_frame_z() {
+    let mut v = loaded();
+    frame(&mut v, 0.0);
+    assert_eq!(v.graph_title(), Some("Image z=0"));
+    v.set_stack_name(Some("scan"));
+    v.set_frame(1);
+    frame(&mut v, 0.1);
+    assert_eq!(v.graph_title(), Some("scan z=1"));
+}
+
+#[test]
+fn a_title_callback_replaces_the_default_and_none_restores_it() {
+    let mut v = loaded();
+    v.set_title_callback(Some(Box::new(|i| format!("frame #{i}"))));
+    v.set_frame(1);
+    frame(&mut v, 0.0);
+    assert_eq!(v.graph_title(), Some("frame #1"));
+    v.set_title_callback(None);
+    frame(&mut v, 0.1);
+    assert_eq!(v.graph_title(), Some("Image z=1"));
+}
+
+#[test]
+fn stack_and_frame_changes_are_reported_once_each() {
+    use rsplot::StackViewEvent;
+    let mut v = loaded();
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![StackViewEvent::StackChanged(24)]
+    );
+    v.set_frame(1);
+    v.set_frame(1);
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![StackViewEvent::FrameChanged(1)]
+    );
+    // A perspective change reloads the stack and resets the frame to 0.
+    v.set_perspective(rsplot::StackPerspective::Axis1);
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![
+            StackViewEvent::FrameChanged(0),
+            StackViewEvent::PlaneSelectionChanged(rsplot::StackPerspective::Axis1),
+            StackViewEvent::StackChanged(24)
+        ]
+    );
+    // Without a volume only the plane selection is reported.
+    let mut empty = view();
+    empty.set_perspective(rsplot::StackPerspective::Axis2);
+    assert_eq!(
+        empty.drain_stack_events(),
+        vec![StackViewEvent::PlaneSelectionChanged(
+            rsplot::StackPerspective::Axis2
+        )]
+    );
+}
+
+#[test]
+fn set_volume_with_applies_perspective_and_calibrations_in_one_load() {
+    use rsplot::{Calibration, StackPerspective, StackViewEvent};
+    let mut v = view();
+    let cal = [
+        Calibration::None,
+        Calibration::None,
+        Calibration::Linear {
+            constant: 10.0,
+            slope: 2.0,
+        },
+    ];
+    v.set_volume_with(
+        vec![0.0; 24],
+        [2, 3, 4],
+        Colormap::viridis(0.0, 1.0),
+        Some(StackPerspective::Axis2),
+        true,
+        Some(cal),
+    )
+    .unwrap();
+    assert_eq!(v.perspective(), StackPerspective::Axis2);
+    assert_eq!(v.calibrations()[2], cal[2]);
+    assert_eq!(v.frame_count(), 4);
+    // One load reports one stack change, not one per applied option.
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![StackViewEvent::StackChanged(24)]
+    );
+}
+
+#[test]
+fn set_volume_with_none_keeps_the_current_perspective_and_calibrations() {
+    use rsplot::StackPerspective;
+    let mut v = loaded();
+    v.set_perspective(StackPerspective::Axis1);
+    v.set_volume_with(
+        vec![0.0; 24],
+        [2, 3, 4],
+        Colormap::viridis(0.0, 1.0),
+        None,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(v.perspective(), StackPerspective::Axis1);
+}
+
+#[test]
+fn reset_false_keeps_the_view_when_the_new_stack_is_shown() {
+    use rsplot::StackPerspective;
+    let load = |v: &mut StackView, reset: bool| {
+        v.set_volume_with(
+            vec![0.0; 24],
+            [2, 3, 4],
+            Colormap::viridis(0.0, 1.0),
+            Some(StackPerspective::Axis0),
+            reset,
+            None,
+        )
+        .unwrap();
+    };
+    let mut v = view();
+    load(&mut v, true);
+    frame(&mut v, 0.0);
+    v.set_limits(1.0, 2.0, 1.0, 2.0, None);
+    load(&mut v, false);
+    frame(&mut v, 0.1);
+    assert_eq!(v.x_limits(), (1.0, 2.0));
+    load(&mut v, true);
+    frame(&mut v, 0.2);
+    assert_ne!(v.x_limits(), (1.0, 2.0));
+}
+
+#[test]
+fn set_stack_with_applies_perspective_calibrations_and_reset_in_one_load() {
+    use rsplot::{Calibration, StackPerspective, StackViewEvent};
+    let mut v = view();
+    let cal = [
+        Calibration::Linear {
+            constant: 1.0,
+            slope: 3.0,
+        },
+        Calibration::None,
+        Calibration::None,
+    ];
+    v.set_stack_with(
+        (3, 2),
+        vec![vec![0.0; 6], vec![1.0; 6]],
+        Colormap::viridis(0.0, 1.0),
+        Some(StackPerspective::Axis1),
+        true,
+        Some(cal),
+    )
+    .unwrap();
+    assert_eq!(v.perspective(), StackPerspective::Axis1);
+    assert_eq!(v.calibrations()[0], cal[0]);
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![StackViewEvent::StackChanged(12)]
+    );
+    // None keeps what is set.
+    v.set_stack_with(
+        (3, 2),
+        vec![vec![0.0; 6]],
+        Colormap::viridis(0.0, 1.0),
+        None,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(v.perspective(), StackPerspective::Axis1);
+    assert_eq!(v.calibrations()[0], cal[0]);
+}
+
+#[test]
+fn clear_drops_the_stack_the_name_the_perspective_and_the_plot_items() {
+    use rsplot::{CurveSpec, PlotEvent, StackPerspective};
+    let mut v = view();
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.set_perspective(StackPerspective::Axis1);
+    v.set_stack_name(Some("name"));
+    v.add_curve_spec(CurveSpec::new(
+        &[0.0, 1.0],
+        &[0.0, 1.0],
+        rsplot::egui::Color32::RED,
+    ));
+    v.drain_events();
+    v.drain_stack_events();
+    v.clear();
+    assert!(v.drain_stack_events().is_empty(), "clear() is silent");
+    assert!(v.get_data().is_none());
+    assert_eq!(v.frame_count(), 0);
+    assert_eq!(v.frame(), 0);
+    assert_eq!(v.perspective(), StackPerspective::Axis0);
+    assert!(
+        v.drain_events()
+            .iter()
+            .any(|e| matches!(e, PlotEvent::ItemRemoved { .. })),
+        "the plot is cleared too"
+    );
+}
+
+#[test]
+fn first_stack_dimension_shifts_the_default_labels_and_the_browser_label() {
+    use rsplot::StackPerspective;
+    let mut v = view();
+    assert_eq!(v.first_stack_dimension(), 0);
+    assert_eq!(v.browser_label(), "Image index (Dim0):");
+    v.set_first_stack_dimension(4);
+    assert_eq!(v.first_stack_dimension(), 4);
+    assert_eq!(v.browser_label(), "Image index (Dim4):");
+    v.set_dimension_labels(["", "named", ""]);
+    assert_eq!(
+        v.dimension_labels(),
+        &["Dimension 4", "named", "Dimension 6"]
+    );
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.set_perspective(StackPerspective::Axis1);
+    assert_eq!(v.browser_label(), "Image index (Dim5):");
+}
+
+#[test]
+fn current_data_has_the_frame_index_first_in_the_displayed_perspective() {
+    use rsplot::StackPerspective;
+    let mut v = view();
+    assert!(v.current_data().is_none());
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data.clone(), [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    assert_eq!(v.current_data(), Some((data, [2, 3, 4])));
+    v.set_perspective(StackPerspective::Axis2);
+    let (flat, shape) = v.current_data().unwrap();
+    assert_eq!(shape, [4, 2, 3]);
+    // Frame 1 along dimension 2 holds the elements with last index 1.
+    assert_eq!(flat[6..12], [1.0, 5.0, 9.0, 13.0, 17.0, 21.0]);
+}
+
+#[test]
+fn set_no_stack_clears_and_reports_an_empty_stack() {
+    let mut v = view();
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.drain_stack_events();
+    v.set_no_stack();
+    assert!(v.get_data().is_none());
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![rsplot::StackViewEvent::StackChanged(0)]
+    );
+}

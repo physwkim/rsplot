@@ -15,6 +15,8 @@
 //! [`PlotWidget::feed_curves_roi_stats`]: crate::widget::high_level::PlotWidget::feed_curves_roi_stats
 //! [`PlotWidget::show_curves_roi_widget`]: crate::widget::high_level::PlotWidget::show_curves_roi_widget
 
+use std::collections::HashMap;
+
 use crate::widget::roi_stats::CurveRoiCounts;
 use crate::widget::stats_widget::format_stat;
 
@@ -34,6 +36,60 @@ pub struct CurveRoiRow {
     pub counts: CurveRoiCounts,
 }
 
+/// silx `ROITable.INFO_NOT_FOUND`: shown for a value that cannot be computed.
+pub const INFO_NOT_FOUND: &str = "????????";
+
+/// A column of the table (silx `ROITable.COLUMNS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurvesRoiColumn {
+    Id,
+    Roi,
+    Type,
+    From,
+    To,
+    RawCounts,
+    NetCounts,
+    RawArea,
+    NetArea,
+}
+
+impl CurvesRoiColumn {
+    const ALL: [Self; 9] = [
+        Self::Id,
+        Self::Roi,
+        Self::Type,
+        Self::From,
+        Self::To,
+        Self::RawCounts,
+        Self::NetCounts,
+        Self::RawArea,
+        Self::NetArea,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Id => "ID",
+            Self::Roi => "ROI",
+            Self::Type => "Type",
+            Self::From => "From",
+            Self::To => "To",
+            Self::RawCounts => "Raw Counts",
+            Self::NetCounts => "Net Counts",
+            Self::RawArea => "Raw Area",
+            Self::NetArea => "Net Area",
+        }
+    }
+}
+
+/// A user edit of a cell, to be applied by the plot that owns the ROIs
+/// (silx `ROITable._itemChanged`). `index` is the plot's ROI list index.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CurveRoiEdit {
+    Name(usize, String),
+    From(usize, f64),
+    To(usize, f64),
+}
+
 /// A per-ROI curve-statistics table (silx `CurvesROIWidget`).
 ///
 /// Holds the rows computed from the active curve + ROI list and renders them as
@@ -49,6 +105,38 @@ pub struct CurvesRoiWidget {
     rows: Vec<CurveRoiRow>,
     /// The ROI (index in the plot's list) a click on its row selected.
     selected: Option<usize>,
+    /// ROI type text per ROI index (silx `ROI.getType()`); absent shows `????????`.
+    types: HashMap<usize, String>,
+    /// No active curve: counts and areas cannot be computed (silx shows
+    /// `????????` in them while keeping the ROI rows).
+    curve_missing: bool,
+    /// Draw the markers of every ROI, not only the selected one (silx
+    /// "show all ROI markers" checkbox).
+    show_all_markers: bool,
+    /// Hidden column groups (silx `setCountsVisible(False)` /
+    /// `setAreaVisible(False)`); both default to shown.
+    counts_hidden: bool,
+    area_hidden: bool,
+    sort: Option<(CurvesRoiColumn, bool)>,
+    /// Cell being edited: row's ROI index, column, text buffer.
+    editing: Option<(usize, CurvesRoiColumn, String)>,
+    edits: Vec<CurveRoiEdit>,
+}
+
+/// silx `_FloatItem.__lt__`: empty and `????????` sort after every number.
+fn float_cmp(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    use std::cmp::Ordering::*;
+    match (a, b) {
+        (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(Equal),
+        (Some(_), None) => Less,
+        (None, Some(_)) => Greater,
+        (None, None) => Equal,
+    }
+}
+
+/// silx protects the `ICR` and `DEFAULT` ROIs from name/range edits.
+fn is_protected(name: &str) -> bool {
+    matches!(name.to_uppercase().as_str(), "ICR" | "DEFAULT")
 }
 
 /// A button of the ROI window, to be applied by the plot that owns the ROIs
@@ -83,14 +171,212 @@ impl CurvesRoiWidget {
         self.selected
     }
 
+    /// Whether every ROI's markers are drawn (silx `showAllMarkers`).
+    pub fn show_all_markers(&self) -> bool {
+        self.show_all_markers
+    }
+
+    /// Set whether every ROI's markers are drawn.
+    pub fn set_show_all_markers(&mut self, show: bool) {
+        self.show_all_markers = show;
+    }
+
+    /// Show or hide the `Raw Counts` / `Net Counts` columns (silx
+    /// `setCountsVisible`).
+    pub fn set_counts_visible(&mut self, visible: bool) {
+        self.counts_hidden = !visible;
+    }
+
+    /// Show or hide the `Raw Area` / `Net Area` columns (silx
+    /// `setAreaVisible`).
+    pub fn set_area_visible(&mut self, visible: bool) {
+        self.area_hidden = !visible;
+    }
+
+    /// The columns currently shown, in table order.
+    pub fn visible_columns(&self) -> Vec<CurvesRoiColumn> {
+        CurvesRoiColumn::ALL
+            .into_iter()
+            .filter(|c| match c {
+                CurvesRoiColumn::RawCounts | CurvesRoiColumn::NetCounts => !self.counts_hidden,
+                CurvesRoiColumn::RawArea | CurvesRoiColumn::NetArea => !self.area_hidden,
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// Set a ROI's type text (silx `ROI.setType`).
+    pub fn set_roi_type(&mut self, index: usize, ty: Option<String>) {
+        match ty {
+            Some(ty) => self.types.insert(index, ty),
+            None => self.types.remove(&index),
+        };
+    }
+
+    /// Show the ROIs without a curve under them: counts and areas read
+    /// `????????` (silx `computeRawAndNetCounts(None)`). `rows`' counts are
+    /// ignored.
+    pub fn set_rows_without_curve(&mut self, rows: Vec<CurveRoiRow>) {
+        self.set_rows(rows);
+        self.curve_missing = true;
+    }
+
+    /// Take the cell edits made since the last call, oldest first.
+    pub fn drain_edits(&mut self) -> Vec<CurveRoiEdit> {
+        std::mem::take(&mut self.edits)
+    }
+
+    /// Sort by `column` (silx header click): the first click ascends, a
+    /// second on the same column descends.
+    pub fn sort_by(&mut self, column: CurvesRoiColumn) {
+        self.sort = match self.sort {
+            Some((c, true)) if c == column => Some((column, false)),
+            _ => Some((column, true)),
+        };
+    }
+
+    /// The current sort column and direction (`true` = ascending).
+    pub fn sort_state(&self) -> Option<(CurvesRoiColumn, bool)> {
+        self.sort
+    }
+
+    fn number(&self, row: &CurveRoiRow, column: CurvesRoiColumn) -> Option<f64> {
+        use CurvesRoiColumn as C;
+        let counts = |v: f64| (!self.curve_missing).then_some(v);
+        match column {
+            C::From => Some(row.from),
+            C::To => Some(row.to),
+            C::RawCounts => counts(row.counts.raw_counts),
+            C::NetCounts => counts(row.counts.net_counts),
+            C::RawArea => counts(row.counts.raw_area),
+            C::NetArea => counts(row.counts.net_area),
+            _ => None,
+        }
+    }
+
+    /// The text of one cell.
+    pub fn cell_text(&self, row: &CurveRoiRow, column: CurvesRoiColumn) -> String {
+        use CurvesRoiColumn as C;
+        match column {
+            C::Id => row.index.to_string(),
+            C::Roi => row.label.clone(),
+            C::Type => self
+                .types
+                .get(&row.index)
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| INFO_NOT_FOUND.to_owned()),
+            c => match self.number(row, c) {
+                Some(v) => format_stat(Some(v)),
+                None => INFO_NOT_FOUND.to_owned(),
+            },
+        }
+    }
+
+    /// Row positions (into [`Self::rows`]) in display order.
+    pub fn display_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        if let Some((column, ascending)) = self.sort {
+            order.sort_by(|&a, &b| {
+                let (ra, rb) = (&self.rows[a], &self.rows[b]);
+                let ord = match column {
+                    CurvesRoiColumn::Id | CurvesRoiColumn::Roi | CurvesRoiColumn::Type => {
+                        self.cell_text(ra, column).cmp(&self.cell_text(rb, column))
+                    }
+                    c => {
+                        let (x, y) = (self.number(ra, c), self.number(rb, c));
+                        // Missing values stay last in both directions.
+                        if x.is_none() || y.is_none() {
+                            return float_cmp(x, y);
+                        }
+                        float_cmp(x, y)
+                    }
+                };
+                if ascending { ord } else { ord.reverse() }
+            });
+        }
+        order
+    }
+
+    /// Whether a cell can be edited (silx `_getItem` flags).
+    pub fn is_editable(&self, row: &CurveRoiRow, column: CurvesRoiColumn) -> bool {
+        use CurvesRoiColumn as C;
+        matches!(column, C::Roi | C::From | C::To) && !is_protected(&row.label)
+    }
+
+    /// Commit text typed into a cell (silx `_itemChanged`): an unparsable
+    /// number reads as `0`, an unchanged value emits nothing.
+    pub fn commit_edit(&mut self, index: usize, column: CurvesRoiColumn, text: &str) {
+        use CurvesRoiColumn as C;
+        let Some(row) = self.rows.iter().find(|r| r.index == index) else {
+            return;
+        };
+        if !self.is_editable(row, column) {
+            return;
+        }
+        let edit = match column {
+            C::Roi => (row.label != text).then(|| CurveRoiEdit::Name(index, text.to_owned())),
+            C::From | C::To => {
+                if text.is_empty() || text == INFO_NOT_FOUND {
+                    return;
+                }
+                let value = text.trim().parse::<f64>().unwrap_or(0.0);
+                if column == C::From {
+                    (value != row.from).then_some(CurveRoiEdit::From(index, value))
+                } else {
+                    (value != row.to).then_some(CurveRoiEdit::To(index, value))
+                }
+            }
+            _ => None,
+        };
+        self.edits.extend(edit);
+    }
+
     /// Replace the rows shown by the table (called by
     /// [`PlotWidget::feed_curves_roi_stats`]).
     ///
     /// [`PlotWidget::feed_curves_roi_stats`]: crate::widget::high_level::PlotWidget::feed_curves_roi_stats
     pub fn set_rows(&mut self, rows: Vec<CurveRoiRow>) {
         self.rows = rows;
+        self.curve_missing = false;
         if !self.rows.iter().any(|r| Some(r.index) == self.selected) {
             self.selected = None;
+        }
+    }
+
+    fn cell_ui(&mut self, ui: &mut egui::Ui, row: &CurveRoiRow, column: CurvesRoiColumn) {
+        let editing_here = matches!(&self.editing,
+            Some((i, c, _)) if *i == row.index && *c == column);
+        if editing_here {
+            let (_, _, buf) = self.editing.as_mut().expect("checked above");
+            let response = ui.add(egui::TextEdit::singleline(buf).desired_width(70.0));
+            if response.lost_focus() {
+                let (index, column, text) = self.editing.take().expect("checked above");
+                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.commit_edit(index, column, &text);
+                }
+            } else {
+                response.request_focus();
+            }
+            return;
+        }
+        let text = self.cell_text(row, column);
+        if column == CurvesRoiColumn::Roi {
+            let response = ui.selectable_label(self.selected == Some(row.index), &text);
+            if response.clicked() {
+                self.selected = Some(row.index);
+            }
+            if response.double_clicked() && self.is_editable(row, column) {
+                self.editing = Some((row.index, column, text));
+            }
+            return;
+        }
+        let response = ui.add(egui::Label::new(&text).sense(egui::Sense::click()));
+        if response.clicked() {
+            self.selected = Some(row.index);
+        }
+        if response.double_clicked() && self.is_editable(row, column) {
+            self.editing = Some((row.index, column, text));
         }
     }
 
@@ -99,32 +385,44 @@ impl CurvesRoiWidget {
     /// shared [`format_stat`] formatting (silx-style significant digits).
     /// Returns the button clicked, if any.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CurvesRoiAction> {
+        ui.checkbox(&mut self.show_all_markers, "Show all ROI markers")
+            .on_hover_text("Show the markers of every ROI, not only the selected one");
+        let mut clicked_header = None;
         egui::Grid::new("curves_roi_grid")
             .striped(true)
             .show(ui, |ui| {
-                ui.strong("ROI");
-                ui.strong("From");
-                ui.strong("To");
-                ui.strong("Raw Counts");
-                ui.strong("Net Counts");
-                ui.strong("Raw Area");
-                ui.strong("Net Area");
+                for column in self.visible_columns() {
+                    let arrow = match self.sort {
+                        Some((c, asc)) if c == column => {
+                            if asc {
+                                " ▲"
+                            } else {
+                                " ▼"
+                            }
+                        }
+                        _ => "",
+                    };
+                    let title = egui::RichText::new(format!("{}{arrow}", column.title())).strong();
+                    if ui
+                        .add(egui::Label::new(title).sense(egui::Sense::click()))
+                        .clicked()
+                    {
+                        clicked_header = Some(column);
+                    }
+                }
                 ui.end_row();
 
-                for row in &self.rows {
-                    let selected = self.selected == Some(row.index);
-                    if ui.selectable_label(selected, &row.label).clicked() {
-                        self.selected = Some(row.index);
+                for pos in self.display_order() {
+                    let row = self.rows[pos].clone();
+                    for column in self.visible_columns() {
+                        self.cell_ui(ui, &row, column);
                     }
-                    ui.label(format_stat(Some(row.from)));
-                    ui.label(format_stat(Some(row.to)));
-                    ui.label(format_stat(Some(row.counts.raw_counts)));
-                    ui.label(format_stat(Some(row.counts.net_counts)));
-                    ui.label(format_stat(Some(row.counts.raw_area)));
-                    ui.label(format_stat(Some(row.counts.net_area)));
                     ui.end_row();
                 }
             });
+        if let Some(column) = clicked_header {
+            self.sort_by(column);
+        }
         let mut action = None;
         ui.horizontal(|ui| {
             if ui
@@ -166,5 +464,121 @@ impl CurvesRoiWidget {
             }
         });
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use CurvesRoiColumn as C;
+
+    fn row(index: usize, label: &str, from: f64, to: f64, raw: f64) -> CurveRoiRow {
+        CurveRoiRow {
+            index,
+            label: label.into(),
+            from,
+            to,
+            counts: CurveRoiCounts {
+                raw_counts: raw,
+                net_counts: raw,
+                raw_area: raw,
+                net_area: raw,
+            },
+        }
+    }
+
+    fn widget() -> CurvesRoiWidget {
+        let mut w = CurvesRoiWidget::new();
+        w.set_rows(vec![
+            row(0, "ICR", 0.0, 10.0, 5.0),
+            row(1, "a", 1.0, 2.0, 30.0),
+            row(2, "b", 3.0, 4.0, 10.0),
+        ]);
+        w
+    }
+
+    #[test]
+    fn id_and_type_columns_show_index_and_unknown_type() {
+        let mut w = widget();
+        let r = w.rows()[1].clone();
+        assert_eq!(w.cell_text(&r, C::Id), "1");
+        assert_eq!(w.cell_text(&r, C::Type), "????????");
+        w.set_roi_type(1, Some("energy".into()));
+        assert_eq!(w.cell_text(&r, C::Type), "energy");
+    }
+
+    #[test]
+    fn without_a_curve_counts_read_unknown_but_range_stays() {
+        let mut w = widget();
+        let rows = w.rows().to_vec();
+        w.set_rows_without_curve(rows);
+        let r = w.rows()[1].clone();
+        assert_eq!(w.cell_text(&r, C::RawCounts), "????????");
+        assert_eq!(w.cell_text(&r, C::NetArea), "????????");
+        assert_ne!(w.cell_text(&r, C::From), "????????");
+        let rows = w.rows().to_vec();
+        w.set_rows(rows);
+        assert_ne!(w.cell_text(&r, C::RawCounts), "????????");
+    }
+
+    #[test]
+    fn edits_emit_only_changes_and_skip_protected_rois() {
+        let mut w = widget();
+        w.commit_edit(1, C::To, "2");
+        assert!(w.drain_edits().is_empty(), "unchanged value");
+        w.commit_edit(1, C::To, "7.5");
+        w.commit_edit(1, C::From, "abc");
+        w.commit_edit(1, C::Roi, "peak");
+        w.commit_edit(1, C::From, "????????");
+        w.commit_edit(0, C::To, "99");
+        w.commit_edit(0, C::Roi, "x");
+        assert_eq!(
+            w.drain_edits(),
+            vec![
+                CurveRoiEdit::To(1, 7.5),
+                CurveRoiEdit::From(1, 0.0),
+                CurveRoiEdit::Name(1, "peak".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn header_click_sorts_and_missing_values_stay_last() {
+        let mut w = widget();
+        w.sort_by(C::RawCounts);
+        assert_eq!(w.display_order(), vec![0, 2, 1]);
+        w.sort_by(C::RawCounts);
+        assert_eq!(w.sort_state(), Some((C::RawCounts, false)));
+        assert_eq!(w.display_order(), vec![1, 2, 0]);
+        w.sort_by(C::Roi);
+        assert_eq!(w.sort_state(), Some((C::Roi, true)));
+        // Text sort: "ICR" < "a" < "b".
+        assert_eq!(w.display_order(), vec![0, 1, 2]);
+        let rows = w.rows().to_vec();
+        w.set_rows_without_curve(rows);
+        w.sort_by(C::RawCounts);
+        assert_eq!(w.display_order(), vec![0, 1, 2], "all missing: stable");
+    }
+
+    #[test]
+    fn counts_and_area_columns_can_be_hidden() {
+        let mut w = CurvesRoiWidget::new();
+        assert_eq!(w.visible_columns().len(), 9);
+        w.set_counts_visible(false);
+        assert!(!w.visible_columns().contains(&CurvesRoiColumn::NetCounts));
+        assert!(w.visible_columns().contains(&CurvesRoiColumn::RawArea));
+        w.set_area_visible(false);
+        assert_eq!(w.visible_columns().len(), 5);
+        w.set_counts_visible(true);
+        w.set_area_visible(true);
+        assert_eq!(w.visible_columns().len(), 9);
+    }
+
+    #[test]
+    fn show_all_markers_toggles() {
+        let mut w = CurvesRoiWidget::new();
+        assert!(!w.show_all_markers());
+        w.set_show_all_markers(true);
+        assert!(w.show_all_markers());
     }
 }
