@@ -130,8 +130,9 @@ pub use crate::render::scene3d_items::{
 };
 pub use crate::widget::actions;
 pub use crate::widget::actions::io::{
-    CurveFormat, ImageTextFormat, SaveTarget, curve_to_csv, encode_curve, encode_image_edf,
-    encode_image_npy, encode_image_png, encode_image_text, encode_image_tiff,
+    CurveFormat, ImageTextFormat, NxArray, NxAxis, NxData, SaveTarget, curve_to_csv, encode_curve,
+    encode_image_edf, encode_image_npy, encode_image_png, encode_image_text, encode_image_tiff,
+    save_nxdata,
 };
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{
@@ -200,7 +201,9 @@ pub use crate::widget::profile_window::{ProfileLabels, ProfileWindow};
 pub use crate::widget::radar_view::{
     DataRect, RadarMapping, RadarResponse, RadarView, clamp_viewport, point_in_rect,
 };
-pub use crate::widget::roi_manager::RoiManagerWidget;
+pub use crate::widget::roi_manager::{
+    CreateRoiModeAction, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
+};
 pub use crate::widget::roi_stats::{
     CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_stats, image_roi_stats, roi_x_span,
 };

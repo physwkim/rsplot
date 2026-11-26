@@ -109,8 +109,8 @@ fn roi_manager_table_renders_rows_and_click_makes_current() {
 
 #[test]
 fn roi_manager_offers_the_silx_creation_actions_not_seed_buttons() {
-    use rsplot::widget::roi_manager::{CREATE_ROI_KINDS, CreateRoiModeAction};
-    use rsplot::{PlotInteractionMode, RoiDrawKind};
+    use rsplot::widget::roi_manager::CREATE_ROI_KINDS;
+    use rsplot::{CreateRoiModeAction, PlotInteractionMode, RoiDrawKind};
 
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
@@ -194,4 +194,11 @@ fn a_single_shot_creation_action_stops_after_the_roi_is_drawn() {
         PlotInteractionMode::Zoom,
         "a single-shot action must stop once its ROI is finalized"
     );
+}
+
+#[test]
+fn the_roi_mode_widgets_are_exported_from_the_crate_root() {
+    let _ = rsplot::RoiModeSelector::is_visible;
+    let _ = rsplot::RoiModeSelectorAction::ui;
+    let _ = rsplot::CreateRoiModeAction::new;
 }

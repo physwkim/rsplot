@@ -213,3 +213,32 @@ fn an_image_is_saved_as_edf_tiff_and_rgb_png() {
     assert!(p.save_to_path(&path, (64, 64)).unwrap());
     assert_eq!(std::fs::read(path).unwrap(), encode_image_edf(&IMG, 3, 2));
 }
+
+#[test]
+fn the_nxdata_writer_types_are_exported_from_the_crate_root() {
+    let dir = std::env::temp_dir().join(format!("rsplot-nxroot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("root.h5");
+    let _ = std::fs::remove_file(&path);
+    let x = [1.0, 2.0];
+    let axes = [rsplot::NxAxis {
+        name: "x",
+        data: &x,
+        long_name: None,
+        errors: None,
+    }];
+    let data = rsplot::NxData {
+        signal_name: "y",
+        signal: rsplot::NxArray::F64(&x),
+        shape: &[2],
+        signal_long_name: None,
+        signal_errors: None,
+        axes: &axes,
+        title: None,
+        interpretation: None,
+    };
+    assert_eq!(
+        rsplot::save_nxdata(&path, "/entry", &data).unwrap(),
+        "data0"
+    );
+}
