@@ -277,7 +277,7 @@ Rust: `rsdm/src/data_plugins/epics_plugins/pva_plugin.rs:159-175` — the monito
 
 Reference: `pydm/data_plugins/epics_plugins/p4p_plugin_component.py:233-237` — on first value after connect: `self.write_access_signal.emit(True)` ("no way to get the actual write access value from p4p, so defaulting to True"); repeated for late listeners at :448-449.
 
-Impact: over `pva://`, RsdmLineEdit/Slider/Spinbox/PushButton/EnumComboBox/EnumButton/DateTimeEdit/WaveformTable render permanently greyed-out; PyDM enables them. The live PUT tests pass only because `tests/pva_ioc.rs:100,145` write via engine-level `Channel::put`, bypassing the widget gate.
+Impact: over `pva://`, RsdmLineEdit/Slider/Spinbox/PushButton/EnumComboBox/EnumButton/DateTimeEdit/WaveformTable render permanently greyed-out; PyDM enables them. The live PUT tests pass only because `tests/it/pva_ioc.rs:100,145` write via engine-level `Channel::put`, bypassing the widget gate.
 
 ### R1-26: CA monitor mask drops `DBE_PROPERTY` — units/precision/limits/enum strings frozen at connect time
 
@@ -634,7 +634,7 @@ capture only when the item's PIXEL data changes bit-wise
 themselves) — colormap/alpha/geometry-only re-uploads (autoscale, level
 edits) keep it, matching silx where colormap edits never re-add the image.
 `remove`/`clear` free the capture (handles are monotonic, never reused).
-Tests (`tests/median_filter_original.rs`, headless GPU):
+Tests (`tests/it/median_filter_original.rs`, headless GPU):
 `repeated_apply_refilters_the_original_not_the_result` (3→5→3, with a
 sanity assert that compounding would differ),
 `colormap_only_reupload_keeps_the_capture` (autoscale between Applies),
@@ -665,7 +665,7 @@ re-applied per fit as silx `setYAxis`; plot axis labels carried as silx
 curveParams), and while no result exists an existing overlay is hidden
 (FitStarted/FitFailed → `setVisible(False)`), not removed. `FitWidget` gained
 `fit_range()`/`fit_curve()` accessors (the ranged finite xs + fitted model —
-what silx overlays). Tests (`tests/fit_action_flow.rs`, headless-GPU):
+what silx overlays). Tests (`tests/it/fit_action_flow.rs`, headless-GPU):
 `fit_target_seeds_range_from_visible_x_window` (range == view window, fitted
 xs ⊂ window, model reproduces the line),
 `fit_overlay_appears_updates_in_place_and_hides_without_result` (no overlay
@@ -1818,7 +1818,7 @@ changed; the 0.6-α axis tick lines (`axes.py:114`) now composite over non-black
 content (they matched over the dark scene background because `rgb·0.6` opaque and
 `rgb·0.6 + dark·0.4` coincide there).
 
-Verified with pixel-readback regression tests (`tests/scene3d_blend_render.rs`):
+Verified with pixel-readback regression tests (`tests/it/scene3d_blend_render.rs`):
 a 50 %-α blue triangle and a 50 %-α blue lit mesh over a bright-green backdrop
 now let the green show through (composite), and the triangle test was confirmed
 to **fail** (`g=0`, pure blue) when the blend was reverted to opaque. The full
@@ -2654,7 +2654,7 @@ buffer and occludes 3D geometry behind it. The sample is taken before the branch
 to keep its implicit derivatives in uniform control flow.
 
 Test: `transparent_front_texel_does_not_occlude_geometry_behind` in
-`tests/scene3d_image_render.rs` — a front quad with one transparent texel drawn
+`tests/it/scene3d_image_render.rs` — a front quad with one transparent texel drawn
 before an opaque green quad 1 unit behind it; the hole must reveal green.
 Verified it fails without the discard (hole reads `(0,0,0)`, the black clear)
 and passes with it.
@@ -3231,7 +3231,7 @@ sites were routed through the owner: `set_graph_y_limits(YAxis::Right)` wrote
 against the extra axis' own `scale`). The two hand-rolled `clamp_axis_limits`
 calls in `set_x_log`/`set_y_log` — workarounds for the missing owner — were
 removed, and `scale_1d_range`'s doc no longer claims the float32 clip is
-"separately tracked". Boundary regression tests in `tests/view_limits_repair.rs`
+"separately tracked". Boundary regression tests in `tests/it/view_limits_repair.rs`
 (inverted / degenerate-zero / degenerate-positive / float32-overflow / y2 /
 extra-axis / repeated toolbar zoom-out): 7/7 fail without the fix, pass with.
 Closes R1-3's family.
@@ -3312,7 +3312,7 @@ Fix (`0fa3d00`): both axes route through the now-`pub(crate)` `histogram::bin_in
 
 **Framing (negative space).** silx's plot3d has **no GPU direct-volume ray-caster**. Its only volume path (`items/volume.py`) is `Isosurface` (marching-cubes geometry) + `CutPlane` (a `sampler2D` textured slice), composited with straight-alpha blending `glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)` (`scene/viewport.py:356-357`) and a straight-alpha cut-plane shader (`scene/cutplane.py:77,89`). rsplot's `VolumeRaycaster` is therefore an **rsplot-original widget with no upstream compositing contract**; its 0.5.0–0.5.2 hardening commits are internally motivated and can only be checked against the physics they invoke and against internal consistency. These three are **reference-independent defects**, not parity gaps.
 
-The GPU render test `tests/volume_raycaster_render.rs` asserts only two red-pixel counts (`>500` opaque, `<50` transparent) and proves nothing about compositing, correction exponent, or thickness behaviour.
+The GPU render test `tests/it/volume_raycaster_render.rs` asserts only two red-pixel counts (`>500` opaque, `<50` transparent) and proves nothing about compositing, correction exponent, or thickness behaviour.
 
 ### R4-7: "Beer–Lambert" opacity correction normalizes by step count, not path length — volume opacity is independent of traversed thickness — (introduced by `4da9ddc`)
 
@@ -3328,7 +3328,7 @@ before.
 only `Isosurface` and `CutPlane`; there is no GPU direct-volume ray-caster), so
 this finding — like R4-8 and R4-9 — is *reference-independent*: it was found by
 holding the code to the physics its own commit message invokes, not to an
-upstream line. `tests/volume_opacity_physics.rs` pins that physics as two
+upstream line. `tests/it/volume_opacity_physics.rs` pins that physics as two
 properties: thickness dependence (analytic Beer–Lambert golden for four slab
 depths) and step-count invariance. The old exponent renders all four depths at
 red `225` — a literal flat silhouette; the thickness test fails against it and
@@ -4072,7 +4072,7 @@ implemented; this whole cluster is now closed):**
     ships Isosurface + CutPlane with straight-alpha blending and no GPU
     ray-caster. R4-7/8/9 are therefore **reference-independent defects**,
     not parity gaps — the audit direction cannot help here, and the two
-    red-pixel-count assertions in `tests/volume_raycaster_render.rs` prove
+    red-pixel-count assertions in `tests/it/volume_raycaster_render.rs` prove
     nothing about compositing. This surface needs physics-level golden
     tests (analytic transmittance for a known chord), not more parity
     rounds.
@@ -4174,7 +4174,7 @@ physics its own commit messages invoke (Beer–Lambert; premultiplied
 compositing) and to its own documented contract (same-id views share a
 texture), not to an upstream line. Category C's real yield this round was that
 its "parity" audit had no parity to audit, and the physics golden that replaced
-it (`tests/volume_opacity_physics.rs`) is what the next round should extend.
+it (`tests/it/volume_opacity_physics.rs`) is what the next round should extend.
 
 **Structural closures landed.** The two the convergence verdict named:
 (a) `set_limits_internal` as the single owner of every view-limits commit

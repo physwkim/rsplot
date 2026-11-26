@@ -19,7 +19,7 @@ autoexamples = false
 # RUST SOURCE that builds the equivalent `rsdm` widgets. Because the output is
 # Rust text, the converter itself needs no GUI/async/EPICS dependencies — only a
 # CLI parser. The generated source is compile-checked against the real `rsdm`
-# crate in `tests/compiles.rs` (a dev-dependency added with that test), which is
+# crate in `tests/it/compiles.rs` (a dev-dependency added with that test), which is
 # the project's strongest fidelity signal.
 
 [lib]
@@ -45,7 +45,7 @@ path = "examples/local_panel.rs"
 clap = { version = "4", features = ["derive"] }
 
 [dev-dependencies]
-# The fidelity gate (tests/compiles.rs) and the runnable example compile a
+# The fidelity gate (tests/it/compiles.rs) and the runnable example compile a
 # committed generated `Screen` against the REAL rsdm/rsplot/eframe APIs — the
 # strongest correctness signal, and a check adl2pydm cannot do against Qt. rsdm
 # is taken with default-features = false (the headless core: widgets + Engine +
@@ -55,7 +55,7 @@ clap = { version = "4", features = ["derive"] }
 rsplot = { path = ".." }
 rsdm = { path = "../rsdm", default-features = false }
 eframe = { version = "0.36", features = ["wgpu"] }
-# The behaviour gate (tests/opens.rs) drives a generated screen headlessly:
+# The behaviour gate (tests/it/opens.rs) drives a generated screen headlessly:
 # clicking a related-display button must OPEN the converted child screen (the
 # egui embedded-viewport fallback renders it in the same pass, no GPU needed).
 egui_kittest = "0.36"

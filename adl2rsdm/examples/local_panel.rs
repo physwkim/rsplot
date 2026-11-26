@@ -34,7 +34,7 @@
 use eframe::egui;
 
 // The committed converter output. Including it compiles the generated `Screen`
-// against the real rsdm/rsplot APIs (the same gate as `tests/compiles.rs`); here
+// against the real rsdm/rsplot APIs (the same gate as `tests/it/compiles.rs`); here
 // we also instantiate and run it.
 mod local_panel_screen {
     include!("local_panel_screen.rs");

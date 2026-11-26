@@ -486,7 +486,7 @@ eframe 앱 부트스트랩 시 `NativeOptions`에서 wgpu 백엔드를 선택하
 - **B1. 두꺼운 라인**: line-strip → quad-expansion(triangle-strip) 셰이더,
   픽셀 폭 uniform(물리픽셀 기준, §12 DPI). done = 폭 ≥1px 가변 라인.
   선은 butt 끝에 join 없음 — silx `GL_LINE_STRIP`과 동일(정점 디스크 없음).
-  GPU readback 검증 (`tests/curve_no_caps_joins.rs`).
+  GPU readback 검증 (`tests/it/curve_no_caps_joins.rs`).
 - **B2. 마커/심볼**: 점 인스턴싱 + SDF 프래그먼트(circle/square/cross/plus/
   triangle). done = 곡선 정점에 심볼, 크기 픽셀 기준.
 
