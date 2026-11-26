@@ -127,11 +127,12 @@ pub use crate::render::save::{
     rgba_to_rgb, save_graph, save_graph_with_format,
 };
 pub use crate::render::scene3d_items::{
-    Box3D, ClipPlane, ColormapMesh3D, ComplexField3D, ComplexIsosurface, CutPlane, Cylinder3D,
-    DEFAULT_CUT_PLANE_RESOLUTION, DEFAULT_ISOSURFACE_COLOR, DEFAULT_SCATTER2D_LINE_WIDTH,
-    DEFAULT_SCATTER3D_SIZE, GeometryItem, HeightMapData, HeightMapRGBA, Hexagon3D, ImageData3D,
-    ImageRgba3D, Isosurface, Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D,
-    Scatter2DVisualization, Scatter3D, SelectedRegion, mean_plus_std,
+    Box3D, ClipPlane, ColormapMesh3D, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane,
+    Cylinder3D, DEFAULT_CUT_PLANE_RESOLUTION, DEFAULT_ISOSURFACE_COLOR,
+    DEFAULT_SCATTER2D_LINE_WIDTH, DEFAULT_SCATTER3D_SIZE, GeometryItem, HeightMapData,
+    HeightMapRGBA, Hexagon3D, ImageData3D, ImageRgba3D, Isosurface, Mesh3D, MeshColor,
+    MeshDrawMode, ScalarField3D, Scatter2D, Scatter2DVisualization, Scatter3D, SelectedRegion,
+    mean_plus_std,
 };
 pub use crate::render::scene3d_tree::{
     HighlightMode, ItemId, SceneItem, SceneSelection, SceneTree, TreeHit,
@@ -231,7 +232,7 @@ pub use crate::widget::scatter_mask::{
 pub use crate::widget::scene_param_tree::{
     GroupPropertiesState, MAX_LINE_WIDTH, MAX_MARKER_SIZE, scene_group_properties, scene_param_tree,
 };
-pub use crate::widget::scene_position_info::ScenePositionInfo;
+pub use crate::widget::scene_position_info::{PositionReading, ScenePositionInfo};
 pub use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
 pub use crate::widget::scene_widget::{
     FogMode, ItemPick, PICK_LINE_TOLERANCE_PX, PICK_POINT_MIN_PX, PlanePanDrag,
