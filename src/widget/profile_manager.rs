@@ -15,7 +15,7 @@ use crate::core::plot::PlotId;
 use crate::core::scatter_viz::{GridMajorOrder, RegularGrid, scatter_line_profile};
 use crate::widget::high_level::{
     ProfileMethod, StackPerspective, StackProfile, StackProfileDimension, aligned_profile_values,
-    free_line_profile, line_profile_band, stack_frame,
+    free_line_profile, line_profile_band, rect_profile_values, stack_frame,
 };
 use crate::widget::profile_window::{
     ProfileLabels, ProfileWindow, aligned_band, format_g, line_profile_desc_in,
@@ -34,6 +34,10 @@ pub enum ProfileRoiKind {
     ImageLine,
     /// `ProfileImageDirectedLineROI`.
     ImageDirectedLine,
+    /// An rsplot extra with no silx class: the mean (or sum) of the rows of a
+    /// rectangle, per column. Its geometry is a [`ProfileGeometry::Segment`] of
+    /// two opposite corners.
+    ImageRect,
     /// `ProfileScatterHorizontalLineROI`.
     ScatterHLine,
     /// `ProfileScatterVerticalLineROI`.
@@ -451,6 +455,28 @@ impl ProfileRoi {
                 let title = line_title_template(start.0, start.1, end.0, end.1);
                 curve(coords, profile, title, "√({xlabel}²+{ylabel}²)".into())
             }
+            (ProfileRoiKind::ImageRect, ProfileGeometry::Segment { start, end }) => {
+                let ((ox, oy), (sx, sy)) = (img.origin, img.scale);
+                let (x0, x1) = ((start.0 - ox) / sx, (end.0 - ox) / sx);
+                let (y0, y1) = ((start.1 - oy) / sy, (end.1 - oy) / sy);
+                let rect = (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1));
+                let (cols, profile) =
+                    rect_profile_values(img.width, img.height, &img.data, rect, true, method)
+                        .ok()?;
+                if profile.is_empty() {
+                    return None;
+                }
+                let y_range =
+                    |lo: f64, hi: f64| format!("{{ylabel}} = [{}, {}]", format_g(lo), format_g(hi));
+                let title = y_range(rect.2.round().max(0.0) * sy + oy, rect.3.round() * sy + oy);
+                Some(ProfileData::Curve(CurveProfile {
+                    coords: cols.iter().map(|c| c * sx + ox).collect(),
+                    profile,
+                    title: relabel(&title, &labels.x, &labels.y),
+                    x_label: relabel("{xlabel}", &labels.x, &labels.y),
+                    y_label,
+                }))
+            }
             _ => None,
         }
     }
@@ -683,7 +709,7 @@ impl ProfileRoiKind {
         matches!(
             (self, item),
             (
-                ImageHLine | ImageVLine | ImageLine | ImageDirectedLine,
+                ImageHLine | ImageVLine | ImageLine | ImageDirectedLine | ImageRect,
                 ProfileItem::Image(_) | ProfileItem::Stack(_)
             ) | (
                 ScatterHLine | ScatterVLine | ScatterLine | ScatterSliceH | ScatterSliceV,
@@ -2125,6 +2151,42 @@ mod tests {
         m.set_plot(labels(), plot_limits());
         m.set_item(Some(ProfileItem::Image(image())));
         m
+    }
+
+    #[test]
+    fn an_image_rect_profiles_the_mean_of_its_rows_per_column() {
+        let mut m = image_manager();
+        // Plot (12,23)-(16,29) is pixels (1,1)-(3,3) of the origin-(10,20),
+        // scale-(2,3) image.
+        let id = m.add_roi(
+            ManagedKind::Roi(ImageRect),
+            ManagedGeometry::Segment {
+                start: (16.0, 29.0),
+                end: (12.0, 23.0),
+            },
+        );
+        let img = image();
+        let (cols, mean) = rect_profile_values(
+            img.width,
+            img.height,
+            &img.data,
+            (1.0, 3.0, 1.0, 3.0),
+            true,
+            ProfileMethod::Mean,
+        )
+        .unwrap();
+        let Some(ProfileData::Curve(c)) = m.profile(id) else {
+            panic!("a rectangle on an image profiles to a curve");
+        };
+        let want: Vec<f64> = cols.iter().map(|i| i * 2.0 + 10.0).collect();
+        assert_eq!(c.coords, want);
+        assert_eq!(c.profile, mean);
+        assert_eq!(c.y_label, "Mean");
+        m.set_method(id, ProfileMethod::Sum);
+        let Some(ProfileData::Curve(c)) = m.profile(id) else {
+            panic!("still a curve");
+        };
+        assert_ne!(c.profile, mean);
     }
 
     #[test]

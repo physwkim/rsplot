@@ -10305,9 +10305,8 @@ fn profile_window_plot_id(id: PlotId) -> PlotId {
 }
 
 /// What the profile mode `mode` creates for a drag from `start` to `end` in
-/// data space (silx `ProfileToolBar` ROI class per mode). `None` for the
-/// disabled mode and for [`ProfileMode::Rectangle`], which silx has no profile
-/// ROI for.
+/// data space (silx `ProfileToolBar` ROI class per mode; the rectangle is an
+/// rsplot extra, [`ProfileRoiKind::ImageRect`]). `None` for the disabled mode.
 fn image_roi_from_drag(
     mode: ProfileMode,
     start: (f64, f64),
@@ -10316,7 +10315,8 @@ fn image_roi_from_drag(
     use ProfileRoiKind as K;
     let segment = ManagedGeometry::Segment { start, end };
     match mode {
-        ProfileMode::None | ProfileMode::Rectangle => None,
+        ProfileMode::None => None,
+        ProfileMode::Rectangle => Some((ManagedKind::Roi(K::ImageRect), segment)),
         ProfileMode::Line => Some((ManagedKind::Roi(K::ImageLine), segment)),
         ProfileMode::DirectedLine => Some((ManagedKind::Roi(K::ImageDirectedLine), segment)),
         ProfileMode::Cross => Some((
@@ -10560,6 +10560,12 @@ fn overlay_roi_of(kind: ManagedKind, geometry: ManagedGeometry) -> Option<Roi> {
             ManagedKind::Roi(K::ImageLine | K::ImageDirectedLine | K::StackLine | K::ScatterLine),
             ManagedGeometry::Segment { start, end },
         ) => Some(Roi::Line { start, end }),
+        (ManagedKind::Roi(K::ImageRect), ManagedGeometry::Segment { start, end }) => {
+            Some(Roi::Rect {
+                x: (start.0.min(end.0), start.0.max(end.0)),
+                y: (start.1.min(end.1), start.1.max(end.1)),
+            })
+        }
         (ManagedKind::ImageCross | ManagedKind::StackCross, ManagedGeometry::Cross(x, y)) => {
             Some(Roi::Cross { center: (x, y) })
         }
@@ -20141,5 +20147,21 @@ mod tests {
             })
             .collect();
         assert_eq!(ys, vec![want]);
+    }
+
+    /// The rectangle profile mode drags out an `ImageRect` ROI whose overlay is
+    /// the rectangle itself.
+    #[test]
+    fn rectangle_mode_creates_an_image_rect_roi() {
+        let (kind, geometry) =
+            image_roi_from_drag(ProfileMode::Rectangle, (4.0, 5.0), (1.0, 2.0)).unwrap();
+        assert_eq!(kind, ManagedKind::Roi(ProfileRoiKind::ImageRect));
+        assert_eq!(
+            overlay_roi_of(kind, geometry),
+            Some(Roi::Rect {
+                x: (1.0, 4.0),
+                y: (2.0, 5.0)
+            })
+        );
     }
 }
