@@ -17,6 +17,7 @@ use std::fmt::Debug;
 
 use egui::Color32;
 
+use crate::core::scene3d::axes::labelled_axes_chrome;
 use crate::core::scene3d::camera::Camera;
 use crate::core::scene3d::mat4::{Mat4, Vec3};
 use crate::core::scene3d::pick::{clip_segment_to_bounds, picking_segment_in};
@@ -158,6 +159,9 @@ struct Node {
     label: String,
     visible: bool,
     bbox_visible: bool,
+    /// Axis names of a group drawn with labelled axes (silx
+    /// `GroupWithAxesItem`); `None` for a plain group or an item.
+    axes: Option<[String; 3]>,
     content: NodeContent,
 }
 
@@ -194,6 +198,7 @@ impl SceneTree {
                 label: "Data".to_owned(),
                 visible: true,
                 bbox_visible: false,
+                axes: None,
                 content: NodeContent::Group {
                     children: Vec::new(),
                     transform: Item3DTransform::default(),
@@ -258,6 +263,7 @@ impl SceneTree {
                 label,
                 visible: true,
                 bbox_visible: false,
+                axes: None,
                 content,
             },
         );
@@ -315,6 +321,56 @@ impl SceneTree {
                 transform: Item3DTransform::default(),
             },
         )
+    }
+
+    /// Add an empty group drawn with labelled axes around its content (silx
+    /// `GroupWithAxesItem`).
+    pub fn add_group_with_axes(&mut self, parent: ItemId) -> Option<ItemId> {
+        let id = self.add_group(parent)?;
+        self.nodes.get_mut(&id)?.axes = Some(Default::default());
+        self.touch();
+        Some(id)
+    }
+
+    /// The axis names of a group with axes (silx `getAxesLabels`); `None` for
+    /// anything else.
+    pub fn axes_labels(&self, id: ItemId) -> Option<&[String; 3]> {
+        self.nodes.get(&id)?.axes.as_ref()
+    }
+
+    /// Set the axis names, `None` leaving one unchanged (silx
+    /// `setAxesLabels`). Returns false when `id` is not a group with axes.
+    pub fn set_axes_labels(&mut self, id: ItemId, labels: [Option<&str>; 3]) -> bool {
+        let Some(axes) = self.nodes.get_mut(&id).and_then(|n| n.axes.as_mut()) else {
+            return false;
+        };
+        for (slot, new) in axes.iter_mut().zip(labels) {
+            if let Some(new) = new {
+                *slot = new.to_owned();
+            }
+        }
+        self.touch();
+        true
+    }
+
+    /// The box, tick lines and their bounds of a group with axes, in the
+    /// group's own frame, drawn in the foreground colour (silx
+    /// `LabelledAxes`).
+    fn axes_geometry(&self, id: ItemId) -> Option<Scene3dGeometry> {
+        self.nodes.get(&id)?.axes.as_ref()?;
+        let bounds = self.raw_group_bounds(id)?;
+        let mut g = Scene3dGeometry::new();
+        g.add_bounding_box_with_axes(bounds, self.foreground);
+        let tick = Color32::from_rgba_unmultiplied(
+            self.foreground.r(),
+            self.foreground.g(),
+            self.foreground.b(),
+            (self.foreground.a() as f32 * 0.6).round() as u8,
+        );
+        for &(a, b) in &labelled_axes_chrome(bounds, ["", "", ""]).tick_segments {
+            g.add_dashed_line(a.to_array(), b.to_array(), tick, 1.0, 5.0, 10.0);
+        }
+        Some(g)
     }
 
     /// Remove `id` and its subtree (silx `removeItem`). The root cannot be
@@ -677,6 +733,9 @@ impl SceneTree {
                 if let Some(bbox) = self.bbox_geometry(id) {
                     out.push((id, bbox, *clip));
                 }
+                if let Some(axes) = self.axes_geometry(id) {
+                    out.push((id, axes, *clip));
+                }
                 // `ClipPlane.postRender`: leaving the group disables clipping.
                 if had_clip_plane {
                     *clip = None;
@@ -1003,5 +1062,55 @@ mod tests {
 
         tree.set_current_item(Some(plane));
         assert_eq!(outline_color(&tree), as_drawn(hl));
+    }
+
+    #[test]
+    fn a_group_with_axes_draws_a_labelled_box_around_its_content_in_its_own_frame() {
+        let scatter = || {
+            crate::render::scene3d_items::Scatter3D::new().with_data(
+                &[0.0, 4.0],
+                &[0.0, 4.0],
+                &[0.0, 4.0],
+                &[0.0, 1.0],
+            )
+        };
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let plain = tree.add_group(root).unwrap();
+        tree.add(plain, scatter()).unwrap();
+        let plain_lines = tree.geometry().wide_lines.len() + tree.geometry().lines.len();
+
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let grp = tree.add_group_with_axes(root).unwrap();
+        tree.add(grp, scatter()).unwrap();
+        assert!(tree.set_axes_labels(grp, [Some("X"), None, Some("Z")]));
+        assert_eq!(
+            tree.axes_labels(grp).unwrap().clone(),
+            ["X".to_owned(), String::new(), "Z".to_owned()]
+        );
+        assert!(!tree.set_axes_labels(root, [Some("X"), None, None]));
+        let g = tree.geometry();
+        assert!(
+            g.wide_lines.len() + g.lines.len() > plain_lines,
+            "box + ticks"
+        );
+        assert!(
+            g.wide_lines.iter().any(|l| l.dash == [5.0, 10.0]),
+            "dashed ticks"
+        );
+
+        // The box lives in the group's frame: translating the group moves it.
+        let x_of = |g: &Scene3dGeometry| {
+            g.wide_lines
+                .iter()
+                .flat_map(|l| [l.a.pos[0], l.b.pos[0]])
+                .fold(f32::INFINITY, f32::min)
+        };
+        let before = x_of(&tree.geometry());
+        tree.transform_mut(grp)
+            .unwrap()
+            .set_translation(10.0, 0.0, 0.0);
+        assert!((x_of(&tree.geometry()) - before - 10.0).abs() < 1e-4);
     }
 }
