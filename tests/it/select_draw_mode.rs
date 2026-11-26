@@ -236,3 +236,20 @@ fn pan_with_arrow_keys_setter_emits_only_on_change_and_the_action_uses_it() {
         ]
     );
 }
+
+#[test]
+fn reset_interactive_mode_returns_to_the_last_zoom_or_pan_mode() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.reset_interactive_mode();
+    assert_eq!(plot.interaction_mode(), PlotInteractionMode::Zoom);
+    plot.set_interaction_mode(PlotInteractionMode::Pan);
+    plot.set_interaction_mode(PlotInteractionMode::Select);
+    plot.reset_interactive_mode();
+    assert_eq!(plot.interaction_mode(), PlotInteractionMode::Pan);
+    plot.set_interaction_mode(PlotInteractionMode::Zoom);
+    plot.set_select_draw_mode(Some(DrawMode::Rectangle));
+    plot.reset_interactive_mode();
+    assert_eq!(plot.interaction_mode(), PlotInteractionMode::Zoom);
+    assert_eq!(plot.select_draw_mode(), None);
+}

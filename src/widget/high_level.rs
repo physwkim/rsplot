@@ -3507,6 +3507,8 @@ pub struct PlotWidget {
     /// state).
     roi_manager: crate::widget::roi_manager::RoiManagerWidget,
     interaction_mode: PlotInteractionMode,
+    /// The last `Zoom`/`Pan` mode set (silx `_previousDefaultMode`).
+    previous_default_mode: PlotInteractionMode,
     /// Limits of the on-plot ROI creation session (silx `setMaxRois` /
     /// `setValidationMode`).
     roi_limits: crate::widget::plot_widget::RoiLimits,
@@ -3611,6 +3613,7 @@ impl PlotWidget {
             default_colormap: Colormap::new(ColormapName::Gray, 0.0, 1.0),
             auto_reset_zoom: true,
             interaction_mode: PlotInteractionMode::Zoom,
+            previous_default_mode: PlotInteractionMode::Zoom,
             roi_limits: Default::default(),
             active: ActiveItems::default(),
             history: Vec::new(),
@@ -3737,7 +3740,7 @@ impl PlotWidget {
         }
         // silx `quit()`: the limits end the creation session.
         if response.roi_session_finished {
-            self.set_interaction_mode(PlotInteractionMode::Zoom);
+            self.reset_interactive_mode();
         }
         // Ruler tool (silx `RulerToolButton` / `_RulerROI`): while armed, a
         // completed line draw becomes *the* ruler line, labeled with its measured
@@ -3893,8 +3896,16 @@ impl PlotWidget {
             self.backend.plot_mut().clear_limits_history();
         }
         self.interaction_mode = mode;
+        if matches!(mode, PlotInteractionMode::Zoom | PlotInteractionMode::Pan) {
+            self.previous_default_mode = mode;
+        }
         self.select_draw = None;
         self.push_interactive_mode_changed();
+    }
+
+    /// Return to the last zoom or pan mode (silx `resetInteractiveMode`).
+    pub fn reset_interactive_mode(&mut self) {
+        self.set_interaction_mode(self.previous_default_mode);
     }
 
     fn push_interactive_mode_changed(&mut self) {
