@@ -3559,8 +3559,6 @@ pub struct PlotWidget {
     /// One ruler line at a time — a new draw
     /// replaces the previous (silx single-measurement `RulerToolButton`).
     ruler_roi: Option<usize>,
-    /// Interaction mode in effect before the ruler was armed, restored on disarm.
-    ruler_prev_mode: Option<PlotInteractionMode>,
     /// The median-filter actions' captured pre-filter image: silx
     /// `MedianFilterDialog` keeps `_originalImage` and refilters IT on every
     /// kernel change, so repeated Apply never compounds (medfilt.py:83-102).
@@ -3635,7 +3633,6 @@ impl PlotWidget {
             select_draw: None,
             graph_cursor_shape: None,
             ruler_roi: None,
-            ruler_prev_mode: None,
             median_filter_original: None,
             last_pixels_per_point: 1.0,
             image_toolbar: crate::widget::toolbars::ImageToolBar::new(),
@@ -8937,14 +8934,10 @@ impl PlotWidget {
             self.set_roi_visible(index, active);
         }
         if active {
-            self.ruler_prev_mode = Some(self.interaction_mode);
             self.set_interaction_mode(PlotInteractionMode::RoiCreate(RoiDrawKind::Line));
         } else {
-            let restore = self
-                .ruler_prev_mode
-                .take()
-                .unwrap_or(PlotInteractionMode::Zoom);
-            self.set_interaction_mode(restore);
+            // silx `RegionOfInterestManager.stop` → `resetInteractiveMode`.
+            self.reset_interactive_mode();
         }
     }
 
