@@ -519,12 +519,18 @@ impl MaskToolsWidget {
         }
     }
 
-    /// The directory the load/save dialogs start in.
-    pub fn mask_file_directory(&self) -> Option<&std::path::Path> {
-        self.mask_file_dir.as_deref()
+    /// The directory the load/save dialogs start in (silx `maskFileDir`): the
+    /// one set, else the current directory, also when the one set is not a
+    /// directory.
+    pub fn mask_file_directory(&self) -> std::path::PathBuf {
+        match &self.mask_file_dir {
+            Some(dir) if dir.is_dir() => dir.clone(),
+            _ => std::env::current_dir().unwrap_or_default(),
+        }
     }
 
-    /// Set that directory (silx `setMaskFileDirectory`).
+    /// Set that directory (silx `setMaskFileDirectory`); `None` goes back to
+    /// the current directory.
     pub fn set_mask_file_directory(&mut self, dir: Option<std::path::PathBuf>) {
         self.mask_file_dir = dir;
     }
@@ -2150,11 +2156,7 @@ impl MaskToolsWidget {
     }
 
     fn mask_dialog(&self) -> rfd::FileDialog {
-        let dialog = rfd::FileDialog::new();
-        match &self.mask_file_dir {
-            Some(dir) => dialog.set_directory(dir),
-            None => dialog,
-        }
+        rfd::FileDialog::new().set_directory(self.mask_file_directory())
     }
 
     /// Remember the directory of a path the user just picked (silx
@@ -3092,6 +3094,19 @@ mod tests {
                 w.transparency()
             );
         }
+    }
+
+    #[test]
+    fn mask_file_directory_falls_back_to_the_current_directory() {
+        // silx `maskFileDir`: starts at `QDir.current()` and falls back to it
+        // whenever the stored path is not a directory.
+        let cwd = std::env::current_dir().unwrap();
+        let mut w = MaskToolsWidget::new(2, 2);
+        assert_eq!(w.mask_file_directory(), cwd);
+        w.set_mask_file_directory(Some("/definitely/not/a/dir".into()));
+        assert_eq!(w.mask_file_directory(), cwd);
+        w.set_mask_file_directory(Some(std::env::temp_dir()));
+        assert_eq!(w.mask_file_directory(), std::env::temp_dir());
     }
 
     #[test]
@@ -4231,9 +4246,8 @@ mod tests {
         w.set_enabled(false);
         assert!(!w.is_enabled());
         assert_eq!(w.active_tool, MaskTool::None);
-        assert_eq!(w.mask_file_directory(), None);
         w.set_mask_file_directory(Some("/tmp".into()));
-        assert_eq!(w.mask_file_directory(), Some(std::path::Path::new("/tmp")));
+        assert_eq!(w.mask_file_directory(), std::path::Path::new("/tmp"));
     }
 
     #[test]
