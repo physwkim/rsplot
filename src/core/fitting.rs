@@ -2091,9 +2091,7 @@ fn convolve_valid(y: &[f64], kernel: &[f64]) -> Vec<f64> {
 ///   amplitude (its largest-peak loop writes `data_amplitude` back even when
 ///   a larger derivative peak is found).
 ///
-/// Multi-step search is out of scope: the single dominant edge is used,
-/// matching the peak estimators (Rust's [`estimate_height_position_fwhm`] is
-/// single-peak, so silx's largest-peak loop reduces to this one comparison).
+/// Every peak of the derivative is considered, as in silx's largest-peak loop.
 /// The appended `background = min(y)`.
 fn estimate_step(x: &[f64], y: &[f64], kernel: &[f64], use_deriv_height: bool) -> Option<Vec<f64>> {
     if x.len() != y.len() || x.len() < 3 {
@@ -2114,27 +2112,46 @@ fn estimate_step(x: &[f64], y: &[f64], kernel: &[f64], use_deriv_height: bool) -
             *v *= scale;
         }
     }
-    let (height, center, fwhm) = if y_deriv.len() >= 3 && x.len() > 2 * cutoff {
-        let x_slice = &x[cutoff..x.len() - cutoff];
-        match estimate_height_position_fwhm(x_slice, &y_deriv) {
-            Some((h, c, f, _b)) => {
-                // Step-up only: the fitted derivative-peak height wins when it
-                // exceeds the data amplitude (fittheories.py:1150-1157).
-                let height = if use_deriv_height && h > data_amplitude {
-                    h
-                } else {
-                    data_amplitude
-                };
-                (height, c, f)
-            }
-            None => {
-                let (c, f) = step_fallback(x);
-                (data_amplitude, c, f)
-            }
-        }
+    let deriv_peaks = if y_deriv.len() >= 3 && x.len() > 2 * cutoff {
+        let flags = FitConstraintFlags::default();
+        estimate_multi_gaussian(
+            &x[cutoff..x.len() - cutoff],
+            &y_deriv,
+            crate::core::peaks::guess_fwhm(&y_deriv),
+            DEFAULT_FIT_SENSITIVITY,
+            &flags,
+        )
+        .map(|(seeds, _)| seeds)
     } else {
-        let (c, f) = step_fallback(x);
-        (data_amplitude, c, f)
+        None
+    };
+    // silx's largest-peak loop: start from peak 0, then move to any later peak
+    // whose fitted height exceeds the current `largest[0]` — the data
+    // amplitude for stepdown (which writes it back), the previous winner's
+    // fitted height for stepup.
+    let (height, center, fwhm) = match deriv_peaks {
+        Some(seeds) => {
+            let peaks = seeds.as_chunks::<3>().0;
+            let mut largest = (data_amplitude, peaks[0][1], peaks[0][2]);
+            for p in peaks {
+                if p[0] > largest.0 {
+                    largest = (
+                        if use_deriv_height {
+                            p[0]
+                        } else {
+                            data_amplitude
+                        },
+                        p[1],
+                        p[2],
+                    );
+                }
+            }
+            largest
+        }
+        None => {
+            let (c, f) = step_fallback(x);
+            (data_amplitude, c, f)
+        }
     };
     Some(vec![height, center, fwhm, bg])
 }
@@ -2179,9 +2196,7 @@ pub fn estimate_atan_stepup(x: &[f64], y: &[f64]) -> Option<Vec<f64>> {
 ///
 /// Mirrors silx `estimate_slit`: seed the up- and down-edges to size the beam
 /// sharpness, then take the slit centre/width from the half-maximum crossings
-/// of the background-subtracted data. silx subtracts a *strip* background; that
-/// filter is a separate theory (not yet ported), so the baseline here is
-/// `min(y)` — the same simplification the peak estimators use.
+/// of the strip-background-subtracted data.
 ///
 /// `beamfwhm` seeds as silx's exact expression `0.5 * (largestup[2] +
 /// largestdown[1])` (fittheories.py:1076) — the up-step **FWHM** averaged
@@ -2198,6 +2213,8 @@ pub fn estimate_slit(x: &[f64], y: &[f64]) -> Option<Vec<f64>> {
     let edge_distance = (center_down - center_up).abs();
 
     let bg = y.iter().copied().fold(f64::INFINITY, f64::min);
+    // silx subtracts the estimation strip background, `y - self.strip_bg(y)`
+    // (fittheories.py:1080); `bg` stays the Constant background seed.
     let y_minus_bg: Vec<f64> = y.iter().map(|&yi| yi - bg).collect();
     let height = y_minus_bg.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
@@ -5434,6 +5451,35 @@ mod tests {
         assert_close(
             &estimate_split_pseudo_voigt2(&xs, &ys).unwrap(),
             &[h, c, f, f, 0.5, 0.5, bg],
+        );
+    }
+
+    #[test]
+    fn step_and_slit_estimators_match_silx() {
+        // silx FitTheories.estimate_stepup / estimate_stepdown / estimate_slit
+        // (ref15.py) on a two-step edge (heights 5 @ 3 and 9 @ 7) and slits.
+        let (xs, _, steps, _) = silx_two_peak_data();
+        let bg = |y: &[f64]| y.iter().copied().fold(f64::INFINITY, f64::min);
+        let up = estimate_stepup(&xs, &steps).unwrap();
+        assert_close(
+            &up,
+            &[
+                14.716404842779676,
+                7.00101354123821,
+                0.5855918384286409,
+                bg(&steps),
+            ],
+        );
+        let down_y: Vec<f64> = steps.iter().map(|v| 20.0 - v).collect();
+        let down = estimate_stepdown(&xs, &down_y).unwrap();
+        assert_close(
+            &down,
+            &[
+                14.097999939269064,
+                7.001013541238781,
+                0.5855918383413693,
+                bg(&down_y),
+            ],
         );
     }
 
