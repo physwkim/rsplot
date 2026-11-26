@@ -534,10 +534,9 @@ pub struct Plot {
     /// updates that ROI's geometry in place and the widget reports the changed
     /// index (`doc/design.md` §13 C3).
     pub rois: StackList<ManagedRoi>,
-    /// Default ROI outline color applied to ROIs without an explicit color
-    /// override (silx `RegionOfInterestManager.getColor`/`setColor`, default
-    /// red). The render resolves each ROI's color as
-    /// `managed.color.unwrap_or(roi_color)`.
+    /// Colour stamped onto an ROI without its own when it is added (silx
+    /// `RegionOfInterestManager.getColor`/`setColor`, default red). Changing
+    /// it does not recolour ROIs already added.
     pub roi_color: Color32,
     /// Index of the current/highlighted ROI, or `None` (silx
     /// `RegionOfInterestManager.getCurrentRoi`). Private so
@@ -727,6 +726,10 @@ impl<T> StackList<T> {
 
     fn push(&mut self, item: T) {
         self.0.push(item);
+    }
+
+    fn insert(&mut self, index: usize, item: T) {
+        self.0.insert(index, item);
     }
 
     /// Remove and return the item at `index`, shifting later items down.
@@ -1160,11 +1163,27 @@ impl Plot {
     }
 
     /// Append a region of interest, stacked above every item added before it.
-    /// Returns its index in [`Self::rois`].
-    pub fn add_roi(&mut self, mut roi: ManagedRoi) -> usize {
+    /// Returns its index in [`Self::rois`]. An ROI without its own colour takes
+    /// the current [`Self::roi_color`] now (silx `addRoi`), so a later change
+    /// of the manager colour leaves it alone.
+    pub fn add_roi(&mut self, roi: ManagedRoi) -> usize {
+        self.insert_roi(self.rois.len(), roi)
+    }
+
+    /// [`Self::add_roi`] at position `index` (silx `addRoi(index=)`); an index
+    /// past the end appends. The current ROI keeps pointing at the same ROI.
+    /// Returns the position the ROI took.
+    pub fn insert_roi(&mut self, index: usize, mut roi: ManagedRoi) -> usize {
+        let index = index.min(self.rois.len());
         roi.seq = self.next_draw_seq();
-        self.rois.push(roi);
-        self.rois.len() - 1
+        roi.color.get_or_insert(self.roi_color);
+        self.rois.insert(index, roi);
+        if let Some(c) = self.current_roi.as_mut()
+            && *c >= index
+        {
+            *c += 1;
+        }
+        index
     }
 
     /// The base layer's items back to front (silx `_renderItems(overlay=False)`):
@@ -2213,9 +2232,9 @@ mod tests {
         plot.add_line(Line::new(0.0, 1.0));
         assert_eq!(plot.lines().len(), 2);
         // lines_mut allows in-place edits.
-        plot.lines_mut()[1].intercept = 2.0;
-        assert_eq!(plot.lines()[1].intercept, 2.0);
-        assert!(!plot.lines()[0].slope.is_finite());
+        plot.lines_mut()[1].set_intercept(2.0);
+        assert_eq!(plot.lines()[1].intercept(), 2.0);
+        assert!(!plot.lines()[0].slope().is_finite());
     }
 
     #[test]
