@@ -481,8 +481,8 @@ impl CreateRoiModeAction {
     }
 
     /// The silx ROI class `NAME` of the kind (`items/roi.py`); the kinds silx has
-    /// no class for (`VRange`, whose silx `HorizontalRangeROI` is our `HRange`'s
-    /// sibling) get an equivalent name.
+    /// no class for (`HRange`, the Y band; silx's `HorizontalRangeROI` spans X and
+    /// is our `VRange`) get an equivalent name.
     pub fn roi_name(&self) -> &'static str {
         match self.kind {
             RoiDrawKind::Point => "point markers",
@@ -494,8 +494,8 @@ impl CreateRoiModeAction {
             RoiDrawKind::Circle => "circle ROI",
             RoiDrawKind::Ellipse => "ellipse ROI",
             RoiDrawKind::Polygon => "polygon ROI",
-            RoiDrawKind::HRange => "horizontal range ROI",
-            RoiDrawKind::VRange => "vertical range ROI",
+            RoiDrawKind::HRange => "vertical range ROI",
+            RoiDrawKind::VRange => "horizontal range ROI",
             RoiDrawKind::Arc => "arc ROI",
             RoiDrawKind::Band => "band ROI",
         }
@@ -524,10 +524,10 @@ impl CreateRoiModeAction {
             RoiDrawKind::Circle => "add-shape-circle",
             RoiDrawKind::Ellipse => "add-shape-ellipse",
             RoiDrawKind::Polygon => "add-shape-polygon",
-            RoiDrawKind::HRange => "add-range-horizontal",
+            RoiDrawKind::VRange => "add-range-horizontal",
             RoiDrawKind::Arc => "add-shape-arc",
             RoiDrawKind::Band => "add-shape-rotated-rectangle",
-            RoiDrawKind::VRange => "add-shape-unknown",
+            RoiDrawKind::HRange => "add-shape-unknown",
         }
     }
 
@@ -710,6 +710,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn x_range_kind_carries_the_silx_horizontal_range_class_icon_and_name() {
+        // silx HorizontalRangeROI spans an X range with two vertical markers:
+        // our VRange. The Y-range kind has no silx class.
+        let x_range = CreateRoiModeAction::new(RoiDrawKind::VRange);
+        assert_eq!(x_range.icon_name(), "add-range-horizontal");
+        assert_eq!(x_range.roi_name(), "horizontal range ROI");
+        let y_range = CreateRoiModeAction::new(RoiDrawKind::HRange);
+        assert_eq!(y_range.icon_name(), "add-shape-unknown");
+        assert_ne!(y_range.roi_name(), x_range.roi_name());
+    }
+
+    #[test]
     fn every_creation_action_has_a_bundled_icon() {
         for kind in CREATE_ROI_KINDS {
             let a = CreateRoiModeAction::new(kind);
@@ -760,7 +772,7 @@ mod tests {
             "Add point markers"
         );
         assert_eq!(
-            CreateRoiModeAction::new(RoiDrawKind::VRange).icon_name(),
+            CreateRoiModeAction::new(RoiDrawKind::HRange).icon_name(),
             "add-shape-unknown"
         );
     }
