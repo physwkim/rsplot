@@ -1443,6 +1443,18 @@ fn mode_grabs_roi_edge(mode: PlotInteractionMode) -> bool {
     )
 }
 
+/// Whether a click in `mode` reaches the ROIs (silx `ItemsInteraction`, part of
+/// the zoom, pan and select interactions; the draw modes have none). Pan does
+/// not grab an ROI edge on a drag but still selects on a click.
+fn mode_clicks_roi(mode: PlotInteractionMode) -> bool {
+    !matches!(
+        mode,
+        PlotInteractionMode::MaskDraw
+            | PlotInteractionMode::RoiCreate(_)
+            | PlotInteractionMode::Draw
+    )
+}
+
 /// Whether `mode` allows the highest-precedence marker drag (and the marker
 /// hover cursor) to consume the primary drag. Every mode except
 /// [`PlotInteractionMode::MaskDraw`] and [`PlotInteractionMode::RoiCreate`] does;
@@ -2056,24 +2068,17 @@ fn apply_interaction(
     };
     // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
     // current; a click that hits no ROI changes nothing.
-    let mut roi_make_current = (mode_grabs_roi_edge(mode) && !marker_dragging)
-        .then(|| {
-            roi_editing_started.or_else(|| {
-                gesture
-                    .clicked_by(Btn::Left)
-                    .and_then(|p| interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX))
-                    .map(|(i, _)| i)
-            })
-        })
+    let clicked_roi = (mode_clicks_roi(mode) && !marker_dragging)
+        .then(|| gesture.clicked_by(Btn::Left))
         .flatten()
+        .and_then(|p| interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX))
+        .map(|(i, _)| i);
+    let mut roi_make_current = roi_editing_started
+        .or(clicked_roi)
         .filter(|&i| plot.rois[i].selectable);
     // silx `_plotSignals` / `__updateMode`: a click on the already-current ROI
     // advances it to the next available interaction mode, wrapping.
-    let mut roi_set_interaction_mode = gesture
-        .clicked_by(Btn::Left)
-        .filter(|_| mode_grabs_roi_edge(mode) && !marker_dragging)
-        .and_then(|p| interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX))
-        .map(|(i, _)| i)
+    let mut roi_set_interaction_mode = clicked_roi
         .filter(|&i| plot.current_roi() == Some(i))
         .and_then(|i| {
             let managed = &plot.rois[i];
@@ -3762,6 +3767,22 @@ mod tests {
         let resp = click_frames(&ctx, &mut plot, PlotInteractionMode::Zoom, p);
         let next = modes[(modes.iter().position(|m| *m == first).unwrap() + 1) % modes.len()];
         assert_eq!(resp.roi_set_interaction_mode, Some((0, next)));
+    }
+
+    #[test]
+    fn a_click_selects_a_roi_in_every_mode_that_has_items_interaction() {
+        // silx Zoom/Pan/Select all run `ItemsInteraction`; the draw modes do not.
+        for (mode, selects) in [
+            (PlotInteractionMode::Zoom, true),
+            (PlotInteractionMode::Pan, true),
+            (PlotInteractionMode::Select, true),
+            (PlotInteractionMode::MaskDraw, false),
+            (PlotInteractionMode::Draw, false),
+        ] {
+            let (ctx, mut plot, p) = band_plot();
+            let resp = click_frames(&ctx, &mut plot, mode, p);
+            assert_eq!(resp.roi_make_current, selects.then_some(0), "{mode:?}");
+        }
     }
 
     #[test]
