@@ -341,6 +341,97 @@ impl ScalarFieldView {
         image
     }
 
+    /// Save the view state (silx `saveConfig`, `ScalarFieldView.py:930-969`):
+    /// the iso-surfaces' colour, level and visibility, and the background,
+    /// foreground and highlight colours, in silx's `QDataStream` layout
+    /// (big-endian, NUL-terminated length-prefixed tags), so Qt-saved files
+    /// load here and the reverse. Auto-level functions are not saved.
+    pub fn save_config(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        write_tag(out, "<ScalarFieldView>")?;
+        let isos = self.field().isosurfaces();
+        if !isos.is_empty() {
+            write_tag(out, &format!("<IsoSurfaces nIso={}>", isos.len()))?;
+            for iso in isos {
+                write_color(out, iso.color())?;
+                out.write_all(&f64::from(iso.level()).to_be_bytes())?;
+                out.write_all(&[u8::from(iso.is_visible())])?;
+            }
+            write_tag(out, "</IsoSurfaces>")?;
+        }
+        write_tag(out, "<Style>")?;
+        write_color(out, self.scene.background())?;
+        write_color(out, self.foreground)?;
+        write_color(out, self.highlight)?;
+        write_tag(out, "</Style>")?;
+        write_tag(out, "</ScalarFieldView>")
+    }
+
+    /// Load a state written by [`save_config`](Self::save_config) (silx
+    /// `loadConfig`, `ScalarFieldView.py:971-1062`). A malformed stream is an
+    /// `InvalidData` error; entries applied before the error stay applied,
+    /// as in silx.
+    pub fn load_config(&mut self, input: &mut impl std::io::Read) -> std::io::Result<()> {
+        let bad = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+        if read_tag(input)? != "<ScalarFieldView>" {
+            return Err(bad("Unknown data.".into()));
+        }
+        let mut stack: Vec<String> = Vec::new();
+        let mut item = "ScalarFieldView".to_owned();
+        loop {
+            let tag = read_tag(input)?;
+            if let Some(close) = tag.strip_prefix("</").and_then(|t| t.strip_suffix('>')) {
+                if close != item {
+                    return Err(bad(format!(
+                        "Unexpected closing tag {close} (expected {item})"
+                    )));
+                }
+                match stack.pop() {
+                    Some(parent) if item != "ScalarFieldView" => item = parent,
+                    _ => break,
+                }
+                continue;
+            }
+            let inner = tag
+                .strip_prefix('<')
+                .and_then(|t| t.strip_suffix('>'))
+                .ok_or_else(|| bad("Unknown data.".into()))?;
+            let (name, args) = inner.split_once(' ').unwrap_or((inner, ""));
+            stack.push(std::mem::replace(&mut item, name.to_owned()));
+            match name {
+                "IsoSurfaces" => {
+                    let n: usize = args
+                        .trim()
+                        .strip_prefix("nIso=")
+                        .and_then(|n| n.parse().ok())
+                        .ok_or_else(|| bad(format!("Failed to parse args \"{args}\".")))?;
+                    if n > 0 {
+                        self.field_mut().clear_isosurfaces();
+                        for _ in 0..n {
+                            let color = read_color(input)?;
+                            let level = read_f64(input)? as f32;
+                            let mut visible = [0u8; 1];
+                            input.read_exact(&mut visible)?;
+                            let i = self.add_isosurface(level, color);
+                            if let Some(iso) = self.field_mut().isosurface_mut(i) {
+                                iso.set_visible(visible[0] != 0);
+                            }
+                        }
+                    }
+                }
+                "Style" => {
+                    let background = read_color(input)?;
+                    let foreground = read_color(input)?;
+                    let highlight = read_color(input)?;
+                    self.scene.set_background(background);
+                    self.set_foreground_color(foreground);
+                    self.set_highlight_color(highlight);
+                }
+                other => return Err(bad(format!("Unknown entry tag {other}."))),
+            }
+        }
+        Ok(())
+    }
+
     /// Read-only access to the underlying field.
     pub fn field(&self) -> &ScalarField3D {
         self.scene
@@ -602,6 +693,63 @@ impl ScalarFieldView {
     }
 }
 
+/// `QDataStream::writeString`: big-endian `u32` length counting the NUL, the
+/// bytes, then the NUL.
+fn write_tag(out: &mut impl std::io::Write, tag: &str) -> std::io::Result<()> {
+    out.write_all(&(tag.len() as u32 + 1).to_be_bytes())?;
+    out.write_all(tag.as_bytes())?;
+    out.write_all(&[0])
+}
+
+fn read_tag(input: &mut impl std::io::Read) -> std::io::Result<String> {
+    let mut len = [0u8; 4];
+    input.read_exact(&mut len)?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len == 0 || len > 4096 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "bad tag length",
+        ));
+    }
+    let mut bytes = vec![0u8; len];
+    input.read_exact(&mut bytes)?;
+    bytes.pop(); // the NUL
+    String::from_utf8(bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+}
+
+fn read_f64(input: &mut impl std::io::Read) -> std::io::Result<f64> {
+    let mut b = [0u8; 8];
+    input.read_exact(&mut b)?;
+    Ok(f64::from_be_bytes(b))
+}
+
+/// `QColor` in a `QDataStream`: spec byte `1` (Rgb), then alpha, red, green,
+/// blue and a pad as big-endian `u16`, each 8-bit channel replicated (`*257`).
+fn write_color(out: &mut impl std::io::Write, color: Color32) -> std::io::Result<()> {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    out.write_all(&[1])?;
+    for v in [a, r, g, b, 0] {
+        out.write_all(&(u16::from(v) * 257).to_be_bytes())?;
+    }
+    Ok(())
+}
+
+fn read_color(input: &mut impl std::io::Read) -> std::io::Result<Color32> {
+    let mut spec = [0u8; 1];
+    input.read_exact(&mut spec)?;
+    if spec[0] != 1 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "only RGB colours are supported",
+        ));
+    }
+    let mut ch = [0u8; 10];
+    input.read_exact(&mut ch)?;
+    let c = |i: usize| (u16::from_be_bytes([ch[2 * i], ch[2 * i + 1]]) / 257) as u8;
+    Ok(Color32::from_rgba_unmultiplied(c(1), c(2), c(3), c(0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,5 +911,57 @@ mod tests {
             .cut_plane_mut()
             .set_normal(Vec3::new(1.0, 1.0, 0.0));
         assert!(!view.cut_plane_image().is_valid);
+    }
+
+    #[test]
+    fn config_round_trips_and_uses_the_qdatastream_layout() {
+        let (_rs, mut view) = view_with_ramp(88);
+        view.add_isosurface(12.5, Color32::from_rgb(1, 2, 3));
+        let i = view.add_isosurface(40.0, Color32::from_rgba_unmultiplied(9, 8, 7, 100));
+        view.field_mut()
+            .isosurface_mut(i)
+            .unwrap()
+            .set_visible(false);
+        view.scene_mut()
+            .set_background(Color32::from_rgb(10, 20, 30));
+        view.set_foreground_color(Color32::from_rgb(40, 50, 60));
+        view.set_highlight_color(Color32::from_rgb(70, 80, 90));
+        let mut bytes = Vec::new();
+        view.save_config(&mut bytes).unwrap();
+        // First tag: u32 length 18 (with NUL) + "<ScalarFieldView>" + NUL.
+        assert_eq!(&bytes[..4], &18u32.to_be_bytes());
+        assert_eq!(&bytes[4..21], b"<ScalarFieldView>");
+        assert_eq!(bytes[21], 0);
+
+        let (_rs2, mut other) = view_with_ramp(89);
+        other.add_isosurface(1.0, Color32::WHITE);
+        other.load_config(&mut bytes.as_slice()).unwrap();
+        let isos = other.field().isosurfaces();
+        assert_eq!(isos.len(), 2);
+        assert_eq!(
+            (isos[0].level(), isos[0].color()),
+            (12.5, Color32::from_rgb(1, 2, 3))
+        );
+        assert_eq!(isos[1].level(), 40.0);
+        assert!(!isos[1].is_visible());
+        assert_eq!(
+            isos[1].color(),
+            Color32::from_rgba_unmultiplied(9, 8, 7, 100)
+        );
+        assert_eq!(other.scene().background(), Color32::from_rgb(10, 20, 30));
+        assert_eq!(other.foreground, Color32::from_rgb(40, 50, 60));
+        assert_eq!(other.highlight, Color32::from_rgb(70, 80, 90));
+    }
+
+    #[test]
+    fn load_config_rejects_unknown_data_and_unknown_tags() {
+        let (_rs, mut view) = view_with_ramp(90);
+        let mut bad = Vec::new();
+        write_tag(&mut bad, "<Other>").unwrap();
+        assert!(view.load_config(&mut bad.as_slice()).is_err());
+        let mut unknown = Vec::new();
+        write_tag(&mut unknown, "<ScalarFieldView>").unwrap();
+        write_tag(&mut unknown, "<Nope>").unwrap();
+        assert!(view.load_config(&mut unknown.as_slice()).is_err());
     }
 }
