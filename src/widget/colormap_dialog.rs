@@ -126,15 +126,51 @@ struct Settings {
 pub(crate) enum Bound {
     Min,
     Max,
+    /// The gamma marker (Gamma normalization only).
+    Gamma,
 }
 
-/// The marker nearest to `value` (silx `_RangeSlider` picks the closest handle).
-pub(crate) fn grabbed_bound(value: f64, vmin: f64, vmax: f64) -> Bound {
-    if (value - vmin).abs() <= (value - vmax).abs() {
-        Bound::Min
+/// Limits of the gamma spin box (silx `_gammaSpinBox.setRange(0.01, 100.0)`).
+const GAMMA_RANGE: (f32, f32) = (0.01, 100.0);
+
+/// Where the gamma marker sits on `[vmin, vmax]` (silx `_updateGammaPosition`:
+/// the value that maps to the middle of the colormap).
+pub(crate) fn gamma_marker_position(vmin: f64, vmax: f64, gamma: f32) -> f64 {
+    let range = vmax - vmin;
+    if range > 0.0 {
+        vmin + range * 0.5_f64.powf(1.0 / f64::from(gamma))
     } else {
-        Bound::Max
+        vmin
     }
+}
+
+/// The gamma a marker dragged to `pos` stands for (silx
+/// `_histogramRangeMoving`), clipped to the spin box range.
+pub(crate) fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f32 {
+    let (lo, hi) = GAMMA_RANGE;
+    if vmax < vmin {
+        1.0
+    } else if pos >= vmax {
+        hi
+    } else if pos <= vmin {
+        lo
+    } else {
+        ((0.5_f64.ln() / ((pos - vmin) / (vmax - vmin)).ln()) as f32).clamp(lo, hi)
+    }
+}
+
+/// The marker nearest to `value` (silx `_RangeSlider` picks the closest
+/// handle); `gamma_pos` is the gamma marker's position, if shown.
+pub(crate) fn grabbed_bound(value: f64, vmin: f64, vmax: f64, gamma_pos: Option<f64>) -> Bound {
+    let mut best = (Bound::Min, (value - vmin).abs());
+    for (bound, pos) in [(Bound::Max, Some(vmax)), (Bound::Gamma, gamma_pos)] {
+        if let Some(pos) = pos
+            && (value - pos).abs() < best.1
+        {
+            best = (bound, (value - pos).abs());
+        }
+    }
+    best.0
 }
 
 /// Pixels of a row-major `width`-wide image under the data rectangle
@@ -320,6 +356,7 @@ impl ColormapDialog {
                 self.vmax = value.max(self.vmin);
                 self.vmax_auto = false;
             }
+            Bound::Gamma => self.gamma = gamma_from_marker(value, self.vmin, self.vmax),
         }
     }
 
@@ -555,6 +592,7 @@ impl ColormapDialog {
                         ui.add(
                             egui::DragValue::new(&mut self.gamma)
                                 .speed(0.1)
+                                .max_decimals(4)
                                 // silx _gammaSpinBox.setRange(0.01, 100.0)
                                 // (ColormapDialog.py:947).
                                 .range(0.01..=100.0),
@@ -954,6 +992,19 @@ impl ColormapDialog {
                 );
             }
         }
+        // Gamma marker (silx blue "Gamma" X marker).
+        let gamma_pos = (self.normalization == Normalization::Gamma)
+            .then(|| gamma_marker_position(vmin, vmax, self.gamma));
+        if let Some(v) = gamma_pos
+            && v >= dmin
+            && v <= dmax
+        {
+            let x = x_of(v);
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.0_f32, egui::Color32::BLUE),
+            );
+        }
 
         // Draggable range (silx `_RangeSlider` over the histogram): the nearer
         // marker follows the pointer and becomes a pinned bound.
@@ -962,7 +1013,7 @@ impl ColormapDialog {
         if response.drag_started()
             && let Some(p) = response.interact_pointer_pos()
         {
-            self.dragging = Some(grabbed_bound(value_at(p.x), vmin, vmax));
+            self.dragging = Some(grabbed_bound(value_at(p.x), vmin, vmax, gamma_pos));
         }
         let mut changed = false;
         if let Some(bound) = self.dragging {
@@ -1442,6 +1493,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gamma_marker_maps_to_and_from_gamma_like_silx() {
+        // gammaPos = vmin + range * 0.5 ** (1 / gamma)
+        assert_eq!(gamma_marker_position(0.0, 10.0, 1.0), 5.0);
+        assert!((gamma_marker_position(0.0, 10.0, 2.0) - 10.0 * 0.5_f64.sqrt()).abs() < 1e-12);
+        assert_eq!(gamma_marker_position(3.0, 3.0, 2.0), 3.0);
+        // The inverse, log(0.5) / log((pos - vmin) / (vmax - vmin)).
+        for g in [0.5_f32, 1.0, 2.0, 7.5] {
+            let pos = gamma_marker_position(2.0, 12.0, g);
+            assert!((gamma_from_marker(pos, 2.0, 12.0) - g).abs() < 1e-4, "{g}");
+        }
+        // Clipped to the spin box range, with silx's edge rules.
+        assert_eq!(gamma_from_marker(12.0, 2.0, 12.0), 100.0);
+        assert_eq!(gamma_from_marker(2.0, 2.0, 12.0), 0.01);
+        assert_eq!(gamma_from_marker(5.0, 9.0, 3.0), 1.0);
+        assert_eq!(gamma_from_marker(2.0 + 1e-300, 2.0, 12.0), 0.01);
+
+        let mut d = ColormapDialog::new();
+        d.vmin = 0.0;
+        d.vmax = 10.0;
+        d.drag_bound(Bound::Gamma, 5.0);
+        assert!((d.gamma - 1.0).abs() < 1e-6);
+        assert_eq!((d.vmin, d.vmax), (0.0, 10.0));
+    }
+
     // ── R2-24: normalization-dependent histogram range & validity ────────────
 
     #[test]
@@ -1579,8 +1655,9 @@ mod tests {
         dialog.vmin = 2.0;
         dialog.vmax = 8.0;
         // Closest marker wins the grab.
-        assert_eq!(grabbed_bound(2.5, 2.0, 8.0), Bound::Min);
-        assert_eq!(grabbed_bound(7.0, 2.0, 8.0), Bound::Max);
+        assert_eq!(grabbed_bound(2.5, 2.0, 8.0, None), Bound::Min);
+        assert_eq!(grabbed_bound(7.0, 2.0, 8.0, None), Bound::Max);
+        assert_eq!(grabbed_bound(5.0, 2.0, 8.0, Some(5.2)), Bound::Gamma);
         dialog.drag_bound(Bound::Min, 4.0);
         assert_eq!((dialog.vmin, dialog.vmax), (4.0, 8.0));
         assert!(!dialog.vmin_auto && dialog.vmax_auto);
