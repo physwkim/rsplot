@@ -1,5 +1,6 @@
 //! All integration tests, as one binary: one link instead of one per file.
 
+mod aggregation_mode_signal;
 mod compare_images_signals;
 mod complex_image_item;
 mod curve_item_setters;

@@ -13881,6 +13881,7 @@ pub struct ImageView {
     ///
     /// [`aggregation`]: ImageView::aggregation
     aggregation_block: (u32, u32),
+    events: Vec<ImageViewEvent>,
     /// Cursor-coordinate readout fed by the live pointer (silx
     /// `tools/PositionInfo.PositionInfo`, bound to the plot `sigMouseMoved`).
     position_info: crate::widget::position_info::PositionInfo,
@@ -14111,6 +14112,7 @@ impl ImageView {
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
             aggregation_block: (1, 1),
+            events: Vec::new(),
             position_info: crate::widget::position_info::PositionInfo::with_xy(),
             cursor: None,
             radar: crate::widget::radar_view::RadarView::default(),
@@ -14334,8 +14336,14 @@ impl ImageView {
         if mode != self.aggregation || block != self.aggregation_block {
             self.aggregation = mode;
             self.aggregation_block = block;
+            self.events.push(ImageViewEvent::AggregationModeChanged);
             self.upload_image();
         }
+    }
+
+    /// Take the changes queued since the last call.
+    pub fn drain_image_events(&mut self) -> Vec<ImageViewEvent> {
+        mem::take(&mut self.events)
     }
 
     /// Show the ImageView toolbar: one control row holding the standard silx
@@ -16694,6 +16702,17 @@ pub enum StackViewEvent {
     /// `sigPlaneSelectionChanged`), reported before the re-sliced stack's
     /// [`Self::StackChanged`].
     PlaneSelectionChanged(StackPerspective),
+    /// The frame aggregation mode or block changed (silx
+    /// `AggregationModeAction.sigAggregationModeChanged`).
+    AggregationModeChanged,
+}
+
+/// A change reported by [`ImageView::drain_image_events`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageViewEvent {
+    /// The aggregation mode or block changed (silx
+    /// `AggregationModeAction.sigAggregationModeChanged`).
+    AggregationModeChanged,
 }
 
 /// A 3D image stack viewer with a frame-selection slider, mirroring silx
@@ -17519,6 +17538,8 @@ impl StackView {
         if mode != self.aggregation || block != self.aggregation_block {
             self.aggregation = mode;
             self.aggregation_block = block;
+            self.stack_events
+                .push(StackViewEvent::AggregationModeChanged);
             self.mark_dirty();
         }
     }
