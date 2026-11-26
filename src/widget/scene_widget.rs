@@ -282,6 +282,9 @@ pub struct SceneWidget {
     /// In-progress pan-plane drag ([`SceneInteractiveMode::PanPlane`]).
     plane_pan: Option<PlanePanDrag>,
     plane_pan_available: bool,
+    /// Tooltip of the "Pan plane" action: SceneWindow's by default, the field
+    /// view's when [`Self::set_plane_pan_tooltip`] says so.
+    plane_pan_tooltip: &'static str,
     /// The selected plane the mode last followed, and the plane point the
     /// current tree plane drag started from.
     followed_plane: Option<ItemId>,
@@ -341,6 +344,7 @@ impl SceneWidget {
             pan: None,
             plane_pan: None,
             plane_pan_available: false,
+            plane_pan_tooltip: "Pan selected plane. Press Ctrl to rotate the scene.",
             followed_plane: None,
             tree_plane_origin: None,
             scene_click: None,
@@ -779,6 +783,18 @@ impl SceneWidget {
     /// plane while it is visible; silx enables the action only then).
     pub fn plane_pan_available(&self) -> bool {
         self.plane_pan_available
+    }
+
+    /// Replace the "Pan plane" tooltip (silx `ScalarFieldView` words the action
+    /// for its cutting plane).
+    pub fn set_plane_pan_tooltip(&mut self, tip: &'static str) {
+        self.plane_pan_tooltip = tip;
+    }
+
+    /// Whether the "Pan plane" action is enabled: a field view offers its
+    /// plane, or a drawn plane is selected (silx's action `setEnabled`).
+    pub fn plane_pan_enabled(&self) -> bool {
+        self.plane_pan_available || self.selected_plane().is_some()
     }
 
     /// Offer or withdraw the "Pan plane" mode. Withdrawing it while active falls
@@ -1601,10 +1617,13 @@ pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
         .on_hover_text("Rotate the view. Press Ctrl to pan.");
     ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
         .on_hover_text("Pan the view. Press Ctrl to rotate.");
-    if scene.plane_pan_available() {
+    // silx always lists the action and disables it without a plane to move.
+    let tip = scene.plane_pan_tooltip;
+    ui.add_enabled_ui(scene.plane_pan_enabled(), |ui| {
         ui.selectable_value(&mut mode, SceneInteractiveMode::PanPlane, "Pan plane")
-            .on_hover_text("Pan the cutting plane. Press Ctrl to rotate the scene.");
-    }
+            .on_hover_text(tip)
+            .on_disabled_hover_text(tip);
+    });
     if mode != before {
         scene.set_interactive_mode(mode);
     }

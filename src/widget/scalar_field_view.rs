@@ -140,6 +140,7 @@ impl ScalarFieldView {
         // `viewport.light.shininess = 32` (ScalarFieldView.py:928); the plain
         // SceneWidget keeps the DirectionalLight default of 0 (off).
         scene.set_light_shininess(32.0);
+        scene.set_plane_pan_tooltip("Pan the cutting plane. Press Ctrl to rotate the scene.");
         // silx `ScalarFieldView` cut plane is the scene primitive, which
         // interpolates linearly; the standalone item starts nearest.
         let field_id = scene.add_item(ScalarField3D::new());
