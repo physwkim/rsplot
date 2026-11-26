@@ -16,7 +16,7 @@ use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
 use crate::render::gpu_scene3d::PointMarker;
 use crate::render::scene3d_items::{
-    ClipPlane, ComplexCutPlane, ComplexIsosurface, CutPlane, Isosurface,
+    ClipPlane, ComplexCutPlane, ComplexIsosurface, CutPlane, Isosurface, ScalarField3D,
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 
@@ -198,6 +198,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                 removed = true;
                 return;
             }
+            add_isosurface_row(ui, tree, id);
             cut_plane_rows(ui, tree, id);
             complex_isosurface_rows(ui, tree, id);
             for child in tree.children(id) {
@@ -424,6 +425,23 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
         IsosurfaceEdit::Delete
     } else {
         IsosurfaceEdit::None
+    }
+}
+
+/// A scalar-field node's "+" button (silx `IsoSurfaceAddRemoveWidget`): a new
+/// iso-surface at the mean of the data range (`[0, 1]` without data), blue.
+fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(field) = tree.item::<ScalarField3D>(id) else {
+        return;
+    };
+    if ui.button("Add iso-surface").clicked() {
+        let (min, max) = field
+            .data_range()
+            .map_or((0.0, 1.0), |(lo, _, hi)| (lo, hi));
+        let iso = Isosurface::new(0.5 * (min + max), Color32::from_rgb(0, 0, 255));
+        if tree.add(id, iso).is_some() {
+            tree.sync_children();
+        }
     }
 }
 

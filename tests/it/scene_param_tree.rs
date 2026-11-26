@@ -263,3 +263,26 @@ fn isosurface_opacity_row_sets_the_alpha_and_keeps_the_rgb() {
     let c = tree.item::<Isosurface>(iso).unwrap().color();
     assert_eq!(c.to_srgba_unmultiplied(), [10, 20, 30, 254]);
 }
+
+/// silx `IsoSurfaceAddRemoveWidget.__addClicked`: "+" adds an iso-surface at
+/// the mean of the data range, coloured `#0000FF`.
+#[test]
+fn scalar_field_add_isosurface_button_adds_one_at_the_data_mean() {
+    let mut t = SceneTree::new();
+    let field = ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
+    let id = t.add_to_root(field);
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Add iso-surface").click();
+    h.run();
+    h.run();
+    let tree = tree.borrow();
+    let isos: Vec<_> = tree
+        .children(id)
+        .into_iter()
+        .filter_map(|c| tree.item::<Isosurface>(c))
+        .collect();
+    assert_eq!(isos.len(), 1);
+    assert_eq!(isos[0].level(), 3.5);
+    assert_eq!(isos[0].color(), rsplot::egui::Color32::from_rgb(0, 0, 255));
+}
