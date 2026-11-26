@@ -31,6 +31,41 @@ pub enum LineStyle {
 }
 
 impl LineStyle {
+    /// The style for a silx line-style string (`LineMixIn._SUPPORTED_LINESTYLE`:
+    /// `""` and `" "` no line, `"-"`, `"--"`, `"-."`, `":"`), or `None` if
+    /// unsupported.
+    pub fn from_code(code: &str) -> Option<LineStyle> {
+        Some(match code {
+            "" | " " => LineStyle::None,
+            "-" => LineStyle::Solid,
+            "--" => LineStyle::Dashed,
+            "-." => LineStyle::DashDot,
+            ":" => LineStyle::Dotted,
+            _ => return None,
+        })
+    }
+
+    /// The silx string of a constant style, or `None` for [`LineStyle::Custom`].
+    pub fn code_str(&self) -> Option<&'static str> {
+        match self {
+            LineStyle::None => Some(" "),
+            LineStyle::Solid => Some("-"),
+            LineStyle::Dashed => Some("--"),
+            LineStyle::DashDot => Some("-."),
+            LineStyle::Dotted => Some(":"),
+            LineStyle::Custom { .. } => None,
+        }
+    }
+
+    /// silx `LineMixIn.isValidLineStyle`: a constant style, or a custom pattern
+    /// of none, two or four dash lengths.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            LineStyle::Custom { pattern, .. } => matches!(pattern.len(), 0 | 2 | 4),
+            _ => true,
+        }
+    }
+
     /// Whether this style draws a line at all (false only for [`LineStyle::None`]).
     pub(crate) fn draws_line(&self) -> bool {
         !matches!(self, LineStyle::None)
@@ -681,6 +716,38 @@ mod tests {
         ("caretdown", Symbol::CaretDown),
         ("\u{2665}", Symbol::Heart),
     ];
+
+    #[test]
+    fn line_style_codes_follow_silx_supported_line_styles() {
+        // silx `LineMixIn._SUPPORTED_LINESTYLE`: "", " ", "-", "--", "-.", ":".
+        assert_eq!(LineStyle::from_code(""), Some(LineStyle::None));
+        assert_eq!(LineStyle::from_code(" "), Some(LineStyle::None));
+        assert_eq!(LineStyle::from_code("-"), Some(LineStyle::Solid));
+        assert_eq!(LineStyle::from_code("--"), Some(LineStyle::Dashed));
+        assert_eq!(LineStyle::from_code("-."), Some(LineStyle::DashDot));
+        assert_eq!(LineStyle::from_code(":"), Some(LineStyle::Dotted));
+        assert_eq!(LineStyle::from_code("dashed"), None);
+        for code in ["-", "--", "-.", ":"] {
+            assert_eq!(LineStyle::from_code(code).unwrap().code_str(), Some(code));
+        }
+        assert_eq!(LineStyle::None.code_str(), Some(" "));
+    }
+
+    #[test]
+    fn custom_line_style_needs_two_or_four_dash_lengths() {
+        // silx `isValidLineStyle`: `(offset, ())`, or 2 or 4 numbers.
+        let custom = |pattern: Vec<f32>| LineStyle::Custom {
+            offset: 0.0,
+            pattern,
+        };
+        assert!(custom(vec![]).is_valid());
+        assert!(custom(vec![2.0, 1.0]).is_valid());
+        assert!(custom(vec![2.0, 1.0, 3.0, 1.0]).is_valid());
+        assert!(!custom(vec![2.0]).is_valid());
+        assert!(!custom(vec![2.0, 1.0, 3.0]).is_valid());
+        assert!(LineStyle::Dashed.is_valid());
+        assert_eq!(custom(vec![2.0, 1.0]).code_str(), None);
+    }
 
     #[test]
     fn from_code_maps_every_silx_code() {
