@@ -585,7 +585,7 @@ impl Scatter2D {
                         self.color_rgba(i2),
                     ];
                     let normal = flat_normal(p[0], p[1], p[2]);
-                    geometry.add_mesh_triangle_rgba(p, rgba, [normal; 3]);
+                    geometry.add_mesh_triangle_rgba_indexed(p, rgba, [normal; 3], [i0, i1, i2]);
                 }
             }
         }

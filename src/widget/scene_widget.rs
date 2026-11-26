@@ -705,10 +705,18 @@ impl SceneWidget {
         if let Some(hit) = segment_triangles_intersection(segment, &triangles).first() {
             let position = hit.position(segment.0, segment.1);
             let ndc_depth = mvp.transform_point(position, true).z;
+            // silx `Scatter._pickSolid`: the data point with the largest
+            // barycentric weight of the hit triangle.
+            let nearest = (0..3)
+                .rev() // ties go to the lowest corner, like numpy argmax
+                .max_by(|&a, &b| hit.barycentric[a].total_cmp(&hit.barycentric[b]))
+                .and_then(|c| self.content.pick_triangle_data_index(hit.triangle, c));
             consider(ScenePick {
                 position,
                 ndc_depth,
-                kind: ScenePickKind::Surface,
+                kind: nearest.map_or(ScenePickKind::Surface, |index| ScenePickKind::SolidVertex {
+                    index,
+                }),
             });
         }
 
@@ -832,6 +840,9 @@ pub const PICK_LINE_TOLERANCE_PX: f32 = 5.0;
 pub enum ScenePickKind {
     /// A data surface (a triangle of a fill, lit mesh, or iso-surface).
     Surface,
+    /// The data point of a solid Scatter2D nearest the hit (silx
+    /// `Scatter._pickSolid`), with its index in the item's data.
+    SolidVertex { index: usize },
     /// A scatter point, with its index in the points channel.
     Point { index: usize },
     /// A pick-only data-point anchor (Scatter2D LINES mode — silx picks the

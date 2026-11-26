@@ -316,6 +316,9 @@ struct Scene3dPointParams {
     _pad: [f32; 2],
 }
 
+/// `mesh_data_index` value of a mesh vertex that is not a data point.
+pub(crate) const NO_DATA_INDEX: u32 = u32::MAX;
+
 /// Lower bound, in pixels, of the scatter-point pick threshold: silx
 /// `_getPickingDistances` is `max(size / 2, 3)`.
 pub const PICK_POINT_MIN_PX: f32 = 3.0;
@@ -338,6 +341,9 @@ pub struct Scene3dGeometry {
     /// Triples of vertices, each triple one triangle of a **lit** mesh (carries
     /// per-vertex normals; `TriangleList` topology).
     pub(crate) meshes: Vec<Scene3dMeshVertex>,
+    /// Item data index of each `meshes` vertex ([`NO_DATA_INDEX`] when the
+    /// vertex is not a data point); parallel to `meshes`.
+    pub(crate) mesh_data_index: Vec<u32>,
     /// Textured image quads (one texture each), drawn after the opaque geometry.
     pub(crate) images: Vec<Scene3dImageLayer>,
     /// Textured arbitrary-triangle meshes (one texture each), drawn in the same
@@ -374,6 +380,7 @@ impl Scene3dGeometry {
         self.points.clear();
         self.point_pick_px.clear();
         self.meshes.clear();
+        self.mesh_data_index.clear();
         self.images.clear();
         self.textured_meshes.clear();
         self.line_pick_anchors.clear();
@@ -399,6 +406,8 @@ impl Scene3dGeometry {
         self.points.extend_from_slice(&other.points);
         self.point_pick_px.extend_from_slice(&other.point_pick_px);
         self.meshes.extend_from_slice(&other.meshes);
+        self.mesh_data_index
+            .extend_from_slice(&other.mesh_data_index);
         self.images.extend_from_slice(&other.images);
         self.textured_meshes
             .extend_from_slice(&other.textured_meshes);
@@ -429,6 +438,16 @@ impl Scene3dGeometry {
             ]);
         }
         out
+    }
+
+    /// Data index of vertex `corner` of pick triangle `triangle` (an index into
+    /// [`Self::pick_triangles`]), if that vertex is an item data point.
+    pub fn pick_triangle_data_index(&self, triangle: usize, corner: usize) -> Option<usize> {
+        let first_mesh = triangle.checked_sub(self.triangles.len() / 3)?;
+        match self.mesh_data_index.get(first_mesh * 3 + corner) {
+            Some(&i) if i != NO_DATA_INDEX => Some(i as usize),
+            _ => None,
+        }
     }
 
     /// World-space scatter-point positions and their pixel pick half-extents
@@ -644,6 +663,24 @@ impl Scene3dGeometry {
                 color: rgba[i],
                 normal: normals[i],
             });
+            self.mesh_data_index.push(NO_DATA_INDEX);
+        }
+    }
+
+    /// [`Self::add_mesh_triangle_rgba`] whose vertices are the item's data
+    /// points `data_index`, so a pick can report the nearest one (silx
+    /// `Scatter._pickSolid`).
+    pub fn add_mesh_triangle_rgba_indexed(
+        &mut self,
+        positions: [[f32; 3]; 3],
+        rgba: [[f32; 4]; 3],
+        normals: [[f32; 3]; 3],
+        data_index: [usize; 3],
+    ) {
+        self.add_mesh_triangle_rgba(positions, rgba, normals);
+        let n = self.mesh_data_index.len();
+        for (slot, i) in self.mesh_data_index[n - 3..].iter_mut().zip(data_index) {
+            *slot = i as u32;
         }
     }
 
