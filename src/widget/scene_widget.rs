@@ -234,6 +234,10 @@ pub struct SceneWidget {
     /// Current camera interaction mode (silx `Plot3DWidget.setInteractiveMode`);
     /// `Rotate` by default, matching silx's default `RotateCameraControl`.
     interaction_mode: SceneInteractiveMode,
+    /// Whether the camera was reframed for a real viewport size yet (silx
+    /// `resizeGL` runs `centerScene` on the first size, since the camera
+    /// distance depends on the viewport aspect).
+    sized: bool,
     /// In-progress orbit drag, if any. Driven by the left button whenever the
     /// active [`SceneInteractiveMode`] + Ctrl resolves to [`LeftGesture::Orbit`].
     orbit: Option<OrbitDrag>,
@@ -287,6 +291,7 @@ impl SceneWidget {
             synced_revision: 0,
             render_state: render_state.clone(),
             interaction_mode: SceneInteractiveMode::default(),
+            sized: false,
             orbit: None,
             pan: None,
             plane_pan: None,
@@ -750,6 +755,10 @@ impl SceneWidget {
         // Keep the camera aspect in sync so interaction un-projection matches the
         // rendered frame (paint_scene3d uses the same physical pixel size).
         self.camera.set_size(size_px);
+        if !self.sized {
+            self.sized = true;
+            self.reset_camera();
+        }
         // Arrow keys drive the camera while the widget has focus (silx
         // `Plot3DWidget.keyPressEvent`; the widget takes StrongFocus).
         if response.has_focus() {
@@ -1281,6 +1290,7 @@ pub fn viewpoint_menu(ui: &mut Ui, scene: &mut SceneWidget) -> Option<CameraFace
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::HeadlessRun;
     use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase, Vec2};
 
     fn wheel(unit: MouseWheelUnit, x: f32, y: f32) -> Event {
@@ -1292,6 +1302,36 @@ mod tests {
             phase: TouchPhase::Move,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn first_show_reframes_the_camera_for_the_real_viewport_size() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 92);
+        w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
+        // Framed at the 1x1 placeholder size: a portrait pane then clips.
+        let framed_at_unit = w.camera().extrinsic.position();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(100.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_headless(input, |ui| {
+            w.show(ui);
+        });
+        let (width, height) = w.camera().size();
+        assert!(width < height, "portrait viewport {width}x{height}");
+        let framed = w.camera().extrinsic.position();
+        assert!(
+            (framed - w.center()).length() > (framed_at_unit - w.center()).length() * 1.5,
+            "a portrait pane needs a larger camera distance: {framed:?} vs {framed_at_unit:?}"
+        );
     }
 
     #[test]
