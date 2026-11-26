@@ -1218,16 +1218,18 @@ impl SceneTree {
                 NodeContent::Item(item) => {
                     if let Some(cp) = item.as_clip_plane() {
                         self.pick_clip_plane(child, id, cp, frames, &mut ctx, env);
-                    } else if (env.pickable)(child)
-                        && Self::ndc_box_contains_click(env, frames, self.bounds(child))
-                    {
-                        let mut g = Scene3dGeometry::new();
-                        item.append_to(&mut g);
-                        for m in frames.iter().rev() {
-                            g.apply_transform(m);
-                        }
-                        if let Some(hit) = (env.pick_geometry)(&g, ctx.z_range) {
-                            env.out.push((child, TreeHit::Geometry(hit)));
+                    } else if Self::ndc_box_contains_click(env, frames, self.bounds(child)) {
+                        // `pickable` filters what is reported, not what is
+                        // searched: an unpickable item's children still are.
+                        if (env.pickable)(child) {
+                            let mut g = Scene3dGeometry::new();
+                            item.append_to(&mut g);
+                            for m in frames.iter().rev() {
+                                g.apply_transform(m);
+                            }
+                            if let Some(hit) = (env.pick_geometry)(&g, ctx.z_range) {
+                                env.out.push((child, TreeHit::Geometry(hit)));
+                            }
                         }
                         // The item's own children sit in its frame and are
                         // hit by the click when the item's box is.

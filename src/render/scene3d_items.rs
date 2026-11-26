@@ -3131,14 +3131,7 @@ impl ScalarField3D {
     /// an index past the extent. `None` when the field is empty.
     pub fn cut_plane_value_at(&self, world: Vec3) -> Option<f32> {
         let p = self.scene_to_object(world)?;
-        let index = |v: f32, n: usize| (v >= 0.0 && (v as usize) < n).then_some(v as usize);
-        let x = index(p.x, self.volume.width)?;
-        let y = index(p.y, self.volume.height)?;
-        let z = index(p.z, self.volume.depth)?;
-        self.volume
-            .data
-            .get((z * self.volume.height + y) * self.volume.width + x)
-            .copied()
+        voxel_at(&self.volume.data, self.dimensions(), p, false)
     }
 
     /// The voxel value an iso-surface pick at scene position `world` reports:
@@ -3150,17 +3143,7 @@ impl ScalarField3D {
     /// falls outside it.
     pub fn isosurface_value_at(&self, world: Vec3) -> Option<f32> {
         let p = self.scene_to_object(world)?;
-        let index = |v: f32, n: usize| {
-            let i = (v - 0.5).round_ties_even();
-            (i >= 0.0 && (i as usize) < n).then_some(i as usize)
-        };
-        let x = index(p.x, self.volume.width)?;
-        let y = index(p.y, self.volume.height)?;
-        let z = index(p.z, self.volume.depth)?;
-        self.volume
-            .data
-            .get((z * self.volume.height + y) * self.volume.width + x)
-            .copied()
+        voxel_at(&self.volume.data, self.dimensions(), p, true)
     }
 
     /// Append every iso-surface's triangles to `geometry`. Iso-surfaces are
@@ -3700,6 +3683,28 @@ impl SceneItem for ComplexIsosurface {
     }
 }
 
+/// The sample of `data` (`zyx`, `width` contiguous) a pick at voxel-frame point
+/// `p` reports: silx `CutPlane._pickFull` floors each coordinate (`int(point)`),
+/// `Isosurface._pickFull` rounds half to even after the `0.5` marching-cubes
+/// offset. `None` for a negative coordinate or one past the extent.
+fn voxel_at(
+    data: &[f32],
+    (depth, height, width): (usize, usize, usize),
+    p: Vec3,
+    rounded: bool,
+) -> Option<f32> {
+    let index = |v: f32, n: usize| {
+        let i = if rounded {
+            (v - 0.5).round_ties_even()
+        } else {
+            v
+        };
+        (i >= 0.0 && (i as usize) < n).then_some(i as usize)
+    };
+    let (x, y, z) = (index(p.x, width)?, index(p.y, height)?, index(p.z, depth)?);
+    data.get((z * height + y) * width + x).copied()
+}
+
 /// The cut plane of a [`ComplexField3D`] (silx `ComplexCutPlane`, a
 /// `ComplexMixIn`): a [`CutPlane`] that may slice a different complex mode than
 /// its field, e.g. PHASE through an ABSOLUTE iso-surface. Hidden by default.
@@ -3954,6 +3959,34 @@ impl ComplexField3D {
     pub fn data_range_for(&self, mode: ComplexMode) -> Option<(f32, f32, f32)> {
         let data = self.projected_data(mode)?;
         compute_data_range(&data)
+    }
+
+    /// The voxel value a pick on `plane` at scene position `world` reports: the
+    /// plane's own mode's projection at the floored voxel (silx
+    /// `CutPlane._pickFull` over `ComplexCutPlane` data).
+    pub fn cut_plane_value_at(&self, plane: &ComplexCutPlane, world: Vec3) -> Option<f32> {
+        let p = self.scene_to_object(world)?;
+        voxel_at(&plane.data_of(self), self.dimensions(), p, false)
+    }
+
+    /// The voxel value an iso-surface pick at scene position `world` reports:
+    /// the field's current projection at the rounded voxel (silx
+    /// `ComplexIsosurface._syncDataWithParent` keeps the parent's mode data).
+    pub fn isosurface_value_at(&self, world: Vec3) -> Option<f32> {
+        let p = self.scene_to_object(world)?;
+        voxel_at(&self.volume.data, self.dimensions(), p, true)
+    }
+
+    /// `p` in the object (voxel) frame, `None` when the transform is singular.
+    fn scene_to_object(&self, p: Vec3) -> Option<Vec3> {
+        if self.transform.is_identity() {
+            return Some(p);
+        }
+        let inv = self
+            .transform
+            .composed_matrix(self.raw_bounds())
+            .inverse()?;
+        Some(inv.transform_point(p, false))
     }
 
     /// Field dimensions `(depth, height, width)`.
