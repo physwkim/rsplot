@@ -3711,6 +3711,10 @@ pub struct PlotWidget {
     /// `silx.config.DEFAULT_PLOT_CURVE_SYMBOL_MODE` (`False`).
     default_plot_points: bool,
     events: Vec<PlotEvent>,
+    /// The item a host listens to, and the changes it got since the host last
+    /// took them. Unlike `events` the application does not drain this.
+    watched: Option<ItemHandle>,
+    watched_changes: Vec<ItemChangedType>,
     /// Marker between `MarkerDragStarted` and `MarkerDragFinished` (silx
     /// `MarkerBase.isBeingDragged`).
     dragged_marker: Option<ItemHandle>,
@@ -3811,6 +3815,8 @@ impl PlotWidget {
             default_plot_lines: true,
             default_plot_points: false,
             events: Vec::new(),
+            watched: None,
+            watched_changes: Vec::new(),
             dragged_marker: None,
             rename_state: None,
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
@@ -4790,7 +4796,32 @@ impl PlotWidget {
         changes: impl IntoIterator<Item = ItemChangedType>,
     ) {
         for change in changes {
+            if self.watched == Some(handle) {
+                self.watched_changes.push(change);
+            }
             self.events.push(PlotEvent::ItemChanged { handle, change });
+        }
+    }
+
+    /// Listen to `handle`'s changes (silx connecting `sigItemChanged`); the
+    /// queue of the previous item is dropped.
+    fn watch_item(&mut self, handle: Option<ItemHandle>) {
+        if self.watched != handle {
+            self.watched = handle;
+            self.watched_changes.clear();
+        }
+    }
+
+    /// The watched item's changes since the last call.
+    fn take_watched_changes(&mut self) -> Vec<ItemChangedType> {
+        mem::take(&mut self.watched_changes)
+    }
+
+    /// The colormap of the image `handle`.
+    fn image_colormap(&self, handle: ItemHandle) -> Option<&Colormap> {
+        match self.retained_data(handle)? {
+            RetainedItemData::Image { colormap, .. } => Some(colormap),
+            _ => None,
         }
     }
 
@@ -11566,9 +11597,11 @@ struct ProfileHost {
 
 impl ProfileHost {
     fn new(render_state: &RenderState, id: PlotId) -> Self {
+        let mut manager = ProfileManager::new();
+        manager.set_active_item_tracking(true);
         Self {
             render_state: render_state.clone(),
-            manager: ProfileManager::new(),
+            manager,
             windows: ProfileWindows::new(profile_window_plot_id(id)),
             roi: None,
             drag_start: None,
@@ -11590,11 +11623,27 @@ impl ProfileHost {
     fn follow_item(
         &mut self,
         key: Option<(ItemHandle, u64)>,
+        colormap: Option<&Colormap>,
         build: impl FnOnce() -> Option<ProfileItem>,
     ) {
-        if self.item_key != key {
+        if self.manager.is_active_item_tracking() && self.item_key != key {
+            self.manager.set_colormap(colormap);
             self.manager.set_item(build());
             self.item_key = key;
+        }
+    }
+
+    /// The item the manager profiles, for the plot to report its changes
+    /// (silx `setPlotItem` connecting `sigItemChanged`).
+    fn watched_item(&self) -> Option<ItemHandle> {
+        self.item_key.map(|(handle, _)| handle)
+    }
+
+    /// Apply the changes of the profiled item (silx `__itemChanged`): a
+    /// colormap change recolours the ROIs.
+    fn apply_item_changes(&mut self, changes: &[ItemChangedType], colormap: Option<&Colormap>) {
+        if changes.contains(&ItemChangedType::Colormap) {
+            self.manager.set_colormap(colormap);
         }
     }
 
@@ -11798,6 +11847,7 @@ impl ProfileTool {
         ui: &egui::Ui,
         plot_response: &PlotResponse,
         image: Option<(ItemHandle, u64)>,
+        colormap: Option<&Colormap>,
         build_image: impl FnOnce() -> Option<ImageItem>,
         labels: (&str, &str),
     ) {
@@ -11814,7 +11864,7 @@ impl ProfileTool {
                 },
             );
             self.host
-                .follow_item(image, || build_image().map(ProfileItem::Image));
+                .follow_item(image, colormap, || build_image().map(ProfileItem::Image));
             let Some(ProfileItem::Image(item)) = self.host.manager.item() else {
                 return;
             };
@@ -11841,7 +11891,7 @@ impl ProfileTool {
             }
         } else {
             self.host.drag_start = None;
-            self.host.follow_item(None, || None);
+            self.host.follow_item(None, None, || None);
         }
         self.host.show_windows(ui.ctx());
     }
@@ -12090,13 +12140,21 @@ impl Plot2D {
             .graph_y_label(YAxis::Left)
             .unwrap_or("Rows")
             .to_string();
+        let changes = self.inner.take_watched_changes();
+        let watched = self.profile.host.watched_item();
+        self.profile
+            .host
+            .apply_item_changes(&changes, watched.and_then(|h| self.inner.image_colormap(h)));
+        let active = self.inner.active_image_handle();
         self.profile.show(
             ui,
             response,
             image,
+            active.and_then(|h| self.inner.image_colormap(h)),
             || Self::active_profile_image(&self.inner),
             (&x_label, &y_label),
         );
+        self.inner.watch_item(self.profile.host.watched_item());
     }
 
     /// Whether the colormap dialog the toolbar's colormap button opens is shown

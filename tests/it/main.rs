@@ -81,6 +81,7 @@ mod plot_tools;
 mod point_marker_size_render;
 mod position_info_snap;
 mod profile_item_revision;
+mod profile_tracking;
 mod profile_windows;
 mod reset_zoom_defaults;
 mod roi_band_unbounded_render;

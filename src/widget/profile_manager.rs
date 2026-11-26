@@ -809,8 +809,9 @@ pub struct ProfileManager {
     limits: PlotLimits,
     single_profile: bool,
     stored: StoredParams,
-    colormap: Option<crate::core::colormap::ColormapName>,
+    cursor_color: Option<[u8; 4]>,
     color_from_cursor: bool,
+    tracking: bool,
 }
 
 impl Default for ProfileManager {
@@ -826,8 +827,9 @@ impl Default for ProfileManager {
             },
             single_profile: true,
             stored: StoredParams::default(),
-            colormap: None,
+            cursor_color: None,
             color_from_cursor: true,
+            tracking: false,
         }
     }
 }
@@ -894,14 +896,25 @@ impl ProfileManager {
     /// `colors.cursorColorForColormap`).
     /// With the cursor colour enabled, every existing ROI is recoloured (silx
     /// `_updateRoiColors`).
-    pub fn set_colormap(&mut self, colormap: Option<crate::core::colormap::ColormapName>) {
-        self.colormap = colormap;
+    pub fn set_colormap(&mut self, colormap: Option<&Colormap>) {
+        self.cursor_color = colormap.map(|c| c.cursor_color);
         if self.color_from_cursor {
             let color = self.default_color();
             for (_, entry) in &mut self.entries {
                 entry.color = color;
             }
         }
+    }
+
+    /// Whether the host points the manager at the active image or scatter
+    /// (silx `setActiveItemTracking`, off by default).
+    pub fn set_active_item_tracking(&mut self, tracking: bool) {
+        self.tracking = tracking;
+    }
+
+    /// silx `isActiveItemTracking`.
+    pub fn is_active_item_tracking(&self) -> bool {
+        self.tracking
     }
 
     /// Enable or disable colouring ROIs from the item's colormap cursor colour
@@ -915,7 +928,7 @@ impl ProfileManager {
         if !self.color_from_cursor {
             return PINK;
         }
-        self.colormap.map_or(PINK, |c| c.cursor_color())
+        self.cursor_color.unwrap_or(PINK)
     }
 
     /// Add a ROI (silx `__addProfile`): in single-profile mode this first
@@ -2240,14 +2253,14 @@ mod tests {
         let mut m = image_manager();
         let cross = m.add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
         assert_eq!(m.color(cross), Some([255, 192, 203, 255]));
-        m.set_colormap(Some(ColormapName::Viridis));
+        m.set_colormap(Some(&Colormap::new(ColormapName::Viridis, 0.0, 1.0)));
         let want = Some(ColormapName::Viridis.cursor_color());
         assert_eq!(m.color(cross), want);
         for line in m.children(cross) {
             assert_eq!(m.color(line), want);
         }
         m.set_default_color_from_cursor_color(false);
-        m.set_colormap(Some(ColormapName::Magma));
+        m.set_colormap(Some(&Colormap::new(ColormapName::Magma, 0.0, 1.0)));
         assert_eq!(m.color(cross), want);
     }
 
@@ -2370,7 +2383,7 @@ mod tests {
             ManagedGeometry::Position(29.0),
         );
         assert_eq!(m.color(a), Some([255, 192, 203, 255]));
-        m.set_colormap(Some(ColormapName::Magma));
+        m.set_colormap(Some(&Colormap::new(ColormapName::Magma, 0.0, 1.0)));
         let b = m.add_roi(
             ManagedKind::Roi(ImageHLine),
             ManagedGeometry::Position(29.0),
