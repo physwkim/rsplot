@@ -8626,6 +8626,55 @@ impl PlotWidget {
         self.update_image_spec(handle, spec)
     }
 
+    /// Block aggregation of a scalar image (silx
+    /// `ImageDataAggregated.getAggregationMode`) with its `(block_x, block_y)`
+    /// factors; `None` for any other item.
+    pub fn image_aggregation(&self, handle: ItemHandle) -> Option<(AggregationMode, (u32, u32))> {
+        match self.retained_data(handle)? {
+            RetainedItemData::Image {
+                aggregation,
+                aggregation_block,
+                ..
+            } => Some((*aggregation, *aggregation_block)),
+            _ => None,
+        }
+    }
+
+    /// Set a scalar image's block aggregation (silx `setAggregationMode`) and
+    /// re-upload it; every other display attribute is kept. `false` for an
+    /// unknown handle or an item that is not a scalar image.
+    pub fn set_image_aggregation(
+        &mut self,
+        handle: ItemHandle,
+        mode: AggregationMode,
+        block: (u32, u32),
+    ) -> bool {
+        let (data, width, height, cm, mut attrs) = match self.retained_data(handle) {
+            Some(
+                retained @ RetainedItemData::Image {
+                    data,
+                    width,
+                    height,
+                    colormap,
+                    ..
+                },
+            ) => (
+                data.clone(),
+                *width,
+                *height,
+                (**colormap).clone(),
+                retained.image_display_attrs().expect("image has attrs"),
+            ),
+            _ => return false,
+        };
+        attrs.aggregation = mode;
+        attrs.aggregation_block = (block.0.max(1), block.1.max(1));
+        let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
+        let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
+        attrs.apply(&mut spec);
+        self.update_image_spec(handle, spec)
+    }
+
     /// The active item's handle when it is a scalar image with retained data,
     /// else `None` (silx `getActiveImage()` restricted to images that carry an
     /// addressable alpha). Used by [`ActiveImageAlphaSlider`] to detect when the
