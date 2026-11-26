@@ -200,3 +200,44 @@ fn reset_false_keeps_the_view_when_the_new_stack_is_shown() {
     frame(&mut v, 0.2);
     assert_ne!(v.x_limits(), (1.0, 2.0));
 }
+
+#[test]
+fn set_stack_with_applies_perspective_calibrations_and_reset_in_one_load() {
+    use rsplot::{Calibration, StackPerspective, StackViewEvent};
+    let mut v = view();
+    let cal = [
+        Calibration::Linear {
+            constant: 1.0,
+            slope: 3.0,
+        },
+        Calibration::None,
+        Calibration::None,
+    ];
+    v.set_stack_with(
+        (3, 2),
+        vec![vec![0.0; 6], vec![1.0; 6]],
+        Colormap::viridis(0.0, 1.0),
+        Some(StackPerspective::Axis1),
+        true,
+        Some(cal),
+    )
+    .unwrap();
+    assert_eq!(v.perspective(), StackPerspective::Axis1);
+    assert_eq!(v.calibrations()[0], cal[0]);
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![StackViewEvent::StackChanged(12)]
+    );
+    // None keeps what is set.
+    v.set_stack_with(
+        (3, 2),
+        vec![vec![0.0; 6]],
+        Colormap::viridis(0.0, 1.0),
+        None,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(v.perspective(), StackPerspective::Axis1);
+    assert_eq!(v.calibrations()[0], cal[0]);
+}

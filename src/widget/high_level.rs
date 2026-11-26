@@ -15999,6 +15999,23 @@ impl StackView {
         frames: Vec<Vec<f32>>,
         colormap: Colormap,
     ) -> Result<(), PlotDataError> {
+        self.set_stack_with((width, height), frames, colormap, None, true, None)
+    }
+
+    /// [`set_stack`](Self::set_stack) with the other `silx StackView.setStack`
+    /// arguments, as [`set_volume_with`](Self::set_volume_with): `perspective`
+    /// (`None` keeps the current one; the frames are already sliced, so it only
+    /// sets the dimension the frames are taken to run along), `reset` and
+    /// `calibrations` (`None` keeps the current ones).
+    pub fn set_stack_with(
+        &mut self,
+        (width, height): (u32, u32),
+        frames: Vec<Vec<f32>>,
+        colormap: Colormap,
+        perspective: Option<StackPerspective>,
+        reset: bool,
+        calibrations: Option<[Calibration; 3]>,
+    ) -> Result<(), PlotDataError> {
         let expected = (width as usize).saturating_mul(height as usize);
         for frame in &frames {
             if frame.len() != expected {
@@ -16012,6 +16029,13 @@ impl StackView {
         self.height = height;
         self.frames = frames;
         self.colormap = colormap;
+        if let Some(perspective) = perspective {
+            self.perspective = perspective;
+        }
+        if let Some(calibrations) = calibrations {
+            self.calibrations = calibrations;
+        }
+        self.keep_view_on_add = !reset;
         self.goto_frame(0);
         self.mark_dirty();
         // Pre-sliced frames are not volume-browsable; leave perspective mode.
