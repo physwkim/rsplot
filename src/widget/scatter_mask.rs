@@ -16,8 +16,8 @@ use egui::Color32;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskHistory, MaskTool, PENCIL_PREVIEW_SEGMENTS, ThresholdMode, pencil_preview_circle,
-    pencil_steps,
+    MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
+    pencil_preview_circle, pencil_steps,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -54,14 +54,15 @@ impl Default for ThresholdState {
     fn default() -> Self {
         Self {
             mode: ThresholdMode::Below,
-            min: String::new(),
-            max: String::new(),
+            // FloatEdit(value=0): the fields start as "0", not empty.
+            min: "0".into(),
+            max: "0".into(),
         }
     }
 }
 
 /// Decode a mask file (silx `ScatterMaskToolsWidget.load`): `.npy` is a 1D
-/// `uint8` array, csv/txt is `numpy.loadtxt` cast to `uint8`.
+/// numeric array cast to `uint8`, csv/txt is `numpy.loadtxt` cast to `uint8`.
 pub fn decode_scatter_mask(bytes: &[u8], format: ScatterMaskFormat) -> Result<Vec<u8>, String> {
     match format {
         ScatterMaskFormat::Npy => {
@@ -73,13 +74,51 @@ pub fn decode_scatter_mask(bytes: &[u8], format: ScatterMaskFormat) -> Result<Ve
                 .get(10..10 + hl)
                 .and_then(|h| std::str::from_utf8(h).ok())
                 .ok_or("truncated numpy header")?;
-            if !(header.contains("'|u1'") || header.contains("'<u1'") || header.contains("'u1'")) {
-                return Err("mask must be uint8".into());
-            }
             if header.contains("'fortran_order': True") {
                 return Err("Fortran order is not supported".into());
             }
-            Ok(bytes[10 + hl..].to_vec())
+            let descr = header
+                .split("'descr':")
+                .nth(1)
+                .and_then(|r| r.split('\'').nth(1))
+                .ok_or("missing numpy dtype")?;
+            let shape = header
+                .split("'shape':")
+                .nth(1)
+                .and_then(|r| r.split(')').next())
+                .ok_or("missing numpy shape")?;
+            // 1D only: "(N,)" holds exactly one comma-separated dimension.
+            if shape.split(',').filter(|d| !d.trim().is_empty()).count() != 1 {
+                return Err("mask must be a 1D array".into());
+            }
+            let big = descr.starts_with('>');
+            let body = &bytes[10 + hl..];
+            // numpy `asarray(mask, dtype=uint8)`: integers wrap, floats cast.
+            fn conv<const N: usize>(body: &[u8], big: bool, f: impl Fn([u8; N]) -> u8) -> Vec<u8> {
+                body.as_chunks::<N>()
+                    .0
+                    .iter()
+                    .map(|c| {
+                        let mut a = *c;
+                        if big {
+                            a.reverse();
+                        }
+                        f(a)
+                    })
+                    .collect()
+            }
+            Ok(match &descr[1..] {
+                "u1" | "i1" | "b1" => body.to_vec(),
+                "u2" => conv(body, big, |a| u16::from_le_bytes(a) as u8),
+                "i2" => conv(body, big, |a| i16::from_le_bytes(a) as u8),
+                "u4" => conv(body, big, |a| u32::from_le_bytes(a) as u8),
+                "i4" => conv(body, big, |a| i32::from_le_bytes(a) as u8),
+                "u8" => conv(body, big, |a| u64::from_le_bytes(a) as u8),
+                "i8" => conv(body, big, |a| i64::from_le_bytes(a) as u8),
+                "f4" => conv(body, big, |a| f32::from_le_bytes(a) as i64 as u8),
+                "f8" => conv(body, big, |a| f64::from_le_bytes(a) as i64 as u8),
+                other => return Err(format!("unsupported numpy dtype '{other}'")),
+            })
         }
         ScatterMaskFormat::Csv | ScatterMaskFormat::Txt => std::str::from_utf8(bytes)
             .map_err(|e| e.to_string())?
@@ -130,6 +169,9 @@ pub struct ScatterMaskWidget {
     stroke_do_mask: Option<bool>,
     /// Last load/save failure, shown under the toolbar (silx `QMessageBox`).
     status: Option<String>,
+    /// Pending `sigMaskChanged` / `sigMaskSaved` / `sigMaskLoaded`.
+    events: Vec<MaskEvent>,
+    multiple_masks: MultipleMasks,
 }
 
 /// `numpy.savetxt`'s default `%.18e` for a mask value (exponent signed and at
@@ -174,7 +216,36 @@ impl ScatterMaskWidget {
             shape_draw: None,
             stroke_do_mask: None,
             status: None,
+            events: Vec::new(),
+            multiple_masks: MultipleMasks::Exclusive,
         }
+    }
+
+    /// Take the pending [`MaskEvent`]s, oldest first (silx `sigMaskChanged`,
+    /// `sigMaskSaved`, `sigMaskLoaded`).
+    pub fn drain_events(&mut self) -> Vec<MaskEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The directory the load/save dialogs start in.
+    pub fn mask_file_directory(&self) -> Option<&std::path::Path> {
+        self.mask_file_dir.as_deref()
+    }
+
+    /// Set that directory (silx `setMaskFileDirectory`).
+    pub fn set_mask_file_directory(&mut self, dir: Option<std::path::PathBuf>) {
+        self.mask_file_dir = dir;
+    }
+
+    /// The current multiple-mask mode (silx `multipleMasks`).
+    pub fn multiple_masks(&self) -> MultipleMasks {
+        self.multiple_masks
+    }
+
+    /// Set the multiple-mask mode (silx `setMultipleMasks`): `Single` hides
+    /// the level slider and Clear All, `Exclusive` shows them.
+    pub fn set_multiple_masks(&mut self, mode: MultipleMasks) {
+        self.multiple_masks = mode;
     }
 
     /// Number of points covered by the mask.
@@ -189,10 +260,15 @@ impl ScatterMaskWidget {
 
     /// Reset the mask to `npoints` points and clear it.
     ///
-    /// Mirrors silx `reset(shape)`: a length change resets the undo history.
+    /// Mirrors silx `reset(shape)`: only a length change resets the undo
+    /// history; a same-length reset leaves it for the caller's `commit`.
     pub fn reset_len(&mut self, npoints: usize) {
+        let changed = npoints != self.mask.len();
         self.mask = vec![0u8; npoints];
-        self.history.reset(&self.mask);
+        if changed {
+            self.history.reset(&self.mask);
+        }
+        self.events.push(MaskEvent::Changed);
     }
 
     // --- Whole-mask operations (silx BaseMask) ---
@@ -207,6 +283,7 @@ impl ScatterMaskWidget {
                 *cell = 0;
             }
         }
+        self.events.push(MaskEvent::Changed);
     }
 
     /// Clear every mask level (reset the whole mask to `0`).
@@ -214,6 +291,7 @@ impl ScatterMaskWidget {
     /// Mirrors silx `resetSelectionMask`.
     pub fn clear_all(&mut self) {
         self.mask.fill(0);
+        self.events.push(MaskEvent::Changed);
     }
 
     /// Invert the current mask level over all points.
@@ -230,6 +308,7 @@ impl ScatterMaskWidget {
                 *cell = 0;
             }
         }
+        self.events.push(MaskEvent::Changed);
     }
 
     /// Feed one pencil sample at data position `(x, y)` (silx `_plotDrawEvent`
@@ -298,11 +377,14 @@ impl ScatterMaskWidget {
 
     /// Write the mask to `path` in `format`.
     pub fn save(
-        &self,
+        &mut self,
         path: impl AsRef<std::path::Path>,
         format: ScatterMaskFormat,
     ) -> std::io::Result<()> {
-        std::fs::write(path, self.encode(format))
+        std::fs::write(path.as_ref(), self.encode(format))?;
+        self.events
+            .push(MaskEvent::Saved(path.as_ref().to_path_buf()));
+        Ok(())
     }
 
     // --- Panel (silx ScatterMaskToolsWidget controls) ---
@@ -320,13 +402,15 @@ impl ScatterMaskWidget {
             Some(m) if m.len() == npoints || npoints == 0 => self.mask = m.to_vec(),
             Some(_) => return Err("Mask does not have the same shape as the data".into()),
         }
+        self.events.push(MaskEvent::Changed);
         self.commit();
         Ok(self.mask.len())
     }
 
-    /// Overlay transparency (silx `transparencySlider`), clamped to `[0, 1]`.
+    /// Overlay transparency (silx `transparencySlider`, 3..10 over a maximum
+    /// of 10), clamped to `[0.3, 1.0]`.
     pub fn set_transparency(&mut self, alpha: f32) {
-        self.alpha = alpha.clamp(0.0, 1.0);
+        self.alpha = alpha.clamp(0.3, 1.0);
     }
 
     /// Adapt the overlay colour to the scatter's colormap (silx
@@ -353,6 +437,15 @@ impl ScatterMaskWidget {
         }
     }
 
+    /// The per-level overlay colours as RGB floats in `[0, 1]` (silx
+    /// `getMaskColors`): 256 entries, black where no colour was set.
+    pub fn mask_colors(&self) -> Vec<[f32; 3]> {
+        self.overrides
+            .iter()
+            .map(|o| o.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0)))
+            .collect()
+    }
+
     /// The colour of the current level (override, else the base colour).
     pub fn current_mask_color(&self) -> Color32 {
         match self.overrides[self.level as usize] {
@@ -376,6 +469,26 @@ impl ScatterMaskWidget {
     pub fn load_threshold_range(&mut self, range: (f32, f32)) {
         self.threshold.min = range.0.to_string();
         self.threshold.max = range.1.to_string();
+    }
+
+    /// The selected threshold mode (silx `thresholdActionGroup`).
+    pub fn threshold_mode(&self) -> ThresholdMode {
+        self.threshold.mode
+    }
+
+    /// Select the threshold mode (silx `_thresholdActionGroupTriggered`).
+    pub fn set_threshold_mode(&mut self, mode: ThresholdMode) {
+        self.threshold.mode = mode;
+    }
+
+    /// Text of the apply button for the selected mode (silx
+    /// `applyMaskBtn.setText` in `_thresholdActionGroupTriggered`).
+    pub fn apply_threshold_label(&self) -> &'static str {
+        match self.threshold.mode {
+            ThresholdMode::Below => "Mask below",
+            ThresholdMode::Between => "Mask between",
+            ThresholdMode::Above => "Mask above",
+        }
     }
 
     /// "Apply mask" (silx `_maskBtnClicked`): Below needs Min, Above needs
@@ -458,7 +571,9 @@ impl ScatterMaskWidget {
         };
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let mask = decode_scatter_mask(&bytes, format)?;
-        self.set_selection_mask(Some(&mask), npoints).map(|_| ())
+        self.set_selection_mask(Some(&mask), npoints)?;
+        self.events.push(MaskEvent::Loaded(path.to_path_buf()));
+        Ok(())
     }
 
     /// The panel and, with the plot response, the on-plot drawing — the one
@@ -524,7 +639,9 @@ impl ScatterMaskWidget {
                 ui.selectable_value(&mut self.mask_state, false, "Unmask")
                     .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
                 ui.end_row();
-                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+                if self.multiple_masks == MultipleMasks::Exclusive {
+                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+                }
                 let mut c = self.current_mask_color();
                 if ui
                     .color_edit_button_srgba(&mut c)
@@ -540,7 +657,7 @@ impl ScatterMaskWidget {
                 ui.end_row();
                 let mut alpha = self.alpha;
                 if ui
-                    .add(egui::Slider::new(&mut alpha, 0.0..=1.0).text("Transparency"))
+                    .add(egui::Slider::new(&mut alpha, 0.3..=1.0).text("Transparency"))
                     .changed()
                 {
                     self.set_transparency(alpha);
@@ -577,7 +694,9 @@ impl ScatterMaskWidget {
                     self.clear();
                     self.commit();
                 }
-                if ui.button("Clear All").clicked() {
+                if self.multiple_masks == MultipleMasks::Exclusive
+                    && ui.button("Clear All").clicked()
+                {
                     self.clear_all();
                     self.commit();
                 }
@@ -625,13 +744,18 @@ impl ScatterMaskWidget {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Min:");
-                ui.text_edit_singleline(&mut self.threshold.min);
-                ui.label("Max:");
-                ui.text_edit_singleline(&mut self.threshold.max);
+                let mode = self.threshold.mode;
+                if mode != ThresholdMode::Above {
+                    ui.label("Min:");
+                    ui.text_edit_singleline(&mut self.threshold.min);
+                }
+                if mode != ThresholdMode::Below {
+                    ui.label("Max:");
+                    ui.text_edit_singleline(&mut self.threshold.max);
+                }
             });
             ui.horizontal(|ui| {
-                if ui.button("Apply mask").clicked() {
+                if ui.button(self.apply_threshold_label()).clicked() {
                     self.apply_threshold(points.values);
                 }
                 if ui
@@ -826,6 +950,7 @@ impl ScatterMaskWidget {
     pub fn undo(&mut self) -> bool {
         if let Some(snapshot) = self.history.undo() {
             self.mask = snapshot;
+            self.events.push(MaskEvent::Changed);
             true
         } else {
             false
@@ -839,6 +964,7 @@ impl ScatterMaskWidget {
     pub fn redo(&mut self) -> bool {
         if let Some(snapshot) = self.history.redo() {
             self.mask = snapshot;
+            self.events.push(MaskEvent::Changed);
             true
         } else {
             false
@@ -871,6 +997,7 @@ impl ScatterMaskWidget {
     /// points already at `level` and in `indices` are cleared. Indices outside
     /// the buffer are ignored.
     pub fn update_points(&mut self, level: u8, indices: &[usize], mask: bool) {
+        self.events.push(MaskEvent::Changed);
         for &idx in indices {
             if idx < self.mask.len() {
                 if mask {
@@ -890,6 +1017,7 @@ impl ScatterMaskWidget {
     /// otherwise only points already at `level` and stencil-true are cleared.
     /// `stencil` must be the same length as the mask.
     pub fn update_stencil(&mut self, level: u8, stencil: &[bool], mask: bool) {
+        self.events.push(MaskEvent::Changed);
         for (idx, &selected) in stencil.iter().enumerate() {
             if selected && idx < self.mask.len() {
                 if mask {
@@ -1495,11 +1623,105 @@ mod tests {
     }
 
     #[test]
+    fn resetting_the_selection_mask_is_undoable() {
+        // silx BaseMask.reset only calls resetHistory when the shape changed;
+        // resetSelectionMask then commits, so the reset is one undo step.
+        let mut m = ScatterMaskWidget::new(3);
+        m.update_points(1, &[0, 2], true);
+        m.commit();
+        assert_eq!(m.set_selection_mask(None, 3), Ok(3));
+        assert_eq!(m.mask, [0, 0, 0]);
+        assert!(m.can_undo());
+        assert!(m.undo());
+        assert_eq!(m.mask, [1, 0, 1]);
+    }
+
+    #[test]
+    fn transparency_stays_within_the_silx_slider_range() {
+        // transparencySlider spans 3..10 over maximum 10: alpha 0.3..=1.0.
+        let mut m = ScatterMaskWidget::new(0);
+        m.level = 2;
+        m.set_transparency(0.0);
+        let lut = m.overlay_lut();
+        assert_eq!(lut[2][3], 76); // 0.3 * 256 truncated
+        assert_eq!(lut[3][3], 38); // 0.15 * 256 truncated
+        m.set_transparency(7.0);
+        assert_eq!(m.overlay_lut()[2][3], 255);
+    }
+
+    fn npy(descr: &str, shape: &str, body: &[u8]) -> Vec<u8> {
+        // numpy format 1.0: magic, version, u16 header length, padded header.
+        let mut h = format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
+        while (10 + h.len() + 1) % 64 != 0 {
+            h.push(' ');
+        }
+        h.push('\n');
+        let mut out = b"\x93NUMPY\x01\x00".to_vec();
+        out.extend((h.len() as u16).to_le_bytes());
+        out.extend(h.as_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn load_converts_any_numeric_npy_dtype_like_asarray_uint8() {
+        // silx setSelectionMask: numpy.asarray(mask, dtype=numpy.uint8).
+        let f8: Vec<u8> = [0.0f64, 1.0, 2.0, 255.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let got = decode_scatter_mask(&npy("<f8", "(4,)", &f8), ScatterMaskFormat::Npy);
+        assert_eq!(got, Ok(vec![0, 1, 2, 255]));
+        let i4: Vec<u8> = [3i32, 0, 7].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let got = decode_scatter_mask(&npy("<i4", "(3,)", &i4), ScatterMaskFormat::Npy);
+        assert_eq!(got, Ok(vec![3, 0, 7]));
+    }
+
+    #[test]
+    fn load_rejects_a_two_dimensional_npy() {
+        // A (2, 2) mask never equals the 1D scatter shape (ValueError).
+        let got = decode_scatter_mask(&npy("|u1", "(2, 2)", &[0, 1, 1, 0]), ScatterMaskFormat::Npy);
+        assert!(got.is_err());
+    }
+
+    #[test]
+    fn mask_events_report_changes_saves_and_loads() {
+        let mut m = ScatterMaskWidget::new(2);
+        assert!(m.drain_events().is_empty());
+        m.update_points(1, &[1], true);
+        assert_eq!(m.drain_events(), vec![MaskEvent::Changed]);
+        assert!(m.drain_events().is_empty());
+        let mut path = std::env::temp_dir();
+        path.push(format!("rsplot_scatter_events_{}.npy", std::process::id()));
+        m.save(&path, ScatterMaskFormat::Npy).unwrap();
+        assert_eq!(m.drain_events(), vec![MaskEvent::Saved(path.clone())]);
+        m.load(&path, 2).unwrap();
+        let events = m.drain_events();
+        std::fs::remove_file(&path).ok();
+        assert!(events.contains(&MaskEvent::Loaded(path)));
+        assert!(events.contains(&MaskEvent::Changed));
+        m.undo();
+        assert_eq!(m.drain_events(), vec![MaskEvent::Changed]);
+    }
+
+    #[test]
+    fn mask_file_directory_and_multiple_masks_round_trip() {
+        let mut m = ScatterMaskWidget::new(0);
+        assert_eq!(m.mask_file_directory(), None);
+        m.set_mask_file_directory(Some("/data".into()));
+        assert_eq!(m.mask_file_directory(), Some(std::path::Path::new("/data")));
+        assert_eq!(m.multiple_masks(), MultipleMasks::Exclusive);
+        m.set_multiple_masks(MultipleMasks::Single);
+        assert_eq!(m.multiple_masks(), MultipleMasks::Single);
+    }
+
+    #[test]
     fn threshold_apply_follows_the_silx_empty_field_rules() {
         let values = [1.0_f32, 2.0, 3.0, 4.0];
         let mut m = ScatterMaskWidget::new(4);
         // Below needs Min; empty text -> nothing.
         m.threshold.mode = ThresholdMode::Below;
+        m.threshold.min.clear();
         m.threshold.max = "3".into();
         assert!(!m.apply_threshold(&values));
         m.threshold.min = "3".into();
@@ -1515,10 +1737,41 @@ mod tests {
         let mut m = ScatterMaskWidget::new(4);
         m.threshold.mode = ThresholdMode::Between;
         m.threshold.min = "2".into();
+        m.threshold.max.clear();
         assert!(!m.apply_threshold(&values));
         m.threshold.max = "3".into();
         assert!(m.apply_threshold(&values));
         assert_eq!(m.mask, vec![0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn threshold_fields_start_at_zero_like_float_edit() {
+        // silx minLineEdit / maxLineEdit are FloatEdit(value=0): Apply mask on
+        // a fresh widget masks the values below 0.
+        let mut m = ScatterMaskWidget::new(3);
+        assert!(m.apply_threshold(&[-1.0, 0.0, 1.0]));
+        assert_eq!(m.mask, vec![1, 0, 0]);
+    }
+
+    #[test]
+    fn mask_colors_report_the_set_levels() {
+        let mut m = ScatterMaskWidget::new(0);
+        assert_eq!(m.mask_colors().len(), 256);
+        assert_eq!(m.mask_colors()[2], [0.0, 0.0, 0.0]);
+        m.set_mask_colors([255, 0, 51], Some(2));
+        assert_eq!(m.mask_colors()[2], [1.0, 0.0, 0.2]);
+        assert_eq!(m.mask_colors()[3], [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn apply_button_text_follows_the_threshold_mode() {
+        let mut m = ScatterMaskWidget::new(0);
+        assert_eq!(m.threshold_mode(), ThresholdMode::Below);
+        assert_eq!(m.apply_threshold_label(), "Mask below");
+        m.set_threshold_mode(ThresholdMode::Between);
+        assert_eq!(m.apply_threshold_label(), "Mask between");
+        m.set_threshold_mode(ThresholdMode::Above);
+        assert_eq!(m.apply_threshold_label(), "Mask above");
     }
 
     #[test]
