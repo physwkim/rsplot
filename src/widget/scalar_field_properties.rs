@@ -67,6 +67,18 @@ fn set_range_bound(cm: &mut Colormap, value: f64, lower: bool) {
     cm.set_vrange(lo, hi);
 }
 
+/// `color` at full opacity (silx `IsoSurfaceColorItem.getEditor`: `setAlpha(255)`).
+fn opaque(color: Color32) -> Color32 {
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
+    Color32::from_rgb(r, g, b)
+}
+
+/// `picked`'s hue with `old`'s alpha (silx `__editorChanged`).
+fn with_alpha_of(picked: Color32, old: Color32) -> Color32 {
+    let [r, g, b, _] = picked.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(r, g, b, old.to_srgba_unmultiplied()[3])
+}
+
 /// Stateful properties panel for a [`ScalarFieldView`]. Construct with
 /// [`ScalarFieldProperties::new`], then call [`ui`](ScalarFieldProperties::ui)
 /// each frame with the view to control.
@@ -291,9 +303,17 @@ impl ScalarFieldProperties {
                 if *auto_level {
                     ui.label("auto");
                 }
-                let mut col = *color;
-                if ui.color_edit_button_srgba(&mut col).changed() {
-                    color_edits.push((i, col));
+                // silx `IsoSurfaceColorItem`: the editor is opaque, the alpha
+                // belongs to the Opacity slider.
+                let mut col = opaque(*color);
+                if egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut col,
+                    egui::color_picker::Alpha::Opaque,
+                )
+                .changed()
+                {
+                    color_edits.push((i, with_alpha_of(col, *color)));
                 }
                 // silx IsoSurfaceAlphaItem: a 0-255 slider on the colour's alpha.
                 let [r, g, b, a] = color.to_srgba_unmultiplied();
@@ -453,6 +473,18 @@ mod tests {
             .clone();
         let gray = crate::core::colormap::Colormap::new(ColormapName::Gray, 0.0, 1.0).lut;
         assert_eq!(view_default, gray);
+    }
+
+    #[test]
+    fn a_colour_pick_keeps_the_isosurface_alpha() {
+        let old = Color32::from_rgba_unmultiplied(0, 0, 255, 100);
+        let picked = with_alpha_of(opaque(old), old);
+        assert_eq!(picked, old);
+        let green = Color32::from_rgb(0, 255, 0);
+        assert_eq!(
+            with_alpha_of(green, old).to_srgba_unmultiplied(),
+            [0, 255, 0, 100]
+        );
     }
 
     #[test]
