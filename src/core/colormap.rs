@@ -1100,6 +1100,23 @@ impl Colormap {
         }
     }
 
+    /// Colour every value of `data` (silx `Colormap.applyToData`). Bounds the
+    /// colormap leaves open are autoscaled from `reference`, or from `data`
+    /// when there is none. Like silx's CPU `cmap`, a value the normalization
+    /// maps to NaN (negative under Log / Sqrt) takes the NaN colour.
+    pub fn apply_to_data(&self, data: &[f64], reference: Option<&[f64]>) -> Vec<[u8; 4]> {
+        let resolved = self.resolve(reference.unwrap_or(data));
+        data.iter()
+            .map(|&v| {
+                if resolved.normalization.transform(v).is_nan() {
+                    resolved.nan_color
+                } else {
+                    resolved.color_at(v)
+                }
+            })
+            .collect()
+    }
+
     /// The autoscale range over `data` under this colormap's own mode,
     /// normalization and percentiles (silx `_computeAutoscaleRange`).
     pub fn range_for(&self, data: &[f64]) -> (f64, f64) {
@@ -2831,6 +2848,50 @@ mod tests {
         assert!(!Normalization::Sqrt.is_valid_autoscale_value(-0.5));
         assert!(Normalization::Arcsinh.is_valid_autoscale_value(-0.5));
         assert!(Normalization::Linear.is_valid_autoscale_value(-0.5));
+    }
+
+    /// Values from silx `Colormap.applyToData` (viridis linear; gray log with
+    /// and without a reference).
+    #[test]
+    fn apply_to_data_matches_silx() {
+        let d = [-3.0, 0.5, 1.0, 2.0, 4.0, f64::NAN, 9.0, 100.0];
+        let reference = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let got = Colormap::autoscale(ColormapName::Viridis).apply_to_data(&d, Some(&reference));
+        let want = [
+            [68, 1, 84, 255],
+            [72, 36, 117, 255],
+            [65, 67, 135, 255],
+            [41, 120, 142, 255],
+            [122, 210, 81, 255],
+            [255, 255, 255, 0],
+            [254, 231, 36, 255],
+            [254, 231, 36, 255],
+        ];
+        assert_eq!(got, want);
+        let log = Colormap::autoscale(ColormapName::Gray).with_normalization(Normalization::Log);
+        let g = |x: u8| [x, x, x, 255];
+        let want = vec![
+            [255, 255, 255, 0],
+            g(0),
+            g(0),
+            g(110),
+            g(220),
+            [255, 255, 255, 0],
+            g(255),
+            g(255),
+        ];
+        assert_eq!(log.apply_to_data(&d, Some(&reference)), want);
+        let want = vec![
+            [255, 255, 255, 0],
+            g(0),
+            g(33),
+            g(66),
+            g(100),
+            [255, 255, 255, 0],
+            g(139),
+            g(255),
+        ];
+        assert_eq!(log.apply_to_data(&d, None), want);
     }
 
     #[test]
