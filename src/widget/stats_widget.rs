@@ -246,6 +246,9 @@ pub struct StatsWidget {
     active: Vec<String>,
     /// The row (by legend) the user clicked or [`Self::set_selected`] set.
     selected: Option<String>,
+    /// Mode set by [`Self::set_update_mode`] not yet read through
+    /// [`Self::take_update_mode_change`] (silx `sigUpdateModeChanged`).
+    update_mode_changed: Option<UpdateMode>,
     /// A click not yet read through [`Self::take_selection_change`].
     selection_changed: bool,
 }
@@ -268,6 +271,7 @@ impl StatsWidget {
             active: Vec::new(),
             selected: None,
             selection_changed: false,
+            update_mode_changed: None,
         }
     }
 
@@ -390,7 +394,16 @@ impl StatsWidget {
 
     /// Set the update mode (silx `setUpdateMode`).
     pub fn set_update_mode(&mut self, mode: UpdateMode) {
-        self.update_mode = mode;
+        if mode != self.update_mode {
+            self.update_mode = mode;
+            self.update_mode_changed = Some(mode);
+        }
+    }
+
+    /// The new mode if [`Self::set_update_mode`] changed it since the last
+    /// call (silx `sigUpdateModeChanged`).
+    pub fn take_update_mode_change(&mut self) -> Option<UpdateMode> {
+        self.update_mode_changed.take()
     }
 
     /// Whether statistics are restricted to the visible data range.
@@ -534,11 +547,11 @@ impl StatsWidget {
         ui.horizontal(|ui| {
             let mut auto = self.update_mode == UpdateMode::Auto;
             if ui.checkbox(&mut auto, "Auto update").changed() {
-                self.update_mode = if auto {
+                self.set_update_mode(if auto {
                     UpdateMode::Auto
                 } else {
                     UpdateMode::Manual
-                };
+                });
             }
             let mut on_visible = self.on_visible_data;
             if ui.checkbox(&mut on_visible, "Visible data only").changed() {
@@ -1144,6 +1157,20 @@ mod tests {
         w.sort_by_column(Some((0, true)));
         w.recompute(&inputs, None);
         assert_eq!(legends(&w), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn update_mode_change_is_reported_once_and_only_on_change() {
+        // `setUpdateMode` emits `sigUpdateModeChanged` only when the mode
+        // differs (StatsWidget.py:535-538, 974-975).
+        let mut w = StatsWidget::new();
+        w.set_update_mode(UpdateMode::Auto);
+        assert_eq!(w.take_update_mode_change(), None);
+        w.set_update_mode(UpdateMode::Manual);
+        assert_eq!(w.take_update_mode_change(), Some(UpdateMode::Manual));
+        assert_eq!(w.take_update_mode_change(), None);
+        w.set_update_mode(UpdateMode::Manual);
+        assert_eq!(w.take_update_mode_change(), None);
     }
 
     #[test]
