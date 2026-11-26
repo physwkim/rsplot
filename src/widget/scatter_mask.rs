@@ -471,6 +471,26 @@ impl ScatterMaskWidget {
         self.threshold.max = range.1.to_string();
     }
 
+    /// The selected threshold mode (silx `thresholdActionGroup`).
+    pub fn threshold_mode(&self) -> ThresholdMode {
+        self.threshold.mode
+    }
+
+    /// Select the threshold mode (silx `_thresholdActionGroupTriggered`).
+    pub fn set_threshold_mode(&mut self, mode: ThresholdMode) {
+        self.threshold.mode = mode;
+    }
+
+    /// Text of the apply button for the selected mode (silx
+    /// `applyMaskBtn.setText` in `_thresholdActionGroupTriggered`).
+    pub fn apply_threshold_label(&self) -> &'static str {
+        match self.threshold.mode {
+            ThresholdMode::Below => "Mask below",
+            ThresholdMode::Between => "Mask between",
+            ThresholdMode::Above => "Mask above",
+        }
+    }
+
     /// "Apply mask" (silx `_maskBtnClicked`): Below needs Min, Above needs
     /// Max, Between both; an empty field does nothing. Returns whether the
     /// mask was updated (and committed).
@@ -724,13 +744,18 @@ impl ScatterMaskWidget {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Min:");
-                ui.text_edit_singleline(&mut self.threshold.min);
-                ui.label("Max:");
-                ui.text_edit_singleline(&mut self.threshold.max);
+                let mode = self.threshold.mode;
+                if mode != ThresholdMode::Above {
+                    ui.label("Min:");
+                    ui.text_edit_singleline(&mut self.threshold.min);
+                }
+                if mode != ThresholdMode::Below {
+                    ui.label("Max:");
+                    ui.text_edit_singleline(&mut self.threshold.max);
+                }
             });
             ui.horizontal(|ui| {
-                if ui.button("Apply mask").clicked() {
+                if ui.button(self.apply_threshold_label()).clicked() {
                     self.apply_threshold(points.values);
                 }
                 if ui
@@ -1736,6 +1761,17 @@ mod tests {
         m.set_mask_colors([255, 0, 51], Some(2));
         assert_eq!(m.mask_colors()[2], [1.0, 0.0, 0.2]);
         assert_eq!(m.mask_colors()[3], [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn apply_button_text_follows_the_threshold_mode() {
+        let mut m = ScatterMaskWidget::new(0);
+        assert_eq!(m.threshold_mode(), ThresholdMode::Below);
+        assert_eq!(m.apply_threshold_label(), "Mask below");
+        m.set_threshold_mode(ThresholdMode::Between);
+        assert_eq!(m.apply_threshold_label(), "Mask between");
+        m.set_threshold_mode(ThresholdMode::Above);
+        assert_eq!(m.apply_threshold_label(), "Mask above");
     }
 
     #[test]
