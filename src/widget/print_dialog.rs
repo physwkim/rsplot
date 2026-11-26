@@ -11,7 +11,122 @@
 //! [`PlotWidget`](crate::PlotWidget) performs the print / save (the same
 //! single-owner pattern as the plot context menu and the colorbar drag).
 
-use egui::vec2;
+use egui::{Rect, pos2, vec2};
+
+/// Units of a [`PrintGeometry`] (silx `units`: "page", "inch"/"inches",
+/// "cm"/"centimeters"; anything else is page units).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PrintUnits {
+    /// Fractions of the printable page (silx default).
+    #[default]
+    Page,
+    /// Inches, converted through the printer dpi.
+    Inch,
+    /// Centimeters, converted through the printer dpi.
+    Cm,
+}
+
+/// Where and how large the plot lands on the page (silx
+/// `PrintPreviewToolButton._printGeometry`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrintGeometry {
+    /// Left offset, in [`Self::units`].
+    pub x_offset: f32,
+    /// Top offset, in [`Self::units`].
+    pub y_offset: f32,
+    /// Requested width; `None` (or 0) takes all the room left of the offset.
+    pub width: Option<f32>,
+    /// Requested height; `None` (or 0) takes all the room below the offset.
+    pub height: Option<f32>,
+    /// Unit of the four values above.
+    pub units: PrintUnits,
+    /// Keep the plot's aspect ratio instead of filling the requested box.
+    pub keep_aspect_ratio: bool,
+}
+
+impl Default for PrintGeometry {
+    /// silx's initial `_printGeometry`: offsets 0.1, size 0.9, page units,
+    /// aspect ratio kept.
+    fn default() -> Self {
+        Self {
+            x_offset: 0.1,
+            y_offset: 0.1,
+            width: Some(0.9),
+            height: Some(0.9),
+            units: PrintUnits::Page,
+            keep_aspect_ratio: true,
+        }
+    }
+}
+
+/// The page rectangle (dots) the plot is drawn into (silx
+/// `PrintPreviewToolButton._getViewBox`). `dpi` is the printer's logical
+/// (x, y) dpi, `page` its printable (width, height) in dots and `aspect` the
+/// plot's height / width. Errs, with silx's message, when the requested size
+/// does not fit after the offset (0.1 dot tolerance).
+pub fn print_view_box(
+    geometry: &PrintGeometry,
+    dpi: (f32, f32),
+    page: (f32, f32),
+    aspect: f32,
+) -> Result<Rect, String> {
+    let (dpix, dpiy) = dpi;
+    let (page_w, page_h) = page;
+    let (x_offset, y_offset, width, height) = match geometry.units {
+        PrintUnits::Inch => (
+            geometry.x_offset * dpix,
+            geometry.y_offset * dpiy,
+            geometry.width.map(|w| w * dpix),
+            geometry.height.map(|h| h * dpiy),
+        ),
+        PrintUnits::Cm => (
+            geometry.x_offset / 2.54 * dpix,
+            geometry.y_offset / 2.54 * dpiy,
+            geometry.width.map(|w| w / 2.54 * dpix),
+            geometry.height.map(|h| h / 2.54 * dpiy),
+        ),
+        PrintUnits::Page => (
+            page_w * geometry.x_offset,
+            page_h * geometry.y_offset,
+            geometry.width.map(|w| page_w * w),
+            geometry.height.map(|h| page_h * h),
+        ),
+    };
+    let avail_w = page_w - x_offset;
+    let avail_h = page_h - y_offset;
+    if let Some(w) = width
+        && avail_w + 0.1 < w
+    {
+        return Err(format!(
+            "Available width  {avail_w:.6} is less than requested width {w:.6}"
+        ));
+    }
+    if let Some(h) = height
+        && avail_h + 0.1 < h
+    {
+        return Err(format!(
+            "Available height  {avail_h:.6} is less than requested height {h:.6}"
+        ));
+    }
+    // Python `width or available`: a zero size counts as unset.
+    let width = width.filter(|&w| w != 0.0).unwrap_or(avail_w);
+    let height = height.filter(|&h| h != 0.0).unwrap_or(avail_h);
+    let (body_w, body_h) = if geometry.keep_aspect_ratio {
+        let body_w = width;
+        let body_h = body_w * aspect;
+        if body_h > avail_h {
+            (avail_h / aspect, avail_h)
+        } else {
+            (body_w, body_h)
+        }
+    } else {
+        (width, height)
+    };
+    Ok(Rect::from_min_size(
+        pos2(x_offset, y_offset),
+        vec2(body_w, body_h),
+    ))
+}
 
 /// What the user chose in the print dialog this frame. The owner acts on it;
 /// the dialog never prints or saves itself.
@@ -166,6 +281,94 @@ impl PrintDialog {
 mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
+
+    fn vb(g: PrintGeometry, page: (f32, f32), aspect: f32) -> Result<Rect, String> {
+        print_view_box(&g, (100.0, 100.0), page, aspect)
+    }
+
+    #[test]
+    fn view_box_default_geometry_keeps_the_plot_aspect() {
+        // page 800x1000: offsets (80, 100), room 720x900; plot h/w = 0.5.
+        let r = vb(PrintGeometry::default(), (800.0, 1000.0), 0.5).unwrap();
+        assert_eq!(
+            r,
+            Rect::from_min_size(pos2(80.0, 100.0), vec2(720.0, 360.0))
+        );
+        // A tall plot (h/w = 4) is height-bound: 900 high, 225 wide.
+        let r = vb(PrintGeometry::default(), (800.0, 1000.0), 4.0).unwrap();
+        assert_eq!(
+            r,
+            Rect::from_min_size(pos2(80.0, 100.0), vec2(225.0, 900.0))
+        );
+    }
+
+    #[test]
+    fn view_box_inch_and_cm_go_through_the_printer_dpi() {
+        let inch = PrintGeometry {
+            x_offset: 1.0,
+            y_offset: 2.0,
+            width: Some(3.0),
+            height: None,
+            units: PrintUnits::Inch,
+            keep_aspect_ratio: false,
+        };
+        let r = vb(inch, (800.0, 1000.0), 0.5).unwrap();
+        assert_eq!(
+            r,
+            Rect::from_min_size(pos2(100.0, 200.0), vec2(300.0, 800.0))
+        );
+        let cm = PrintGeometry {
+            x_offset: 2.54,
+            y_offset: 2.54,
+            width: Some(5.08),
+            height: Some(2.54),
+            units: PrintUnits::Cm,
+            keep_aspect_ratio: false,
+        };
+        let r = vb(cm, (800.0, 1000.0), 0.5).unwrap();
+        let want = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 100.0));
+        assert!((r.min - want.min).length() < 1e-3 && (r.size() - want.size()).length() < 1e-3);
+    }
+
+    #[test]
+    fn view_box_rejects_a_size_larger_than_the_room_left() {
+        let g = PrintGeometry {
+            width: Some(0.95),
+            ..PrintGeometry::default()
+        };
+        assert_eq!(
+            vb(g, (800.0, 1000.0), 0.5).unwrap_err(),
+            "Available width  720.000000 is less than requested width 760.000000"
+        );
+        let g = PrintGeometry {
+            height: Some(0.95),
+            ..PrintGeometry::default()
+        };
+        assert_eq!(
+            vb(g, (800.0, 1000.0), 0.5).unwrap_err(),
+            "Available height  900.000000 is less than requested height 950.000000"
+        );
+        // Within the 0.1-dot tolerance the size is accepted.
+        let g = PrintGeometry {
+            width: Some(0.9 + 0.05 / 800.0),
+            ..PrintGeometry::default()
+        };
+        assert!(vb(g, (800.0, 1000.0), 0.5).is_ok());
+    }
+
+    #[test]
+    fn view_box_zero_or_missing_size_takes_the_room_left() {
+        for w in [None, Some(0.0)] {
+            let g = PrintGeometry {
+                width: w,
+                height: w,
+                keep_aspect_ratio: false,
+                ..PrintGeometry::default()
+            };
+            let r = vb(g, (800.0, 1000.0), 0.5).unwrap();
+            assert_eq!(r.size(), vec2(720.0, 900.0));
+        }
+    }
 
     #[test]
     fn preselected_index_uses_default_when_valid() {

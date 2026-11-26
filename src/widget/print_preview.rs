@@ -23,6 +23,7 @@
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
+use crate::widget::print_dialog::{PrintGeometry, print_view_box};
 
 /// Comment-text alignment under a page item (silx `commentPosition`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -102,27 +103,16 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
 }
 
 /// Place a freshly added image of pixel size `img` onto a `page` at silx's
-/// default print geometry (xOffset/yOffset 0.1, width/height 0.9, keep-aspect):
-/// the item fills 90% of the page width, its height follows the aspect ratio,
-/// clamped to 90% of the page height (silx
-/// `PrintPreviewToolButton._getViewBox`).
+/// default print geometry ([`PrintGeometry::default`]).
 fn default_placement(page: Vec2, img: Vec2) -> Rect {
-    let x = 0.1 * page.x;
-    let y = 0.1 * page.y;
-    let avail_w = 0.9 * page.x;
-    let avail_h = 0.9 * page.y;
     let aspect = if img.x > 0.0 { img.y / img.x } else { 1.0 };
-    let mut body_w = avail_w;
-    let mut body_h = body_w * aspect;
-    if body_h > avail_h {
-        body_h = avail_h;
-        body_w = if aspect > 0.0 {
-            body_h / aspect
-        } else {
-            avail_w
-        };
-    }
-    Rect::from_min_size(pos2(x, y), vec2(body_w, body_h))
+    print_view_box(
+        &PrintGeometry::default(),
+        (96.0, 96.0),
+        (page.x, page.y),
+        aspect,
+    )
+    .expect("the default geometry always fits its page")
 }
 
 /// One item to composite onto the page: its destination rectangle in page
