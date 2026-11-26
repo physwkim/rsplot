@@ -310,7 +310,11 @@ impl SceneWindow {
 
         // Scene fills the rest.
         let response = egui::CentralPanel::default()
-            .show(ui, |ui| self.view.show(ui))
+            .show(ui, |ui| {
+                let response = self.view.show(ui);
+                self.view.apply_plane_pan(render_state);
+                response
+            })
             .inner;
         let ppp = ui.ctx().pixels_per_point();
         self.scene_size_px = (

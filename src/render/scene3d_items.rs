@@ -2783,7 +2783,7 @@ impl ScalarField3D {
 
     /// The raw volume box `(0,0,0)..(width,height,depth)` in the object (voxel)
     /// frame, or `None` when no data is set.
-    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+    pub(crate) fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
         if self.data.is_empty() {
             return None;
         }
@@ -2804,7 +2804,7 @@ impl ScalarField3D {
     /// path, else through the inverse of the composed item transform. `None`
     /// when the composed matrix is singular (e.g. a zero scale) — nothing is
     /// pickable then.
-    fn scene_to_object(&self, p: Vec3) -> Option<Vec3> {
+    pub(crate) fn scene_to_object(&self, p: Vec3) -> Option<Vec3> {
         if self.transform.is_identity() {
             return Some(p);
         }

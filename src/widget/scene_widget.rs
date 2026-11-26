@@ -100,6 +100,11 @@ pub enum SceneInteractiveMode {
     Rotate,
     /// Left-drag pans, Ctrl+left-drag orbits (silx `PanCameraControl`).
     Pan,
+    /// Left-drag moves the cut plane along the view, Ctrl+left-drag orbits
+    /// (silx `PanPlaneZoomOnWheelControl`, ScalarFieldView's "plane" mode). The
+    /// widget only reports the drag ([`SceneWidget::plane_pan`]); the owner of
+    /// the plane applies it.
+    PanPlane,
     /// No pointer interaction (silx `setInteractiveMode(None)`).
     Disabled,
 }
@@ -109,6 +114,17 @@ pub enum SceneInteractiveMode {
 enum LeftGesture {
     Orbit,
     Pan,
+    PlanePan,
+}
+
+/// A running pan-plane drag, in physical pixels relative to the scene rect
+/// (silx `PlanePan`: press window position, current position, and the NDC depth
+/// the press picked, which the cursor is un-projected at).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanePanDrag {
+    pub begin: (f32, f32),
+    pub current: (f32, f32),
+    pub ndc_z: f32,
 }
 
 impl SceneInteractiveMode {
@@ -121,9 +137,10 @@ impl SceneInteractiveMode {
     /// pans (orbits under Ctrl), `Disabled` does nothing.
     fn left_gesture(self, ctrl: bool) -> Option<LeftGesture> {
         match (self, ctrl) {
-            (SceneInteractiveMode::Rotate, false) | (SceneInteractiveMode::Pan, true) => {
-                Some(LeftGesture::Orbit)
-            }
+            (SceneInteractiveMode::Rotate, false)
+            | (SceneInteractiveMode::Pan, true)
+            | (SceneInteractiveMode::PanPlane, true) => Some(LeftGesture::Orbit),
+            (SceneInteractiveMode::PanPlane, false) => Some(LeftGesture::PlanePan),
             (SceneInteractiveMode::Pan, false) | (SceneInteractiveMode::Rotate, true) => {
                 Some(LeftGesture::Pan)
             }
@@ -173,6 +190,9 @@ pub struct SceneWidget {
     /// In-progress pan drag, if any. Driven by the left button whenever the active
     /// [`SceneInteractiveMode`] + Ctrl resolves to [`LeftGesture::Pan`].
     pan: Option<PanDrag>,
+    /// In-progress pan-plane drag ([`SceneInteractiveMode::PanPlane`]).
+    plane_pan: Option<PlanePanDrag>,
+    plane_pan_available: bool,
 }
 
 impl SceneWidget {
@@ -216,6 +236,8 @@ impl SceneWidget {
             interaction_mode: SceneInteractiveMode::default(),
             orbit: None,
             pan: None,
+            plane_pan: None,
+            plane_pan_available: false,
         };
         widget.upload(render_state);
         // Upload the orientation indicator's companion scene once: its
@@ -423,6 +445,28 @@ impl SceneWidget {
         self.interaction_mode = mode;
         self.orbit = None;
         self.pan = None;
+        self.plane_pan = None;
+    }
+
+    /// Whether the "Pan plane" mode is offered (set by the owner of a movable
+    /// plane while it is visible; silx enables the action only then).
+    pub fn plane_pan_available(&self) -> bool {
+        self.plane_pan_available
+    }
+
+    /// Offer or withdraw the "Pan plane" mode. Withdrawing it while active falls
+    /// back to `Rotate` (silx `ScalarFieldView._updateInteractiveMode`).
+    pub fn set_plane_pan_available(&mut self, available: bool) {
+        self.plane_pan_available = available;
+        if !available && self.interaction_mode == SceneInteractiveMode::PanPlane {
+            self.set_interactive_mode(SceneInteractiveMode::Rotate);
+        }
+    }
+
+    /// The pan-plane drag in progress, if any; the plane's owner turns it into
+    /// a plane move each frame.
+    pub fn plane_pan(&self) -> Option<PlanePanDrag> {
+        self.plane_pan
     }
 
     /// The current camera interaction mode.
@@ -584,6 +628,17 @@ impl SceneWidget {
                         .map_or(1.0, |hit| hit.ndc_depth);
                     self.pan = Some(PanDrag::begin(win, size_px, plane_z));
                 }
+                Some(LeftGesture::PlanePan) => {
+                    // silx PlanePan.beginDrag reads the depth under the press.
+                    let ndc_z = self
+                        .pick(window_to_ndc(win, size_px))
+                        .map_or(1.0, |hit| hit.ndc_depth);
+                    self.plane_pan = Some(PlanePanDrag {
+                        begin: win,
+                        current: win,
+                        ndc_z,
+                    });
+                }
                 None => {}
             }
         }
@@ -598,10 +653,14 @@ impl SceneWidget {
                 pan.update(&mut self.camera, local, size_px);
                 self.pan = Some(pan);
             }
+            if let Some(drag) = self.plane_pan.as_mut() {
+                drag.current = local;
+            }
         }
         if response.drag_stopped_by(PointerButton::Primary) {
             self.orbit = None;
             self.pan = None;
+            self.plane_pan = None;
         }
 
         // Zoom — wheel while hovering. Un-project the cursor at its own picked
@@ -937,6 +996,10 @@ pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
         .on_hover_text("Rotate the viewpoint. Press Ctrl to pan.");
     ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
         .on_hover_text("Pan the viewpoint. Press Ctrl to rotate.");
+    if scene.plane_pan_available() {
+        ui.selectable_value(&mut mode, SceneInteractiveMode::PanPlane, "Pan plane")
+            .on_hover_text("Move the cut plane. Press Ctrl to rotate.");
+    }
     if mode != before {
         scene.set_interactive_mode(mode);
     }
@@ -1031,6 +1094,17 @@ mod tests {
         let m = SceneInteractiveMode::Rotate;
         assert_eq!(m.left_gesture(false), Some(LeftGesture::Orbit));
         assert_eq!(m.left_gesture(true), Some(LeftGesture::Pan));
+    }
+
+    #[test]
+    fn pan_plane_mode_left_gesture_moves_plane_and_ctrl_orbits() {
+        // silx PanPlaneZoomOnWheelControl: plain left-drag pans the plane,
+        // Ctrl rotates the scene, the wheel still zooms.
+        use super::*;
+        let m = SceneInteractiveMode::PanPlane;
+        assert_eq!(m.left_gesture(false), Some(LeftGesture::PlanePan));
+        assert_eq!(m.left_gesture(true), Some(LeftGesture::Orbit));
+        assert!(m.wheel_zooms());
     }
 
     #[test]

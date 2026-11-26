@@ -1,0 +1,41 @@
+//! ScalarFieldView "pan plane" mode (silx `InteractiveModeToolBar` 'plane':
+//! `PanPlaneZoomOnWheelControl` → `PlanePan`). Expected points measured with
+//! silx on a (4, 5, 6) volume, plane normal z through (3, 2.5, 2), 200×200
+//! viewport, front view, depth extent adjusted as the widget does each frame, pan
+//! depth NDC z = 0.25; silx clips the moved point to
+//! the data bounds.
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{CameraFace, ScalarFieldView, Vec3};
+
+type Case = ((f32, f32), (f32, f32), [f32; 3]);
+const SILX_PAN: &[Case] = &[
+    ((100.0, 100.0), (130.0, 100.0), [4.3905, 2.5, 2.0]),
+    ((100.0, 100.0), (100.0, 60.0), [3.0, 4.3541, 2.0]),
+    ((60.0, 140.0), (140.0, 70.0), [6.0, 5.0, 2.0]),
+    ((100.0, 100.0), (190.0, 100.0), [6.0, 2.5, 2.0]),
+];
+
+#[test]
+fn plane_pan_moves_the_point_like_silx_plane_pan() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut view = ScalarFieldView::new(&rs, 62);
+    assert!(view.set_data(&rs, &vec![1.0; 4 * 5 * 6], 4, 5, 6));
+    view.scene_mut().camera_mut().set_size((200.0, 200.0));
+    view.scene_mut().set_viewpoint(CameraFace::Front);
+    let begin_point = Vec3::new(3.0, 2.5, 2.0);
+    for &(begin, cur, want) in SILX_PAN {
+        // silx integer window coordinates are pixel centres.
+        let c = |p: (f32, f32)| (p.0 + 0.5, p.1 + 0.5);
+        let got = view
+            .plane_pan_point(begin_point, c(begin), c(cur), 0.25)
+            .unwrap();
+        for k in 0..3 {
+            assert!(
+                (got.to_array()[k] - want[k]).abs() < 2e-3,
+                "{begin:?}->{cur:?}: {got:?} vs {want:?}"
+            );
+        }
+    }
+}

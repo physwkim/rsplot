@@ -27,11 +27,12 @@
 use egui::{Color32, Response, Ui};
 use egui_wgpu::RenderState;
 
+use crate::core::scene3d::interaction::unproject_window;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::picking_segment;
 use crate::render::gpu_scene3d::{Scene3dGeometry, Scene3dId};
 use crate::render::scene3d_items::ScalarField3D;
-use crate::widget::scene_widget::{ScenePickKind, SceneWidget};
+use crate::widget::scene_widget::{SceneInteractiveMode, ScenePickKind, SceneWidget};
 
 /// The result of picking a [`ScalarFieldView`] at a screen position: the nearest
 /// hit's world-space position and the field value sampled there (`None` when the
@@ -88,6 +89,11 @@ pub struct ScalarFieldView {
     /// Whether data has ever been set — drives the silx `centerScene`-once
     /// behaviour (re-frame the camera on the first `set_data` only).
     had_data: bool,
+    /// The cut plane's point when the running pan-plane drag began.
+    plane_pan_origin: Option<Vec3>,
+    /// The cut plane was visible at the last [`Self::show`] (silx
+    /// `_planeVisibilityChanged` acts on changes only).
+    plane_was_visible: bool,
 }
 
 impl ScalarFieldView {
@@ -104,6 +110,8 @@ impl ScalarFieldView {
             scene,
             field: ScalarField3D::new(),
             had_data: false,
+            plane_pan_origin: None,
+            plane_was_visible: false,
         }
     }
 
@@ -319,9 +327,71 @@ impl ScalarFieldView {
         })
     }
 
+    /// Where the cut plane's point goes when a pan-plane drag started at window
+    /// pixel `begin` (plane point `begin_point`, pan depth `ndc_z`) reaches
+    /// `cur`: the scene-space displacement of the unprojected cursor, moved into
+    /// the field's frame, added to `begin_point` and clipped to the volume box
+    /// (silx `PlanePan.beginDrag`/`drag`). `None` for a singular camera or
+    /// transform.
+    pub fn plane_pan_point(
+        &self,
+        begin_point: Vec3,
+        begin: (f32, f32),
+        cur: (f32, f32),
+        ndc_z: f32,
+    ) -> Option<Vec3> {
+        let camera = self.scene.camera();
+        let size = camera.size();
+        let at = |win| {
+            let p = unproject_window(camera, win, size, ndc_z)?;
+            self.field.scene_to_object(p)
+        };
+        let moved = begin_point + (at(cur)? - at(begin)?);
+        let (lo, hi) = self.field.raw_bounds()?;
+        Some(Vec3::new(
+            moved.x.clamp(lo.x, hi.x),
+            moved.y.clamp(lo.y, hi.y),
+            moved.z.clamp(lo.z, hi.z),
+        ))
+    }
+
     /// Lay out the view, handle orbit/pan/zoom interaction, and paint. Returns
     /// the egui [`Response`] for the scene rect.
+    ///
+    /// The "Pan plane" mode follows the cut plane's visibility as silx
+    /// `_planeVisibilityChanged`: showing the plane switches to it, hiding the
+    /// plane leaves it. A drag in that mode is reported by the scene; call
+    /// [`Self::apply_plane_pan`] after this to move the plane.
     pub fn show(&mut self, ui: &mut Ui) -> Response {
+        let visible = self.field.cut_plane().is_visible();
+        self.scene.set_plane_pan_available(visible);
+        if visible && !self.plane_was_visible {
+            self.scene
+                .set_interactive_mode(SceneInteractiveMode::PanPlane);
+        }
+        self.plane_was_visible = visible;
         self.scene.show(ui)
+    }
+
+    /// Move the cut plane to follow the pan-plane drag the scene reports
+    /// (silx `PlanePan`). Returns `true` when the plane moved and the geometry
+    /// was re-uploaded.
+    pub fn apply_plane_pan(&mut self, render_state: &RenderState) -> bool {
+        let Some(drag) = self.scene.plane_pan() else {
+            self.plane_pan_origin = None;
+            return false;
+        };
+        let origin = *self
+            .plane_pan_origin
+            .get_or_insert(self.field.cut_plane().plane().point());
+        let Some(point) = self.plane_pan_point(origin, drag.begin, drag.current, drag.ndc_z) else {
+            return false;
+        };
+        if point == self.field.cut_plane().plane().point() {
+            return false;
+        }
+        self.field.cut_plane_mut().set_point(point);
+        self.rebuild(render_state);
+        true
     }
 }

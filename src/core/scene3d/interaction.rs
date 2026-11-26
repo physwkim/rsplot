@@ -19,6 +19,24 @@ pub fn window_to_ndc(win: (f32, f32), size: (f32, f32)) -> (f32, f32) {
     (2.0 * x / w - 1.0, 1.0 - 2.0 * y / h)
 }
 
+/// The scene-space point under window pixel `win` at NDC depth `ndc_z`
+/// (silx `camera.transformPoint(ndcPos, direct=False, perspectiveDivide=True)`
+/// as used by `PlanePan`), or `None` for a singular camera.
+pub fn unproject_window(
+    camera: &super::camera::Camera,
+    win: (f32, f32),
+    size: (f32, f32),
+    ndc_z: f32,
+) -> Option<Vec3> {
+    let (x, y) = window_to_ndc(win, size);
+    Some(
+        camera
+            .matrix()
+            .inverse()?
+            .transform_point(Vec3::new(x, y, ndc_z), true),
+    )
+}
+
 /// Arcball-like camera rotation. Port of `CameraSelectRotate`: a drag rotates
 /// the view direction (and orbits the position around a fixed centre) by an
 /// angle proportional to the drag distance over the smaller viewport dimension.
