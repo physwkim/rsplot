@@ -143,3 +143,55 @@ fn roi_manager_offers_the_silx_creation_actions_not_seed_buttons() {
         PlotInteractionMode::RoiCreate(RoiDrawKind::Rect)
     );
 }
+
+#[test]
+fn a_single_shot_creation_action_stops_after_the_roi_is_drawn() {
+    use rsplot::{PlotInteractionMode, RoiDrawKind, YAxis};
+
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    plot.add_curve(&x, &x, egui::Color32::WHITE);
+    plot.set_limits(0.0, 10.0, 0.0, 10.0, None);
+    plot.set_roi_single_shot(true);
+    plot.set_interaction_mode(PlotInteractionMode::RoiCreate(RoiDrawKind::Rect));
+    let app = Rc::new(RefCell::new(plot));
+    let app_ui = app.clone();
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(500.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            let mut plot = app_ui.borrow_mut();
+            plot.show_roi_manager(ui);
+            plot.show(ui);
+        });
+    harness.step();
+    harness.step();
+
+    let px = |x: f64, y: f64| {
+        app.borrow()
+            .data_to_pixel(x, y, YAxis::Left)
+            .expect("transform cached after a frame")
+    };
+    let (p0, p1) = (px(2.0, 2.0), px(6.0, 6.0));
+    harness.drag_at(p0);
+    harness.step();
+    for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        harness.hover_at(p0 + (p1 - p0) * t);
+        harness.step();
+    }
+    harness.drop_at(p1);
+    harness.step();
+    harness.step();
+    harness.step();
+
+    assert_eq!(app.borrow().rois().len(), 1, "the rectangle was drawn");
+    assert_eq!(
+        app.borrow().interaction_mode(),
+        PlotInteractionMode::Zoom,
+        "a single-shot action must stop once its ROI is finalized"
+    );
+}

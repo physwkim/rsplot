@@ -3694,6 +3694,7 @@ impl PlotWidget {
         if let Some(index) = response.roi_changed {
             self.events.push(PlotEvent::RoiChanged { index });
         }
+        self.roi_manager.set_roi_created(response.roi_created);
         if let Some(index) = response.roi_created {
             // An interactive draw added a new ROI: emit RoiAdded then RoiCreated,
             // mirroring silx's `sigRoiAdded` → `sigInteractiveRoiFinalized` order.
@@ -8989,6 +8990,12 @@ impl PlotWidget {
             self.events
                 .push(PlotEvent::CurrentRoiChanged { previous, current });
         }
+    }
+
+    /// silx `CreateRoiModeAction.setSingleShot` for the manager's creation
+    /// actions: creation stops after the first ROI is finalized.
+    pub fn set_roi_single_shot(&mut self, single_shot: bool) {
+        self.roi_manager = std::mem::take(&mut self.roi_manager).with_single_shot(single_shot);
     }
 
     /// Show a compact ROI manager panel: a table listing all current ROIs — each
