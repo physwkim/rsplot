@@ -15487,7 +15487,7 @@ fn grid_axis_bounds(coord: &[f64]) -> (f64, f64) {
         return (0.0, 0.0);
     }
     let first = coord.first().copied().unwrap_or(min);
-    if (first - min) <= (max - first) {
+    if (first - min) < (max - first) {
         (min, max)
     } else {
         (max, min)
@@ -20325,6 +20325,14 @@ mod tests {
         let mean = image(&p).data;
         assert!(mean[3].is_nan());
         assert_eq!(mean[4], 2.0);
+    }
+
+    #[test]
+    fn grid_axis_bounds_tie_keeps_silx_order() {
+        // silx `__getRegularGridInfo`: (min, max) only when the first sample is
+        // strictly nearer the minimum; at the midpoint it is (max, min).
+        assert_eq!(grid_axis_bounds(&[1.0, 0.0, 2.0]), (2.0, 0.0));
+        assert_eq!(grid_axis_bounds(&[0.5, 0.0, 2.0]), (0.0, 2.0));
     }
 
     #[test]
