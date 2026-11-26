@@ -349,13 +349,11 @@ pub struct MaskToolsWidget {
     /// cleared when the stroke finishes or the image geometry changes.
     last_pencil_pos: Option<(i64, i64)>,
 
-    /// Mask vs. unmask direction captured at the start of the current
-    /// pencil/eraser stroke, or `None` between strokes. silx captures the Ctrl
-    /// modifier on the first draw event and holds it for the whole sequence
-    /// ("First draw event, use current modifiers for all draw sequence",
-    /// `_BaseMaskToolsWidget.py:1174`), so mid-stroke Ctrl toggling does not
-    /// flip the direction. Reset alongside [`last_pencil_pos`] at stroke end.
-    stroke_do_mask: Option<bool>,
+    /// Whether a pencil/eraser stroke is running (button pressed on the plot,
+    /// not yet released). The direction is not stored: silx re-reads
+    /// `_isMasking()` on every pencil event (`MaskToolsWidget.py:855`), so
+    /// Ctrl pressed mid-stroke takes effect at once.
+    stroke_active: bool,
 
     /// In-progress on-plot shape draw (rectangle / ellipse / polygon), or `None`
     /// when no shape tool is mid-draw. Mirrors the draw state silx keeps while a
@@ -415,7 +413,7 @@ impl MaskToolsWidget {
             mask_handle: None,
             is_dirty: true, // Force initial upload
             last_pencil_pos: None,
-            stroke_do_mask: None,
+            stroke_active: false,
             shape_draw: None,
             pending_h5: None,
             multiple_masks: MultipleMasks::Exclusive,
@@ -575,10 +573,9 @@ impl MaskToolsWidget {
         }
         self.mask_changed();
         // The previous stroke anchor refers to the old geometry; drop it so the
-        // next stroke does not interpolate from a stale cell, and release the
-        // stroke's captured mask/unmask direction.
+        // next stroke does not interpolate from a stale cell, and end the stroke.
         self.last_pencil_pos = None;
-        self.stroke_do_mask = None;
+        self.stroke_active = false;
         // An in-progress shape draw refers to the old geometry too; drop it.
         self.shape_draw = None;
     }
@@ -1116,7 +1113,7 @@ impl MaskToolsWidget {
         let response = &plot_response.response;
         let ctx = &response.ctx;
         let events = ctx.input(|i| i.events.clone());
-        let mut active = self.stroke_do_mask.is_some();
+        let mut active = self.stroke_active;
         let steps = pencil_steps(&events, &mut active, |pos| {
             response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id)
         });
@@ -1124,16 +1121,11 @@ impl MaskToolsWidget {
         for (pos, finished) in steps {
             let (data_x, data_y) = plot_response.transform.pixel_to_data(pos);
             // Pencil masks the current level; eraser unmasks it; holding Ctrl
-            // inverts the direction (silx `_isMasking()`). The modifier is
-            // captured once at the start of the stroke and held for its whole
-            // duration (silx "use current modifiers for all draw sequence"), so
-            // a mid-stroke Ctrl toggle does not flip direction.
-            let do_mask = *self.stroke_do_mask.get_or_insert_with(|| {
-                // `command` is Ctrl on Windows/Linux and Cmd on macOS, matching
-                // Qt's platform remap of `Qt.ControlModifier`.
-                let ctrl = ctx.input(|i| i.modifiers.command);
-                Self::effective_do_mask(base_do_mask, ctrl)
-            });
+            // inverts the direction (silx `_isMasking()`), re-read on every
+            // event. `command` is Ctrl on Windows/Linux and Cmd on macOS,
+            // matching Qt's platform remap of `Qt.ControlModifier`.
+            let ctrl = ctx.input(|i| i.modifiers.command);
+            let do_mask = Self::effective_do_mask(base_do_mask, ctrl);
             let (cx, cy) = self.to_cell_space(data_x, data_y);
             let (row, col) = pencil_cell(cx, cy);
             self.paint_pencil_point(row, col, do_mask);
@@ -1141,6 +1133,7 @@ impl MaskToolsWidget {
                 self.end_pencil_stroke();
             }
         }
+        self.stroke_active = active;
     }
 
     /// Paint one pencil/eraser sample at array cell `(row, col)`, interpolating
@@ -1178,7 +1171,7 @@ impl MaskToolsWidget {
     /// `drawingFinished`.
     fn end_pencil_stroke(&mut self) {
         self.last_pencil_pos = None;
-        self.stroke_do_mask = None;
+        self.stroke_active = false;
     }
 
     /// Drop any in-progress on-plot shape draw, so re-entering a shape tool
@@ -2774,6 +2767,70 @@ mod tests {
     }
 
     use super::*;
+
+    /// silx re-reads `_isMasking()` on every pencil event
+    /// (`MaskToolsWidget.py:855`), so pressing or releasing Ctrl mid-stroke
+    /// flips the direction from that event on.
+    #[test]
+    fn ctrl_toggled_mid_stroke_flips_the_pencil_direction() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::PlotView;
+        let ctx = egui::Context::default();
+        let mut plot = crate::core::plot::Plot::new(0);
+        plot.limits = (0.0, 20.0, 0.0, 20.0);
+        let mut w = MaskToolsWidget::new(20, 20);
+        w.active_tool = MaskTool::Pencil;
+        w.mask_state = true;
+        let screen = egui::vec2(300.0, 300.0);
+        let mut frame = |w: &mut MaskToolsWidget, mut events: Vec<egui::Event>, ctrl: bool| {
+            events.insert(
+                0,
+                egui::Event::ModifiersChanged(if ctrl {
+                    egui::Modifiers::COMMAND
+                } else {
+                    egui::Modifiers::NONE
+                }),
+            );
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            let mut area = egui::Rect::NOTHING;
+            let _ = ctx.run_headless(raw, |ui| {
+                let resp = PlotView::new().show(ui, &mut plot);
+                area = resp.transform.area;
+                w.handle_interaction(&resp);
+            });
+            area
+        };
+        let area = frame(&mut w, vec![], false);
+        let a = area.center() - egui::vec2(60.0, 60.0);
+        let b = area.center() + egui::vec2(60.0, 60.0);
+        let c = area.center() + egui::vec2(60.0, -60.0);
+        let masked = |w: &MaskToolsWidget| w.mask.iter().filter(|&&v| v != 0).count();
+
+        frame(
+            &mut w,
+            vec![
+                egui::Event::PointerMoved(a),
+                egui::Event::PointerButton {
+                    pos: a,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        assert!(masked(&w) > 0, "the press masks");
+        // Ctrl goes down mid-stroke: the segment a -> b unmasks.
+        frame(&mut w, vec![egui::Event::PointerMoved(b)], true);
+        assert_eq!(masked(&w), 0, "Ctrl mid-stroke unmasks");
+        // Ctrl released: the next segment masks again.
+        frame(&mut w, vec![egui::Event::PointerMoved(c)], false);
+        assert!(masked(&w) > 0, "releasing Ctrl masks again");
+    }
 
     #[test]
     fn pencil_cell_truncates_toward_zero_like_silx_int() {

@@ -164,9 +164,9 @@ pub struct ScatterMaskWidget {
     threshold: ThresholdState,
     mask_file_dir: Option<std::path::PathBuf>,
     shape_draw: Option<DrawState>,
-    /// Direction of the stroke in progress, fixed at its start (silx "use
-    /// current modifiers for all draw sequence"); `Some` means a stroke runs.
-    stroke_do_mask: Option<bool>,
+    /// Whether a pencil stroke runs. The direction is re-read from Ctrl on
+    /// every event (silx `_isMasking()`, ScatterMaskToolsWidget.py:588).
+    stroke_active: bool,
     /// Last load/save failure, shown under the toolbar (silx `QMessageBox`).
     status: Option<String>,
     /// Pending `sigMaskChanged` / `sigMaskSaved` / `sigMaskLoaded`.
@@ -214,7 +214,7 @@ impl ScatterMaskWidget {
             threshold: ThresholdState::default(),
             mask_file_dir: None,
             shape_draw: None,
-            stroke_do_mask: None,
+            stroke_active: false,
             status: None,
             events: Vec::new(),
             multiple_masks: MultipleMasks::Exclusive,
@@ -866,7 +866,7 @@ impl ScatterMaskWidget {
             MaskTool::None => {
                 self.shape_draw = None;
                 self.last_pencil = None;
-                self.stroke_do_mask = None;
+                self.stroke_active = false;
             }
         }
     }
@@ -879,7 +879,7 @@ impl ScatterMaskWidget {
         let response = &pr.response;
         let ctx = &response.ctx;
         let events = ctx.input(|i| i.events.clone());
-        let mut active = self.stroke_do_mask.is_some();
+        let mut active = self.stroke_active;
         let steps = pencil_steps(&events, &mut active, |pos| {
             response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id)
         });
@@ -888,7 +888,7 @@ impl ScatterMaskWidget {
             let (x, y) = pr.transform.pixel_to_data(pos);
             let ctrl = ui.input(|i| i.modifiers.command);
             let base = self.tool == MaskTool::Pencil;
-            let do_mask = *self.stroke_do_mask.get_or_insert(base ^ ctrl);
+            let do_mask = base ^ ctrl;
             let level = self.level;
             self.pencil_step(
                 level,
@@ -899,10 +899,8 @@ impl ScatterMaskWidget {
                 points.y,
                 do_mask,
             );
-            if finished {
-                self.stroke_do_mask = None;
-            }
         }
+        self.stroke_active = active;
     }
 
     fn paint_brush_preview(&self, ui: &egui::Ui, pr: &PlotResponse, points: &ScatterPoints<'_>) {
@@ -1705,6 +1703,85 @@ mod tests {
         assert!(events.contains(&MaskEvent::Changed));
         m.undo();
         assert_eq!(m.drain_events(), vec![MaskEvent::Changed]);
+    }
+
+    /// silx re-reads `_isMasking()` on every pencil event
+    /// (ScatterMaskToolsWidget.py:588), so Ctrl pressed mid-stroke flips the
+    /// direction from that event on.
+    #[test]
+    fn ctrl_toggled_mid_stroke_flips_the_pencil_direction() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::PlotView;
+        let ctx = egui::Context::default();
+        let mut plot = crate::core::plot::Plot::new(0);
+        plot.limits = (0.0, 20.0, 0.0, 20.0);
+        let xs: Vec<f32> = (0..20)
+            .flat_map(|r| (0..20).map(move |_| r as f32 + 0.5))
+            .collect();
+        let ys: Vec<f32> = (0..20)
+            .flat_map(|_| (0..20).map(|c| c as f32 + 0.5))
+            .collect();
+        let vals = vec![1.0_f32; xs.len()];
+        let points = ScatterPoints {
+            x: &xs,
+            y: &ys,
+            values: &vals,
+            colormap_range: None,
+        };
+        let mut w = ScatterMaskWidget::new(xs.len());
+        w.tool = MaskTool::Pencil;
+        w.mask_state = true;
+        w.brush_size = 60;
+        let screen = egui::vec2(300.0, 300.0);
+        let mut frame = |w: &mut ScatterMaskWidget, mut events: Vec<egui::Event>, ctrl: bool| {
+            events.insert(
+                0,
+                egui::Event::ModifiersChanged(if ctrl {
+                    egui::Modifiers::COMMAND
+                } else {
+                    egui::Modifiers::NONE
+                }),
+            );
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            let mut area = egui::Rect::NOTHING;
+            let _ = ctx.run_headless(raw, |ui| {
+                let resp = PlotView::new().show(ui, &mut plot);
+                area = resp.transform.area;
+                w.handle_pencil(ui, &resp, &points);
+            });
+            area
+        };
+        let area = frame(&mut w, vec![], false);
+        let a = area.center() - egui::vec2(60.0, 60.0);
+        let b = area.center() + egui::vec2(60.0, 60.0);
+        let c = area.center() + egui::vec2(60.0, -60.0);
+        let masked = |w: &ScatterMaskWidget| w.mask.iter().filter(|&&v| v != 0).count();
+        frame(
+            &mut w,
+            vec![
+                egui::Event::PointerMoved(a),
+                egui::Event::PointerButton {
+                    pos: a,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        let pressed = masked(&w);
+        assert!(pressed > 0, "the press masks");
+        // Ctrl down: the a -> b segment unmasks, so the press disk shrinks.
+        frame(&mut w, vec![egui::Event::PointerMoved(b)], true);
+        let unmasked = masked(&w);
+        assert!(unmasked < pressed, "Ctrl mid-stroke unmasks");
+        // Ctrl released: the b -> c segment masks again.
+        frame(&mut w, vec![egui::Event::PointerMoved(c)], false);
+        assert!(masked(&w) > unmasked, "releasing Ctrl masks again");
     }
 
     #[test]
