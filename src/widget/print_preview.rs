@@ -282,7 +282,7 @@ impl PrintPreview {
     }
 
     /// Add an RGBA8 snapshot (`width × height`, tightly packed `width*height*4`)
-    /// to the page at silx's default print geometry, selecting it. `title` is
+    /// to the page at silx's default print geometry, unselected. `title` is
     /// drawn above and `comment` (aligned per `comment_pos`) below. A
     /// zero-sized or length-mismatched buffer is ignored.
     pub fn add_image(
@@ -309,7 +309,6 @@ impl PrintPreview {
             rgba,
             texture: None,
         });
-        self.selected = Some(self.items.len() - 1);
     }
 
     /// Remove every item, keeping the page (silx `_clearAll`).
@@ -724,7 +723,16 @@ mod tests {
         assert_eq!(pv.item_count(), 0);
         pv.add_image(vec![1, 2, 3, 4], 1, 1, "t", "c", CommentPosition::Center);
         assert_eq!(pv.item_count(), 1);
-        assert_eq!(pv.selected, Some(0));
+    }
+
+    #[test]
+    fn add_image_leaves_the_new_item_unselected() {
+        // silx addPixmap never selects the rect item, so Remove right after an
+        // add removes nothing.
+        let mut pv = PrintPreview::new();
+        pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        pv.remove_selected();
+        assert_eq!(pv.item_count(), 1);
     }
 
     #[test]
@@ -733,7 +741,10 @@ mod tests {
         pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
         pv.add_image(vec![5, 6, 7, 8], 1, 1, "", "", CommentPosition::Center);
         assert_eq!(pv.item_count(), 2);
-        assert_eq!(pv.selected, Some(1));
+        // Click the second item (it sits on top of the first) to select it.
+        let p = pv.items[1].rect.center();
+        pv.begin_drag(p);
+        pv.drag = None;
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
         assert_eq!(pv.selected, None);
