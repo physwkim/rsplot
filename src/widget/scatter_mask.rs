@@ -16,8 +16,8 @@ use egui::Color32;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskHistory, MaskTool, PENCIL_PREVIEW_SEGMENTS, ThresholdMode, pencil_preview_circle,
-    pencil_steps,
+    MaskEvent, MaskHistory, MaskTool, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
+    pencil_preview_circle, pencil_steps,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -168,6 +168,8 @@ pub struct ScatterMaskWidget {
     stroke_do_mask: Option<bool>,
     /// Last load/save failure, shown under the toolbar (silx `QMessageBox`).
     status: Option<String>,
+    /// Pending `sigMaskChanged` / `sigMaskSaved` / `sigMaskLoaded`.
+    events: Vec<MaskEvent>,
 }
 
 /// `numpy.savetxt`'s default `%.18e` for a mask value (exponent signed and at
@@ -212,7 +214,14 @@ impl ScatterMaskWidget {
             shape_draw: None,
             stroke_do_mask: None,
             status: None,
+            events: Vec::new(),
         }
+    }
+
+    /// Take the pending [`MaskEvent`]s, oldest first (silx `sigMaskChanged`,
+    /// `sigMaskSaved`, `sigMaskLoaded`).
+    pub fn drain_events(&mut self) -> Vec<MaskEvent> {
+        std::mem::take(&mut self.events)
     }
 
     /// Number of points covered by the mask.
@@ -235,6 +244,7 @@ impl ScatterMaskWidget {
         if changed {
             self.history.reset(&self.mask);
         }
+        self.events.push(MaskEvent::Changed);
     }
 
     // --- Whole-mask operations (silx BaseMask) ---
@@ -249,6 +259,7 @@ impl ScatterMaskWidget {
                 *cell = 0;
             }
         }
+        self.events.push(MaskEvent::Changed);
     }
 
     /// Clear every mask level (reset the whole mask to `0`).
@@ -256,6 +267,7 @@ impl ScatterMaskWidget {
     /// Mirrors silx `resetSelectionMask`.
     pub fn clear_all(&mut self) {
         self.mask.fill(0);
+        self.events.push(MaskEvent::Changed);
     }
 
     /// Invert the current mask level over all points.
@@ -272,6 +284,7 @@ impl ScatterMaskWidget {
                 *cell = 0;
             }
         }
+        self.events.push(MaskEvent::Changed);
     }
 
     /// Feed one pencil sample at data position `(x, y)` (silx `_plotDrawEvent`
@@ -340,11 +353,14 @@ impl ScatterMaskWidget {
 
     /// Write the mask to `path` in `format`.
     pub fn save(
-        &self,
+        &mut self,
         path: impl AsRef<std::path::Path>,
         format: ScatterMaskFormat,
     ) -> std::io::Result<()> {
-        std::fs::write(path, self.encode(format))
+        std::fs::write(path.as_ref(), self.encode(format))?;
+        self.events
+            .push(MaskEvent::Saved(path.as_ref().to_path_buf()));
+        Ok(())
     }
 
     // --- Panel (silx ScatterMaskToolsWidget controls) ---
@@ -362,6 +378,7 @@ impl ScatterMaskWidget {
             Some(m) if m.len() == npoints || npoints == 0 => self.mask = m.to_vec(),
             Some(_) => return Err("Mask does not have the same shape as the data".into()),
         }
+        self.events.push(MaskEvent::Changed);
         self.commit();
         Ok(self.mask.len())
     }
@@ -501,7 +518,9 @@ impl ScatterMaskWidget {
         };
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let mask = decode_scatter_mask(&bytes, format)?;
-        self.set_selection_mask(Some(&mask), npoints).map(|_| ())
+        self.set_selection_mask(Some(&mask), npoints)?;
+        self.events.push(MaskEvent::Loaded(path.to_path_buf()));
+        Ok(())
     }
 
     /// The panel and, with the plot response, the on-plot drawing — the one
@@ -869,6 +888,7 @@ impl ScatterMaskWidget {
     pub fn undo(&mut self) -> bool {
         if let Some(snapshot) = self.history.undo() {
             self.mask = snapshot;
+            self.events.push(MaskEvent::Changed);
             true
         } else {
             false
@@ -882,6 +902,7 @@ impl ScatterMaskWidget {
     pub fn redo(&mut self) -> bool {
         if let Some(snapshot) = self.history.redo() {
             self.mask = snapshot;
+            self.events.push(MaskEvent::Changed);
             true
         } else {
             false
@@ -914,6 +935,7 @@ impl ScatterMaskWidget {
     /// points already at `level` and in `indices` are cleared. Indices outside
     /// the buffer are ignored.
     pub fn update_points(&mut self, level: u8, indices: &[usize], mask: bool) {
+        self.events.push(MaskEvent::Changed);
         for &idx in indices {
             if idx < self.mask.len() {
                 if mask {
@@ -933,6 +955,7 @@ impl ScatterMaskWidget {
     /// otherwise only points already at `level` and stencil-true are cleared.
     /// `stencil` must be the same length as the mask.
     pub fn update_stencil(&mut self, level: u8, stencil: &[bool], mask: bool) {
+        self.events.push(MaskEvent::Changed);
         for (idx, &selected) in stencil.iter().enumerate() {
             if selected && idx < self.mask.len() {
                 if mask {
@@ -1597,6 +1620,26 @@ mod tests {
         // A (2, 2) mask never equals the 1D scatter shape (ValueError).
         let got = decode_scatter_mask(&npy("|u1", "(2, 2)", &[0, 1, 1, 0]), ScatterMaskFormat::Npy);
         assert!(got.is_err());
+    }
+
+    #[test]
+    fn mask_events_report_changes_saves_and_loads() {
+        let mut m = ScatterMaskWidget::new(2);
+        assert!(m.drain_events().is_empty());
+        m.update_points(1, &[1], true);
+        assert_eq!(m.drain_events(), vec![MaskEvent::Changed]);
+        assert!(m.drain_events().is_empty());
+        let mut path = std::env::temp_dir();
+        path.push(format!("rsplot_scatter_events_{}.npy", std::process::id()));
+        m.save(&path, ScatterMaskFormat::Npy).unwrap();
+        assert_eq!(m.drain_events(), vec![MaskEvent::Saved(path.clone())]);
+        m.load(&path, 2).unwrap();
+        let events = m.drain_events();
+        std::fs::remove_file(&path).ok();
+        assert!(events.contains(&MaskEvent::Loaded(path)));
+        assert!(events.contains(&MaskEvent::Changed));
+        m.undo();
+        assert_eq!(m.drain_events(), vec![MaskEvent::Changed]);
     }
 
     #[test]
