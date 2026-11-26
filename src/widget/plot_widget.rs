@@ -2067,7 +2067,22 @@ fn apply_interaction(
         })
         .flatten()
         .filter(|&i| plot.rois[i].selectable);
-    let mut roi_set_interaction_mode = None;
+    // silx `_plotSignals` / `__updateMode`: a click on the already-current ROI
+    // advances it to the next available interaction mode, wrapping.
+    let mut roi_set_interaction_mode = gesture
+        .clicked_by(Btn::Left)
+        .filter(|_| mode_grabs_roi_edge(mode) && !marker_dragging)
+        .and_then(|p| interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX))
+        .map(|(i, _)| i)
+        .filter(|&i| plot.current_roi() == Some(i))
+        .and_then(|i| {
+            let managed = &plot.rois[i];
+            let modes = managed.available_interaction_modes();
+            let at = modes
+                .iter()
+                .position(|&m| Some(m) == managed.interaction_mode())?;
+            Some((i, modes[(at + 1) % modes.len()]))
+        });
     let roi_menu_id = response.id.with("roi_context_target");
     if response.secondary_clicked()
         && let Some(p) = response.interact_pointer_pos()
@@ -3690,6 +3705,63 @@ mod tests {
             modifiers: egui::Modifiers::default(),
         });
         raw
+    }
+
+    fn click_frames(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        mode: PlotInteractionMode,
+        p: Pos2,
+    ) -> PlotResponse {
+        let screen = egui::vec2(200.0, 200.0);
+        let _ = run_mode_frame(ctx, plot, mode, press_at(screen, p));
+        run_mode_frame(ctx, plot, mode, release_at(screen, p)).0
+    }
+
+    fn band_plot() -> (egui::Context, Plot, Pos2) {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (-1.0, 5.0, -2.0, 2.0);
+        let mut band = ManagedRoi::new(crate::core::roi::Roi::Band {
+            begin: (0.0, 0.0),
+            end: (4.0, 0.0),
+            width: 1.0,
+        });
+        band.selectable = true;
+        plot.add_roi(band);
+        let screen = egui::vec2(200.0, 200.0);
+        let _ = run_mode_frame(
+            &ctx,
+            &mut plot,
+            PlotInteractionMode::Zoom,
+            screen_input(screen),
+        );
+        let (resp, _) = run_mode_frame(
+            &ctx,
+            &mut plot,
+            PlotInteractionMode::Zoom,
+            screen_input(screen),
+        );
+        let corner = resp.transform.data_to_pixel(2.0, 0.2);
+        (ctx, plot, corner)
+    }
+
+    #[test]
+    fn clicking_the_current_roi_cycles_its_interaction_mode() {
+        // silx `_plotSignals` / `__updateMode`: a click on the already-current
+        // ROI advances to the next available interaction mode, wrapping.
+        let (ctx, mut plot, p) = band_plot();
+        let modes = plot.rois[0].roi.available_interaction_modes();
+        let first = plot.rois[0].interaction_mode().expect("band has modes");
+
+        let resp = click_frames(&ctx, &mut plot, PlotInteractionMode::Zoom, p);
+        assert_eq!(resp.roi_make_current, Some(0), "first click selects");
+        assert_eq!(resp.roi_set_interaction_mode, None, "and does not cycle");
+
+        plot.set_current_roi(Some(0));
+        let resp = click_frames(&ctx, &mut plot, PlotInteractionMode::Zoom, p);
+        let next = modes[(modes.iter().position(|m| *m == first).unwrap() + 1) % modes.len()];
+        assert_eq!(resp.roi_set_interaction_mode, Some((0, next)));
     }
 
     #[test]
