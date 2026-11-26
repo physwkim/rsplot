@@ -176,6 +176,10 @@ pub use crate::widget::interaction::{
 pub use crate::widget::items_selection_dialog::{
     ItemsSelectionDialog, SelectableItem, SelectionMode,
 };
+pub use crate::widget::legend_selector::{
+    LegendRow, LegendSelector, LegendSelectorAction, toggled_line_style, toggled_symbol,
+    validate_rename,
+};
 pub use crate::widget::limits_widget::LimitsWidget;
 pub use crate::widget::mask_tools::{MaskTool, MaskToolsWidget, ThresholdMode};
 pub use crate::widget::plot_widget::{
