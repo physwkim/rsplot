@@ -26,3 +26,13 @@ fn symbol_and_symbol_size_are_set_per_curve() {
     plot.remove(image);
     assert!(!plot.set_curve_symbol(image, None), "unknown handle");
 }
+
+#[test]
+fn line_width_and_style_are_set_per_curve() {
+    use rsplot::LineStyle;
+    let (mut plot, h) = plot_with_curve();
+    assert!(plot.set_curve_line_width(h, 3.0));
+    assert!(plot.set_curve_line_style(h, LineStyle::Dashed));
+    let d = plot.curve_data(h).unwrap();
+    assert_eq!((d.width, d.line_style.clone()), (3.0, LineStyle::Dashed));
+}

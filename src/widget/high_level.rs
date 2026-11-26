@@ -6226,6 +6226,17 @@ impl PlotWidget {
         self.edit_curve(handle, |d| d.marker_size = size)
     }
 
+    /// Set the line width in pixels of a curve-like item (silx
+    /// `LineMixIn.setLineWidth`).
+    pub fn set_curve_line_width(&mut self, handle: ItemHandle, width: f32) -> bool {
+        self.edit_curve(handle, |d| d.width = width)
+    }
+
+    /// Set the line style of a curve-like item (silx `LineMixIn.setLineStyle`).
+    pub fn set_curve_line_style(&mut self, handle: ItemHandle, style: LineStyle) -> bool {
+        self.edit_curve(handle, |d| d.line_style = style)
+    }
+
     /// Handles of every curve-like item that carries retained [`CurveData`]
     /// (curve, histogram, scatter) — the rsplot equivalent of the silx
     /// `SymbolMixIn` items a `SymbolToolButton` iterates over.
