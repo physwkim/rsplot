@@ -913,9 +913,13 @@ impl ImageStack {
     }
 
     /// Whether to reset the zoom when the displayed frame changes
-    /// (silx `setAutoResetZoom`, default `true`).
+    /// (silx `setAutoResetZoom`, default `true`); enabling it also resets the
+    /// view at once, like silx.
     pub fn set_auto_reset_zoom(&mut self, reset: bool) {
         self.auto_reset_zoom = reset;
+        if reset {
+            self.plot.reset_zoom();
+        }
     }
 
     /// `true` when the displayed frame change resets the zoom

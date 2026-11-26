@@ -37,7 +37,8 @@ pub use crate::core::calibration::{
 pub use crate::core::color::{ColorError, greyed, rgba_from_f64, rgba_from_name, rgba_from_u8};
 pub use crate::core::colormap::{
     AutoscaleMode, Colormap, ColormapError, ColormapName, DEFAULT_PERCENTILES, Normalization,
-    register_colormap, registered_colormap_cursor_color, registered_colormaps,
+    cursor_color_for_colormap, register_colormap, registered_colormap_cursor_color,
+    registered_colormaps, supported_colormaps,
 };
 pub use crate::core::colormap_io::{
     ColormapIoError, decode_colormap, encode_colormap, load_colormap, save_colormap,
@@ -137,9 +138,9 @@ pub use crate::render::scene3d_tree::{
 };
 pub use crate::widget::actions;
 pub use crate::widget::actions::io::{
-    CurveFormat, ImageTextFormat, NxArray, NxAxis, NxData, NxErrors, SaveTarget, curve_to_csv,
-    encode_curve, encode_image_edf, encode_image_npy, encode_image_png, encode_image_text,
-    encode_image_tiff, save_nxdata,
+    CurveFormat, FileFilters, FilterKind, ImageTextFormat, NxArray, NxAxis, NxData, NxErrors,
+    SaveFunc, SaveTarget, curve_to_csv, encode_curve, encode_image_edf, encode_image_npy,
+    encode_image_png, encode_image_text, encode_image_tiff, save_nxdata,
 };
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{
@@ -149,7 +150,7 @@ pub use crate::widget::background_widget::{
     BackgroundDialog, BackgroundDialogResult, BackgroundWidget,
 };
 pub use crate::widget::colorbar::{ColorBarOrientation, ColorBarWidget, TickDisplay};
-pub use crate::widget::colormap_dialog::ColormapDialog;
+pub use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource, DisplayMode};
 pub use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageView, ComplexMode, ComplexViewEvent,
 };
@@ -164,17 +165,18 @@ pub use crate::widget::fit_widget::{
 };
 pub use crate::widget::high_level::{
     ActiveCurveSelectionMode, CompareAlignment, CompareImages, CompareImagesEvent, CompareMode,
-    CurveStats, CurveStyle, HistogramAlign, ImageGeometry, ImageHistogramAxis,
-    ImageProfileHistogram, ImageStats, ImageView, ItemStats, LegendAction, LegendResponse, Plot1D,
-    Plot2D, PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow,
-    PlotWithToolbarResponse, ProfileMethod, ProfileMode, ProfileWindowBehavior, ScatterData,
-    ScatterPick, ScatterView, ScatterVisualization, StackPerspective, StackProfile,
-    StackProfileDimension, StackView, StackViewEvent, ToolbarResponse, ValueStats,
-    aligned_profile_values, compare_pixel_at, default_dimension_label, dimension_axis_labels,
-    histogram_edges, histogram_step_values, horizontal_profile_values, line_profile_band,
-    line_profile_values, pick_histogram, rect_profile_values, revert_compute_edges,
-    scatter_pick_pixels, scatter_position_info, stack_aligned_profile, stack_frame,
-    stack_frame_count, stack_line_profile, vertical_profile_values,
+    CurveStats, CurveStyle, HistogramAlign, HistogramStatistics, HistogramWidget, ImageGeometry,
+    ImageHistogramAxis, ImageProfileHistogram, ImageStats, ImageView, ImageViewEvent,
+    ItemChangedType, ItemStats, LegendAction, LegendResponse, Plot1D, Plot2D, PlotDataError,
+    PlotEvent, PlotItemKind, PlotWidget, PlotWindow, PlotWithToolbarResponse, ProfileMethod,
+    ProfileMode, ProfileWindowBehavior, ScatterData, ScatterPick, ScatterView,
+    ScatterVisualization, StackPerspective, StackProfile, StackProfileDimension, StackView,
+    StackViewEvent, ToolbarResponse, ValueStats, aligned_profile_values, compare_pixel_at,
+    default_dimension_label, dimension_axis_labels, histogram_edges, histogram_step_values,
+    horizontal_profile_values, line_profile_band, line_profile_values, pick_histogram,
+    rect_profile_values, revert_compute_edges, scatter_pick_pixels, scatter_position_info,
+    stack_aligned_profile, stack_frame, stack_frame_count, stack_line_profile,
+    vertical_profile_values,
 };
 pub use crate::widget::histogram_colorbar::{
     Handle as HistogramColorBarHandle, HistogramColorBar, HistogramColorBarResponse,
@@ -212,12 +214,12 @@ pub use crate::widget::radar_view::{
     DataRect, RadarMapping, RadarResponse, RadarView, clamp_viewport, point_in_rect,
 };
 pub use crate::widget::roi_manager::{
-    CreateRoiModeAction, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
+    CreateRoiModeAction, ModeChange, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
 };
 pub use crate::widget::roi_stats::{
     CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_stats, image_roi_stats, roi_x_span,
 };
-pub use crate::widget::roi_stats_widget::{RoiStatsRow, RoiStatsWidget};
+pub use crate::widget::roi_stats_widget::{RoiStat, RoiStatsRow, RoiStatsWidget};
 pub use crate::widget::scalar_field_properties::ScalarFieldProperties;
 pub use crate::widget::scalar_field_view::{
     CutPlaneImage, FieldPick, FieldPickItem, ScalarFieldView,

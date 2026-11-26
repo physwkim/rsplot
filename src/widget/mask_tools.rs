@@ -326,9 +326,8 @@ pub struct MaskToolsWidget {
     /// polygon), mirroring silx `maskStateGroup` (`_BaseMaskToolsWidget.py:802`):
     /// `true` masks the current level, `false` unmasks it. Holding **Ctrl**
     /// during a draw inverts it, matching silx `_isMasking()`
-    /// (`_BaseMaskToolsWidget.py:1175-1177`). The pencil / eraser brush tools
-    /// carry their own direction (pencil masks, eraser unmasks); Ctrl inverts
-    /// them too.
+    /// (`_BaseMaskToolsWidget.py:1175-1177`). The pencil follows it too; the
+    /// eraser (no silx counterpart) always unmasks; Ctrl inverts both.
     pub mask_state: bool,
 
     /// Selected threshold-masking mode for the threshold group box (silx
@@ -350,13 +349,11 @@ pub struct MaskToolsWidget {
     /// cleared when the stroke finishes or the image geometry changes.
     last_pencil_pos: Option<(i64, i64)>,
 
-    /// Mask vs. unmask direction captured at the start of the current
-    /// pencil/eraser stroke, or `None` between strokes. silx captures the Ctrl
-    /// modifier on the first draw event and holds it for the whole sequence
-    /// ("First draw event, use current modifiers for all draw sequence",
-    /// `_BaseMaskToolsWidget.py:1174`), so mid-stroke Ctrl toggling does not
-    /// flip the direction. Reset alongside [`last_pencil_pos`] at stroke end.
-    stroke_do_mask: Option<bool>,
+    /// Whether a pencil/eraser stroke is running (button pressed on the plot,
+    /// not yet released). The direction is not stored: silx re-reads
+    /// `_isMasking()` on every pencil event (`MaskToolsWidget.py:855`), so
+    /// Ctrl pressed mid-stroke takes effect at once.
+    stroke_active: bool,
 
     /// In-progress on-plot shape draw (rectangle / ellipse / polygon), or `None`
     /// when no shape tool is mid-draw. Mirrors the draw state silx keeps while a
@@ -416,7 +413,7 @@ impl MaskToolsWidget {
             mask_handle: None,
             is_dirty: true, // Force initial upload
             last_pencil_pos: None,
-            stroke_do_mask: None,
+            stroke_active: false,
             shape_draw: None,
             pending_h5: None,
             multiple_masks: MultipleMasks::Exclusive,
@@ -439,6 +436,14 @@ impl MaskToolsWidget {
     fn mask_changed(&mut self) {
         self.is_dirty = true;
         self.push_event(MaskEvent::Changed);
+    }
+
+    /// Signal a completed load. silx `load` raises `RuntimeWarning` for a
+    /// resized mask before `sigMaskLoaded.emit`, so a resize signals nothing.
+    fn finish_load(&self, path: &std::path::Path, resized: bool) {
+        if !resized {
+            self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        }
     }
 
     /// Take the pending [`MaskEvent`]s, oldest first.
@@ -492,7 +497,7 @@ impl MaskToolsWidget {
         if data == self.mask && (height, width) == (self.height, self.width) {
             return Some((height, width));
         }
-        self.apply_loaded_mask(height, width, data);
+        self.store_selection_mask(height, width, data);
         Some((self.height, self.width))
     }
 
@@ -512,12 +517,18 @@ impl MaskToolsWidget {
         }
     }
 
-    /// The directory the load/save dialogs start in.
-    pub fn mask_file_directory(&self) -> Option<&std::path::Path> {
-        self.mask_file_dir.as_deref()
+    /// The directory the load/save dialogs start in (silx `maskFileDir`): the
+    /// one set, else the current directory, also when the one set is not a
+    /// directory.
+    pub fn mask_file_directory(&self) -> std::path::PathBuf {
+        match &self.mask_file_dir {
+            Some(dir) if dir.is_dir() => dir.clone(),
+            _ => std::env::current_dir().unwrap_or_default(),
+        }
     }
 
-    /// Set that directory (silx `setMaskFileDirectory`).
+    /// Set that directory (silx `setMaskFileDirectory`); `None` goes back to
+    /// the current directory.
     pub fn set_mask_file_directory(&mut self, dir: Option<std::path::PathBuf>) {
         self.mask_file_dir = dir;
     }
@@ -553,16 +564,18 @@ impl MaskToolsWidget {
     }
 
     pub fn reset_geometry(&mut self, width: u32, height: u32) {
+        let shape_changed = (width, height) != (self.width, self.height);
         self.width = width;
         self.height = height;
         self.mask = vec![0; (width * height) as usize];
-        self.history.reset(&self.mask);
+        if shape_changed {
+            self.history.reset(&self.mask);
+        }
         self.mask_changed();
         // The previous stroke anchor refers to the old geometry; drop it so the
-        // next stroke does not interpolate from a stale cell, and release the
-        // stroke's captured mask/unmask direction.
+        // next stroke does not interpolate from a stale cell, and end the stroke.
         self.last_pencil_pos = None;
-        self.stroke_do_mask = None;
+        self.stroke_active = false;
         // An in-progress shape draw refers to the old geometry too; drop it.
         self.shape_draw = None;
     }
@@ -660,15 +673,16 @@ impl MaskToolsWidget {
 
     /// Set the overlay transparency (silx `transparencySlider` -> alpha).
     ///
-    /// `alpha` is clamped to `[0, 1]`. Mirrors silx `_updateColors` passing
+    /// `alpha` snaps to the silx slider's steps, `3/10..=10/10` (`setRange(3,
+    /// 10)`). Mirrors silx `_updateColors` passing
     /// `transparencySlider.value() / maximum()` to `_setMaskColors`: the
     /// selected level renders at this alpha, other masked levels at half.
     pub fn set_transparency(&mut self, alpha: f32) {
-        self.alpha = alpha.clamp(0.0, 1.0);
+        self.alpha = (alpha * 10.0).round().clamp(3.0, 10.0) / 10.0;
         self.is_dirty = true;
     }
 
-    /// The current overlay transparency in `[0, 1]` (silx
+    /// The current overlay transparency in `[0.3, 1]` (silx
     /// `transparencySlider.value() / maximum()`). Symmetric with
     /// [`set_transparency`](Self::set_transparency); defaults to `0.8`
     /// (silx `transparencySlider` default `8/10`).
@@ -724,6 +738,16 @@ impl MaskToolsWidget {
             Some(l) => self.overrides[l as usize] = None,
         }
         self.is_dirty = true;
+    }
+
+    /// The colors set by the user per mask level, as `[r, g, b]` in `0..=1`
+    /// with `[0, 0, 0]` for a level without one (silx `getMaskColors`, the
+    /// 256 x 3 `_overlayColors` array).
+    pub fn mask_colors(&self) -> Vec<[f32; 3]> {
+        self.overrides
+            .iter()
+            .map(|c| c.map_or([0.0; 3], |rgb| rgb.map(|v| v as f32 / 255.0)))
+            .collect()
     }
 
     /// The effective overlay color of the current mask [`level`](Self::level).
@@ -966,7 +990,11 @@ impl MaskToolsWidget {
             ui.end_row();
             let mut alpha = self.alpha;
             if ui
-                .add(egui::Slider::new(&mut alpha, 0.0..=1.0).text("Transparency"))
+                .add(
+                    egui::Slider::new(&mut alpha, 0.3..=1.0)
+                        .step_by(0.1)
+                        .text("Transparency"),
+                )
                 .changed()
             {
                 self.set_transparency(alpha);
@@ -1048,6 +1076,12 @@ impl MaskToolsWidget {
         self.show_h5_picker(ui);
     }
 
+    /// The direction of the active brush before Ctrl: the pencil follows the
+    /// Mask/Unmask state (silx `maskStateGroup`), the eraser always unmasks.
+    fn brush_masks(&self) -> bool {
+        self.active_tool == MaskTool::Pencil && self.mask_state
+    }
+
     /// The effective mask/unmask direction for a draw, given the draw's base
     /// direction and whether Ctrl is held. Mirrors silx `_isMasking()`
     /// (`_BaseMaskToolsWidget.py:1175-1177`): `doMask = base`, inverted while the
@@ -1079,23 +1113,19 @@ impl MaskToolsWidget {
         let response = &plot_response.response;
         let ctx = &response.ctx;
         let events = ctx.input(|i| i.events.clone());
-        let mut active = self.stroke_do_mask.is_some();
+        let mut active = self.stroke_active;
         let steps = pencil_steps(&events, &mut active, |pos| {
             response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id)
         });
+        let base_do_mask = self.brush_masks();
         for (pos, finished) in steps {
             let (data_x, data_y) = plot_response.transform.pixel_to_data(pos);
             // Pencil masks the current level; eraser unmasks it; holding Ctrl
-            // inverts the direction (silx `_isMasking()`). The modifier is
-            // captured once at the start of the stroke and held for its whole
-            // duration (silx "use current modifiers for all draw sequence"), so
-            // a mid-stroke Ctrl toggle does not flip direction.
-            let do_mask = *self.stroke_do_mask.get_or_insert_with(|| {
-                // `command` is Ctrl on Windows/Linux and Cmd on macOS, matching
-                // Qt's platform remap of `Qt.ControlModifier`.
-                let ctrl = ctx.input(|i| i.modifiers.command);
-                Self::effective_do_mask(self.active_tool == MaskTool::Pencil, ctrl)
-            });
+            // inverts the direction (silx `_isMasking()`), re-read on every
+            // event. `command` is Ctrl on Windows/Linux and Cmd on macOS,
+            // matching Qt's platform remap of `Qt.ControlModifier`.
+            let ctrl = ctx.input(|i| i.modifiers.command);
+            let do_mask = Self::effective_do_mask(base_do_mask, ctrl);
             let (cx, cy) = self.to_cell_space(data_x, data_y);
             let (row, col) = pencil_cell(cx, cy);
             self.paint_pencil_point(row, col, do_mask);
@@ -1103,6 +1133,7 @@ impl MaskToolsWidget {
                 self.end_pencil_stroke();
             }
         }
+        self.stroke_active = active;
     }
 
     /// Paint one pencil/eraser sample at array cell `(row, col)`, interpolating
@@ -1140,7 +1171,7 @@ impl MaskToolsWidget {
     /// `drawingFinished`.
     fn end_pencil_stroke(&mut self) {
         self.last_pencil_pos = None;
-        self.stroke_do_mask = None;
+        self.stroke_active = false;
     }
 
     /// Drop any in-progress on-plot shape draw, so re-entering a shape tool
@@ -1321,8 +1352,16 @@ impl MaskToolsWidget {
                 height,
             } => {
                 let (cx, cy) = self.to_cell_space(*x, *y);
-                let (row, col, h, w) =
+                let (mut row, mut col, h, w) =
                     rect_params_to_cells(cx, cy, *width / self.scale.0, *height / self.scale.1);
+                // A flipped axis puts the rectangle's min corner on its
+                // highest cell (silx `if sy < 0: row -= height`).
+                if self.scale.1 < 0.0 {
+                    row -= h;
+                }
+                if self.scale.0 < 0.0 {
+                    col -= w;
+                }
                 self.update_rectangle(level, row, col, h, w, do_mask);
             }
             DrawParams::Ellipse { center, semi_axes } => {
@@ -1595,18 +1634,27 @@ impl MaskToolsWidget {
         Ok(self.apply_loaded_mask(height, width, data))
     }
 
-    /// Apply a freshly-loaded 2D `uint8` mask, cropping or padding it to the
-    /// current image geometry and committing it to the undo history.
+    /// Apply a freshly-loaded 2D `uint8` mask through
+    /// [`set_selection_mask`](Self::set_selection_mask), as silx `load` does
+    /// (so `Single` mode and the "unchanged, do nothing" rule apply).
     ///
-    /// Single owner of silx's crop/pad rule (`resizedMask[:h, :w] =
-    /// mask[:h, :w]`, gui/plot/MaskToolsWidget.py:350-368) shared by every
-    /// file-format loader ([`read_npy`](Self::read_npy),
+    /// Shared by every file-format loader ([`read_npy`](Self::read_npy),
     /// [`read_edf`](Self::read_edf), [`read_tiff`](Self::read_tiff)). Returns
     /// `true` when the loaded shape differed from the current image (silx raises
     /// `RuntimeWarning`).
     fn apply_loaded_mask(&mut self, height: u32, width: u32, data: Vec<u8>) -> bool {
         let resized = height != self.height || width != self.width;
-        if resized {
+        self.set_selection_mask(Some(&data), height, width);
+        resized
+    }
+
+    /// Store `data` (`height` x `width`) as the mask, cropping or padding it
+    /// to the current image geometry, and commit it to the undo history.
+    ///
+    /// Single owner of silx's crop/pad rule (`resizedMask[:h, :w] =
+    /// mask[:h, :w]`, gui/plot/MaskToolsWidget.py:350-368).
+    fn store_selection_mask(&mut self, height: u32, width: u32, data: Vec<u8>) {
+        if height != self.height || width != self.width {
             // silx crop/pad: zero buffer of current shape, copy the overlap.
             let mut buf = vec![0u8; (self.width as usize) * (self.height as usize)];
             let copy_h = self.height.min(height) as usize;
@@ -1622,7 +1670,6 @@ impl MaskToolsWidget {
         }
         self.commit();
         self.mask_changed();
-        resized
     }
 
     /// Write the current mask as an ESRF Data Format (EDF) stream.
@@ -1725,7 +1772,7 @@ impl MaskToolsWidget {
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
         let resized = self.read_npy(reader)?;
-        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        self.finish_load(path, resized);
         Ok(resized)
     }
 
@@ -1773,7 +1820,7 @@ impl MaskToolsWidget {
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
         let resized = self.read_edf(reader)?;
-        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        self.finish_load(path, resized);
         Ok(resized)
     }
 
@@ -1822,7 +1869,7 @@ impl MaskToolsWidget {
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
         let resized = self.read_tiff(reader)?;
-        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        self.finish_load(path, resized);
         Ok(resized)
     }
 
@@ -1871,7 +1918,7 @@ impl MaskToolsWidget {
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
         let resized = self.read_msk(reader)?;
-        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        self.finish_load(path, resized);
         Ok(resized)
     }
 
@@ -1921,7 +1968,7 @@ impl MaskToolsWidget {
     pub fn load_h5(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
         let (height, width, data) = crate::render::save::read_mask_hdf5_auto(path.as_ref())?;
         let resized = self.apply_loaded_mask(height, width, data);
-        self.push_event(MaskEvent::Loaded(path.as_ref().to_path_buf()));
+        self.finish_load(path.as_ref(), resized);
         Ok(resized)
     }
 
@@ -1938,7 +1985,7 @@ impl MaskToolsWidget {
     ) -> io::Result<bool> {
         let (height, width, data) = crate::render::save::read_mask_hdf5(path.as_ref(), data_path)?;
         let resized = self.apply_loaded_mask(height, width, data);
-        self.push_event(MaskEvent::Loaded(path.as_ref().to_path_buf()));
+        self.finish_load(path.as_ref(), resized);
         Ok(resized)
     }
 
@@ -2115,11 +2162,7 @@ impl MaskToolsWidget {
     }
 
     fn mask_dialog(&self) -> rfd::FileDialog {
-        let dialog = rfd::FileDialog::new();
-        match &self.mask_file_dir {
-            Some(dir) => dialog.set_directory(dir),
-            None => dialog,
-        }
+        rfd::FileDialog::new().set_directory(self.mask_file_directory())
     }
 
     /// Remember the directory of a path the user just picked (silx
@@ -2661,6 +2704,31 @@ mod tests {
     }
 
     #[test]
+    fn rectangle_draw_with_negative_scale_extends_toward_lower_cells() {
+        // silx `_plotDrawEvent` rectangle: height = int(|2 / -2|) = 1,
+        // width = int(|4 / -2|) = 2, row = int((6 - 10) / -2) - height = 1,
+        // col = int((4 - 10) / -2) - width = 1; masks rows 1..=2, cols 1..=3.
+        let mut w = MaskToolsWidget::new(8, 8);
+        w.set_placement((10.0, 10.0), (-2.0, -2.0));
+        w.fill_from_draw(
+            &DrawParams::Rectangle {
+                x: 4.0,
+                y: 6.0,
+                width: 4.0,
+                height: 2.0,
+            },
+            true,
+        );
+        let cells: Vec<(usize, usize)> = (0..64)
+            .filter(|&k| w.mask[k] != 0)
+            .map(|k| (k / 8, k % 8))
+            .collect();
+        let want: Vec<(usize, usize)> =
+            (1..=2).flat_map(|r| (1..=3).map(move |c| (r, c))).collect();
+        assert_eq!(cells, want);
+    }
+
+    #[test]
     fn single_key_shortcuts_select_tools_and_clear() {
         let mut w = MaskToolsWidget::new(4, 4);
         w.mask[5] = 1;
@@ -2699,6 +2767,70 @@ mod tests {
     }
 
     use super::*;
+
+    /// silx re-reads `_isMasking()` on every pencil event
+    /// (`MaskToolsWidget.py:855`), so pressing or releasing Ctrl mid-stroke
+    /// flips the direction from that event on.
+    #[test]
+    fn ctrl_toggled_mid_stroke_flips_the_pencil_direction() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::PlotView;
+        let ctx = egui::Context::default();
+        let mut plot = crate::core::plot::Plot::new(0);
+        plot.limits = (0.0, 20.0, 0.0, 20.0);
+        let mut w = MaskToolsWidget::new(20, 20);
+        w.active_tool = MaskTool::Pencil;
+        w.mask_state = true;
+        let screen = egui::vec2(300.0, 300.0);
+        let mut frame = |w: &mut MaskToolsWidget, mut events: Vec<egui::Event>, ctrl: bool| {
+            events.insert(
+                0,
+                egui::Event::ModifiersChanged(if ctrl {
+                    egui::Modifiers::COMMAND
+                } else {
+                    egui::Modifiers::NONE
+                }),
+            );
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            let mut area = egui::Rect::NOTHING;
+            let _ = ctx.run_headless(raw, |ui| {
+                let resp = PlotView::new().show(ui, &mut plot);
+                area = resp.transform.area;
+                w.handle_interaction(&resp);
+            });
+            area
+        };
+        let area = frame(&mut w, vec![], false);
+        let a = area.center() - egui::vec2(60.0, 60.0);
+        let b = area.center() + egui::vec2(60.0, 60.0);
+        let c = area.center() + egui::vec2(60.0, -60.0);
+        let masked = |w: &MaskToolsWidget| w.mask.iter().filter(|&&v| v != 0).count();
+
+        frame(
+            &mut w,
+            vec![
+                egui::Event::PointerMoved(a),
+                egui::Event::PointerButton {
+                    pos: a,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        assert!(masked(&w) > 0, "the press masks");
+        // Ctrl goes down mid-stroke: the segment a -> b unmasks.
+        frame(&mut w, vec![egui::Event::PointerMoved(b)], true);
+        assert_eq!(masked(&w), 0, "Ctrl mid-stroke unmasks");
+        // Ctrl released: the next segment masks again.
+        frame(&mut w, vec![egui::Event::PointerMoved(c)], false);
+        assert!(masked(&w) > 0, "releasing Ctrl masks again");
+    }
 
     #[test]
     fn pencil_cell_truncates_toward_zero_like_silx_int() {
@@ -3017,6 +3149,72 @@ mod tests {
         assert_eq!(w.mask[(3 * 10 + 7) as usize], 0, "col right must be clear");
         // The fill is committed (undo available).
         assert!(w.can_undo(), "fill_from_draw must commit to undo history");
+    }
+
+    #[test]
+    fn transparency_follows_the_silx_slider_steps() {
+        // silx `transparencySlider.setRange(3, 10)`, value / maximum: the
+        // overlay is never more transparent than 0.3, in steps of 0.1.
+        let mut w = MaskToolsWidget::new(2, 2);
+        for (set, want) in [(0.0, 3), (0.2, 3), (0.5, 5), (0.84, 8), (2.0, 10)] {
+            w.set_transparency(set);
+            assert!(
+                (w.transparency() - want as f32 / 10.0).abs() < 1e-6,
+                "{set} -> {}",
+                w.transparency()
+            );
+        }
+    }
+
+    #[test]
+    fn mask_file_directory_falls_back_to_the_current_directory() {
+        // silx `maskFileDir`: starts at `QDir.current()` and falls back to it
+        // whenever the stored path is not a directory.
+        let cwd = std::env::current_dir().unwrap();
+        let mut w = MaskToolsWidget::new(2, 2);
+        assert_eq!(w.mask_file_directory(), cwd);
+        w.set_mask_file_directory(Some("/definitely/not/a/dir".into()));
+        assert_eq!(w.mask_file_directory(), cwd);
+        w.set_mask_file_directory(Some(std::env::temp_dir()));
+        assert_eq!(w.mask_file_directory(), std::env::temp_dir());
+    }
+
+    #[test]
+    fn mask_colors_lists_the_set_colors_per_level() {
+        // silx `getMaskColors`: a 256 x 3 float array of the colors set by
+        // the user, zero for levels without one.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.set_mask_colors([255, 0, 0], Some(3));
+        let colors = w.mask_colors();
+        assert_eq!(colors.len(), 256);
+        assert_eq!(colors[3], [1.0, 0.0, 0.0]);
+        assert_eq!(colors[4], [0.0, 0.0, 0.0]);
+        w.set_mask_colors([0, 255, 0], None);
+        assert!(w.mask_colors().iter().all(|c| *c == [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn reset_geometry_resets_history_only_for_a_new_shape() {
+        // silx `BaseMask.reset`: `if shapeChanged: self.resetHistory()`.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.update_points(1, &[0], &[0], true);
+        w.commit();
+        w.reset_geometry(2, 2);
+        assert!(w.selection_mask().iter().all(|&c| c == 0));
+        assert!(w.can_undo());
+        w.reset_geometry(3, 2);
+        assert!(!w.can_undo());
+    }
+
+    #[test]
+    fn pencil_follows_the_mask_unmask_state() {
+        // silx pencil: `doMask = maskStateGroup.checkedId() == 1`, so the
+        // "Unmask" radio makes the pencil erase.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.active_tool = MaskTool::Pencil;
+        assert!(w.brush_masks());
+        w.mask_state = false;
+        assert!(!w.brush_masks());
     }
 
     #[test]
@@ -4084,6 +4282,50 @@ mod tests {
         assert!(events.contains(&MaskEvent::Loaded(path)));
     }
 
+    fn npy_bytes(height: u32, width: u32, data: &[u8]) -> Vec<u8> {
+        crate::render::save::encode_mask_npy(height, width, data)
+    }
+
+    #[test]
+    fn loading_in_single_mode_keeps_only_masked_or_not() {
+        // silx `load` goes through `setSelectionMask`, which turns the mask
+        // into `mask != 0` in 'single' mode.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.set_multiple_masks(MultipleMasks::Single);
+        w.read_npy(&npy_bytes(2, 2, &[0, 5, 255, 0])[..]).unwrap();
+        assert_eq!(w.selection_mask(), &[0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn loading_the_current_mask_changes_nothing() {
+        // silx `setSelectionMask`: "if mask has not changed, do nothing".
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.update_points(1, &[0], &[0], true);
+        w.commit();
+        w.drain_events();
+        w.read_npy(&npy_bytes(2, 2, &[1, 0, 0, 0])[..]).unwrap();
+        assert!(w.drain_events().is_empty());
+        w.undo();
+        assert_eq!(w.selection_mask(), &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn loading_a_resized_mask_does_not_signal_loaded() {
+        // silx `load` raises RuntimeWarning for a resized mask before it
+        // reaches `sigMaskLoaded.emit`.
+        let mut w = MaskToolsWidget::new(2, 2);
+        let mut path = std::env::temp_dir();
+        path.push(format!("rsplot_mask_resized_{}.npy", std::process::id()));
+        std::fs::write(&path, npy_bytes(1, 3, &[1, 1, 1])).unwrap();
+        w.drain_events();
+        let resized = w.load_npy(&path).unwrap();
+        let events = w.drain_events();
+        let _ = std::fs::remove_file(&path);
+        assert!(resized);
+        assert_eq!(w.selection_mask(), &[1, 1, 0, 0]);
+        assert!(!events.contains(&MaskEvent::Loaded(path)));
+    }
+
     #[test]
     fn overlay_only_changes_emit_no_mask_changed() {
         let mut w = MaskToolsWidget::new(2, 2);
@@ -4101,9 +4343,8 @@ mod tests {
         w.set_enabled(false);
         assert!(!w.is_enabled());
         assert_eq!(w.active_tool, MaskTool::None);
-        assert_eq!(w.mask_file_directory(), None);
         w.set_mask_file_directory(Some("/tmp".into()));
-        assert_eq!(w.mask_file_directory(), Some(std::path::Path::new("/tmp")));
+        assert_eq!(w.mask_file_directory(), std::path::Path::new("/tmp"));
     }
 
     #[test]

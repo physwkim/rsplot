@@ -258,6 +258,41 @@ fn plot1d_fit_button_opens_the_fit_on_the_active_curve_and_overlays_the_result()
     assert!(p.borrow().curve_by_legend("Fit <line>").is_some());
 }
 
+/// silx `FitAction.setXRangeUpdatedOnZoom` / `setFittedItemUpdatedFromActiveCurve`
+/// both default to off: the fit keeps its range and curve until enabled.
+#[test]
+fn plot1d_fit_follows_zoom_and_active_curve_only_when_enabled() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..=100).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| 2.0 * v + 1.0).collect();
+    let (a, b) = {
+        let mut p = p.borrow_mut();
+        let a = p.add_curve_with_legend(&x, &y, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&x, &y, egui::Color32::RED, "b");
+        p.set_active_item(Some(a));
+        p.set_graph_x_limits(20.0, 40.0);
+        (a, b)
+    };
+    h.run();
+    h.get_by_label("Open a fit dialog").click();
+    h.run();
+    assert!(!p.borrow().is_x_range_updated_on_zoom());
+    assert!(!p.borrow().is_fitted_item_updated_from_active_curve());
+
+    p.borrow_mut().set_graph_x_limits(50.0, 60.0);
+    p.borrow_mut().set_active_item(Some(b));
+    h.run();
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some((20.0, 40.0)));
+    assert_eq!(p.borrow().fit_target(), Some(a));
+
+    p.borrow_mut().set_x_range_updated_on_zoom(true);
+    p.borrow_mut()
+        .set_fitted_item_updated_from_active_curve(true);
+    h.run();
+    assert_eq!(p.borrow().fit_widget().fit_range(), Some((50.0, 60.0)));
+    assert_eq!(p.borrow().fit_target(), Some(b));
+}
+
 fn roi_names(p: &Rc<RefCell<rsplot::Plot1D>>) -> Vec<String> {
     p.borrow().rois().iter().map(|r| r.name.clone()).collect()
 }

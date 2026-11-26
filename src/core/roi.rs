@@ -172,6 +172,15 @@ pub enum BandLines {
     },
 }
 
+/// Why [`Roi::set_range`] refused.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RoiRangeError {
+    /// `vmin > vmax`.
+    Inverted { vmin: f64, vmax: f64 },
+    /// The ROI is not a range.
+    NotARange,
+}
+
 impl Roi {
     /// The screen rectangle this ROI draws into. Bands span the data area on
     /// their free axis.
@@ -956,7 +965,7 @@ impl Roi {
     }
 
     /// Where silx puts the label handle (`_handleLabel.setPosition`) in data
-    /// space: the point itself, the middle of a line, the lower-left corner of a
+    /// space: the point itself, the middle of a line, the origin corner of a
     /// rectangle, the centre of a circle or ellipse, and the lowest vertex
     /// (first on a tie) of a polygon or band. `None` for the full-span kinds
     /// (lines, ranges) and the arc, whose label sits on a marker or on the
@@ -971,10 +980,23 @@ impl Roi {
             Roi::Point { x, y } => Some((*x, *y)),
             Roi::Cross { center } => Some(*center),
             Roi::Line { start, end } => Some(((start.0 + end.0) * 0.5, (start.1 + end.1) * 0.5)),
-            Roi::Rect { x, y } => Some((x.0.min(x.1), y.0.min(y.1))),
+            Roi::Rect { x, y } => Some((x.0, y.0)),
             Roi::Circle { center, .. } | Roi::Ellipse { center, .. } => Some(*center),
             Roi::Polygon { vertices } => lowest(vertices),
             Roi::Band { .. } => band_corners(self).and_then(|c| lowest(&c)),
+            Roi::Arc {
+                center,
+                radius,
+                weight,
+                start_angle,
+                end_angle,
+            } => lowest(&arc_shape_points(
+                *center,
+                *radius,
+                *weight,
+                *start_angle,
+                *end_angle,
+            )),
             _ => None,
         }
     }
@@ -997,6 +1019,76 @@ impl Roi {
             let major_angle = orientation + std::f64::consts::FRAC_PI_2;
             Some((radii.1, radii.0, major_angle.rem_euclid(turn)))
         }
+    }
+
+    /// silx `HorizontalRangeROI.setRange`: set the range of an X ([`Roi::VRange`])
+    /// or Y ([`Roi::HRange`]) range, refusing `vmin > vmax` (silx raises
+    /// `ValueError`) and leaving the ROI unchanged.
+    pub fn set_range(&mut self, vmin: f64, vmax: f64) -> Result<(), RoiRangeError> {
+        let slot = match self {
+            Roi::VRange { x } => x,
+            Roi::HRange { y } => y,
+            _ => return Err(RoiRangeError::NotARange),
+        };
+        if vmin > vmax {
+            return Err(RoiRangeError::Inverted { vmin, vmax });
+        }
+        *slot = (vmin, vmax);
+        Ok(())
+    }
+
+    /// silx `EllipseROI.setMajorRadius`: the radius of whichever axis is
+    /// currently the major one (`radii.1` when the radii are equal). The
+    /// major-axis angle silx reports is kept, so the stored orientation is
+    /// recomputed if the roles of the axes swap. No-op for other kinds.
+    pub fn set_ellipse_major_radius(&mut self, radius: f64) {
+        if let Roi::Ellipse { radii, .. } = self {
+            let new = if radii.0 > radii.1 {
+                (radius, radii.1)
+            } else {
+                (radii.0, radius)
+            };
+            self.set_ellipse_radii_keeping_major_angle(new);
+        }
+    }
+
+    /// silx `EllipseROI.setMinorRadius`; see [`Roi::set_ellipse_major_radius`].
+    pub fn set_ellipse_minor_radius(&mut self, radius: f64) {
+        if let Roi::Ellipse { radii, .. } = self {
+            let new = if radii.0 > radii.1 {
+                (radii.0, radius)
+            } else {
+                (radius, radii.1)
+            };
+            self.set_ellipse_radii_keeping_major_angle(new);
+        }
+    }
+
+    /// silx `EllipseROI.setOrientation`: `angle` is the major axis' angle,
+    /// stored modulo 2π. No-op for other kinds.
+    pub fn set_ellipse_orientation(&mut self, angle: f64) {
+        if let Roi::Ellipse {
+            radii, orientation, ..
+        } = self
+        {
+            let turn = std::f64::consts::TAU;
+            let shift = if radii.1 > radii.0 {
+                std::f64::consts::FRAC_PI_2
+            } else {
+                0.0
+            };
+            *orientation = angle.rem_euclid(turn) - shift;
+        }
+    }
+
+    fn set_ellipse_radii_keeping_major_angle(&mut self, new: (f64, f64)) {
+        let Some((_, _, major_angle)) = self.ellipse_major_minor() else {
+            return;
+        };
+        if let Roi::Ellipse { radii, .. } = self {
+            *radii = new;
+        }
+        self.set_ellipse_orientation(major_angle);
     }
 
     /// The draggable handles this ROI exposes, in data space (silx
@@ -1510,6 +1602,64 @@ pub fn arc_inner_radius(radius: f64, weight: f64) -> f64 {
 #[must_use]
 pub fn arc_outer_radius(radius: f64, weight: f64) -> f64 {
     radius + weight * 0.5
+}
+
+/// The points silx samples for an arc's outline (`ArcROI._createShapeFromGeometry`
+/// kinds circle / donut / arc / camembert), in silx's order so that a first-
+/// minimum pick agrees with `numpy.nanargmin`.
+fn arc_shape_points(
+    center: (f64, f64),
+    radius: f64,
+    weight: f64,
+    start: f64,
+    end: f64,
+) -> Vec<(f64, f64)> {
+    let at = |r: f64, a: f64| (center.0 + a.cos() * r, center.1 + a.sin() * r);
+    let inner = radius - weight * 0.5;
+    let outer = radius + weight * 0.5;
+    let closed = (end - start).abs() >= std::f64::consts::TAU;
+    if closed {
+        let angles: Vec<f64> = (0..50)
+            .map(|i| i as f64 * std::f64::consts::TAU / 49.0)
+            .collect();
+        if weight <= 0.0 || weight * 0.5 >= radius {
+            return angles.iter().map(|&a| at(outer, a)).collect();
+        }
+        let mut pts: Vec<(f64, f64)> = angles.iter().rev().map(|&a| at(inner, a)).collect();
+        pts.extend(angles.iter().map(|&a| at(outer, a)));
+        return pts;
+    }
+    if start == end {
+        return vec![at(inner, start), at(outer, start)];
+    }
+    let sign = (end - start).signum();
+    let delta = (0.1f64).min((start - end).abs() / 100.0) * sign;
+    let mut angles = Vec::new();
+    let mut i = 0.0;
+    while (start + i * delta - end) * sign < 0.0 {
+        angles.push(start + i * delta);
+        i += 1.0;
+    }
+    if angles.last() != Some(&end) {
+        angles.push(end);
+    }
+    let (start_pt, end_pt) = (at(radius, start), at(radius, end));
+    if weight * 0.5 < radius {
+        let mut pts = vec![end_pt];
+        for &a in &angles {
+            pts.insert(1, at(inner, a));
+        }
+        pts.push(start_pt);
+        pts.extend(angles.iter().map(|&a| at(outer, a)));
+        pts.push(end_pt);
+        pts
+    } else {
+        let mut pts = vec![center, start_pt];
+        pts.extend(angles.iter().map(|&a| at(outer, a)));
+        pts.push(end_pt);
+        pts.push(center);
+        pts
+    }
 }
 
 /// Data-space position of arc shape-vertex `index`, mirroring silx `ArcROI`'s
@@ -3451,7 +3601,7 @@ mod tests {
                 x: (3.0, 1.0),
                 y: (5.0, 2.0)
             }),
-            Some((1.0, 2.0))
+            Some((3.0, 5.0))
         );
         assert_eq!(
             p(Roi::Circle {
@@ -3488,5 +3638,110 @@ mod tests {
         let handle = poly.handles().pop().unwrap();
         assert_eq!(handle.kind, HandleKind::Translate);
         assert_eq!(handle.pos, [2.0, 1.0]);
+    }
+
+    #[test]
+    fn arc_label_sits_at_the_lowest_point_of_the_outline() {
+        use std::f64::consts::PI;
+        // Lower half ring, radius 5 weight 2: the outer rim bottoms out at
+        // (0, -6) (silx `ArcROI._updateShape`, nanargmin of the outline).
+        let lower = Roi::Arc {
+            center: (0.0, 0.0),
+            radius: 5.0,
+            weight: 2.0,
+            start_angle: PI,
+            end_angle: 2.0 * PI,
+        };
+        let (x, y) = lower.label_position().unwrap();
+        assert!(x.abs() < 1e-9 && (y + 6.0).abs() < 1e-9, "({x}, {y})");
+
+        // Upper half ring: the lowest points are the three at y == 0 on the
+        // start side; silx keeps the first of them, the inner rim point.
+        let upper = Roi::Arc {
+            center: (0.0, 0.0),
+            radius: 5.0,
+            weight: 2.0,
+            start_angle: 0.0,
+            end_angle: PI,
+        };
+        let (x, y) = upper.label_position().unwrap();
+        assert!((x - 4.0).abs() < 1e-9 && y.abs() < 1e-9, "({x}, {y})");
+
+        // Full circle (weight wider than the radius): bottom of the rim.
+        let disc = Roi::Arc {
+            center: (1.0, 2.0),
+            radius: 1.0,
+            weight: 4.0,
+            start_angle: 0.0,
+            end_angle: 2.0 * PI,
+        };
+        let (_, y) = disc.label_position().unwrap();
+        assert!((y - (2.0 - 3.0)).abs() < 0.01, "{y}");
+    }
+
+    #[test]
+    fn ellipse_radius_setters_keep_silx_major_minor_roles() {
+        use std::f64::consts::FRAC_PI_2;
+        let ellipse = || Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (4.0, 2.0),
+            orientation: 0.0,
+        };
+
+        // Major 4 along x. Shrinking the major radius below the minor one
+        // makes the other axis the major: silx keeps the orientation value,
+        // so the major axis is now the (formerly minor) 2-long one at angle 0.
+        let mut e = ellipse();
+        e.set_ellipse_major_radius(1.0);
+        assert_eq!(e.ellipse_major_minor(), Some((2.0, 1.0, 0.0)));
+
+        // Growing the minor radius past the major one swaps the roles.
+        let mut e = ellipse();
+        e.set_ellipse_minor_radius(6.0);
+        assert_eq!(e.ellipse_major_minor(), Some((6.0, 4.0, 0.0)));
+
+        // Orientation is the major-axis angle, stored modulo 2π, whichever
+        // axis is major.
+        let mut e = ellipse();
+        e.set_ellipse_orientation(-FRAC_PI_2);
+        let (major, minor, angle) = e.ellipse_major_minor().unwrap();
+        assert_eq!((major, minor), (4.0, 2.0));
+        assert!((angle - 3.0 * FRAC_PI_2).abs() < 1e-12, "{angle}");
+        let mut e = Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (2.0, 4.0),
+            orientation: 0.0,
+        };
+        e.set_ellipse_orientation(FRAC_PI_2);
+        let (major, minor, angle) = e.ellipse_major_minor().unwrap();
+        assert_eq!((major, minor), (4.0, 2.0));
+        assert!((angle - FRAC_PI_2).abs() < 1e-12, "{angle}");
+    }
+
+    #[test]
+    fn set_range_rejects_an_inverted_range_and_keeps_the_old_one() {
+        let mut x = Roi::VRange { x: (0.0, 2.0) };
+        assert_eq!(
+            x.set_range(3.0, 1.0),
+            Err(RoiRangeError::Inverted {
+                vmin: 3.0,
+                vmax: 1.0
+            })
+        );
+        assert_eq!(x, Roi::VRange { x: (0.0, 2.0) });
+        assert_eq!(x.set_range(1.0, 3.0), Ok(()));
+        assert_eq!(x, Roi::VRange { x: (1.0, 3.0) });
+        // An empty range is allowed (silx only rejects vmin > vmax).
+        assert_eq!(x.set_range(2.0, 2.0), Ok(()));
+
+        let mut y = Roi::HRange { y: (0.0, 1.0) };
+        assert_eq!(y.set_range(-1.0, 5.0), Ok(()));
+        assert_eq!(y, Roi::HRange { y: (-1.0, 5.0) });
+
+        let mut not_a_range = Roi::HLine { y: 1.0 };
+        assert_eq!(
+            not_a_range.set_range(0.0, 1.0),
+            Err(RoiRangeError::NotARange)
+        );
     }
 }

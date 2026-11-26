@@ -278,3 +278,52 @@ fn named_item_slider_binds_by_legend_and_disables_for_unknown() {
         "a slider naming an absent image stays at the opaque default"
     );
 }
+
+#[test]
+fn newly_activated_image_receives_the_slider_value() {
+    // silx ActiveImageAlphaSlider._activeImageChanged ends in _updateItem():
+    // the slider keeps its value and applies it to the new active image
+    // (AlphaSlider.py:176-193); it does not re-seed from that image.
+    let (plot, slider, _track, mut harness) = active_slider_harness(0.5, true);
+    harness.step();
+    harness.step();
+
+    let pixels = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let mut spec = ImageSpec::scalar(3, 2, &pixels, Colormap::viridis(0.0, 6.0));
+    spec.alpha = 1.0;
+    let second = plot.borrow_mut().add_image_spec(spec);
+    plot.borrow_mut().set_active_image(Some(second));
+    harness.step();
+    harness.step();
+
+    let img = plot.borrow().image_alpha(second).expect("image alpha");
+    assert!(
+        (img - 0.5).abs() < 0.01,
+        "the new active image must take the slider's 0.5, got {img}"
+    );
+    assert!((slider.borrow().alpha() - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn first_image_activated_after_creation_receives_the_slider_value() {
+    // Created with no active image the slider holds 255 (silx setValue(255));
+    // the image activated later is set to that opacity, not the reverse.
+    let (plot, slider, _track, mut harness) = active_slider_harness(1.0, false);
+    harness.step();
+    harness.step();
+
+    let pixels = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let mut spec = ImageSpec::scalar(3, 2, &pixels, Colormap::viridis(0.0, 6.0));
+    spec.alpha = 0.3;
+    let handle = plot.borrow_mut().add_image_spec(spec);
+    plot.borrow_mut().set_active_image(Some(handle));
+    harness.step();
+    harness.step();
+
+    assert_eq!(slider.borrow().value(), 255);
+    let img = plot.borrow().image_alpha(handle).expect("image alpha");
+    assert!(
+        (img - 1.0).abs() < 0.01,
+        "image must become opaque, got {img}"
+    );
+}

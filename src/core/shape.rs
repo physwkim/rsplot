@@ -256,10 +256,10 @@ impl Shape {
 pub struct Line {
     /// Line slope (silx `slope`). Non-finite (`inf` / `NaN`) means a vertical
     /// line `x = intercept`.
-    pub slope: f64,
+    slope: f64,
     /// Line intercept (silx `intercept`). For a sloped line it is the y-intercept;
     /// for a vertical line it is the x position. silx asserts this is finite.
-    pub intercept: f64,
+    intercept: f64,
     /// Line color (silx `color`).
     pub color: Color32,
     /// Outline stroke style (silx `linestyle`).
@@ -291,6 +291,38 @@ impl Line {
             is_overlay: true,
             seq: DrawSeq::default(),
         }
+    }
+
+    /// Line slope (silx `getSlope`); non-finite for a vertical line.
+    pub fn slope(&self) -> f64 {
+        self.slope
+    }
+
+    /// Line intercept (silx `getIntercept`).
+    pub fn intercept(&self) -> f64 {
+        self.intercept
+    }
+
+    /// Set the slope (silx `setSlope`).
+    pub fn set_slope(&mut self, slope: f64) {
+        self.slope = slope;
+    }
+
+    /// Set the intercept (silx `setIntercept`). Panics if it is not finite,
+    /// like [`Line::new`].
+    pub fn set_intercept(&mut self, intercept: f64) {
+        assert!(intercept.is_finite(), "Line intercept must be finite");
+        self.intercept = intercept;
+    }
+
+    /// Set slope and intercept from two `(x, y)` points (silx
+    /// `setSlopeInterceptFromPoints`).
+    pub fn set_slope_intercept_from_points(&mut self, point0: (f64, f64), point1: (f64, f64)) {
+        let Self {
+            slope, intercept, ..
+        } = Self::from_points(point0, point1);
+        self.slope = slope;
+        self.intercept = intercept;
     }
 
     /// A line through two `(x, y)` points (silx `setSlopeInterceptFromPoints`,

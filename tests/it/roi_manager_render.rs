@@ -25,16 +25,18 @@ use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{PlotWidget, Roi};
 
-const W: f32 = 360.0;
+const W: f32 = 640.0;
 const H: f32 = 300.0;
 
-/// The exact text the manager shows for a `Roi::Rect`, mirroring the private
-/// `roi_description` Rect arm in `high_level.rs`. Used to query/click a specific
-/// row's geometry selector by its accesskit label.
+/// The Coordinates cell of a `Roi::Rect` (silx `RectangleROI.__str__`, title-cased
+/// parameters: origin, width, height). Used to query/click a row's selector.
 fn rect_desc(x: (f64, f64), y: (f64, f64)) -> String {
     format!(
-        "Rect  x=[{:.3}, {:.3}]  y=[{:.3}, {:.3}]",
-        x.0, x.1, y.0, y.1
+        "Origin: {:.6} {:.6}; Width: {:.6}; Height: {:.6}",
+        x.0.min(x.1),
+        y.0.min(y.1),
+        (x.1 - x.0).abs(),
+        (y.1 - y.0).abs()
     )
 }
 
@@ -78,12 +80,12 @@ fn roi_manager_table_renders_rows_and_click_makes_current() {
 
     // The table rendered: column headers and a geometry row for each ROI.
     assert!(
-        harness.query_by_label("Name").is_some(),
-        "the manager table must show its Name column header"
+        harness.query_by_label("Label").is_some(),
+        "the manager table must show its Label column header"
     );
     assert!(
-        harness.query_by_label("Region").is_some(),
-        "the manager table must show its Region column header"
+        harness.query_by_label("Coordinates").is_some(),
+        "the manager table must show its Coordinates column header"
     );
     assert!(
         harness
