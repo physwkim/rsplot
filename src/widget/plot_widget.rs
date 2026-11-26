@@ -97,6 +97,8 @@ struct Interaction {
     /// The ROI-creation session ended this frame (silx `quit()`); see
     /// [`RoiLimits`].
     roi_session_finished: bool,
+    /// See [`PlotResponse::roi_redo_removals`].
+    roi_redo_removals: Vec<usize>,
     /// Index of the ROI a right-click context-menu "Remove" targeted this frame
     /// (silx `_createMenuForRoi` remove action), or `None`. The caller
     /// (`high_level.rs`) performs the removal through its owning API so the
@@ -323,6 +325,12 @@ pub struct PlotResponse {
     /// per [`RoiLimits`] (silx `quit()`): the maximum was reached in an `Auto`
     /// mode, or Enter was pressed in an `Enter` mode. The host leaves the mode.
     pub roi_session_finished: bool,
+    /// Indices into `Plot::rois` (valid right after `roi_created`'s ROI was
+    /// appended), newest first, of the ROIs a finished draw displaces because
+    /// [`RoiLimits`]' maximum was exceeded (silx `__added` "redo last one"). The
+    /// plot never removes them itself: the host removes each in order through its
+    /// own removal path so `RoiAboutToBeRemoved` is emitted.
+    pub roi_redo_removals: Vec<usize>,
     /// Index of the ROI a right-click context-menu "Remove" targeted this frame
     /// (silx `_createMenuForRoi` remove action), or `None`. `PlotWidget::show`
     /// performs the removal via [`crate::PlotWidget::remove_roi`] (emitting
@@ -574,6 +582,7 @@ impl<'a> PlotView<'a> {
             roi_changed,
             roi_created,
             roi_session_finished,
+            roi_redo_removals,
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
@@ -906,6 +915,7 @@ impl<'a> PlotView<'a> {
             roi_changed,
             roi_created,
             roi_session_finished,
+            roi_redo_removals,
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
@@ -1826,6 +1836,7 @@ fn apply_interaction(
     // surfaced for the caller to paint via `draw_overlay`.
     let mut roi_created = None;
     let mut roi_session_finished = false;
+    let mut roi_redo_removals = Vec::new();
     let mut roi_preview = None;
     let mut draw_event = None;
     // ROI keyboard shortcut for this frame (silx
@@ -1878,15 +1889,16 @@ fn apply_interaction(
         if let Some(interaction::DrawEvent::Finished { params, .. }) = &event {
             if let Some(roi) = interaction::roi_from_draw(kind, params) {
                 plot.add_roi(ManagedRoi::new(roi));
-                // Beyond the maximum, redo the last ROI (silx `__added`).
-                while roi_limits
-                    .max_rois
-                    .is_some_and(|m| plot.rois.len() > m.get())
-                {
-                    plot.remove_roi(plot.rois.len() - 2);
+                let created = plot.rois.len() - 1;
+                // Beyond the maximum, silx `__added` removes `rois[-2]` until it
+                // fits: the ROIs just before the new one, newest first. The host
+                // removes them so it can emit `RoiAboutToBeRemoved`.
+                if let Some(m) = roi_limits.max_rois {
+                    roi_redo_removals = (m.get() - 1..created).rev().collect();
                 }
-                roi_created = Some(plot.rois.len() - 1);
-                roi_session_finished = roi_limits.auto_ends(plot.rois.len());
+                roi_created = Some(created);
+                roi_session_finished =
+                    roi_limits.auto_ends(plot.rois.len() - roi_redo_removals.len());
             }
             // Re-arm a fresh DrawState for the next shape (continuous creation).
             draw = interaction::DrawState::new(interaction::roi_draw_mode(kind));
@@ -2091,6 +2103,7 @@ fn apply_interaction(
         roi_changed,
         roi_created,
         roi_session_finished,
+        roi_redo_removals,
         roi_removed,
         roi_make_current,
         roi_set_interaction_mode,
@@ -3676,7 +3689,13 @@ mod tests {
         let b = area.center() + egui::vec2(20.0, dy);
         let _ = run_limited_frame(ctx, plot, limits, press_at(screen, a));
         let _ = run_limited_frame(ctx, plot, limits, move_to(screen, b));
-        run_limited_frame(ctx, plot, limits, release_at(screen, b)).0
+        let resp = run_limited_frame(ctx, plot, limits, release_at(screen, b)).0;
+        // The host removes what the response names (high_level.rs does so
+        // through `remove_roi`, which emits `RoiAboutToBeRemoved`).
+        for &i in &resp.roi_redo_removals {
+            plot.remove_roi(i);
+        }
+        resp
     }
 
     #[test]
@@ -3709,7 +3728,29 @@ mod tests {
         assert_eq!(plot.rois.len(), 2);
         assert_eq!(plot.rois[0].roi, first, "earlier ROIs are kept");
         assert_ne!(plot.rois[1].roi, second, "the last one is redone");
-        assert_eq!(resp.roi_created, Some(1));
+        // The new ROI is reported at its appended index; the one it redoes is
+        // named for removal, not removed by the plot widget itself.
+        assert_eq!(resp.roi_created, Some(2));
+        assert_eq!(resp.roi_redo_removals, vec![1]);
+    }
+
+    #[test]
+    fn plot_widget_leaves_redone_rois_in_place_until_the_host_removes_them() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let limits = RoiLimits::default().with_max_rois(Some(nz(1)));
+        let _ = draw_line(&ctx, &mut plot, limits, -30.0);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_, area) = run_limited_frame(&ctx, &mut plot, limits, screen_input(screen));
+        let a = area.center() + egui::vec2(-20.0, 30.0);
+        let b = area.center() + egui::vec2(20.0, 30.0);
+        let _ = run_limited_frame(&ctx, &mut plot, limits, press_at(screen, a));
+        let _ = run_limited_frame(&ctx, &mut plot, limits, move_to(screen, b));
+        let (resp, _) = run_limited_frame(&ctx, &mut plot, limits, release_at(screen, b));
+        assert_eq!(plot.rois.len(), 2, "removal belongs to the host");
+        assert_eq!(resp.roi_redo_removals, vec![0]);
+        assert!(!resp.roi_session_finished, "Enter mode waits for the key");
     }
 
     #[test]
