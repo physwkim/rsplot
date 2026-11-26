@@ -44,3 +44,14 @@ fn constraint_filters_set_position() {
     plot.set_marker_position(h, 5.0, 9.0);
     assert_eq!(plot.marker_position(h), Some((1.0, 9.0)));
 }
+
+#[test]
+fn draggable_is_set_and_read_through_the_item_api() {
+    let (mut plot, h) = plot_with_marker();
+    assert_eq!(plot.is_item_draggable(h), Some(false));
+    assert!(plot.set_item_draggable(h, true));
+    assert_eq!(plot.is_item_draggable(h), Some(true));
+    assert!(plot.marker(h).unwrap().is_draggable);
+    plot.set_marker_position(h, 5.0, 9.0);
+    assert_eq!(plot.marker_position(h), Some((5.0, 9.0)));
+}

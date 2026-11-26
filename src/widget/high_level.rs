@@ -4065,16 +4065,22 @@ impl PlotWidget {
     /// Whether a left drag moves the item (silx `DraggableMixIn.isDraggable`);
     /// `None` for an unknown handle.
     pub fn is_item_draggable(&self, handle: ItemHandle) -> Option<bool> {
+        if let Some(marker) = self.backend.marker(handle) {
+            return Some(marker.is_draggable);
+        }
         self.item_records
             .iter()
             .find(|r| r.handle == handle)
             .map(|r| r.draggable)
     }
 
-    /// Set whether a left drag moves an image (silx `ImageBase` is a
+    /// Set whether a left drag moves an image or a marker (silx
     /// `DraggableMixIn`, default `false`). Returns `false` for an unknown handle
-    /// or an item that is not an image.
+    /// or an item that is neither.
     pub fn set_item_draggable(&mut self, handle: ItemHandle, draggable: bool) -> bool {
+        if self.edit_marker(handle, |m| m.is_draggable = draggable) {
+            return true;
+        }
         match self
             .item_records
             .iter_mut()
