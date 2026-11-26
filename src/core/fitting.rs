@@ -415,6 +415,36 @@ pub const DEFAULT_DELTACHI: f64 = 0.001;
 /// Default maximum number of iterations (silx `max_iter=100`).
 pub const DEFAULT_MAX_ITER: usize = 100;
 
+/// Solver controls shared by the fit entry points: the iteration cap, the
+/// relative chi-square stop threshold and the per-sample uncertainties (silx
+/// `leastsq(..., sigma=)`; `None` weighs every sample as 1, a zero sigma as 1).
+#[derive(Clone, Copy, Debug)]
+pub struct SolverOptions<'a> {
+    pub max_iter: usize,
+    pub deltachi: f64,
+    pub sigma: Option<&'a [f64]>,
+}
+
+impl Default for SolverOptions<'_> {
+    fn default() -> Self {
+        Self {
+            max_iter: DEFAULT_MAX_ITER,
+            deltachi: DEFAULT_DELTACHI,
+            sigma: None,
+        }
+    }
+}
+
+impl<'a> SolverOptions<'a> {
+    /// The defaults weighted by `sigma`.
+    pub fn weighted(sigma: Option<&'a [f64]>) -> Self {
+        Self {
+            sigma,
+            ..Self::default()
+        }
+    }
+}
+
 /// Default peak-search sensitivity used by the FitManager theory estimators
 /// (silx `fittheories.DEFAULT_CONFIG["Sensitivity"] = 2.5`, fittheories.py:107;
 /// `estimate_height_position_fwhm` passes
@@ -2841,16 +2871,13 @@ pub fn estimate_multi_gaussian(
 /// `(height, centroid, fwhm)` triple vector accepted by [`multi_gaussian_model`].
 /// Returns `None` when no peak can be seeded or the solver fails. Background is
 /// the caller's responsibility (see [`crate::core::background`]).
-#[allow(clippy::too_many_arguments)]
 pub fn fit_multi_gaussian(
     x: &[f64],
     y: &[f64],
     search_fwhm: f64,
     sensitivity: f64,
-    max_iter: usize,
-    deltachi: f64,
     flags: &FitConstraintFlags,
-    sigma: Option<&[f64]>,
+    opts: SolverOptions<'_>,
 ) -> Option<LeastSqResult> {
     let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
     leastsq_constrained(
@@ -2859,9 +2886,9 @@ pub fn fit_multi_gaussian(
         y,
         &seeds,
         &cons,
-        sigma,
-        max_iter,
-        deltachi,
+        opts.sigma,
+        opts.max_iter,
+        opts.deltachi,
         // FitManager.runfit path: central-difference Jacobian
         // (fitmanager.py:897, left_derivative=True).
         true,
@@ -2890,27 +2917,15 @@ fn multi_gaussian_param_names(n_params: usize) -> Vec<String> {
 /// the per-peak names are `Height i` / `Center i` / `FWHM i` (1-based); and the
 /// solver covariance / chi-square come straight from the constrained solve.
 /// Returns `None` when no peak is seeded or the solver fails.
-#[allow(clippy::too_many_arguments)]
 pub fn fit_multi_gaussian_full(
     x: &[f64],
     y: &[f64],
     search_fwhm: f64,
     sensitivity: f64,
-    max_iter: usize,
-    deltachi: f64,
     flags: &FitConstraintFlags,
-    sigma: Option<&[f64]>,
+    opts: SolverOptions<'_>,
 ) -> Option<IterativeFitResult> {
-    let solver = fit_multi_gaussian(
-        x,
-        y,
-        search_fwhm,
-        sensitivity,
-        max_iter,
-        deltachi,
-        flags,
-        sigma,
-    )?;
+    let solver = fit_multi_gaussian(x, y, search_fwhm, sensitivity, flags, opts)?;
     let y_fit = multi_gaussian_model(x, &solver.parameters);
     let fit = FitResult {
         y_fit,
@@ -2929,16 +2944,13 @@ pub fn fit_multi_gaussian_full(
 /// mismatch or solver failure. This is the single owner of the
 /// constrained-fit-from-`p0` path; [`fit_peak_constrained`] estimates `p0` and
 /// delegates here.
-#[allow(clippy::too_many_arguments)]
 pub fn fit_peak_from(
     model: PeakModel,
     x: &[f64],
     y: &[f64],
     p0: &[f64],
     constraints: &[Constraint],
-    max_iter: usize,
-    deltachi: f64,
-    sigma: Option<&[f64]>,
+    opts: SolverOptions<'_>,
 ) -> Option<IterativeFitResult> {
     if constraints.len() != p0.len() {
         return None;
@@ -2949,9 +2961,9 @@ pub fn fit_peak_from(
         y,
         p0,
         constraints,
-        sigma,
-        max_iter,
-        deltachi,
+        opts.sigma,
+        opts.max_iter,
+        opts.deltachi,
         // FitWidget parameter-table fits run through FitManager.runfit:
         // central-difference Jacobian (fitmanager.py:897).
         true,
@@ -2977,12 +2989,10 @@ pub fn fit_peak_constrained(
     x: &[f64],
     y: &[f64],
     constraints: &[Constraint],
-    max_iter: usize,
-    deltachi: f64,
-    sigma: Option<&[f64]>,
+    opts: SolverOptions<'_>,
 ) -> Option<IterativeFitResult> {
     let p0 = model.estimate(x, y)?;
-    fit_peak_from(model, x, y, &p0, constraints, max_iter, deltachi, sigma)
+    fit_peak_from(model, x, y, &p0, constraints, opts)
 }
 
 /// Outcome of a fit over a [`Background`] theory ([`fit_peak_with_background`],
@@ -3020,6 +3030,14 @@ fn shift_constraint_reference(constraint: Constraint, offset: usize) -> Constrai
     }
 }
 
+/// The peak part of a [`fit_over_background`] fit: parameter names, start
+/// values and constraints, one entry per parameter.
+struct PeakSeed {
+    names: Vec<String>,
+    p0: Vec<f64>,
+    constraints: Vec<Constraint>,
+}
+
 /// silx `FitManager.estimate` + `runfit` for one background theory: fit
 /// `background(x, y, bg_params) + peak_eval(x, peak_params)` in ONE
 /// constrained `leastsq`, the background parameters first.
@@ -3028,22 +3046,22 @@ fn shift_constraint_reference(constraint: Constraint, offset: usize) -> Constrai
 /// estimate and are refined with the peak; Strip and Snip are held FIXED at
 /// their filter settings and depend on the data only (silx `estimate_strip`,
 /// `estimate_snip`). `peak_eval` must be the background-free model.
-#[allow(clippy::too_many_arguments)]
 fn fit_over_background<F>(
     background: crate::core::background::Background,
     x: &[f64],
     y: &[f64],
-    peak_names: Vec<String>,
-    peak_p0: Vec<f64>,
-    peak_constraints: Vec<Constraint>,
+    peak: PeakSeed,
     peak_eval: F,
-    max_iter: usize,
-    deltachi: f64,
-    sigma: Option<&[f64]>,
+    opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit>
 where
     F: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
+    let PeakSeed {
+        names: peak_names,
+        p0: peak_p0,
+        constraints: peak_constraints,
+    } = peak;
     if x.is_empty() || x.len() != y.len() || peak_p0.len() != peak_constraints.len() {
         return None;
     }
@@ -3088,9 +3106,9 @@ where
         y,
         &p0,
         &constraints,
-        sigma,
-        max_iter,
-        deltachi,
+        opts.sigma,
+        opts.max_iter,
+        opts.deltachi,
         // FitManager.runfit: central-difference Jacobian.
         true,
     )
@@ -3129,9 +3147,7 @@ pub fn fit_peak_with_background(
     background: crate::core::background::Background,
     x: &[f64],
     y: &[f64],
-    max_iter: usize,
-    deltachi: f64,
-    sigma: Option<&[f64]>,
+    opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit> {
     use crate::core::background::Background;
     if x.is_empty() || x.len() != y.len() {
@@ -3151,9 +3167,11 @@ pub fn fit_peak_with_background(
         background,
         x,
         y,
-        names,
-        p0,
-        constraints,
+        PeakSeed {
+            names,
+            p0,
+            constraints,
+        },
         move |xx, pp| {
             if drop_constant {
                 let mut q = pp.to_vec();
@@ -3163,9 +3181,7 @@ pub fn fit_peak_with_background(
                 model.eval(xx, pp)
             }
         },
-        max_iter,
-        deltachi,
-        sigma,
+        opts,
     )
 }
 
@@ -3175,30 +3191,27 @@ pub fn fit_peak_with_background(
 /// `leastsq`.
 ///
 /// [`Background`]: crate::core::background::Background
-#[allow(clippy::too_many_arguments)]
 pub fn fit_multi_gaussian_with_background(
     background: crate::core::background::Background,
     x: &[f64],
     y: &[f64],
     search_fwhm: f64,
     sensitivity: f64,
-    max_iter: usize,
-    deltachi: f64,
     flags: &FitConstraintFlags,
-    sigma: Option<&[f64]>,
+    opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit> {
     let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
     fit_over_background(
         background,
         x,
         y,
-        multi_gaussian_param_names(seeds.len()),
-        seeds,
-        cons,
+        PeakSeed {
+            names: multi_gaussian_param_names(seeds.len()),
+            p0: seeds,
+            constraints: cons,
+        },
         multi_gaussian_model,
-        max_iter,
-        deltachi,
-        sigma,
+        opts,
     )
 }
 
@@ -4432,10 +4445,8 @@ mod tests {
             &ys,
             8.0,
             DEFAULT_FIT_SENSITIVITY,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
             &FitConstraintFlags::default(),
-            None,
+            SolverOptions::default(),
         )
         .expect("multi-peak fit should succeed");
         assert!(res.parameters.len() >= 6, "expected >=2 peaks");
@@ -4464,10 +4475,8 @@ mod tests {
             &ys,
             8.0,
             DEFAULT_FIT_SENSITIVITY,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
             &FitConstraintFlags::default(),
-            None,
+            SolverOptions::default(),
         )
         .expect("multi-peak fit should succeed");
         let n = ir.fit.parameters.len();
@@ -4497,9 +4506,7 @@ mod tests {
             &xs,
             &ys,
             &cons,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         let p = &ir.fit.parameters;
@@ -4521,9 +4528,7 @@ mod tests {
             &xs,
             &ys,
             &cons,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         assert_eq!(ir.fit.parameters[1], p0[1]);
@@ -4542,9 +4547,7 @@ mod tests {
             &ys,
             &p0,
             &cons,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         let p = &ir.fit.parameters;
@@ -4559,9 +4562,7 @@ mod tests {
             &ys,
             &est,
             &cons,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         let direct = fit_peak_constrained(
@@ -4569,9 +4570,7 @@ mod tests {
             &xs,
             &ys,
             &cons,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         assert_eq!(via_estimate.fit.parameters, direct.fit.parameters);
@@ -4588,9 +4587,7 @@ mod tests {
                 &xs,
                 &ys,
                 &[Constraint::Free; 3],
-                DEFAULT_MAX_ITER,
-                DEFAULT_DELTACHI,
-                None,
+                SolverOptions::default()
             )
             .is_none()
         );
@@ -4605,10 +4602,8 @@ mod tests {
             &ys,
             7.0,
             DEFAULT_FIT_SENSITIVITY,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
             &FitConstraintFlags::default(),
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         let p = nearest_peak(&res.parameters, 45.0);
@@ -5141,9 +5136,7 @@ mod tests {
             Background::None,
             &xs,
             &ys,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         let plain = IterativeFit::new(PeakModel::Gaussian)
@@ -5169,9 +5162,7 @@ mod tests {
             Background::Constant,
             &xs,
             &ys,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         // Constant background = min(y) ≈ the 25 pedestal (tails approach it).
@@ -5207,9 +5198,7 @@ mod tests {
             Background::Linear,
             &xs,
             &ys,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         // The fitted background follows the positive slope.
@@ -5284,10 +5273,8 @@ mod tests {
                 &ys,
                 fwhm,
                 DEFAULT_FIT_SENSITIVITY,
-                DEFAULT_MAX_ITER,
-                DEFAULT_DELTACHI,
                 &flags,
-                Some(sigma),
+                SolverOptions::weighted(Some(sigma)),
             )
             .unwrap()
         };
@@ -5375,10 +5362,8 @@ mod tests {
                 &ys,
                 crate::core::peaks::guess_fwhm(&ys),
                 DEFAULT_FIT_SENSITIVITY,
-                DEFAULT_MAX_ITER,
-                DEFAULT_DELTACHI,
                 &flags,
-                None,
+                SolverOptions::default(),
             )
             .unwrap()
         };
@@ -5448,9 +5433,7 @@ mod tests {
             Background::Linear,
             &xs,
             &ys,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            None,
+            SolverOptions::default(),
         )
         .unwrap();
         assert_eq!(
@@ -5482,9 +5465,7 @@ mod tests {
                 Background::None,
                 &xs,
                 &ys[..5],
-                DEFAULT_MAX_ITER,
-                DEFAULT_DELTACHI,
-                None,
+                SolverOptions::default()
             )
             .is_none()
         );
@@ -5495,9 +5476,7 @@ mod tests {
                 Background::None,
                 &[],
                 &[],
-                DEFAULT_MAX_ITER,
-                DEFAULT_DELTACHI,
-                None,
+                SolverOptions::default()
             )
             .is_none()
         );

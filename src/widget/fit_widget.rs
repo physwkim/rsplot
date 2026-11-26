@@ -7,9 +7,9 @@ use crate::core::background::{
     DEFAULT_STRIP_WIDTH,
 };
 use crate::core::fitting::{
-    Constraint, DEFAULT_DELTACHI, DEFAULT_FIT_SENSITIVITY, DEFAULT_MAX_ITER, FitConstraintFlags,
-    FitFunction, FitResult, GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit,
-    PeakModel, fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_constrained,
+    Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction, FitResult,
+    GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
+    fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_constrained,
     fit_peak_from, fit_peak_with_background,
 };
 use crate::core::peaks::guess_fwhm;
@@ -847,10 +847,8 @@ impl FitWidget {
                         &ys,
                         search_fwhm,
                         sensitivity,
-                        DEFAULT_MAX_ITER,
-                        DEFAULT_DELTACHI,
                         &self.fit_flags,
-                        sigma,
+                        SolverOptions::weighted(sigma),
                     ),
                     bg => fit_multi_gaussian_with_background(
                         bg,
@@ -858,10 +856,8 @@ impl FitWidget {
                         &ys,
                         search_fwhm,
                         sensitivity,
-                        DEFAULT_MAX_ITER,
-                        DEFAULT_DELTACHI,
                         &self.fit_flags,
-                        sigma,
+                        SolverOptions::weighted(sigma),
                     )
                     .map(|bp| {
                         let mut peak = bp.peak;
@@ -906,9 +902,7 @@ impl FitWidget {
                                 &ys,
                                 p0,
                                 &self.constraints,
-                                DEFAULT_MAX_ITER,
-                                DEFAULT_DELTACHI,
-                                sigma,
+                                SolverOptions::weighted(sigma),
                             ),
                             // Constraints only → estimate then constrained fit.
                             (None, false) => fit_peak_constrained(
@@ -916,9 +910,7 @@ impl FitWidget {
                                 &xs,
                                 &ys,
                                 &self.constraints,
-                                DEFAULT_MAX_ITER,
-                                DEFAULT_DELTACHI,
-                                sigma,
+                                SolverOptions::weighted(sigma),
                             ),
                         };
                         match fitted {
@@ -946,9 +938,7 @@ impl FitWidget {
                         bg,
                         &xs,
                         &ys,
-                        DEFAULT_MAX_ITER,
-                        DEFAULT_DELTACHI,
-                        sigma,
+                        SolverOptions::weighted(sigma),
                     ) {
                         Some(bp) => {
                             let mut fit = bp.peak.fit.clone();
