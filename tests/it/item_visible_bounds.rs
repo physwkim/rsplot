@@ -32,3 +32,19 @@ fn visible_bounds_are_none_outside_the_area_or_when_hidden() {
     plot.set_item_visible(h, false);
     assert_eq!(plot.item_visible_bounds(h), None);
 }
+
+#[test]
+fn histogram_reports_its_alignment() {
+    use rsplot::HistogramAlign;
+    let (mut plot, _) = plot();
+    let c =
+        plot.add_histogram_aligned(&[1.0, 2.0], &[3.0, 4.0], Color32::RED, HistogramAlign::Left);
+    let c = c.unwrap();
+    assert_eq!(plot.histogram_alignment(c), Some(HistogramAlign::Left));
+    let e = plot
+        .add_histogram(&[0.0, 1.0, 2.0], &[3.0, 4.0], Color32::RED)
+        .unwrap();
+    assert_eq!(plot.histogram_alignment(e), Some(HistogramAlign::Center));
+    let curve = plot.add_curve_spec(CurveSpec::new(&[0.0], &[0.0], Color32::RED));
+    assert_eq!(plot.histogram_alignment(curve), None);
+}

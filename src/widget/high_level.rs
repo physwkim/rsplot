@@ -2040,6 +2040,7 @@ fn histogram_retained_data(
         counts: counts.to_vec(),
         x: revert_compute_edges(edges, align),
         centers: revert_compute_edges(edges, HistogramAlign::Center),
+        align,
     }
 }
 
@@ -2670,6 +2671,8 @@ enum RetainedItemData {
         /// coordinates silx snaps to (PositionInfo.py:250-254) and fits
         /// against (actions/fit.py:379-381).
         centers: Vec<f64>,
+        /// The alignment the edges were built with (silx `getAlignment`).
+        align: HistogramAlign,
     },
     /// A value scatter's `(x, y, values)` arrays (silx `Scatter` data): the
     /// per-point `values` drive the stats context (`_ScatterContext`,
@@ -4108,6 +4111,15 @@ impl PlotWidget {
         let (x0, x1) = (clip(bx0, lx0, lx1), clip(bx1, lx0, lx1));
         let (y0, y1) = (clip(by0, ly0, ly1), clip(by1, ly0, ly1));
         (x0 != x1 && y0 != y1).then_some((x0, x1, y0, y1))
+    }
+
+    /// The alignment of a histogram item (silx `Histogram.getAlignment`);
+    /// `None` for any other item.
+    pub fn histogram_alignment(&self, handle: ItemHandle) -> Option<HistogramAlign> {
+        match self.retained_data(handle)? {
+            RetainedItemData::Histogram { align, .. } => Some(*align),
+            _ => None,
+        }
     }
 
     /// The note attached to an item (silx `Item.getInfo`), `None` when unset or
@@ -19973,6 +19985,7 @@ mod tests {
             counts: c,
             x,
             centers,
+            ..
         } = &data
         else {
             panic!("histogram retained data");
