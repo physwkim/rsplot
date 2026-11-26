@@ -9,13 +9,15 @@
 //! This widget owns no ROI state — only its window's open/position — so there
 //! is one ROI collection, not two.
 
-use crate::core::roi::Roi;
+use crate::core::roi::{Roi, RoiInteractionMode};
 use crate::widget::icons;
 // `ManagedRoi`/`RoiLineStyle` live in `core::roi` (the geometry's home) so
 // `Plot::rois` can own them; re-exported here to keep the
 // `widget::roi_manager::{ManagedRoi, RoiLineStyle}` import path valid.
 pub use crate::core::roi::{ManagedRoi, RoiLineStyle};
 use crate::widget::high_level::Plot2D;
+use crate::widget::interaction::RoiDrawKind;
+use crate::widget::plot_widget::PlotInteractionMode;
 
 /// A detached window that edits the plot's ROIs (silx `RegionOfInterestManager`
 /// table). Stateless beyond its window: every control mutates the plot's single
@@ -318,6 +320,217 @@ impl RoiManagerWidget {
     }
 }
 
+/// silx `RoiModeSelector` (`tools/roi.py`): a "Mode:" label and a combo of the
+/// ROI's available interaction modes, each with its description as tooltip.
+/// Like silx it is not shown at all when the ROI offers one mode or none.
+pub struct RoiModeSelector;
+
+impl RoiModeSelector {
+    /// silx `setRoi`: visible only for a ROI with more than one mode.
+    pub fn is_visible(roi: &ManagedRoi) -> bool {
+        roi.available_interaction_modes().len() > 1
+    }
+
+    /// Draw the selector for `roi`; returns the mode the user picked this frame
+    /// (silx `__modeSelected` → `roi.setInteractionMode`). It does not apply it:
+    /// the caller sets it on the plot so the change event fires.
+    pub fn ui(
+        ui: &mut egui::Ui,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+        roi: &ManagedRoi,
+    ) -> Option<RoiInteractionMode> {
+        if !Self::is_visible(roi) {
+            return None;
+        }
+        let current = roi.interaction_mode();
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.label("Mode:");
+            egui::ComboBox::from_id_salt(id_salt)
+                .selected_text(current.map_or("", RoiInteractionMode::label))
+                .show_ui(ui, |ui| {
+                    for &mode in roi.available_interaction_modes() {
+                        if ui
+                            .selectable_label(current == Some(mode), mode.label())
+                            .on_hover_text(mode.description())
+                            .clicked()
+                            && current != Some(mode)
+                        {
+                            picked = Some(mode);
+                        }
+                    }
+                });
+        });
+        picked
+    }
+}
+
+/// silx `RoiModeSelectorAction`: a [`RoiModeSelector`] bound to the plot's
+/// current ROI (silx follows `roiManager.sigCurrentRoiChanged`; here the plot's
+/// current ROI is read each frame, so nothing can go stale).
+pub struct RoiModeSelectorAction;
+
+impl RoiModeSelectorAction {
+    /// Show the selector for `plot`'s current ROI and apply a pick through
+    /// [`Plot2D::set_roi_interaction_mode`]. Shows nothing without a current
+    /// ROI.
+    pub fn ui(ui: &mut egui::Ui, plot: &mut Plot2D) {
+        let Some(index) = plot.current_roi() else {
+            return;
+        };
+        let Some(roi) = plot.rois().get(index) else {
+            return;
+        };
+        if let Some(mode) = RoiModeSelector::ui(ui, ("roi_mode_selector", index), roi) {
+            plot.set_roi_interaction_mode(index, mode);
+        }
+    }
+}
+
+/// silx `CreateRoiModeAction` (`tools/roi.py`): the checkable "Add <NAME>" action
+/// that arms creation of one ROI kind on the plot. It keeps no checked flag of
+/// its own — it is checked exactly while the plot is in
+/// [`PlotInteractionMode::RoiCreate`] for its kind, so it cannot drift from the
+/// plot. The transitions are pure functions of the plot's mode; [`Self::ui`]
+/// applies them to a [`Plot2D`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreateRoiModeAction {
+    kind: RoiDrawKind,
+    single_shot: bool,
+}
+
+impl CreateRoiModeAction {
+    pub fn new(kind: RoiDrawKind) -> Self {
+        Self {
+            kind,
+            single_shot: false,
+        }
+    }
+
+    /// silx `setSingleShot`: stop creating after the first ROI is finalized.
+    #[must_use]
+    pub fn with_single_shot(mut self, single_shot: bool) -> Self {
+        self.single_shot = single_shot;
+        self
+    }
+
+    /// silx `getSingleShot`.
+    pub fn single_shot(&self) -> bool {
+        self.single_shot
+    }
+
+    pub fn kind(&self) -> RoiDrawKind {
+        self.kind
+    }
+
+    /// The silx ROI class `NAME` of the kind (`items/roi.py`); the kinds silx has
+    /// no class for (`VRange`, whose silx `HorizontalRangeROI` is our `HRange`'s
+    /// sibling) get an equivalent name.
+    pub fn roi_name(&self) -> &'static str {
+        match self.kind {
+            RoiDrawKind::Point => "point markers",
+            RoiDrawKind::Cross => "cross marker",
+            RoiDrawKind::Line => "line ROI",
+            RoiDrawKind::HLine => "horizontal line ROI",
+            RoiDrawKind::VLine => "vertical line ROI",
+            RoiDrawKind::Rect => "rectangle ROI",
+            RoiDrawKind::Circle => "circle ROI",
+            RoiDrawKind::Ellipse => "ellipse ROI",
+            RoiDrawKind::Polygon => "polygon ROI",
+            RoiDrawKind::HRange => "horizontal range ROI",
+            RoiDrawKind::VRange => "vertical range ROI",
+            RoiDrawKind::Arc => "arc ROI",
+            RoiDrawKind::Band => "band ROI",
+        }
+    }
+
+    /// silx `CreateRoiModeAction.__init__`: `"Add " + roiClass.NAME`.
+    pub fn text(&self) -> String {
+        format!("Add {}", self.roi_name())
+    }
+
+    /// silx tooltip: `"Enables the creation of " + NAME` hint.
+    pub fn tooltip(&self) -> String {
+        format!("Add a new {}", self.roi_name())
+    }
+
+    /// The silx ROI class `ICON`, or `add-shape-unknown` (silx's fallback) for
+    /// a kind silx has no class for.
+    pub fn icon_name(&self) -> &'static str {
+        match self.kind {
+            RoiDrawKind::Point => "add-shape-point",
+            RoiDrawKind::Cross => "add-shape-cross",
+            RoiDrawKind::Line => "add-shape-diagonal",
+            RoiDrawKind::HLine => "add-shape-horizontal",
+            RoiDrawKind::VLine => "add-shape-vertical",
+            RoiDrawKind::Rect => "add-shape-rectangle",
+            RoiDrawKind::Circle => "add-shape-circle",
+            RoiDrawKind::Ellipse => "add-shape-ellipse",
+            RoiDrawKind::Polygon => "add-shape-polygon",
+            RoiDrawKind::HRange => "add-range-horizontal",
+            RoiDrawKind::Arc => "add-shape-arc",
+            RoiDrawKind::Band => "add-shape-rotated-rectangle",
+            RoiDrawKind::VRange => "add-shape-unknown",
+        }
+    }
+
+    /// Checked while the plot is creating this kind.
+    pub fn is_checked(&self, mode: PlotInteractionMode) -> bool {
+        mode == PlotInteractionMode::RoiCreate(self.kind)
+    }
+
+    /// The mode after the user sets the action to `checked` (silx
+    /// `_modeChanged`: check → `roiManager.start`, uncheck → `stop` only when
+    /// this action is the source). Unchecking leaves any other mode alone and
+    /// returns to [`PlotInteractionMode::Zoom`] otherwise.
+    pub fn mode_after_toggle(
+        &self,
+        mode: PlotInteractionMode,
+        checked: bool,
+    ) -> PlotInteractionMode {
+        if checked {
+            PlotInteractionMode::RoiCreate(self.kind)
+        } else if self.is_checked(mode) {
+            PlotInteractionMode::Zoom
+        } else {
+            mode
+        }
+    }
+
+    /// The mode after a ROI was finalized (silx `finalizeRoi`): a single-shot
+    /// action stops creating, anything else keeps going.
+    pub fn mode_after_roi_created(&self, mode: PlotInteractionMode) -> PlotInteractionMode {
+        if self.single_shot && self.is_checked(mode) {
+            PlotInteractionMode::Zoom
+        } else {
+            mode
+        }
+    }
+
+    /// Draw the toggle button and apply a click to `plot`. `roi_created` is
+    /// [`PlotResponse::roi_created`](crate::PlotResponse) of the frame, which
+    /// drives the single-shot stop. Falls back to the text button when the icon
+    /// is not bundled.
+    pub fn ui(&self, ui: &mut egui::Ui, plot: &mut Plot2D, roi_created: bool) -> egui::Response {
+        let mut mode = plot.interaction_mode();
+        if roi_created {
+            mode = self.mode_after_roi_created(mode);
+        }
+        let checked = self.is_checked(mode);
+        let icon = icons::svg_source(self.icon_name())
+            .is_some()
+            .then(|| self.icon_name());
+        let response = icons::icon_or_text_button(ui, icon, &self.text(), checked, &self.tooltip());
+        if response.clicked() {
+            mode = self.mode_after_toggle(mode, !checked);
+        }
+        if mode != plot.interaction_mode() {
+            plot.set_interaction_mode(mode);
+        }
+        response
+    }
+}
+
 /// The ROI's parameters as silx's table "Coordinates" column shows them
 /// (`RegionOfInterestTableWidget._getReadableRoiDescription`: the text between
 /// the parentheses of `str(roi)`, title-cased).
@@ -438,6 +651,77 @@ fn roi_kind(roi: &Roi) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_roi_mode_action_text_and_icon_follow_the_silx_class() {
+        let a = CreateRoiModeAction::new(RoiDrawKind::Rect);
+        assert_eq!(a.text(), "Add rectangle ROI");
+        assert_eq!(a.icon_name(), "add-shape-rectangle");
+        let a = CreateRoiModeAction::new(RoiDrawKind::Band);
+        assert_eq!(a.text(), "Add band ROI");
+        assert_eq!(a.icon_name(), "add-shape-rotated-rectangle");
+        assert_eq!(
+            CreateRoiModeAction::new(RoiDrawKind::Point).text(),
+            "Add point markers"
+        );
+        assert_eq!(
+            CreateRoiModeAction::new(RoiDrawKind::VRange).icon_name(),
+            "add-shape-unknown"
+        );
+    }
+
+    #[test]
+    fn create_roi_mode_action_checked_state_is_the_plot_mode() {
+        let a = CreateRoiModeAction::new(RoiDrawKind::Circle);
+        let armed = PlotInteractionMode::RoiCreate(RoiDrawKind::Circle);
+        assert!(a.is_checked(armed));
+        assert!(!a.is_checked(PlotInteractionMode::RoiCreate(RoiDrawKind::Rect)));
+        assert!(!a.is_checked(PlotInteractionMode::Zoom));
+        assert_eq!(a.mode_after_toggle(PlotInteractionMode::Zoom, true), armed);
+        assert_eq!(a.mode_after_toggle(armed, false), PlotInteractionMode::Zoom);
+        // Unchecking while another action's creation runs does not stop it.
+        let other = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
+        assert_eq!(a.mode_after_toggle(other, false), other);
+    }
+
+    #[test]
+    fn create_roi_mode_action_single_shot_stops_after_the_first_roi() {
+        let armed = PlotInteractionMode::RoiCreate(RoiDrawKind::Line);
+        let a = CreateRoiModeAction::new(RoiDrawKind::Line);
+        assert!(!a.single_shot());
+        assert_eq!(a.mode_after_roi_created(armed), armed);
+        let a = a.with_single_shot(true);
+        assert_eq!(a.mode_after_roi_created(armed), PlotInteractionMode::Zoom);
+        // A ROI created under another action's session is not ours to stop.
+        let other = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
+        assert_eq!(a.mode_after_roi_created(other), other);
+    }
+
+    #[test]
+    fn mode_selector_is_visible_only_with_several_modes() {
+        let arc = ManagedRoi::new(Roi::Arc {
+            center: (0.0, 0.0),
+            radius: 1.0,
+            weight: 0.5,
+            start_angle: 0.0,
+            end_angle: 1.0,
+        });
+        assert!(RoiModeSelector::is_visible(&arc));
+        let rect = ManagedRoi::new(Roi::Rect {
+            x: (0.0, 1.0),
+            y: (0.0, 1.0),
+        });
+        assert!(!RoiModeSelector::is_visible(&rect));
+        let mut band = ManagedRoi::new(Roi::Band {
+            begin: (0.0, 0.0),
+            end: (1.0, 0.0),
+            width: 1.0,
+        });
+        assert!(RoiModeSelector::is_visible(&band));
+        // Restricted to one mode the selector hides, as silx's does.
+        band.set_available_interaction_modes(&[RoiInteractionMode::BandUnbounded]);
+        assert!(!RoiModeSelector::is_visible(&band));
+    }
 
     #[test]
     fn description_is_the_title_cased_str_params() {

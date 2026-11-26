@@ -5,17 +5,17 @@
 //! be dropped into any toolbar, rather than being baked into one view panel:
 //!
 //! - [`ProfileToolButton`] — pick the profile dimension (1D vs 2D), silx
-//!   `ProfileToolButton` (`PlotToolButtons.py:304-391`).
+//!   `ProfileToolButton` (`PlotToolButtons.py:460-548`).
 //! - [`SymbolToolButton`] — pick the marker symbol and its size, silx
-//!   `SymbolToolButton` (`PlotToolButtons.py:394-477`).
+//!   `SymbolToolButton` (`PlotToolButtons.py:550-634`).
 //! - [`AspectToolButton`] — keep or release the data aspect ratio, silx
 //!   `AspectToolButton` (`PlotToolButtons.py:57-125`).
 //! - [`AxisOriginToolButton`] — invert an axis, silx `X/YAxisOriginToolButton`
 //!   (`PlotToolButtons.py:127-225`).
 //! - [`ScatterVisualizationToolButton`] — scatter mode, binned statistic, symbol
-//!   and size, silx `ScatterVisualizationToolButton` (`PlotToolButtons.py:636-759`).
+//!   and size, silx `ScatterVisualizationToolButton` (`PlotToolButtons.py:636-742`).
 //! - [`AxisScaleToolButton`] — pick an axis' scale, silx
-//!   `XAxisScaleToolButton`/`YAxisScaleToolButton` (`PlotToolButtons.py:227-380`).
+//!   `XAxisScaleToolButton`/`YAxisScaleToolButton` (`PlotToolButtons.py:227-381`).
 //!
 //! Each splits into a pure, headlessly-tested state core (the selected value,
 //! its setters/clamps, and the silx label/catalog mappings) and an egui `ui`
@@ -30,7 +30,7 @@ use crate::widget::icons;
 
 /// silx `ProfileToolButton`: a dropdown toolbar button switching the profile
 /// dimension between **1D** (one profile on the visible image) and **2D** (one
-/// 1D profile for each image in a stack). silx `PlotToolButtons.py:304-391`.
+/// 1D profile for each image in a stack). silx `PlotToolButtons.py:460-548`.
 ///
 /// The dimension is `1` or `2` (silx `getDimension`/`setDimension`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,7 +149,7 @@ pub enum SymbolToolChange {
 }
 
 /// silx `SymbolToolButton`: a dropdown toolbar button controlling the marker
-/// **symbol** and its **size**. silx `PlotToolButtons.py:394-477`: a size slider
+/// **symbol** and its **size**. silx `PlotToolButtons.py:550-634`: a size slider
 /// (range `1..=20`) above the list of supported symbols.
 ///
 /// silx applies the choice to every `SymbolMixIn` item in the plot; this widget
@@ -462,7 +462,7 @@ pub enum ScatterToolChange {
     Size(f32),
 }
 
-/// silx `ScatterVisualizationToolButton` (`PlotToolButtons.py:636-759`): one
+/// silx `ScatterVisualizationToolButton` (`PlotToolButtons.py:636-742`): one
 /// dropdown for the scatter visualization mode, the binned-statistic reduction
 /// and bin count, and the marker symbol and size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -596,7 +596,7 @@ impl ScatterVisualizationToolButton {
 }
 
 /// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`
-/// (`PlotToolButtons.py:227-380`): a dropdown toolbar button choosing one
+/// (`PlotToolButtons.py:227-381`): a dropdown toolbar button choosing one
 /// axis' scale. The selected scale is mirrored onto the button (silx swaps
 /// the icon and tooltip in `_yAxisScaleChanged`); the host applies a returned
 /// change to the plot axis and feeds external scale changes back through
@@ -726,7 +726,7 @@ impl AxisScaleToolButton {
     }
 }
 
-/// silx `RulerToolButton` (`tools/RulerToolButton.py:83-181`): a **checkable**
+/// silx `RulerToolButton` (`tools/RulerToolButton.py:83-179`): a **checkable**
 /// toolbar button that, while active, lets the user measure the distance between
 /// two points by drawing a line ROI whose label shows the distance.
 ///

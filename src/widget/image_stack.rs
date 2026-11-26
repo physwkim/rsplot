@@ -39,7 +39,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use egui_wgpu::RenderState;
 
 use crate::core::backend::ItemHandle;
-use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName};
+use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::high_level::Plot2D;
 use crate::widget::icons;
@@ -585,15 +585,15 @@ pub struct ImageStack {
     urls_editable: bool,
 }
 
-/// Clone `base` with its value range autoscaled to `data` (minmax, silx's
-/// default autoscale mode), honoring the base colormap's normalization — the
+/// Clone `base` with its value range autoscaled to `data` (the colormap's own
+/// autoscale mode, silx's default minmax), honoring the base colormap's normalization — the
 /// LUT / normalization / gamma / NaN color are preserved, only `vmin`/`vmax`
 /// change. silx frames carry `vmin`/`vmax = None`, so each frame's range tracks
 /// its own data rather than a fixed span. Split out so the per-frame range
 /// derivation is unit-testable without a GPU backend.
 fn frame_colormap(base: &Colormap, data: &[f32]) -> Colormap {
     let data_f64: Vec<f64> = data.iter().map(|&v| v as f64).collect();
-    let (vmin, vmax) = base.autoscale_range(AutoscaleMode::MinMax, &data_f64);
+    let (vmin, vmax) = base.range_for(&data_f64);
     let mut cm = base.clone();
     cm.vmin = vmin;
     cm.vmax = vmax;

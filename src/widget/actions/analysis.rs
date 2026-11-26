@@ -16,8 +16,6 @@
 //!   silx `PixelIntensitiesHistoAction` / `HistogramWidget` compute for an
 //!   image (unweighted counts, `last_bin_closed=True`, finite range).
 
-use medians::Medianf64;
-
 /// Window-median selection matching silx's C++ `median<T>()`.
 ///
 /// silx fills a window with the valid (non-NaN) values, then returns
@@ -32,18 +30,9 @@ use medians::Medianf64;
 fn silx_window_median(values: &mut [f64]) -> f64 {
     let n = values.len();
     debug_assert!(n > 0, "silx_window_median requires a non-empty window");
-    if n & 1 == 1 {
-        // Odd window, NaN-free here: medians' medf_unchecked returns sorted[n/2],
-        // exactly the silx selection.
-        (&*values).medf_unchecked()
-    } else {
-        // Even window (NaNs reduced an odd kernel to an even valid count): silx
-        // takes the higher of the two central values, i.e. sorted[n/2]. medians'
-        // even path averages the two centrals, so select sorted[n/2] directly.
-        let pivot = n / 2;
-        values.select_nth_unstable_by(pivot, |a, b| a.total_cmp(b));
-        values[pivot]
-    }
+    let pivot = n / 2;
+    values.select_nth_unstable_by(pivot, |a, b| a.total_cmp(b));
+    values[pivot]
 }
 
 /// Clamp `index` into `[0, length - 1]` (silx C++ `NEAREST` edge mode: the
@@ -383,6 +372,268 @@ mod tests {
         let out = median_filter_2d(&data, 3, 3, 3, 3, false);
         // Center window is all nine pixels: eight 1.0 and one 100.0 -> median 1.0.
         assert_eq!(out[4], 1.0, "salt spike at center should be removed");
+    }
+
+    /// Expected values generated with silx 3.2 `medfilt2d(data, (kh, kw), conditional)`
+    /// on a 7x5 image holding NaNs (also in the corner and in adjacent pixels).
+    #[test]
+    fn median_filter_2d_matches_silx_medfilt2d() {
+        let data: [f64; 35] = [
+            f64::NAN,
+            -26.0,
+            4.0,
+            -6.0,
+            -5.0,
+            -2.0,
+            -20.0,
+            -2.0,
+            -9.0,
+            f64::NAN,
+            2.0,
+            -4.0,
+            -3.0,
+            -7.0,
+            -11.0,
+            -4.0,
+            -4.0,
+            -2.0,
+            10.0,
+            -2.0,
+            0.0,
+            15.0,
+            5.0,
+            -5.0,
+            f64::NAN,
+            f64::NAN,
+            19.0,
+            -3.0,
+            -2.0,
+            10.0,
+            -9.0,
+            -3.0,
+            9.0,
+            6.0,
+            1.0,
+        ];
+        let cases: [(usize, usize, bool, [f64; 35]); 8] = [
+            (
+                3,
+                3,
+                false,
+                [
+                    -9.0, -2.0, -6.0, -4.0, -4.0, -5.0, -7.0, -9.0, -4.0, -4.0, -2.0, -2.0, -3.0,
+                    -3.0, -2.0, -4.0, -4.0, -2.0, -2.0, -2.0, -3.0, -2.0, -4.0, -3.0, -3.0, 6.0,
+                    6.0, 0.0, 5.0, -2.0, -3.0, -3.0, 6.0, 6.0, 1.0,
+                ],
+            ),
+            (
+                3,
+                3,
+                true,
+                [
+                    f64::NAN,
+                    -2.0,
+                    -6.0,
+                    -4.0,
+                    -5.0,
+                    -5.0,
+                    -7.0,
+                    -9.0,
+                    -9.0,
+                    f64::NAN,
+                    2.0,
+                    -4.0,
+                    -3.0,
+                    -7.0,
+                    -2.0,
+                    -4.0,
+                    -4.0,
+                    -2.0,
+                    10.0,
+                    -2.0,
+                    0.0,
+                    -2.0,
+                    5.0,
+                    -5.0,
+                    f64::NAN,
+                    f64::NAN,
+                    6.0,
+                    0.0,
+                    5.0,
+                    10.0,
+                    -3.0,
+                    -3.0,
+                    9.0,
+                    6.0,
+                    1.0,
+                ],
+            ),
+            (
+                5,
+                1,
+                false,
+                [
+                    -2.0, -26.0, 4.0, -6.0, -5.0, -2.0, -20.0, -2.0, -9.0, 4.0, -2.0, -4.0, -2.0,
+                    -7.0, -2.0, -4.0, -4.0, -2.0, 9.0, -2.0, -3.0, -2.0, 5.0, -5.0, -2.0, 9.0, 6.0,
+                    0.0, -2.0, 10.0, -9.0, -3.0, 9.0, 6.0, 1.0,
+                ],
+            ),
+            (
+                5,
+                1,
+                true,
+                [
+                    f64::NAN,
+                    -26.0,
+                    4.0,
+                    -6.0,
+                    -5.0,
+                    -2.0,
+                    -20.0,
+                    -2.0,
+                    -9.0,
+                    f64::NAN,
+                    -2.0,
+                    -4.0,
+                    -2.0,
+                    -7.0,
+                    -2.0,
+                    -4.0,
+                    -4.0,
+                    -2.0,
+                    9.0,
+                    -2.0,
+                    0.0,
+                    -2.0,
+                    5.0,
+                    -5.0,
+                    f64::NAN,
+                    f64::NAN,
+                    6.0,
+                    -3.0,
+                    -2.0,
+                    10.0,
+                    -9.0,
+                    -3.0,
+                    9.0,
+                    6.0,
+                    1.0,
+                ],
+            ),
+            (
+                1,
+                3,
+                false,
+                [
+                    -26.0, 4.0, -6.0, -5.0, -5.0, -5.0, -20.0, -2.0, -2.0, 2.0, 2.0, -3.0, -4.0,
+                    -7.0, -11.0, -4.0, -4.0, -2.0, -2.0, 0.0, 0.0, 15.0, 5.0, 5.0, -5.0, 19.0,
+                    19.0, -3.0, -2.0, -2.0, -3.0, -3.0, 6.0, 6.0, 1.0,
+                ],
+            ),
+            (
+                1,
+                3,
+                true,
+                [
+                    f64::NAN,
+                    4.0,
+                    -6.0,
+                    -5.0,
+                    -5.0,
+                    -5.0,
+                    -20.0,
+                    -2.0,
+                    -2.0,
+                    f64::NAN,
+                    2.0,
+                    -3.0,
+                    -4.0,
+                    -7.0,
+                    -11.0,
+                    -4.0,
+                    -4.0,
+                    -2.0,
+                    -2.0,
+                    0.0,
+                    0.0,
+                    15.0,
+                    5.0,
+                    5.0,
+                    f64::NAN,
+                    f64::NAN,
+                    19.0,
+                    -3.0,
+                    -2.0,
+                    -2.0,
+                    -3.0,
+                    -3.0,
+                    6.0,
+                    6.0,
+                    1.0,
+                ],
+            ),
+            (
+                5,
+                5,
+                false,
+                [
+                    -4.0, -4.0, -5.0, -4.0, -3.0, -5.0, -5.0, -2.0, -4.0, -4.0, -3.0, -3.0, -3.0,
+                    -3.0, -2.0, -2.0, -3.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0,
+                    0.0, 1.0, -2.0, -2.0, -2.0, 5.0, 0.0, 1.0, 1.0,
+                ],
+            ),
+            (
+                5,
+                5,
+                true,
+                [
+                    f64::NAN,
+                    -4.0,
+                    4.0,
+                    -6.0,
+                    -5.0,
+                    -2.0,
+                    -5.0,
+                    -2.0,
+                    -9.0,
+                    f64::NAN,
+                    2.0,
+                    -4.0,
+                    -3.0,
+                    -7.0,
+                    -11.0,
+                    -4.0,
+                    -4.0,
+                    -2.0,
+                    10.0,
+                    -2.0,
+                    0.0,
+                    -2.0,
+                    5.0,
+                    -5.0,
+                    f64::NAN,
+                    f64::NAN,
+                    0.0,
+                    -3.0,
+                    -2.0,
+                    10.0,
+                    -9.0,
+                    -3.0,
+                    9.0,
+                    6.0,
+                    1.0,
+                ],
+            ),
+        ];
+        for (kh, kw, conditional, expected) in cases {
+            let out = median_filter_2d(&data, 7, 5, kh, kw, conditional);
+            for (i, (a, b)) in out.iter().zip(expected.iter()).enumerate() {
+                assert!(
+                    a == b || (a.is_nan() && b.is_nan()),
+                    "kernel ({kh},{kw}) conditional {conditional} pixel {i}: {a} != {b}"
+                );
+            }
+        }
     }
 
     /// Interior median of a known 3x3 window with distinct values.

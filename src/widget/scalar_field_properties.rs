@@ -41,8 +41,6 @@ pub struct ScalarFieldProperties {
     /// [`Colormap`](crate::core::colormap::Colormap) stores the LUT, not the
     /// name, so it cannot report which catalog entry produced it.
     colormap_name: ColormapName,
-    /// The autoscale mode used by the "Autoscale" button.
-    autoscale_mode: AutoscaleMode,
 }
 
 impl Default for ScalarFieldProperties {
@@ -56,7 +54,6 @@ impl ScalarFieldProperties {
     pub fn new() -> Self {
         Self {
             colormap_name: ColormapName::Viridis,
-            autoscale_mode: AutoscaleMode::MinMax,
         }
     }
 
@@ -120,16 +117,21 @@ impl ScalarFieldProperties {
 
         // Autoscale the colormap over the volume data.
         ui.horizontal(|ui| {
+            let mut mode = view.field().cut_plane().colormap().autoscale_mode();
             egui::ComboBox::from_id_salt("scalar_field_autoscale")
-                .selected_text(self.autoscale_mode.label())
+                .selected_text(mode.label())
                 .show_ui(ui, |ui| {
-                    for mode in AutoscaleMode::ALL {
-                        ui.selectable_value(&mut self.autoscale_mode, mode, mode.label());
+                    for m in AutoscaleMode::ALL {
+                        ui.selectable_value(&mut mode, m, m.label());
                     }
                 });
+            let cm = view.field_mut().cut_plane_mut().colormap_mut();
+            if mode != cm.autoscale_mode() {
+                cm.set_autoscale_mode(mode);
+            }
             if ui.button("Autoscale").clicked() {
-                view.field_mut()
-                    .autoscale_cut_plane_colormap(self.autoscale_mode);
+                let own = view.field().cut_plane().colormap().autoscale_mode();
+                view.field_mut().autoscale_cut_plane_colormap(own);
                 changed = true;
             }
         });

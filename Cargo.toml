@@ -42,7 +42,7 @@ tiff = "0.11"
 # HDF5 mask save/load (silx MaskToolsWidget HDF5 branch, via h5py). The
 # pure-Rust `rust-hdf5` crate reads/writes HDF5 with no native libhdf5
 # dependency, so it is a plain build-everywhere dependency.
-rust-hdf5 = "0.2"
+rust-hdf5 = "0.7.15"
 # Native Save/load file dialog for the toolbar Save action (mirrors silx's QFileDialog).
 rfd = "0.17"
 # System clipboard for the toolbar Copy action (set_image with the wgpu readback RGBA).

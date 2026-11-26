@@ -1,6 +1,4 @@
-use crate::core::colormap::{
-    AutoscaleMode, Colormap, ColormapName, DEFAULT_PERCENTILES, Normalization,
-};
+use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::core::histogram::compute_histogram;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
 
@@ -18,12 +16,11 @@ pub struct ColormapDialog {
     /// scale", `Colormap(vmax=None)`).
     pub vmax_auto: bool,
 
-    /// How autoscale derives the range from the image data (silx
-    /// `Colormap.setAutoscaleMode`).
-    pub autoscale_mode: AutoscaleMode,
-    /// `(low, high)` percentiles for [`AutoscaleMode::Percentile`] (silx
-    /// `Colormap.setAutoscalePercentiles`).
-    pub percentiles: (f64, f64),
+    /// The colormap that owns the autoscale mode and percentiles (silx
+    /// `Colormap.setAutoscaleMode` / `setAutoscalePercentiles`); the mode combo
+    /// box and percentile fields read and write it, and [`Self::build_colormap`]
+    /// carries both into the applied colormap.
+    pub colormap: Colormap,
 
     // Gamma for Gamma normalization
     pub gamma: f32,
@@ -141,8 +138,7 @@ impl Default for ColormapDialog {
             vmax: 1.0,
             vmin_auto: true,
             vmax_auto: true,
-            autoscale_mode: AutoscaleMode::MinMax,
-            percentiles: DEFAULT_PERCENTILES,
+            colormap: Colormap::autoscale(ColormapName::Viridis),
             gamma: 2.0,
             // silx Colormap._DEFAULT_NAN_COLOR = (255, 255, 255, 0).
             nan_color: [255, 255, 255, 0],
@@ -189,8 +185,8 @@ impl ColormapDialog {
             vmax: self.vmax,
             vmin_auto: self.vmin_auto,
             vmax_auto: self.vmax_auto,
-            autoscale_mode: self.autoscale_mode,
-            percentiles: self.percentiles,
+            autoscale_mode: self.colormap.autoscale_mode,
+            percentiles: self.colormap.autoscale_percentiles,
             gamma: self.gamma,
             nan_color: self.nan_color,
         }
@@ -217,8 +213,8 @@ impl ColormapDialog {
         self.vmax = s.vmax;
         self.vmin_auto = s.vmin_auto;
         self.vmax_auto = s.vmax_auto;
-        self.autoscale_mode = s.autoscale_mode;
-        self.percentiles = s.percentiles;
+        self.colormap.autoscale_mode = s.autoscale_mode;
+        self.colormap.autoscale_percentiles = s.percentiles;
         self.gamma = s.gamma;
         self.nan_color = s.nan_color;
         true
@@ -320,6 +316,7 @@ impl ColormapDialog {
         self.normalization = cmap.normalization;
         self.gamma = cmap.gamma;
         self.nan_color = cmap.nan_color;
+        self.colormap = cmap.clone();
         self
     }
 
@@ -495,41 +492,41 @@ impl ColormapDialog {
                 if self.vmin_auto || self.vmax_auto {
                     ui.horizontal(|ui| {
                         crate::widget::form::label(ui, LABEL_W, "Mode:");
-                        let prev_mode = self.autoscale_mode;
+                        let prev_mode = self.colormap.autoscale_mode;
                         egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                            .selected_text(self.autoscale_mode.label())
+                            .selected_text(self.colormap.autoscale_mode.label())
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
                                 for mode in AutoscaleMode::ALL {
                                     ui.selectable_value(
-                                        &mut self.autoscale_mode,
+                                        &mut self.colormap.autoscale_mode,
                                         mode,
                                         mode.label(),
                                     );
                                 }
                             });
-                        if self.autoscale_mode != prev_mode {
+                        if self.colormap.autoscale_mode != prev_mode {
                             changed = true;
                         }
                     });
 
-                    if self.autoscale_mode == AutoscaleMode::Percentile {
+                    if self.colormap.autoscale_mode == AutoscaleMode::Percentile {
                         ui.horizontal(|ui| {
                             crate::widget::form::label(ui, LABEL_W, "Percentiles:");
-                            let (prev_lo, prev_hi) = self.percentiles;
+                            let (prev_lo, prev_hi) = self.colormap.autoscale_percentiles;
                             ui.add(
-                                egui::DragValue::new(&mut self.percentiles.0)
+                                egui::DragValue::new(&mut self.colormap.autoscale_percentiles.0)
                                     .prefix("Low: ")
                                     .speed(0.5)
                                     .range(0.0..=100.0),
                             );
                             ui.add(
-                                egui::DragValue::new(&mut self.percentiles.1)
+                                egui::DragValue::new(&mut self.colormap.autoscale_percentiles.1)
                                     .prefix("High: ")
                                     .speed(0.5)
                                     .range(0.0..=100.0),
                             );
-                            if self.percentiles.0 != prev_lo || self.percentiles.1 != prev_hi {
+                            if self.colormap.autoscale_percentiles != (prev_lo, prev_hi) {
                                 changed = true;
                             }
                         });
@@ -605,8 +602,11 @@ impl ColormapDialog {
     /// GPU-backed [`Plot2D`]; [`Self::apply`] feeds it the active image's raw
     /// pixels.
     pub(crate) fn autoscale_range(&self, pixels: &[f64]) -> (f64, f64) {
-        self.autoscale_mode
-            .range(self.normalization, pixels, self.percentiles)
+        self.colormap.autoscale_mode.range(
+            self.normalization,
+            pixels,
+            self.colormap.autoscale_percentiles,
+        )
     }
 
     /// The autoscale `(vmin, vmax)` for the active image — the single data source
@@ -712,6 +712,8 @@ impl ColormapDialog {
             .with_nan_color(self.nan_color);
         cmap.vmin_auto = self.vmin_auto;
         cmap.vmax_auto = self.vmax_auto;
+        cmap.autoscale_mode = self.colormap.autoscale_mode;
+        cmap.autoscale_percentiles = self.colormap.autoscale_percentiles;
         cmap
     }
 
@@ -931,7 +933,23 @@ mod tests {
     #[test]
     fn percentiles_default_to_silx_defaults() {
         let dialog = ColormapDialog::new();
-        assert_eq!(dialog.percentiles, DEFAULT_PERCENTILES);
+        assert_eq!(
+            dialog.colormap.autoscale_percentiles,
+            crate::core::colormap::DEFAULT_PERCENTILES
+        );
+    }
+
+    #[test]
+    fn dialog_mode_lives_in_the_colormap_it_builds_and_restores() {
+        let mut source = Colormap::autoscale(ColormapName::Gray);
+        source.autoscale_mode = AutoscaleMode::Stddev3;
+        let mut dialog = ColormapDialog::new().with_colormap(&source);
+        assert_eq!(dialog.colormap.autoscale_mode, AutoscaleMode::Stddev3);
+        dialog.colormap.autoscale_mode = AutoscaleMode::Percentile;
+        dialog.colormap.autoscale_percentiles = (5.0, 95.0);
+        let built = dialog.build_colormap(0.0, 1.0);
+        assert_eq!(built.autoscale_mode, AutoscaleMode::Percentile);
+        assert_eq!(built.autoscale_percentiles, (5.0, 95.0));
     }
 
     #[test]
@@ -941,13 +959,13 @@ mod tests {
         let mut dialog = ColormapDialog::new();
         dialog.vmin_auto = true;
         dialog.vmax_auto = true;
-        dialog.autoscale_mode = AutoscaleMode::Percentile;
-        dialog.percentiles = (2.5, 97.5);
-        assert_eq!(dialog.percentiles, (2.5, 97.5));
+        dialog.colormap.autoscale_mode = AutoscaleMode::Percentile;
+        dialog.colormap.autoscale_percentiles = (2.5, 97.5);
+        assert_eq!(dialog.colormap.autoscale_percentiles, (2.5, 97.5));
         // The chosen percentiles round-trip into the colormap's autoscale
         // percentiles via the public AutoscaleMode::range consumer (the dialog
         // stores them; the range computation in 6B-2 reads them back).
-        let (lo, hi) = dialog.percentiles;
+        let (lo, hi) = dialog.colormap.autoscale_percentiles;
         let (rmin, rmax) = AutoscaleMode::Percentile.range(
             Normalization::Linear,
             &(0..=100).map(|i| i as f64).collect::<Vec<_>>(),
@@ -970,7 +988,7 @@ mod tests {
         dialog.vmin_auto = true;
         dialog.vmax_auto = true;
 
-        dialog.autoscale_mode = AutoscaleMode::MinMax;
+        dialog.colormap.autoscale_mode = AutoscaleMode::MinMax;
         let minmax = dialog.autoscale_range(&data);
         assert_eq!(minmax, (0.0, 99.0));
 
@@ -978,8 +996,8 @@ mod tests {
         // fallback would instead equal `minmax`, so this proves the mode is
         // honored — and must match the public AutoscaleMode::range computation
         // with the dialog's percentiles.
-        dialog.autoscale_mode = AutoscaleMode::Percentile;
-        dialog.percentiles = (10.0, 90.0);
+        dialog.colormap.autoscale_mode = AutoscaleMode::Percentile;
+        dialog.colormap.autoscale_percentiles = (10.0, 90.0);
         let pct = dialog.autoscale_range(&data);
         assert_eq!(
             pct,
@@ -991,10 +1009,14 @@ mod tests {
         );
 
         // Stddev3 likewise routes through the public computation for the mode.
-        dialog.autoscale_mode = AutoscaleMode::Stddev3;
+        dialog.colormap.autoscale_mode = AutoscaleMode::Stddev3;
         assert_eq!(
             dialog.autoscale_range(&data),
-            AutoscaleMode::Stddev3.range(Normalization::Linear, &data, dialog.percentiles)
+            AutoscaleMode::Stddev3.range(
+                Normalization::Linear,
+                &data,
+                dialog.colormap.autoscale_percentiles
+            )
         );
     }
 
@@ -1008,7 +1030,7 @@ mod tests {
         let mut dialog = ColormapDialog::new();
         dialog.vmin_auto = true;
         dialog.vmax_auto = true;
-        dialog.autoscale_mode = AutoscaleMode::MinMax;
+        dialog.colormap.autoscale_mode = AutoscaleMode::MinMax;
 
         dialog.normalization = Normalization::Log;
         assert_eq!(dialog.autoscale_range(&data), (0.5, 100.0));

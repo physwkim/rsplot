@@ -827,6 +827,11 @@ pub struct Colormap {
     /// `Colormap._percentiles`); defaults to [`DEFAULT_PERCENTILES`]. Both are
     /// in `[0, 100]`.
     pub autoscale_percentiles: (f64, f64),
+    /// How an autoscale bound is derived from data (silx
+    /// `Colormap.getAutoscaleMode`). The colormap is the only owner of the
+    /// mode: [`Self::range_for`] and [`Self::resolve`] read it. Change it with
+    /// [`Self::set_autoscale_mode`].
+    pub autoscale_mode: AutoscaleMode,
     /// Whether the editable-aware setters may change the colormap (silx
     /// `Colormap._editable`, a plain instance attribute; default `true`).
     ///
@@ -863,6 +868,7 @@ impl Colormap {
             gamma: DEFAULT_GAMMA,
             nan_color: DEFAULT_NAN_COLOR,
             autoscale_percentiles: DEFAULT_PERCENTILES,
+            autoscale_mode: AutoscaleMode::MinMax,
             editable: true,
             cursor_color: name.cursor_color(),
         }
@@ -962,6 +968,7 @@ impl Colormap {
             gamma: DEFAULT_GAMMA,
             nan_color: DEFAULT_NAN_COLOR,
             autoscale_percentiles: DEFAULT_PERCENTILES,
+            autoscale_mode: AutoscaleMode::MinMax,
             editable: true,
             // A raw-LUT colormap has no name; silx resolves that to "black"
             // (math/colormap.py:185-196).
@@ -991,6 +998,7 @@ impl Colormap {
             gamma: DEFAULT_GAMMA,
             nan_color: DEFAULT_NAN_COLOR,
             autoscale_percentiles: DEFAULT_PERCENTILES,
+            autoscale_mode: AutoscaleMode::MinMax,
             editable: true,
             // The color registered alongside the LUT (silx `registerLUT`'s
             // `cursor_color`, black by default).
@@ -1053,6 +1061,54 @@ impl Colormap {
         let hi = high.clamp(0.0, 100.0);
         self.autoscale_percentiles = if lo <= hi { (lo, hi) } else { (hi, lo) };
         true
+    }
+
+    /// The autoscale mode (silx `Colormap.getAutoscaleMode`).
+    pub fn autoscale_mode(&self) -> AutoscaleMode {
+        self.autoscale_mode
+    }
+
+    /// Set the autoscale mode if editable (silx `Colormap.setAutoscaleMode`).
+    /// Returns `true` when applied, `false` when blocked by the editable guard.
+    pub fn set_autoscale_mode(&mut self, mode: AutoscaleMode) -> bool {
+        if !self.editable {
+            return false;
+        }
+        self.autoscale_mode = mode;
+        true
+    }
+
+    /// [`Self::set_autoscale_mode`] by silx name. The deprecated
+    /// `"percentile_1_99"` selects [`AutoscaleMode::Percentile`] and sets the
+    /// percentiles to `(1, 99)`, as silx does. `false` for an unknown name or a
+    /// non-editable colormap.
+    pub fn set_autoscale_mode_name(&mut self, name: &str) -> bool {
+        if !self.editable {
+            return false;
+        }
+        if name == "percentile_1_99" {
+            self.autoscale_percentiles = (1.0, 99.0);
+            self.autoscale_mode = AutoscaleMode::Percentile;
+            return true;
+        }
+        match AutoscaleMode::from_name(name) {
+            Some(mode) => {
+                self.autoscale_mode = mode;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The autoscale range over `data` under this colormap's own mode,
+    /// normalization and percentiles (silx `_computeAutoscaleRange`).
+    pub fn range_for(&self, data: &[f64]) -> (f64, f64) {
+        self.autoscale_range(self.autoscale_mode, data)
+    }
+
+    /// [`Self::resolved`] under this colormap's own autoscale mode.
+    pub fn resolve(&self, data: &[f64]) -> Colormap {
+        self.resolved(self.autoscale_mode, data)
     }
 
     /// Copy `self` (silx `Colormap.copy`): a value clone that always carries
@@ -1313,6 +1369,21 @@ impl Colormap {
         self.vmin_auto || self.vmax_auto
     }
 
+    /// silx `Colormap.__eq__`: equal normalization, gamma (compared only under
+    /// gamma, tolerance 0.001), autoscale mode, pinned bounds (an autoscale bound is `None`) and
+    /// LUT. The NaN colour, editable flag and values behind an autoscale flag
+    /// are ignored.
+    pub fn eq_silx(&self, other: &Colormap) -> bool {
+        let pinned = |v: f64, auto: bool| (!auto).then_some(v);
+        self.normalization == other.normalization
+            && (self.normalization != Normalization::Gamma
+                || (f64::from(self.gamma) - f64::from(other.gamma)).abs() <= 0.001)
+            && pinned(self.vmin, self.vmin_auto) == pinned(other.vmin, other.vmin_auto)
+            && pinned(self.vmax, self.vmax_auto) == pinned(other.vmax, other.vmax_auto)
+            && self.autoscale_mode == other.autoscale_mode
+            && self.lut == other.lut
+    }
+
     /// Clone `self` with only its *auto* bounds refreshed from `data`, keeping
     /// pinned bounds and the auto flags — silx `getColormapRange(data)`, which
     /// fills a `None` bound from the data and keeps a set one
@@ -1384,6 +1455,20 @@ impl AutoscaleMode {
         AutoscaleMode::Stddev3,
         AutoscaleMode::Percentile,
     ];
+
+    /// The silx mode string (`Colormap.MINMAX` etc.).
+    pub fn name(self) -> &'static str {
+        match self {
+            AutoscaleMode::MinMax => "minmax",
+            AutoscaleMode::Stddev3 => "stddev3",
+            AutoscaleMode::Percentile => "percentile",
+        }
+    }
+
+    /// Inverse of [`Self::name`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
 
     /// Human-readable label.
     pub fn label(self) -> &'static str {
@@ -1700,6 +1785,84 @@ mod tests {
             Colormap::new(ColormapName::TwilightShifted, 0.0, 1.0).lut
         );
         assert!(Colormap::from_name("nope", 0.0, 1.0).is_none());
+    }
+
+    /// silx `Colormap.get/setAutoscaleMode`: the colormap owns the mode, the
+    /// deprecated `percentile_1_99` also sets the percentiles to (1, 99), and a
+    /// non-editable colormap refuses.
+    #[test]
+    fn colormap_owns_its_autoscale_mode() {
+        let data: Vec<f64> = (0..=1000).map(f64::from).collect();
+        let mut cm = Colormap::autoscale(ColormapName::Gray);
+        assert_eq!(cm.autoscale_mode(), AutoscaleMode::MinMax);
+        assert_eq!(cm.resolve(&data).vmax, 1000.0);
+        assert!(cm.set_autoscale_mode(AutoscaleMode::Stddev3));
+        let r = cm.resolve(&data);
+        assert_eq!(
+            (r.vmin, r.vmax),
+            AutoscaleMode::Stddev3.range(Normalization::Linear, &data, DEFAULT_PERCENTILES)
+        );
+        assert!(cm.set_autoscale_percentiles(10.0, 90.0));
+        assert!(cm.set_autoscale_mode_name("percentile"));
+        assert_eq!(cm.autoscale_mode(), AutoscaleMode::Percentile);
+        assert_eq!(cm.range_for(&data), (100.0, 900.0));
+        assert!(cm.set_autoscale_mode_name("percentile_1_99"));
+        assert_eq!(cm.autoscale_percentiles, (1.0, 99.0));
+        assert_eq!(cm.range_for(&data), (10.0, 990.0));
+        assert!(!cm.set_autoscale_mode_name("bogus"));
+        assert_eq!(
+            AutoscaleMode::from_name("stddev3"),
+            Some(AutoscaleMode::Stddev3)
+        );
+        assert_eq!(AutoscaleMode::Percentile.name(), "percentile");
+        cm.set_editable(false);
+        assert!(!cm.set_autoscale_mode(AutoscaleMode::MinMax));
+        assert_eq!(cm.autoscale_mode(), AutoscaleMode::Percentile);
+    }
+
+    /// silx `Colormap.__eq__` also compares the autoscale mode.
+    #[test]
+    fn eq_silx_compares_autoscale_mode() {
+        let a = Colormap::new(ColormapName::Viridis, 0.0, 1.0);
+        let mut b = a.clone();
+        b.autoscale_mode = AutoscaleMode::Stddev3;
+        assert!(!a.eq_silx(&b));
+    }
+
+    /// silx `Colormap.__eq__`: normalization, gamma (only for gamma, within
+    /// 0.001), pinned bounds (autoscale == `None`) and the LUT; the NaN
+    /// colour, editable flag and stale autoscale values are ignored.
+    #[test]
+    fn eq_silx_follows_colormap_dunder_eq() {
+        let a = Colormap::new(ColormapName::Viridis, 0.0, 1.0);
+        let mut b = a.clone();
+        b.nan_color = [1, 2, 3, 4];
+        b.editable = false;
+        assert!(a.eq_silx(&b));
+        let mut c = a.clone();
+        c.vmax = 2.0;
+        assert!(!a.eq_silx(&c));
+        // Stale values behind an autoscale flag do not count.
+        let (mut d, mut e) = (a.clone(), a.clone());
+        d.vmin_auto = true;
+        e.vmin_auto = true;
+        e.vmin = 7.0;
+        assert!(d.eq_silx(&e));
+        assert!(!a.eq_silx(&d));
+        // Gamma matters only under the gamma normalization, tolerance 0.001.
+        let (mut g, mut h) = (a.clone(), a.clone());
+        g.gamma = 3.0;
+        assert!(a.eq_silx(&g));
+        g.normalization = Normalization::Gamma;
+        h.normalization = Normalization::Gamma;
+        h.gamma = 2.0005;
+        g.gamma = 2.0;
+        assert!(g.eq_silx(&h));
+        h.gamma = 2.002;
+        assert!(!g.eq_silx(&h));
+        let mut l = a.clone();
+        l.lut[3][0] ^= 1;
+        assert!(!a.eq_silx(&l));
     }
 
     /// silx `getColormapRange` (colors.py:693-750) treats a pinned bound the
