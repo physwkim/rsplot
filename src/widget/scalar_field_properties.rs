@@ -21,6 +21,8 @@
 //! item set. This concrete per-field form covers the editable properties of a
 //! `ScalarFieldView`.
 
+use crate::core::scene3d::mat4::Vec3;
+use crate::render::gpu_scene3d::ImageInterpolation;
 use egui::Color32;
 
 use crate::core::colormap::{AutoscaleMode, ColormapName};
@@ -70,6 +72,46 @@ impl ScalarFieldProperties {
         let mut visible = view.field().cut_plane().is_visible();
         if ui.checkbox(&mut visible, "Visible").changed() {
             view.field_mut().cut_plane_mut().set_visible(visible);
+            changed = true;
+        }
+
+        // Orientation (silx PlaneOrientationItem: "Plane 0/1/2" along the data axes).
+        ui.horizontal(|ui| {
+            let normal = view.field().cut_plane().plane().normal();
+            for (i, axis) in [
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let current = (normal - axis).length() < 1e-6;
+                if ui.selectable_label(current, format!("Plane {i}")).clicked() && !current {
+                    view.field_mut().set_cut_plane_orientation(axis);
+                    changed = true;
+                }
+            }
+        });
+
+        // Interpolation: linear when checked, nearest otherwise (silx PlaneInterpolationItem).
+        let mut linear = view.field().cut_plane().interpolation() == ImageInterpolation::Linear;
+        if ui.checkbox(&mut linear, "Linear interpolation").changed() {
+            let mode = if linear {
+                ImageInterpolation::Linear
+            } else {
+                ImageInterpolation::Nearest
+            };
+            view.field_mut().cut_plane_mut().set_interpolation(mode);
+            changed = true;
+        }
+
+        // silx PlaneDisplayBelowMinItem.
+        let mut below = view.field().cut_plane().display_values_below_min();
+        if ui.checkbox(&mut below, "Display values <= min").changed() {
+            view.field_mut()
+                .cut_plane_mut()
+                .set_display_values_below_min(below);
             changed = true;
         }
 

@@ -2873,6 +2873,16 @@ impl ScalarField3D {
         self.value_at_object(self.scene_to_object(world)?)
     }
 
+    /// Orient the cut plane along `normal` and move it to the volume centre
+    /// (silx `PlaneOrientationItem`: `setNormal` then `moveToCenter`). The
+    /// point is in the voxel frame, like [`CutPlane::set_point`].
+    pub fn set_cut_plane_orientation(&mut self, normal: Vec3) {
+        self.cut_plane.set_normal(normal);
+        if let Some((lo, hi)) = self.raw_bounds() {
+            self.cut_plane.set_point((lo + hi) * 0.5);
+        }
+    }
+
     /// The voxel value a cut-plane pick at scene position `world` reports: silx
     /// `CutPlane._pickFull` returns `int(point)` per axis as the data index (floor
     /// in the voxel frame, no interpolation) and rejects a negative coordinate or
@@ -4144,6 +4154,16 @@ mod tests {
                 .value_at(Vec3::new(1.0, 1.0, 1.0))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn set_cut_plane_orientation_sets_the_normal_and_centres_the_plane() {
+        // silx `PlaneOrientationItem.__editorChanged`: setNormal + moveToCenter.
+        let mut field = ramp_field();
+        field.set_cut_plane_orientation(Vec3::new(1.0, 0.0, 0.0));
+        let plane = field.cut_plane().plane();
+        assert_eq!(plane.normal(), Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(plane.point(), Vec3::new(1.5, 1.5, 1.5));
     }
 
     #[test]
