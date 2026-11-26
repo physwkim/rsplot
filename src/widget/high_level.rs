@@ -14755,7 +14755,7 @@ type ScatterPoints = (Arc<[f64]>, Arc<[f64]>, Arc<[f64]>);
 
 pub struct ScatterView {
     inner: PlotWidget,
-    scatter_handle: Option<ItemHandle>,
+    scatter_handle: ItemHandle,
     /// Handle of the grid image rendered for a non-[`Points`] visualization
     /// (silx scatter grid render branches). `None` in `Points` mode.
     ///
@@ -14832,9 +14832,12 @@ impl ScatterView {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_cursor(true);
+        // silx `__createEmptyScatter`: the scatter item always exists.
+        let scatter_handle = inner.add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
+        inner.set_item_legend(scatter_handle, "scatter");
         Self {
             inner,
-            scatter_handle: None,
+            scatter_handle,
             mask_overlay: None,
             grid_handle: None,
             triangles_handle: None,
@@ -14856,10 +14859,20 @@ impl ScatterView {
         }
     }
 
-    /// The plot item displaying the scatter, or `None` while no data is set
-    /// (silx `getScatterItem`, which creates an empty scatter instead).
-    pub fn scatter_item(&self) -> Option<ItemHandle> {
+    /// The plot item holding the scatter (silx `getScatterItem`); empty while
+    /// no data is set or a non-point visualization is shown.
+    pub fn scatter_item(&self) -> ItemHandle {
         self.scatter_handle
+    }
+
+    /// Empty the scatter item without removing it (silx keeps one for the
+    /// widget's lifetime).
+    fn blank_scatter_item(&mut self) {
+        self.inner.update_curve_spec(
+            self.scatter_handle,
+            CurveSpec::new(&[], &[], Color32::WHITE),
+        );
+        self.inner.set_retained_data(self.scatter_handle, None);
     }
 
     /// Whether the side colorbar column is shown (silx `ColorBarAction`).
@@ -14974,6 +14987,19 @@ impl ScatterView {
         Ok(())
     }
 
+    /// Remove every plot item and the data — shadows [`PlotWidget::clear`],
+    /// which would drop the scatter item. silx `getScatterItem` recreates it
+    /// after a plot `clear()`; here it is recreated at once.
+    pub fn clear(&mut self) {
+        self.clear_data();
+        self.inner.clear();
+        self.mask_overlay = None;
+        self.scatter_handle = self
+            .inner
+            .add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
+        self.inner.set_item_legend(self.scatter_handle, "scatter");
+    }
+
     /// Reset the scatter to no data (silx `ScatterView.setData(None, None, None)`).
     pub fn clear_data(&mut self) {
         self.points = None;
@@ -14983,13 +15009,10 @@ impl ScatterView {
         self.colormap = None;
         self.irregular_grid_mesh = None;
         self.mask.reset_len(0);
-        for handle in [
-            self.scatter_handle.take(),
-            self.grid_handle.take(),
-            self.triangles_handle.take(),
-        ]
-        .into_iter()
-        .flatten()
+        self.blank_scatter_item();
+        for handle in [self.grid_handle.take(), self.triangles_handle.take()]
+            .into_iter()
+            .flatten()
         {
             self.inner.remove(handle);
         }
@@ -15275,15 +15298,8 @@ impl ScatterView {
                 spec.x_error = self.xerror.clone();
                 spec.y_error = self.yerror.clone();
 
-                let handle = if let Some(h) = self.scatter_handle {
-                    self.inner.update_curve_spec(h, spec);
-                    h
-                } else {
-                    let h = self.inner.add_curve_spec(spec);
-                    self.scatter_handle = Some(h);
-                    self.inner.set_item_legend(h, "scatter");
-                    h
-                };
+                let handle = self.scatter_handle;
+                self.inner.update_curve_spec(handle, spec);
                 // Retain the (x, y, values) triple so the stats feeds compute
                 // over the scatter's *value* array (silx _ScatterContext,
                 // stats.py:425-498) instead of the marker curve's y positions.
@@ -15301,9 +15317,7 @@ impl ScatterView {
                 // Drop the marker cloud / grid image so neither shadows the
                 // triangle surface (single owner: only the active arm keeps its
                 // handle).
-                if let Some(h) = self.scatter_handle.take() {
-                    self.inner.remove(h);
-                }
+                self.blank_scatter_item();
                 if let Some(h) = self.grid_handle.take() {
                     self.inner.remove(h);
                 }
@@ -15339,9 +15353,7 @@ impl ScatterView {
                 // Drop the marker cloud / grid image so neither shadows the
                 // triangle mesh (single owner: only the active arm keeps its
                 // handle).
-                if let Some(h) = self.scatter_handle.take() {
-                    self.inner.remove(h);
-                }
+                self.blank_scatter_item();
                 if let Some(h) = self.grid_handle.take() {
                     self.inner.remove(h);
                 }
@@ -15379,9 +15391,7 @@ impl ScatterView {
                 // Drop the marker cloud / triangle surface so neither shadows
                 // the grid image (single owner: only the active arm keeps its
                 // handle).
-                if let Some(h) = self.scatter_handle.take() {
-                    self.inner.remove(h);
-                }
+                self.blank_scatter_item();
                 if let Some(h) = self.triangles_handle.take() {
                     self.inner.remove(h);
                 }
@@ -15682,15 +15692,12 @@ impl ScatterView {
             return;
         }
         let data_size = self
-            .scatter_handle
-            .and_then(|h| self.inner.curve_data(h))
+            .inner
+            .curve_data(self.scatter_handle)
             .map_or(6.0, |d| d.marker_size);
         let size = crate::widget::scatter_mask::mask_symbol_size(data_size);
         // One above the data scatter (silx `_updatePlotMask`: `z=self._z`).
-        let z = self
-            .scatter_handle
-            .map_or(0.0, |h| self.inner.item_z_value(h))
-            + 1.0;
+        let z = self.inner.item_z_value(self.scatter_handle) + 1.0;
         let mut spec = CurveSpec::new(x, y, Color32::WHITE);
         spec.color = crate::core::backend::CurveColor::PerVertex(&colors);
         spec.line_style = LineStyle::None;

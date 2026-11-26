@@ -37,13 +37,32 @@ fn scatter_with_points_rejects_a_mismatched_mask() {
 }
 
 #[test]
-fn scatter_item_is_the_displayed_scatter() {
+fn scatter_item_exists_from_construction_and_survives_clear() {
     let mut v = view();
-    assert_eq!(v.scatter_item(), None);
+    let item = v.scatter_item();
+    assert_eq!(v.item_legend(item), Some("scatter"));
     v.set_data(&[0.0], &[0.0], &[1.0], Colormap::viridis(0.0, 1.0))
         .unwrap();
-    let item = v.scatter_item().expect("scatter after set_data");
-    assert_eq!(v.item_legend(item), Some("scatter"));
+    assert_eq!(v.scatter_item(), item);
     v.clear_data();
-    assert_eq!(v.scatter_item(), None);
+    assert_eq!(v.scatter_item(), item);
+    assert_eq!(v.item_legend(item), Some("scatter"));
+}
+
+#[test]
+fn clear_leaves_a_live_scatter_item_that_shows_new_data() {
+    let mut v = view();
+    v.set_data(&[0.0], &[0.0], &[1.0], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.clear();
+    let item = v.scatter_item();
+    assert_eq!(v.item_legend(item), Some("scatter"));
+    v.set_data(
+        &[0.0, 1.0],
+        &[0.0, 1.0],
+        &[1.0, 2.0],
+        Colormap::viridis(0.0, 1.0),
+    )
+    .unwrap();
+    assert_eq!(v.curve_data(item).map(|d| d.x.len()), Some(2));
 }
