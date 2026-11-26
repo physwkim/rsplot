@@ -109,3 +109,19 @@ fn replacing_the_pixels_recaptures() {
         "after a pixel replacement the filter must work from the new data"
     );
 }
+
+#[test]
+fn filtered_image_is_none_until_a_filter_is_applied() {
+    // silx `MedianFilterAction.getFilteredImage` (medfilt.py:110).
+    let original = hot_pixel_data();
+    let (mut plot, _handle) = plot_with_image(&original);
+    assert!(plot.median_filtered_image().is_none());
+
+    assert!(plot.apply_median_filter(3, false));
+    let expected: Vec<f64> = direct_filter(&original, 3);
+    assert_eq!(plot.median_filtered_image(), Some(expected.as_slice()));
+
+    assert!(plot.apply_median_filter(5, false));
+    let expected: Vec<f64> = direct_filter(&original, 5);
+    assert_eq!(plot.median_filtered_image(), Some(expected.as_slice()));
+}

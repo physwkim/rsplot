@@ -3667,6 +3667,9 @@ pub struct PlotWidget {
     /// re-uploads keep it); [`Self::apply_median_filter_kernel`] restores it
     /// after its own replace (silx's disconnect/reconnect around `addImage`).
     median_filter_original: Option<(ItemHandle, Vec<f64>)>,
+    /// silx `MedianFilterAction._filteredImage`: the last filter result, `None`
+    /// until a filter has been applied.
+    median_filtered_image: Option<Vec<f64>>,
     /// The `pixels_per_point` of the last rendered frame — the egui analog of
     /// Qt's `devicePixelRatio()`, which silx multiplies into the snap radius
     /// (`SNAP_THRESHOLD_DIST * ratio`, PositionInfo.py:229-237). Captured in
@@ -3734,6 +3737,7 @@ impl PlotWidget {
             graph_cursor_shape: None,
             ruler_roi: None,
             median_filter_original: None,
+            median_filtered_image: None,
             last_pixels_per_point: 1.0,
             image_toolbar: crate::widget::toolbars::ImageToolBar::new(),
             toolbar_kind: ToolbarKind::default(),
@@ -9092,7 +9096,14 @@ impl PlotWidget {
         // Restore the capture cleared by our own pixel replace (silx
         // reconnects the signal after its `addImage`).
         self.median_filter_original = Some((handle, original));
+        self.median_filtered_image = Some(filtered);
         true
+    }
+
+    /// silx `MedianFilterAction.getFilteredImage`: the last median-filter
+    /// result, or `None` before any filter has been applied.
+    pub fn median_filtered_image(&self) -> Option<&[f64]> {
+        self.median_filtered_image.as_deref()
     }
 
     /// Compute the pixel-intensity histogram of the active image (silx
