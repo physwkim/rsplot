@@ -740,6 +740,16 @@ impl MaskToolsWidget {
         self.is_dirty = true;
     }
 
+    /// The colors set by the user per mask level, as `[r, g, b]` in `0..=1`
+    /// with `[0, 0, 0]` for a level without one (silx `getMaskColors`, the
+    /// 256 x 3 `_overlayColors` array).
+    pub fn mask_colors(&self) -> Vec<[f32; 3]> {
+        self.overrides
+            .iter()
+            .map(|c| c.map_or([0.0; 3], |rgb| rgb.map(|v| v as f32 / 255.0)))
+            .collect()
+    }
+
     /// The effective overlay color of the current mask [`level`](Self::level).
     ///
     /// Mirrors silx `getCurrentMaskColor`
@@ -3107,6 +3117,20 @@ mod tests {
         assert_eq!(w.mask_file_directory(), cwd);
         w.set_mask_file_directory(Some(std::env::temp_dir()));
         assert_eq!(w.mask_file_directory(), std::env::temp_dir());
+    }
+
+    #[test]
+    fn mask_colors_lists_the_set_colors_per_level() {
+        // silx `getMaskColors`: a 256 x 3 float array of the colors set by
+        // the user, zero for levels without one.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.set_mask_colors([255, 0, 0], Some(3));
+        let colors = w.mask_colors();
+        assert_eq!(colors.len(), 256);
+        assert_eq!(colors[3], [1.0, 0.0, 0.0]);
+        assert_eq!(colors[4], [0.0, 0.0, 0.0]);
+        w.set_mask_colors([0, 255, 0], None);
+        assert!(w.mask_colors().iter().all(|c| *c == [0.0, 1.0, 0.0]));
     }
 
     #[test]
