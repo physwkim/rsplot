@@ -2213,9 +2213,9 @@ mod tests {
         plot.add_line(Line::new(0.0, 1.0));
         assert_eq!(plot.lines().len(), 2);
         // lines_mut allows in-place edits.
-        plot.lines_mut()[1].intercept = 2.0;
-        assert_eq!(plot.lines()[1].intercept, 2.0);
-        assert!(!plot.lines()[0].slope.is_finite());
+        plot.lines_mut()[1].set_intercept(2.0);
+        assert_eq!(plot.lines()[1].intercept(), 2.0);
+        assert!(!plot.lines()[0].slope().is_finite());
     }
 
     #[test]

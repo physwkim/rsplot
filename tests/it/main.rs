@@ -5,6 +5,7 @@ mod curve_item_setters;
 mod fit_root_exports;
 mod image_view_colors;
 mod item_visible_bounds;
+mod line_item_setters;
 mod marker_being_dragged;
 mod marker_item_setters;
 mod reset_interactive_mode_sites;
