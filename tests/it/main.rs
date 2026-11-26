@@ -55,6 +55,7 @@ mod image_stack_lazy;
 mod image_target_encoding_render;
 mod image_view_profile_window_behavior;
 mod invisible_bounds_items;
+mod item_changed_types;
 mod legend_selector_wiring;
 mod limits_history_lifecycle;
 mod limits_toolbar_commit;

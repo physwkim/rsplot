@@ -64,5 +64,15 @@ fn complex_mode_change_is_reported() {
     plot.drain_events();
     plot.set_complex_mode(h, ComplexMode::Phase);
     plot.set_complex_mode(h, ComplexMode::Phase);
-    assert_eq!(changes(&mut plot, h), [ItemChangedType::ComplexMode]);
+    // silx setComplexMode: COMPLEX_MODE, VISUALIZATION_MODE, then the
+    // displayed data and colormap the new mode swaps; a repeat reports nothing.
+    assert_eq!(
+        changes(&mut plot, h),
+        [
+            ItemChangedType::ComplexMode,
+            ItemChangedType::VisualizationMode,
+            ItemChangedType::Data,
+            ItemChangedType::Colormap
+        ]
+    );
 }

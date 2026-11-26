@@ -974,6 +974,56 @@ fn expected_image_len(width: u32, height: u32) -> usize {
 /// Used by `set_retained_data` to tell a colormap/alpha-only re-upload (same
 /// pixels — keeps the median-filter original capture) from an actual data
 /// replacement (R2-7).
+/// What differs between an image's previous and new state, as silx's item
+/// setters would report it: `Data` (pixels or size), `Colormap`, `Alpha`,
+/// `Scale`, `Position` (origin) and `VisualizationMode` (aggregation). Empty
+/// when nothing differs.
+fn image_changes(
+    old_data: Option<&RetainedItemData>,
+    old_rgba: Option<&RgbaImageState>,
+    new_data: Option<&RetainedItemData>,
+    new_rgba: Option<&RgbaImageState>,
+) -> Vec<ItemChangedType> {
+    let attrs = |d: Option<&RetainedItemData>, r: Option<&RgbaImageState>| {
+        d.and_then(RetainedItemData::image_display_attrs)
+            .or_else(|| r.map(|r| r.attrs.clone()))
+    };
+    let (old_attrs, new_attrs) = (attrs(old_data, old_rgba), attrs(new_data, new_rgba));
+    let pixels_same = match (old_rgba, new_rgba) {
+        (Some(a), Some(b)) => a.width == b.width && a.height == b.height && a.data == b.data,
+        (None, None) => image_pixels_bit_equal(old_data, new_data),
+        _ => false,
+    };
+    let mut out = Vec::new();
+    let Some((old, new)) = old_attrs.zip(new_attrs) else {
+        return vec![ItemChangedType::Data];
+    };
+    if !pixels_same {
+        out.push(ItemChangedType::Data);
+    }
+    if let (
+        Some(RetainedItemData::Image { colormap: a, .. }),
+        Some(RetainedItemData::Image { colormap: b, .. }),
+    ) = (old_data, new_data)
+        && a != b
+    {
+        out.push(ItemChangedType::Colormap);
+    }
+    if old.alpha != new.alpha || old.alpha_map != new.alpha_map {
+        out.push(ItemChangedType::Alpha);
+    }
+    if old.scale != new.scale {
+        out.push(ItemChangedType::Scale);
+    }
+    if old.origin != new.origin {
+        out.push(ItemChangedType::Position);
+    }
+    if (old.aggregation, old.aggregation_block) != (new.aggregation, new.aggregation_block) {
+        out.push(ItemChangedType::VisualizationMode);
+    }
+    out
+}
+
 fn image_pixels_bit_equal(a: Option<&RetainedItemData>, b: Option<&RetainedItemData>) -> bool {
     match (a, b) {
         (
@@ -4310,10 +4360,8 @@ impl PlotWidget {
 
     /// Re-upload a complex item's displayed image after its state changed,
     /// keeping its origin, scale and the other display attributes.
-    fn refresh_complex_image(&mut self, handle: ItemHandle) -> bool {
-        let Some(state) = self.item_record(handle).and_then(|r| r.complex.clone()) else {
-            return false;
-        };
+    fn refresh_complex_image(&mut self, handle: ItemHandle) -> Option<Vec<ItemChangedType>> {
+        let state = self.item_record(handle).and_then(|r| r.complex.clone())?;
         let attrs = self
             .item_record(handle)
             .and_then(|r| r.rgba.as_ref().map(|s| s.attrs.clone()))
@@ -4330,7 +4378,7 @@ impl PlotWidget {
         if let Some(attrs) = &attrs {
             attrs.apply(&mut spec);
         }
-        self.update_image_spec_silent(handle, spec)
+        self.update_image_spec_diff(handle, spec)
     }
 
     /// Visualization mode of a complex image (silx `getComplexMode`); `None`
@@ -4349,14 +4397,20 @@ impl PlotWidget {
             Some(state) => state.mode = mode,
             None => return false,
         }
-        let refreshed = self.refresh_complex_image(handle);
-        if refreshed {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::ComplexMode,
-            });
-        }
-        refreshed
+        let Some(changes) = self.refresh_complex_image(handle) else {
+            return false;
+        };
+        // silx `setComplexMode`: COMPLEX_MODE, the backward-compatible
+        // VISUALIZATION_MODE, then what the new mode changed (DATA, COLORMAP).
+        self.emit_item_changes(
+            handle,
+            [
+                ItemChangedType::ComplexMode,
+                ItemChangedType::VisualizationMode,
+            ],
+        );
+        self.emit_item_changes(handle, changes);
+        true
     }
 
     /// The complex data as `((width, height), row-major (re, im))` (silx
@@ -4386,7 +4440,14 @@ impl PlotWidget {
             }
             None => return Ok(false),
         }
-        Ok(self.refresh_complex_image(handle))
+        let Some(mut changes) = self.refresh_complex_image(handle) else {
+            return Ok(false);
+        };
+        if changes.is_empty() {
+            changes.push(ItemChangedType::Data);
+        }
+        self.emit_item_changes(handle, changes);
+        Ok(true)
     }
 
     /// The image a complex item currently displays (silx `getDisplayedData`).
@@ -4417,7 +4478,15 @@ impl PlotWidget {
             }
             None => return false,
         }
-        self.refresh_complex_image(handle)
+        let Some(changes) = self.refresh_complex_image(handle) else {
+            return false;
+        };
+        // silx reports COLORMAP for any mode's colormap, displayed or not.
+        if !changes.contains(&ItemChangedType::Colormap) {
+            self.emit_item_changes(handle, [ItemChangedType::Colormap]);
+        }
+        self.emit_item_changes(handle, changes);
+        true
     }
 
     /// The note attached to an item (silx `Item.getInfo`), `None` when unset or
@@ -4711,6 +4780,18 @@ impl PlotWidget {
         let before = self.limits_snapshot();
         self.backend.set_limits(xmin, xmax, ymin, ymax, y2);
         self.push_limits_changed_if(before);
+    }
+
+    /// The only place an [`PlotEvent::ItemChanged`] is queued: every setter
+    /// reports what it changed through here (silx `Item._updated`).
+    fn emit_item_changes(
+        &mut self,
+        handle: ItemHandle,
+        changes: impl IntoIterator<Item = ItemChangedType>,
+    ) {
+        for change in changes {
+            self.events.push(PlotEvent::ItemChanged { handle, change });
+        }
     }
 
     fn record_item(
@@ -5239,9 +5320,7 @@ impl PlotWidget {
             |old| curve_changes(old, &curve_data),
         );
         if self.backend.update_curve(handle, spec) {
-            for change in changes {
-                self.events.push(PlotEvent::ItemChanged { handle, change });
-            }
+            self.emit_item_changes(handle, changes);
             self.update_item_record(handle, kind, bounds, stats, visual);
             self.set_retained_data(handle, Some(data));
             self.set_record_curve_data(handle, Some(curve_data));
@@ -5528,21 +5607,30 @@ impl PlotWidget {
         handle
     }
 
-    /// Replace an existing image by handle.
+    /// Replace an existing image by handle. Queues one `ItemChanged` per
+    /// property that differs from the item's previous state (silx
+    /// `setData` / `setColormap` / `setAlpha` / `setScale` ...), or `Data` when
+    /// the update changes nothing.
     pub fn update_image_spec(&mut self, handle: ItemHandle, spec: ImageSpec<'_>) -> bool {
-        let updated = self.update_image_spec_silent(handle, spec);
-        if updated {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::Data,
-            });
+        match self.update_image_spec_diff(handle, spec) {
+            Some(mut changes) => {
+                if changes.is_empty() {
+                    changes.push(ItemChangedType::Data);
+                }
+                self.emit_item_changes(handle, changes);
+                true
+            }
+            None => false,
         }
-        updated
     }
 
-    /// [`Self::update_image_spec`] without the `ItemChanged` event, for callers
-    /// that report a more specific change themselves.
-    fn update_image_spec_silent(&mut self, handle: ItemHandle, spec: ImageSpec<'_>) -> bool {
+    /// Replace the image and return the properties that changed, or `None`
+    /// when the backend has no such image. The caller reports them.
+    fn update_image_spec_diff(
+        &mut self,
+        handle: ItemHandle,
+        spec: ImageSpec<'_>,
+    ) -> Option<Vec<ItemChangedType>> {
         let bounds = image_spec_bounds(&spec);
         let stats = Some(image_spec_stats(&spec));
         let kind = self
@@ -5552,16 +5640,21 @@ impl PlotWidget {
         let visual = image_spec_legend_visual(&spec, kind);
         let data = image_spec_retained_data(&spec);
         let rgba = RgbaImageState::from_spec(&spec);
-        if self.backend.update_image(handle, spec) {
-            self.update_item_record(handle, kind, bounds, stats, visual);
-            self.set_retained_data(handle, data);
-            if let Some(record) = self.item_record_mut(handle) {
-                record.rgba = rgba;
-            }
-            true
-        } else {
-            false
+        let changes = image_changes(
+            self.retained_data(handle),
+            self.item_record(handle).and_then(|r| r.rgba.as_ref()),
+            data.as_ref(),
+            rgba.as_ref(),
+        );
+        if !self.backend.update_image(handle, spec) {
+            return None;
         }
+        self.update_item_record(handle, kind, bounds, stats, visual);
+        self.set_retained_data(handle, data);
+        if let Some(record) = self.item_record_mut(handle) {
+            record.rgba = rgba;
+        }
+        Some(changes)
     }
 
     /// Replace an existing scalar image, returning an error instead of panicking
@@ -6009,9 +6102,7 @@ impl PlotWidget {
         edit(&mut marker);
         let changes = marker_changes(&before, &marker);
         self.backend.update_marker(handle, marker);
-        for change in changes {
-            self.events.push(PlotEvent::ItemChanged { handle, change });
-        }
+        self.emit_item_changes(handle, changes);
         true
     }
 
@@ -6057,10 +6148,7 @@ impl PlotWidget {
         let moved = marker.position() != before;
         self.backend.update_marker(handle, marker);
         if moved {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::Position,
-            });
+            self.emit_item_changes(handle, [ItemChangedType::Position]);
         }
         self.events.push(PlotEvent::MarkerMoved { handle });
         true
@@ -6844,10 +6932,7 @@ impl PlotWidget {
         let was_visible = self.backend.is_item_visible(handle);
         let changed = self.backend.set_item_visible(handle, visible);
         if changed && was_visible != visible {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::Visible,
-            });
+            self.emit_item_changes(handle, [ItemChangedType::Visible]);
         }
         // Hiding an invisible bounds item changes the autoscale range.
         if changed
@@ -6873,10 +6958,7 @@ impl PlotWidget {
         let before = self.backend.item_z(handle);
         let changed = self.backend.set_item_z(handle, z);
         if changed && self.backend.item_z(handle) != before {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::ZValue,
-            });
+            self.emit_item_changes(handle, [ItemChangedType::ZValue]);
         }
         changed
     }
@@ -15831,6 +15913,8 @@ impl ScatterView {
     pub fn set_alpha(&mut self, alpha: Vec<f64>) {
         self.alpha = Some(clamp_alpha(alpha));
         self.rebuild_visualization();
+        self.inner
+            .emit_item_changes(self.scatter_handle, [ItemChangedType::Alpha]);
     }
 
     /// Clear any per-point alpha (silx `Scatter.setData(alpha=None)`) and
@@ -15838,6 +15922,8 @@ impl ScatterView {
     pub fn clear_alpha(&mut self) {
         self.alpha = None;
         self.rebuild_visualization();
+        self.inner
+            .emit_item_changes(self.scatter_handle, [ItemChangedType::Alpha]);
     }
 
     /// Upload data.  `values` drives point colours through `colormap`.
@@ -15963,6 +16049,8 @@ impl ScatterView {
     pub fn set_colormap(&mut self, colormap: Colormap) {
         self.colormap = Some(colormap);
         self.rebuild_visualization();
+        self.inner
+            .emit_item_changes(self.scatter_handle, [ItemChangedType::Colormap]);
     }
 
     /// The active scatter visualization mode (silx `Scatter.getVisualization`).
@@ -16091,6 +16179,8 @@ impl ScatterView {
         }
         self.visualization = mode;
         self.rebuild_visualization();
+        self.inner
+            .emit_item_changes(self.scatter_handle, [ItemChangedType::VisualizationMode]);
     }
 
     /// The target grid resolution `(rows, cols)` used by the resolution-driven
