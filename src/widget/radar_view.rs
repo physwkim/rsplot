@@ -146,6 +146,8 @@ pub struct RadarMapping {
     pub offset_x: f64,
     /// Pixel offset added after scaling the data y.
     pub offset_y: f64,
+    /// Whether data y grows upward on screen (silx `scale(1, -1)`).
+    pub flip_y: bool,
 }
 
 impl RadarMapping {
@@ -157,6 +159,12 @@ impl RadarMapping {
     /// centered on the widget. This matches silx tolerating a 1×1 default data
     /// rect (`RadarView.py:179-184`) before any real data arrives.
     pub fn fit(bounds: &DataRect, widget: Rect) -> RadarMapping {
+        Self::fit_with(bounds, widget, false)
+    }
+
+    /// [`fit`](Self::fit), with data y growing upward on screen when `flip_y`
+    /// (silx flips the view with `scale(1, -1)` before `fitInView`).
+    pub fn fit_with(bounds: &DataRect, widget: Rect, flip_y: bool) -> RadarMapping {
         let w = widget.width() as f64;
         let h = widget.height() as f64;
 
@@ -187,12 +195,17 @@ impl RadarMapping {
         let left = widget.left() as f64;
         let top = widget.top() as f64;
         let offset_x = left + pad_x - bounds.left * scale;
-        let offset_y = top + pad_y - bounds.top * scale;
+        let offset_y = if flip_y {
+            top + pad_y + bounds.bottom() * scale
+        } else {
+            top + pad_y - bounds.top * scale
+        };
 
         RadarMapping {
             scale,
             offset_x,
             offset_y,
+            flip_y,
         }
     }
 
@@ -200,7 +213,7 @@ impl RadarMapping {
     pub fn data_to_widget(&self, x: f64, y: f64) -> Pos2 {
         pos2(
             (x * self.scale + self.offset_x) as f32,
-            (y * self.scale + self.offset_y) as f32,
+            (y * self.y_scale() + self.offset_y) as f32,
         )
     }
 
@@ -209,15 +222,20 @@ impl RadarMapping {
     pub fn widget_to_data(&self, p: Pos2) -> (f64, f64) {
         (
             (p.x as f64 - self.offset_x) / self.scale,
-            (p.y as f64 - self.offset_y) / self.scale,
+            (p.y as f64 - self.offset_y) / self.y_scale(),
         )
+    }
+
+    /// Signed data→pixel scale along y.
+    fn y_scale(&self) -> f64 {
+        if self.flip_y { -self.scale } else { self.scale }
     }
 
     /// Map a data-space rectangle to its widget pixel rect.
     pub fn data_rect_to_widget(&self, r: &DataRect) -> Rect {
         let min = self.data_to_widget(r.left, r.top);
         let max = self.data_to_widget(r.right(), r.bottom());
-        Rect::from_min_max(min, max)
+        Rect::from_two_pos(min, max)
     }
 }
 
@@ -318,6 +336,8 @@ pub struct RadarView {
     /// The current visible viewport (silx `_visibleRect`, set via
     /// `setVisibleRect`).
     pub viewport: DataRect,
+    /// Plot Y axis inverted (y grows downward); `false` flips the view.
+    y_inverted: bool,
 }
 
 impl Default for RadarView {
@@ -327,6 +347,7 @@ impl Default for RadarView {
         Self {
             data_extent: DataRect::new(0.0, 0.0, 1.0, 1.0),
             viewport: DataRect::new(0.0, 0.0, 1.0, 1.0),
+            y_inverted: true,
         }
     }
 }
@@ -338,7 +359,20 @@ impl RadarView {
         Self {
             data_extent,
             viewport: data_extent,
+            y_inverted: true,
         }
+    }
+
+    /// Match the connected plot's Y direction (silx `_updateYAxisInverted`,
+    /// `RadarView.py:272-283`): the radar y axis points down, so it is flipped
+    /// when the plot's Y axis is *not* inverted. `true` by default (no plot).
+    pub fn set_y_inverted(&mut self, inverted: bool) {
+        self.y_inverted = inverted;
+    }
+
+    /// The Y direction set by [`set_y_inverted`](Self::set_y_inverted).
+    pub fn is_y_inverted(&self) -> bool {
+        self.y_inverted
     }
 
     /// Set the data extent (silx `setDataRect`, `RadarView.py:226-233`).
@@ -374,7 +408,7 @@ impl RadarView {
     /// visible rect, `RadarView.py:223`).
     pub fn mapping(&self, widget: Rect) -> RadarMapping {
         let bounds = self.data_extent.union(&self.viewport);
-        RadarMapping::fit(&bounds, widget)
+        RadarMapping::fit_with(&bounds, widget, !self.y_inverted)
     }
 
     /// Paint the overview into a `desired_size` region of `ui` and handle a
@@ -399,7 +433,7 @@ impl RadarView {
             let mapping = self.mapping(rect);
             let delta = response.drag_delta();
             let data_dx = delta.x as f64 / mapping.scale;
-            let data_dy = delta.y as f64 / mapping.scale;
+            let data_dy = delta.y as f64 / mapping.y_scale();
 
             let moved = DataRect {
                 left: self.viewport.left + data_dx,
@@ -694,5 +728,30 @@ mod tests {
         assert!(mapping.scale.is_finite());
         assert!(mapping.scale > 0.0);
         assert!((mapping.scale - 1.0).abs() < EPS);
+    }
+
+    /// silx `_updateYAxisInverted` (RadarView.py:272-283): a plot whose Y axis
+    /// is not inverted has Y going up, so the radar view is flipped
+    /// (`scale(1, -1)`); the data rect 0..10 then has y = 0 at the bottom.
+    #[test]
+    fn y_up_plot_flips_the_radar_vertically() {
+        let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
+        let mut view = RadarView::new(extent);
+
+        // Default (no plot connected): y grows downward.
+        let m = view.mapping(widget_rect());
+        assert!((m.data_to_widget(0.0, 0.0).y - 0.0).abs() < 1e-4);
+        assert!((m.data_to_widget(0.0, 10.0).y - 200.0).abs() < 1e-4);
+
+        view.set_y_inverted(false);
+        let m = view.mapping(widget_rect());
+        assert!((m.data_to_widget(0.0, 0.0).y - 200.0).abs() < 1e-4);
+        assert!((m.data_to_widget(0.0, 10.0).y - 0.0).abs() < 1e-4);
+        // x is untouched and the mapping stays invertible.
+        assert!((m.data_to_widget(10.0, 0.0).x - 200.0).abs() < 1e-4);
+        let (x, y) = m.widget_to_data(m.data_to_widget(3.0, 4.0));
+        assert!((x - 3.0).abs() < 1e-3 && (y - 4.0).abs() < 1e-3);
+        let r = m.data_rect_to_widget(&DataRect::new(2.0, 2.0, 4.0, 4.0));
+        assert!((r.min.y - 80.0).abs() < 1e-4 && (r.max.y - 160.0).abs() < 1e-4);
     }
 }
