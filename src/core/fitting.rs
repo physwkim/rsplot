@@ -2485,6 +2485,10 @@ pub struct IterativeFit {
     pub max_iter: usize,
     /// Relative chi-square stop threshold (defaults to [`DEFAULT_DELTACHI`]).
     pub deltachi: f64,
+    /// Per-sample uncertainties of the data passed to the fit (silx
+    /// `sigmay`): the least-squares weights are `1/sigma²`, a zero sigma
+    /// weighs as 1. `None` weighs every sample as 1.
+    pub sigma: Option<Vec<f64>>,
 }
 
 impl IterativeFit {
@@ -2495,11 +2499,27 @@ impl IterativeFit {
             model,
             max_iter: DEFAULT_MAX_ITER,
             deltachi: DEFAULT_DELTACHI,
+            sigma: None,
         }
+    }
+
+    /// Weight the fit by the per-sample uncertainties `sigma` (silx `sigmay`).
+    pub fn with_sigma(mut self, sigma: Vec<f64>) -> Self {
+        self.sigma = Some(sigma);
+        self
     }
 
     /// Fit and return the full solver diagnostics (covariance, chi-square).
     pub fn fit_full(&self, x: &[f64], y: &[f64]) -> Option<IterativeFitResult> {
+        self.fit_full_weighted(x, y, self.sigma.as_deref())
+    }
+
+    fn fit_full_weighted(
+        &self,
+        x: &[f64],
+        y: &[f64],
+        sigma: Option<&[f64]>,
+    ) -> Option<IterativeFitResult> {
         let p0 = self.model.estimate(x, y)?;
         let model = self.model;
         let solver = leastsq(
@@ -2507,7 +2527,7 @@ impl IterativeFit {
             x,
             y,
             &p0,
-            None,
+            sigma,
             self.max_iter,
             self.deltachi,
             // Widget-path fits use the central-difference Jacobian, as every
@@ -2539,7 +2559,8 @@ impl FitFunction for IterativeFit {
 /// (inclusive), mirroring silx `FitWidget` xmin/xmax range restriction.
 ///
 /// Points outside the range are dropped before fitting, so they cannot
-/// influence the fitted parameters. `xmin`/`xmax` may be given in any order.
+/// influence the fitted parameters; the model's `sigma`, when set, is aligned
+/// with `xs` and restricted the same way. `xmin`/`xmax` may be given in any order.
 /// Returns `None` if fewer than 3 points remain in range.
 pub fn fit_in_range(
     xs: &[f64],
@@ -2556,18 +2577,25 @@ pub fn fit_in_range(
     } else {
         (xmax, xmin)
     };
+    if model.sigma.as_ref().is_some_and(|s| s.len() != xs.len()) {
+        return None;
+    }
     let mut xr = Vec::new();
     let mut yr = Vec::new();
-    for (&xi, &yi) in xs.iter().zip(ys.iter()) {
+    let mut sr = Vec::new();
+    for (i, (&xi, &yi)) in xs.iter().zip(ys.iter()).enumerate() {
         if xi >= lo && xi <= hi {
             xr.push(xi);
             yr.push(yi);
+            if let Some(s) = &model.sigma {
+                sr.push(s[i]);
+            }
         }
     }
     if xr.len() < 3 {
         return None;
     }
-    model.fit_full(&xr, &yr)
+    model.fit_full_weighted(&xr, &yr, model.sigma.is_some().then_some(sr.as_slice()))
 }
 
 // ---------------------------------------------------------------------------
@@ -2813,6 +2841,7 @@ pub fn estimate_multi_gaussian(
 /// `(height, centroid, fwhm)` triple vector accepted by [`multi_gaussian_model`].
 /// Returns `None` when no peak can be seeded or the solver fails. Background is
 /// the caller's responsibility (see [`crate::core::background`]).
+#[allow(clippy::too_many_arguments)]
 pub fn fit_multi_gaussian(
     x: &[f64],
     y: &[f64],
@@ -2821,6 +2850,7 @@ pub fn fit_multi_gaussian(
     max_iter: usize,
     deltachi: f64,
     flags: &FitConstraintFlags,
+    sigma: Option<&[f64]>,
 ) -> Option<LeastSqResult> {
     let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
     leastsq_constrained(
@@ -2829,7 +2859,7 @@ pub fn fit_multi_gaussian(
         y,
         &seeds,
         &cons,
-        None,
+        sigma,
         max_iter,
         deltachi,
         // FitManager.runfit path: central-difference Jacobian
@@ -2860,6 +2890,7 @@ fn multi_gaussian_param_names(n_params: usize) -> Vec<String> {
 /// the per-peak names are `Height i` / `Center i` / `FWHM i` (1-based); and the
 /// solver covariance / chi-square come straight from the constrained solve.
 /// Returns `None` when no peak is seeded or the solver fails.
+#[allow(clippy::too_many_arguments)]
 pub fn fit_multi_gaussian_full(
     x: &[f64],
     y: &[f64],
@@ -2868,8 +2899,18 @@ pub fn fit_multi_gaussian_full(
     max_iter: usize,
     deltachi: f64,
     flags: &FitConstraintFlags,
+    sigma: Option<&[f64]>,
 ) -> Option<IterativeFitResult> {
-    let solver = fit_multi_gaussian(x, y, search_fwhm, sensitivity, max_iter, deltachi, flags)?;
+    let solver = fit_multi_gaussian(
+        x,
+        y,
+        search_fwhm,
+        sensitivity,
+        max_iter,
+        deltachi,
+        flags,
+        sigma,
+    )?;
     let y_fit = multi_gaussian_model(x, &solver.parameters);
     let fit = FitResult {
         y_fit,
@@ -2888,6 +2929,7 @@ pub fn fit_multi_gaussian_full(
 /// mismatch or solver failure. This is the single owner of the
 /// constrained-fit-from-`p0` path; [`fit_peak_constrained`] estimates `p0` and
 /// delegates here.
+#[allow(clippy::too_many_arguments)]
 pub fn fit_peak_from(
     model: PeakModel,
     x: &[f64],
@@ -2896,6 +2938,7 @@ pub fn fit_peak_from(
     constraints: &[Constraint],
     max_iter: usize,
     deltachi: f64,
+    sigma: Option<&[f64]>,
 ) -> Option<IterativeFitResult> {
     if constraints.len() != p0.len() {
         return None;
@@ -2906,7 +2949,7 @@ pub fn fit_peak_from(
         y,
         p0,
         constraints,
-        None,
+        sigma,
         max_iter,
         deltachi,
         // FitWidget parameter-table fits run through FitManager.runfit:
@@ -2936,9 +2979,10 @@ pub fn fit_peak_constrained(
     constraints: &[Constraint],
     max_iter: usize,
     deltachi: f64,
+    sigma: Option<&[f64]>,
 ) -> Option<IterativeFitResult> {
     let p0 = model.estimate(x, y)?;
-    fit_peak_from(model, x, y, &p0, constraints, max_iter, deltachi)
+    fit_peak_from(model, x, y, &p0, constraints, max_iter, deltachi, sigma)
 }
 
 /// Outcome of a fit over a [`Background`] theory ([`fit_peak_with_background`],
@@ -3087,6 +3131,7 @@ pub fn fit_peak_with_background(
     y: &[f64],
     max_iter: usize,
     deltachi: f64,
+    sigma: Option<&[f64]>,
 ) -> Option<BackgroundPeakFit> {
     use crate::core::background::Background;
     if x.is_empty() || x.len() != y.len() {
@@ -3120,7 +3165,7 @@ pub fn fit_peak_with_background(
         },
         max_iter,
         deltachi,
-        None,
+        sigma,
     )
 }
 
@@ -3140,6 +3185,7 @@ pub fn fit_multi_gaussian_with_background(
     max_iter: usize,
     deltachi: f64,
     flags: &FitConstraintFlags,
+    sigma: Option<&[f64]>,
 ) -> Option<BackgroundPeakFit> {
     let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
     fit_over_background(
@@ -3152,7 +3198,7 @@ pub fn fit_multi_gaussian_with_background(
         multi_gaussian_model,
         max_iter,
         deltachi,
-        None,
+        sigma,
     )
 }
 
@@ -4389,6 +4435,7 @@ mod tests {
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
             &FitConstraintFlags::default(),
+            None,
         )
         .expect("multi-peak fit should succeed");
         assert!(res.parameters.len() >= 6, "expected >=2 peaks");
@@ -4420,6 +4467,7 @@ mod tests {
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
             &FitConstraintFlags::default(),
+            None,
         )
         .expect("multi-peak fit should succeed");
         let n = ir.fit.parameters.len();
@@ -4451,6 +4499,7 @@ mod tests {
             &cons,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            None,
         )
         .unwrap();
         let p = &ir.fit.parameters;
@@ -4474,6 +4523,7 @@ mod tests {
             &cons,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            None,
         )
         .unwrap();
         assert_eq!(ir.fit.parameters[1], p0[1]);
@@ -4494,6 +4544,7 @@ mod tests {
             &cons,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            None,
         )
         .unwrap();
         let p = &ir.fit.parameters;
@@ -4510,6 +4561,7 @@ mod tests {
             &cons,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            None,
         )
         .unwrap();
         let direct = fit_peak_constrained(
@@ -4519,6 +4571,7 @@ mod tests {
             &cons,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            None,
         )
         .unwrap();
         assert_eq!(via_estimate.fit.parameters, direct.fit.parameters);
@@ -4537,6 +4590,7 @@ mod tests {
                 &[Constraint::Free; 3],
                 DEFAULT_MAX_ITER,
                 DEFAULT_DELTACHI,
+                None,
             )
             .is_none()
         );
@@ -4554,6 +4608,7 @@ mod tests {
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
             &FitConstraintFlags::default(),
+            None,
         )
         .unwrap();
         let p = nearest_peak(&res.parameters, 45.0);
@@ -5088,6 +5143,7 @@ mod tests {
             &ys,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            None,
         )
         .unwrap();
         let plain = IterativeFit::new(PeakModel::Gaussian)
@@ -5115,6 +5171,7 @@ mod tests {
             &ys,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            None,
         )
         .unwrap();
         // Constant background = min(y) ≈ the 25 pedestal (tails approach it).
@@ -5152,6 +5209,7 @@ mod tests {
             &ys,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            None,
         )
         .unwrap();
         // The fitted background follows the positive slope.
@@ -5211,6 +5269,100 @@ mod tests {
     }
 
     #[test]
+    fn weighted_multi_gaussian_matches_silx_weight_flag() {
+        use crate::core::background::Background;
+        // silx FitManager, theory "Gaussians", WeightFlag=True (sigma = sqrt(y)),
+        // and an explicit `sigmay` (ref2.py).
+        let (xs, ys) = silx_reference_data();
+        let flags = FitConstraintFlags::default();
+        let fwhm = crate::core::peaks::guess_fwhm(&ys);
+        let sqrt_y: Vec<f64> = ys.iter().map(|y| y.sqrt()).collect();
+        let run = |bg, sigma: &[f64]| {
+            fit_multi_gaussian_with_background(
+                bg,
+                &xs,
+                &ys,
+                fwhm,
+                DEFAULT_FIT_SENSITIVITY,
+                DEFAULT_MAX_ITER,
+                DEFAULT_DELTACHI,
+                &flags,
+                Some(sigma),
+            )
+            .unwrap()
+        };
+        assert_matches_silx(
+            &run(Background::Constant, &sqrt_y),
+            &[
+                4.6474799789791685,
+                20.116351841880082,
+                5.009044816930685,
+                0.8268563290930959,
+            ],
+            0.2909811585276547,
+        );
+        assert_matches_silx(
+            &run(Background::Linear, &sqrt_y),
+            &[
+                2.9846102523966165,
+                0.4022861894732023,
+                19.987170401512735,
+                4.999136531569112,
+                0.8003320865025664,
+            ],
+            0.004198596755888089,
+        );
+        let explicit: Vec<f64> = (0..xs.len())
+            .map(|i| 0.1 + 0.05 * i as f64 / xs.len() as f64 * 10.0)
+            .collect();
+        assert_matches_silx(
+            &run(Background::Constant, &explicit),
+            &[
+                3.787920249184972,
+                20.804018696891415,
+                5.006564127054398,
+                0.8737140535410235,
+            ],
+            13.95122805099524,
+        );
+        // A zero sigma weighs as 1 (silx `sigma + (sigma == 0)`).
+        let mut zero_sigma = explicit.clone();
+        zero_sigma[10] = 0.0;
+        assert_matches_silx(
+            &run(Background::Constant, &zero_sigma),
+            &[
+                3.8049821365988223,
+                20.79376084580933,
+                5.006547468741333,
+                0.8725464531653033,
+            ],
+            13.73767890781413,
+        );
+    }
+
+    #[test]
+    fn iterative_fit_with_sigma_matches_in_range_subset() {
+        let (xs, ys) = silx_reference_data();
+        let sigma: Vec<f64> = ys.iter().map(|y| y.sqrt()).collect();
+        let weighted = IterativeFit::new(PeakModel::Gaussian).with_sigma(sigma.clone());
+        let via_range = fit_in_range(&xs, &ys, 3.0, 7.0, &weighted).unwrap();
+        let keep: Vec<usize> = (0..xs.len())
+            .filter(|&i| (3.0..=7.0).contains(&xs[i]))
+            .collect();
+        let sub = IterativeFit::new(PeakModel::Gaussian)
+            .with_sigma(keep.iter().map(|&i| sigma[i]).collect())
+            .fit_full(
+                &keep.iter().map(|&i| xs[i]).collect::<Vec<_>>(),
+                &keep.iter().map(|&i| ys[i]).collect::<Vec<_>>(),
+            )
+            .unwrap();
+        assert_eq!(via_range.fit.parameters, sub.fit.parameters);
+        let plain =
+            fit_in_range(&xs, &ys, 3.0, 7.0, &IterativeFit::new(PeakModel::Gaussian)).unwrap();
+        assert_ne!(via_range.fit.parameters, plain.fit.parameters);
+    }
+
+    #[test]
     fn multi_gaussian_refines_background_coefficients_like_silx() {
         use crate::core::background::Background;
         // Values from silx FitManager, theory "Gaussians" (ref1.py).
@@ -5226,6 +5378,7 @@ mod tests {
                 DEFAULT_MAX_ITER,
                 DEFAULT_DELTACHI,
                 &flags,
+                None,
             )
             .unwrap()
         };
@@ -5297,6 +5450,7 @@ mod tests {
             &ys,
             DEFAULT_MAX_ITER,
             DEFAULT_DELTACHI,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -5330,6 +5484,7 @@ mod tests {
                 &ys[..5],
                 DEFAULT_MAX_ITER,
                 DEFAULT_DELTACHI,
+                None,
             )
             .is_none()
         );
@@ -5342,6 +5497,7 @@ mod tests {
                 &[],
                 DEFAULT_MAX_ITER,
                 DEFAULT_DELTACHI,
+                None,
             )
             .is_none()
         );
