@@ -35,7 +35,7 @@ pub enum ComplexMode {
     AmplitudePhase,
     /// HSV composite: hue from the phase, value from the log10-normalized
     /// amplitude over a settable displayed range (silx `LOG10_AMPLITUDE_PHASE`,
-    /// see [`crate::widget::complex_image_view::amplitude_phase_log_rgba`]).
+    /// see [`crate::widget::complex_image_view::complex_to_rgba_log`]).
     Log10AmplitudePhase,
 }
 
