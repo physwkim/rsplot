@@ -412,6 +412,87 @@ pub fn encode_image_npy(data: &[f32], width: usize, height: usize) -> Vec<u8> {
     out
 }
 
+/// An image as an EDF file (silx `EdfImage(data=data, header={}).write(...)`):
+/// a 512-byte `{ ... }` header of `key = value ;` lines, then the little-endian
+/// `float32` pixels row-major. Byte-identical to silx for `float32` data.
+pub fn encode_image_edf(data: &[f32], width: usize, height: usize) -> Vec<u8> {
+    let size = width * height * 4;
+    let mut header = format!(
+        "{{\nEDF_DataBlockID = 0.Image.Psd ;\nEDF_BinarySize = {size} ;\n\
+         EDF_HeaderSize =   512 ;\nByteOrder = LowByteFirst ;\nDataType = FloatValue ;\n\
+         Dim_1 = {width} ;\nDim_2 = {height} ;\nImage = 0 ;\n\
+         HeaderID = EH:000000:000000:000000 ;\nSize = {size} ;\n"
+    );
+    // Pad with spaces so the closing "}\n" ends the header on a 512 boundary.
+    let pad = 512usize.saturating_sub(header.len() + 2);
+    header.push_str(&" ".repeat(pad));
+    header.push_str("}\n");
+    let mut out = header.into_bytes();
+    out.reserve(size);
+    for v in data.iter().take(width * height) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// An image as a single-strip little-endian TIFF (silx
+/// `TiffIO(filename, mode="w").writeImage(data, software="silx")`): ten IFD
+/// entries, `float32` samples (`SampleFormat` 3), uncompressed, one strip.
+/// Byte-identical to silx for `float32` data.
+pub fn encode_image_tiff(data: &[f32], width: usize, height: usize) -> Vec<u8> {
+    const IFD_ENTRIES: u16 = 10;
+    const DATA_OFFSET: u32 = 8 + 2 + IFD_ENTRIES as u32 * 12 + 4;
+    const SHORT: u16 = 3;
+    const LONG: u16 = 4;
+    const ASCII: u16 = 2;
+    let bytes = (width * height * 4) as u32;
+    let mut out = b"II*\0\x08\0\0\0".to_vec();
+    out.extend_from_slice(&IFD_ENTRIES.to_le_bytes());
+    let mut entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value);
+    };
+    let long = |v: u32| v.to_le_bytes();
+    let short = |v: u16| [v.to_le_bytes()[0], v.to_le_bytes()[1], 0, 0];
+    entry(256, LONG, 1, long(width as u32)); // ImageWidth
+    entry(257, LONG, 1, long(height as u32)); // ImageLength
+    entry(258, SHORT, 1, short(32)); // BitsPerSample
+    entry(259, SHORT, 1, short(1)); // Compression: none
+    entry(262, SHORT, 1, short(1)); // PhotometricInterpretation: BlackIsZero
+    entry(273, LONG, 1, long(DATA_OFFSET)); // StripOffsets
+    entry(278, LONG, 1, long(height as u32)); // RowsPerStrip
+    entry(279, LONG, 1, long(bytes)); // StripByteCounts
+    entry(305, ASCII, 4, *b"silx"); // Software
+    entry(339, SHORT, 1, short(3)); // SampleFormat: IEEE float
+    out.extend_from_slice(&0u32.to_le_bytes()); // no further IFD
+    out.reserve(bytes as usize);
+    for v in data.iter().take(width * height) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// The displayed image as an 8-bit RGB PNG (silx `IMAGE_FILTER_RGB_PNG`:
+/// `convertArrayToQImage(rgba[:, :, :3]).save(filename, "PNG")` — the colormapped
+/// RGBA with its alpha dropped). `rgba` is tightly packed `width * height`.
+pub fn encode_image_png(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, png::EncodingError> {
+    let rgb = crate::render::save::rgba_to_rgb(rgba, width, height);
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&rgb)?;
+    }
+    Ok(out)
+}
+
 /// Decode an 8-bit RGBA PNG into a tightly packed, row-major `width * height`
 /// RGBA8 buffer, returning `(width, height, rgba)`. Used by the clipboard-copy
 /// shim to turn the figure PNG (the only in-memory figure encoding available
@@ -472,6 +553,61 @@ pub fn rgba_to_clipboard_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const IMG: [f32; 6] = [0.0, 1.5, -2.0, f32::NAN, 4.0, 1e10];
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn image_edf_matches_silx_edfimage_bytes() {
+        // Fixture: silx `EdfImage(data=float32 (2,3), header={}).write(...)`.
+        let head = "{\nEDF_DataBlockID = 0.Image.Psd ;\nEDF_BinarySize = 24 ;\n\
+            EDF_HeaderSize =   512 ;\nByteOrder = LowByteFirst ;\nDataType = FloatValue ;\n\
+            Dim_1 = 3 ;\nDim_2 = 2 ;\nImage = 0 ;\nHeaderID = EH:000000:000000:000000 ;\n\
+            Size = 24 ;\n";
+        let mut expected = head.as_bytes().to_vec();
+        expected.resize(510, b' ');
+        expected.extend_from_slice(b"}\n");
+        expected.extend(hex("000000000000c03f000000c00000c07f00008040f9021550"));
+        assert_eq!(encode_image_edf(&IMG, 3, 2), expected);
+    }
+
+    #[test]
+    fn image_tiff_matches_silx_tiffio_bytes() {
+        // Fixture: silx `TiffIO(f, mode="w").writeImage(float32 (2,3), software="silx")`.
+        let expected = hex(concat!(
+            "49492a00080000000a00000104000100000003000000010104000100000002000000",
+            "020103000100000020000000030103000100000001000000060103000100000001000000",
+            "110104000100000086000000160104000100000002000000170104000100000018000000",
+            "310102000400000073696c7853010300010000000300000000000000000000000000c03f",
+            "000000c00000c07f00008040f9021550"
+        ));
+        assert_eq!(encode_image_tiff(&IMG, 3, 2), expected);
+    }
+
+    #[test]
+    fn image_png_is_the_rgb_of_the_displayed_rgba() {
+        let rgba = [255, 0, 0, 9, 0, 255, 0, 255, 0, 0, 255, 0, 1, 2, 3, 4];
+        let bytes = encode_image_png(&rgba, 2, 2).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!(
+            (info.width, info.height, info.color_type, info.bit_depth),
+            (2, 2, png::ColorType::Rgb, png::BitDepth::Eight)
+        );
+        assert_eq!(
+            &buf[..info.buffer_size()],
+            [255, 0, 0, 0, 255, 0, 0, 0, 255, 1, 2, 3]
+        );
+    }
 
     #[test]
     fn save_target_from_extension_maps_csv_and_raster() {
