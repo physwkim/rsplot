@@ -1697,6 +1697,11 @@ fn draw_roi_with_handles(
         draw_handle_glyphs(painter, t, handles, color, &[]);
     }
 
+    // silx puts the label on the ROI's label handle (`Roi::label_position`).
+    let label_anchor = roi
+        .label_position()
+        .map(|(x, y)| overlay_px(painter, t, x, y))
+        .or(label_anchor);
     if let (Some(name), Some(anchor)) = (appearance.name.filter(|s| !s.is_empty()), label_anchor) {
         draw_marker_label(
             painter,

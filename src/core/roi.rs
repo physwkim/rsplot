@@ -955,6 +955,30 @@ impl Roi {
         }
     }
 
+    /// Where silx puts the label handle (`_handleLabel.setPosition`) in data
+    /// space: the point itself, the middle of a line, the lower-left corner of a
+    /// rectangle, the centre of a circle or ellipse, and the lowest vertex
+    /// (first on a tie) of a polygon or band. `None` for the full-span kinds
+    /// (lines, ranges) and the arc, whose label sits on a marker or on the
+    /// outline.
+    pub fn label_position(&self) -> Option<(f64, f64)> {
+        let lowest = |pts: &[(f64, f64)]| {
+            pts.iter()
+                .copied()
+                .reduce(|best, p| if p.1 < best.1 { p } else { best })
+        };
+        match self {
+            Roi::Point { x, y } => Some((*x, *y)),
+            Roi::Cross { center } => Some(*center),
+            Roi::Line { start, end } => Some(((start.0 + end.0) * 0.5, (start.1 + end.1) * 0.5)),
+            Roi::Rect { x, y } => Some((x.0.min(x.1), y.0.min(y.1))),
+            Roi::Circle { center, .. } | Roi::Ellipse { center, .. } => Some(*center),
+            Roi::Polygon { vertices } => lowest(vertices),
+            Roi::Band { .. } => band_corners(self).and_then(|c| lowest(&c)),
+            _ => None,
+        }
+    }
+
     /// `(major radius, minor radius, orientation)` of an [`Roi::Ellipse`] as
     /// silx reports them (`getMajorRadius`, `getMinorRadius`, `getOrientation`):
     /// the orientation is the angle of the major axis in `[0, 2π)`, whichever of
@@ -3402,5 +3426,49 @@ mod tests {
         let (_, _, angle) = e((2.0, 5.0), PI).ellipse_major_minor().unwrap();
         assert!((angle - 1.5 * PI).abs() < 1e-12);
         assert_eq!(Roi::Point { x: 0.0, y: 0.0 }.ellipse_major_minor(), None);
+    }
+
+    #[test]
+    fn label_position_follows_each_silx_label_handle() {
+        let p = |roi: Roi| roi.label_position();
+        assert_eq!(p(Roi::Point { x: 1.0, y: 2.0 }), Some((1.0, 2.0)));
+        assert_eq!(
+            p(Roi::Line {
+                start: (0.0, 0.0),
+                end: (2.0, 4.0)
+            }),
+            Some((1.0, 2.0))
+        );
+        assert_eq!(
+            p(Roi::Rect {
+                x: (3.0, 1.0),
+                y: (5.0, 2.0)
+            }),
+            Some((1.0, 2.0))
+        );
+        assert_eq!(
+            p(Roi::Circle {
+                center: (1.0, 1.0),
+                radius: 3.0
+            }),
+            Some((1.0, 1.0))
+        );
+        // The lowest vertex, the first one on a tie.
+        assert_eq!(
+            p(Roi::Polygon {
+                vertices: vec![(0.0, 3.0), (1.0, 1.0), (2.0, 1.0)]
+            }),
+            Some((1.0, 1.0))
+        );
+        // Horizontal band of width 2 along y = 0: lowest corners are y = -1.
+        assert_eq!(
+            p(Roi::Band {
+                begin: (0.0, 0.0),
+                end: (4.0, 0.0),
+                width: 2.0
+            }),
+            Some((0.0, -1.0))
+        );
+        assert_eq!(p(Roi::HLine { y: 1.0 }), None);
     }
 }
