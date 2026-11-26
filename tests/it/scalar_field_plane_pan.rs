@@ -68,3 +68,19 @@ fn view_cut_plane_starts_linear_while_the_bare_item_starts_nearest() {
     assert_eq!(view.cut_plane().interpolation(), ImageInterpolation::Linear);
     assert_eq!(CutPlane::new().interpolation(), ImageInterpolation::Nearest);
 }
+
+/// silx `CutPlane.setPoint(constraint=True)` clips the point into the data
+/// bounding box; `constraint=False` leaves it where it was put.
+#[test]
+fn set_cut_plane_point_clips_into_the_data_bounds_like_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut view = ScalarFieldView::new(&rs, 64);
+    assert!(view.set_data(&rs, &vec![1.0; 4 * 5 * 6], 4, 5, 6));
+    view.set_cut_plane_point(Vec3::new(100.0, -3.0, 2.0), true);
+    assert_eq!(view.cut_plane().plane().point(), Vec3::new(6.0, 0.0, 2.0));
+    view.set_cut_plane_point(Vec3::new(100.0, -3.0, 2.0), false);
+    assert_eq!(
+        view.cut_plane().plane().point(),
+        Vec3::new(100.0, -3.0, 2.0)
+    );
+}

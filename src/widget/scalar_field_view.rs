@@ -518,6 +518,18 @@ impl ScalarFieldView {
         self.with_cut_plane(|plane, field| plane.set_orientation(field, normal));
     }
 
+    /// Set a point of the cut plane in the voxel frame (silx
+    /// `CutPlane.setPoint`). With `constraint` the point is clipped into the
+    /// data bounding box so the plane keeps intersecting the data.
+    pub fn set_cut_plane_point(&mut self, point: Vec3, constraint: bool) {
+        self.with_cut_plane(|plane, field| {
+            plane.set_point(point);
+            if constraint {
+                plane.keep_in_bbox(field);
+            }
+        });
+    }
+
     /// Set the cut-plane colormap, resolving autoscale bounds against the data.
     pub fn set_cut_plane_colormap(&mut self, colormap: Colormap) {
         self.with_cut_plane(|plane, field| plane.set_colormap_for(field, colormap));
