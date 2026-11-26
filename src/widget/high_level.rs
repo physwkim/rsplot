@@ -5610,6 +5610,16 @@ impl PlotWidget {
         self.edit_marker(handle, |m| m.bgcolor = color)
     }
 
+    /// Set the drag-time position filter of a marker (silx
+    /// `MarkerBase._setConstraint`).
+    pub fn set_marker_constraint(
+        &mut self,
+        handle: ItemHandle,
+        constraint: MarkerConstraint,
+    ) -> bool {
+        self.edit_marker(handle, |m| m.constraint = constraint)
+    }
+
     /// Move the marker `handle` to data position `(x, y)`, applying the marker's
     /// drag constraint (silx `MarkerBase.setPosition`), and emit
     /// [`PlotEvent::MarkerMoved`]. Returns `false` if no marker with that handle

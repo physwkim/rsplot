@@ -27,3 +27,20 @@ fn text_and_background_color_are_set_per_marker() {
     assert!(!plot.set_marker_text(h, None), "removed marker");
     assert!(plot.marker(h).is_none());
 }
+
+#[test]
+fn constraint_filters_set_position() {
+    use rsplot::MarkerConstraint;
+    let (mut plot, _) = plot_with_marker();
+    let mut marker = Marker::point(1.0, 2.0);
+    marker.is_draggable = true;
+    let h = plot.add_marker_data(&marker);
+    assert_eq!(plot.marker(h).unwrap().constraint, MarkerConstraint::None);
+    assert!(plot.set_marker_constraint(h, MarkerConstraint::Horizontal));
+    assert_eq!(
+        plot.marker(h).unwrap().constraint,
+        MarkerConstraint::Horizontal
+    );
+    plot.set_marker_position(h, 5.0, 9.0);
+    assert_eq!(plot.marker_position(h), Some((1.0, 9.0)));
+}
