@@ -21,6 +21,7 @@ use crate::render::gpu_scene3d::{
     ImageInterpolation, PointMarker, Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh,
     flat_normal,
 };
+use crate::render::scene3d_tree::SceneItem;
 
 /// silx's default plot symbol size in pixels (`_config.DEFAULT_PLOT_SYMBOL_SIZE`).
 pub const DEFAULT_SCATTER3D_SIZE: f32 = 6.0;
@@ -3593,6 +3594,318 @@ impl ComplexField3D {
             let color_data = self.projected_data(color_mode).unwrap_or_default();
             self.colormapped_isosurfaces[i].resolve(&data, &color_data);
         }
+    }
+}
+
+impl SceneItem for Scatter3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Scatter3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        Scatter3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Scatter3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Scatter3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Scatter3D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Scatter2D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Scatter2D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        Scatter2D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Scatter2D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Scatter2D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Scatter2D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Mesh3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Mesh3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        Mesh3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Mesh3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Mesh3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Mesh3D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ColormapMesh3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        ColormapMesh3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        ColormapMesh3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ColormapMesh3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ColormapMesh3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ColormapMesh"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Box3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Box3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        Box3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Box3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Box3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Box"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Cylinder3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Cylinder3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        Cylinder3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Cylinder3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Cylinder3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Cylinder"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for Hexagon3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        Hexagon3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        Hexagon3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        Hexagon3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        Hexagon3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "Hexagon"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ImageData3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        ImageData3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        ImageData3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ImageData3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ImageData3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ImageData"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ImageRgba3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        ImageRgba3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        ImageRgba3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ImageRgba3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ImageRgba3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ImageRgba"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for HeightMapData {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        HeightMapData::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        HeightMapData::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        HeightMapData::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        HeightMapData::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "HeightMapData"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for HeightMapRGBA {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        HeightMapRGBA::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        HeightMapRGBA::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        HeightMapRGBA::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        HeightMapRGBA::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "HeightMapRGBA"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ScalarField3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        ScalarField3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        ScalarField3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ScalarField3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ScalarField3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ScalarField3D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl SceneItem for ComplexField3D {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        ComplexField3D::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        ComplexField3D::bounds(self)
+    }
+    fn transform(&self) -> &Item3DTransform {
+        ComplexField3D::transform(self)
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        ComplexField3D::transform_mut(self)
+    }
+    fn type_name(&self) -> &'static str {
+        "ComplexField3D"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 
