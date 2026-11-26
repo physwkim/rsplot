@@ -296,6 +296,31 @@ impl RoiModeSelectorAction {
     }
 }
 
+/// What a [`CreateRoiModeAction`] does to the plot's interactive mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeChange {
+    /// Leave the mode as it is.
+    Keep,
+    /// Create ROIs of this kind.
+    Start(RoiDrawKind),
+    /// Stop creating and go back to the last zoom or pan mode (silx
+    /// `resetInteractiveMode`).
+    Reset,
+}
+
+impl ModeChange {
+    /// Apply the change to `plot`.
+    pub fn apply(self, plot: &mut PlotWidget) {
+        match self {
+            ModeChange::Keep => {}
+            ModeChange::Start(kind) => {
+                plot.set_interaction_mode(PlotInteractionMode::RoiCreate(kind));
+            }
+            ModeChange::Reset => plot.reset_interactive_mode(),
+        }
+    }
+}
+
 /// silx `CreateRoiModeAction` (`tools/roi.py`): the checkable "Add <NAME>" action
 /// that arms creation of one ROI kind on the plot. It keeps no checked flag of
 /// its own — it is checked exactly while the plot is in
@@ -388,31 +413,26 @@ impl CreateRoiModeAction {
         mode == PlotInteractionMode::RoiCreate(self.kind)
     }
 
-    /// The mode after the user sets the action to `checked` (silx
+    /// What the user setting the action to `checked` does to the plot (silx
     /// `_modeChanged`: check → `roiManager.start`, uncheck → `stop` only when
-    /// this action is the source). Unchecking leaves any other mode alone and
-    /// returns to [`PlotInteractionMode::Zoom`] otherwise.
-    pub fn mode_after_toggle(
-        &self,
-        mode: PlotInteractionMode,
-        checked: bool,
-    ) -> PlotInteractionMode {
+    /// this action is the source). Unchecking leaves any other mode alone.
+    pub fn change_on_toggle(&self, mode: PlotInteractionMode, checked: bool) -> ModeChange {
         if checked {
-            PlotInteractionMode::RoiCreate(self.kind)
+            ModeChange::Start(self.kind)
         } else if self.is_checked(mode) {
-            PlotInteractionMode::Zoom
+            ModeChange::Reset
         } else {
-            mode
+            ModeChange::Keep
         }
     }
 
-    /// The mode after a ROI was finalized (silx `finalizeRoi`): a single-shot
-    /// action stops creating, anything else keeps going.
-    pub fn mode_after_roi_created(&self, mode: PlotInteractionMode) -> PlotInteractionMode {
+    /// What a finalized ROI does to the plot (silx `finalizeRoi`): a
+    /// single-shot action stops creating, anything else keeps going.
+    pub fn change_on_roi_created(&self, mode: PlotInteractionMode) -> ModeChange {
         if self.single_shot && self.is_checked(mode) {
-            PlotInteractionMode::Zoom
+            ModeChange::Reset
         } else {
-            mode
+            ModeChange::Keep
         }
     }
 
@@ -426,20 +446,18 @@ impl CreateRoiModeAction {
         plot: &mut PlotWidget,
         roi_created: bool,
     ) -> egui::Response {
-        let mut mode = plot.interaction_mode();
         if roi_created {
-            mode = self.mode_after_roi_created(mode);
+            self.change_on_roi_created(plot.interaction_mode())
+                .apply(plot);
         }
-        let checked = self.is_checked(mode);
+        let checked = self.is_checked(plot.interaction_mode());
         let icon = icons::svg_source(self.icon_name())
             .is_some()
             .then(|| self.icon_name());
         let response = icons::icon_or_text_button(ui, icon, &self.text(), checked, &self.tooltip());
         if response.clicked() {
-            mode = self.mode_after_toggle(mode, !checked);
-        }
-        if mode != plot.interaction_mode() {
-            plot.set_interaction_mode(mode);
+            self.change_on_toggle(plot.interaction_mode(), !checked)
+                .apply(plot);
         }
         response
     }
@@ -641,11 +659,42 @@ mod tests {
         assert!(a.is_checked(armed));
         assert!(!a.is_checked(PlotInteractionMode::RoiCreate(RoiDrawKind::Rect)));
         assert!(!a.is_checked(PlotInteractionMode::Zoom));
-        assert_eq!(a.mode_after_toggle(PlotInteractionMode::Zoom, true), armed);
-        assert_eq!(a.mode_after_toggle(armed, false), PlotInteractionMode::Zoom);
+        assert_eq!(
+            a.change_on_toggle(PlotInteractionMode::Zoom, true),
+            ModeChange::Start(RoiDrawKind::Circle)
+        );
+        assert_eq!(a.change_on_toggle(armed, false), ModeChange::Reset);
         // Unchecking while another action's creation runs does not stop it.
         let other = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
-        assert_eq!(a.mode_after_toggle(other, false), other);
+        assert_eq!(a.change_on_toggle(other, false), ModeChange::Keep);
+    }
+
+    #[test]
+    fn unchecking_returns_to_the_last_pan_or_zoom_mode() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = PlotWidget::new(&rs, 0);
+        plot.set_interaction_mode(PlotInteractionMode::Pan);
+        let a = CreateRoiModeAction::new(RoiDrawKind::Rect).with_single_shot(true);
+
+        a.change_on_toggle(plot.interaction_mode(), true)
+            .apply(&mut plot);
+        assert_eq!(
+            plot.interaction_mode(),
+            PlotInteractionMode::RoiCreate(RoiDrawKind::Rect)
+        );
+        a.change_on_toggle(plot.interaction_mode(), false)
+            .apply(&mut plot);
+        assert_eq!(plot.interaction_mode(), PlotInteractionMode::Pan);
+
+        a.change_on_toggle(plot.interaction_mode(), true)
+            .apply(&mut plot);
+        a.change_on_roi_created(plot.interaction_mode())
+            .apply(&mut plot);
+        assert_eq!(plot.interaction_mode(), PlotInteractionMode::Pan);
     }
 
     #[test]
@@ -653,12 +702,12 @@ mod tests {
         let armed = PlotInteractionMode::RoiCreate(RoiDrawKind::Line);
         let a = CreateRoiModeAction::new(RoiDrawKind::Line);
         assert!(!a.single_shot());
-        assert_eq!(a.mode_after_roi_created(armed), armed);
+        assert_eq!(a.change_on_roi_created(armed), ModeChange::Keep);
         let a = a.with_single_shot(true);
-        assert_eq!(a.mode_after_roi_created(armed), PlotInteractionMode::Zoom);
+        assert_eq!(a.change_on_roi_created(armed), ModeChange::Reset);
         // A ROI created under another action's session is not ours to stop.
         let other = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
-        assert_eq!(a.mode_after_roi_created(other), other);
+        assert_eq!(a.change_on_roi_created(other), ModeChange::Keep);
     }
 
     #[test]
