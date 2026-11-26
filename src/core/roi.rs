@@ -1012,6 +1012,60 @@ impl Roi {
         }
     }
 
+    /// silx `EllipseROI.setMajorRadius`: the radius of whichever axis is
+    /// currently the major one (`radii.1` when the radii are equal). The
+    /// major-axis angle silx reports is kept, so the stored orientation is
+    /// recomputed if the roles of the axes swap. No-op for other kinds.
+    pub fn set_ellipse_major_radius(&mut self, radius: f64) {
+        if let Roi::Ellipse { radii, .. } = self {
+            let new = if radii.0 > radii.1 {
+                (radius, radii.1)
+            } else {
+                (radii.0, radius)
+            };
+            self.set_ellipse_radii_keeping_major_angle(new);
+        }
+    }
+
+    /// silx `EllipseROI.setMinorRadius`; see [`Roi::set_ellipse_major_radius`].
+    pub fn set_ellipse_minor_radius(&mut self, radius: f64) {
+        if let Roi::Ellipse { radii, .. } = self {
+            let new = if radii.0 > radii.1 {
+                (radii.0, radius)
+            } else {
+                (radius, radii.1)
+            };
+            self.set_ellipse_radii_keeping_major_angle(new);
+        }
+    }
+
+    /// silx `EllipseROI.setOrientation`: `angle` is the major axis' angle,
+    /// stored modulo 2π. No-op for other kinds.
+    pub fn set_ellipse_orientation(&mut self, angle: f64) {
+        if let Roi::Ellipse {
+            radii, orientation, ..
+        } = self
+        {
+            let turn = std::f64::consts::TAU;
+            let shift = if radii.1 > radii.0 {
+                std::f64::consts::FRAC_PI_2
+            } else {
+                0.0
+            };
+            *orientation = angle.rem_euclid(turn) - shift;
+        }
+    }
+
+    fn set_ellipse_radii_keeping_major_angle(&mut self, new: (f64, f64)) {
+        let Some((_, _, major_angle)) = self.ellipse_major_minor() else {
+            return;
+        };
+        if let Roi::Ellipse { radii, .. } = self {
+            *radii = new;
+        }
+        self.set_ellipse_orientation(major_angle);
+    }
+
     /// The draggable handles this ROI exposes, in data space (silx
     /// `HandleBasedROI` markers; `items/_roi_base.py`). Pure geometry: no
     /// pointer/event state. Handle roles mirror silx (`addHandle` "default"
@@ -3598,5 +3652,44 @@ mod tests {
         };
         let (_, y) = disc.label_position().unwrap();
         assert!((y - (2.0 - 3.0)).abs() < 0.01, "{y}");
+    }
+
+    #[test]
+    fn ellipse_radius_setters_keep_silx_major_minor_roles() {
+        use std::f64::consts::FRAC_PI_2;
+        let ellipse = || Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (4.0, 2.0),
+            orientation: 0.0,
+        };
+
+        // Major 4 along x. Shrinking the major radius below the minor one
+        // makes the other axis the major: silx keeps the orientation value,
+        // so the major axis is now the (formerly minor) 2-long one at angle 0.
+        let mut e = ellipse();
+        e.set_ellipse_major_radius(1.0);
+        assert_eq!(e.ellipse_major_minor(), Some((2.0, 1.0, 0.0)));
+
+        // Growing the minor radius past the major one swaps the roles.
+        let mut e = ellipse();
+        e.set_ellipse_minor_radius(6.0);
+        assert_eq!(e.ellipse_major_minor(), Some((6.0, 4.0, 0.0)));
+
+        // Orientation is the major-axis angle, stored modulo 2π, whichever
+        // axis is major.
+        let mut e = ellipse();
+        e.set_ellipse_orientation(-FRAC_PI_2);
+        let (major, minor, angle) = e.ellipse_major_minor().unwrap();
+        assert_eq!((major, minor), (4.0, 2.0));
+        assert!((angle - 3.0 * FRAC_PI_2).abs() < 1e-12, "{angle}");
+        let mut e = Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (2.0, 4.0),
+            orientation: 0.0,
+        };
+        e.set_ellipse_orientation(FRAC_PI_2);
+        let (major, minor, angle) = e.ellipse_major_minor().unwrap();
+        assert_eq!((major, minor), (4.0, 2.0));
+        assert!((angle - FRAC_PI_2).abs() < 1e-12, "{angle}");
     }
 }
