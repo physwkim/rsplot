@@ -6,6 +6,8 @@
 //!
 //! - [`ProfileToolButton`] — pick the profile dimension (1D vs 2D), silx
 //!   `ProfileToolButton` (`PlotToolButtons.py:460-548`).
+//! - [`ProfileOptionToolButton`] — pick the profile reduction (sum or mean),
+//!   silx `ProfileOptionToolButton` (`PlotToolButtons.py:383-458`).
 //! - [`SymbolToolButton`] — pick the marker symbol and its size, silx
 //!   `SymbolToolButton` (`PlotToolButtons.py:550-634`).
 //! - [`AspectToolButton`] — keep or release the data aspect ratio, silx
@@ -25,7 +27,7 @@
 use crate::core::items::{DEFAULT_PLOT_SYMBOL_SIZE, Symbol};
 use crate::core::scatter_viz::BinnedStatisticFunction;
 use crate::core::transform::Scale;
-use crate::widget::high_level::ScatterVisualization;
+use crate::widget::high_level::{ProfileMethod, ScatterVisualization};
 use crate::widget::icons;
 
 /// silx `ProfileToolButton`: a dropdown toolbar button switching the profile
@@ -129,6 +131,103 @@ impl ProfileToolButton {
             if clicked {
                 if self.set_dimension(dim) {
                     changed = Some(dim);
+                }
+                ui.close();
+            }
+        }
+        changed
+    }
+}
+
+/// silx `ProfileOptionToolButton` (`PlotToolButtons.py:383-458`): a dropdown
+/// choosing how a profile band is reduced, sum or mean (default mean). The menu
+/// lists sum first, as silx does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProfileOptionToolButton {
+    method: ProfileMethod,
+}
+
+impl ProfileOptionToolButton {
+    /// A button on the silx default, mean.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The reduction in use (silx `getMethod`).
+    pub fn method(&self) -> ProfileMethod {
+        self.method
+    }
+
+    /// silx `setSum`. Returns `true` if the method changed (`sigMethodChanged`).
+    pub fn set_sum(&mut self) -> bool {
+        self.set_method(ProfileMethod::Sum)
+    }
+
+    /// silx `setMean`. Returns `true` if the method changed (`sigMethodChanged`).
+    pub fn set_mean(&mut self) -> bool {
+        self.set_method(ProfileMethod::Mean)
+    }
+
+    /// silx `setMethod`. Returns `true` if the method changed.
+    pub fn set_method(&mut self, method: ProfileMethod) -> bool {
+        let changed = method != self.method;
+        self.method = method;
+        changed
+    }
+
+    /// silx `STATE[(method, "icon")]`.
+    pub fn icon_name(method: ProfileMethod) -> &'static str {
+        match method {
+            ProfileMethod::Sum => "math-sigma",
+            ProfileMethod::Mean => "math-mean",
+        }
+    }
+
+    /// silx `STATE[(method, "action")]`.
+    pub fn action_label(method: ProfileMethod) -> &'static str {
+        match method {
+            ProfileMethod::Sum => "Compute profile sum",
+            ProfileMethod::Mean => "Compute profile mean",
+        }
+    }
+
+    /// silx `STATE[(method, "state")]`.
+    pub fn state_tooltip(method: ProfileMethod) -> &'static str {
+        Self::action_label(method)
+    }
+
+    /// Render the `InstantPopup` button; returns `Some(new_method)` when the
+    /// user picked a different one (silx `sigMethodChanged`). GPU/UI — only the
+    /// painted icons are tested.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ProfileMethod> {
+        let face = icons::icon_button(
+            ui,
+            Self::icon_name(self.method),
+            false,
+            true,
+            Self::state_tooltip(self.method),
+        );
+        let mut changed = None;
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<ProfileMethod> {
+        let mut changed = None;
+        for method in [ProfileMethod::Sum, ProfileMethod::Mean] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, Self::icon_name(method), icons::IconMode::Normal);
+                    ui.selectable_label(self.method == method, Self::action_label(method))
+                        .on_hover_text(Self::state_tooltip(method))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_method(method) {
+                    changed = Some(method);
                 }
                 ui.close();
             }
@@ -797,6 +896,47 @@ impl RulerToolButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_option_button_follows_silx_states() {
+        // silx `ProfileOptionToolButton`: starts on "mean"; only sum or mean.
+        let mut b = ProfileOptionToolButton::new();
+        assert_eq!(b.method(), ProfileMethod::Mean);
+        assert_eq!(
+            ProfileOptionToolButton::state_tooltip(ProfileMethod::Mean),
+            "Compute profile mean"
+        );
+        assert_eq!(
+            ProfileOptionToolButton::icon_name(ProfileMethod::Sum),
+            "math-sigma"
+        );
+        assert_eq!(
+            ProfileOptionToolButton::icon_name(ProfileMethod::Mean),
+            "math-mean"
+        );
+        assert!(b.set_sum());
+        assert_eq!(b.method(), ProfileMethod::Sum);
+        assert!(!b.set_sum(), "no change, no sigMethodChanged");
+        assert!(b.set_mean());
+        assert_eq!(b.method(), ProfileMethod::Mean);
+    }
+
+    #[test]
+    fn profile_option_button_face_and_menu_entries_paint_icons() {
+        let mut b = ProfileOptionToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            2
+        );
+    }
 
     #[test]
     fn scale_button_face_and_menu_entries_paint_icons() {
