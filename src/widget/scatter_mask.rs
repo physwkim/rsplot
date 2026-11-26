@@ -227,12 +227,18 @@ impl ScatterMaskWidget {
         std::mem::take(&mut self.events)
     }
 
-    /// The directory the load/save dialogs start in.
-    pub fn mask_file_directory(&self) -> Option<&std::path::Path> {
-        self.mask_file_dir.as_deref()
+    /// The directory the load/save dialogs start in (silx `maskFileDir`): the
+    /// one set, else the current directory, also when the one set is not a
+    /// directory.
+    pub fn mask_file_directory(&self) -> std::path::PathBuf {
+        match &self.mask_file_dir {
+            Some(dir) if dir.is_dir() => dir.clone(),
+            _ => std::env::current_dir().unwrap_or_default(),
+        }
     }
 
-    /// Set that directory (silx `setMaskFileDirectory`).
+    /// Set that directory (silx `setMaskFileDirectory`); `None` goes back to
+    /// the current directory.
     pub fn set_mask_file_directory(&mut self, dir: Option<std::path::PathBuf>) {
         self.mask_file_dir = dir;
     }
@@ -771,13 +777,10 @@ impl ScatterMaskWidget {
     }
 
     fn file_dialog(&self) -> rfd::FileDialog {
-        let d = rfd::FileDialog::new()
+        rfd::FileDialog::new()
             .add_filter("NumPy binary file", &["npy"])
-            .add_filter("CSV text file", &["csv"]);
-        match &self.mask_file_dir {
-            Some(dir) => d.set_directory(dir),
-            None => d,
-        }
+            .add_filter("CSV text file", &["csv"])
+            .set_directory(self.mask_file_directory())
     }
 
     fn load_dialog(&mut self, npoints: usize) {
@@ -1706,10 +1709,15 @@ mod tests {
 
     #[test]
     fn mask_file_directory_and_multiple_masks_round_trip() {
+        let cwd = std::env::current_dir().unwrap();
         let mut m = ScatterMaskWidget::new(0);
-        assert_eq!(m.mask_file_directory(), None);
-        m.set_mask_file_directory(Some("/data".into()));
-        assert_eq!(m.mask_file_directory(), Some(std::path::Path::new("/data")));
+        // silx `maskFileDir`: the current directory until set, and again
+        // whenever the stored path is not a directory.
+        assert_eq!(m.mask_file_directory(), cwd);
+        m.set_mask_file_directory(Some("/definitely/not/a/dir".into()));
+        assert_eq!(m.mask_file_directory(), cwd);
+        m.set_mask_file_directory(Some(std::env::temp_dir()));
+        assert_eq!(m.mask_file_directory(), std::env::temp_dir());
         assert_eq!(m.multiple_masks(), MultipleMasks::Exclusive);
         m.set_multiple_masks(MultipleMasks::Single);
         assert_eq!(m.multiple_masks(), MultipleMasks::Single);
