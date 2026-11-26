@@ -253,19 +253,31 @@ impl ScalarFieldProperties {
 
         // Snapshot the iso-surfaces, render editable rows, then apply the edits
         // (the rows borrow the field immutably; the edits need it mutably).
-        let isos: Vec<(f32, Color32)> = view
+        let isos: Vec<(f32, Color32, bool, bool)> = view
             .field()
             .isosurfaces()
             .iter()
-            .map(|iso| (iso.level(), iso.color()))
+            .map(|iso| {
+                (
+                    iso.level(),
+                    iso.color(),
+                    iso.is_visible(),
+                    iso.is_auto_level(),
+                )
+            })
             .collect();
 
         let mut level_edits: Vec<(usize, f32)> = Vec::new();
         let mut color_edits: Vec<(usize, Color32)> = Vec::new();
+        let mut visible_edits: Vec<(usize, bool)> = Vec::new();
         let mut remove: Option<usize> = None;
-        for (i, (level, color)) in isos.iter().enumerate() {
+        for (i, (level, color, visible, auto_level)) in isos.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(format!("#{i}"));
+                let mut vis = *visible;
+                if ui.checkbox(&mut vis, "").on_hover_text("Visible").changed() {
+                    visible_edits.push((i, vis));
+                }
                 let mut lvl = *level;
                 if ui
                     .add(egui::DragValue::new(&mut lvl).speed(0.01))
@@ -274,9 +286,22 @@ impl ScalarFieldProperties {
                 {
                     level_edits.push((i, lvl));
                 }
+                if *auto_level {
+                    ui.label("auto");
+                }
                 let mut col = *color;
                 if ui.color_edit_button_srgba(&mut col).changed() {
                     color_edits.push((i, col));
+                }
+                // silx IsoSurfaceAlphaItem: a 0-255 slider on the colour's alpha.
+                let [r, g, b, a] = color.to_srgba_unmultiplied();
+                let mut alpha = a;
+                if ui
+                    .add(egui::Slider::new(&mut alpha, 0..=255).show_value(false))
+                    .on_hover_text("Opacity")
+                    .changed()
+                {
+                    color_edits.push((i, Color32::from_rgba_unmultiplied(r, g, b, alpha)));
                 }
                 if ui.button("Remove").clicked() {
                     remove = Some(i);
@@ -287,6 +312,12 @@ impl ScalarFieldProperties {
         for (i, lvl) in level_edits {
             if let Some(iso) = view.field_mut().isosurface_mut(i) {
                 iso.set_level(lvl);
+                changed = true;
+            }
+        }
+        for (i, vis) in visible_edits {
+            if let Some(iso) = view.field_mut().isosurface_mut(i) {
+                iso.set_visible(vis);
                 changed = true;
             }
         }
@@ -344,7 +375,6 @@ mod tests {
         // silx SFViewParamTree `__addClicked`: addIsosurface(mean, "#0000FF").
         assert_eq!(DEFAULT_NEW_ISO_COLOR, Color32::from_rgb(0, 0, 255));
     }
-}
 
     #[test]
     fn auto_pins_to_the_data_range_in_user_mode_and_releases_in_auto() {
@@ -368,3 +398,4 @@ mod tests {
         set_range_bound(&mut cm, 2.0, false);
         assert_eq!((cm.vmin, cm.vmax), (2.0, 5.0));
     }
+}
