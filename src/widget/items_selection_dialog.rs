@@ -39,6 +39,9 @@ pub struct SelectableItem {
     pub kind: PlotItemKind,
     /// Whether the row is currently selected (silx row selection state).
     pub selected: bool,
+    /// Whether the plot item is visible; silx lists only visible items
+    /// (`item.isVisible()`).
+    pub visible: bool,
 }
 
 impl SelectableItem {
@@ -48,7 +51,14 @@ impl SelectableItem {
             label: label.into(),
             kind,
             selected,
+            visible: true,
         }
+    }
+
+    /// Set whether the item is visible (silx `item.isVisible()`).
+    pub fn with_visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
     }
 }
 
@@ -384,7 +394,7 @@ impl ItemsSelectionDialog {
     pub fn selected_items(&self) -> impl Iterator<Item = &SelectableItem> {
         self.items
             .iter()
-            .filter(|it| it.selected && self.shown_kinds.contains(&it.kind))
+            .filter(|it| it.selected && it.visible && self.shown_kinds.contains(&it.kind))
     }
 
     /// The indices, into [`Self::items`], of the rows that are visible under
@@ -401,7 +411,7 @@ impl ItemsSelectionDialog {
                 .items
                 .iter()
                 .enumerate()
-                .filter(|(_, it)| it.kind == kind)
+                .filter(|(_, it)| it.kind == kind && it.visible)
                 .map(|(i, _)| i)
                 .collect();
             if !indices.is_empty() {
@@ -592,6 +602,18 @@ mod tests {
         d.set_selected(2, true);
         let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
         assert_eq!(labels, vec!["c"]);
+    }
+
+    #[test]
+    fn invisible_items_are_not_listed_nor_returned() {
+        // silx PlotItemsSelector.updatePlotItems keeps only `item.isVisible()`.
+        let d = ItemsSelectionDialog::new(vec![
+            SelectableItem::new("shown", PlotItemKind::Curve, true),
+            SelectableItem::new("hidden", PlotItemKind::Curve, true).with_visible(false),
+        ]);
+        assert_eq!(d.visible_groups(), vec![(PlotItemKind::Curve, vec![0])]);
+        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
+        assert_eq!(labels, vec!["shown"]);
     }
 
     #[test]
