@@ -313,6 +313,28 @@ impl Symbol {
         }
     }
 
+    /// The symbol menu as silx lists it (`getSupportedSymbols`): [`Symbol::ALL`]
+    /// followed by `None` (silx's empty symbol `""`, named "None"), which hides
+    /// the markers.
+    pub const MENU: [Option<Symbol>; 20] = {
+        let mut menu = [None; 20];
+        let mut i = 0;
+        while i < 19 {
+            menu[i] = Some(Symbol::ALL[i]);
+            i += 1;
+        }
+        menu
+    };
+
+    /// The menu label of an entry of [`Symbol::MENU`] (silx
+    /// `getSupportedSymbolNames`).
+    pub fn menu_name(symbol: Option<Symbol>) -> &'static str {
+        match symbol {
+            Some(symbol) => symbol.name(),
+            None => "None",
+        }
+    }
+
     /// Every supported symbol, ordered to match silx `_SUPPORTED_SYMBOLS`
     /// (silx `getSupportedSymbols`) with [`Symbol::Triangle`] — an egui extra
     /// silx lacks — appended last. silx's empty "None" symbol is not
@@ -558,6 +580,39 @@ impl ErrorBars {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn symbol_menu_matches_silx_supported_symbol_names() {
+        // Oracle: silx SymbolMixIn.getSupportedSymbolNames() (venv), with the
+        // egui-only Triangle kept before the trailing "None".
+        let names: Vec<_> = Symbol::MENU.iter().map(|s| Symbol::menu_name(*s)).collect();
+        assert_eq!(
+            names,
+            [
+                "Circle",
+                "Diamond",
+                "Square",
+                "Plus",
+                "Cross",
+                "Point",
+                "Pixel",
+                "Vertical line",
+                "Horizontal line",
+                "Tick left",
+                "Tick right",
+                "Tick up",
+                "Tick down",
+                "Caret left",
+                "Caret right",
+                "Caret up",
+                "Caret down",
+                "Heart",
+                "Triangle",
+                "None"
+            ]
+        );
+        assert_eq!(Symbol::MENU[19], None);
+    }
     use super::*;
 
     #[test]

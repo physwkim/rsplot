@@ -10293,9 +10293,8 @@ impl Plot2D {
     /// A drop-down tool button that sets the marker symbol and size of *every*
     /// curve-like item in the plot, mirroring silx `SymbolToolButton`
     /// (`PlotToolButtons.py:458-478`, instant-popup menu). The menu carries a
-    /// size [`egui::DragValue`] (silx's 1..20 size slider) followed by a "None"
-    /// entry (silx's empty symbol) and one entry per [`Symbol`]
-    /// ([`Symbol::ALL`], silx order). Picking a size drives
+    /// size [`egui::DragValue`] (silx's 1..20 size slider) followed by one entry
+    /// per [`Symbol::MENU`] item (silx order, ending with the empty "None"). Picking a size drives
     /// [`PlotWidget::set_all_symbol_sizes`]; picking a symbol drives
     /// [`PlotWidget::set_all_symbols`]. The pending size persists in egui temp
     /// memory keyed by the plot id so it survives across frames, like the other
@@ -10320,13 +10319,9 @@ impl Plot2D {
                 }
             });
             ui.separator();
-            if ui.button("None").clicked() {
-                self.set_all_symbols(None);
-                ui.close();
-            }
-            for symbol in Symbol::ALL {
-                if ui.button(symbol.name()).clicked() {
-                    self.set_all_symbols(Some(symbol));
+            for symbol in Symbol::MENU {
+                if ui.button(Symbol::menu_name(symbol)).clicked() {
+                    self.set_all_symbols(symbol);
                     ui.close();
                 }
             }
@@ -14250,7 +14245,7 @@ impl ScatterView {
                 self.rebuild_visualization();
             }
             C::Symbol(symbol) => {
-                self.inner.set_all_symbols(Some(symbol));
+                self.inner.set_all_symbols(symbol);
             }
             C::Size(size) => {
                 self.inner.set_all_symbol_sizes(size);
