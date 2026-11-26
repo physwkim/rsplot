@@ -3101,7 +3101,7 @@ struct PeakSeed {
 /// their filter settings and depend on the data only (silx `estimate_strip`,
 /// `estimate_snip`). `peak_eval` must be the background-free model.
 fn fit_over_background<F>(
-    background: crate::core::background::Background,
+    background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
     y: &[f64],
     peak: PeakSeed,
@@ -3121,7 +3121,7 @@ where
     }
     let bg_p0 = background.estimate_params(x, y);
     let nb = bg_p0.len();
-    let fixed = background.params_are_fixed();
+    let fixed = background.theory.params_are_fixed();
     // Strip / Snip depend only on `y` and their fixed settings: compute once.
     let frozen = fixed.then(|| background.eval_params(x, y, &bg_p0));
     let bg_curve = |p: &[f64]| match &frozen {
@@ -3145,7 +3145,7 @@ where
             .into_iter()
             .map(|c| shift_constraint_reference(c, nb)),
     );
-    let mut names = background.param_names();
+    let mut names = background.theory.param_names();
     names.extend(peak_names);
 
     let solver = leastsq_constrained(
@@ -3198,7 +3198,7 @@ where
 /// [`Background`]: crate::core::background::Background
 pub fn fit_peak_with_background(
     model: PeakModel,
-    background: crate::core::background::Background,
+    background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
     y: &[f64],
     opts: SolverOptions<'_>,
@@ -3207,8 +3207,8 @@ pub fn fit_peak_with_background(
     if x.is_empty() || x.len() != y.len() {
         return None;
     }
-    let drop_constant = background != Background::None && model.has_trailing_background();
-    let seed_bg = background.eval_params(x, y, &background.estimate_params(x, y));
+    let drop_constant = background.theory != Background::None && model.has_trailing_background();
+    let seed_bg = background.compute(x, y);
     let residual: Vec<f64> = y.iter().zip(&seed_bg).map(|(&yi, &bi)| yi - bi).collect();
     let mut p0 = model.estimate(x, &residual)?;
     let mut names = model.param_names();
@@ -3246,7 +3246,7 @@ pub fn fit_peak_with_background(
 ///
 /// [`Background`]: crate::core::background::Background
 pub fn fit_multi_gaussian_with_background(
-    background: crate::core::background::Background,
+    background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
     y: &[f64],
     search_fwhm: f64,
@@ -5182,12 +5182,12 @@ mod tests {
 
     #[test]
     fn fit_peak_with_background_none_is_byte_identical_to_plain_fit() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let xs = grid(100);
         let ys = gaussian_model(&xs, &[100.0, 50.0, 8.0, 0.0]);
         let bgfit = fit_peak_with_background(
             PeakModel::Gaussian,
-            Background::None,
+            Background::None.with(&BackgroundConfig::default()),
             &xs,
             &ys,
             SolverOptions::default(),
@@ -5206,14 +5206,14 @@ mod tests {
 
     #[test]
     fn fit_peak_with_background_constant_offset_recovers_peak() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let xs = grid(100);
         // Gaussian sitting on a +25 constant pedestal (the gaussian model's
         // trailing parameter is its own constant background).
         let ys = gaussian_model(&xs, &[100.0, 50.0, 8.0, 25.0]);
         let bgfit = fit_peak_with_background(
             PeakModel::Gaussian,
-            Background::Constant,
+            Background::Constant.with(&BackgroundConfig::default()),
             &xs,
             &ys,
             SolverOptions::default(),
@@ -5241,7 +5241,7 @@ mod tests {
 
     #[test]
     fn fit_peak_with_background_linear_recovers_peak_on_slope() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let xs = grid(120);
         // Gaussian on a rising line y = 0.5*x + 10.
         let base = line(&xs, &[0.5, 10.0]);
@@ -5249,7 +5249,7 @@ mod tests {
         let ys: Vec<f64> = base.iter().zip(&peak).map(|(&b, &p)| b + p).collect();
         let bgfit = fit_peak_with_background(
             PeakModel::Gaussian,
-            Background::Linear,
+            Background::Linear.with(&BackgroundConfig::default()),
             &xs,
             &ys,
             SolverOptions::default(),
@@ -5375,16 +5375,16 @@ mod tests {
 
     #[test]
     fn weighted_multi_gaussian_matches_silx_weight_flag() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         // silx FitManager, theory "Gaussians", WeightFlag=True (sigma = sqrt(y)),
         // and an explicit `sigmay` (ref2.py).
         let (xs, ys) = silx_reference_data();
         let flags = FitConstraintFlags::default();
         let fwhm = crate::core::peaks::guess_fwhm(&ys);
         let sqrt_y: Vec<f64> = ys.iter().map(|y| y.sqrt()).collect();
-        let run = |bg, sigma: &[f64]| {
+        let run = |bg: Background, sigma: &[f64]| {
             fit_multi_gaussian_with_background(
-                bg,
+                bg.with(&BackgroundConfig::default()),
                 &xs,
                 &ys,
                 fwhm,
@@ -5467,13 +5467,13 @@ mod tests {
 
     #[test]
     fn multi_gaussian_refines_background_coefficients_like_silx() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         // Values from silx FitManager, theory "Gaussians" (ref1.py).
         let (xs, ys) = silx_reference_data();
         let flags = FitConstraintFlags::default();
-        let run = |bg| {
+        let run = |bg: Background| {
             fit_multi_gaussian_with_background(
-                bg,
+                bg.with(&BackgroundConfig::default()),
                 &xs,
                 &ys,
                 crate::core::peaks::guess_fwhm(&ys),
@@ -5518,7 +5518,7 @@ mod tests {
         );
         // Strip / Snip keep their filter settings as FIXED parameters.
         assert_matches_silx(
-            &run(Background::strip()),
+            &run(Background::Strip),
             &[
                 2.0,
                 5000.0,
@@ -5529,7 +5529,7 @@ mod tests {
             0.06629724835734278,
         );
         assert_matches_silx(
-            &run(Background::snip()),
+            &run(Background::Snip),
             &[
                 16.0,
                 19.839528696003033,
@@ -5542,11 +5542,11 @@ mod tests {
 
     #[test]
     fn single_peak_model_over_linear_background_matches_silx_gaussians() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let (xs, ys) = silx_reference_data();
         let fit = fit_peak_with_background(
             PeakModel::Gaussian,
-            Background::Linear,
+            Background::Linear.with(&BackgroundConfig::default()),
             &xs,
             &ys,
             SolverOptions::default(),
@@ -5571,14 +5571,14 @@ mod tests {
 
     #[test]
     fn fit_peak_with_background_rejects_bad_input() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let xs = grid(10);
         let ys = constant(&xs, &[1.0]);
         // Length mismatch.
         assert!(
             fit_peak_with_background(
                 PeakModel::Gaussian,
-                Background::None,
+                Background::None.with(&BackgroundConfig::default()),
                 &xs,
                 &ys[..5],
                 SolverOptions::default()
@@ -5589,7 +5589,7 @@ mod tests {
         assert!(
             fit_peak_with_background(
                 PeakModel::Gaussian,
-                Background::None,
+                Background::None.with(&BackgroundConfig::default()),
                 &[],
                 &[],
                 SolverOptions::default()
