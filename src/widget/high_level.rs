@@ -6443,32 +6443,48 @@ impl PlotWidget {
             }),
             A::SetSymbol(_, symbol) => self.set_curve_data_with(handle, |d| d.symbol = *symbol),
             A::Remove(_) => self.remove(handle),
-            A::Rename { new, .. } => {
-                let Some(data) = self.record_curve_data(handle).cloned() else {
-                    return false;
-                };
-                let (x_label, y_label) = self
-                    .item_record(handle)
-                    .map(|r| (r.x_label.clone(), r.y_label.clone()))
-                    .unwrap_or_default();
-                let was_active = self.active.contains(handle);
-                let visible = self.backend.is_item_visible(handle);
-                self.remove(handle);
-                let added = self.add_curve_data_with_legend(&data, new.clone());
-                if let Some(label) = x_label {
-                    self.set_curve_x_label(added, label);
-                }
-                if let Some(label) = y_label {
-                    self.set_curve_y_label(added, label);
-                }
-                if !visible {
-                    self.set_item_visible(added, false);
-                }
-                if was_active {
-                    self.set_active_curve(Some(added));
-                }
-                true
-            }
+            A::Rename { new, .. } => self.rename_curve(handle, new),
+        }
+    }
+
+    /// Re-add a curve under a new legend, keeping its labels, visibility and
+    /// active state (silx `_legendSignalHandler` "renameCurve").
+    fn rename_curve(&mut self, handle: ItemHandle, new: &str) -> bool {
+        let Some(data) = self.record_curve_data(handle).cloned() else {
+            return false;
+        };
+        let (x_label, y_label) = self
+            .item_record(handle)
+            .map(|r| (r.x_label.clone(), r.y_label.clone()))
+            .unwrap_or_default();
+        let was_active = self.active.contains(handle);
+        let visible = self.backend.is_item_visible(handle);
+        self.remove(handle);
+        let added = self.add_curve_data_with_legend(&data, new.to_owned());
+        if let Some(label) = x_label {
+            self.set_curve_x_label(added, label);
+        }
+        if let Some(label) = y_label {
+            self.set_curve_y_label(added, label);
+        }
+        if !visible {
+            self.set_item_visible(added, false);
+        }
+        if was_active {
+            self.set_active_curve(Some(added));
+        }
+        true
+    }
+
+    /// Rename an item's legend. A curve goes through the legend action
+    /// ([`Self::apply_legend_action`]'s `Rename`); other items only have
+    /// their label replaced.
+    pub fn rename_item(&mut self, handle: ItemHandle, new: impl Into<String>) -> bool {
+        let new = new.into();
+        match self.item_record(handle).map(|r| r.kind.is_curve_like()) {
+            Some(true) => self.rename_curve(handle, &new),
+            Some(false) => self.set_item_legend(handle, new),
+            None => false,
         }
     }
 
@@ -6676,7 +6692,7 @@ impl PlotWidget {
             keep_open = false;
         }
         if apply {
-            self.set_item_legend(handle, buffer.clone());
+            self.rename_item(handle, buffer.clone());
             keep_open = false;
         }
         // The detached window's own close button is a Cancel.
@@ -15380,71 +15396,6 @@ impl ScatterView {
                 self.mask_overlay = Some((handle, colors));
             }
         }
-    }
-
-    /// Render the scatter mask-tools panel beside the plot (silx
-    /// `ScatterView` mask dock, ScatterView.py:116-122).
-    ///
-    /// Exposes the whole-mask operations (clear-level / clear-all / invert /
-    /// undo / redo) plus value-threshold selection over the scatter's value
-    /// array; geometric selections (rectangle / polygon / disk) are driven
-    /// programmatically through [`Self::scatter_mask_mut`]. The resulting
-    /// boolean selection ([`Self::masked_selection`]) is applied to the scatter
-    /// — masked points are flagged. Returns `true` when the selection changed
-    /// this frame.
-    pub fn show_mask_tools(&mut self, ui: &mut egui::Ui) -> bool {
-        let before = self.mask.mask.clone();
-        ui.horizontal(|ui| {
-            ui.label("Mask level:");
-            let mut level = self.mask.level;
-            if ui
-                .add(egui::DragValue::new(&mut level).range(1..=255))
-                .changed()
-            {
-                self.mask.level = level;
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui.button("Clear level").clicked() {
-                self.mask.clear();
-                self.mask.commit();
-            }
-            if ui.button("Clear all").clicked() {
-                self.mask.clear_all();
-                self.mask.commit();
-            }
-            if ui.button("Invert").clicked() {
-                self.mask.invert();
-                self.mask.commit();
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(self.mask.can_undo(), egui::Button::new("Undo"))
-                .clicked()
-            {
-                self.mask.undo();
-            }
-            if ui
-                .add_enabled(self.mask.can_redo(), egui::Button::new("Redo"))
-                .clicked()
-            {
-                self.mask.redo();
-            }
-            if ui.button("Mask non-finite").clicked() {
-                let values = self.mask_values();
-                self.mask.mask_not_finite(&values);
-                self.mask.commit();
-            }
-        });
-
-        let changed = self.mask.mask != before;
-        ui.label(format!(
-            "{} / {} points masked",
-            self.masked_selection().iter().filter(|&&m| m).count(),
-            self.mask.len()
-        ));
-        changed
     }
 
     /// Draw silx `ScatterView`'s toolbars in one row: interactive mode, the

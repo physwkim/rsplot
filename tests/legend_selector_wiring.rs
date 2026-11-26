@@ -72,3 +72,18 @@ fn rename_removes_and_re_adds_the_curve_keeping_it_active() {
         (&before.x, &before.y, before.color)
     );
 }
+
+#[test]
+fn rename_item_renames_a_curve_like_the_legend_action() {
+    let mut p = plot();
+    two_curves(&mut p);
+    let second = p.curve_by_legend("second").unwrap();
+    p.set_item_visible(second, false);
+    assert!(p.rename_item(second, "renamed"));
+    assert!(p.curve_by_legend("second").is_none());
+    let h = p.curve_by_legend("renamed").unwrap();
+    // The curve was re-added (silx "renameCurve"): the old handle is gone.
+    assert_ne!(h, second);
+    assert!(p.curve_data(second).is_none());
+    assert!(!p.is_item_visible(h));
+}
