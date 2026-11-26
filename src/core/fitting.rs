@@ -2215,7 +2215,8 @@ pub fn estimate_slit(x: &[f64], y: &[f64]) -> Option<Vec<f64>> {
     let bg = y.iter().copied().fold(f64::INFINITY, f64::min);
     // silx subtracts the estimation strip background, `y - self.strip_bg(y)`
     // (fittheories.py:1080); `bg` stays the Constant background seed.
-    let y_minus_bg: Vec<f64> = y.iter().map(|&yi| yi - bg).collect();
+    let strip = crate::core::background::estimation_strip_bg(y, &Default::default());
+    let y_minus_bg: Vec<f64> = y.iter().zip(&strip).map(|(&yi, &b)| yi - b).collect();
     let height = y_minus_bg.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
     // Slit centre/width from the half-maximum crossings of (y - background).
@@ -5458,7 +5459,7 @@ mod tests {
     fn step_and_slit_estimators_match_silx() {
         // silx FitTheories.estimate_stepup / estimate_stepdown / estimate_slit
         // (ref15.py) on a two-step edge (heights 5 @ 3 and 9 @ 7) and slits.
-        let (xs, _, steps, _) = silx_two_peak_data();
+        let (xs, peaks, steps, slit) = silx_two_peak_data();
         let bg = |y: &[f64]| y.iter().copied().fold(f64::INFINITY, f64::min);
         let up = estimate_stepup(&xs, &steps).unwrap();
         assert_close(
@@ -5479,6 +5480,28 @@ mod tests {
                 7.001013541238781,
                 0.5855918383413693,
                 bg(&down_y),
+            ],
+        );
+        let s = estimate_slit(&xs, &peaks).unwrap();
+        assert_close(
+            &s,
+            &[
+                15.329880062797644,
+                5.300000000000001,
+                4.8,
+                0.15233706787270807,
+                bg(&peaks),
+            ],
+        );
+        let s = estimate_slit(&xs, &slit).unwrap();
+        assert_close(
+            &s,
+            &[
+                8.03116964385776,
+                5.025,
+                3.9499999999999997,
+                0.39252878108017414,
+                bg(&slit),
             ],
         );
     }
