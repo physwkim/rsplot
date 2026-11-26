@@ -135,3 +135,4 @@ mod volume_opacity_physics;
 mod volume_raycaster_render;
 mod volume_target_encoding_render;
 mod widget_toolbars;
+mod zoom_axes_menu_enabled;

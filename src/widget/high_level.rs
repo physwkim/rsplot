@@ -3682,6 +3682,8 @@ pub struct PlotWidget {
     image_toolbar: crate::widget::toolbars::ImageToolBar,
     /// Which silx window's toolbar layout [`Self::show_toolbar`] follows.
     toolbar_kind: ToolbarKind,
+    /// silx `ZoomModeAction.isAxesMenuEnabled` (default off; `Plot1D` turns it on).
+    axes_menu_enabled: bool,
     /// Checked state of the toolbar buttons that open a tool owned by the
     /// wrapping `Plot1D`/`Plot2D`, pushed in before each toolbar draw.
     tool_checked: ToolChecks,
@@ -3741,6 +3743,7 @@ impl PlotWidget {
             last_pixels_per_point: 1.0,
             image_toolbar: crate::widget::toolbars::ImageToolBar::new(),
             toolbar_kind: ToolbarKind::default(),
+            axes_menu_enabled: false,
             tool_checked: ToolChecks::default(),
         }
     }
@@ -7647,7 +7650,7 @@ impl PlotWidget {
         let mut image = self.image_toolbar;
         icons::toolbar_leading_grip(ui);
         InteractiveModeToolBar::new()
-            .with_axes_menu(kind == ToolbarKind::Curves)
+            .with_axes_menu(self.axes_menu_enabled)
             .draw(ui, self, out);
         icons::toolbar_separator(ui);
         match kind {
@@ -7715,6 +7718,17 @@ impl PlotWidget {
                 }
             }
         }
+    }
+
+    /// silx `ZoomModeAction.isAxesMenuEnabled`: whether the zoom button carries
+    /// the zoom-axes dropdown (default `false`; `Plot1D` enables it).
+    pub fn is_axes_menu_enabled(&self) -> bool {
+        self.axes_menu_enabled
+    }
+
+    /// silx `ZoomModeAction.setAxesMenuEnabled`.
+    pub fn set_axes_menu_enabled(&mut self, enabled: bool) {
+        self.axes_menu_enabled = enabled;
     }
 
     /// Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which axes a box
@@ -10334,6 +10348,7 @@ pub(crate) fn curves_plot(render_state: &RenderState, id: PlotId) -> PlotWidget 
     inner.set_graph_x_label("X");
     inner.set_graph_y_label("Y", YAxis::Left);
     inner.toolbar_kind = ToolbarKind::Curves;
+    inner.axes_menu_enabled = true;
     inner
 }
 
