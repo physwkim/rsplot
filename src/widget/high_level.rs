@@ -9335,7 +9335,8 @@ impl PlotWidget {
             return Ok(true);
         }
         if is_nexus_hdf5_ext(ext) {
-            return self.save_image_nxdata(path);
+            // Curve first, like the other shared extensions.
+            return Ok(self.save_curve_nxdata(path)? || self.save_image_nxdata(path)?);
         }
         Ok(false)
     }
@@ -9428,15 +9429,79 @@ impl PlotWidget {
         Ok(true)
     }
 
-    /// The active curve (else the first one) in a silx curve file format
-    /// (`_saveCurve`, actions/io.py:342-351).
-    fn curve_file_bytes(&self, format: crate::widget::actions::io::CurveFormat) -> Option<Vec<u8>> {
-        let handle = self.active_curve().or_else(|| {
+    /// The curve the Save action writes: the active one, else the first.
+    fn curve_to_save(&self) -> Option<ItemHandle> {
+        self.active_curve().or_else(|| {
             self.item_records
                 .iter()
                 .find(|r| r.kind == PlotItemKind::Curve && r.data.is_some())
                 .map(|r| r.handle)
-        })?;
+        })
+    }
+
+    /// The curve of [`Self::curve_to_save`] as an NXdata group, as silx
+    /// `_saveCurveAsNXdata` writes it (actions/io.py:310-329): signal `y`,
+    /// axis `x`, the Y errors as `errors` and the X errors as `x_errors`.
+    fn save_curve_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
+        use crate::core::items::ErrorBars;
+        use crate::render::nxdata::{NxArray, NxAxis, NxData, NxSignal, save_nxdata};
+
+        let Some(handle) = self.curve_to_save() else {
+            return Ok(false);
+        };
+        let Some((x, y)) = self.retained_data(handle).and_then(retained_curve_xy) else {
+            return Ok(false);
+        };
+        let record = self.item_record(handle);
+        let plot = self.backend.plot();
+        let xlabel = record
+            .and_then(|r| r.x_label.clone())
+            .or_else(|| plot.displayed_x_label())
+            .unwrap_or_default();
+        let ylabel = record
+            .and_then(|r| r.y_label.clone())
+            .or_else(|| plot.displayed_y_label())
+            .unwrap_or_default();
+        // A per-point error is written as (N,) and an asymmetric one as (2, N)
+        // with the lower row first. silx writes a scalar error as a scalar,
+        // which its own NXdata parser rejects (errors must match the signal's
+        // shape), so it is broadcast to (N,) here.
+        let flat = |e: &ErrorBars| -> (Vec<f64>, Vec<usize>) {
+            match e {
+                ErrorBars::Symmetric(v) => (vec![*v; y.len()], vec![y.len()]),
+                ErrorBars::PerPoint(v) => (v.clone(), vec![v.len()]),
+                ErrorBars::Asymmetric { lower, upper } => (
+                    lower.iter().chain(upper).copied().collect(),
+                    vec![2, lower.len()],
+                ),
+            }
+        };
+        let curve_data = record.and_then(|r| r.curve_data.as_ref());
+        let yerr = curve_data.and_then(|c| c.y_error.as_ref()).map(flat);
+        let xerr = curve_data.and_then(|c| c.x_error.as_ref()).map(flat);
+        let n = [y.len()];
+        let data = NxData {
+            signal: NxSignal::F64(y, &n),
+            signal_name: "y",
+            signal_long_name: Some(&ylabel),
+            signal_errors: yerr.as_ref().map(|(d, s)| NxArray { data: d, shape: s }),
+            axes: vec![NxAxis {
+                name: "x",
+                values: NxArray { data: x, shape: &n },
+                long_name: Some(&xlabel),
+                errors: xerr.as_ref().map(|(d, s)| NxArray { data: d, shape: s }),
+            }],
+            title: self.graph_title(),
+            interpretation: None,
+        };
+        save_nxdata(path, "/entry", &data)?;
+        Ok(true)
+    }
+
+    /// The active curve (else the first one) in a silx curve file format
+    /// (`_saveCurve`, actions/io.py:342-351).
+    fn curve_file_bytes(&self, format: crate::widget::actions::io::CurveFormat) -> Option<Vec<u8>> {
+        let handle = self.curve_to_save()?;
         let (x, y) = self.retained_data(handle).and_then(retained_curve_xy)?;
         // silx _getAxesLabels: the curve's own label, else the axis' currently
         // displayed label (actions/io.py:248-252).

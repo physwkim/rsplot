@@ -120,3 +120,55 @@ fn an_image_is_saved_as_nxdata_with_its_axes() {
         );
     }
 }
+
+#[test]
+fn a_curve_is_saved_as_nxdata_with_its_errors() {
+    use rsplot::{CurveSpec, ErrorBars};
+    use rust_hdf5::H5File;
+    let mut p = plot(false, false);
+    p.set_graph_title("T");
+    let mut c = CurveSpec::new(&X, &Y, Color32::RED);
+    c.y_error = Some(ErrorBars::Symmetric(0.5));
+    c.x_error = Some(ErrorBars::Asymmetric {
+        lower: vec![0.1, 0.2, 0.3],
+        upper: vec![0.4, 0.5, 0.6],
+    });
+    p.add_curve_spec(c);
+    let dir = std::env::temp_dir().join(format!("rsplot-nxc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("c.h5");
+    let _ = std::fs::remove_file(&path);
+    assert!(p.save_to_path(&path, (64, 64)).unwrap());
+    let f = H5File::open(&path).unwrap();
+    let g = f
+        .root_group()
+        .group("entry")
+        .unwrap()
+        .group("data0")
+        .unwrap();
+    assert_eq!(g.attr_string("signal").unwrap(), "y");
+    assert_eq!(g.attr_string("title").unwrap(), "T");
+    let y = f.dataset("entry/data0/y").unwrap();
+    assert_eq!(y.read_raw::<f64>().unwrap(), Y);
+    assert_eq!(y.attr("long_name").unwrap().read_string().unwrap(), "ys");
+    assert_eq!(
+        f.dataset("entry/data0/x")
+            .unwrap()
+            .read_raw::<f64>()
+            .unwrap(),
+        X
+    );
+    assert_eq!(
+        f.dataset("entry/data0/errors")
+            .unwrap()
+            .read_raw::<f64>()
+            .unwrap(),
+        [0.5; 3]
+    );
+    let xe = f.dataset("entry/data0/x_errors").unwrap();
+    assert_eq!(xe.shape(), vec![2, 3]);
+    assert_eq!(
+        xe.read_raw::<f64>().unwrap(),
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+    );
+}
