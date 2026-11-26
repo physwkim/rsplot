@@ -8,6 +8,8 @@
 //!   `ProfileToolButton` (`PlotToolButtons.py:304-391`).
 //! - [`SymbolToolButton`] — pick the marker symbol and its size, silx
 //!   `SymbolToolButton` (`PlotToolButtons.py:394-477`).
+//! - [`AspectToolButton`] — keep or release the data aspect ratio, silx
+//!   `AspectToolButton` (`PlotToolButtons.py:57-125`).
 //! - [`AxisScaleToolButton`] — pick an axis' scale, silx
 //!   `XAxisScaleToolButton`/`YAxisScaleToolButton` (`PlotToolButtons.py:227-380`).
 //!
@@ -197,6 +199,101 @@ impl SymbolToolButton {
             }
         });
         change
+    }
+}
+
+/// silx `AspectToolButton` (`PlotToolButtons.py:57-125`): a dropdown choosing
+/// whether the plot keeps the data aspect ratio. The face icon and tooltip
+/// follow the state; the host applies a returned change to the plot
+/// and feeds external changes back through [`Self::set_keep`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AspectToolButton {
+    keep: bool,
+}
+
+impl AspectToolButton {
+    /// A button in the "not kept" state (the plot default).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the data aspect ratio is kept.
+    pub fn keep(&self) -> bool {
+        self.keep
+    }
+
+    /// Mirror the plot's `isKeepDataAspectRatio` (silx `_keepDataAspectRatioChanged`).
+    /// Returns `true` if the shown state changed.
+    pub fn set_keep(&mut self, keep: bool) -> bool {
+        let changed = keep != self.keep;
+        self.keep = keep;
+        changed
+    }
+
+    /// silx `STATE[(keep, "icon")]`.
+    pub fn icon_name(keep: bool) -> &'static str {
+        if keep {
+            "shape-circle-solid"
+        } else {
+            "shape-ellipse-solid"
+        }
+    }
+
+    /// silx `STATE[(keep, "action")]` (the misspelt "Do no keep" is silx's text).
+    pub fn action_label(keep: bool) -> &'static str {
+        if keep {
+            "Keep data aspect ratio"
+        } else {
+            "Do no keep data aspect ratio"
+        }
+    }
+
+    /// silx `STATE[(keep, "state")]`.
+    pub fn state_tooltip(keep: bool) -> &'static str {
+        if keep {
+            "Aspect ratio is kept"
+        } else {
+            "Aspect ratio is not kept"
+        }
+    }
+
+    /// Render the `InstantPopup` button; returns `Some(new_keep)` when the user
+    /// picked a different state (silx `triggered` → `setKeepDataAspectRatio`).
+    /// GPU/UI — only the painted icons are tested.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let face = icons::icon_button(
+            ui,
+            Self::icon_name(self.keep),
+            false,
+            true,
+            Self::state_tooltip(self.keep),
+        );
+        let mut changed = None;
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let mut changed = None;
+        for keep in [true, false] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, Self::icon_name(keep), icons::IconMode::Normal);
+                    ui.selectable_label(self.keep == keep, Self::action_label(keep))
+                        .on_hover_text(Self::state_tooltip(keep))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_keep(keep) {
+                    changed = Some(keep);
+                }
+                ui.close();
+            }
+        }
+        changed
     }
 }
 
@@ -436,6 +533,49 @@ mod tests {
                 assert!(crate::widget::icons::svg_source(name).is_some(), "{name}");
             }
         }
+    }
+
+    #[test]
+    fn aspect_button_states_match_silx() {
+        let mut b = AspectToolButton::new();
+        assert!(!b.keep());
+        assert!(!b.set_keep(false));
+        assert!(b.set_keep(true));
+        assert_eq!(AspectToolButton::icon_name(true), "shape-circle-solid");
+        assert_eq!(AspectToolButton::icon_name(false), "shape-ellipse-solid");
+        assert_eq!(
+            AspectToolButton::action_label(true),
+            "Keep data aspect ratio"
+        );
+        assert_eq!(
+            AspectToolButton::action_label(false),
+            "Do no keep data aspect ratio"
+        );
+        assert_eq!(
+            AspectToolButton::state_tooltip(true),
+            "Aspect ratio is kept"
+        );
+        assert_eq!(
+            AspectToolButton::state_tooltip(false),
+            "Aspect ratio is not kept"
+        );
+    }
+
+    #[test]
+    fn aspect_button_face_and_menu_paint_icons() {
+        let mut b = AspectToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            2
+        );
     }
 
     #[test]
