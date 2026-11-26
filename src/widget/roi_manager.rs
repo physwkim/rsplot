@@ -710,6 +710,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_creation_action_has_a_bundled_icon() {
+        for kind in CREATE_ROI_KINDS {
+            let a = CreateRoiModeAction::new(kind);
+            assert!(
+                icons::svg_source(a.icon_name()).is_some(),
+                "{kind:?}: {}",
+                a.icon_name()
+            );
+        }
+    }
+
+    #[test]
     fn manager_offers_one_creation_action_per_silx_roi_class_with_single_shot() {
         let m = RoiManagerWidget::new().with_single_shot(true);
         let actions = m.create_actions();
