@@ -29,6 +29,42 @@ impl DisplayMode {
     }
 }
 
+/// What the dialog reads besides the colormap (silx `setData` / `setItem`):
+/// the pixels for the histogram and autoscale, and the view rectangle for
+/// "Visible Area". Every field is optional; [`Default`] is "no data".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ColormapSource<'a> {
+    /// Raw scalar pixels, row-major.
+    pub pixels: Option<&'a [f64]>,
+    /// Width of the image `pixels` come from.
+    pub image_width: usize,
+    /// `(min, max)` to autoscale to when `pixels` is `None` (the image's
+    /// aggregated stats).
+    pub stats_range: Option<(f64, f64)>,
+    /// Data rectangle `(x_min, x_max, y_min, y_max)` "Visible Area" scales to.
+    pub visible_bounds: Option<(f64, f64, f64, f64)>,
+}
+
+impl<'a> ColormapSource<'a> {
+    /// The source a plot offers: its first image (`pixels` are that image's
+    /// raw pixels, fetched by the caller so they outlive the source).
+    fn from_plot(plot: &Plot2D, pixels: Option<&'a [f64]>) -> Self {
+        let stats = plot
+            .get_all_images()
+            .first()
+            .and_then(|&h| plot.image_stats(h));
+        Self {
+            pixels,
+            image_width: stats.as_ref().map_or(0, |s| s.width as usize),
+            stats_range: stats
+                .as_ref()
+                .and_then(|s| s.scalar.as_ref())
+                .and_then(|sc| Some((sc.min?, sc.max?))),
+            visible_bounds: None,
+        }
+    }
+}
+
 /// A widget for interactively configuring the colormap of a Plot2D.
 pub struct ColormapDialog {
     pub name: ColormapName,
@@ -325,14 +361,20 @@ impl ColormapDialog {
     /// data rectangle (silx `setColormapRangeFromDataBounds`). No-op when the
     /// rectangle holds no pixel.
     pub fn scale_to_bounds(&mut self, plot: &Plot2D, bounds: (f64, f64, f64, f64)) -> bool {
-        let Some(&handle) = plot.get_all_images().first() else {
+        let pixels = plot.get_image_pixels_raw();
+        self.scale_to_source_bounds(&ColormapSource::from_plot(plot, pixels.as_deref()), bounds)
+    }
+
+    /// [`Self::scale_to_bounds`] over a [`ColormapSource`] instead of a plot.
+    pub fn scale_to_source_bounds(
+        &mut self,
+        source: &ColormapSource<'_>,
+        bounds: (f64, f64, f64, f64),
+    ) -> bool {
+        let Some(pixels) = source.pixels else {
             return false;
         };
-        let (Some(pixels), Some(stats)) = (plot.get_image_pixels_raw(), plot.image_stats(handle))
-        else {
-            return false;
-        };
-        let subset = pixels_in_bounds(&pixels, stats.width as usize, &self.image_geometry, bounds);
+        let subset = pixels_in_bounds(pixels, source.image_width, &self.image_geometry, bounds);
         if subset.is_empty() {
             return false;
         }
@@ -447,9 +489,11 @@ impl ColormapDialog {
     }
 
     /// The pixels the dialog works on: the data set with [`Self::set_data`],
-    /// else the plot's active image.
-    fn pixels(&self, plot: &Plot2D) -> Option<Vec<f64>> {
-        self.data.clone().or_else(|| plot.get_image_pixels_raw())
+    /// else the source's image.
+    fn pixels(&self, source: &ColormapSource<'_>) -> Option<Vec<f64>> {
+        self.data
+            .clone()
+            .or_else(|| source.pixels.map(<[f64]>::to_vec))
     }
 
     /// Clear any user-set or auto-computed histogram (silx `setHistogram(None)`);
@@ -491,11 +535,36 @@ impl ColormapDialog {
         self.store_state();
     }
 
-    /// Show the Colormap dialog. If it's open and modified, updates the plot in real-time.
+    /// Show the Colormap dialog for a plot: the plot's active image feeds the
+    /// histogram and autoscale, and an edit is applied to the plot's default
+    /// colormap in real time. A thin wrapper over [`Self::show_colormap`].
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
+        let pixels = plot.get_image_pixels_raw();
+        let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
+        let (x0, x1) = plot.get_graph_x_limits();
+        source.visible_bounds = plot
+            .get_graph_y_limits(crate::YAxis::Left)
+            .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
+        let mut colormap = self.colormap();
+        if self.show_colormap(ctx, &mut colormap, &source) {
+            plot.set_default_colormap(colormap);
+        }
+    }
+
+    /// Show the dialog editing `colormap` with no plot (silx `setColormap` +
+    /// `setData`). Load the colormap to edit with [`Self::set_colormap`] or
+    /// [`Self::with_colormap`]; an edit is written back to `colormap` and the
+    /// call returns `true`. `source` supplies the data for the histogram and
+    /// autoscale, and the view rectangle for "Visible Area".
+    pub fn show_colormap(
+        &mut self,
+        ctx: &egui::Context,
+        colormap: &mut Colormap,
+        source: &ColormapSource<'_>,
+    ) -> bool {
         if !self.open {
             self.was_open = false;
-            return;
+            return false;
         }
         // Refresh the auto-computed distribution histogram from the active image
         // when the dialog (re)opens or the normalization (log vs linear binning)
@@ -517,7 +586,7 @@ impl ColormapDialog {
                 // `computeHistogram(data, scale=norm, dataRange)`), then bins
                 // log-uniformly only for LOG.
                 let log = self.normalization == Normalization::Log;
-                let pixels = self.pixels(plot);
+                let pixels = self.pixels(source);
                 self.no_real_data = pixels.as_ref().is_some_and(|px| has_no_real_value(px));
                 self.histogram = pixels.and_then(|px| {
                     let range = range_for_norm(
@@ -769,24 +838,21 @@ impl ColormapDialog {
                 });
             });
 
-        if scale_visible {
-            let (x0, x1) = plot.get_graph_x_limits();
-            if let Some((y0, y1)) = plot.get_graph_y_limits(crate::YAxis::Left) {
-                changed |=
-                    self.scale_to_bounds(plot, (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
-            }
+        if scale_visible && let Some(bounds) = source.visible_bounds {
+            changed |= self.scale_to_source_bounds(source, bounds);
         }
 
         self.win.apply_signals(&signals, &mut self.open);
 
         if let Some(bound) = self.released.take() {
-            let shown = self.resolve_range(plot);
+            let shown = self.resolve_range(source);
             self.release_bound(bound, shown);
             changed = true;
         }
         if changed {
-            self.apply(plot);
+            self.apply(colormap, source);
         }
+        changed
     }
 
     /// The autoscale `(vmin, vmax)` this dialog applies over `pixels` for its
@@ -815,17 +881,11 @@ impl ColormapDialog {
     /// Falls back to the aggregated image stats min/max (== MinMax) when the
     /// active item has no retained scalar pixels (e.g. an RGBA image), and to
     /// `[0, 1]` when there is no image at all.
-    fn autoscale_from_plot(&self, plot: &mut Plot2D) -> (f64, f64) {
-        if let Some(pixels) = self.pixels(plot) {
+    fn autoscale_from_source(&self, source: &ColormapSource<'_>) -> (f64, f64) {
+        if let Some(pixels) = self.pixels(source) {
             self.autoscale_range(&pixels)
-        } else if let Some(&handle) = plot.get_all_images().first()
-            && let Some(stats) = plot.image_stats(handle)
-            && let Some(scalar) = &stats.scalar
-            && let (Some(smin), Some(smax)) = (scalar.min, scalar.max)
-        {
-            (smin, smax)
         } else {
-            (0.0, 1.0)
+            source.stats_range.unwrap_or((0.0, 1.0))
         }
     }
 
@@ -841,14 +901,14 @@ impl ColormapDialog {
     /// once and only when some bound needs it; [`Self::resolve_bounds`] then
     /// applies the per-bound clamp (an auto/invalid bound takes the data value
     /// clamped against the pinned opposite; a valid pinned bound is kept).
-    fn resolve_range(&self, plot: &mut Plot2D) -> (f64, f64) {
+    fn resolve_range(&self, source: &ColormapSource<'_>) -> (f64, f64) {
         let norm = self.normalization;
         let vmin_needs_data = self.vmin_auto || !norm.is_valid_autoscale_value(self.vmin);
         let vmax_needs_data = self.vmax_auto || !norm.is_valid_autoscale_value(self.vmax);
         if !vmin_needs_data && !vmax_needs_data {
             return (self.vmin, self.vmax);
         }
-        let (fmin, fmax) = self.autoscale_from_plot(plot);
+        let (fmin, fmax) = self.autoscale_from_source(source);
         self.resolve_bounds(fmin, fmax)
     }
 
@@ -887,10 +947,11 @@ impl ColormapDialog {
         (vmin2, vmax2)
     }
 
-    /// Re-calculate and apply the colormap to the plot.
-    pub fn apply(&self, plot: &mut Plot2D) {
-        let (final_vmin, final_vmax) = self.resolve_range(plot);
-        plot.set_default_colormap(self.build_colormap(final_vmin, final_vmax));
+    /// Re-calculate the dialog's colormap over `source` and store it in
+    /// `colormap`.
+    pub fn apply(&self, colormap: &mut Colormap, source: &ColormapSource<'_>) {
+        let (final_vmin, final_vmax) = self.resolve_range(source);
+        *colormap = self.build_colormap(final_vmin, final_vmax);
     }
 
     /// Build the [`Colormap`] for the dialog's current settings over
@@ -1699,5 +1760,40 @@ mod tests {
         dialog.vmax_auto = true;
         dialog.release_bound(Bound::Gamma, (4.0, 9.0));
         assert!(dialog.vmax_auto, "a gamma drag leaves the range alone");
+    }
+
+    /// silx `ColormapDialog` is not tied to a plot: `setColormap` plus
+    /// `setData` are enough. With no plot, "Visible Area" rescales the edited
+    /// colormap to the pixels under the given view.
+    #[test]
+    fn dialog_edits_a_colormap_with_no_plot() {
+        use egui_kittest::kittest::Queryable;
+        let cmap = std::rc::Rc::new(std::cell::RefCell::new(Colormap::autoscale(
+            ColormapName::Gray,
+        )));
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(
+            ColormapDialog::new().with_colormap(&cmap.borrow()),
+        ));
+        dialog.borrow_mut().open = true;
+        let pixels = [1.0, 2.0, 3.0, 4.0];
+        let (c, d) = (cmap.clone(), dialog.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .build_ui(move |ui| {
+                let source = ColormapSource {
+                    pixels: Some(&pixels),
+                    image_width: 4,
+                    stats_range: None,
+                    visible_bounds: Some((0.0, 2.0, 0.0, 1.0)),
+                };
+                d.borrow_mut()
+                    .show_colormap(ui.ctx(), &mut c.borrow_mut(), &source);
+            });
+        h.run();
+        h.get_by_label("Visible Area").click();
+        h.run();
+        let edited = cmap.borrow();
+        assert_eq!((edited.vmin, edited.vmax), (1.0, 2.0));
+        assert!(!edited.vmin_auto && !edited.vmax_auto);
     }
 }

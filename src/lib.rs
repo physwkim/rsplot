@@ -149,7 +149,7 @@ pub use crate::widget::background_widget::{
     BackgroundDialog, BackgroundDialogResult, BackgroundWidget,
 };
 pub use crate::widget::colorbar::{ColorBarOrientation, ColorBarWidget, TickDisplay};
-pub use crate::widget::colormap_dialog::ColormapDialog;
+pub use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
 pub use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageView, ComplexMode, ComplexViewEvent,
 };
