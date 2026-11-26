@@ -2630,6 +2630,10 @@ fn build_cut_plane_mesh(
 /// the plane with `copy=False`).
 #[derive(Clone, Debug)]
 pub struct ScalarField3D {
+    /// silx `ScalarFieldView._selectedRange`: `((zmin, zmax), (ymin, ymax),
+    /// (xmin, xmax))` array indices of the selection box.
+    selected_range: Option<[[usize; 2]; 3]>,
+    selection_color: Color32,
     data: Vec<f32>,
     depth: usize,
     height: usize,
@@ -2650,6 +2654,8 @@ impl ScalarField3D {
     /// An empty scalar field with no iso-surfaces and a hidden cut plane.
     pub fn new() -> Self {
         Self {
+            selected_range: None,
+            selection_color: Color32::WHITE,
             data: Vec::new(),
             depth: 0,
             height: 0,
@@ -2674,6 +2680,15 @@ impl ScalarField3D {
         self.height = height;
         self.width = width;
         self.data_range = compute_data_range(&self.data);
+        // silx re-applies the previous selection so it is clipped to the new
+        // array range.
+        if let Some([z, y, x]) = self.selected_range {
+            self.set_selected_region(
+                Some((z[0] as i64, z[1] as i64)),
+                Some((y[0] as i64, y[1] as i64)),
+                Some((x[0] as i64, x[1] as i64)),
+            );
+        }
         let data = std::mem::take(&mut self.data);
         for iso in &mut self.isosurfaces {
             iso.resolve(&data);
@@ -2691,6 +2706,66 @@ impl ScalarField3D {
         self.height = 0;
         self.width = 0;
         self.data_range = None;
+        self.selected_range = None;
+    }
+
+    /// Set the selected region as array-index ranges `(min, max)` per axis,
+    /// clipped to the data shape with `min <= max` (silx
+    /// `ScalarFieldView.setSelectedRegion`, `ScalarFieldView.py:1416-1470`).
+    /// A `None` range takes the whole axis; all three `None` clears the
+    /// selection. Without data a selection cannot be built (silx raises), so
+    /// nothing changes. Returns whether the selection changed.
+    pub fn set_selected_region(
+        &mut self,
+        z: Option<(i64, i64)>,
+        y: Option<(i64, i64)>,
+        x: Option<(i64, i64)>,
+    ) -> bool {
+        let new = if z.is_none() && y.is_none() && x.is_none() {
+            None
+        } else if self.data.is_empty() {
+            return false;
+        } else {
+            let clip = |r: Option<(i64, i64)>, n: usize| {
+                let (a, b) = r.unwrap_or((0, n as i64));
+                [
+                    a.min(b).max(0) as usize,
+                    (a.max(b).min(n as i64)).max(0) as usize,
+                ]
+            };
+            Some([
+                clip(z, self.depth),
+                clip(y, self.height),
+                clip(x, self.width),
+            ])
+        };
+        let changed = new != self.selected_range;
+        self.selected_range = new;
+        changed
+    }
+
+    /// The selected region (silx `getSelectedRegion`), or `None`.
+    pub fn selected_region(&self) -> Option<SelectedRegion> {
+        let range = self.selected_range?;
+        // silx transforms the box with the data group's transforms, which
+        // exclude the view's outer scale.
+        let mut group = self.transform;
+        group.set_outer_scale(1.0, 1.0, 1.0);
+        let lo = Vec3::new(range[2][0] as f32, range[1][0] as f32, range[0][0] as f32);
+        let hi = Vec3::new(range[2][1] as f32, range[1][1] as f32, range[0][1] as f32);
+        let (blo, bhi) = group.transform_bounds(Some((lo, hi)))?;
+        Some(SelectedRegion {
+            array_range: range,
+            data_range: [[blo.x, bhi.x], [blo.y, bhi.y], [blo.z, bhi.z]],
+            translation: self.transform.translation(),
+            scale: self.transform.scale(),
+        })
+    }
+
+    /// Colour of the selection box outline (silx `_selectionBox.strokeColor`,
+    /// the view's foreground colour).
+    pub fn set_selection_color(&mut self, color: Color32) {
+        self.selection_color = color;
     }
 
     /// Builder form of [`set_data`](Self::set_data); inconsistent data leaves the
@@ -3012,7 +3087,40 @@ impl ScalarField3D {
             &self.cut_plane,
             self.raw_bounds(),
         );
+        if let Some([z, y, x]) = self.selected_range {
+            let lo = [x[0] as f32, y[0] as f32, z[0] as f32];
+            let hi = [x[1] as f32, y[1] as f32, z[1] as f32];
+            let corner = |i: usize| {
+                [
+                    if i & 1 == 0 { lo[0] } else { hi[0] },
+                    if i & 2 == 0 { lo[1] } else { hi[1] },
+                    if i & 4 == 0 { lo[2] } else { hi[2] },
+                ]
+            };
+            for i in 0..8usize {
+                for bit in [1usize, 2, 4] {
+                    if i & bit == 0 {
+                        geometry.add_line(corner(i), corner(i | bit), self.selection_color);
+                    }
+                }
+            }
+        }
     }
+}
+
+/// The selected region of a [`ScalarField3D`] (silx
+/// `ScalarFieldView.SelectedRegion`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectedRegion {
+    /// `((zmin, zmax), (ymin, ymax), (xmin, xmax))` array indices.
+    pub array_range: [[usize; 2]; 3],
+    /// `((xmin, xmax), (ymin, ymax), (zmin, zmax))` in data coordinates: the
+    /// bounding box of the selection under the data transform.
+    pub data_range: [[f32; 2]; 3],
+    /// Offset from array to data coordinates `(ox, oy, oz)`.
+    pub translation: Vec3,
+    /// Scale from array to data coordinates `(sx, sy, sz)`.
+    pub scale: Vec3,
 }
 
 /// Map a marching-cubes triangle to world-space vertex positions: each zyx voxel
@@ -4187,6 +4295,39 @@ mod tests {
                 .value_at(Vec3::new(1.0, 1.0, 1.0))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn selected_region_is_clipped_defaulted_and_kept_through_set_data() {
+        let mut f = ramp_field();
+        assert!(f.selected_region().is_none());
+        // 3x3x3 ramp: z beyond the shape is clipped, reversed y is ordered,
+        // None x takes the whole axis.
+        assert!(f.set_selected_region(Some((-2, 9)), Some((2, 1)), None));
+        let r = f.selected_region().expect("region");
+        assert_eq!(r.array_range, [[0, 3], [1, 2], [0, 3]]);
+        assert_eq!(r.data_range, [[0.0, 3.0], [1.0, 2.0], [0.0, 3.0]]);
+        assert!(!f.set_selected_region(Some((0, 3)), Some((1, 2)), None));
+        // Shrinking the data clips the kept selection (silx setData).
+        assert!(f.set_data(&[0.0; 8], 2, 2, 2));
+        assert_eq!(
+            f.selected_region().unwrap().array_range,
+            [[0, 2], [1, 2], [0, 2]]
+        );
+        assert!(f.set_selected_region(None, None, None));
+        assert!(f.selected_region().is_none());
+    }
+
+    #[test]
+    fn selected_region_draws_a_twelve_edge_box() {
+        let mut f = ramp_field();
+        let mut g = Scene3dGeometry::new();
+        f.append_to(&mut g);
+        let before = g.lines.len();
+        f.set_selected_region(Some((1, 2)), Some((1, 2)), Some((1, 2)));
+        let mut g = Scene3dGeometry::new();
+        f.append_to(&mut g);
+        assert_eq!(g.lines.len() - before, 12 * 2);
     }
 
     #[test]

@@ -27,7 +27,7 @@ use crate::core::scene3d::interaction::unproject_window;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::picking_segment;
 use crate::render::gpu_scene3d::{ImageInterpolation, Scene3dId};
-use crate::render::scene3d_items::ScalarField3D;
+use crate::render::scene3d_items::{ScalarField3D, SelectedRegion};
 use crate::render::scene3d_tree::ItemId;
 use crate::widget::scene_widget::{SceneInteractiveMode, ScenePickKind, SceneWidget};
 
@@ -145,6 +145,8 @@ impl ScalarFieldView {
         self.scene.set_text_color(&rs, self.foreground);
         self.scene.set_foreground_color(&rs, box_color);
         self.field_mut().cut_plane_mut().set_stroke_color(stroke);
+        let foreground = self.foreground;
+        self.field_mut().set_selection_color(foreground);
     }
 
     /// Set the interactive mode (see [`SceneWidget::set_interactive_mode`]) and
@@ -220,6 +222,22 @@ impl ScalarFieldView {
     /// Whether the bounding box is shown (silx `isBoundingBoxVisible`).
     pub fn is_bounding_box_visible(&self) -> bool {
         self.scene.box_visible()
+    }
+
+    /// Select a box of the data by array-index ranges (silx
+    /// `setSelectedRegion`); see [`ScalarField3D::set_selected_region`].
+    pub fn set_selected_region(
+        &mut self,
+        z: Option<(i64, i64)>,
+        y: Option<(i64, i64)>,
+        x: Option<(i64, i64)>,
+    ) -> bool {
+        self.field_mut().set_selected_region(z, y, x)
+    }
+
+    /// The selected region, if any (silx `getSelectedRegion`).
+    pub fn selected_region(&self) -> Option<SelectedRegion> {
+        self.field().selected_region()
     }
 
     /// Read-only access to the underlying field.
@@ -576,5 +594,19 @@ mod tests {
         assert!(!view.field().cut_plane().is_stroke_visible());
         view.set_bounding_box_visible(&rs, true);
         assert!(view.field().cut_plane().is_stroke_visible());
+    }
+
+    #[test]
+    fn selected_region_data_range_follows_scale_and_translation_not_outer_scale() {
+        let (rs, mut view) = view_with_ramp(86);
+        view.set_scale(&rs, 2.0, 1.0, 1.0);
+        view.set_translation(&rs, 1.0, 0.0, 0.0);
+        view.set_outer_scale(&rs, 3.0, 3.0, 3.0);
+        assert!(view.set_selected_region(Some((1, 3)), Some((0, 5)), Some((1, 2))));
+        let r = view.selected_region().expect("region");
+        assert_eq!(r.array_range, [[1, 3], [0, 5], [1, 2]]);
+        assert_eq!(r.data_range, [[3.0, 5.0], [0.0, 5.0], [1.0, 3.0]]);
+        assert_eq!(r.scale, Vec3::new(2.0, 1.0, 1.0));
+        assert_eq!(r.translation, Vec3::new(1.0, 0.0, 0.0));
     }
 }
