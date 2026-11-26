@@ -34,18 +34,23 @@ fn button(pos: Pos2, pressed: bool) -> egui::Event {
     }
 }
 
-fn drag_image(draggable: bool, mode: PlotInteractionMode) -> (f64, f64) {
+fn drag_image(draggable: bool, mode: PlotInteractionMode, rgba: bool) -> (f64, f64) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
     plot.set_interaction_mode(mode);
     let pixels = vec![1.0f32; 100];
-    let h = plot.add_image_spec(ImageSpec::scalar(
-        10,
-        10,
-        &pixels,
-        Colormap::new(ColormapName::Gray, 0.0, 1.0),
-    ));
+    let colors = vec![[200u8, 10, 10, 255]; 100];
+    let h = if rgba {
+        plot.add_image_spec(ImageSpec::rgba(10, 10, &colors))
+    } else {
+        plot.add_image_spec(ImageSpec::scalar(
+            10,
+            10,
+            &pixels,
+            Colormap::new(ColormapName::Gray, 0.0, 1.0),
+        ))
+    };
     plot.set_item_draggable(h, draggable);
     plot.set_graph_x_limits(-5.0, 15.0);
     plot.set_graph_y_limits(-5.0, 15.0, YAxis::Left);
@@ -65,11 +70,20 @@ fn drag_image(draggable: bool, mode: PlotInteractionMode) -> (f64, f64) {
 
 #[test]
 fn a_draggable_image_follows_the_drag() {
-    let (x, y) = drag_image(true, PlotInteractionMode::Select);
+    let (x, y) = drag_image(true, PlotInteractionMode::Select, false);
     assert!((x - 2.0).abs() < 0.2 && (y - 1.0).abs() < 0.2, "{x},{y}");
 }
 
 #[test]
 fn a_fixed_image_stays_put() {
-    assert_eq!(drag_image(false, PlotInteractionMode::Select), (0.0, 0.0));
+    assert_eq!(
+        drag_image(false, PlotInteractionMode::Select, false),
+        (0.0, 0.0)
+    );
+}
+
+#[test]
+fn a_draggable_rgba_image_follows_the_drag() {
+    let (x, y) = drag_image(true, PlotInteractionMode::Select, true);
+    assert!((x - 2.0).abs() < 0.2 && (y - 1.0).abs() < 0.2, "{x},{y}");
 }

@@ -2888,6 +2888,42 @@ impl RetainedItemData {
     }
 }
 
+/// What re-uploading a direct RGBA image needs.
+#[derive(Clone, Debug)]
+struct RgbaImageState {
+    data: Vec<[u8; 4]>,
+    width: u32,
+    height: u32,
+    attrs: ImageDisplayAttrs,
+}
+
+impl RgbaImageState {
+    fn from_spec(spec: &ImageSpec<'_>) -> Option<Self> {
+        let ImagePixelsSpec::Rgba {
+            width,
+            height,
+            data,
+        } = &spec.pixels
+        else {
+            return None;
+        };
+        Some(Self {
+            data: data.to_vec(),
+            width: *width,
+            height: *height,
+            attrs: ImageDisplayAttrs {
+                origin: spec.origin,
+                scale: spec.scale,
+                alpha: spec.alpha,
+                interpolation: spec.interpolation,
+                aggregation: spec.aggregation,
+                aggregation_block: spec.aggregation_block,
+                alpha_map: spec.alpha_map.map(|a| a.to_vec()),
+            },
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ItemRecord {
     handle: ItemHandle,
@@ -2912,6 +2948,10 @@ struct ItemRecord {
     /// set by [`PlotWidget::set_retained_data`], so a reader can tell the data
     /// changed without comparing it.
     data_revision: u64,
+    /// A direct RGBA image's pixels and display attributes, kept apart from
+    /// [`Self::data`] (RGBA images have no stats input) so a drag can re-upload
+    /// the image at a new origin.
+    rgba: Option<RgbaImageState>,
     /// Full retained [`CurveData`] (data + style) of a curve-like item, so the
     /// curve-style cycle action (silx `CurveStyleAction`) can clone it, change
     /// the line style, and re-apply without losing color/symbol/error bars.
@@ -4098,18 +4138,26 @@ impl PlotWidget {
         }
     }
 
-    /// Data-space origin of the scalar image at `handle`; `None` for any other
-    /// item.
+    /// Data-space origin of the image at `handle`; `None` for any other item.
     pub fn image_origin(&self, handle: ItemHandle) -> Option<(f64, f64)> {
         match self.retained_data(handle) {
             Some(RetainedItemData::Image { origin, .. }) => Some(*origin),
-            _ => None,
+            _ => self
+                .item_record(handle)
+                .and_then(|r| r.rgba.as_ref())
+                .map(|r| r.attrs.origin),
         }
     }
 
-    /// Move the scalar image at `handle` by `(dx, dy)` data units, keeping every
-    /// other attribute. `false` when no scalar image with retained data.
+    /// Move the image at `handle` by `(dx, dy)` data units, keeping every other
+    /// attribute. `false` when no image with retained data.
     fn translate_image(&mut self, handle: ItemHandle, dx: f64, dy: f64) -> bool {
+        if let Some(mut rgba) = self.item_record(handle).and_then(|r| r.rgba.clone()) {
+            rgba.attrs.origin = (rgba.attrs.origin.0 + dx, rgba.attrs.origin.1 + dy);
+            let mut spec = ImageSpec::rgba(rgba.width, rgba.height, &rgba.data);
+            rgba.attrs.apply(&mut spec);
+            return self.update_image_spec(handle, spec);
+        }
         let (data, width, height, cm, mut attrs) = match self.retained_data(handle) {
             Some(
                 retained @ RetainedItemData::Image {
@@ -4346,6 +4394,7 @@ impl PlotWidget {
             visual,
             data: None,
             data_revision: 0,
+            rgba: None,
             curve_data: None,
             hidden_symbol: None,
             hidden_line_style: None,
@@ -4392,6 +4441,7 @@ impl PlotWidget {
                 visual,
                 data: None,
                 data_revision: 0,
+                rgba: None,
                 curve_data: None,
                 hidden_symbol: None,
                 hidden_line_style: None,
@@ -5111,9 +5161,13 @@ impl PlotWidget {
         let stats = Some(image_spec_stats(&spec));
         let visual = image_spec_legend_visual(&spec, kind);
         let data = image_spec_retained_data(&spec);
+        let rgba = RgbaImageState::from_spec(&spec);
         let handle = self.backend.add_image(spec);
         self.record_item(handle, kind, bounds, stats, visual);
         self.set_retained_data(handle, data);
+        if let Some(record) = self.item_record_mut(handle) {
+            record.rgba = rgba;
+        }
         handle
     }
 
@@ -5127,9 +5181,13 @@ impl PlotWidget {
             .unwrap_or(PlotItemKind::Image);
         let visual = image_spec_legend_visual(&spec, kind);
         let data = image_spec_retained_data(&spec);
+        let rgba = RgbaImageState::from_spec(&spec);
         if self.backend.update_image(handle, spec) {
             self.update_item_record(handle, kind, bounds, stats, visual);
             self.set_retained_data(handle, data);
+            if let Some(record) = self.item_record_mut(handle) {
+                record.rgba = rgba;
+            }
             true
         } else {
             false
