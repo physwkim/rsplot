@@ -69,3 +69,17 @@ fn legend_action_acts_on_the_only_curve_of_that_legend() {
     assert!(p.apply_legend_action(&LegendSelectorAction::SetVisible("c".into(), false)));
     assert!(!p.is_item_visible(new));
 }
+
+#[test]
+fn a_legend_is_replaced_only_within_its_kind() {
+    // silx `_getItem(kind, legend)`: a scatter "a" does not replace a curve "a".
+    let mut p = plot();
+    let curve = p.add_curve_with_legend(&[0.0, 1.0], &[0.0, 1.0], Color32::RED, "a");
+    p.add_scatter_with_legend(&[0.0, 1.0], &[0.0, 1.0], Color32::BLUE, "a");
+    p.add_histogram_with_legend(&[0.0, 1.0, 2.0], &[1.0, 2.0], Color32::GREEN, "a")
+        .unwrap();
+    assert_eq!(count(&p, PlotItemKind::Curve), 1);
+    assert_eq!(count(&p, PlotItemKind::Scatter), 1);
+    assert_eq!(count(&p, PlotItemKind::Histogram), 1);
+    assert_eq!(p.curve_by_legend("a"), Some(curve));
+}

@@ -376,19 +376,6 @@ impl PlotItemKind {
     pub fn is_image_like(self) -> bool {
         matches!(self, Self::Image | Self::Mask)
     }
-
-    /// The kinds that share one legend namespace: a legend names at most one
-    /// item among them (silx `_getItem(kind, legend)` over its `ITEM_KINDS`,
-    /// with the curve-like kinds one namespace, as the legend list shows them).
-    fn legend_namespace(self) -> u8 {
-        match self {
-            Self::Curve | Self::Histogram | Self::Scatter => 0,
-            Self::Image | Self::Mask => 1,
-            Self::Triangles => 2,
-            Self::Shape | Self::XAxisExtent | Self::YAxisExtent | Self::BoundingRect => 3,
-            Self::Marker => 4,
-        }
-    }
 }
 
 /// Map a [`PlotItemKind`] to the [`SnapItemKind`] used by the `PositionInfo`
@@ -6325,23 +6312,20 @@ impl PlotWidget {
 
     /// Attach or replace the legend label for an item.
     ///
-    /// A legend names one item per namespace (see
-    /// [`PlotItemKind::legend_namespace`]): another item of the same namespace
-    /// already carrying `legend` is removed first, and its active state passes
+    /// A legend names one item per kind (silx `_getItem(kind, legend)`):
+    /// another item of the same kind already carrying `legend` is removed first, and its active state passes
     /// to `handle` (silx `addCurve` / `addImage` / `addShape` / `addMarker`
     /// replace the item of that legend).
     pub fn set_item_legend(&mut self, handle: ItemHandle, legend: impl Into<String>) -> bool {
         let legend = legend.into();
-        let Some(namespace) = self.item_kind(handle).map(PlotItemKind::legend_namespace) else {
+        let Some(kind) = self.item_kind(handle) else {
             return false;
         };
         let replaced: Vec<ItemHandle> = self
             .item_records
             .iter()
             .filter(|r| {
-                r.handle != handle
-                    && r.kind.legend_namespace() == namespace
-                    && r.legend.as_deref() == Some(legend.as_str())
+                r.handle != handle && r.kind == kind && r.legend.as_deref() == Some(legend.as_str())
             })
             .map(|r| r.handle)
             .collect();
