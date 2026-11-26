@@ -89,6 +89,7 @@ mod roi_line_width_render;
 mod roi_manager_render;
 mod ruler;
 mod save_data_files;
+mod save_dialog_filters;
 mod scalar_field_pick;
 mod scalar_field_plane_pan;
 mod scalar_field_properties_render;

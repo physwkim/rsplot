@@ -3682,6 +3682,8 @@ pub struct PlotWidget {
     toolbar_kind: ToolbarKind,
     /// silx `ZoomModeAction.isAxesMenuEnabled` (default off; `Plot1D` turns it on).
     axes_menu_enabled: bool,
+    /// The save dialog's registered name filters (silx `SaveAction._filters`).
+    file_filters: crate::widget::actions::io::FileFilters,
     /// Checked state of the toolbar buttons that open a tool owned by the
     /// wrapping `Plot1D`/`Plot2D`, pushed in before each toolbar draw.
     tool_checked: ToolChecks,
@@ -3742,6 +3744,7 @@ impl PlotWidget {
             image_toolbar: crate::widget::toolbars::ImageToolBar::new(),
             toolbar_kind: ToolbarKind::default(),
             axes_menu_enabled: false,
+            file_filters: Default::default(),
             tool_checked: ToolChecks::default(),
         }
     }
@@ -9998,28 +10001,103 @@ impl PlotWidget {
         })
     }
 
-    /// Open a native save-file dialog (silx `SaveAction` file dialog) and save
-    /// the figure or active-curve data to the chosen path via
-    /// [`Self::save_to_path`]. Returns `Ok(true)` when a file was written,
+    /// The save dialog's registered name filters (silx
+    /// `SaveAction.getFileFilters`).
+    pub fn file_filters(&self) -> &crate::widget::actions::io::FileFilters {
+        &self.file_filters
+    }
+
+    /// Register or replace a name filter (silx `SaveAction.setFileFilter`).
+    pub fn file_filters_mut(&mut self) -> &mut crate::widget::actions::io::FileFilters {
+        &mut self.file_filters
+    }
+
+    /// The data kinds whose filters the dialog offers (silx
+    /// `SaveAction._actionTriggered`): image with an active image, curve with
+    /// an active curve or exactly one, curves with any, scatter with one.
+    fn save_filter_kinds(&self) -> Vec<crate::widget::actions::io::FilterKind> {
+        use crate::widget::actions::io::FilterKind;
+        let count = |kind| self.item_records.iter().filter(|r| r.kind == kind).count();
+        let curves = count(PlotItemKind::Curve);
+        let mut kinds = Vec::new();
+        if self.active_image().is_some() {
+            kinds.push(FilterKind::Image);
+        }
+        if self.active_curve().is_some() || curves == 1 {
+            kinds.push(FilterKind::Curve);
+        }
+        if curves >= 1 {
+            kinds.push(FilterKind::Curves);
+        }
+        if count(PlotItemKind::Scatter) > 0 {
+            kinds.push(FilterKind::Scatter);
+        }
+        kinds.push(FilterKind::All);
+        kinds
+    }
+
+    /// The name filters of [`Self::save_dialog`] with their extensions: the
+    /// built-in figure and data formats, then the registered filters.
+    pub fn save_dialog_filters(&self) -> Vec<(String, Vec<String>)> {
+        let own = |name: &str, exts: &[&str]| {
+            (
+                name.to_owned(),
+                exts.iter().map(|e| (*e).to_owned()).collect(),
+            )
+        };
+        let mut filters = vec![
+            own("PNG figure", &["png"]),
+            own("PPM figure", &["ppm"]),
+            own("SVG figure", &["svg"]),
+            own("TIFF figure", &["tif", "tiff"]),
+            own("JPEG figure", &["jpg", "jpeg"]),
+            own("EPS figure", &["eps"]),
+            own("PDF figure", &["pdf"]),
+            own("Curve or image data", &["csv", "txt", "dat", "npy", "edf"]),
+            (
+                "NXdata (HDF5)".to_owned(),
+                NEXUS_HDF5_EXT.iter().map(|e| (*e).to_owned()).collect(),
+            ),
+        ];
+        filters.extend(self.file_filters.dialog_filters(&self.save_filter_kinds()));
+        filters
+    }
+
+    /// Save to the path the dialog returned: through the registered filter
+    /// claiming its extension (silx calls the chosen filter's function), else
+    /// by [`Self::save_to_path`]. rfd reports no chosen filter, so the
+    /// extension picks it.
+    pub fn save_chosen(&self, path: &Path, size: (u32, u32)) -> Result<bool, SaveError> {
+        let kinds = self.save_filter_kinds();
+        let ext = path.extension().and_then(|e| e.to_str());
+        let claimed = self
+            .file_filters
+            .dialog_filters(&kinds)
+            .into_iter()
+            .find(|(_, exts)| ext.is_some_and(|e| exts.iter().any(|x| x.eq_ignore_ascii_case(e))));
+        if let Some((name, _)) = claimed
+            && let Some(saved) = self.file_filters.save(&kinds, &name, path)
+        {
+            return Ok(saved);
+        }
+        self.save_to_path(path, size)
+    }
+
+    /// Open a native save-file dialog (silx `SaveAction` file dialog) offering
+    /// [`Self::save_dialog_filters`] and save to the chosen path via
+    /// [`Self::save_chosen`]. Returns `Ok(true)` when a file was written,
     /// `Ok(false)` when the dialog was cancelled or the chosen path was not a
     /// recognized target. The dialog is a native shim; the save logic it calls is
     /// covered by unit tests.
     pub fn save_dialog(&self, size: (u32, u32)) -> Result<bool, SaveError> {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG figure", &["png"])
-            .add_filter("PPM figure", &["ppm"])
-            .add_filter("SVG figure", &["svg"])
-            .add_filter("TIFF figure", &["tif", "tiff"])
-            .add_filter("JPEG figure", &["jpg", "jpeg"])
-            .add_filter("EPS figure", &["eps"])
-            .add_filter("PDF figure", &["pdf"])
-            .add_filter("Curve or image data", &["csv", "txt", "dat", "npy", "edf"])
-            .add_filter("NXdata (HDF5)", NEXUS_HDF5_EXT)
-            .save_file()
-        else {
+        let mut dialog = rfd::FileDialog::new();
+        for (name, exts) in self.save_dialog_filters() {
+            dialog = dialog.add_filter(name, &exts);
+        }
+        let Some(path) = dialog.save_file() else {
             return Ok(false);
         };
-        self.save_to_path(&path, size)
+        self.save_chosen(&path, size)
     }
 
     /// Save the current ROIs to `path` in the rsplot ROI text format (silx
