@@ -160,6 +160,15 @@ impl SceneInteractiveMode {
         }
     }
 
+    /// Whether a left click reports the scene position (silx's `selectCB` is
+    /// wired on the rotate and pan camera controls only).
+    fn selects_on_click(self) -> bool {
+        matches!(
+            self,
+            SceneInteractiveMode::Rotate | SceneInteractiveMode::Pan
+        )
+    }
+
     /// Whether the wheel zooms in this mode (every mode but `Disabled`).
     fn wheel_zooms(self) -> bool {
         !matches!(self, SceneInteractiveMode::Disabled)
@@ -266,6 +275,9 @@ pub struct SceneWidget {
     /// In-progress pan-plane drag ([`SceneInteractiveMode::PanPlane`]).
     plane_pan: Option<PlanePanDrag>,
     plane_pan_available: bool,
+    /// The left click released on the scene during the last [`Self::show`], in
+    /// widget-local logical points (silx `Plot3DWidget.sigSceneClicked`).
+    scene_click: Option<(f32, f32)>,
 }
 
 impl SceneWidget {
@@ -318,6 +330,7 @@ impl SceneWidget {
             pan: None,
             plane_pan: None,
             plane_pan_available: false,
+            scene_click: None,
         };
         widget.upload(render_state);
         // Upload the orientation indicator's companion scene once: its
@@ -799,6 +812,14 @@ impl SceneWidget {
         }
     }
 
+    /// The left click on the scene during the last [`Self::show`], as
+    /// `(x, y)` logical points from the widget's top-left corner (silx
+    /// `Plot3DWidget.sigSceneClicked`, emitted from the rotate and pan
+    /// controls' `selectCB` when a press is released without a drag).
+    pub fn scene_click(&self) -> Option<(f32, f32)> {
+        self.scene_click
+    }
+
     /// Lay out the scene over the available space, handle interaction, and paint.
     /// Returns the egui [`Response`] for the scene rect.
     pub fn show(&mut self, ui: &mut Ui) -> Response {
@@ -838,6 +859,16 @@ impl SceneWidget {
             }
         }
         let center = self.center();
+
+        self.scene_click = if self.interaction_mode.selects_on_click()
+            && response.clicked_by(PointerButton::Primary)
+        {
+            response
+                .interact_pointer_pos()
+                .map(|p| (p.x - rect.min.x, p.y - rect.min.y))
+        } else {
+            None
+        };
 
         // Pointer position in physical pixels relative to the scene rect's origin.
         let to_local = |p: Pos2| ((p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp);
@@ -1348,6 +1379,72 @@ pub fn viewpoint_menu(ui: &mut Ui, scene: &mut SceneWidget) -> Option<CameraFace
 
 #[cfg(test)]
 mod tests {
+    /// Run `w.show` over a 200x200 screen, once per entry of `frames`.
+    fn run_frames(w: &mut SceneWidget, frames: Vec<Vec<egui::Event>>) {
+        let ctx = egui::Context::default();
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                w.show(ui);
+            });
+        }
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_left_click_reports_the_scene_position_but_a_drag_does_not() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 93);
+        let at = egui::pos2(60.0, 40.0);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![button(at, false)],
+            ],
+        );
+        assert_eq!(w.scene_click(), Some((60.0, 40.0)));
+
+        let far = egui::pos2(160.0, 140.0);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![egui::Event::PointerMoved(far)],
+                vec![button(far, false)],
+            ],
+        );
+        assert_eq!(w.scene_click(), None);
+    }
+
+    #[test]
+    fn only_the_camera_modes_select_on_click() {
+        assert!(SceneInteractiveMode::Rotate.selects_on_click());
+        assert!(SceneInteractiveMode::Pan.selects_on_click());
+        assert!(!SceneInteractiveMode::PanPlane.selects_on_click());
+        assert!(!SceneInteractiveMode::Disabled.selects_on_click());
+    }
+
     #[test]
     fn light_direction_follows_silx_angles() {
         let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
