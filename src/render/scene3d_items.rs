@@ -3272,6 +3272,16 @@ impl Default for ComplexField3D {
 }
 
 impl ComplexField3D {
+    /// The modes silx plot3d `ComplexMixIn` supports (`_SUPPORTED_COMPLEX_MODES`);
+    /// the two hue composites and log10 amplitude are 2D-only.
+    pub const SUPPORTED_MODES: [ComplexMode; 5] = [
+        ComplexMode::Real,
+        ComplexMode::Imaginary,
+        ComplexMode::Absolute,
+        ComplexMode::Phase,
+        ComplexMode::SquareAmplitude,
+    ];
+
     /// An empty complex field with the default mode (amplitude, silx
     /// `ABSOLUTE`) and a hidden cut plane.
     pub fn new() -> Self {
@@ -3341,14 +3351,19 @@ impl ComplexField3D {
     /// clears every iso-surface — solid and colormapped (their levels were tied
     /// to the previous mode's value range) — and reprojects the field; the cut
     /// plane is kept. A no-op when the mode is unchanged.
-    pub fn set_complex_mode(&mut self, mode: ComplexMode) {
-        if mode == self.mode {
-            return;
+    ///
+    /// Only [`SUPPORTED_MODES`](Self::SUPPORTED_MODES) are accepted (silx asserts
+    /// the mode is in `supportedComplexModes()`); returns `true` when the mode
+    /// changed, `false` when it was unchanged or unsupported.
+    pub fn set_complex_mode(&mut self, mode: ComplexMode) -> bool {
+        if mode == self.mode || !Self::SUPPORTED_MODES.contains(&mode) {
+            return false;
         }
         self.mode = mode;
         self.field.clear_isosurfaces();
         self.colormapped_isosurfaces.clear();
         self.reproject();
+        true
     }
 
     /// The projected real field of `mode` (silx `getData(mode=…)`), or `None`
@@ -3409,9 +3424,15 @@ impl ComplexField3D {
     /// Give the cut plane its own complex mode (silx `ComplexCutPlane.setComplexMode`)
     /// so it can show a different projection than the iso-surfaces — e.g. a PHASE
     /// slice through an ABSOLUTE iso-surface. `None` (the default) makes the slice
-    /// follow the field's own mode.
-    pub fn set_cut_plane_mode(&mut self, mode: Option<ComplexMode>) {
+    /// follow the field's own mode. Like the field mode it must be one of
+    /// [`SUPPORTED_MODES`](Self::SUPPORTED_MODES); an unsupported mode is
+    /// ignored and `false` returned.
+    pub fn set_cut_plane_mode(&mut self, mode: Option<ComplexMode>) -> bool {
+        if mode.is_some_and(|m| !Self::SUPPORTED_MODES.contains(&m)) {
+            return false;
+        }
         self.cut_plane_mode = mode;
+        true
     }
 
     /// Add a colormapped iso-surface (silx `ComplexIsosurface` with colour mode ≠

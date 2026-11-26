@@ -22,13 +22,12 @@ const ISO_COLOR: Color32 = Color32::from_rgb(255, 0, 255);
 
 /// The scalar projection modes meaningful for an iso-surface (the two HSV
 /// amplitude-phase composites are 2D-image modes with no 3D scalar).
-const MODES: [(ComplexMode, &str); 6] = [
+const MODES: [(ComplexMode, &str); 5] = [
     (ComplexMode::Absolute, "Absolute |z|"),
     (ComplexMode::Phase, "Phase ∠z"),
     (ComplexMode::Real, "Real"),
     (ComplexMode::Imaginary, "Imaginary"),
     (ComplexMode::SquareAmplitude, "Square amplitude |z|²"),
-    (ComplexMode::Log10Amplitude, "log₁₀|z|"),
 ];
 
 struct ComplexApp {
