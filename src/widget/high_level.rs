@@ -10157,135 +10157,141 @@ fn pixel_histogram_series(
     }
 }
 
-/// The pixel-intensity histogram body shared by every host (silx
-/// `HistogramWidget`): a bin-count control, the stats line and the bars of
-/// `compute(n_bins)`. `n_bins == None` is the silx default, resolved and written
-/// back so the control shows it.
-fn show_pixel_histogram_ui(
-    ui: &mut egui::Ui,
-    n_bins: &mut Option<usize>,
-    compute: impl Fn(Option<usize>) -> Option<crate::widget::actions::analysis::PixelHistogram>,
-) -> Option<crate::widget::actions::analysis::PixelHistogram> {
-    let histogram = compute(*n_bins);
-    let Some(histo) = histogram else {
-        ui.label("No image with finite pixels.");
-        return None;
-    };
+/// Plot id bit of the pixel-intensity histogram window's own plot.
+const PIXEL_HISTOGRAM_PLOT_ID_BIT: PlotId = 1 << 61;
 
-    // Bin-count control: seed from the resolved count so the field shows the
-    // silx default, then recompute when the user changes it.
-    let mut bins = n_bins.unwrap_or(histo.n_bins).max(2);
-    ui.horizontal(|ui| {
-        ui.label("Bins:");
-        if ui
-            .add(egui::DragValue::new(&mut bins).range(2..=1024))
-            .changed()
-        {
-            *n_bins = Some(bins.max(2));
-        }
-    });
-    // Recompute if the control changed the count this frame.
-    let histo = if *n_bins == Some(histo.n_bins) || n_bins.is_none() {
-        histo
-    } else {
-        match compute(*n_bins) {
-            Some(h) => h,
-            None => return Some(histo),
-        }
-    };
-
-    // Stats line (silx HistogramWidget min/max/mean/std/sum). silx renders
-    // each stat with `f"{value:.5g}"` (_StatWidget.setValue, histogram.py:95),
-    // not fixed decimals — 5 significant digits with %g fixed/exponential
-    // switching, and CPython's "inf"/"nan" spellings for the non-finite
-    // mean/std/sum that ±inf pixels can produce (see R3-2).
-    use crate::widget::stats_widget::format_g_python;
-    ui.label(format!(
-        "min {}  max {}  mean {}  std {}  sum {}",
-        format_g_python(histo.min, 5),
-        format_g_python(histo.max, 5),
-        format_g_python(histo.mean, 5),
-        format_g_python(histo.std, 5),
-        format_g_python(histo.sum, 5),
-    ));
-
-    // "Use weights" (silx `HistogramWidget` checkbox), kept per window.
-    let weights_id = ui.id().with("pixel_histogram_use_weights");
-    let mut use_weights = ui.data(|d| d.get_temp::<bool>(weights_id)).unwrap_or(false);
-    if ui.checkbox(&mut use_weights, "Use weights").changed() {
-        ui.data_mut(|d| d.insert_temp(weights_id, use_weights));
-    }
-    let (y_label, values) = pixel_histogram_series(&histo, use_weights);
-    ui.label(y_label);
-
-    // Bar chart drawn with the egui painter, zero line included for negative
-    // sums.
-    let top = values.iter().copied().fold(0.0_f64, f64::max);
-    let bottom = values.iter().copied().fold(0.0_f64, f64::min);
-    let span = (top - bottom).max(f64::MIN_POSITIVE);
-    let desired = egui::vec2(ui.available_width().max(120.0), 120.0);
-    let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-        let n = values.len().max(1);
-        let bar_w = rect.width() / n as f32;
-        let fill = Color32::from_rgb(0x66, 0xaa, 0xd7); // silx histogram color.
-        let y_of = |v: f64| rect.bottom() - ((v - bottom) / span) as f32 * rect.height();
-        let zero = y_of(0.0);
-        for (i, &v) in values.iter().enumerate() {
-            let x0 = rect.left() + i as f32 * bar_w;
-            let y = y_of(v);
-            let bar = egui::Rect::from_min_max(
-                egui::pos2(x0, y.min(zero)),
-                egui::pos2(x0 + bar_w, y.max(zero)),
-            );
-            painter.rect_filled(bar.shrink(0.5), 0.0, fill);
-        }
-    }
-
-    Some(histo)
+/// The pixel-intensity histogram window of the toolbar's "Pixel intensity"
+/// action (silx `PixelIntensitiesHistoAction` / `HistogramWidget`): a bin-count
+/// control, the "Use weights" checkbox, the stats line and a [`Plot1D`] with
+/// `Value` / `Count` axes holding the filled histogram.
+struct PixelHistogramWindow {
+    render_state: RenderState,
+    id: PlotId,
+    /// Built when the window first has a histogram to show.
+    plot: Option<Plot1D>,
+    open: bool,
+    /// `None` is the silx default bin count, resolved and written back.
+    n_bins: Option<usize>,
+    use_weights: bool,
+    /// What `plot` currently holds, so it is rebuilt only when it changes.
+    shown: Option<(crate::widget::actions::analysis::PixelHistogram, bool)>,
 }
 
-/// The checkable "Pixel intensity" toolbar button and its popup window (silx
-/// `PixelIntensitiesHistoAction`). Open state and bin count live in egui
-/// temp-memory keyed by `plot_id`; `window` draws the window body. Returns
-/// `true` while the window is open.
-fn pixel_histogram_toolbar_button(
-    ui: &mut egui::Ui,
-    plot_id: PlotId,
-    enabled: bool,
-    mut window: impl FnMut(&mut egui::Ui, &mut Option<usize>),
-) -> bool {
-    let open_id = egui::Id::new(plot_id).with("pixel_histogram_open");
-    let bins_id = egui::Id::new(plot_id).with("pixel_histogram_bins");
-
-    let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-    let button = ui
-        .add_enabled_ui(enabled, |ui| {
-            toolbar_icon_button(ui, ToolbarIcon::PixelHistogram, open, "Pixel intensity")
-        })
-        .inner;
-    if button.clicked() {
-        open = !open;
-    }
-    if open {
-        let mut n_bins = ui.data(|d| d.get_temp::<Option<usize>>(bins_id)).flatten();
-        let signals = crate::widget::detached::show_detached(
-            ui.ctx(),
-            open_id.with("window"),
-            "Pixel intensity",
-            egui::vec2(480.0, 360.0),
-            None,
-            |ui| window(ui, &mut n_bins),
-        );
-        ui.data_mut(|d| d.insert_temp(bins_id, n_bins));
-        if signals.close_requested {
-            open = false;
+impl PixelHistogramWindow {
+    fn new(render_state: &RenderState, id: PlotId) -> Self {
+        Self {
+            render_state: render_state.clone(),
+            id: id | PIXEL_HISTOGRAM_PLOT_ID_BIT,
+            plot: None,
+            open: false,
+            n_bins: None,
+            use_weights: false,
+            shown: None,
         }
     }
-    ui.data_mut(|d| d.insert_temp(open_id, open));
-    open
+
+    /// The checkable toolbar button and, while open, its detached window
+    /// showing `compute(n_bins)`. Returns whether the window is open.
+    fn toolbar_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        enabled: bool,
+        compute: impl Fn(Option<usize>) -> Option<crate::widget::actions::analysis::PixelHistogram>,
+    ) -> bool {
+        let button = ui
+            .add_enabled_ui(enabled, |ui| {
+                toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::PixelHistogram,
+                    self.open,
+                    "Pixel intensity",
+                )
+            })
+            .inner;
+        if button.clicked() {
+            self.open = !self.open;
+        }
+        if self.open {
+            let signals = crate::widget::detached::show_detached(
+                ui.ctx(),
+                egui::Id::new(self.id).with("pixel_histogram_window"),
+                "Pixel intensity",
+                egui::vec2(520.0, 480.0),
+                None,
+                |ui| self.body(ui, &compute),
+            );
+            if signals.close_requested {
+                self.open = false;
+            }
+        }
+        self.open
+    }
+
+    fn body(
+        &mut self,
+        ui: &mut egui::Ui,
+        compute: &impl Fn(Option<usize>) -> Option<crate::widget::actions::analysis::PixelHistogram>,
+    ) {
+        let Some(mut histo) = compute(self.n_bins) else {
+            ui.label("No image with finite pixels.");
+            self.shown = None;
+            return;
+        };
+        // Bin-count control: seeded with the resolved count so it shows the
+        // silx default, recomputing when the user changes it.
+        let mut bins = self.n_bins.unwrap_or(histo.n_bins).max(2);
+        ui.horizontal(|ui| {
+            ui.label("N. bins:");
+            if ui
+                .add(egui::DragValue::new(&mut bins).range(2..=9999))
+                .changed()
+            {
+                self.n_bins = Some(bins.max(2));
+            }
+            ui.checkbox(&mut self.use_weights, "Use weights");
+        });
+        if self.n_bins.is_some_and(|n| n != histo.n_bins)
+            && let Some(h) = compute(self.n_bins)
+        {
+            histo = h;
+        }
+        // Stats line (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
+        // "inf"/"nan" spellings for the non-finite mean/std/sum).
+        use crate::widget::stats_widget::format_g_python;
+        ui.label(format!(
+            "min {}  max {}  mean {}  std {}  sum {}",
+            format_g_python(histo.min, 5),
+            format_g_python(histo.max, 5),
+            format_g_python(histo.mean, 5),
+            format_g_python(histo.std, 5),
+            format_g_python(histo.sum, 5),
+        ));
+
+        let (id, rs) = (self.id, &self.render_state);
+        let plot = self.plot.get_or_insert_with(|| {
+            let mut plot = Plot1D::new(rs, id);
+            plot.set_graph_x_label("Value");
+            plot.plot_mut().set_data_margins(DataMargins {
+                x_min: 0.1,
+                x_max: 0.1,
+                y_min: 0.1,
+                y_max: 0.1,
+            });
+            plot
+        });
+        let key = (histo, self.use_weights);
+        if self.shown.as_ref() != Some(&key) {
+            let (histo, use_weights) = &key;
+            let (y_label, values) = pixel_histogram_series(histo, *use_weights);
+            plot.clear();
+            // silx histogram colour.
+            let _ = plot.add_histogram(&histo.edges, &values, Color32::from_rgb(0x66, 0xaa, 0xd7));
+            plot.set_graph_y_label(y_label, YAxis::Left);
+            plot.reset_zoom();
+            self.shown = Some(key);
+        }
+        plot.show(ui);
+    }
 }
 
 /// The data shown by a [`ScatterView`] (silx `ScatterView.getData`).
@@ -10720,6 +10726,8 @@ pub struct Plot2D {
     /// Set when this frame's drawing changed the mask; read by `ImageView`.
     mask_changed: bool,
     profile: ProfileTool,
+    /// The toolbar's pixel-intensity histogram window.
+    pixel_histogram: PixelHistogramWindow,
     /// Interaction mode to restore once the colormap dialog's "Selection"
     /// rectangle draw ends.
     selection_prev_mode: Option<PlotInteractionMode>,
@@ -10743,6 +10751,7 @@ impl Plot2D {
             mask_changed: false,
             profile: ProfileTool::new(render_state, id),
             selection_prev_mode: None,
+            pixel_histogram: PixelHistogramWindow::new(render_state, id),
         }
     }
 
@@ -11376,40 +11385,26 @@ impl Plot2D {
         ui.data_mut(|d| d.insert_temp(size_id, size));
     }
 
-    /// Draw the pixel-intensity histogram of the active image as bars + stats,
-    /// with an editable bin-count control (silx `PixelIntensitiesHistoAction` /
-    /// `HistogramWidget`).
-    ///
-    /// This is a UI shim: it computes the histogram on the CPU via
-    /// [`PlotWidget::active_image_histogram`] and paints the bars with the egui
-    /// painter (no second GPU `Plot1D`). `n_bins` holds the bin count chosen by
-    /// the caller (e.g. egui temp-memory); `None` means "silx default", which is
-    /// resolved to the actual count and written back so the control shows it.
-    /// The bars / stats redraw whenever `*n_bins` changes (recompute on change).
-    ///
-    /// Returns the computed [`PixelHistogram`](crate::widget::actions::analysis::PixelHistogram),
-    /// or `None` when there is no scalar image with finite pixels.
-    pub fn show_pixel_histogram(
-        &mut self,
-        ui: &mut egui::Ui,
-        n_bins: &mut Option<usize>,
-    ) -> Option<crate::widget::actions::analysis::PixelHistogram> {
-        show_pixel_histogram_ui(ui, n_bins, |bins| self.active_image_histogram(bins))
+    /// Draw the pixel-intensity histogram toolbar button; while it is checked
+    /// a window shows the active image's histogram in a [`Plot1D`], with a
+    /// bin-count control, "Use weights" and the stats (silx
+    /// `PixelIntensitiesHistoAction` / `HistogramWidget`). Returns `true`
+    /// while the window is open.
+    pub fn show_pixel_histogram_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
+        let inner = &self.inner;
+        let has_image = inner.get_image_pixels_raw().is_some();
+        self.pixel_histogram
+            .toolbar_button(ui, has_image, |bins| inner.active_image_histogram(bins))
     }
 
-    /// Draw a pixel-intensity histogram toolbar button that toggles a popup
-    /// window with the bars + stats + bin control (silx
-    /// `PixelIntensitiesHistoAction`, a checkable action opening its
-    /// `HistogramWidget`).
-    ///
-    /// Open-state and the chosen bin count are stored in egui temp-memory keyed
-    /// by this plot's id. Returns `true` while the window is open this frame.
-    pub fn show_pixel_histogram_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
-        let plot_id = self.backend().plot().id;
-        let has_image = self.get_image_pixels_raw().is_some();
-        pixel_histogram_toolbar_button(ui, plot_id, has_image, |ui, n_bins| {
-            self.show_pixel_histogram(ui, n_bins);
-        })
+    /// Open or close the pixel-intensity histogram window.
+    pub fn set_pixel_histogram_open(&mut self, open: bool) {
+        self.pixel_histogram.open = open;
+    }
+
+    /// The window's histogram plot, once it has had a histogram to show.
+    pub fn pixel_histogram_plot(&self) -> Option<&Plot1D> {
+        self.pixel_histogram.plot.as_ref()
     }
 
     /// Unwrap to the underlying [`PlotWidget`].
@@ -14508,6 +14503,8 @@ pub struct ScatterView {
     /// Whether the interactive line-profile tool is armed. While armed, a
     /// primary drag on the scatter positions a [`ProfileRoiKind::ScatterLine`].
     profile_mode: bool,
+    /// The toolbar's pixel-intensity histogram window.
+    pixel_histogram: PixelHistogramWindow,
 }
 
 impl ScatterView {
@@ -14539,6 +14536,7 @@ impl ScatterView {
             cursor: None,
             profile: ProfileHost::new(render_state, id),
             profile_mode: false,
+            pixel_histogram: PixelHistogramWindow::new(render_state, id),
         }
     }
 
@@ -15411,6 +15409,7 @@ impl ScatterView {
         let mut out = ToolbarResponse::default();
         let mut scatter_toolbar = self.scatter_toolbar;
         let points = &self.points;
+        let pixel_histogram = &mut self.pixel_histogram;
         let plot: &mut PlotWidget = &mut self.inner;
         toolbar_row(ui, |ui| {
             icons::toolbar_leading_grip(ui);
@@ -15428,12 +15427,9 @@ impl ScatterView {
             {
                 toggle = true;
             }
-            let plot_id = plot.backend().plot().id;
-            pixel_histogram_toolbar_button(ui, plot_id, points.is_some(), |ui, n_bins| {
-                show_pixel_histogram_ui(ui, n_bins, |bins| {
-                    let (_, _, values) = points.as_ref()?;
-                    crate::widget::actions::analysis::pixel_intensity_histogram(values, bins)
-                });
+            pixel_histogram.toolbar_button(ui, points.is_some(), |bins| {
+                let (_, _, values) = points.as_ref()?;
+                crate::widget::actions::analysis::pixel_intensity_histogram(values, bins)
             });
             icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, plot, &mut out);
