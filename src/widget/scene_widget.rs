@@ -28,7 +28,7 @@ use crate::core::scene3d::axes::{dash_segments, labelled_axes_chrome};
 use crate::core::scene3d::camera::{
     Camera, CameraDirection, CameraFace, CameraMove, Orthographic, Perspective, Projection,
 };
-use crate::core::scene3d::interaction::{OrbitDrag, PanDrag, window_to_ndc};
+use crate::core::scene3d::interaction::{OrbitDrag, PanDrag, unproject_window, window_to_ndc};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::{picking_segment_in, segment_triangles_intersection};
 use crate::core::scene3d::plane::segment_plane_intersect;
@@ -37,6 +37,7 @@ use crate::render::gpu_scene3d::{
     OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId, Scene3dShading,
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
 };
+use crate::render::scene3d_items::ClipPlane;
 use crate::render::scene3d_tree::{DEFAULT_FOREGROUND, ItemId, SceneItem, SceneTree, TreeHit};
 
 /// Default scene background: silx `Plot3DWidget` clears to `(0.2, 0.2, 0.2, 1.0)`
@@ -275,6 +276,10 @@ pub struct SceneWidget {
     /// In-progress pan-plane drag ([`SceneInteractiveMode::PanPlane`]).
     plane_pan: Option<PlanePanDrag>,
     plane_pan_available: bool,
+    /// The selected plane the mode last followed, and the plane point the
+    /// current tree plane drag started from.
+    followed_plane: Option<ItemId>,
+    tree_plane_origin: Option<Vec3>,
     /// The left click released on the scene during the last [`Self::show`], in
     /// widget-local logical points (silx `Plot3DWidget.sigSceneClicked`).
     scene_click: Option<(f32, f32)>,
@@ -330,6 +335,8 @@ impl SceneWidget {
             pan: None,
             plane_pan: None,
             plane_pan_available: false,
+            followed_plane: None,
+            tree_plane_origin: None,
             scene_click: None,
         };
         widget.upload(render_state);
@@ -683,6 +690,73 @@ impl SceneWidget {
         }
     }
 
+    /// The tree's current item when it is a drawn [`ClipPlane`] (silx
+    /// `PlaneMixIn` selection): the plane "Pan plane" moves.
+    pub fn selected_plane(&self) -> Option<ItemId> {
+        let id = self.tree.selection().current()?;
+        (self.tree.is_drawn(id) && self.tree.item::<ClipPlane>(id).is_some()).then_some(id)
+    }
+
+    /// Follow the tree selection as silx `_handleSelectionChanged` and the
+    /// "Pan plane" action's `_selectionChanged`: selecting a plane enters
+    /// `PanPlane`; selecting anything else (or hiding the plane) leaves it.
+    fn follow_selected_plane(&mut self) {
+        let selected = self.selected_plane();
+        if selected == self.followed_plane {
+            return;
+        }
+        if selected.is_some() {
+            self.set_interactive_mode(SceneInteractiveMode::PanPlane);
+        } else if self.interaction_mode == SceneInteractiveMode::PanPlane
+            && !self.plane_pan_available
+        {
+            self.set_interactive_mode(SceneInteractiveMode::Rotate);
+        }
+        self.followed_plane = selected;
+    }
+
+    /// Move the selected [`ClipPlane`] to follow the pan-plane drag in
+    /// progress (silx `PlanePan.drag`): the cursor's displacement at the depth
+    /// picked on press, in the plane's holding frame, added to the point the
+    /// drag started from and clamped to the group's bounds. Call after
+    /// [`Self::show`]; `true` when the plane moved.
+    pub fn apply_selected_plane_pan(&mut self) -> bool {
+        let (Some(id), Some(drag)) = (self.selected_plane(), self.plane_pan) else {
+            self.tree_plane_origin = None;
+            return false;
+        };
+        let Some((frame, bounds)) = self.tree.holding_frame(id) else {
+            return false;
+        };
+        let Some(current) = self.tree.item::<ClipPlane>(id).map(|c| c.plane().point()) else {
+            return false;
+        };
+        let origin = *self.tree_plane_origin.get_or_insert(current);
+        let size = self.camera.size();
+        let at = |win| {
+            let p = unproject_window(&self.camera, win, size, drag.ndc_z)?;
+            Some(frame.inverse()?.transform_point(p, false))
+        };
+        let (Some(from), Some(to)) = (at(drag.begin), at(drag.current)) else {
+            return false;
+        };
+        let mut point = origin + (to - from);
+        if let Some((lo, hi)) = bounds {
+            point = Vec3::new(
+                point.x.clamp(lo.x, hi.x),
+                point.y.clamp(lo.y, hi.y),
+                point.z.clamp(lo.z, hi.z),
+            );
+        }
+        if point == current {
+            return false;
+        }
+        if let Some(c) = self.tree.item_mut::<ClipPlane>(id) {
+            c.set_point(point);
+        }
+        true
+    }
+
     /// The pan-plane drag in progress, if any; the plane's owner turns it into
     /// a plane move each frame.
     pub fn plane_pan(&self) -> Option<PlanePanDrag> {
@@ -824,6 +898,7 @@ impl SceneWidget {
     /// Returns the egui [`Response`] for the scene rect.
     pub fn show(&mut self, ui: &mut Ui) -> Response {
         self.sync_tree();
+        self.follow_selected_plane();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let size_px = (
@@ -1379,6 +1454,70 @@ pub fn viewpoint_menu(ui: &mut Ui, scene: &mut SceneWidget) -> Option<CameraFace
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pan_plane_drag_moves_the_selected_clip_plane_within_its_group_bounds() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 94);
+        w.add_item(crate::render::scene3d_items::Scatter3D::new().with_data(
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+        ));
+        let plane = w.add_item(ClipPlane::new(
+            Vec3::new(0.5, 0.5, 0.5),
+            Vec3::new(0.0, 0.0, 1.0),
+        ));
+        let point = |w: &SceneWidget| w.tree().item::<ClipPlane>(plane).unwrap().plane().point();
+
+        // Not selected: the mode stays Rotate.
+        run_frames(&mut w, vec![vec![]]);
+        assert_eq!(w.interactive_mode(), SceneInteractiveMode::Rotate);
+
+        // Selecting the plane switches to PanPlane (silx `_handleSelectionChanged`).
+        w.tree_mut().set_current_item(Some(plane));
+        run_frames(&mut w, vec![vec![]]);
+        assert_eq!(w.interactive_mode(), SceneInteractiveMode::PanPlane);
+
+        let ctx = egui::Context::default();
+        let a = egui::pos2(100.0, 100.0);
+        let mut moved = false;
+        let frames = [
+            vec![egui::Event::PointerMoved(a)],
+            vec![button(a, true)],
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, 60.0))],
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, 20.0))],
+        ];
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                w.show(ui);
+                moved |= w.apply_selected_plane_pan();
+            });
+        }
+        assert!(moved, "the drag moved the plane");
+        let p = point(&w);
+        assert_ne!(p, Vec3::new(0.5, 0.5, 0.5));
+        for c in [p.x, p.y, p.z] {
+            assert!((0.0..=1.0).contains(&c), "clamped to the bounds: {p:?}");
+        }
+
+        // Deselecting leaves the mode.
+        w.tree_mut().set_current_item(None);
+        run_frames(&mut w, vec![vec![]]);
+        assert_eq!(w.interactive_mode(), SceneInteractiveMode::Rotate);
+    }
+
     /// Run `w.show` over a 200x200 screen, once per entry of `frames`.
     fn run_frames(w: &mut SceneWidget, frames: Vec<Vec<egui::Event>>) {
         let ctx = egui::Context::default();

@@ -739,6 +739,22 @@ impl SceneTree {
         }
     }
 
+    /// The frame the item `id` lives in: the matrices of the groups above it
+    /// composed, outermost first (identity at the root), and the bounds of its
+    /// holding group in that frame — what a plane pan clamps the plane point to
+    /// (silx `PlanePan.drag` reads `plane.parent.bounds(dataBounds=True)`).
+    pub fn holding_frame(&self, id: ItemId) -> Option<(Mat4, Option<(Vec3, Vec3)>)> {
+        let parent = self.parent(id)?;
+        let mut chain = Vec::new();
+        let mut cur = Some(parent);
+        while let Some(g) = cur {
+            chain.push(self.group_matrix(g));
+            cur = self.parent(g);
+        }
+        let frame = chain.iter().rev().fold(Mat4::IDENTITY, |acc, m| acc * *m);
+        Some((frame, self.raw_group_bounds(parent)))
+    }
+
     /// Pick through the tree like silx `BaseNodeItem._pickItems`: top-down,
     /// left to right, skipping hidden nodes. `pick_geometry` picks one leaf's
     /// world-baked geometry within the NDC depth range it is given;
