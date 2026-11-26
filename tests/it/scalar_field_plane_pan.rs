@@ -84,3 +84,20 @@ fn set_cut_plane_point_clips_into_the_data_bounds_like_silx() {
         Vec3::new(100.0, -3.0, 2.0)
     );
 }
+
+/// silx `Isosurface.setAutoLevelFunction` rebuilds the surface at once: the
+/// level reads back as the function's value on the field right after the call.
+#[test]
+fn setting_an_auto_level_recomputes_the_level_at_once() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut view = ScalarFieldView::new(&rs, 63);
+    let data: Vec<f32> = (0..8).map(|v| v as f32).collect();
+    assert!(view.set_data(&rs, &data, 2, 2, 2));
+    let i = view.add_isosurface(100.0, rsplot::egui::Color32::RED);
+    assert!(view.set_isosurface_auto_level(i, rsplot::mean_plus_std));
+    let level = view.isosurfaces()[i].level();
+    assert!(level.is_finite());
+    assert_eq!(level, rsplot::mean_plus_std(&data));
+    assert!(view.isosurfaces()[i].is_auto_level());
+    assert!(!view.set_isosurface_auto_level(i + 1, rsplot::mean_plus_std));
+}

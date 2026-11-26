@@ -2483,7 +2483,7 @@ impl Isosurface {
 
     /// Re-resolve an auto-level against `data` (called by the parent on data
     /// change). Fixed levels are left unchanged.
-    fn resolve(&mut self, data: &[f32]) {
+    pub fn resolve(&mut self, data: &[f32]) {
         if let Some(f) = self.auto {
             self.level = f(data);
         }

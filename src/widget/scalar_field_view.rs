@@ -681,6 +681,25 @@ impl ScalarFieldView {
             .collect()
     }
 
+    /// Make iso-surface `index` follow `auto` and recompute its level from the
+    /// data at once (silx `Isosurface.setAutoLevelFunction`). `false` when
+    /// `index` is out of range.
+    pub fn set_isosurface_auto_level(&mut self, index: usize, auto: fn(&[f32]) -> f32) -> bool {
+        let Some(&id) = self.isosurface_ids().get(index) else {
+            return false;
+        };
+        let Some((iso, field)) = self
+            .scene
+            .tree_mut()
+            .child_with_parent_mut::<Isosurface, ScalarField3D>(id)
+        else {
+            return false;
+        };
+        iso.set_auto_level(auto);
+        iso.resolve(field.data());
+        true
+    }
+
     /// Mutable access to one iso-surface (level, colour…).
     pub fn isosurface_mut(&mut self, index: usize) -> Option<&mut Isosurface> {
         let id = *self.isosurface_ids().get(index)?;
