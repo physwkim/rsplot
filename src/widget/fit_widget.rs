@@ -3,8 +3,7 @@ use egui_wgpu::RenderState;
 
 use crate::core::backend::ItemHandle;
 use crate::core::background::{
-    Background, BackgroundAlgorithm, BackgroundParams, DEFAULT_SNIP_WIDTH,
-    DEFAULT_STRIP_ITERATIONS, DEFAULT_STRIP_THRESHOLD_FACTOR, DEFAULT_STRIP_WIDTH,
+    Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
 };
 use crate::core::fitting::{
     Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction, FitResult,
@@ -12,7 +11,7 @@ use crate::core::fitting::{
     fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_constrained,
     fit_peak_from, fit_peak_with_background,
 };
-use crate::core::peaks::guess_fwhm;
+use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
 use crate::render::gpu_curve::CurveData;
 use crate::widget::high_level::PlotWidget;
@@ -156,25 +155,73 @@ const BACKGROUND_CHOICES: [(Background, &str); 9] = [
     (Background::None, "No Background"),
     (Background::Constant, "Constant"),
     (Background::Linear, "Linear"),
-    (
-        Background::Strip {
-            width: DEFAULT_STRIP_WIDTH,
-            niterations: DEFAULT_STRIP_ITERATIONS,
-            factor: DEFAULT_STRIP_THRESHOLD_FACTOR,
-        },
-        "Strip",
-    ),
-    (
-        Background::Snip {
-            width: DEFAULT_SNIP_WIDTH,
-        },
-        "Snip",
-    ),
+    (Background::Strip, "Strip"),
+    (Background::Snip, "Snip"),
     (Background::Polynomial { degree: 2 }, "Degree 2 Polynomial"),
     (Background::Polynomial { degree: 3 }, "Degree 3 Polynomial"),
     (Background::Polynomial { degree: 4 }, "Degree 4 Polynomial"),
     (Background::Polynomial { degree: 5 }, "Degree 5 Polynomial"),
 ];
+
+/// The editors for every [`BackgroundConfig`] field.
+fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.smoothing, "Smoothing");
+        ui.add_enabled(
+            c.smoothing,
+            egui::DragValue::new(&mut c.smoothing_width)
+                .range(1..=101)
+                .prefix("width "),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label("Strip");
+        ui.add(
+            egui::DragValue::new(&mut c.strip_width)
+                .range(1..=usize::MAX)
+                .prefix("width "),
+        );
+        ui.add(egui::DragValue::new(&mut c.strip_iterations).prefix("iterations "));
+        ui.add(
+            egui::DragValue::new(&mut c.strip_threshold_factor)
+                .speed(0.01)
+                .prefix("threshold "),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label("Snip");
+        ui.add(
+            egui::DragValue::new(&mut c.snip_width)
+                .range(1..=usize::MAX)
+                .prefix("width "),
+        );
+    });
+    ui.checkbox(
+        &mut c.estimate_poly_on_strip,
+        "Fit polynomials on the strip background",
+    );
+    let mut anchors_on = c.anchors.is_some();
+    if ui.checkbox(&mut anchors_on, "Anchors").changed() {
+        c.anchors = anchors_on.then(Vec::new);
+    }
+    if let Some(list) = c.anchors.as_mut() {
+        let mut remove = None;
+        for (i, a) in list.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(a).prefix("x "));
+                if ui.small_button("−").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            list.remove(i);
+        }
+        if ui.small_button("+ anchor").clicked() {
+            list.push(list.last().copied().unwrap_or(0.0));
+        }
+    }
+}
 
 /// The combo label for `background`: its [`BACKGROUND_CHOICES`] entry, or the
 /// generic [`Background::name`] when it is a non-default parameterisation.
@@ -186,43 +233,54 @@ fn background_label(background: Background) -> &'static str {
         .unwrap_or_else(|| background.name())
 }
 
-/// The theory the strip/snip configuration dialog's parameters select (silx
-/// `FitWidget` takes the `BackgroundDialog` output for its Strip / Snip theory).
-fn background_from_params(p: BackgroundParams) -> Background {
+/// Adopt the strip/snip configuration dialog's output (silx `FitWidget` takes
+/// the `BackgroundDialog` output for its Strip / Snip theory and the shared
+/// `fitconfig` keys): the filter settings go into `config`, the algorithm picks
+/// the returned theory.
+fn adopt_background_params(p: BackgroundParams, config: &mut BackgroundConfig) -> Background {
+    config.strip_width = p.strip_width;
+    config.strip_iterations = p.strip_iterations;
+    config.strip_threshold_factor = p.strip_threshold;
+    config.snip_width = p.snip_width;
+    config.smoothing = p.smoothing;
+    config.smoothing_width = p.smoothing_width;
+    config.anchors = p.anchors_enabled.then(|| {
+        p.anchors
+            .iter()
+            .filter(|&&a| a != 0)
+            .map(|&a| f64::from(a))
+            .collect()
+    });
     match p.algorithm {
-        BackgroundAlgorithm::Strip => Background::Strip {
-            width: p.strip_width,
-            niterations: p.strip_iterations,
-            factor: p.strip_threshold,
-        },
-        BackgroundAlgorithm::Snip => Background::Snip {
-            width: p.snip_width,
-        },
+        BackgroundAlgorithm::Strip => Background::Strip,
+        BackgroundAlgorithm::Snip => Background::Snip,
     }
 }
 
-/// The dialog parameters that reproduce `background` (the other algorithm
-/// keeps its defaults).
-fn params_for_background(background: Background) -> BackgroundParams {
-    let mut p = BackgroundParams::default();
-    match background {
-        Background::Strip {
-            width,
-            niterations,
-            factor,
-        } => {
-            p.algorithm = BackgroundAlgorithm::Strip;
-            p.strip_width = width;
-            p.strip_iterations = niterations;
-            p.strip_threshold = factor;
-        }
-        Background::Snip { width } => {
-            p.algorithm = BackgroundAlgorithm::Snip;
-            p.snip_width = width;
-        }
-        _ => {}
+/// The dialog parameters that reproduce `background` under `config`.
+fn params_for_background(background: Background, config: &BackgroundConfig) -> BackgroundParams {
+    let mut anchors = [0u32; 4];
+    for (slot, a) in anchors
+        .iter_mut()
+        .zip(config.anchors.iter().flatten().copied())
+    {
+        *slot = a.round().max(0.0) as u32;
     }
-    p
+    BackgroundParams {
+        algorithm: if background == Background::Snip {
+            BackgroundAlgorithm::Snip
+        } else {
+            BackgroundAlgorithm::Strip
+        },
+        strip_width: config.strip_width,
+        strip_iterations: config.strip_iterations,
+        strip_threshold: config.strip_threshold_factor,
+        snip_width: config.snip_width,
+        smoothing: config.smoothing,
+        smoothing_width: config.smoothing_width,
+        anchors_enabled: config.anchors.is_some(),
+        anchors,
+    }
 }
 
 /// A constraint "code" the user picks in the parameter table, without its
@@ -597,6 +655,8 @@ pub struct FitWidget {
     /// populates it; the next fit then starts from these (possibly edited)
     /// values. Reset on data or model change.
     initial_params: Option<Vec<f64>>,
+    /// silx `bgtheories.CONFIG`: the settings the background theory runs with.
+    background_config: BackgroundConfig,
     /// Peak search settings of the multi-gaussian choice (silx `FitConfig`).
     peak_search: PeakSearchConfig,
     /// Constraint switches for the multi-gaussian estimate (silx `FitConfig`).
@@ -636,6 +696,7 @@ impl FitWidget {
             background_dialog: Default::default(),
             constraints: Vec::new(),
             initial_params: None,
+            background_config: BackgroundConfig::default(),
             peak_search: PeakSearchConfig::default(),
             fit_flags: FitConstraintFlags::default(),
             weight_flag: false,
@@ -690,9 +751,38 @@ impl FitWidget {
         self.peak_search
     }
 
+    /// The flags a fit runs with: [`Self::constraint_flags`] with the
+    /// estimation strip's smoothing/width/iterations/threshold taken from the
+    /// background settings — silx shares those `fitconfig` keys between the
+    /// theory estimators and the background theories.
+    fn estimator_flags(&self) -> FitConstraintFlags {
+        let bg = &self.background_config;
+        let mut flags = self.fit_flags;
+        flags.strip.smoothing = bg.smoothing;
+        flags.strip.smoothing_width = bg.smoothing_width;
+        flags.strip.width = bg.strip_width;
+        flags.strip.iterations = bg.strip_iterations;
+        flags.strip.threshold_factor = bg.strip_threshold_factor;
+        flags
+    }
+
     /// The multi-gaussian constraint switches (silx `FitConfig` constraints).
     pub fn constraint_flags(&self) -> FitConstraintFlags {
         self.fit_flags
+    }
+
+    /// The per-parameter constraint table of the selected single-peak model.
+    pub fn parameter_constraints(&self) -> &[Constraint] {
+        &self.constraints
+    }
+
+    /// Fill the per-parameter constraint table of the selected single-peak
+    /// model from the constraint switches, as silx's estimators return them
+    /// ([`PeakModel::estimate_constraints`]). Does nothing for other choices.
+    pub fn apply_constraint_flags_to_parameters(&mut self) {
+        if let Some(model) = self.selected_choice.peak_model() {
+            self.constraints = model.estimate_constraints(&self.fit_flags, &self.x_data);
+        }
     }
 
     /// Replace the multi-gaussian constraint switches.
@@ -727,6 +817,16 @@ impl FitWidget {
     /// reconstructed total curve.
     pub fn set_fit_background(&mut self, background: Background) {
         self.background = background;
+    }
+
+    /// The background settings (silx `bgtheories.CONFIG`).
+    pub fn background_config(&self) -> &BackgroundConfig {
+        &self.background_config
+    }
+
+    /// Replace the background settings used by the next fit.
+    pub fn set_background_config(&mut self, config: BackgroundConfig) {
+        self.background_config = config;
     }
 
     /// The per-parameter constraints applied to the current single-peak model
@@ -865,11 +965,11 @@ impl FitWidget {
         let result: Option<FitResult> = match self.selected_choice {
             FitModelChoice::Linear => {
                 self.iterative_result = None;
-                LinearFit.fit(&xs, &ys)
+                LinearFit.fit_weighted(&xs, &ys, sigma)
             }
             FitModelChoice::GaussianEstimate => {
                 self.iterative_result = None;
-                GaussianEstimateFit.fit(&xs, &ys)
+                GaussianEstimateFit.fit_weighted(&xs, &ys, sigma)
             }
             FitModelChoice::MultiGaussian => {
                 // Auto peak-search multi-Gaussian (silx `sum_gauss` theory):
@@ -889,16 +989,16 @@ impl FitWidget {
                         &ys,
                         search_fwhm,
                         sensitivity,
-                        &self.fit_flags,
+                        &self.estimator_flags(),
                         SolverOptions::weighted(sigma),
                     ),
                     bg => fit_multi_gaussian_with_background(
-                        bg,
+                        bg.with(&self.background_config),
                         &xs,
                         &ys,
                         search_fwhm,
                         sensitivity,
-                        &self.fit_flags,
+                        &self.estimator_flags(),
                         SolverOptions::weighted(sigma),
                     )
                     .map(|bp| {
@@ -977,7 +1077,7 @@ impl FitWidget {
                     // results table (silx background-then-peak workflow).
                     bg => match fit_peak_with_background(
                         peak_model,
-                        bg,
+                        bg.with(&self.background_config),
                         &xs,
                         &ys,
                         SolverOptions::weighted(sigma),
@@ -1040,7 +1140,15 @@ impl FitWidget {
         // range-restricted data, and the range may have been seeded from the
         // plot's visible window by `set_fit_target`).
         let (xs, ys) = self.ranged_data();
-        if let Some(result) = func.fit(&xs, &ys) {
+        let Ok(sigma) = self.ranged_sigma() else {
+            self.fit_result = None;
+            self.fit_points = None;
+            if let Some(handle) = self.fit_handle.take() {
+                self.plot.remove(handle);
+            }
+            return;
+        };
+        if let Some(result) = func.fit_weighted(&xs, &ys, sigma.as_deref()) {
             let (cx, cy) =
                 fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
             let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
@@ -1071,7 +1179,10 @@ impl FitWidget {
     pub fn open_background_dialog(&mut self) {
         let dialog = &mut self.background_dialog;
         let widget = dialog.widget_mut();
-        widget.set_parameters(params_for_background(self.background));
+        widget.set_parameters(params_for_background(
+            self.background,
+            &self.background_config,
+        ));
         widget.set_data(self.x_data.clone(), self.y_data.clone(), None);
         dialog.open();
     }
@@ -1085,7 +1196,7 @@ impl FitWidget {
     fn show_background_dialog(&mut self, ctx: &egui::Context) {
         use crate::widget::background_widget::BackgroundDialogResult;
         if let Some(BackgroundDialogResult::Accepted(p)) = self.background_dialog.show(ctx) {
-            self.background = background_from_params(p);
+            self.background = adopt_background_params(p, &mut self.background_config);
         }
     }
 
@@ -1134,6 +1245,23 @@ impl FitWidget {
                                 .speed(0.1)
                                 .prefix("Sensitivity "),
                         );
+                        let y = &mut self.fit_flags.yscaling;
+                        let mut auto = matches!(y, YScaling::Auto);
+                        if ui.checkbox(&mut auto, "Automatic Y scaling").changed() {
+                            *y = if auto {
+                                YScaling::Auto
+                            } else {
+                                YScaling::default()
+                            };
+                        }
+                        if let YScaling::Fixed(f) = y {
+                            ui.add(egui::DragValue::new(f).speed(0.1).prefix("Y scaling "));
+                        }
+                        ui.checkbox(
+                            &mut self.fit_flags.strip.enabled,
+                            "Subtract strip background before seeding",
+                        )
+                        .on_hover_text("Strip/smoothing widths are the Background settings below");
                     });
                     ui.collapsing("Constraints", |ui| {
                         let c = &mut self.fit_flags;
@@ -1145,6 +1273,7 @@ impl FitWidget {
                             ui.checkbox(&mut c.quoted_position, "Force position within data range");
                         });
                         ui.checkbox(&mut c.force_peak_presence, "Force peak presence");
+                        ui.checkbox(&mut c.quoted_eta, "Quote pseudo-Voigt eta to [0, 1]");
                     });
                 }
 
@@ -1160,10 +1289,8 @@ impl FitWidget {
                                 ui.selectable_value(&mut self.background, bg, label);
                             }
                         });
-                    let configurable = matches!(
-                        self.background,
-                        Background::Strip { .. } | Background::Snip { .. }
-                    );
+                    let configurable =
+                        matches!(self.background, Background::Strip | Background::Snip);
                     if ui
                         .add_enabled(configurable, egui::Button::new("Configure…"))
                         .clicked()
@@ -1171,6 +1298,13 @@ impl FitWidget {
                         self.open_background_dialog();
                     }
                 });
+
+                // silx `bgtheories.CONFIG` (`FitConfig` background group).
+                egui::CollapsingHeader::new("Background settings")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        show_background_config(ui, &mut self.background_config)
+                    });
 
                 // silx `FitConfig` WeightFlag: weight by sqrt(y) uncertainties.
                 ui.checkbox(&mut self.weight_flag, "Weighted fit (sqrt(y))");
@@ -1209,6 +1343,16 @@ impl FitWidget {
                     let names = peak_model.param_names();
                     self.ensure_constraints_len(names.len());
                     ui.collapsing("Parameters", |ui| {
+                        if ui
+                            .button("Constraints from switches")
+                            .on_hover_text(
+                                "Fill the table like silx's estimators: positive height/area \
+                                 and FWHM, centre within the data range, eta in [0, 1]",
+                            )
+                            .clicked()
+                        {
+                            self.apply_constraint_flags_to_parameters();
+                        }
                         egui::Grid::new("fit_params_input_grid")
                             .num_columns(3)
                             .show(ui, |ui| {
@@ -1596,37 +1740,47 @@ mod tests {
 
     #[test]
     fn background_dialog_params_map_to_the_strip_and_snip_theories() {
-        use crate::core::background::{BackgroundAlgorithm, BackgroundParams};
+        let mut config = BackgroundConfig::default();
         let strip = BackgroundParams {
             algorithm: BackgroundAlgorithm::Strip,
             strip_width: 4,
             strip_iterations: 7,
             strip_threshold: 1.0,
+            smoothing: true,
+            smoothing_width: 5,
+            anchors_enabled: true,
+            anchors: [3, 0, 8, 0],
             ..Default::default()
         };
         assert_eq!(
-            background_from_params(strip),
-            Background::Strip {
-                width: 4,
-                niterations: 7,
-                factor: 1.0
-            }
+            adopt_background_params(strip, &mut config),
+            Background::Strip
         );
+        assert_eq!(
+            (
+                config.strip_width,
+                config.strip_iterations,
+                config.smoothing_width
+            ),
+            (4, 7, 5)
+        );
+        assert!(config.smoothing);
+        assert_eq!(config.anchors, Some(vec![3.0, 8.0]));
         let snip = BackgroundParams {
             algorithm: BackgroundAlgorithm::Snip,
             snip_width: 9,
             ..Default::default()
         };
-        assert_eq!(background_from_params(snip), Background::Snip { width: 9 });
-        // The dialog opens on the current theory's parameters.
-        let seeded = params_for_background(Background::Snip { width: 9 });
+        assert_eq!(adopt_background_params(snip, &mut config), Background::Snip);
+        assert_eq!(config.snip_width, 9);
+        assert_eq!(config.anchors, None);
+        // The dialog opens on the current theory and configuration.
+        let seeded = params_for_background(Background::Snip, &config);
         assert_eq!(seeded.algorithm, BackgroundAlgorithm::Snip);
         assert_eq!(seeded.snip_width, 9);
-        let seeded = params_for_background(Background::Strip {
-            width: 4,
-            niterations: 7,
-            factor: 1.0,
-        });
+        config.strip_width = 4;
+        config.strip_iterations = 7;
+        let seeded = params_for_background(Background::Strip, &config);
         assert_eq!((seeded.strip_width, seeded.strip_iterations), (4, 7));
     }
 

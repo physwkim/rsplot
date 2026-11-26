@@ -144,3 +144,101 @@ fn weight_flag_weights_the_fit_like_silx() {
     let p = &fit.iterative_result().unwrap().fit.parameters;
     assert!((p[0] - 3.787920249184972).abs() <= 1e-5 * 3.79);
 }
+
+#[test]
+fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (xs, ys) = silx_reference_curve();
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&xs, &ys);
+    fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
+    fit.set_weight_flag(true);
+    fit.perform_fit_choice();
+    // silx FitManager "Gaussians" + "No Background", WeightFlag=True (ref14.py)
+    // also ends in this broad local minimum (seed 20.15 / 4.999 / 0.8145).
+    let silx = [7.144739088432272, 6.724667893403627, 10.772529126195169];
+    let r = fit.iterative_result().unwrap();
+    for (got, want) in r.fit.parameters.iter().zip(silx) {
+        assert!((got - want).abs() <= 1e-5 * want, "{got} vs silx {want}");
+    }
+    let rc = r.reduced_chisq().unwrap();
+    assert!((rc - 1.0473019540932293).abs() <= 1e-5 * 1.05, "chisq {rc}");
+}
+
+#[test]
+fn constraint_switches_fill_the_parameter_table_like_silx_estimate_pvoigt() {
+    use rsplot::Constraint::{Free, Positive, Quoted};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&[0.0, 5.0, 10.0], &[1.0, 3.0, 1.0]);
+    fit.set_selected_choice(rsplot::FitModelChoice::IterativePseudoVoigt);
+    fit.set_constraint_flags(rsplot::FitConstraintFlags {
+        quoted_eta: true,
+        quoted_position: true,
+        ..Default::default()
+    });
+    fit.apply_constraint_flags_to_parameters();
+    // silx estimate_pvoigt cons (ref17.py): Height, Center, FWHM, Eta, Background.
+    assert_eq!(
+        fit.parameter_constraints(),
+        [
+            Positive,
+            Quoted {
+                min: 0.0,
+                max: 10.0
+            },
+            Positive,
+            Quoted { min: 0.0, max: 1.0 },
+            Free
+        ]
+    );
+}
+
+#[test]
+fn fit_manager_estimator_runs_without_smoothing_like_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (xs, mut ys) = silx_reference_curve();
+    ys[10] = 0.0;
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&xs, &ys);
+    fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
+    fit.set_fit_background(rsplot::Background::Constant);
+    fit.perform_fit_choice();
+    // silx FitManager "Gaussians" + "Constant" on this curve: its estimator
+    // runs with the manager's SmoothingFlag=False (ref9.py).
+    let silx = [
+        4.98182573437383,
+        19.990647611014094,
+        5.005608838849851,
+        0.8018382059909899,
+    ];
+    let r = fit.iterative_result().unwrap();
+    for (got, want) in r.fit.parameters.iter().zip(silx) {
+        assert!((got - want).abs() <= 1e-5 * want, "{got} vs silx {want}");
+    }
+    let rc = r.reduced_chisq().unwrap();
+    assert!((rc - 1.507814834082093).abs() <= 1e-5 * 1.51, "chisq {rc}");
+}
+
+#[test]
+fn weight_flag_weights_the_linear_choice_like_silx_leastsq() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (xs, ys) = silx_reference_curve();
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&xs, &ys);
+    fit.set_selected_choice(rsplot::FitModelChoice::Linear);
+    fit.set_weight_flag(true);
+    fit.perform_fit_choice();
+    // silx `leastsq(lambda x, m, c: m * x + c, ..., sigma=sqrt(y))`.
+    let (m, c) = (0.4471723940803459, 3.3253431691506417);
+    let (xf, yf) = fit.fit_curve().unwrap();
+    for (x, y) in xf.iter().zip(yf) {
+        assert!(
+            (y - (m * x + c)).abs() <= 1e-5 * y.abs().max(1.0),
+            "{y} at {x}"
+        );
+    }
+}

@@ -1,5 +1,6 @@
 //! All integration tests, as one binary: one link instead of one per file.
 
+mod fit_root_exports;
 mod common {
     pub mod marker_cov;
 }

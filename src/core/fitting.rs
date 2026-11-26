@@ -25,7 +25,31 @@ pub trait FitFunction {
     fn name(&self) -> &str;
 
     /// Fit the function to the given data.
-    fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult>;
+    fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult> {
+        self.fit_weighted(x, y, None)
+    }
+
+    /// Fit with per-sample uncertainties `sigma` (silx `leastsq(sigma=)`: the
+    /// weights are `1/sigma²`, a zero sigma weighs as 1); `None` weighs every
+    /// sample as 1. `sigma` must have one entry per sample.
+    fn fit_weighted(&self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) -> Option<FitResult>;
+}
+
+/// The least-squares weights `1/sigma²` of silx `leastsq` (`sigma == 0` → 1),
+/// or `None` when `sigma` does not have `n` entries.
+fn leastsq_weights(sigma: Option<&[f64]>, n: usize) -> Option<Vec<f64>> {
+    match sigma {
+        None => Some(vec![1.0; n]),
+        Some(s) if s.len() == n => Some(
+            s.iter()
+                .map(|&v| {
+                    let w = 1.0 / (v + f64::from(u8::from(v == 0.0)));
+                    w * w
+                })
+                .collect(),
+        ),
+        Some(_) => None,
+    }
 }
 
 /// Simple linear fit: y = m*x + c
@@ -36,15 +60,18 @@ impl FitFunction for LinearFit {
         "Linear"
     }
 
-    fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult> {
+    fn fit_weighted(&self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) -> Option<FitResult> {
         if x.len() != y.len() || x.len() < 2 {
             return None;
         }
-        let n = x.len() as f64;
-        let sum_x: f64 = x.iter().sum();
-        let sum_y: f64 = y.iter().sum();
-        let sum_xy: f64 = x.iter().zip(y.iter()).map(|(&xi, &yi)| xi * yi).sum();
-        let sum_xx: f64 = x.iter().map(|&xi| xi * xi).sum();
+        // Weighted normal equations: the minimum silx's `leastsq` reaches for
+        // a linear model, in closed form.
+        let w = leastsq_weights(sigma, x.len())?;
+        let n: f64 = w.iter().sum();
+        let sum_x: f64 = x.iter().zip(&w).map(|(&xi, &wi)| wi * xi).sum();
+        let sum_y: f64 = y.iter().zip(&w).map(|(&yi, &wi)| wi * yi).sum();
+        let sum_xy: f64 = (0..x.len()).map(|i| w[i] * x[i] * y[i]).sum();
+        let sum_xx: f64 = x.iter().zip(&w).map(|(&xi, &wi)| wi * xi * xi).sum();
 
         let denominator = n * sum_xx - sum_x * sum_x;
         if denominator.abs() < 1e-12 {
@@ -73,8 +100,11 @@ impl FitFunction for GaussianEstimateFit {
         "Gaussian (Estimate)"
     }
 
-    fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult> {
+    fn fit_weighted(&self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) -> Option<FitResult> {
         if x.len() != y.len() || x.len() < 3 {
+            return None;
+        }
+        if sigma.is_some_and(|s| s.len() != x.len()) {
             return None;
         }
 
@@ -103,23 +133,42 @@ impl FitFunction for GaussianEstimateFit {
         }
 
         let fwhm = x[right_idx] - x[left_idx];
-        let sigma = if fwhm > 0.0 {
+        let sigma_est = if fwhm > 0.0 {
             fwhm / 2.355
         } else {
             (x.last().unwrap() - x.first().unwrap()) / 4.0
         };
 
-        let y_fit = x
-            .iter()
-            .map(|&xi| {
-                let z = (xi - mu) / sigma;
-                a * (-0.5 * z * z).exp() + bg
-            })
-            .collect();
+        let model = |xs: &[f64], p: &[f64]| -> Vec<f64> {
+            xs.iter()
+                .map(|&xi| {
+                    let z = (xi - p[1]) / p[2];
+                    p[0] * (-0.5 * z * z).exp() + p[3]
+                })
+                .collect()
+        };
+        let mut params = vec![a, mu, sigma_est, bg];
+        if sigma.is_some() {
+            // Weighted: the moment estimate seeds the weighted `leastsq`
+            // refinement silx's Gaussian fit performs (FitManager.runfit).
+            params = leastsq(
+                model,
+                x,
+                y,
+                &params,
+                sigma,
+                DEFAULT_MAX_ITER,
+                DEFAULT_DELTACHI,
+                true,
+            )
+            .ok()?
+            .parameters;
+        }
+        let y_fit = model(x, &params);
 
         Some(FitResult {
             y_fit,
-            parameters: vec![a, mu, sigma, bg],
+            parameters: params,
             param_names: vec![
                 "Amplitude (A)".to_string(),
                 "Center (mu)".to_string(),
@@ -1891,47 +1940,34 @@ pub fn hypermet_model(x: &[f64], params: &[f64]) -> Vec<f64> {
 // `estimate_pvoigt`.
 // ---------------------------------------------------------------------------
 
-/// Analytical single-peak seed: `(height, centroid, fwhm, background)`.
-///
-/// `background = min(y)`; `height = max(y) - background`; `centroid` is the
-/// `x` at the maximum; `fwhm` is the width between the outermost half-maximum
-/// crossings around the peak. Returns `None` if there are fewer than 3 points
-/// or lengths differ.
+/// Single-peak seed `(height, centroid, fwhm, background)` from silx's
+/// `estimate_height_position_fwhm` (fittheories.py:315-455) with the default
+/// config: [`estimate_multi_gaussian`] finds the peaks, and the largest one
+/// seeds the model. `background = min(y)` is silx's `Constant` background
+/// estimate (bgtheories.py:325). Returns `None` if there are fewer than 3
+/// points, the lengths differ, or no peak is found.
 pub fn estimate_height_position_fwhm(x: &[f64], y: &[f64]) -> Option<(f64, f64, f64, f64)> {
     if x.len() != y.len() || x.len() < 3 {
         return None;
     }
+    let flags = FitConstraintFlags::default();
+    let search_fwhm = crate::core::peaks::guess_fwhm(y);
+    let (seeds, _) = estimate_multi_gaussian(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, &flags)?;
+    let (height, centroid, fwhm) = largest_peak(&seeds)?;
     let bg = y.iter().copied().fold(f64::INFINITY, f64::min);
-    let mut max_y = f64::NEG_INFINITY;
-    let mut max_idx = 0;
-    for (i, &yi) in y.iter().enumerate() {
-        if yi > max_y {
-            max_y = yi;
-            max_idx = i;
+    Some((height, centroid, fwhm, bg))
+}
+
+/// The `(height, centroid, fwhm)` triple with the greatest height in a flat
+/// multi-peak parameter vector (first one on ties, silx `index_largest_peak`).
+fn largest_peak(seeds: &[f64]) -> Option<(f64, f64, f64)> {
+    let mut best: Option<&[f64; 3]> = None;
+    for peak in seeds.as_chunks::<3>().0 {
+        if best.is_none_or(|b| peak[0] > b[0]) {
+            best = Some(peak);
         }
     }
-    let height = max_y - bg;
-    let centroid = x[max_idx];
-    let half_max = bg + height / 2.0;
-    let mut left = max_idx;
-    while left > 0 && y[left] > half_max {
-        left -= 1;
-    }
-    let mut right = max_idx;
-    while right < y.len() - 1 && y[right] > half_max {
-        right += 1;
-    }
-    let fwhm = if right > left {
-        x[right] - x[left]
-    } else {
-        (x[x.len() - 1] - x[0]).abs() / 4.0
-    };
-    let fwhm = if fwhm > 0.0 {
-        fwhm
-    } else {
-        (x[x.len() - 1] - x[0]).abs() / 4.0
-    };
-    Some((height, centroid, fwhm, bg))
+    best.map(|p| (p[0], p[1], p[2]))
 }
 
 /// Seed for [`gaussian_model`]: `[height, centroid, fwhm, background]`.
@@ -2055,9 +2091,7 @@ fn convolve_valid(y: &[f64], kernel: &[f64]) -> Vec<f64> {
 ///   amplitude (its largest-peak loop writes `data_amplitude` back even when
 ///   a larger derivative peak is found).
 ///
-/// Multi-step search is out of scope: the single dominant edge is used,
-/// matching the peak estimators (Rust's [`estimate_height_position_fwhm`] is
-/// single-peak, so silx's largest-peak loop reduces to this one comparison).
+/// Every peak of the derivative is considered, as in silx's largest-peak loop.
 /// The appended `background = min(y)`.
 fn estimate_step(x: &[f64], y: &[f64], kernel: &[f64], use_deriv_height: bool) -> Option<Vec<f64>> {
     if x.len() != y.len() || x.len() < 3 {
@@ -2078,27 +2112,46 @@ fn estimate_step(x: &[f64], y: &[f64], kernel: &[f64], use_deriv_height: bool) -
             *v *= scale;
         }
     }
-    let (height, center, fwhm) = if y_deriv.len() >= 3 && x.len() > 2 * cutoff {
-        let x_slice = &x[cutoff..x.len() - cutoff];
-        match estimate_height_position_fwhm(x_slice, &y_deriv) {
-            Some((h, c, f, _b)) => {
-                // Step-up only: the fitted derivative-peak height wins when it
-                // exceeds the data amplitude (fittheories.py:1150-1157).
-                let height = if use_deriv_height && h > data_amplitude {
-                    h
-                } else {
-                    data_amplitude
-                };
-                (height, c, f)
-            }
-            None => {
-                let (c, f) = step_fallback(x);
-                (data_amplitude, c, f)
-            }
-        }
+    let deriv_peaks = if y_deriv.len() >= 3 && x.len() > 2 * cutoff {
+        let flags = FitConstraintFlags::default();
+        estimate_multi_gaussian(
+            &x[cutoff..x.len() - cutoff],
+            &y_deriv,
+            crate::core::peaks::guess_fwhm(&y_deriv),
+            DEFAULT_FIT_SENSITIVITY,
+            &flags,
+        )
+        .map(|(seeds, _)| seeds)
     } else {
-        let (c, f) = step_fallback(x);
-        (data_amplitude, c, f)
+        None
+    };
+    // silx's largest-peak loop: start from peak 0, then move to any later peak
+    // whose fitted height exceeds the current `largest[0]` — the data
+    // amplitude for stepdown (which writes it back), the previous winner's
+    // fitted height for stepup.
+    let (height, center, fwhm) = match deriv_peaks {
+        Some(seeds) => {
+            let peaks = seeds.as_chunks::<3>().0;
+            let mut largest = (data_amplitude, peaks[0][1], peaks[0][2]);
+            for p in peaks {
+                if p[0] > largest.0 {
+                    largest = (
+                        if use_deriv_height {
+                            p[0]
+                        } else {
+                            data_amplitude
+                        },
+                        p[1],
+                        p[2],
+                    );
+                }
+            }
+            largest
+        }
+        None => {
+            let (c, f) = step_fallback(x);
+            (data_amplitude, c, f)
+        }
     };
     Some(vec![height, center, fwhm, bg])
 }
@@ -2143,9 +2196,7 @@ pub fn estimate_atan_stepup(x: &[f64], y: &[f64]) -> Option<Vec<f64>> {
 ///
 /// Mirrors silx `estimate_slit`: seed the up- and down-edges to size the beam
 /// sharpness, then take the slit centre/width from the half-maximum crossings
-/// of the background-subtracted data. silx subtracts a *strip* background; that
-/// filter is a separate theory (not yet ported), so the baseline here is
-/// `min(y)` — the same simplification the peak estimators use.
+/// of the strip-background-subtracted data.
 ///
 /// `beamfwhm` seeds as silx's exact expression `0.5 * (largestup[2] +
 /// largestdown[1])` (fittheories.py:1076) — the up-step **FWHM** averaged
@@ -2162,7 +2213,10 @@ pub fn estimate_slit(x: &[f64], y: &[f64]) -> Option<Vec<f64>> {
     let edge_distance = (center_down - center_up).abs();
 
     let bg = y.iter().copied().fold(f64::INFINITY, f64::min);
-    let y_minus_bg: Vec<f64> = y.iter().map(|&yi| yi - bg).collect();
+    // silx subtracts the estimation strip background, `y - self.strip_bg(y)`
+    // (fittheories.py:1080); `bg` stays the Constant background seed.
+    let strip = crate::core::background::estimation_strip_bg(y, &Default::default());
+    let y_minus_bg: Vec<f64> = y.iter().zip(&strip).map(|(&yi, &b)| yi - b).collect();
     let height = y_minus_bg.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
     // Slit centre/width from the half-maximum crossings of (y - background).
@@ -2277,6 +2331,35 @@ impl PeakModel {
     /// polynomials, which absorb the baseline).
     pub fn has_trailing_background(self) -> bool {
         self.poly_degree().is_none()
+    }
+
+    /// The per-parameter constraints silx's estimators return for this model
+    /// under `flags` (fittheories.py:420-452 and the per-theory conversions):
+    /// height/area `Positive`, centre `Quoted` to the data's x range, every
+    /// FWHM `Positive`, eta `Quoted(0, 1)`; the background, tails and
+    /// polynomial coefficients stay `Free`. `NoConstraintsFlag` frees all but
+    /// eta, which silx quotes regardless.
+    pub fn estimate_constraints(self, flags: &FitConstraintFlags, x: &[f64]) -> Vec<Constraint> {
+        let xmin = x.iter().copied().fold(f64::INFINITY, f64::min);
+        let xmax = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let on = !flags.no_constraints;
+        self.param_names()
+            .iter()
+            .map(|name| match name.as_str() {
+                "Height" | "Area" if on && flags.positive_height_area => Constraint::Positive,
+                "Center" if on && flags.quoted_position && xmin <= xmax => Constraint::Quoted {
+                    min: xmin,
+                    max: xmax,
+                },
+                "FWHM" | "FWHM1" | "FWHM2" | "BeamFWHM" if on && flags.positive_fwhm => {
+                    Constraint::Positive
+                }
+                "Eta" | "Eta1" | "Eta2" if flags.quoted_eta => {
+                    Constraint::Quoted { min: 0.0, max: 1.0 }
+                }
+                _ => Constraint::Free,
+            })
+            .collect()
     }
 
     /// Display name for this model.
@@ -2580,8 +2663,13 @@ impl FitFunction for IterativeFit {
         self.model.name()
     }
 
+    /// Fits with the model's own [`IterativeFit::sigma`], if any.
     fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult> {
         self.fit_full(x, y).map(|r| r.fit)
+    }
+
+    fn fit_weighted(&self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) -> Option<FitResult> {
+        self.fit_full_weighted(x, y, sigma).map(|r| r.fit)
     }
 }
 
@@ -2667,7 +2755,7 @@ pub fn multi_gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
 
 /// Constraint switches of silx's fit configuration (`FitTheories.config`,
 /// fittheories.py:95-108) that shape the multi-peak Gaussian estimate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FitConstraintFlags {
     /// `NoConstraintsFlag`: every parameter is left free.
     pub no_constraints: bool,
@@ -2681,6 +2769,14 @@ pub struct FitConstraintFlags {
     pub quoted_position: bool,
     /// `ForcePeakPresence`: seed the global maximum when the search finds none.
     pub force_peak_presence: bool,
+    /// `QuotedEtaFlag`: pseudo-Voigt eta kept within `[0, 1]` (applies even
+    /// with `no_constraints`, fittheories.py:620).
+    pub quoted_eta: bool,
+    /// Strip background subtracted before seeding (`StripBackgroundFlag`,
+    /// `SmoothingFlag`, `StripWidth`, ...).
+    pub strip: crate::core::background::EstimationStrip,
+    /// `AutoScaling` / `Yscaling` applied to the array before the peak search.
+    pub yscaling: crate::core::peaks::YScaling,
 }
 
 impl Default for FitConstraintFlags {
@@ -2692,6 +2788,9 @@ impl Default for FitConstraintFlags {
             same_fwhm: false,
             quoted_position: false,
             force_peak_presence: true,
+            quoted_eta: false,
+            strip: Default::default(),
+            yscaling: Default::default(),
         }
     }
 }
@@ -2739,9 +2838,9 @@ pub fn estimate_multi_gaussian(
     // Default strip background (fittheories.py:332): seeds, the forced-peak
     // pick, and the quick refine are all baseline-corrected; the peak search
     // and the caller's final fit see raw `y`.
-    let bg = crate::core::background::estimation_strip_bg(y);
+    let bg = crate::core::background::estimation_strip_bg(y, &flags.strip);
 
-    let found = crate::core::peaks::padded_peak_search(y, search_fwhm, search_sens);
+    let found = crate::core::peaks::padded_peak_search(y, search_fwhm, search_sens, flags.yscaling);
     let peaks: Vec<usize> = if found.is_empty() {
         if !flags.force_peak_presence {
             return None;
@@ -3047,7 +3146,7 @@ struct PeakSeed {
 /// their filter settings and depend on the data only (silx `estimate_strip`,
 /// `estimate_snip`). `peak_eval` must be the background-free model.
 fn fit_over_background<F>(
-    background: crate::core::background::Background,
+    background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
     y: &[f64],
     peak: PeakSeed,
@@ -3067,7 +3166,7 @@ where
     }
     let bg_p0 = background.estimate_params(x, y);
     let nb = bg_p0.len();
-    let fixed = background.params_are_fixed();
+    let fixed = background.theory.params_are_fixed();
     // Strip / Snip depend only on `y` and their fixed settings: compute once.
     let frozen = fixed.then(|| background.eval_params(x, y, &bg_p0));
     let bg_curve = |p: &[f64]| match &frozen {
@@ -3091,7 +3190,7 @@ where
             .into_iter()
             .map(|c| shift_constraint_reference(c, nb)),
     );
-    let mut names = background.param_names();
+    let mut names = background.theory.param_names();
     names.extend(peak_names);
 
     let solver = leastsq_constrained(
@@ -3144,7 +3243,7 @@ where
 /// [`Background`]: crate::core::background::Background
 pub fn fit_peak_with_background(
     model: PeakModel,
-    background: crate::core::background::Background,
+    background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
     y: &[f64],
     opts: SolverOptions<'_>,
@@ -3153,8 +3252,8 @@ pub fn fit_peak_with_background(
     if x.is_empty() || x.len() != y.len() {
         return None;
     }
-    let drop_constant = background != Background::None && model.has_trailing_background();
-    let seed_bg = background.eval_params(x, y, &background.estimate_params(x, y));
+    let drop_constant = background.theory != Background::None && model.has_trailing_background();
+    let seed_bg = background.compute(x, y);
     let residual: Vec<f64> = y.iter().zip(&seed_bg).map(|(&yi, &bi)| yi - bi).collect();
     let mut p0 = model.estimate(x, &residual)?;
     let mut names = model.param_names();
@@ -3192,7 +3291,7 @@ pub fn fit_peak_with_background(
 ///
 /// [`Background`]: crate::core::background::Background
 pub fn fit_multi_gaussian_with_background(
-    background: crate::core::background::Background,
+    background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
     y: &[f64],
     search_fwhm: f64,
@@ -5057,9 +5156,14 @@ mod tests {
         assert_eq!(s.len(), 5);
         assert!((s[1] - 50.0).abs() < 2.0, "position seed {}", s[1]);
         // On a positive x domain the raw beamfwhm (>= 0.5 * centre_down) always
-        // exceeds edge_distance / 10, so the min clamp binds: 20 / 10 = 2
-        // (silx fittheories.py:1077).
-        assert!((s[3] - 2.0).abs() < 1e-9, "beamfwhm seed {}", s[3]);
+        // exceeds edge_distance / 10, so the min clamp binds: the derivative
+        // peaks sit at 40.557 / 59.443, giving 1.8886274408189245 in silx
+        // `estimate_slit` (ref16.py; fittheories.py:1077).
+        assert!(
+            (s[3] - 1.8886274408189245).abs() < 1e-6,
+            "beamfwhm seed {}",
+            s[3]
+        );
     }
 
     #[test]
@@ -5128,12 +5232,12 @@ mod tests {
 
     #[test]
     fn fit_peak_with_background_none_is_byte_identical_to_plain_fit() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let xs = grid(100);
         let ys = gaussian_model(&xs, &[100.0, 50.0, 8.0, 0.0]);
         let bgfit = fit_peak_with_background(
             PeakModel::Gaussian,
-            Background::None,
+            Background::None.with(&BackgroundConfig::default()),
             &xs,
             &ys,
             SolverOptions::default(),
@@ -5152,14 +5256,14 @@ mod tests {
 
     #[test]
     fn fit_peak_with_background_constant_offset_recovers_peak() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let xs = grid(100);
         // Gaussian sitting on a +25 constant pedestal (the gaussian model's
         // trailing parameter is its own constant background).
         let ys = gaussian_model(&xs, &[100.0, 50.0, 8.0, 25.0]);
         let bgfit = fit_peak_with_background(
             PeakModel::Gaussian,
-            Background::Constant,
+            Background::Constant.with(&BackgroundConfig::default()),
             &xs,
             &ys,
             SolverOptions::default(),
@@ -5187,7 +5291,7 @@ mod tests {
 
     #[test]
     fn fit_peak_with_background_linear_recovers_peak_on_slope() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let xs = grid(120);
         // Gaussian on a rising line y = 0.5*x + 10.
         let base = line(&xs, &[0.5, 10.0]);
@@ -5195,7 +5299,7 @@ mod tests {
         let ys: Vec<f64> = base.iter().zip(&peak).map(|(&b, &p)| b + p).collect();
         let bgfit = fit_peak_with_background(
             PeakModel::Gaussian,
-            Background::Linear,
+            Background::Linear.with(&BackgroundConfig::default()),
             &xs,
             &ys,
             SolverOptions::default(),
@@ -5258,17 +5362,313 @@ mod tests {
     }
 
     #[test]
+    fn weighted_linear_and_gaussian_estimate_match_silx_leastsq() {
+        // silx `leastsq(model, x, y, p0, sigma=...)` on the same data; the Gaussian
+        // runs from this estimator's own seed (ref6.py), since silx stops at
+        // deltachi from wherever it starts.
+        let (xs, ys) = silx_reference_data();
+        let sqrt_y: Vec<f64> = ys.iter().map(|y| y.sqrt()).collect();
+        let mut explicit: Vec<f64> = (0..xs.len())
+            .map(|i| 0.1 + 0.05 * i as f64 / xs.len() as f64 * 10.0)
+            .collect();
+        explicit[10] = 0.0;
+        let close = |got: &[f64], want: &[f64]| {
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() <= 1e-5 * w.abs().max(1.0), "{g} vs silx {w}");
+            }
+        };
+        let lin = |s: &[f64]| {
+            LinearFit
+                .fit_weighted(&xs, &ys, Some(s))
+                .unwrap()
+                .parameters
+        };
+        close(&lin(&sqrt_y), &[0.4471723940803459, 3.3253431691506417]);
+        close(&lin(&explicit), &[0.8060121302931904, 2.9031943725819422]);
+        let gau = |s: &[f64]| {
+            GaussianEstimateFit
+                .fit_weighted(&xs, &ys, Some(s))
+                .unwrap()
+                .parameters
+        };
+        close(
+            &gau(&sqrt_y),
+            &[
+                20.11474475690026,
+                5.0090684933534755,
+                0.3511744638019683,
+                4.647414162950466,
+            ],
+        );
+        close(
+            &gau(&explicit),
+            &[
+                20.791627249095995,
+                5.006569001632782,
+                0.37061991558872176,
+                3.804866697398955,
+            ],
+        );
+        // Unweighted results are unchanged by the weighted path.
+        assert_eq!(
+            LinearFit.fit(&xs, &ys).unwrap().parameters,
+            LinearFit.fit_weighted(&xs, &ys, None).unwrap().parameters
+        );
+        // A sigma of the wrong length is rejected.
+        assert!(LinearFit.fit_weighted(&xs, &ys, Some(&[1.0])).is_none());
+        assert!(
+            GaussianEstimateFit
+                .fit_weighted(&xs, &ys, Some(&[1.0]))
+                .is_none()
+        );
+    }
+
+    /// `ref15.py` curves: two Gaussians (8 @ 3, 15 @ 7) on a constant, and the
+    /// same noise on a two-step edge and a slit.
+    fn silx_two_peak_data() -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        let xs: Vec<f64> = (0..201).map(|i| 10.0 * i as f64 / 200.0).collect();
+        let noise = |i: usize| ((i * 7919) % 101) as f64 / 200.0 - 0.25;
+        let g = |x: f64, h: f64, c: f64, w: f64| h * (-0.5 * ((x - c) / w).powi(2)).exp();
+        let sig = |x: f64, c: f64, w: f64| 1.0 / (1.0 + (-(x - c) / w).exp());
+        let peaks = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| 2.0 + g(x, 8.0, 3.0, 0.4) + g(x, 15.0, 7.0, 0.6) + noise(i))
+            .collect();
+        let steps = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| 1.0 + 5.0 * sig(x, 3.0, 0.15) + 9.0 * sig(x, 7.0, 0.15) + 0.2 * noise(i))
+            .collect();
+        let slit = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                1.0 + 8.0 * sig(x, 3.0, 0.1) - 8.0 * sig(x, 7.0, 0.1) + 0.3 * x + 0.1 * noise(i)
+            })
+            .collect();
+        (xs, peaks, steps, slit)
+    }
+
+    fn assert_close(got: &[f64], want: &[f64]) {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g - w).abs() <= 1e-6 * w.abs().max(1.0),
+                "{got:?} vs silx {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_peak_estimators_seed_the_largest_silx_peak() {
+        // silx FitTheories.estimate_* (ref15.py): the peak estimators return
+        // one triple per found peak; the single-peak models take the largest
+        // (height 15.07 @ 6.999), with `min(y)` as the Constant background.
+        let (xs, ys, _, _) = silx_two_peak_data();
+        let bg = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let (h, c, f) = (15.066349056063551, 6.9992154871985255, 1.43084860303766);
+        let got = estimate_height_position_fwhm(&xs, &ys).unwrap();
+        assert_close(&[got.0, got.1, got.2, got.3], &[h, c, f, bg]);
+        assert_close(
+            &estimate_gaussian_area(&xs, &ys).unwrap(),
+            &[22.947422875943293, c, f, bg],
+        );
+        assert_close(
+            &estimate_lorentzian_area(&xs, &ys).unwrap(),
+            &[33.86270021047822, c, f, bg],
+        );
+        assert_close(
+            &estimate_pseudo_voigt_area(&xs, &ys).unwrap(),
+            &[28.405061543210756, c, f, 0.5, bg],
+        );
+        assert_close(
+            &estimate_split_pseudo_voigt2(&xs, &ys).unwrap(),
+            &[h, c, f, f, 0.5, 0.5, bg],
+        );
+    }
+
+    #[test]
+    fn step_and_slit_estimators_match_silx() {
+        // silx FitTheories.estimate_stepup / estimate_stepdown / estimate_slit
+        // (ref15.py) on a two-step edge (heights 5 @ 3 and 9 @ 7) and slits.
+        let (xs, peaks, steps, slit) = silx_two_peak_data();
+        let bg = |y: &[f64]| y.iter().copied().fold(f64::INFINITY, f64::min);
+        let up = estimate_stepup(&xs, &steps).unwrap();
+        assert_close(
+            &up,
+            &[
+                14.716404842779676,
+                7.00101354123821,
+                0.5855918384286409,
+                bg(&steps),
+            ],
+        );
+        let down_y: Vec<f64> = steps.iter().map(|v| 20.0 - v).collect();
+        let down = estimate_stepdown(&xs, &down_y).unwrap();
+        assert_close(
+            &down,
+            &[
+                14.097999939269064,
+                7.001013541238781,
+                0.5855918383413693,
+                bg(&down_y),
+            ],
+        );
+        let s = estimate_slit(&xs, &peaks).unwrap();
+        assert_close(
+            &s,
+            &[
+                15.329880062797644,
+                5.300000000000001,
+                4.8,
+                0.15233706787270807,
+                bg(&peaks),
+            ],
+        );
+        let s = estimate_slit(&xs, &slit).unwrap();
+        assert_close(
+            &s,
+            &[
+                8.03116964385776,
+                5.025,
+                3.9499999999999997,
+                0.39252878108017414,
+                bg(&slit),
+            ],
+        );
+    }
+
+    #[test]
+    fn peak_model_constraints_match_silx_estimate_cons() {
+        // silx estimate_* constraint arrays (ref17.py): code 1 Positive,
+        // 2 Quoted, 0 Free; eta is quoted even under NoConstraintsFlag.
+        use Constraint::{Free, Positive, Quoted};
+        let xs = [0.0, 10.0];
+        let q = |min, max| Quoted { min, max };
+        let dflt = FitConstraintFlags::default();
+        assert_eq!(
+            PeakModel::PseudoVoigt.estimate_constraints(&dflt, &xs),
+            [Positive, Free, Positive, Free, Free]
+        );
+        let eta_pos = FitConstraintFlags {
+            quoted_eta: true,
+            quoted_position: true,
+            ..dflt
+        };
+        assert_eq!(
+            PeakModel::PseudoVoigt.estimate_constraints(&eta_pos, &xs),
+            [Positive, q(0.0, 10.0), Positive, q(0.0, 1.0), Free]
+        );
+        let none = FitConstraintFlags {
+            quoted_eta: true,
+            no_constraints: true,
+            ..dflt
+        };
+        assert_eq!(
+            PeakModel::PseudoVoigt.estimate_constraints(&none, &xs),
+            [Free, Free, Free, q(0.0, 1.0), Free]
+        );
+        let no_height = FitConstraintFlags {
+            quoted_eta: true,
+            positive_height_area: false,
+            ..dflt
+        };
+        assert_eq!(
+            PeakModel::SplitPseudoVoigt2.estimate_constraints(&no_height, &xs),
+            [
+                Free,
+                Free,
+                Positive,
+                Positive,
+                q(0.0, 1.0),
+                q(0.0, 1.0),
+                Free
+            ]
+        );
+        let no_fwhm = FitConstraintFlags {
+            positive_fwhm: false,
+            ..dflt
+        };
+        assert_eq!(
+            PeakModel::SplitGaussian.estimate_constraints(&no_fwhm, &xs),
+            [Positive, Free, Free, Free, Free]
+        );
+        assert_eq!(
+            PeakModel::StepUp.estimate_constraints(&eta_pos, &xs),
+            [Positive, q(0.0, 10.0), Positive, Free]
+        );
+        assert_eq!(
+            PeakModel::Slit.estimate_constraints(&eta_pos, &xs),
+            [Positive, q(0.0, 10.0), Positive, Positive, Free]
+        );
+    }
+
+    #[test]
+    fn estimate_strip_config_matches_silx_estimate() {
+        use crate::core::background::EstimationStrip;
+        // silx FitTheories.estimate_height_position_fwhm (ref11.py) on the
+        // reference curve with y[10] = 0. FitManager pushes SmoothingFlag=False
+        // into the estimator, hence the first case.
+        let (xs, mut ys) = silx_reference_data();
+        ys[10] = 0.0;
+        let seed = |strip: EstimationStrip| {
+            let flags = FitConstraintFlags {
+                strip,
+                ..Default::default()
+            };
+            let fwhm = crate::core::peaks::guess_fwhm(&ys);
+            estimate_multi_gaussian(&xs, &ys, fwhm, DEFAULT_FIT_SENSITIVITY, &flags)
+                .unwrap()
+                .0
+        };
+        let check = |got: Vec<f64>, want: [f64; 3]| {
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g - w).abs() <= 1e-6 * w.abs().max(1.0),
+                    "{got:?} vs {want:?}"
+                );
+            }
+        };
+        let base = EstimationStrip::default();
+        check(
+            seed(EstimationStrip {
+                smoothing: false,
+                ..base
+            }),
+            [20.60318658749619, 4.996105391651199, 0.8575372347448054],
+        );
+        check(
+            seed(EstimationStrip {
+                enabled: false,
+                ..base
+            }),
+            [22.560290925000217, 5.011127822888073, 1.2130210945658468],
+        );
+        check(
+            seed(EstimationStrip {
+                smoothing: false,
+                width: 5,
+                iterations: 100,
+                threshold_factor: 0.5,
+                ..base
+            }),
+            [17.789705469176884, 4.998393384825537, 0.6816550729149944],
+        );
+    }
+
+    #[test]
     fn weighted_multi_gaussian_matches_silx_weight_flag() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         // silx FitManager, theory "Gaussians", WeightFlag=True (sigma = sqrt(y)),
         // and an explicit `sigmay` (ref2.py).
         let (xs, ys) = silx_reference_data();
         let flags = FitConstraintFlags::default();
         let fwhm = crate::core::peaks::guess_fwhm(&ys);
         let sqrt_y: Vec<f64> = ys.iter().map(|y| y.sqrt()).collect();
-        let run = |bg, sigma: &[f64]| {
+        let run = |bg: Background, sigma: &[f64]| {
             fit_multi_gaussian_with_background(
-                bg,
+                bg.with(&BackgroundConfig::default()),
                 &xs,
                 &ys,
                 fwhm,
@@ -5351,13 +5751,13 @@ mod tests {
 
     #[test]
     fn multi_gaussian_refines_background_coefficients_like_silx() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         // Values from silx FitManager, theory "Gaussians" (ref1.py).
         let (xs, ys) = silx_reference_data();
         let flags = FitConstraintFlags::default();
-        let run = |bg| {
+        let run = |bg: Background| {
             fit_multi_gaussian_with_background(
-                bg,
+                bg.with(&BackgroundConfig::default()),
                 &xs,
                 &ys,
                 crate::core::peaks::guess_fwhm(&ys),
@@ -5402,7 +5802,7 @@ mod tests {
         );
         // Strip / Snip keep their filter settings as FIXED parameters.
         assert_matches_silx(
-            &run(Background::strip()),
+            &run(Background::Strip),
             &[
                 2.0,
                 5000.0,
@@ -5413,7 +5813,7 @@ mod tests {
             0.06629724835734278,
         );
         assert_matches_silx(
-            &run(Background::snip()),
+            &run(Background::Snip),
             &[
                 16.0,
                 19.839528696003033,
@@ -5426,11 +5826,11 @@ mod tests {
 
     #[test]
     fn single_peak_model_over_linear_background_matches_silx_gaussians() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let (xs, ys) = silx_reference_data();
         let fit = fit_peak_with_background(
             PeakModel::Gaussian,
-            Background::Linear,
+            Background::Linear.with(&BackgroundConfig::default()),
             &xs,
             &ys,
             SolverOptions::default(),
@@ -5455,14 +5855,14 @@ mod tests {
 
     #[test]
     fn fit_peak_with_background_rejects_bad_input() {
-        use crate::core::background::Background;
+        use crate::core::background::{Background, BackgroundConfig};
         let xs = grid(10);
         let ys = constant(&xs, &[1.0]);
         // Length mismatch.
         assert!(
             fit_peak_with_background(
                 PeakModel::Gaussian,
-                Background::None,
+                Background::None.with(&BackgroundConfig::default()),
                 &xs,
                 &ys[..5],
                 SolverOptions::default()
@@ -5473,7 +5873,7 @@ mod tests {
         assert!(
             fit_peak_with_background(
                 PeakModel::Gaussian,
-                Background::None,
+                Background::None.with(&BackgroundConfig::default()),
                 &[],
                 &[],
                 SolverOptions::default()

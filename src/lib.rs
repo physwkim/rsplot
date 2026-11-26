@@ -26,9 +26,10 @@ pub use crate::core::backend::{
     ShapeSpec, TriangleSpec,
 };
 pub use crate::core::background::{
-    Background, BackgroundAlgorithm, BackgroundCurves, BackgroundParams, DEFAULT_SNIP_WIDTH,
-    DEFAULT_STRIP_ITERATIONS, DEFAULT_STRIP_THRESHOLD_FACTOR, DEFAULT_STRIP_WIDTH,
-    compute_backgrounds, poly_eval, polyfit, snip_background, strip_background,
+    Background, BackgroundAlgorithm, BackgroundConfig, BackgroundCurves, BackgroundParams,
+    DEFAULT_SNIP_WIDTH, DEFAULT_STRIP_ITERATIONS, DEFAULT_STRIP_THRESHOLD_FACTOR,
+    DEFAULT_STRIP_WIDTH, EstimationStrip, compute_backgrounds, poly_eval, polyfit, snip_background,
+    strip_background,
 };
 pub use crate::core::calibration::{
     ArrayCalibration, Calibration, CalibrationError, FunctionCalibration,
@@ -49,21 +50,22 @@ pub use crate::core::dtime_ticks::{
 pub use crate::core::fitting::{
     BackgroundPeakFit, Constraint, DEFAULT_DELTACHI, DEFAULT_FIT_SENSITIVITY, DEFAULT_MAX_ITER,
     FitConstraintFlags, FitError, FitFunction, FitResult, GaussianEstimateFit, IterativeFit,
-    IterativeFitResult, LOG2, LeastSqResult, LinearFit, PeakModel, atan_stepup_model,
-    estimate_atan_stepup, estimate_gaussian, estimate_gaussian_area, estimate_height_position_fwhm,
-    estimate_lorentzian, estimate_multi_gaussian, estimate_pseudo_voigt, estimate_slit,
-    estimate_stepdown, estimate_stepup, fit_in_range, fit_multi_gaussian, fit_multi_gaussian_full,
-    fit_peak_constrained, fit_peak_from, fit_peak_with_background, fwhm_to_sigma_factor,
-    gaussian_area_model, gaussian_model, invert_matrix, leastsq, leastsq_constrained,
-    lorentzian_model, multi_gaussian_model, pseudo_voigt_model, slit_model, stepdown_model,
-    stepup_model,
+    IterativeFitResult, LOG2, LeastSqResult, LinearFit, PeakModel, SolverOptions,
+    atan_stepup_model, estimate_atan_stepup, estimate_gaussian, estimate_gaussian_area,
+    estimate_height_position_fwhm, estimate_lorentzian, estimate_multi_gaussian,
+    estimate_pseudo_voigt, estimate_slit, estimate_stepdown, estimate_stepup, fit_in_range,
+    fit_multi_gaussian, fit_multi_gaussian_full, fit_peak_constrained, fit_peak_from,
+    fit_peak_with_background, fwhm_to_sigma_factor, gaussian_area_model, gaussian_model,
+    invert_matrix, leastsq, leastsq_constrained, lorentzian_model, multi_gaussian_model,
+    pseudo_voigt_model, slit_model, stepdown_model, stepup_model,
 };
 pub use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
 pub use crate::core::marker::{
     DEFAULT_MARKER_SIZE, Marker, MarkerConstraint, MarkerKind, TextAnchor, apply_constraint,
 };
 pub use crate::core::peaks::{
-    DEFAULT_PEAK_SENSITIVITY, Peak, guess_fwhm, padded_peak_search, peak_search, peak_search_range,
+    DEFAULT_PEAK_SENSITIVITY, Peak, YScaling, guess_fwhm, guess_yscaling, padded_peak_search,
+    peak_search, peak_search_range,
 };
 pub use crate::core::plot::{
     AxisConstraints, DataMargins, DataRange, DirtyState, ExtraAxis, GraphCursor, GraphGrid, Plot,

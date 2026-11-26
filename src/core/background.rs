@@ -154,22 +154,56 @@ pub fn savitsky_golay(y: &[f64], npoints: usize) -> Vec<f64> {
     output
 }
 
-/// The estimation-time strip background with silx defaults
-/// (`FitTheories.strip_bg`, fittheories.py:236-251):
-/// `strip(savitsky_golay(y, SmoothingWidth), w=StripWidth,
-/// niterations=StripIterations, factor=StripThresholdFactor)`, no anchors.
-/// `DEFAULT_CONFIG` has `StripBackgroundFlag: True` and `SmoothingFlag: True`
-/// (fittheories.py:142-147), so every silx theory estimation subtracts this
-/// background before seeding peak heights.
-pub fn estimation_strip_bg(y: &[f64]) -> Vec<f64> {
-    let smoothed = savitsky_golay(y, DEFAULT_SMOOTHING_WIDTH);
-    strip_background(
-        &smoothed,
-        DEFAULT_STRIP_WIDTH,
-        DEFAULT_STRIP_ITERATIONS,
-        DEFAULT_STRIP_THRESHOLD_FACTOR,
-        &[],
-    )
+/// Strip-background settings of a theory estimation (silx
+/// `FitTheories.strip_bg`, fittheories.py:236-251): `StripBackgroundFlag`,
+/// `SmoothingFlag`/`SmoothingWidth`, `StripWidth`, `StripIterations`,
+/// `StripThresholdFactor`. `Default` is silx `fittheories.DEFAULT_CONFIG`
+/// (smoothing on); a `FitManager` pushes its own `SmoothingFlag = False`
+/// into it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EstimationStrip {
+    /// `StripBackgroundFlag`: subtract a strip background before seeding.
+    pub enabled: bool,
+    /// `SmoothingFlag`: Savitzky-Golay smoothing before the strip.
+    pub smoothing: bool,
+    /// `SmoothingWidth`.
+    pub smoothing_width: usize,
+    /// `StripWidth`.
+    pub width: usize,
+    /// `StripIterations`.
+    pub iterations: usize,
+    /// `StripThresholdFactor`.
+    pub threshold_factor: f64,
+}
+
+impl Default for EstimationStrip {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            smoothing: true,
+            smoothing_width: DEFAULT_SMOOTHING_WIDTH,
+            width: DEFAULT_STRIP_WIDTH,
+            iterations: DEFAULT_STRIP_ITERATIONS,
+            threshold_factor: DEFAULT_STRIP_THRESHOLD_FACTOR,
+        }
+    }
+}
+
+/// The estimation-time strip background (`FitTheories.strip_bg`):
+/// `strip(savitsky_golay(y, SmoothingWidth), w, niterations, factor)` with no
+/// anchors, or zeros when `StripBackgroundFlag` is off.
+pub fn estimation_strip_bg(y: &[f64], cfg: &EstimationStrip) -> Vec<f64> {
+    if !cfg.enabled {
+        return vec![0.0; y.len()];
+    }
+    let smoothed;
+    let y = if cfg.smoothing {
+        smoothed = savitsky_golay(y, cfg.smoothing_width);
+        &smoothed[..]
+    } else {
+        y
+    };
+    strip_background(y, cfg.width, cfg.iterations, cfg.threshold_factor, &[])
 }
 
 /// The SNIP background filter in 1D (silx `filters.snip1d`, C `snip1d.c`).
@@ -199,35 +233,44 @@ pub fn snip_background(y: &[f64], snip_width: usize) -> Vec<f64> {
     data
 }
 
-/// The SNIP background *theory* (silx `bgtheories.estimate_snip`), as distinct
+/// The SNIP background *theory* (silx `bgtheories.snip_bg`), as distinct
 /// from the raw [`snip_background`] filter above.
 ///
-/// silx's Snip theory does not run [`snip_background`] over the whole array; with
-/// its default config (`SmoothingFlag=False`, `AnchorsFlag=False`,
-/// `bgtheories.py:78-80`) it uses implicit anchors `[0, len-1]` and snips each
-/// inter-anchor segment independently (`bgtheories.py:229-243`):
-/// `background[0:n-1] = snip1d(y[0:n-1], w)` for the body and
-/// `background[n-1:] = snip1d(y[n-1:], w)` — a length-1 identity — for the tail.
-/// Because [`snip_background`]'s descending-`p` passes never touch the first or
-/// last sample of *their* sub-array, index `n-2` (the last sample of the body
-/// segment) stays raw just like index `n-1` (the identity tail). So a peak
-/// abutting the right edge is absorbed into the background exactly as in silx,
-/// whereas a single snip over the whole array would strip `n-2`.
+/// silx's Snip theory does not run [`snip_background`] over the whole array: it
+/// snips each inter-anchor segment independently (`bgtheories.py:229-243`).
+/// `anchors` are sample indices in silx's order; with none, the implicit
+/// anchors are `[0, len-1]`, so `background[0:n-1] = snip1d(y[0:n-1], w)` for
+/// the body and `background[n-1:] = snip1d(y[n-1:], w)` — a length-1 identity —
+/// for the tail. Because [`snip_background`]'s descending-`p` passes never touch
+/// the first or last sample of *their* sub-array, index `n-2` (the last sample
+/// of the body segment) stays raw just like index `n-1`. So a peak abutting the
+/// right edge is absorbed into the background exactly as in silx, whereas a
+/// single snip over the whole array would strip `n-2`.
 ///
-/// `SmoothingFlag` is `False` by default, so no Savitzky-Golay pre-smoothing is
-/// applied here; rsplot exposes no anchor list, so the implicit `[0, len-1]`
-/// split is the only case.
-pub fn snip_background_theory(y: &[f64], snip_width: usize) -> Vec<f64> {
+/// Smoothing, when configured, is applied by the caller before this filter.
+pub fn snip_background_theory(y: &[f64], snip_width: usize, anchors: &[usize]) -> Vec<f64> {
     let n = y.len();
-    let mut bg = y.to_vec();
-    if n < 2 {
-        // A length-0/1 array is entirely the identity tail (`snip1d` of ≤1
-        // sample returns it unchanged).
+    let mut bg = vec![0.0; n];
+    if n == 0 {
         return bg;
     }
-    // Body segment y[0:n-1]; the length-1 tail y[n-1:] is left at its raw value.
-    let body = snip_background(&y[0..n - 1], snip_width);
-    bg[0..n - 1].copy_from_slice(&body);
+    let default = [0, n - 1];
+    let anchors = if anchors.is_empty() {
+        &default
+    } else {
+        anchors
+    };
+    let mut previous = 0;
+    for &anchor in anchors {
+        if anchor > previous && anchor < n {
+            bg[previous..anchor]
+                .copy_from_slice(&snip_background(&y[previous..anchor], snip_width));
+            previous = anchor;
+        }
+    }
+    if previous < n {
+        bg[previous..].copy_from_slice(&snip_background(&y[previous..], snip_width));
+    }
     bg
 }
 
@@ -402,6 +445,10 @@ pub fn compute_backgrounds(x: &[f64], y: &[f64], p: &BackgroundParams) -> Backgr
 }
 
 /// A selectable background theory (silx `bgtheories.THEORY`).
+///
+/// The filter settings (strip width, iterations, ...) are not part of the
+/// theory: as in silx they live in the [`BackgroundConfig`] the theory is
+/// evaluated with (see [`BackgroundSetup`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Background {
     /// No background (silx "No Background"): zero everywhere.
@@ -412,44 +459,109 @@ pub enum Background {
     /// strip background of the data.
     Linear,
     /// Strip filter background (silx "Strip"): see [`strip_background`].
-    Strip {
-        /// Operator half-distance in samples.
-        width: usize,
-        /// Number of stripping iterations.
-        niterations: usize,
-        /// Threshold scaling factor.
-        factor: f64,
-    },
+    Strip,
     /// SNIP filter background (silx "Snip" theory): see
-    /// [`snip_background_theory`] (the default-anchor segment split, not the raw
+    /// [`snip_background_theory`] (the anchor segment split, not the raw
     /// [`snip_background`] filter).
-    Snip {
-        /// Snip operator width in samples.
-        width: usize,
-    },
+    Snip,
     /// Polynomial background (silx "Internal" poly theories): a least-squares
-    /// polynomial of `degree` fitted to the strip background of the data
-    /// (silx `EstimatePolyOnStrip = True`).
+    /// polynomial of `degree`, fitted to the strip background of the data when
+    /// [`BackgroundConfig::estimate_poly_on_strip`] is set.
     Polynomial {
         /// Polynomial degree (silx ships 2–5).
         degree: usize,
     },
 }
 
-impl Background {
-    /// A strip background with silx's default parameters.
-    pub fn strip() -> Self {
-        Background::Strip {
-            width: DEFAULT_STRIP_WIDTH,
-            niterations: DEFAULT_STRIP_ITERATIONS,
-            factor: DEFAULT_STRIP_THRESHOLD_FACTOR,
+/// silx `bgtheories.CONFIG`: the settings every background theory is
+/// estimated and evaluated with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackgroundConfig {
+    /// `SmoothingFlag`: Savitzky-Golay smooth the data before Strip / Snip.
+    pub smoothing: bool,
+    /// `SmoothingWidth`: Savitzky-Golay operator size, in samples.
+    pub smoothing_width: usize,
+    /// `AnchorsFlag` + `AnchorsList`: x positions whose channels the Strip /
+    /// Snip filters leave alone; `None` is `AnchorsFlag = False`.
+    pub anchors: Option<Vec<f64>>,
+    /// `StripWidth`.
+    pub strip_width: usize,
+    /// `StripIterations`.
+    pub strip_iterations: usize,
+    /// `StripThresholdFactor`.
+    pub strip_threshold_factor: f64,
+    /// `SnipWidth`.
+    pub snip_width: usize,
+    /// `EstimatePolyOnStrip`: fit polynomials to the strip background rather
+    /// than to the raw data.
+    pub estimate_poly_on_strip: bool,
+}
+
+impl Default for BackgroundConfig {
+    fn default() -> Self {
+        Self {
+            smoothing: false,
+            smoothing_width: DEFAULT_SMOOTHING_WIDTH,
+            anchors: None,
+            strip_width: DEFAULT_STRIP_WIDTH,
+            strip_iterations: DEFAULT_STRIP_ITERATIONS,
+            strip_threshold_factor: DEFAULT_STRIP_THRESHOLD_FACTOR,
+            snip_width: DEFAULT_SNIP_WIDTH,
+            estimate_poly_on_strip: true,
         }
     }
+}
 
-    /// A SNIP background with silx's default width.
-    pub fn snip() -> Self {
-        Background::Snip {
-            width: DEFAULT_SNIP_WIDTH,
+impl BackgroundConfig {
+    /// silx `_convert_anchors_to_indices`: the first index with `x >= anchor`
+    /// for each anchor above `x[0]`; empty when there is no usable anchor.
+    fn anchor_indices(&self, x: &[f64]) -> Vec<usize> {
+        let (Some(anchors), Some(&first)) = (&self.anchors, x.first()) else {
+            return Vec::new();
+        };
+        anchors
+            .iter()
+            .filter(|&&a| a > first)
+            .filter_map(|&a| x.iter().position(|&v| v >= a))
+            .collect()
+    }
+
+    /// silx `bgtheories.strip_bg`: optionally smoothed, anchored strip filter.
+    fn strip(&self, x: &[f64], y: &[f64], width: usize, niterations: usize) -> Vec<f64> {
+        let y = self.smoothed(y);
+        strip_background(
+            &y,
+            width,
+            niterations,
+            self.strip_threshold_factor,
+            &self.anchor_indices(x),
+        )
+    }
+
+    fn smoothed(&self, y: &[f64]) -> Vec<f64> {
+        if self.smoothing {
+            savitsky_golay(y, self.smoothing_width)
+        } else {
+            y.to_vec()
+        }
+    }
+}
+
+/// A [`Background`] theory together with the [`BackgroundConfig`] it runs with.
+#[derive(Debug, Clone, Copy)]
+pub struct BackgroundSetup<'a> {
+    /// The theory.
+    pub theory: Background,
+    /// The settings it is estimated and evaluated with.
+    pub config: &'a BackgroundConfig,
+}
+
+impl Background {
+    /// Pair the theory with `config`.
+    pub fn with(self, config: &BackgroundConfig) -> BackgroundSetup<'_> {
+        BackgroundSetup {
+            theory: self,
+            config,
         }
     }
 
@@ -459,33 +571,9 @@ impl Background {
             Background::None => "No Background",
             Background::Constant => "Constant",
             Background::Linear => "Linear",
-            Background::Strip { .. } => "Strip",
-            Background::Snip { .. } => "Snip",
+            Background::Strip => "Strip",
+            Background::Snip => "Snip",
             Background::Polynomial { .. } => "Polynomial",
-        }
-    }
-
-    /// Compute the background curve sampled at `x` for the data `y`.
-    ///
-    /// `x` is used only by the `Linear` / `Polynomial` theories (which fit a
-    /// curve in `x`); the strip/snip/constant theories ignore it. Falls back to
-    /// zeros when a polynomial fit is not solvable (e.g. mismatched lengths).
-    pub fn compute(self, x: &[f64], y: &[f64]) -> Vec<f64> {
-        let n = y.len();
-        match self {
-            Background::None => vec![0.0; n],
-            Background::Constant => {
-                let c = y.iter().copied().fold(f64::INFINITY, f64::min);
-                vec![if c.is_finite() { c } else { 0.0 }; n]
-            }
-            Background::Linear => self.poly_on_strip(x, y, 1),
-            Background::Strip {
-                width,
-                niterations,
-                factor,
-            } => strip_background(y, width, niterations, factor, &[]),
-            Background::Snip { width } => snip_background_theory(y, width),
-            Background::Polynomial { degree } => self.poly_on_strip(x, y, degree),
         }
     }
 
@@ -496,8 +584,8 @@ impl Background {
             Background::None => vec![],
             Background::Constant => vec!["Constant"],
             Background::Linear => vec!["Constant", "Slope"],
-            Background::Strip { .. } => vec!["StripWidth", "StripIterations"],
-            Background::Snip { .. } => vec!["SnipWidth"],
+            Background::Strip => vec!["StripWidth", "StripIterations"],
+            Background::Snip => vec!["SnipWidth"],
             Background::Polynomial { degree } => {
                 return (0..=degree)
                     .map(|i| ((b'a' + i as u8) as char).to_string())
@@ -510,26 +598,35 @@ impl Background {
     /// Strip and Snip parameters are filter settings, held FIXED by silx's
     /// estimators (`estimate_strip` / `estimate_snip`); the others are fitted.
     pub fn params_are_fixed(self) -> bool {
-        matches!(self, Background::Strip { .. } | Background::Snip { .. })
+        matches!(self, Background::Strip | Background::Snip)
+    }
+}
+
+impl BackgroundSetup<'_> {
+    /// Compute the background curve sampled at `x` for the data `y`: the
+    /// theory evaluated at its own estimate.
+    ///
+    /// `x` is used by the `Linear` / `Polynomial` theories (which fit a curve
+    /// in `x`) and to place the anchors; Constant ignores it. Falls back to
+    /// zeros when a polynomial fit is not solvable (e.g. mismatched lengths).
+    pub fn compute(&self, x: &[f64], y: &[f64]) -> Vec<f64> {
+        self.eval_params(x, y, &self.estimate_params(x, y))
     }
 
     /// silx background `estimate`: the initial parameter vector for the data.
     ///
     /// `Constant` is `min(y)`; `Linear` is the least-squares line through the
     /// strip background, `[Constant, Slope]` (`estimate_linear`); a polynomial
-    /// is `polyfit` of the strip background, highest power first.
-    pub fn estimate_params(self, x: &[f64], y: &[f64]) -> Vec<f64> {
-        match self {
+    /// is `polyfit` of the strip background (or of `y` when
+    /// `estimate_poly_on_strip` is off), highest power first; Strip and Snip
+    /// return their configured filter settings.
+    pub fn estimate_params(&self, x: &[f64], y: &[f64]) -> Vec<f64> {
+        let cfg = self.config;
+        match self.theory {
             Background::None => vec![],
             Background::Constant => vec![y.iter().copied().fold(f64::INFINITY, f64::min)],
             Background::Linear => {
-                let bg = strip_background(
-                    y,
-                    DEFAULT_STRIP_WIDTH,
-                    DEFAULT_STRIP_ITERATIONS,
-                    DEFAULT_STRIP_THRESHOLD_FACTOR,
-                    &[],
-                );
+                let bg = cfg.strip(x, y, cfg.strip_width, cfg.strip_iterations);
                 let n = bg.len() as f64;
                 let sy: f64 = bg.iter().sum();
                 let sx: f64 = x.iter().sum();
@@ -542,19 +639,15 @@ impl Background {
                     vec![0.0, 0.0]
                 }
             }
-            Background::Strip {
-                width, niterations, ..
-            } => vec![width as f64, niterations as f64],
-            Background::Snip { width } => vec![width as f64],
+            Background::Strip => vec![cfg.strip_width as f64, cfg.strip_iterations as f64],
+            Background::Snip => vec![cfg.snip_width as f64],
             Background::Polynomial { degree } => {
-                let bg = strip_background(
-                    y,
-                    DEFAULT_STRIP_WIDTH,
-                    DEFAULT_STRIP_ITERATIONS,
-                    DEFAULT_STRIP_THRESHOLD_FACTOR,
-                    &[],
-                );
-                polyfit(x, &bg, degree).unwrap_or_else(|| vec![0.0; degree + 1])
+                let target = if cfg.estimate_poly_on_strip {
+                    cfg.strip(x, y, cfg.strip_width, cfg.strip_iterations)
+                } else {
+                    y.to_vec()
+                };
+                polyfit(x, &target, degree).unwrap_or_else(|| vec![0.0; degree + 1])
             }
         }
     }
@@ -562,39 +655,24 @@ impl Background {
     /// silx background `function(x, y0, *params)`: the curve at `x` for the
     /// given parameters. Strip and Snip depend only on the data `y` (their
     /// parameters are the fixed filter settings).
-    pub fn eval_params(self, x: &[f64], y: &[f64], params: &[f64]) -> Vec<f64> {
-        match self {
+    pub fn eval_params(&self, x: &[f64], y: &[f64], params: &[f64]) -> Vec<f64> {
+        let cfg = self.config;
+        match self.theory {
             Background::None => vec![0.0; x.len()],
             Background::Constant => vec![params[0]; x.len()],
             Background::Linear => x.iter().map(|&xi| params[0] + params[1] * xi).collect(),
-            Background::Strip { factor, .. } => {
-                strip_background(y, params[0] as usize, params[1] as usize, factor, &[])
+            Background::Strip => cfg.strip(x, y, params[0] as usize, params[1] as usize),
+            Background::Snip => {
+                snip_background_theory(&cfg.smoothed(y), params[0] as usize, &cfg.anchor_indices(x))
             }
-            Background::Snip { .. } => snip_background_theory(y, params[0] as usize),
             Background::Polynomial { .. } => poly_eval(params, x),
         }
     }
 
     /// Subtract the background from `y`, returning `y - background(x, y)`.
-    pub fn subtract(self, x: &[f64], y: &[f64]) -> Vec<f64> {
+    pub fn subtract(&self, x: &[f64], y: &[f64]) -> Vec<f64> {
         let bg = self.compute(x, y);
         y.iter().zip(bg).map(|(&yi, bi)| yi - bi).collect()
-    }
-
-    /// silx `estimate_poly`: strip the data, then least-squares-fit a polynomial
-    /// of `degree` over the strip background and evaluate it at `x`.
-    fn poly_on_strip(self, x: &[f64], y: &[f64], degree: usize) -> Vec<f64> {
-        let bg = strip_background(
-            y,
-            DEFAULT_STRIP_WIDTH,
-            DEFAULT_STRIP_ITERATIONS,
-            DEFAULT_STRIP_THRESHOLD_FACTOR,
-            &[],
-        );
-        match polyfit(x, &bg, degree) {
-            Some(coeffs) => poly_eval(&coeffs, x),
-            None => vec![0.0; y.len()],
-        }
     }
 }
 
@@ -713,7 +791,7 @@ mod tests {
             .iter()
             .map(|&xi| 100.0 + 10.0 * (-((xi - 20.0) / 2.0).powi(2)).exp())
             .collect();
-        let bg = estimation_strip_bg(&y);
+        let bg = estimation_strip_bg(&y, &EstimationStrip::default());
         // At the peak centre the background is the baseline, not the peak.
         assert!((bg[40] - 100.0).abs() < 1.0, "bg at peak {}", bg[40]);
         // Away from the peak the background tracks the data.
@@ -791,7 +869,7 @@ mod tests {
         // it.
         let y = vec![1.0, 1.0, 1.0, 1.0, 100.0, 1.0]; // n=6, peak at index 4 = n-2
         let n = y.len();
-        let theory = snip_background_theory(&y, 2);
+        let theory = snip_background_theory(&y, 2, &[]);
         assert_eq!(theory[n - 2], 100.0, "n-2 peak must stay raw in background");
         assert_eq!(theory[n - 1], 1.0, "n-1 identity tail must stay raw");
         // The interior is still snipped down.
@@ -804,8 +882,8 @@ mod tests {
     #[test]
     fn snip_theory_short_arrays_are_identity() {
         // ≤1-sample arrays are entirely the identity tail.
-        assert_eq!(snip_background_theory(&[], 4), Vec::<f64>::new());
-        assert_eq!(snip_background_theory(&[7.0], 4), vec![7.0]);
+        assert_eq!(snip_background_theory(&[], 4, &[]), Vec::<f64>::new());
+        assert_eq!(snip_background_theory(&[7.0], 4, &[]), vec![7.0]);
     }
 
     #[test]
@@ -837,17 +915,23 @@ mod tests {
 
     #[test]
     fn background_none_and_constant() {
+        let cfg = BackgroundConfig::default();
+        let x = vec![0.0, 1.0, 2.0, 3.0];
         let y = vec![4.0, 2.0, 9.0, 3.0];
-        assert_eq!(Background::None.compute(&[], &y), vec![0.0; 4]);
-        assert_eq!(Background::Constant.compute(&[], &y), vec![2.0; 4]);
+        assert_eq!(Background::None.with(&cfg).compute(&x, &y), vec![0.0; 4]);
+        assert_eq!(
+            Background::Constant.with(&cfg).compute(&x, &y),
+            vec![2.0; 4]
+        );
     }
 
     #[test]
     fn background_linear_recovers_trend_under_a_peak() {
+        let cfg = BackgroundConfig::default();
         let x = linspace(0.0, 40.0, 41);
         let mut y: Vec<f64> = x.iter().map(|&xi| 1.0 + 0.1 * xi).collect();
         y[20] += 10.0; // a peak on top of the linear background
-        let bg = Background::Linear.compute(&x, &y);
+        let bg = Background::Linear.with(&cfg).compute(&x, &y);
         assert!(
             (bg[10] - (1.0 + 0.1 * 10.0)).abs() < 0.2,
             "bg[10] {}",
@@ -859,30 +943,186 @@ mod tests {
             bg[30]
         );
         // Subtraction leaves the peak in the residual.
-        let resid = Background::Linear.subtract(&x, &y);
+        let resid = Background::Linear.with(&cfg).subtract(&x, &y);
         assert!(resid[20] > 5.0, "peak not retained: {}", resid[20]);
     }
 
     #[test]
-    fn background_strip_and_snip_constructors_use_silx_defaults() {
+    fn background_config_defaults_are_silx_bgtheories_config() {
+        let c = BackgroundConfig::default();
+        assert!(!c.smoothing && c.anchors.is_none() && c.estimate_poly_on_strip);
         assert_eq!(
-            Background::strip(),
-            Background::Strip {
-                width: 2,
-                niterations: 5000,
-                factor: 1.0,
-            }
+            (
+                c.smoothing_width,
+                c.strip_width,
+                c.strip_iterations,
+                c.snip_width
+            ),
+            (5, 2, 5000, 16)
         );
-        assert_eq!(Background::snip(), Background::Snip { width: 16 });
-        assert_eq!(Background::strip().name(), "Strip");
-        assert_eq!(Background::snip().name(), "Snip");
+        assert_eq!(c.strip_threshold_factor, 1.0);
+        assert_eq!(Background::Strip.name(), "Strip");
+        assert_eq!(Background::Snip.name(), "Snip");
+    }
+
+    /// silx `bgtheories.THEORY[...]` estimate + function on the 201-point curve
+    /// (`3 + 0.4x + gaussian + noise`), sampled at indices 0, 3, 10, 25, 40, 60, -1.
+    #[test]
+    fn background_config_matches_silx_bgtheories() {
+        let n = 201;
+        let x: Vec<f64> = (0..n).map(|i| 10.0 * i as f64 / (n - 1) as f64).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &xv)| {
+                let noise = (((i * 7919) % 101) as f64 - 50.0) / 200.0;
+                let z = (xv - 5.0) / (0.8 / 2.35482);
+                3.0 + 0.4 * xv + 20.0 * (-0.5 * z * z).exp() + noise
+            })
+            .collect();
+        let at = [0usize, 3, 10, 25, 40, 60, n - 1];
+        let check = |label: &str,
+                     theory: Background,
+                     cfg: &BackgroundConfig,
+                     params: &[f64],
+                     curve: [f64; 7]| {
+            let setup = theory.with(cfg);
+            let p = setup.estimate_params(&x, &y);
+            assert_eq!(p.len(), params.len(), "{label} params");
+            for (g, w) in p.iter().zip(params) {
+                assert!(
+                    (g - w).abs() <= 1e-6 * w.abs().max(1.0),
+                    "{label} param {g} vs {w}"
+                );
+            }
+            let c = setup.compute(&x, &y);
+            for (k, &i) in at.iter().enumerate() {
+                assert!(
+                    (c[i] - curve[k]).abs() <= 1e-6 * curve[k].abs().max(1.0),
+                    "{label}[{i}] {} vs {}",
+                    c[i],
+                    curve[k]
+                );
+            }
+        };
+        let base = BackgroundConfig::default();
+        check(
+            "strip smoothing + anchors",
+            Background::Strip,
+            &BackgroundConfig {
+                smoothing: true,
+                smoothing_width: 7,
+                strip_width: 3,
+                strip_iterations: 300,
+                strip_threshold_factor: 1.1,
+                anchors: Some(vec![x[20], x[45], x[0]]),
+                ..base.clone()
+            },
+            &[3.0, 300.0],
+            [
+                2.880078125,
+                3.014732142857142,
+                3.148333333333333,
+                3.4933333333333336,
+                3.8142857142857145,
+                4.27428616350001,
+                6.845,
+            ],
+        );
+        check(
+            "snip smoothing + anchors",
+            Background::Snip,
+            &BackgroundConfig {
+                smoothing: true,
+                snip_width: 6,
+                anchors: Some(vec![x[20], x[45]]),
+                ..base.clone()
+            },
+            &[6.0],
+            [
+                2.75,
+                2.8875357142857143,
+                3.103544642857143,
+                3.429607142857143,
+                3.6988571428571433,
+                4.121168698488532,
+                6.845,
+            ],
+        );
+        check(
+            "linear on a smoothed, anchored, re-thresholded strip",
+            Background::Linear,
+            &BackgroundConfig {
+                smoothing: true,
+                strip_width: 3,
+                strip_iterations: 200,
+                strip_threshold_factor: 0.9,
+                anchors: Some(vec![x[30]]),
+                ..base.clone()
+            },
+            &[4.054893034988399, 0.4612367965078911],
+            [
+                4.054893034988399,
+                4.124078554464583,
+                4.285511433242344,
+                4.6314390306232625,
+                4.977366628004181,
+                5.438603424512072,
+                8.66726100006731,
+            ],
+        );
+        check(
+            "polynomial on raw data",
+            Background::Polynomial { degree: 2 },
+            &BackgroundConfig {
+                estimate_poly_on_strip: false,
+                ..base.clone()
+            },
+            &[-0.24849221310415384, 2.8862952653698963, 0.5667302656835261],
+            [
+                0.5667302656835261,
+                0.9940834806941672,
+                1.9477548450924358,
+                3.786330264420656,
+                5.345351944006704,
+                6.9891861438558305,
+                4.580461608967104,
+            ],
+        );
+        check(
+            "polynomial on a smoothed strip",
+            Background::Polynomial { degree: 3 },
+            &BackgroundConfig {
+                smoothing: true,
+                strip_width: 3,
+                strip_iterations: 100,
+                ..base
+            },
+            &[
+                0.000346464862223656,
+                -0.02697007332130816,
+                0.6435249733797391,
+                2.64465724989914,
+            ],
+            [
+                2.64465724989914,
+                2.7405803385752816,
+                2.9597205263664605,
+                3.4075994162433005,
+                3.8265986222711748,
+                4.341856061426623,
+                6.729364513789371,
+            ],
+        );
     }
 
     #[test]
     fn background_strip_subtract_isolates_a_peak() {
         let mut y = vec![5.0; 51];
         y[25] = 25.0;
-        let resid = Background::strip().subtract(&[], &y);
+        let resid = Background::Strip
+            .with(&BackgroundConfig::default())
+            .subtract(&[], &y);
         // The flat background is removed; the peak survives.
         assert!(resid[25] > 15.0, "peak residual {}", resid[25]);
         assert!(resid[5].abs() < 1e-6, "flat residual {}", resid[5]);
