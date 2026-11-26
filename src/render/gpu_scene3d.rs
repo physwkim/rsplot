@@ -137,12 +137,29 @@ pub enum PointMarker {
     HLine,
     /// `'|'` — vertical line.
     VLine,
+    /// `'.'` — a point: a circle of `ceil(size / 2) + 1` pixels (silx
+    /// `SymbolMixIn._getSceneSymbol`, mimicking matplotlib).
+    Point,
+    /// `','` — a one-pixel square, whatever the size.
+    Pixel,
 }
 
 impl PointMarker {
-    /// The `marker` id handed to the GPU; must match `scene3d_points.wgsl`.
-    pub fn id(self) -> u32 {
+    /// The marker and pixel size the scene actually draws for an item symbol of
+    /// `size` (silx `SymbolMixIn._getSceneSymbol`): `Point` and `Pixel` are
+    /// item-level symbols drawn as a small circle and a 1 px square.
+    pub fn scene_symbol(self, size: f32) -> (PointMarker, f32) {
         match self {
+            PointMarker::Point => (PointMarker::Circle, (0.5 * size).ceil() + 1.0),
+            PointMarker::Pixel => (PointMarker::Square, 1.0),
+            other => (other, size),
+        }
+    }
+
+    /// The `marker` id handed to the GPU; must match `scene3d_points.wgsl`.
+    /// `Point` and `Pixel` have none of their own: see [`Self::scene_symbol`].
+    pub fn id(self) -> u32 {
+        match self.scene_symbol(0.0).0 {
             PointMarker::Circle => 0,
             PointMarker::Diamond => 1,
             PointMarker::Square => 2,
@@ -151,6 +168,7 @@ impl PointMarker {
             PointMarker::Asterisk => 5,
             PointMarker::HLine => 6,
             PointMarker::VLine => 7,
+            PointMarker::Point | PointMarker::Pixel => unreachable!("mapped by scene_symbol"),
         }
     }
 }
@@ -947,6 +965,7 @@ impl Scene3dGeometry {
         size: f32,
         marker: PointMarker,
     ) {
+        let (marker, size) = marker.scene_symbol(size);
         self.add_point_rgba_picked(pos, rgba, size, marker, (size / 2.0).max(PICK_POINT_MIN_PX));
     }
 
@@ -961,6 +980,7 @@ impl Scene3dGeometry {
         marker: PointMarker,
         pick_px: f32,
     ) {
+        let (marker, size) = marker.scene_symbol(size);
         self.points.push(Scene3dPoint {
             pos,
             color: rgba,
@@ -3007,6 +3027,27 @@ impl egui_wgpu::CallbackTrait for Scene3dCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_and_pixel_symbols_draw_as_silx_scene_symbols() {
+        // silx `_getSceneSymbol`: "." → circle of ceil(size/2)+1, "," → 1 px square.
+        let mut g = Scene3dGeometry::new();
+        g.add_point([0.0; 3], Color32::WHITE, 7.0, PointMarker::Point);
+        g.add_point([0.0; 3], Color32::WHITE, 7.0, PointMarker::Pixel);
+        assert_eq!(
+            (g.points[0].marker, g.points[0].size),
+            (PointMarker::Circle.id(), 5.0)
+        );
+        assert_eq!(
+            (g.points[1].marker, g.points[1].size),
+            (PointMarker::Square.id(), 1.0)
+        );
+        // Picking uses the scene size, as silx `_getPickingDistances`.
+        assert_eq!(
+            g.point_pick_px,
+            vec![PICK_POINT_MIN_PX.max(2.5), PICK_POINT_MIN_PX.max(0.5)]
+        );
+    }
 
     #[test]
     fn clipping_a_mesh_gives_cut_vertices_the_nearer_data_index() {
