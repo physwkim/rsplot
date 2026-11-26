@@ -156,10 +156,12 @@ impl FitFunction for GaussianEstimateFit {
                 x,
                 y,
                 &params,
-                sigma,
-                DEFAULT_MAX_ITER,
-                DEFAULT_DELTACHI,
-                true,
+                SolverOptions {
+                    max_iter: DEFAULT_MAX_ITER,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma,
+                    left_derivative: true,
+                },
             )
             .ok()?
             .parameters;
@@ -472,6 +474,9 @@ pub struct SolverOptions<'a> {
     pub max_iter: usize,
     pub deltachi: f64,
     pub sigma: Option<&'a [f64]>,
+    /// Central-difference Jacobian (silx `left_derivative=True`, what every
+    /// FitManager fit uses) instead of the forward difference (silx default).
+    pub left_derivative: bool,
 }
 
 impl Default for SolverOptions<'_> {
@@ -480,6 +485,7 @@ impl Default for SolverOptions<'_> {
             max_iter: DEFAULT_MAX_ITER,
             deltachi: DEFAULT_DELTACHI,
             sigma: None,
+            left_derivative: false,
         }
     }
 }
@@ -526,21 +532,22 @@ pub const DEFAULT_FIT_SENSITIVITY: f64 = 2.5;
 /// `(f(p+δ) − f(p))/δ` (silx default, used by the estimation micro-fits);
 /// `true` is the central difference `(f(p+δ) − f(p−δ))/(2δ)` that every
 /// FitManager/FitWidget fit uses (fitmanager.py:897).
-// Positional mirror of the silx keyword API, same as `leastsq_constrained`.
-#[allow(clippy::too_many_arguments)]
 pub fn leastsq<F>(
     model: F,
     xdata: &[f64],
     ydata: &[f64],
     p0: &[f64],
-    sigma: Option<&[f64]>,
-    max_iter: usize,
-    deltachi: f64,
-    left_derivative: bool,
+    opts: SolverOptions<'_>,
 ) -> Result<LeastSqResult, FitError>
 where
     F: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
+    let SolverOptions {
+        max_iter,
+        deltachi,
+        sigma,
+        left_derivative,
+    } = opts;
     if xdata.len() != ydata.len() {
         return Err(FitError::LengthMismatch);
     }
@@ -815,27 +822,40 @@ struct CabOut {
     fitparam: Vec<f64>,
 }
 
+/// The data, weights and Jacobian mode shared by every curvature evaluation of
+/// one constrained fit.
+#[derive(Clone, Copy)]
+struct ConstrainedProblem<'a> {
+    xdata: &'a [f64],
+    ydata: &'a [f64],
+    weight0: &'a [f64],
+    sqrt_epsfcn: f64,
+    left_derivative: bool,
+}
+
 /// One constrained curvature/gradient evaluation (silx `chisq_alpha_beta` with
 /// a non-None `constraints`). Builds the free-parameter set, the numerical
 /// Jacobian (forward, or central under `left_derivative`) scaled by each
 /// parameter's `derivfactor`, and the normal-equation matrices restricted to
 /// the free parameters.
-#[allow(clippy::too_many_arguments)]
 fn chisq_alpha_beta_constrained<F>(
     model: &F,
     parameters: &[f64],
-    xdata: &[f64],
-    ydata: &[f64],
-    weight0: &[f64],
+    problem: &ConstrainedProblem<'_>,
     constraints: &[Constraint],
-    sqrt_epsfcn: f64,
     last_evaluation: Option<&[f64]>,
-    left_derivative: bool,
     nfev: &mut usize,
 ) -> CabOut
 where
     F: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
+    let ConstrainedProblem {
+        xdata,
+        ydata,
+        weight0,
+        sqrt_epsfcn,
+        left_derivative,
+    } = *problem;
     let m = ydata.len();
 
     // Classify parameters into the free set (silx: CFREE/CPOSITIVE always free,
@@ -991,21 +1011,23 @@ where
 /// `left_derivative` Jacobian-mode flag match [`leastsq`]; only the per-step
 /// parameter handling differs. In central mode both perturbed vectors pass
 /// through the full constraint expansion, as in silx (leastsq.py:726-731).
-#[allow(clippy::too_many_arguments)]
 pub fn leastsq_constrained<F>(
     model: F,
     xdata: &[f64],
     ydata: &[f64],
     p0: &[f64],
     constraints: &[Constraint],
-    sigma: Option<&[f64]>,
-    max_iter: usize,
-    deltachi: f64,
-    left_derivative: bool,
+    opts: SolverOptions<'_>,
 ) -> Result<LeastSqResult, FitError>
 where
     F: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
+    let SolverOptions {
+        max_iter,
+        deltachi,
+        sigma,
+        left_derivative,
+    } = opts;
     if xdata.len() != ydata.len() {
         return Err(FitError::LengthMismatch);
     }
@@ -1061,6 +1083,13 @@ where
 
     let epsfcn = f64::EPSILON;
     let sqrt_epsfcn = epsfcn.sqrt();
+    let problem = ConstrainedProblem {
+        xdata,
+        ydata,
+        weight0: &weight0,
+        sqrt_epsfcn,
+        left_derivative,
+    };
 
     // Count the initial free set so `alpha0` is sized even if no iteration runs
     // (max_iter == 0); also enforces silx's "No free parameters to fit".
@@ -1099,13 +1128,9 @@ where
         let cab = chisq_alpha_beta_constrained(
             &model,
             &fittedpar,
-            xdata,
-            ydata,
-            &weight0,
+            &problem,
             constraints,
-            sqrt_epsfcn,
             last_evaluation.as_deref(),
-            left_derivative,
             &mut nfev,
         );
         let chisq0 = cab.chisq;
@@ -1218,14 +1243,10 @@ where
     let cab2 = chisq_alpha_beta_constrained(
         &model,
         &fittedpar,
-        xdata,
-        ydata,
-        &weight0,
-        &new_constraints,
-        sqrt_epsfcn,
-        last_evaluation.as_deref(),
         // The covariance pass inherits the Jacobian mode (silx leastsq.py:496).
-        left_derivative,
+        &problem,
+        &new_constraints,
+        last_evaluation.as_deref(),
         &mut nfev,
     );
     let mut covariance = vec![vec![0.0_f64; n_param]; n_param];
@@ -2739,12 +2760,14 @@ impl IterativeFit {
             x,
             y,
             &p0,
-            sigma,
-            self.max_iter,
-            self.deltachi,
             // Widget-path fits use the central-difference Jacobian, as every
             // FitManager.runfit does (fitmanager.py:897, left_derivative=True).
-            true,
+            SolverOptions {
+                max_iter: self.max_iter,
+                deltachi: self.deltachi,
+                sigma,
+                left_derivative: true,
+            },
         )
         .ok()?;
         let y_fit = self.model.eval(x, &solver.parameters);
@@ -3093,10 +3116,12 @@ pub fn estimate_multi_gaussian(
         &yw,
         &param,
         &prelim,
-        None,
-        4,
-        DEFAULT_DELTACHI,
-        false,
+        SolverOptions {
+            max_iter: 4,
+            deltachi: DEFAULT_DELTACHI,
+            sigma: None,
+            left_derivative: false,
+        },
     )
     .map(|r| r.parameters)
     .unwrap_or(param);
@@ -3157,12 +3182,12 @@ pub fn fit_multi_gaussian(
         y,
         &seeds,
         &cons,
-        opts.sigma,
-        opts.max_iter,
-        opts.deltachi,
-        // FitManager.runfit path: central-difference Jacobian
-        // (fitmanager.py:897, left_derivative=True).
-        true,
+        SolverOptions {
+            max_iter: opts.max_iter,
+            deltachi: opts.deltachi,
+            sigma: opts.sigma,
+            left_derivative: true,
+        },
     )
     .ok()
 }
@@ -3232,12 +3257,12 @@ pub fn fit_peak_from(
         y,
         p0,
         constraints,
-        opts.sigma,
-        opts.max_iter,
-        opts.deltachi,
         // FitWidget parameter-table fits run through FitManager.runfit:
         // central-difference Jacobian (fitmanager.py:897).
-        true,
+        SolverOptions {
+            left_derivative: true,
+            ..opts
+        },
     )
     .ok()?;
     let y_fit = model.eval(x, &solver.parameters);
@@ -3377,11 +3402,11 @@ where
         y,
         &p0,
         &constraints,
-        opts.sigma,
-        opts.max_iter,
-        opts.deltachi,
         // FitManager.runfit: central-difference Jacobian.
-        true,
+        SolverOptions {
+            left_derivative: true,
+            ..opts
+        },
     )
     .ok()?;
     let bg = bg_curve(&solver.parameters[..nb]);
@@ -3555,10 +3580,12 @@ mod tests {
             &xs,
             &ys,
             &[1.0, 3.0],
-            None,
-            8,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 8,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert_eq!(r8.niter, 5, "rejected-λ attempts must consume the budget");
@@ -3582,10 +3609,12 @@ mod tests {
             &xs,
             &ys,
             &[1.0, 3.0],
-            None,
-            100,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 100,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert_eq!(
@@ -3621,10 +3650,12 @@ mod tests {
             &xs,
             &ys,
             &[1.0, 1.0],
-            None,
-            1,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 1,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         let fwd = calls.borrow().clone();
@@ -3643,10 +3674,12 @@ mod tests {
             &xs,
             &ys,
             &[1.0, 1.0],
-            None,
-            1,
-            DEFAULT_DELTACHI,
-            true,
+            SolverOptions {
+                max_iter: 1,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: true,
+            },
         )
         .unwrap();
         let cen = calls.borrow().clone();
@@ -3679,7 +3712,19 @@ mod tests {
                 .map(|&xi| p[0] * (p[1] * xi).exp())
                 .collect::<Vec<_>>()
         };
-        let r5 = leastsq(expo, &xs, &ys, &[1.0, 3.0], None, 5, DEFAULT_DELTACHI, true).unwrap();
+        let r5 = leastsq(
+            expo,
+            &xs,
+            &ys,
+            &[1.0, 3.0],
+            SolverOptions {
+                max_iter: 5,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: true,
+            },
+        )
+        .unwrap();
         assert_eq!(r5.niter, 5);
         assert!(
             (r5.parameters[0] - 0.156_263_240_765_631_53).abs() < 1e-6,
@@ -3722,10 +3767,12 @@ mod tests {
             &ys,
             &[1.0, 2.0],
             &cons,
-            None,
-            1,
-            DEFAULT_DELTACHI,
-            true,
+            SolverOptions {
+                max_iter: 1,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: true,
+            },
         )
         .unwrap();
         let cen = calls.borrow().clone();
@@ -3753,10 +3800,12 @@ mod tests {
             &xs,
             &ys,
             &[0.0, 0.0],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4245,10 +4294,10 @@ mod tests {
             &[1.0, 2.0, 3.0],
             &[1.0, 2.0],
             &[0.0],
-            None,
-            10,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 10,
+                ..SolverOptions::default()
+            },
         );
         assert_eq!(r.unwrap_err(), FitError::LengthMismatch);
     }
@@ -4260,10 +4309,10 @@ mod tests {
             &[1.0, f64::NAN, 3.0],
             &[1.0, 2.0, 3.0],
             &[1.0],
-            None,
-            10,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 10,
+                ..SolverOptions::default()
+            },
         );
         assert_eq!(r.unwrap_err(), FitError::NonFinite);
     }
@@ -4300,10 +4349,12 @@ mod tests {
             &ys,
             &[0.0, 0.0],
             &[Constraint::Free, Constraint::Free],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         let plain = leastsq(
@@ -4311,10 +4362,12 @@ mod tests {
             &xs,
             &ys,
             &[0.0, 0.0],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!((free.parameters[0] - plain.parameters[0]).abs() < 1e-6);
@@ -4334,10 +4387,12 @@ mod tests {
             &ys,
             &[0.0, -1.0],
             &[Constraint::Free, Constraint::Fixed],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert_eq!(res.parameters[1], -1.0, "fixed b must not move");
@@ -4358,10 +4413,12 @@ mod tests {
             &ys,
             &[0.0, -1.0],
             &[Constraint::Free, Constraint::Fixed],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         // silx: fixed parameter gets covariance diag = value^2 and uncertainty = value.
@@ -4381,10 +4438,12 @@ mod tests {
             &neg,
             &[1.0],
             &[Constraint::Positive],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4405,10 +4464,12 @@ mod tests {
             &pos,
             &[1.0],
             &[Constraint::Positive],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4429,10 +4490,12 @@ mod tests {
             &high,
             &[2.5],
             &[Constraint::Quoted { min: 0.0, max: 5.0 }],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4453,10 +4516,12 @@ mod tests {
             &mid,
             &[2.5],
             &[Constraint::Quoted { min: 0.0, max: 5.0 }],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4483,10 +4548,12 @@ mod tests {
                     factor: 2.0,
                 },
             ],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4551,10 +4618,12 @@ mod tests {
                     delta: 5.0,
                 },
             ],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4585,10 +4654,12 @@ mod tests {
                     sum: 10.0,
                 },
             ],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4614,10 +4685,12 @@ mod tests {
                 &ys,
                 &[1.0],
                 &[],
-                None,
-                10,
-                DEFAULT_DELTACHI,
-                false
+                SolverOptions {
+                    max_iter: 10,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma: None,
+                    left_derivative: false
+                }
             )
             .unwrap_err(),
             FitError::BadConstraintReference
@@ -4630,10 +4703,12 @@ mod tests {
                 &ys,
                 &[1.0],
                 &[Constraint::Quoted { min: 5.0, max: 5.0 }],
-                None,
-                10,
-                DEFAULT_DELTACHI,
-                false,
+                SolverOptions {
+                    max_iter: 10,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma: None,
+                    left_derivative: false
+                }
             )
             .unwrap_err(),
             FitError::InvalidConstraint
@@ -4652,10 +4727,12 @@ mod tests {
                         factor: 2.0
                     }
                 ],
-                None,
-                10,
-                DEFAULT_DELTACHI,
-                false,
+                SolverOptions {
+                    max_iter: 10,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma: None,
+                    left_derivative: false
+                }
             )
             .unwrap_err(),
             FitError::BadConstraintReference
@@ -4668,10 +4745,12 @@ mod tests {
                 &ys,
                 &[1.0, 2.0],
                 &[Constraint::Fixed, Constraint::Fixed],
-                None,
-                10,
-                DEFAULT_DELTACHI,
-                false,
+                SolverOptions {
+                    max_iter: 10,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma: None,
+                    left_derivative: false
+                }
             )
             .unwrap_err(),
             FitError::NoFreeParameters
