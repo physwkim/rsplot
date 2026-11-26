@@ -26,7 +26,29 @@ pub struct RoiManagerWidget {
     win: crate::widget::detached::DetachedWindow,
     /// Whether the detached manager window is shown.
     pub open: bool,
+    /// silx `CreateRoiModeAction.setSingleShot` for every creation action.
+    single_shot: bool,
+    /// `PlotResponse::roi_created` of the last plot frame, consumed by the next
+    /// [`Self::ui`] to stop a single-shot creation.
+    roi_created: bool,
 }
+
+/// The ROI kinds the manager offers creation actions for, in silx
+/// `RegionOfInterestManager.ROI_CLASSES` order.
+pub const CREATE_ROI_KINDS: [RoiDrawKind; 12] = [
+    RoiDrawKind::Point,
+    RoiDrawKind::Cross,
+    RoiDrawKind::Rect,
+    RoiDrawKind::Circle,
+    RoiDrawKind::Ellipse,
+    RoiDrawKind::Polygon,
+    RoiDrawKind::Line,
+    RoiDrawKind::HLine,
+    RoiDrawKind::VLine,
+    RoiDrawKind::Arc,
+    RoiDrawKind::HRange,
+    RoiDrawKind::Band,
+];
 
 impl Default for RoiManagerWidget {
     fn default() -> Self {
@@ -36,6 +58,8 @@ impl Default for RoiManagerWidget {
                 egui::vec2(320.0, 360.0),
             ),
             open: false,
+            single_shot: false,
+            roi_created: false,
         }
     }
 }
@@ -44,6 +68,28 @@ impl RoiManagerWidget {
     /// Create a new ROI Manager Widget.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// silx `setSingleShot` on every creation action: creation stops after the
+    /// first ROI is finalized.
+    #[must_use]
+    pub fn with_single_shot(mut self, single_shot: bool) -> Self {
+        self.single_shot = single_shot;
+        self
+    }
+
+    /// Report the frame's `PlotResponse::roi_created` (call once per plot
+    /// frame, before [`Self::ui`]); a single-shot action stops on it.
+    pub fn set_roi_created(&mut self, created: Option<usize>) {
+        self.roi_created |= created.is_some();
+    }
+
+    /// The creation actions in silx order, carrying this manager's single-shot.
+    pub fn create_actions(&self) -> Vec<CreateRoiModeAction> {
+        CREATE_ROI_KINDS
+            .iter()
+            .map(|&k| CreateRoiModeAction::new(k).with_single_shot(self.single_shot))
+            .collect()
     }
 
     /// Show the ROI Manager floating window: a row per plot ROI (current-ROI
@@ -161,6 +207,17 @@ impl RoiManagerWidget {
         if let Some(idx) = remove_idx {
             plot.remove_roi(idx);
         }
+
+        // silx toolbar: one checkable "Add <ROI>" action per kind, then the
+        // interaction-mode selector of the current ROI.
+        let roi_created = std::mem::take(&mut self.roi_created);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for action in self.create_actions() {
+                action.ui(ui, plot, roi_created);
+            }
+        });
+        RoiModeSelectorAction::ui(ui, plot);
 
         // Seed new ROIs at the center of the current view.
         let (x0, x1) = plot.x_limits();
@@ -424,8 +481,8 @@ impl CreateRoiModeAction {
     }
 
     /// The silx ROI class `NAME` of the kind (`items/roi.py`); the kinds silx has
-    /// no class for (`VRange`, whose silx `HorizontalRangeROI` is our `HRange`'s
-    /// sibling) get an equivalent name.
+    /// no class for (`HRange`, the Y band; silx's `HorizontalRangeROI` spans X and
+    /// is our `VRange`) get an equivalent name.
     pub fn roi_name(&self) -> &'static str {
         match self.kind {
             RoiDrawKind::Point => "point markers",
@@ -437,8 +494,8 @@ impl CreateRoiModeAction {
             RoiDrawKind::Circle => "circle ROI",
             RoiDrawKind::Ellipse => "ellipse ROI",
             RoiDrawKind::Polygon => "polygon ROI",
-            RoiDrawKind::HRange => "horizontal range ROI",
-            RoiDrawKind::VRange => "vertical range ROI",
+            RoiDrawKind::HRange => "vertical range ROI",
+            RoiDrawKind::VRange => "horizontal range ROI",
             RoiDrawKind::Arc => "arc ROI",
             RoiDrawKind::Band => "band ROI",
         }
@@ -467,10 +524,10 @@ impl CreateRoiModeAction {
             RoiDrawKind::Circle => "add-shape-circle",
             RoiDrawKind::Ellipse => "add-shape-ellipse",
             RoiDrawKind::Polygon => "add-shape-polygon",
-            RoiDrawKind::HRange => "add-range-horizontal",
+            RoiDrawKind::VRange => "add-range-horizontal",
             RoiDrawKind::Arc => "add-shape-arc",
             RoiDrawKind::Band => "add-shape-rotated-rectangle",
-            RoiDrawKind::VRange => "add-shape-unknown",
+            RoiDrawKind::HRange => "add-shape-unknown",
         }
     }
 
@@ -653,6 +710,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn x_range_kind_carries_the_silx_horizontal_range_class_icon_and_name() {
+        // silx HorizontalRangeROI spans an X range with two vertical markers:
+        // our VRange. The Y-range kind has no silx class.
+        let x_range = CreateRoiModeAction::new(RoiDrawKind::VRange);
+        assert_eq!(x_range.icon_name(), "add-range-horizontal");
+        assert_eq!(x_range.roi_name(), "horizontal range ROI");
+        let y_range = CreateRoiModeAction::new(RoiDrawKind::HRange);
+        assert_eq!(y_range.icon_name(), "add-shape-unknown");
+        assert_ne!(y_range.roi_name(), x_range.roi_name());
+    }
+
+    #[test]
+    fn every_creation_action_has_a_bundled_icon() {
+        for kind in CREATE_ROI_KINDS {
+            let a = CreateRoiModeAction::new(kind);
+            assert!(
+                icons::svg_source(a.icon_name()).is_some(),
+                "{kind:?}: {}",
+                a.icon_name()
+            );
+        }
+    }
+
+    #[test]
+    fn manager_offers_one_creation_action_per_silx_roi_class_with_single_shot() {
+        let m = RoiManagerWidget::new().with_single_shot(true);
+        let actions = m.create_actions();
+        assert_eq!(actions.len(), 12);
+        assert_eq!(actions[0].kind(), RoiDrawKind::Point);
+        assert_eq!(actions[11].kind(), RoiDrawKind::Band);
+        assert!(actions.iter().all(CreateRoiModeAction::single_shot));
+        assert!(
+            RoiManagerWidget::new()
+                .create_actions()
+                .iter()
+                .all(|a| !a.single_shot())
+        );
+    }
+
+    #[test]
+    fn roi_created_is_latched_until_the_next_ui() {
+        let mut m = RoiManagerWidget::new();
+        m.set_roi_created(None);
+        assert!(!m.roi_created);
+        m.set_roi_created(Some(0));
+        m.set_roi_created(None);
+        assert!(m.roi_created);
+    }
+
+    #[test]
     fn create_roi_mode_action_text_and_icon_follow_the_silx_class() {
         let a = CreateRoiModeAction::new(RoiDrawKind::Rect);
         assert_eq!(a.text(), "Add rectangle ROI");
@@ -665,7 +772,7 @@ mod tests {
             "Add point markers"
         );
         assert_eq!(
-            CreateRoiModeAction::new(RoiDrawKind::VRange).icon_name(),
+            CreateRoiModeAction::new(RoiDrawKind::HRange).icon_name(),
             "add-shape-unknown"
         );
     }

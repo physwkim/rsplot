@@ -104,6 +104,10 @@ icon_table!(
     "add-shape-ellipse",
     "add-shape-arc",
     "add-shape-rotated-rectangle",
+    "add-shape-horizontal",
+    "add-shape-vertical",
+    "add-shape-polygon",
+    "add-shape-unknown",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
