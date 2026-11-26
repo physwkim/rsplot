@@ -9,7 +9,7 @@
 //! This widget owns no ROI state — only its window's open/position — so there
 //! is one ROI collection, not two.
 
-use crate::core::roi::Roi;
+use crate::core::roi::{Roi, RoiInteractionMode};
 use crate::widget::icons;
 // `ManagedRoi`/`RoiLineStyle` live in `core::roi` (the geometry's home) so
 // `Plot::rois` can own them; re-exported here to keep the
@@ -316,6 +316,73 @@ impl RoiManagerWidget {
 
         if !plot.rois().is_empty() && ui.button("Clear all").clicked() {
             plot.clear_rois();
+        }
+    }
+}
+
+/// silx `RoiModeSelector` (`tools/roi.py`): a "Mode:" label and a combo of the
+/// ROI's available interaction modes, each with its description as tooltip.
+/// Like silx it is not shown at all when the ROI offers one mode or none.
+pub struct RoiModeSelector;
+
+impl RoiModeSelector {
+    /// silx `setRoi`: visible only for a ROI with more than one mode.
+    pub fn is_visible(roi: &ManagedRoi) -> bool {
+        roi.available_interaction_modes().len() > 1
+    }
+
+    /// Draw the selector for `roi`; returns the mode the user picked this frame
+    /// (silx `__modeSelected` → `roi.setInteractionMode`). It does not apply it:
+    /// the caller sets it on the plot so the change event fires.
+    pub fn ui(
+        ui: &mut egui::Ui,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+        roi: &ManagedRoi,
+    ) -> Option<RoiInteractionMode> {
+        if !Self::is_visible(roi) {
+            return None;
+        }
+        let current = roi.interaction_mode();
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.label("Mode:");
+            egui::ComboBox::from_id_salt(id_salt)
+                .selected_text(current.map_or("", RoiInteractionMode::label))
+                .show_ui(ui, |ui| {
+                    for &mode in roi.available_interaction_modes() {
+                        if ui
+                            .selectable_label(current == Some(mode), mode.label())
+                            .on_hover_text(mode.description())
+                            .clicked()
+                            && current != Some(mode)
+                        {
+                            picked = Some(mode);
+                        }
+                    }
+                });
+        });
+        picked
+    }
+}
+
+/// silx `RoiModeSelectorAction`: a [`RoiModeSelector`] bound to the plot's
+/// current ROI (silx follows `roiManager.sigCurrentRoiChanged`; here the plot's
+/// current ROI is read each frame, so nothing can go stale).
+pub struct RoiModeSelectorAction;
+
+impl RoiModeSelectorAction {
+    /// Show the selector for `plot`'s current ROI and apply a pick through
+    /// [`Plot2D::set_roi_interaction_mode`]. Shows nothing without a current
+    /// ROI.
+    pub fn ui(ui: &mut egui::Ui, plot: &mut Plot2D) {
+        let Some(index) = plot.current_roi() else {
+            return;
+        };
+        let Some(roi) = plot.rois().get(index) else {
+            return;
+        };
+        if let Some(mode) = RoiModeSelector::ui(ui, ("roi_mode_selector", index), roi) {
+            plot.set_roi_interaction_mode(index, mode);
         }
     }
 }
@@ -628,6 +695,32 @@ mod tests {
         // A ROI created under another action's session is not ours to stop.
         let other = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
         assert_eq!(a.mode_after_roi_created(other), other);
+    }
+
+    #[test]
+    fn mode_selector_is_visible_only_with_several_modes() {
+        let arc = ManagedRoi::new(Roi::Arc {
+            center: (0.0, 0.0),
+            radius: 1.0,
+            weight: 0.5,
+            start_angle: 0.0,
+            end_angle: 1.0,
+        });
+        assert!(RoiModeSelector::is_visible(&arc));
+        let rect = ManagedRoi::new(Roi::Rect {
+            x: (0.0, 1.0),
+            y: (0.0, 1.0),
+        });
+        assert!(!RoiModeSelector::is_visible(&rect));
+        let mut band = ManagedRoi::new(Roi::Band {
+            begin: (0.0, 0.0),
+            end: (1.0, 0.0),
+            width: 1.0,
+        });
+        assert!(RoiModeSelector::is_visible(&band));
+        // Restricted to one mode the selector hides, as silx's does.
+        band.set_available_interaction_modes(&[RoiInteractionMode::BandUnbounded]);
+        assert!(!RoiModeSelector::is_visible(&band));
     }
 
     #[test]
