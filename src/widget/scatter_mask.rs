@@ -1724,6 +1724,46 @@ mod tests {
         assert!(!opens_at(&m, &cwd));
     }
 
+    fn panel_harness(
+        m: &std::rc::Rc<std::cell::RefCell<ScatterMaskWidget>>,
+    ) -> egui_kittest::Harness<'static> {
+        let m = m.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui(move |ui| {
+                let points = ScatterPoints {
+                    x: &[0.0, 1.0],
+                    y: &[0.0, 1.0],
+                    values: &[0.0, 1.0],
+                    colormap_range: None,
+                };
+                m.borrow_mut().show(ui, &points, None);
+            });
+        h.run();
+        h
+    }
+
+    #[test]
+    fn single_mask_mode_hides_the_level_slider_and_clear_all() {
+        // silx `setMultipleMasks('single')` hides the level slider and the
+        // "Clear all" button; 'exclusive' (default) shows them.
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        {
+            let h = panel_harness(&m);
+            assert!(h.query_by_label("Clear All").is_some());
+            assert!(h.query_all_by_label_contains("Mask level").next().is_some());
+        }
+        m.borrow_mut().set_multiple_masks(MultipleMasks::Single);
+        let h = panel_harness(&m);
+        assert!(h.query_by_label("Clear All").is_none());
+        assert!(h.query_all_by_label_contains("Mask level").next().is_none());
+        assert!(
+            h.query_by_label("Clear").is_some(),
+            "the per-level Clear stays"
+        );
+    }
+
     #[test]
     fn threshold_apply_follows_the_silx_empty_field_rules() {
         let values = [1.0_f32, 2.0, 3.0, 4.0];
