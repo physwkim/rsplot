@@ -156,16 +156,16 @@ pub fn decompose_affine(matrix: [[f64; 2]; 2], offset: (f64, f64)) -> AffineTran
 }
 
 /// Bilinearly sample row-major `w × h` `data` at continuous `(x, y)`, returning
-/// `0.0` for coordinates outside the image (silx's OpenCL warp uses a
-/// clamp-to-border-0 sampler).
-fn sample_bilinear_border0(data: &[f32], w: usize, h: usize, x: f64, y: f64) -> f32 {
-    if w == 0 || h == 0 || x < 0.0 || y < 0.0 || x > (w - 1) as f64 || y > (h - 1) as f64 {
-        return 0.0;
+/// `fill` outside `[0, w-1) × [0, h-1)` (silx `transform.cl`: the last row and
+/// column are fill too).
+fn sample_bilinear_fill(data: &[f32], w: usize, h: usize, x: f64, y: f64, fill: f32) -> f32 {
+    if w == 0 || h == 0 || x < 0.0 || y < 0.0 || x >= (w - 1) as f64 || y >= (h - 1) as f64 {
+        return fill;
     }
     let x0 = x.floor() as usize;
     let y0 = y.floor() as usize;
-    let x1 = (x0 + 1).min(w - 1);
-    let y1 = (y0 + 1).min(h - 1);
+    let x1 = x0 + 1;
+    let y1 = y0 + 1;
     let fx = x - x0 as f64;
     let fy = y - y0 as f64;
     let at = |r: usize, col: usize| data[r * w + col] as f64;
@@ -176,7 +176,8 @@ fn sample_bilinear_border0(data: &[f32], w: usize, h: usize, x: f64, y: f64) -> 
 
 /// Warp `b` (row-major `w × h`) onto the same `w × h` grid through the affine
 /// that maps an output A-coordinate `(x, y)` to its source location in B,
-/// bilinearly resampling with a zero border (silx `LinearAlign.align`).
+/// bilinearly resampling with the image minimum as fill (silx
+/// `LinearAlign.align`, which passes the SIFT `min` buffer to the kernel).
 fn warp_affine(
     b: &[f32],
     w: usize,
@@ -186,14 +187,16 @@ fn warp_affine(
 ) -> Vec<f32> {
     let [[a, bb], [c, d]] = matrix;
     let (tx, ty) = offset;
-    let mut out = vec![0.0f32; w * h];
+    let fill = b.iter().copied().fold(f32::INFINITY, f32::min);
+    let fill = if fill.is_finite() { fill } else { 0.0 };
+    let mut out = vec![fill; w * h];
     for y in 0..h {
         for x in 0..w {
             let xf = x as f64;
             let yf = y as f64;
             let bx = a * xf + bb * yf + tx;
             let by = c * xf + d * yf + ty;
-            out[y * w + x] = sample_bilinear_border0(b, w, h, bx, by);
+            out[y * w + x] = sample_bilinear_fill(b, w, h, bx, by, fill);
         }
     }
     out
@@ -365,6 +368,28 @@ mod tests {
     use super::*;
     use lowe_sift::{Descriptor, Keypoint};
 
+    #[test]
+    fn warp_affine_fills_outside_and_last_row_column_with_image_minimum() {
+        // silx transform.cl: fill is the input minimum, and `tx >= width - 1`
+        // / `ty >= height - 1` are also fill.
+        let (w, h) = (4usize, 3usize);
+        let b: Vec<f32> = (0..w * h).map(|i| 2.0 + i as f32).collect();
+        let id = [[1.0, 0.0], [0.0, 1.0]];
+        let out = warp_affine(&b, w, h, id, (0.0, 0.0));
+        for y in 0..h {
+            for x in 0..w {
+                let expect = if x == w - 1 || y == h - 1 {
+                    2.0
+                } else {
+                    b[y * w + x]
+                };
+                assert_eq!(out[y * w + x], expect, "({x},{y})");
+            }
+        }
+        let shifted = warp_affine(&b, w, h, id, (-1.0, 0.0));
+        assert_eq!(shifted[0], 2.0);
+    }
+
     /// A [`Feature`] with the given 128-d descriptor and a placeholder keypoint —
     /// `match_features_l1` only reads the descriptor.
     fn feature(descriptor: [f32; 128]) -> Feature {
@@ -521,19 +546,19 @@ mod tests {
     }
 
     #[test]
-    fn warp_affine_identity_returns_input() {
+    fn warp_affine_identity_keeps_interior_and_fills_last_row_column() {
         let b = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]; // 3×3
         let out = warp_affine(&b, 3, 3, [[1.0, 0.0], [0.0, 1.0]], (0.0, 0.0));
-        assert_eq!(out, b.to_vec());
+        assert_eq!(out, vec![1.0, 2.0, 1.0, 4.0, 5.0, 1.0, 1.0, 1.0, 1.0]);
     }
 
     #[test]
-    fn warp_affine_translation_shifts_and_zero_fills() {
-        // Map A(x,y) → B(x+1, y): the output column x reads B column x+1, and the
-        // last output column samples outside B → 0.
+    fn warp_affine_translation_shifts_and_fills_with_minimum() {
+        // Map A(x,y) → B(x+1, y): output column 0 reads B column 1; column 1
+        // reads B column 2 = w-1, which silx fills with the image minimum.
         let b = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0]; // 3×2 (w=3, h=2)
         let out = warp_affine(&b, 3, 2, [[1.0, 0.0], [0.0, 1.0]], (1.0, 0.0));
-        assert_eq!(out, vec![2.0, 3.0, 0.0, 5.0, 6.0, 0.0]);
+        assert_eq!(out, vec![2.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
     }
 
     /// A sum of Gaussian blobs at distinct positions/scales — the canonical SIFT
