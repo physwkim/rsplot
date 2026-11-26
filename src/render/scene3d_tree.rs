@@ -224,6 +224,19 @@ impl Default for SceneTree {
     }
 }
 
+/// `item` with `src`'s lookup table, normalization, gamma and range copied in.
+fn merged(item: &Colormap, src: &Colormap) -> Colormap {
+    let mut out = item.clone();
+    out.lut.clone_from(&src.lut);
+    out.normalization = src.normalization;
+    out.gamma = src.gamma;
+    out.vmin = src.vmin;
+    out.vmax = src.vmax;
+    out.vmin_auto = src.vmin_auto;
+    out.vmax_auto = src.vmax_auto;
+    out
+}
+
 impl SceneTree {
     /// An empty tree: a root group with no children.
     pub fn new() -> Self {
@@ -623,38 +636,41 @@ impl SceneTree {
         out
     }
 
-    /// Set the colormap of every item under `group` that has one (silx
-    /// `GroupPropertiesWidget` colormap, over `group.visit()`); a scalar field
-    /// takes it on its cut plane. Returns how many items changed.
+    /// Give every item under `group` that has a colormap `colormap`'s lookup
+    /// table, normalization, gamma and range, keeping its other settings such
+    /// as the NaN colour (silx `GroupPropertiesWidget`, over `group.visit()`);
+    /// a scalar field takes it on its cut plane. Returns how many items changed.
     pub fn set_group_colormap(&mut self, group: ItemId, colormap: &Colormap) -> usize {
         let mut n = 0;
         for id in self.visit(group, true) {
             n += usize::from(
                 self.item_mut::<Scatter3D>(id)
-                    .map(|i| i.set_colormap(colormap.clone()))
+                    .map(|i| i.set_colormap(merged(i.colormap(), colormap)))
                     .or_else(|| {
                         self.item_mut::<Scatter2D>(id)
-                            .map(|i| i.set_colormap(colormap.clone()))
+                            .map(|i| i.set_colormap(merged(i.colormap(), colormap)))
                     })
                     .or_else(|| {
                         self.item_mut::<ColormapMesh3D>(id)
-                            .map(|i| i.set_colormap(colormap.clone()))
+                            .map(|i| i.set_colormap(merged(i.colormap(), colormap)))
                     })
                     .or_else(|| {
                         self.item_mut::<ImageData3D>(id)
-                            .map(|i| i.set_colormap(colormap.clone()))
+                            .map(|i| i.set_colormap(merged(i.colormap(), colormap)))
                     })
                     .or_else(|| {
                         self.item_mut::<HeightMapData>(id)
-                            .map(|i| i.set_colormap(colormap.clone()))
+                            .map(|i| i.set_colormap(merged(i.colormap(), colormap)))
                     })
                     .or_else(|| {
                         let set = self
                             .item_mut::<CutPlane>(id)
-                            .map(|i| i.set_colormap(colormap.clone()))
+                            .map(|i| i.set_colormap(merged(i.colormap(), colormap)))
                             .or_else(|| {
-                                self.item_mut::<ComplexCutPlane>(id)
-                                    .map(|i| i.cut_plane_mut().set_colormap(colormap.clone()))
+                                self.item_mut::<ComplexCutPlane>(id).map(|i| {
+                                    let m = merged(i.cut_plane().colormap(), colormap);
+                                    i.cut_plane_mut().set_colormap(m)
+                                })
                             });
                         // The parent's volume re-ranges an autoscale colormap.
                         if set.is_some()
@@ -1531,5 +1547,30 @@ mod tests {
         // Outside the group nothing moves.
         let s = tree.item::<Scatter3D>(outside).unwrap();
         assert_eq!(s.marker(), PointMarker::Circle);
+    }
+
+    #[test]
+    fn group_colormap_copies_only_the_dialog_fields() {
+        use crate::core::colormap::{ColormapName, Normalization};
+        let mut tree = SceneTree::new();
+        let id = tree.add_to_root(Scatter3D::new().with_data(&[0.0], &[0.0], &[0.0], &[0.0]));
+        let mut own = Colormap::autoscale(ColormapName::Gray);
+        own.nan_color = [1, 2, 3, 255];
+        own.autoscale_percentiles = (10.0, 90.0);
+        tree.item_mut::<Scatter3D>(id).unwrap().set_colormap(own);
+
+        let mut dialog = Colormap::new(ColormapName::Viridis, 2.0, 50.0);
+        dialog.set_normalization(Normalization::Log).unwrap();
+        dialog.gamma = 3.0;
+        dialog.nan_color = [9, 9, 9, 9];
+        dialog.autoscale_percentiles = (1.0, 99.0);
+        tree.set_group_colormap(tree.root(), &dialog);
+
+        let got = tree.item::<Scatter3D>(id).unwrap().colormap();
+        assert_eq!(got.lut, dialog.lut);
+        assert_eq!(got.normalization, Normalization::Log);
+        assert_eq!((got.vmin, got.vmax, got.gamma), (2.0, 50.0, 3.0));
+        assert_eq!(got.nan_color, [1, 2, 3, 255]);
+        assert_eq!(got.autoscale_percentiles, (10.0, 90.0));
     }
 }
