@@ -53,7 +53,7 @@ pub struct Scene3dVertex {
 pub(crate) const PLANE_OUTLINE_WIDTH_PX: f32 = 2.0;
 
 /// One wide line segment (one instance): both endpoints and the width in
-/// physical pixels. `repr(C)` so the 68-byte stride matches
+/// physical pixels. `repr(C)` so the 72-byte stride matches
 /// `SCENE3D_WIDE_LINE_ATTRS` and `scene3d_wide_lines.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -64,9 +64,13 @@ pub(crate) struct Scene3dWideLine {
     /// Dash `[on, off]` lengths in physical pixels measured along the line on
     /// screen from `a`; `[0, 0]` is solid.
     pub dash: [f32; 2],
+    /// Fraction of the line as first drawn at which `a` now sits: clipping
+    /// moves `a` along the line, and the dash phase is still counted from where
+    /// the line started (silx discards clipped fragments instead of cutting).
+    pub dash_t0: f32,
 }
 
-const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 6] = [
+const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 7] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -96,6 +100,11 @@ const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 6] = [
         format: wgpu::VertexFormat::Float32x2,
         offset: 60,
         shader_location: 5,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32,
+        offset: 68,
+        shader_location: 6,
     },
 ];
 
@@ -706,6 +715,7 @@ impl Scene3dGeometry {
                 }),
                 (false, true) => wide.push(Scene3dWideLine {
                     a: cut(&w.b, &w.a, sb, sa),
+                    dash_t0: w.dash_t0 + (1.0 - w.dash_t0) * (sa / (sa - sb)),
                     ..*w
                 }),
             }
@@ -886,6 +896,7 @@ impl Scene3dGeometry {
             },
             width,
             dash,
+            dash_t0: 0.0,
         });
     }
 
