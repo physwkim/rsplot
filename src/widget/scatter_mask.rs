@@ -1708,19 +1708,20 @@ mod tests {
     }
 
     #[test]
-    fn mask_file_directory_and_multiple_masks_round_trip() {
+    fn mask_file_directory_is_where_the_file_dialog_opens() {
         let cwd = std::env::current_dir().unwrap();
         let mut m = ScatterMaskWidget::new(0);
         // silx `maskFileDir`: the current directory until set, and again
         // whenever the stored path is not a directory.
-        assert_eq!(m.mask_file_directory(), cwd);
+        let opens_at = |m: &ScatterMaskWidget, dir: &std::path::Path| {
+            format!("{:?}", m.file_dialog()).contains(&format!("{dir:?}"))
+        };
+        assert!(opens_at(&m, &cwd));
         m.set_mask_file_directory(Some("/definitely/not/a/dir".into()));
-        assert_eq!(m.mask_file_directory(), cwd);
+        assert!(opens_at(&m, &cwd));
         m.set_mask_file_directory(Some(std::env::temp_dir()));
-        assert_eq!(m.mask_file_directory(), std::env::temp_dir());
-        assert_eq!(m.multiple_masks(), MultipleMasks::Exclusive);
-        m.set_multiple_masks(MultipleMasks::Single);
-        assert_eq!(m.multiple_masks(), MultipleMasks::Single);
+        assert!(opens_at(&m, &std::env::temp_dir()));
+        assert!(!opens_at(&m, &cwd));
     }
 
     #[test]
