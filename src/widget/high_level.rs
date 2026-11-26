@@ -3526,6 +3526,9 @@ pub struct PlotWidget {
     /// `silx.config.DEFAULT_PLOT_CURVE_SYMBOL_MODE` (`False`).
     default_plot_points: bool,
     events: Vec<PlotEvent>,
+    /// Marker between `MarkerDragStarted` and `MarkerDragFinished` (silx
+    /// `MarkerBase.isBeingDragged`).
+    dragged_marker: Option<ItemHandle>,
     /// Open legend rename popup: the item being renamed and its edit buffer
     /// (silx `RenameCurveDialog`). `None` when no rename is in progress.
     rename_state: Option<(ItemHandle, String)>,
@@ -3616,6 +3619,7 @@ impl PlotWidget {
             default_plot_lines: true,
             default_plot_points: false,
             events: Vec::new(),
+            dragged_marker: None,
             rename_state: None,
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
             roi_manager: Default::default(),
@@ -3785,6 +3789,7 @@ impl PlotWidget {
         // on the same frame as the first MarkerMoved (the grab is also a move), so
         // it must be queued *before* the moved block to keep the lifecycle order.
         if let Some(handle) = response.marker_drag_started {
+            self.dragged_marker = Some(handle);
             self.events.push(PlotEvent::MarkerDragStarted { handle });
         }
         // Persist an on-screen marker drag: apply_interaction live-mutated the
@@ -3807,6 +3812,7 @@ impl PlotWidget {
         // Drag finished on release (silx endDrag markerMoved): the final position
         // is already persisted by the preceding MarkerMoved frames.
         if let Some(handle) = response.marker_drag_finished {
+            self.dragged_marker = None;
             self.events.push(PlotEvent::MarkerDragFinished { handle });
         }
         response
@@ -4080,6 +4086,12 @@ impl PlotWidget {
             }
             None => false,
         }
+    }
+
+    /// Whether the user is dragging this marker right now (silx
+    /// `MarkerBase.isBeingDragged`).
+    pub fn is_marker_being_dragged(&self, handle: ItemHandle) -> bool {
+        self.dragged_marker == Some(handle)
     }
 
     /// Whether a left drag moves the item (silx `DraggableMixIn.isDraggable`);
