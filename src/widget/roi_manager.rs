@@ -125,101 +125,59 @@ impl RoiManagerWidget {
         self.win.apply_signals(&signals, &mut self.open);
     }
 
-    /// Render the manager controls into `ui`, editing `plot`'s ROIs.
+    /// Render the manager controls into `ui`, editing `plot`'s ROIs: the
+    /// [`RegionOfInterestTableWidget`] rows, each followed by an "Appearance"
+    /// cell with the colour, line and fill controls.
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &mut Plot2D) {
-        let mut remove_idx: Option<usize> = None;
-        let mut make_current: Option<usize> = None;
-        // Per-row color fallback and the current selection, read before the
-        // mutable row loop (the Plot owns both).
+        // The plot owns the fallback colour; read it before the row loop.
         let default_color = plot.plot().roi_color;
-        let current = plot.current_roi();
-
-        egui::ScrollArea::vertical()
-            .max_height(220.0)
-            .show(ui, |ui| {
-                for (i, r) in plot.rois_mut().iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        // Current-ROI radio: selecting one deselects the rest.
-                        if ui
-                            .radio(r.selected, "")
-                            .on_hover_text("Make current")
-                            .clicked()
-                        {
-                            make_current = Some(i);
-                        }
-                        ui.checkbox(&mut r.visible, "")
-                            .on_hover_text("Show this ROI");
-                        ui.checkbox(&mut r.editable, "")
-                            .on_hover_text("Allow editing this ROI");
-                        ui.label(roi_kind(&r.roi))
-                            .on_hover_text(roi_description(&r.roi));
-                        // Per-ROI color (defaults to the plot's ROI color).
-                        let mut color = r.color.unwrap_or(default_color);
-                        if ui.color_edit_button_srgba(&mut color).changed() {
-                            r.color = Some(color);
-                        }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut r.name)
-                                .desired_width(70.0)
-                                .hint_text("name"),
-                        );
-                        // Line width (silx setLineWidth).
-                        ui.add(
-                            egui::DragValue::new(&mut r.line_width)
-                                .speed(0.1)
-                                .range(0.1..=20.0)
-                                .prefix("w "),
-                        )
-                        .on_hover_text("Line width");
-                        // Line style (silx setLineStyle).
-                        egui::ComboBox::from_id_salt(("roi_line_style", i))
-                            .selected_text(r.line_style.label())
-                            .width(36.0)
-                            .show_ui(ui, |ui| {
-                                for s in [
-                                    RoiLineStyle::Solid,
-                                    RoiLineStyle::Dashed,
-                                    RoiLineStyle::Dotted,
-                                ] {
-                                    ui.selectable_value(&mut r.line_style, s, s.label());
-                                }
-                            });
-                        // Gap color for dashed/dotted outlines (silx
-                        // setLineGapColor): a checkbox enables it, then a swatch
-                        // edits it. Only affects non-solid line styles.
-                        let mut has_gap = r.gap_color.is_some();
-                        if ui
-                            .checkbox(&mut has_gap, "gap")
-                            .on_hover_text("Fill dash/dot gaps with a color")
-                            .changed()
-                        {
-                            r.gap_color = has_gap.then_some(default_color);
-                        }
-                        if let Some(mut gap) = r.gap_color
-                            && ui.color_edit_button_srgba(&mut gap).changed()
-                        {
-                            r.gap_color = Some(gap);
-                        }
-                        // Fill toggle (silx setFill).
-                        ui.checkbox(&mut r.fill, "fill")
-                            .on_hover_text("Fill interior");
-                        if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
-                            .clicked()
-                        {
-                            remove_idx = Some(i);
-                        }
-                    });
-                }
-            });
-
-        if let Some(i) = make_current {
-            // Toggle: clicking the current ROI's radio clears the selection.
-            let next = if current == Some(i) { None } else { Some(i) };
-            plot.set_current_roi(next);
-        }
-        if let Some(idx) = remove_idx {
-            plot.remove_roi(idx);
-        }
+        RegionOfInterestTableWidget::ui_with(ui, plot, Some("Appearance"), |ui, i, r| {
+            // Per-ROI color (defaults to the plot's ROI color).
+            let mut color = r.color.unwrap_or(default_color);
+            if ui.color_edit_button_srgba(&mut color).changed() {
+                r.color = Some(color);
+            }
+            // Line width (silx setLineWidth).
+            ui.add(
+                egui::DragValue::new(&mut r.line_width)
+                    .speed(0.1)
+                    .range(0.1..=20.0)
+                    .prefix("w "),
+            )
+            .on_hover_text("Line width");
+            // Line style (silx setLineStyle).
+            egui::ComboBox::from_id_salt(("roi_line_style", i))
+                .selected_text(r.line_style.label())
+                .width(36.0)
+                .show_ui(ui, |ui| {
+                    for s in [
+                        RoiLineStyle::Solid,
+                        RoiLineStyle::Dashed,
+                        RoiLineStyle::Dotted,
+                    ] {
+                        ui.selectable_value(&mut r.line_style, s, s.label());
+                    }
+                });
+            // Gap color for dashed/dotted outlines (silx setLineGapColor): a
+            // checkbox enables it, then a swatch edits it. Only affects
+            // non-solid line styles.
+            let mut has_gap = r.gap_color.is_some();
+            if ui
+                .checkbox(&mut has_gap, "gap")
+                .on_hover_text("Fill dash/dot gaps with a color")
+                .changed()
+            {
+                r.gap_color = has_gap.then_some(default_color);
+            }
+            if let Some(mut gap) = r.gap_color
+                && ui.color_edit_button_srgba(&mut gap).changed()
+            {
+                r.gap_color = Some(gap);
+            }
+            // Fill toggle (silx setFill).
+            ui.checkbox(&mut r.fill, "fill")
+                .on_hover_text("Fill interior");
+        });
 
         self.creation_toolbar(ui, plot);
 
@@ -260,6 +218,8 @@ pub enum RoiTableEdit {
     Delete { index: usize },
     /// A row was clicked: make its ROI current (`setCurrentRoi`).
     MakeCurrent { index: usize },
+    /// The current row was clicked again: no ROI is current.
+    ClearCurrent,
 }
 
 impl RoiTableEdit {
@@ -281,6 +241,7 @@ impl RoiTableEdit {
             }
             RoiTableEdit::Delete { index } => plot.remove_roi(index),
             RoiTableEdit::MakeCurrent { index } => plot.set_current_roi(Some(index)),
+            RoiTableEdit::ClearCurrent => plot.set_current_roi(None),
         }
     }
 }
@@ -316,8 +277,20 @@ impl RegionOfInterestTableWidget {
     }
 
     /// Draw the table and apply the user's edits to `plot`. Clicking the
-    /// coordinates makes the row's ROI current (highlighted while it is).
+    /// coordinates makes the row's ROI current (highlighted while it is);
+    /// clicking the current one again clears the selection.
     pub fn ui(ui: &mut egui::Ui, plot: &mut PlotWidget) {
+        Self::ui_with(ui, plot, None, |_, _, _| {});
+    }
+
+    /// [`Self::ui`] with one extra column after the delete button, titled
+    /// `extra_header`, whose cell `extra` fills for each ROI (given its index).
+    pub fn ui_with(
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        extra_header: Option<&str>,
+        mut extra: impl FnMut(&mut egui::Ui, usize, &mut ManagedRoi),
+    ) {
         let rows = Self::rows(plot);
         let current = plot.current_roi();
         let mut edits = Vec::new();
@@ -325,10 +298,13 @@ impl RegionOfInterestTableWidget {
             .max_height(200.0)
             .show(ui, |ui| {
                 egui::Grid::new("roi_manager_table")
-                    .num_columns(Self::HEADERS.len())
+                    .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
                     .striped(true)
                     .show(ui, |ui| {
                         for h in Self::HEADERS {
+                            ui.label(h);
+                        }
+                        if let Some(h) = extra_header {
                             ui.label(h);
                         }
                         ui.end_row();
@@ -364,12 +340,23 @@ impl RegionOfInterestTableWidget {
                                 .on_hover_text("Make current")
                                 .clicked()
                             {
-                                edits.push(RoiTableEdit::MakeCurrent { index });
+                                edits.push(if current == Some(index) {
+                                    RoiTableEdit::ClearCurrent
+                                } else {
+                                    RoiTableEdit::MakeCurrent { index }
+                                });
                             }
                             if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
                                 .clicked()
                             {
                                 edits.push(RoiTableEdit::Delete { index });
+                            }
+                            if extra_header.is_some() {
+                                ui.horizontal(|ui| {
+                                    if let Some(r) = plot.rois_mut().get_mut(index) {
+                                        extra(ui, index, r);
+                                    }
+                                });
                             }
                             ui.end_row();
                         }
@@ -1082,5 +1069,55 @@ mod tests {
         );
         // The label handle sits on that origin too.
         assert_eq!(reversed.label_position(), Some((4.0, 3.0)));
+    }
+
+    #[test]
+    fn manager_rows_come_from_the_table_and_keep_the_appearance_controls() {
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::RefCell, rc::Rc};
+
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = Plot2D::new(&rs, 0);
+        let rect = Roi::Rect {
+            x: (1.0, 2.0),
+            y: (1.0, 2.0),
+        };
+        let coords = roi_description(&rect);
+        plot.add_roi(rect);
+        let other = plot.add_roi(Roi::Rect {
+            x: (5.0, 6.0),
+            y: (5.0, 6.0),
+        });
+        let other_coords = roi_description(&plot.rois()[other].roi);
+
+        let app = Rc::new(RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.ui(ui, plot);
+            });
+        harness.step();
+
+        for header in ["Label", "Edit", "Kind", "Coordinates"] {
+            assert!(harness.query_by_label(header).is_some(), "{header}");
+        }
+        assert!(harness.query_by_label(&coords).is_some());
+        // The appearance controls stay next to the table columns.
+        assert!(harness.query_all_by_label("fill").count() >= 2);
+
+        harness.get_by_label(&other_coords).click();
+        harness.run();
+        assert_eq!(app.borrow().1.current_roi(), Some(other));
+        // Clicking the current row again clears the selection.
+        harness.get_by_label(&other_coords).click();
+        harness.run();
+        assert_eq!(app.borrow().1.current_roi(), None);
     }
 }
