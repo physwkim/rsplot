@@ -15381,6 +15381,26 @@ impl ScatterVisualization {
     }
 }
 
+/// Reshape per-point `items` into the row-major `(rows, cols)` image of `grid`:
+/// row order fills rows directly, column order fills down columns (silx
+/// scatter.py:637-663). Cells beyond the point count hold `fill`.
+fn place_on_grid<T: Copy>(
+    grid: &crate::core::scatter_viz::RegularGridInfo,
+    items: &[T],
+    fill: T,
+) -> Vec<T> {
+    let (rows, cols) = grid.shape;
+    let mut data = vec![fill; rows * cols];
+    for (i, &v) in items.iter().enumerate().take(rows * cols) {
+        let (r, c) = match grid.order {
+            crate::core::scatter_viz::GridMajorOrder::Row => (i / cols, i % cols),
+            crate::core::scatter_viz::GridMajorOrder::Column => (i % rows, i / rows),
+        };
+        data[r * cols + c] = v;
+    }
+    data
+}
+
 /// Reshape `values` onto the auto-detected regular grid for
 /// [`ScatterVisualization::RegularGrid`], faithful to silx
 /// `__getRegularGridInfo` + the REGULAR_GRID render branch
@@ -15409,31 +15429,48 @@ fn regular_grid_image(
     }
     let (origin, scale) = (grid.origin, grid.scale);
 
-    // Reshape the values into the row-major (rows, cols) grid. Row-major order
-    // fills rows directly; column-major fills down columns (silx transpose,
-    // scatter.py:637-663). Trailing cells beyond the point count stay NaN.
-    let mut data = vec![f64::NAN; rows * cols];
-    match grid.order {
-        crate::core::scatter_viz::GridMajorOrder::Row => {
-            for (i, &v) in values.iter().enumerate().take(rows * cols) {
-                data[i] = v;
-            }
-        }
-        crate::core::scatter_viz::GridMajorOrder::Column => {
-            // Points fill column-major: point i goes to (row i % rows, col i / rows).
-            for (i, &v) in values.iter().enumerate().take(rows * cols) {
-                let r = i % rows;
-                let c = i / rows;
-                data[r * cols + c] = v;
-            }
-        }
-    }
+    let data = place_on_grid(&grid, values, f64::NAN);
 
     Some(GridImage {
         data,
         shape: (rows, cols),
         origin,
         scale,
+    })
+}
+
+/// The RGBA counterpart of [`GridImage`]: silx renders REGULAR_GRID as an RGBA
+/// image when the points carry a per-point alpha.
+#[derive(Clone, Debug, PartialEq)]
+struct GridRgba {
+    /// Row-major `(rows, cols)` straight-alpha pixels; unfilled cells are
+    /// `(0, 0, 0, 0)`.
+    data: Vec<[u8; 4]>,
+    shape: (usize, usize),
+    origin: (f64, f64),
+    scale: (f64, f64),
+}
+
+/// Place per-point `colors` on the regular grid like [`regular_grid_image`] does
+/// the values (silx scatter.py REGULAR_GRID, per-point-alpha branch).
+fn regular_grid_rgba(
+    x: &[f64],
+    y: &[f64],
+    colors: &[Color32],
+    params: &crate::core::scatter_viz::GridParameters,
+) -> Option<GridRgba> {
+    let grid = crate::core::scatter_viz::regular_grid_info(x, y, params)?;
+    let (rows, cols) = grid.shape;
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let pixels: Vec<[u8; 4]> = colors.iter().map(|c| c.to_srgba_unmultiplied()).collect();
+    let data = place_on_grid(&grid, &pixels, [0, 0, 0, 0]);
+    Some(GridRgba {
+        data,
+        shape: grid.shape,
+        origin: grid.origin,
+        scale: grid.scale,
     })
 }
 
@@ -16310,14 +16347,30 @@ impl ScatterView {
                     }
                     return;
                 };
+                // silx REGULAR_GRID with a per-point alpha renders an RGBA image of
+                // the colormapped points instead of the scalar one.
+                let rgba = match (self.visualization, self.alpha.as_deref()) {
+                    (ScatterVisualization::RegularGrid, Some(alpha)) => {
+                        let colors = point_colors(&values, &colormap, Some(alpha));
+                        regular_grid_rgba(&x, &y, &colors, &self.grid)
+                    }
+                    _ => None,
+                };
                 let pixels: Vec<f32> = grid.data.iter().map(|&v| v as f32).collect();
                 let geometry = ImageGeometry {
                     origin: grid.origin,
                     scale: grid.scale,
                     alpha: 1.0,
                 };
-                let mut spec =
-                    ImageSpec::scalar(grid.shape.1 as u32, grid.shape.0 as u32, &pixels, colormap);
+                let mut spec = match &rgba {
+                    Some(img) => ImageSpec::rgba(img.shape.1 as u32, img.shape.0 as u32, &img.data),
+                    None => ImageSpec::scalar(
+                        grid.shape.1 as u32,
+                        grid.shape.0 as u32,
+                        &pixels,
+                        colormap,
+                    ),
+                };
                 spec.origin = geometry.origin;
                 spec.scale = geometry.scale;
                 spec.alpha = geometry.alpha;
@@ -20327,6 +20380,22 @@ mod tests {
         assert_eq!(img.shape, (3, 1));
         assert_eq!(img.scale, (1.0, 2.0));
         assert_eq!(img.origin, (-0.5, -1.0));
+    }
+
+    #[test]
+    fn regular_grid_per_point_alpha_builds_a_padded_rgba_image() {
+        // silx REGULAR_GRID with per-point alpha: an RGBA image of the colormapped
+        // points, transparent (0, 0, 0, 0) where the points do not fill the grid.
+        let cmap = ramp_colormap();
+        let (x, y) = ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let v = [0.0, 4.0, 2.0];
+        let colors = point_colors(&v, &cmap, Some(&[1.0, 0.5, 0.0]));
+        let img = regular_grid_rgba(&x, &y, &colors, &Default::default()).expect("grid");
+        assert_eq!(img.shape, (2, 2));
+        let [r, g, b, a] = cmap.lut[cmap.lut_index(4.0)];
+        assert_eq!(img.data[1], [r, g, b, ((f32::from(a)) * 0.5).round() as u8]);
+        assert_eq!(img.data[2][3], 0, "alpha 0 point");
+        assert_eq!(img.data[3], [0, 0, 0, 0], "padding");
     }
 
     #[test]
