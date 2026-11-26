@@ -1612,7 +1612,8 @@ pub fn arc_three_point_grab(
 /// ThreePointMode Arc ([`arc_is_three_point`]) reshapes via
 /// [`arc_three_point_drag`] — the grabbed `Vertex(i)` is control point
 /// start/mid/end — re-fitting the circumcircle; every other ROI and mode (Arc
-/// PolarMode, Band, Rect, …) applies the polar/default [`Roi::move_edge`]. This
+/// PolarMode, Band, Rect, …) goes through [`ManagedRoi::drag_edge`] (polar/default
+/// [`Roi::move_edge`], or the Arc translation-mode move). This
 /// is the single owner of "how a grabbed handle edits the shape", so the live
 /// drag path never has to branch on the mode itself.
 pub fn roi_apply_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge, to: (f64, f64)) {
@@ -1621,7 +1622,7 @@ pub fn roi_apply_edge_drag(managed: &mut ManagedRoi, edge: RoiEdge, to: (f64, f6
             managed.roi = arc_three_point_drag(&managed.roi, arc_control_point_for(i), to);
         }
     } else {
-        managed.roi.move_edge(edge, to);
+        managed.drag_edge(edge, to);
     }
 }
 
@@ -1700,7 +1701,7 @@ pub fn roi_grab_at(
         let edge = if arc_is_three_point(managed) {
             arc_three_point_grab(roi, transform, cursor, grab_px)
         } else {
-            roi.edge_at(transform, cursor, grab_px)
+            managed.edge_at(transform, cursor, grab_px)
         };
         if let Some(edge) = edge {
             return Some((i, RoiGrab::Edge(edge)));
