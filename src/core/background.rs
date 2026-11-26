@@ -489,6 +489,92 @@ impl Background {
         }
     }
 
+    /// Names of the background theory's fit parameters (silx
+    /// `FitTheory.parameters`); they come first in a combined fit vector.
+    pub fn param_names(self) -> Vec<String> {
+        let names: Vec<&str> = match self {
+            Background::None => vec![],
+            Background::Constant => vec!["Constant"],
+            Background::Linear => vec!["Constant", "Slope"],
+            Background::Strip { .. } => vec!["StripWidth", "StripIterations"],
+            Background::Snip { .. } => vec!["SnipWidth"],
+            Background::Polynomial { degree } => {
+                return (0..=degree)
+                    .map(|i| ((b'a' + i as u8) as char).to_string())
+                    .collect();
+            }
+        };
+        names.into_iter().map(str::to_string).collect()
+    }
+
+    /// Strip and Snip parameters are filter settings, held FIXED by silx's
+    /// estimators (`estimate_strip` / `estimate_snip`); the others are fitted.
+    pub fn params_are_fixed(self) -> bool {
+        matches!(self, Background::Strip { .. } | Background::Snip { .. })
+    }
+
+    /// silx background `estimate`: the initial parameter vector for the data.
+    ///
+    /// `Constant` is `min(y)`; `Linear` is the least-squares line through the
+    /// strip background, `[Constant, Slope]` (`estimate_linear`); a polynomial
+    /// is `polyfit` of the strip background, highest power first.
+    pub fn estimate_params(self, x: &[f64], y: &[f64]) -> Vec<f64> {
+        match self {
+            Background::None => vec![],
+            Background::Constant => vec![y.iter().copied().fold(f64::INFINITY, f64::min)],
+            Background::Linear => {
+                let bg = strip_background(
+                    y,
+                    DEFAULT_STRIP_WIDTH,
+                    DEFAULT_STRIP_ITERATIONS,
+                    DEFAULT_STRIP_THRESHOLD_FACTOR,
+                    &[],
+                );
+                let n = bg.len() as f64;
+                let sy: f64 = bg.iter().sum();
+                let sx: f64 = x.iter().sum();
+                let sxx: f64 = x.iter().map(|v| v * v).sum();
+                let sxy: f64 = x.iter().zip(&bg).map(|(a, b)| a * b).sum();
+                let deno = n * sxx - sx * sx;
+                if deno != 0.0 {
+                    vec![(sxx * sy - sx * sxy) / deno, (n * sxy - sx * sy) / deno]
+                } else {
+                    vec![0.0, 0.0]
+                }
+            }
+            Background::Strip {
+                width, niterations, ..
+            } => vec![width as f64, niterations as f64],
+            Background::Snip { width } => vec![width as f64],
+            Background::Polynomial { degree } => {
+                let bg = strip_background(
+                    y,
+                    DEFAULT_STRIP_WIDTH,
+                    DEFAULT_STRIP_ITERATIONS,
+                    DEFAULT_STRIP_THRESHOLD_FACTOR,
+                    &[],
+                );
+                polyfit(x, &bg, degree).unwrap_or_else(|| vec![0.0; degree + 1])
+            }
+        }
+    }
+
+    /// silx background `function(x, y0, *params)`: the curve at `x` for the
+    /// given parameters. Strip and Snip depend only on the data `y` (their
+    /// parameters are the fixed filter settings).
+    pub fn eval_params(self, x: &[f64], y: &[f64], params: &[f64]) -> Vec<f64> {
+        match self {
+            Background::None => vec![0.0; x.len()],
+            Background::Constant => vec![params[0]; x.len()],
+            Background::Linear => x.iter().map(|&xi| params[0] + params[1] * xi).collect(),
+            Background::Strip { factor, .. } => {
+                strip_background(y, params[0] as usize, params[1] as usize, factor, &[])
+            }
+            Background::Snip { .. } => snip_background_theory(y, params[0] as usize),
+            Background::Polynomial { .. } => poly_eval(params, x),
+        }
+    }
+
     /// Subtract the background from `y`, returning `y - background(x, y)`.
     pub fn subtract(self, x: &[f64], y: &[f64]) -> Vec<f64> {
         let bg = self.compute(x, y);

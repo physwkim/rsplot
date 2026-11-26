@@ -9,8 +9,8 @@ use crate::core::background::{
 use crate::core::fitting::{
     Constraint, DEFAULT_DELTACHI, DEFAULT_FIT_SENSITIVITY, DEFAULT_MAX_ITER, FitConstraintFlags,
     FitFunction, FitResult, GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit,
-    PeakModel, fit_multi_gaussian_full, fit_peak_constrained, fit_peak_from,
-    fit_peak_with_background,
+    PeakModel, fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_constrained,
+    fit_peak_from, fit_peak_with_background,
 };
 use crate::core::peaks::guess_fwhm;
 use crate::core::plot::PlotId;
@@ -759,22 +759,39 @@ impl FitWidget {
                 // located peaks simultaneously with the FitManager default
                 // sensitivity (DEFAULT_CONFIG["Sensitivity"] = 2.5,
                 // fittheories.py:107, passed as search_sens at :338/:356). The
-                // background combo does not apply — the multi-gaussian model
-                // carries no per-peak constant. silx's default strip
-                // background (`StripBackgroundFlag` on, fittheories.py:142) is
-                // applied inside the ESTIMATION (`estimate_multi_gaussian`
-                // seeds and refines against `y − strip_bg(y)`), matching silx
-                // where it corrects the seeds without adding a background
-                // term to the fitted model.
-                match fit_multi_gaussian_full(
-                    &xs,
-                    &ys,
-                    self.peak_search.search_fwhm(&ys),
-                    self.peak_search.search_sensitivity(),
-                    DEFAULT_MAX_ITER,
-                    DEFAULT_DELTACHI,
-                    &self.fit_flags,
-                ) {
+                // peaks are seeded on the raw data (the default strip
+                // background is applied inside the estimation only); with a
+                // background theory selected its parameters are refined in the
+                // same `leastsq` (silx `fitfunction = background + theory`).
+                let search_fwhm = self.peak_search.search_fwhm(&ys);
+                let sensitivity = self.peak_search.search_sensitivity();
+                let ir = match self.background {
+                    Background::None => fit_multi_gaussian_full(
+                        &xs,
+                        &ys,
+                        search_fwhm,
+                        sensitivity,
+                        DEFAULT_MAX_ITER,
+                        DEFAULT_DELTACHI,
+                        &self.fit_flags,
+                    ),
+                    bg => fit_multi_gaussian_with_background(
+                        bg,
+                        &xs,
+                        &ys,
+                        search_fwhm,
+                        sensitivity,
+                        DEFAULT_MAX_ITER,
+                        DEFAULT_DELTACHI,
+                        &self.fit_flags,
+                    )
+                    .map(|bp| {
+                        let mut peak = bp.peak;
+                        peak.fit.y_fit = bp.total;
+                        peak
+                    }),
+                };
+                match ir {
                     Some(ir) => {
                         let fit = ir.fit.clone();
                         self.iterative_result = Some(ir);

@@ -2243,6 +2243,12 @@ impl PeakModel {
             _ => None,
         }
     }
+    /// Whether the last parameter is a constant offset (every model but the
+    /// polynomials, which absorb the baseline).
+    pub fn has_trailing_background(self) -> bool {
+        self.poly_degree().is_none()
+    }
+
     /// Display name for this model.
     pub fn name(self) -> &'static str {
         match self {
@@ -2833,6 +2839,19 @@ pub fn fit_multi_gaussian(
     .ok()
 }
 
+/// `Height i` / `Center i` / `FWHM i` (1-based) for `n_params / 3` peaks.
+fn multi_gaussian_param_names(n_params: usize) -> Vec<String> {
+    (1..=n_params / 3)
+        .flat_map(|i| {
+            [
+                format!("Height {i}"),
+                format!("Center {i}"),
+                format!("FWHM {i}"),
+            ]
+        })
+        .collect()
+}
+
 /// Run the multi-peak Gaussian fit ([`fit_multi_gaussian`]) and package it as an
 /// [`IterativeFitResult`] for display.
 ///
@@ -2852,17 +2871,10 @@ pub fn fit_multi_gaussian_full(
 ) -> Option<IterativeFitResult> {
     let solver = fit_multi_gaussian(x, y, search_fwhm, sensitivity, max_iter, deltachi, flags)?;
     let y_fit = multi_gaussian_model(x, &solver.parameters);
-    let mut param_names = Vec::with_capacity(solver.parameters.len());
-    for peak in 0..solver.parameters.len() / 3 {
-        let i = peak + 1;
-        param_names.push(format!("Height {i}"));
-        param_names.push(format!("Center {i}"));
-        param_names.push(format!("FWHM {i}"));
-    }
     let fit = FitResult {
         y_fit,
         parameters: solver.parameters.clone(),
-        param_names,
+        param_names: multi_gaussian_param_names(solver.parameters.len()),
     };
     Some(IterativeFitResult { fit, solver })
 }
@@ -2929,44 +2941,143 @@ pub fn fit_peak_constrained(
     fit_peak_from(model, x, y, &p0, constraints, max_iter, deltachi)
 }
 
-/// Outcome of [`fit_peak_with_background`]: the peak fit on the
-/// background-subtracted residual, the estimated background curve, and the
-/// total displayed curve.
+/// Outcome of a fit over a [`Background`] theory ([`fit_peak_with_background`],
+/// [`fit_multi_gaussian_with_background`]).
 #[derive(Debug, Clone)]
 pub struct BackgroundPeakFit {
-    /// The peak fit on the background-subtracted residual. `peak.fit.parameters`
-    /// are in the [`PeakModel`]'s own parameterisation; per-parameter errors come
-    /// from [`IterativeFitResult::std_errors`].
+    /// The combined fit. Its parameter vector (and names, covariance and
+    /// uncertainties) is the background theory's parameters followed by the
+    /// peak parameters, as in silx `FitManager`.
     pub peak: IterativeFitResult,
-    /// The background curve estimated from the data and sampled at the fit `x`
-    /// (held fixed during the peak fit), length `x.len()`.
+    /// The background curve at the fitted background parameters, length
+    /// `x.len()`.
     pub background: Vec<f64>,
-    /// The total curve to display, `background[i] + peak.fit.y_fit[i]`.
+    /// The total curve to display, `background[i] + peak(x[i])`.
     pub total: Vec<f64>,
 }
 
-/// Fit `model` on top of an estimated `background`, mirroring silx `FitManager`'s
-/// background-then-peak workflow.
+/// Shift the parameter references of `constraint` by `offset` (silx adds the
+/// number of background parameters to every `cons1` of FACTOR/DELTA/SUM).
+fn shift_constraint_reference(constraint: Constraint, offset: usize) -> Constraint {
+    match constraint {
+        Constraint::Factor { reference, factor } => Constraint::Factor {
+            reference: reference + offset,
+            factor,
+        },
+        Constraint::Delta { reference, delta } => Constraint::Delta {
+            reference: reference + offset,
+            delta,
+        },
+        Constraint::Sum { reference, sum } => Constraint::Sum {
+            reference: reference + offset,
+            sum,
+        },
+        other => other,
+    }
+}
+
+/// silx `FitManager.estimate` + `runfit` for one background theory: fit
+/// `background(x, y, bg_params) + peak_eval(x, peak_params)` in ONE
+/// constrained `leastsq`, the background parameters first.
 ///
-/// The background is estimated from the data with [`Background`] (silx
-/// `estimate_*`: the strip/snip filters, or a polynomial least-squares-fitted to
-/// the strip background — silx `EstimatePolyOnStrip = True`), subtracted from
-/// `y`, and the [`PeakModel`] is fitted to the residual. The background is then
-/// added back to produce [`BackgroundPeakFit::total`].
+/// The Constant / Linear / Polynomial coefficients start at the silx background
+/// estimate and are refined with the peak; Strip and Snip are held FIXED at
+/// their filter settings and depend on the data only (silx `estimate_strip`,
+/// `estimate_snip`). `peak_eval` must be the background-free model.
+#[allow(clippy::too_many_arguments)]
+fn fit_over_background<F>(
+    background: crate::core::background::Background,
+    x: &[f64],
+    y: &[f64],
+    peak_names: Vec<String>,
+    peak_p0: Vec<f64>,
+    peak_constraints: Vec<Constraint>,
+    peak_eval: F,
+    max_iter: usize,
+    deltachi: f64,
+    sigma: Option<&[f64]>,
+) -> Option<BackgroundPeakFit>
+where
+    F: Fn(&[f64], &[f64]) -> Vec<f64>,
+{
+    if x.is_empty() || x.len() != y.len() || peak_p0.len() != peak_constraints.len() {
+        return None;
+    }
+    let bg_p0 = background.estimate_params(x, y);
+    let nb = bg_p0.len();
+    let fixed = background.params_are_fixed();
+    // Strip / Snip depend only on `y` and their fixed settings: compute once.
+    let frozen = fixed.then(|| background.eval_params(x, y, &bg_p0));
+    let bg_curve = |p: &[f64]| match &frozen {
+        Some(curve) => curve.clone(),
+        None => background.eval_params(x, y, p),
+    };
+
+    let mut p0 = bg_p0;
+    p0.extend_from_slice(&peak_p0);
+    let mut constraints: Vec<Constraint> = (0..nb)
+        .map(|_| {
+            if fixed {
+                Constraint::Fixed
+            } else {
+                Constraint::Free
+            }
+        })
+        .collect();
+    constraints.extend(
+        peak_constraints
+            .into_iter()
+            .map(|c| shift_constraint_reference(c, nb)),
+    );
+    let mut names = background.param_names();
+    names.extend(peak_names);
+
+    let solver = leastsq_constrained(
+        |xx, pp| {
+            let mut out = bg_curve(&pp[..nb]);
+            for (o, v) in out.iter_mut().zip(peak_eval(xx, &pp[nb..])) {
+                *o += v;
+            }
+            out
+        },
+        x,
+        y,
+        &p0,
+        &constraints,
+        sigma,
+        max_iter,
+        deltachi,
+        // FitManager.runfit: central-difference Jacobian.
+        true,
+    )
+    .ok()?;
+    let bg = bg_curve(&solver.parameters[..nb]);
+    let peak = peak_eval(x, &solver.parameters[nb..]);
+    let total: Vec<f64> = bg.iter().zip(&peak).map(|(&b, &p)| b + p).collect();
+    let fit = FitResult {
+        y_fit: total.clone(),
+        parameters: solver.parameters.clone(),
+        param_names: names,
+    };
+    Some(BackgroundPeakFit {
+        peak: IterativeFitResult { fit, solver },
+        background: bg,
+        total,
+    })
+}
+
+/// Fit `model` over a [`Background`] theory, mirroring silx `FitManager` with
+/// `fitfunction = background + theory`.
 ///
-/// Returns `None` on length mismatch, empty input, or when the peak fit fails.
+/// For every theory but [`Background::None`] the model's own trailing constant
+/// is dropped (silx theories carry none; the background supplies it), the
+/// peak is seeded from the data minus the estimated background, and the
+/// background parameters (Constant / Linear / Polynomial) are refined together
+/// with the peak parameters in one `leastsq`. The combined parameter vector is
+/// [`Background::param_names`] followed by the model's remaining names.
+/// [`Background::None`] fits the model unchanged, constant included.
 ///
-/// # Deviation from silx
-///
-/// silx's background theories are `is_background=True` `FitTheory`s whose
-/// parameters are concatenated with the peak parameters into ONE `leastsq`, so
-/// the analytic-background coefficients (Constant / Linear / Polynomial) are
-/// refined *simultaneously* with the peak. Here the background is estimated once
-/// and held fixed while the peak is fitted on the residual. A simultaneous
-/// refinement is blocked by rsplot's single-peak [`PeakModel`]s baking in their
-/// own trailing constant-background parameter: a free analytic-background
-/// constant would be collinear with it (singular covariance). Removing that
-/// baked-in constant is a [`PeakModel`] redesign tracked separately.
+/// Returns `None` on length mismatch, empty input, or when the fit fails.
 ///
 /// [`Background`]: crate::core::background::Background
 pub fn fit_peak_with_background(
@@ -2977,27 +3088,72 @@ pub fn fit_peak_with_background(
     max_iter: usize,
     deltachi: f64,
 ) -> Option<BackgroundPeakFit> {
+    use crate::core::background::Background;
     if x.is_empty() || x.len() != y.len() {
         return None;
     }
-    let bg = background.compute(x, y);
-    let residual: Vec<f64> = y.iter().zip(&bg).map(|(&yi, &bi)| yi - bi).collect();
-    let fitter = IterativeFit {
-        model,
+    let drop_constant = background != Background::None && model.has_trailing_background();
+    let seed_bg = background.eval_params(x, y, &background.estimate_params(x, y));
+    let residual: Vec<f64> = y.iter().zip(&seed_bg).map(|(&yi, &bi)| yi - bi).collect();
+    let mut p0 = model.estimate(x, &residual)?;
+    let mut names = model.param_names();
+    if drop_constant {
+        p0.pop();
+        names.pop();
+    }
+    let constraints = vec![Constraint::Free; p0.len()];
+    fit_over_background(
+        background,
+        x,
+        y,
+        names,
+        p0,
+        constraints,
+        move |xx, pp| {
+            if drop_constant {
+                let mut q = pp.to_vec();
+                q.push(0.0);
+                model.eval(xx, &q)
+            } else {
+                model.eval(xx, pp)
+            }
+        },
         max_iter,
         deltachi,
-    };
-    let peak = fitter.fit_full(x, &residual)?;
-    let total: Vec<f64> = bg
-        .iter()
-        .zip(&peak.fit.y_fit)
-        .map(|(&bi, &fi)| bi + fi)
-        .collect();
-    Some(BackgroundPeakFit {
-        peak,
-        background: bg,
-        total,
-    })
+        None,
+    )
+}
+
+/// [`fit_multi_gaussian_full`] over a [`Background`] theory (silx "Gaussians"
+/// theory with a background selected): the peaks are located and seeded on the
+/// raw data, then the background parameters and every peak are refined in one
+/// `leastsq`.
+///
+/// [`Background`]: crate::core::background::Background
+#[allow(clippy::too_many_arguments)]
+pub fn fit_multi_gaussian_with_background(
+    background: crate::core::background::Background,
+    x: &[f64],
+    y: &[f64],
+    search_fwhm: f64,
+    sensitivity: f64,
+    max_iter: usize,
+    deltachi: f64,
+    flags: &FitConstraintFlags,
+) -> Option<BackgroundPeakFit> {
+    let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
+    fit_over_background(
+        background,
+        x,
+        y,
+        multi_gaussian_param_names(seeds.len()),
+        seeds,
+        cons,
+        multi_gaussian_model,
+        max_iter,
+        deltachi,
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -4969,8 +5125,10 @@ mod tests {
         );
         assert!(bgfit.background.iter().all(|&b| b == bgfit.background[0]));
         // Centre recovered, and the reconstructed total tracks the data.
+        // Parameters: Constant, then Height, Center, FWHM (no trailing constant).
         let p = &bgfit.peak.fit.parameters;
-        assert!((p[1] - 50.0).abs() < 2.0, "centre {}", p[1]);
+        assert_eq!(p.len(), 4);
+        assert!((p[2] - 50.0).abs() < 2.0, "centre {}", p[2]);
         let max_err = ys
             .iter()
             .zip(&bgfit.total)
@@ -5005,8 +5163,8 @@ mod tests {
         );
         // Peak centre and width recovered on the residual.
         let p = &bgfit.peak.fit.parameters;
-        assert!((p[1] - 60.0).abs() < 3.0, "centre {}", p[1]);
-        assert!((p[2] - 8.0).abs() < 4.0, "fwhm {}", p[2]);
+        assert!((p[3] - 60.0).abs() < 3.0, "centre {}", p[3]);
+        assert!((p[4] - 8.0).abs() < 4.0, "fwhm {}", p[4]);
         // Total tracks the data (peak height 80 → allow a modest residual).
         let max_err = ys
             .iter()
@@ -5014,6 +5172,148 @@ mod tests {
             .map(|(&d, &t)| (d - t).abs())
             .fold(0.0_f64, f64::max);
         assert!(max_err < 12.0, "max |data - total| = {max_err}");
+    }
+
+    /// The data of `ref1.py` (silx FitManager reference): a Gaussian
+    /// (height 20, centre 5, FWHM 0.8) on `3 + 0.4 x`, with a deterministic
+    /// integer-hash noise, sampled at 201 points over [0, 10].
+    fn silx_reference_data() -> (Vec<f64>, Vec<f64>) {
+        let n = 201;
+        let xs: Vec<f64> = (0..n).map(|i| 10.0 * i as f64 / (n - 1) as f64).collect();
+        let sigma = 0.8 / 2.35482;
+        let ys = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                let noise = ((i * 7919) % 101) as f64 / 200.0 - 0.25;
+                3.0 + 0.4 * x + 20.0 * (-0.5 * ((x - 5.0) / sigma).powi(2)).exp() + noise
+            })
+            .collect();
+        (xs, ys)
+    }
+
+    /// Assert `fit` matches silx's `FitManager.fit_results` / `chisq`.
+    fn assert_matches_silx(fit: &BackgroundPeakFit, values: &[f64], chisq: f64) {
+        let p = &fit.peak.fit.parameters;
+        assert_eq!(p.len(), values.len(), "{:?}", fit.peak.fit.param_names);
+        for (i, (&got, &want)) in p.iter().zip(values).enumerate() {
+            assert!(
+                (got - want).abs() <= 1e-5 * want.abs().max(1.0),
+                "{} = {got}, silx {want}",
+                fit.peak.fit.param_names[i]
+            );
+        }
+        let rc = fit.peak.reduced_chisq().unwrap();
+        assert!(
+            (rc - chisq).abs() <= 1e-5 * chisq,
+            "chisq {rc}, silx {chisq}"
+        );
+    }
+
+    #[test]
+    fn multi_gaussian_refines_background_coefficients_like_silx() {
+        use crate::core::background::Background;
+        // Values from silx FitManager, theory "Gaussians" (ref1.py).
+        let (xs, ys) = silx_reference_data();
+        let flags = FitConstraintFlags::default();
+        let run = |bg| {
+            fit_multi_gaussian_with_background(
+                bg,
+                &xs,
+                &ys,
+                crate::core::peaks::guess_fwhm(&ys),
+                DEFAULT_FIT_SENSITIVITY,
+                DEFAULT_MAX_ITER,
+                DEFAULT_DELTACHI,
+                &flags,
+            )
+            .unwrap()
+        };
+        assert_matches_silx(
+            &run(Background::Constant),
+            &[
+                4.999894197552283,
+                19.97774691585908,
+                5.005593720897595,
+                0.80082347274935,
+            ],
+            1.4019002046664768,
+        );
+        assert_matches_silx(
+            &run(Background::Linear),
+            &[
+                2.992578352253716,
+                0.4015701943095517,
+                19.97992381234217,
+                4.999020901570109,
+                0.8004834487498387,
+            ],
+            0.02175363034636698,
+        );
+        assert_matches_silx(
+            &run(Background::Polynomial { degree: 2 }),
+            &[
+                -0.00046336801791341617,
+                0.4062038085189714,
+                2.9857217594759944,
+                19.97646319007641,
+                4.999020744213197,
+                0.8002311365094468,
+            ],
+            0.02185586725117019,
+        );
+        // Strip / Snip keep their filter settings as FIXED parameters.
+        assert_matches_silx(
+            &run(Background::strip()),
+            &[
+                2.0,
+                5000.0,
+                20.149833454850604,
+                4.9990288417161155,
+                0.814495006830867,
+            ],
+            0.06629724835734278,
+        );
+        assert_matches_silx(
+            &run(Background::snip()),
+            &[
+                16.0,
+                19.839528696003033,
+                4.998802340795875,
+                0.7994421223072102,
+            ],
+            0.061248333095514716,
+        );
+    }
+
+    #[test]
+    fn single_peak_model_over_linear_background_matches_silx_gaussians() {
+        use crate::core::background::Background;
+        let (xs, ys) = silx_reference_data();
+        let fit = fit_peak_with_background(
+            PeakModel::Gaussian,
+            Background::Linear,
+            &xs,
+            &ys,
+            DEFAULT_MAX_ITER,
+            DEFAULT_DELTACHI,
+        )
+        .unwrap();
+        assert_eq!(
+            fit.peak.fit.param_names,
+            ["Constant", "Slope", "Height", "Center", "FWHM"]
+        );
+        assert_matches_silx(
+            &fit,
+            &[
+                2.992578352253716,
+                0.4015701943095517,
+                19.97992381234217,
+                4.999020901570109,
+                0.8004834487498387,
+            ],
+            0.02175363034636698,
+        );
     }
 
     #[test]
