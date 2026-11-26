@@ -6600,6 +6600,42 @@ impl PlotWidget {
         out
     }
 
+    /// Draw the curves as a wrapping row of legends and make a clicked curve
+    /// the active one (silx `CurveLegendsWidget` fed from the plot's curves).
+    /// Returns the clicked curve.
+    pub fn show_curve_legends(
+        &mut self,
+        ui: &mut egui::Ui,
+        legends: &mut crate::widget::curve_legends_widget::CurveLegendsWidget,
+    ) -> Option<ItemHandle> {
+        let entries: Vec<_> = self
+            .item_records
+            .iter()
+            .filter(|record| record.kind == PlotItemKind::Curve)
+            .map(|record| {
+                (
+                    record.handle,
+                    crate::widget::curve_legends_widget::CurveLegendEntry {
+                        legend: self.legend_label(record),
+                        color: record.visual.color,
+                        line_style: record.visual.line_style.clone(),
+                        symbol: record.visual.symbol,
+                        visible: self.backend.is_item_visible(record.handle),
+                        highlighted: self.active.contains(record.handle),
+                    },
+                )
+            })
+            .collect();
+        let shown: Vec<_> = entries.iter().map(|(_, e)| e.clone()).collect();
+        let clicked = legends.show(ui, &shown)?;
+        let handle = entries
+            .iter()
+            .find(|(_, e)| e.legend == clicked)
+            .map(|(h, _)| *h)?;
+        self.set_active_curve(Some(handle));
+        Some(handle)
+    }
+
     /// Build the legend right-click context menu for one row, self-applying the
     /// chosen action and returning the [`LegendAction`] that fired (if any).
     /// Checkable / current-axis state is re-read from the record on every call

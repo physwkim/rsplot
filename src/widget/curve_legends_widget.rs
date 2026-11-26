@@ -116,7 +116,9 @@ impl CurveLegendsWidget {
                             let (rect, _) =
                                 ui.allocate_exact_size(vec2(30.0, 16.0), egui::Sense::hover());
                             ui.painter().extend(legend_icon_shapes(e, rect));
-                            let label = ui.label(&e.legend);
+                            // Not selectable: a selectable label would take the click that
+                            // makes the curve active.
+                            let label = ui.add(egui::Label::new(&e.legend).selectable(false));
                             if e.highlighted {
                                 ui.painter().rect_stroke(
                                     label.rect.expand(1.0),
