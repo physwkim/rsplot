@@ -241,3 +241,32 @@ fn set_stack_with_applies_perspective_calibrations_and_reset_in_one_load() {
     assert_eq!(v.perspective(), StackPerspective::Axis1);
     assert_eq!(v.calibrations()[0], cal[0]);
 }
+
+#[test]
+fn clear_drops_the_stack_the_name_the_perspective_and_the_plot_items() {
+    use rsplot::{CurveSpec, PlotEvent, StackPerspective};
+    let mut v = view();
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.set_perspective(StackPerspective::Axis1);
+    v.set_stack_name(Some("name"));
+    v.add_curve_spec(CurveSpec::new(
+        &[0.0, 1.0],
+        &[0.0, 1.0],
+        rsplot::egui::Color32::RED,
+    ));
+    v.drain_events();
+    v.drain_stack_events();
+    v.clear();
+    assert!(v.get_data().is_none());
+    assert_eq!(v.frame_count(), 0);
+    assert_eq!(v.frame(), 0);
+    assert_eq!(v.perspective(), StackPerspective::Axis0);
+    assert!(
+        v.drain_events()
+            .iter()
+            .any(|e| matches!(e, PlotEvent::ItemRemoved { .. })),
+        "the plot is cleared too"
+    );
+}

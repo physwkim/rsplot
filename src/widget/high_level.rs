@@ -16329,6 +16329,23 @@ impl StackView {
         self.apply_axis_labels();
     }
 
+    /// Clear the widget — silx `StackView.clear`: drops the stack, its name and
+    /// the perspective, and clears the plot. Shadows [`PlotWidget::clear`],
+    /// which would leave the stack behind. Labels and calibrations are kept.
+    pub fn clear(&mut self) {
+        self.volume = None;
+        self.frames.clear();
+        self.width = 0;
+        self.height = 0;
+        self.current_frame = 0;
+        self.stack_name = None;
+        self.perspective = StackPerspective::default();
+        self.image_handle = None;
+        self.profile_item_stale = true;
+        self.dirty = false;
+        self.inner.clear();
+    }
+
     /// The resolved per-dimension labels (silx `getLabels`).
     pub fn dimension_labels(&self) -> &[String; 3] {
         &self.dim_labels
