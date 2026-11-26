@@ -13976,6 +13976,21 @@ impl ImageView {
         &self.colormap
     }
 
+    /// Replace the default colormap and the active image's (silx
+    /// `ImageView.setColormap`), then return to zoom mode like silx.
+    pub fn set_colormap(&mut self, colormap: Colormap) {
+        self.colormap = colormap.clone();
+        self.image_plot.set_default_colormap(colormap);
+        self.image_plot
+            .mask_tools
+            .set_overlay_color_for_colormap(&self.colormap);
+        self.histogram_norm = None;
+        self.value_histogram = None;
+        self.upload_image();
+        self.image_plot
+            .set_interaction_mode(PlotInteractionMode::Zoom);
+    }
+
     /// A [`ColorBarWidget`](crate::ColorBarWidget) for the active image's colormap, used by
     /// [`Self::show`] to render the side colorbar (silx
     /// `ImageView.getColorBarWidget`, ImageView.py:501). The bar's value limits
