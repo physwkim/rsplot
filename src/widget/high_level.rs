@@ -10305,6 +10305,10 @@ pub struct Plot1D {
     fit: crate::widget::fit_widget::FitWidget,
     /// The curve the fit window fits (silx `FitAction` fitted item).
     fit_item: Option<ItemHandle>,
+    /// silx `FitAction.isXRangeUpdatedOnZoom` (off by default).
+    x_range_updated_on_zoom: bool,
+    /// silx `FitAction.isFittedItemUpdatedFromActiveCurve` (off by default).
+    fitted_item_updated_from_active_curve: bool,
     /// The item picker silx `FitAction._initFit` shows when no curve is
     /// unambiguous, with the plot item behind each of its rows.
     fit_picker: Option<(
@@ -10334,8 +10338,34 @@ impl Plot1D {
             curves_roi_open: false,
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
             fit_item: None,
+            x_range_updated_on_zoom: false,
+            fitted_item_updated_from_active_curve: false,
             fit_picker: None,
         }
+    }
+
+    /// Whether the fit range follows the plot's X zoom (silx
+    /// `isXRangeUpdatedOnZoom`).
+    pub fn is_x_range_updated_on_zoom(&self) -> bool {
+        self.x_range_updated_on_zoom
+    }
+
+    /// Set whether the fit range follows the plot's X zoom (silx
+    /// `setXRangeUpdatedOnZoom`).
+    pub fn set_x_range_updated_on_zoom(&mut self, enabled: bool) {
+        self.x_range_updated_on_zoom = enabled;
+    }
+
+    /// Whether the fitted curve follows the plot's active curve (silx
+    /// `isFittedItemUpdatedFromActiveCurve`).
+    pub fn is_fitted_item_updated_from_active_curve(&self) -> bool {
+        self.fitted_item_updated_from_active_curve
+    }
+
+    /// Set whether the fitted curve follows the plot's active curve (silx
+    /// `setFittedItemUpdatedFromActiveCurve`).
+    pub fn set_fitted_item_updated_from_active_curve(&mut self, enabled: bool) {
+        self.fitted_item_updated_from_active_curve = enabled;
     }
 
     /// Whether the fit window the toolbar's fit button opens is shown.
@@ -10715,9 +10745,9 @@ impl Plot1D {
         }
     }
 
-    /// Keep the open fit on the active curve and the visible X window, and
-    /// mirror its result on the plot (silx `FitAction` with
-    /// `setFittedItemUpdatedFromActiveCurve` and `setXRangeUpdatedOnZoom`).
+    /// Mirror the fit result on the plot, and keep the open fit on the active
+    /// curve and the visible X window when the silx `FitAction` options
+    /// `setFittedItemUpdatedFromActiveCurve` / `setXRangeUpdatedOnZoom` are on.
     fn sync_fit(&mut self) {
         let active = self.inner.active_curve().filter(|h| {
             !self
@@ -10725,15 +10755,22 @@ impl Plot1D {
                 .item_legend(*h)
                 .is_some_and(|legend| legend.starts_with("Fit <"))
         });
-        if let Some(active) = active
+        if self.fitted_item_updated_from_active_curve
+            && let Some(active) = active
             && self.fit_item != Some(active)
         {
+            let range = self.fit.fit_range();
             self.fit_item = Some(active);
             self.inner.set_fit_target(&mut self.fit, active);
+            if !self.x_range_updated_on_zoom {
+                self.fit.set_fit_range(range);
+            }
         } else if let Some(item) = self.fit_item {
-            let limits = self.inner.x_limits();
-            if self.fit.fit_range() != Some(limits) {
-                self.fit.set_fit_range(Some(limits));
+            if self.x_range_updated_on_zoom {
+                let limits = self.inner.x_limits();
+                if self.fit.fit_range() != Some(limits) {
+                    self.fit.set_fit_range(Some(limits));
+                }
             }
             self.inner.sync_fit_overlay(&self.fit, item);
         }
