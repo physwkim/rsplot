@@ -13,7 +13,8 @@ use rsplot::{
 
 fn fnv(g: &Scene3dGeometry) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
-    for b in format!("{g:?}").bytes() {
+    // `wide_lines` postdates the pins; an empty channel is not content.
+    for b in format!("{g:?}").replace(" wide_lines: [],", "").bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
     }
     h
@@ -152,7 +153,7 @@ const SCENES: [Scene; 5] = [
     ("solids", solids, 0xcbf6cca63ef34c74),
     ("images", images, 0xb0f44207975eaa10),
     ("scatter2d", scatter2d, 0x914e49cf70b07c93),
-    ("volume", volume, 0xf5fb02bd64bbb552),
+    ("volume", volume, 0xdd9c727332a3acf5),
 ];
 
 #[test]

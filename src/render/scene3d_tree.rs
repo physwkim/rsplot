@@ -22,7 +22,7 @@ use crate::core::scene3d::mat4::{Mat4, Vec3};
 use crate::core::scene3d::pick::{clip_segment_to_bounds, picking_segment_in};
 use crate::core::scene3d::plane::{Plane, box_plane_intersect, segment_plane_intersect};
 use crate::core::scene3d::transform::Item3DTransform;
-use crate::render::gpu_scene3d::Scene3dGeometry;
+use crate::render::gpu_scene3d::{PLANE_OUTLINE_WIDTH_PX, Scene3dGeometry};
 use crate::render::scene3d_items::ClipPlane;
 
 /// Identifies a node of a [`SceneTree`]; never reused within a tree.
@@ -719,7 +719,12 @@ impl SceneTree {
         let mut g = Scene3dGeometry::new();
         for (i, a) in contour.iter().enumerate() {
             let b = contour[(i + 1) % contour.len()];
-            g.add_line(a.to_array(), b.to_array(), cp.color());
+            g.add_wide_line(
+                a.to_array(),
+                b.to_array(),
+                cp.color(),
+                PLANE_OUTLINE_WIDTH_PX,
+            );
         }
         Some(g)
     }

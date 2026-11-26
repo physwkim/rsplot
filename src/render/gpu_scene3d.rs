@@ -49,6 +49,48 @@ pub struct Scene3dVertex {
     pub color: [f32; 4],
 }
 
+/// silx `PlaneInGroup._width`: outline width of a cut plane / clip plane.
+pub(crate) const PLANE_OUTLINE_WIDTH_PX: f32 = 2.0;
+
+/// One wide line segment (one instance): both endpoints and the width in
+/// physical pixels. `repr(C)` so the 60-byte stride matches
+/// `SCENE3D_WIDE_LINE_ATTRS` and `scene3d_wide_lines.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Scene3dWideLine {
+    pub a: Scene3dVertex,
+    pub b: Scene3dVertex,
+    pub width: f32,
+}
+
+const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 5] = [
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 0,
+        shader_location: 0,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 12,
+        shader_location: 1,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 28,
+        shader_location: 2,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 40,
+        shader_location: 3,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32,
+        offset: 56,
+        shader_location: 4,
+    },
+];
+
 /// Vertex attributes for [`Scene3dVertex`]: position at location 0 (offset 0),
 /// color at location 1 (offset 12). Kept as a `'static` const so the
 /// [`wgpu::VertexBufferLayout`] can borrow it for pipeline creation.
@@ -330,6 +372,8 @@ pub const PICK_POINT_MIN_PX: f32 = 3.0;
 pub struct Scene3dGeometry {
     /// Pairs of vertices, each pair one line segment (`LineList` topology).
     pub(crate) lines: Vec<Scene3dVertex>,
+    /// Line segments wider than one pixel, drawn as screen-space quads.
+    pub(crate) wide_lines: Vec<Scene3dWideLine>,
     /// Triples of vertices, each triple one triangle (`TriangleList` topology),
     /// flat-shaded (no lighting) — chrome and simple fills.
     pub(crate) triangles: Vec<Scene3dVertex>,
@@ -365,6 +409,7 @@ impl Scene3dGeometry {
     /// True when there is nothing to draw or pick.
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
+            && self.wide_lines.is_empty()
             && self.triangles.is_empty()
             && self.points.is_empty()
             && self.meshes.is_empty()
@@ -376,6 +421,7 @@ impl Scene3dGeometry {
     /// Drop all geometry, keeping allocated capacity for reuse.
     pub fn clear(&mut self) {
         self.lines.clear();
+        self.wide_lines.clear();
         self.triangles.clear();
         self.points.clear();
         self.point_pick_px.clear();
@@ -402,6 +448,7 @@ impl Scene3dGeometry {
     /// items) forwards every primitive kind, not a hand-picked subset.
     pub fn extend_from(&mut self, other: &Scene3dGeometry) {
         self.lines.extend_from_slice(&other.lines);
+        self.wide_lines.extend_from_slice(&other.wide_lines);
         self.triangles.extend_from_slice(&other.triangles);
         self.points.extend_from_slice(&other.points);
         self.point_pick_px.extend_from_slice(&other.point_pick_px);
@@ -491,6 +538,10 @@ impl Scene3dGeometry {
         for v in &mut self.lines {
             map(&mut v.pos);
         }
+        for w in &mut self.wide_lines {
+            map(&mut w.a.pos);
+            map(&mut w.b.pos);
+        }
         for v in &mut self.triangles {
             map(&mut v.pos);
         }
@@ -554,6 +605,10 @@ impl Scene3dGeometry {
             });
         };
         self.lines.iter().for_each(|v| grow(v.pos));
+        self.wide_lines.iter().for_each(|w| {
+            grow(w.a.pos);
+            grow(w.b.pos);
+        });
         self.triangles.iter().for_each(|v| grow(v.pos));
         self.points.iter().for_each(|v| grow(v.pos));
         self.meshes.iter().for_each(|v| grow(v.pos));
@@ -607,6 +662,27 @@ impl Scene3dGeometry {
             }
         }
         self.lines = lines;
+
+        let mut wide = Vec::with_capacity(self.wide_lines.len());
+        for w in &self.wide_lines {
+            let (sa, sb) = (side(w.a.pos), side(w.b.pos));
+            let cut = |keep: &Scene3dVertex, drop: &Scene3dVertex, sk: f32, sd: f32| {
+                vertex(keep, drop, sk / (sk - sd))
+            };
+            match (sa >= 0.0, sb >= 0.0) {
+                (true, true) => wide.push(*w),
+                (false, false) => {}
+                (true, false) => wide.push(Scene3dWideLine {
+                    b: cut(&w.a, &w.b, sa, sb),
+                    ..*w
+                }),
+                (false, true) => wide.push(Scene3dWideLine {
+                    a: cut(&w.b, &w.a, sb, sa),
+                    ..*w
+                }),
+            }
+        }
+        self.wide_lines = wide;
 
         let mut triangles = Vec::with_capacity(self.triangles.len());
         for tri in self.triangles.as_chunks::<3>().0 {
@@ -717,6 +793,41 @@ impl Scene3dGeometry {
     pub fn add_line(&mut self, a: [f32; 3], b: [f32; 3], color: Color32) {
         let rgba = egui::Rgba::from(color).to_array();
         self.add_line_rgba(a, b, rgba);
+    }
+
+    /// Append a line segment `a→b` in one solid [`Color32`], `width` physical
+    /// pixels across (GL `glLineWidth`).
+    pub fn add_wide_line(&mut self, a: [f32; 3], b: [f32; 3], color: Color32, width: f32) {
+        let rgba = egui::Rgba::from(color).to_array();
+        self.add_wide_line_gradient(a, b, rgba, rgba, width);
+    }
+
+    /// [`Self::add_wide_line`] with per-endpoint linear-premultiplied RGBA.
+    /// A width of one pixel or less is the plain hardware line, which is the
+    /// same picture.
+    pub fn add_wide_line_gradient(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        rgba_a: [f32; 4],
+        rgba_b: [f32; 4],
+        width: f32,
+    ) {
+        if width <= 1.0 {
+            self.add_line_gradient(a, b, rgba_a, rgba_b);
+            return;
+        }
+        self.wide_lines.push(Scene3dWideLine {
+            a: Scene3dVertex {
+                pos: a,
+                color: rgba_a,
+            },
+            b: Scene3dVertex {
+                pos: b,
+                color: rgba_b,
+            },
+            width,
+        });
     }
 
     /// Append a line segment `a→b` with explicit linear-premultiplied RGBA.
@@ -976,6 +1087,7 @@ struct Scene3dPipeline {
     point_bgl: wgpu::BindGroupLayout,
     /// Depth-tested, alpha-blended billboarded point-sprite pipeline.
     point_pipeline: wgpu::RenderPipeline,
+    wide_line_pipeline: wgpu::RenderPipeline,
     /// `group(0)` layout for the mesh params block (MVP + normal matrix + fog + light).
     mesh_bgl: wgpu::BindGroupLayout,
     /// Depth-tested, headlight-shaded `TriangleList` mesh pipeline (no culling).
@@ -1034,6 +1146,12 @@ impl Scene3dPipeline {
         let point_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot scene3d points"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/scene3d_points.wgsl").into()),
+        });
+        let wide_line_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rsplot scene3d wide lines"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("shaders/scene3d_wide_lines.wgsl").into(),
+            ),
         });
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot scene3d mesh"),
@@ -1190,6 +1308,47 @@ impl Scene3dPipeline {
                 // silx sets `glDepthFunc(GL_LEQUAL)` once for the whole 3D scene
                 // (scene/viewport.py:360); LessEqual lets a fragment at exactly
                 // the stored depth pass, matching silx for coplanar redraws.
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Wide lines: instanced screen-space quads over the point params block.
+        let wide_line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rsplot scene3d wide lines"),
+            layout: Some(&point_layout),
+            vertex: wgpu::VertexState {
+                module: &wide_line_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Scene3dWideLine>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &SCENE3D_WIDE_LINE_ATTRS,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &wide_line_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: offscreen_format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
@@ -1440,6 +1599,7 @@ impl Scene3dPipeline {
             tri_pipeline,
             point_bgl,
             point_pipeline,
+            wide_line_pipeline,
             mesh_bgl,
             mesh_pipeline,
             image_tex_bgl,
@@ -1474,6 +1634,9 @@ struct Scene3dGpu {
     /// Line vertices; `None` while empty (skip the draw).
     line_vbuf: Option<wgpu::Buffer>,
     line_count: u32,
+    /// Per-instance wide-line segments; `None` while empty.
+    wide_line_vbuf: Option<wgpu::Buffer>,
+    wide_line_count: u32,
     /// Triangle vertices; `None` while empty (skip the draw).
     tri_vbuf: Option<wgpu::Buffer>,
     tri_count: u32,
@@ -1553,6 +1716,8 @@ impl Scene3dGpu {
             scene_bind_group,
             line_vbuf: None,
             line_count: 0,
+            wide_line_vbuf: None,
+            wide_line_count: 0,
             tri_vbuf: None,
             tri_count: 0,
             point_params_buf,
@@ -1582,6 +1747,13 @@ impl Scene3dGpu {
     ) {
         self.line_vbuf = make_vertex_buffer(device, queue, &geometry.lines, "rsplot scene3d lines");
         self.line_count = geometry.lines.len() as u32;
+        self.wide_line_vbuf = make_vertex_buffer(
+            device,
+            queue,
+            &geometry.wide_lines,
+            "rsplot scene3d wide lines",
+        );
+        self.wide_line_count = geometry.wide_lines.len() as u32;
         self.tri_vbuf =
             make_vertex_buffer(device, queue, &geometry.triangles, "rsplot scene3d tris");
         self.tri_count = geometry.triangles.len() as u32;
@@ -1717,6 +1889,14 @@ impl Scene3dGpu {
             rp.set_pipeline(&pipeline.line_pipeline);
             rp.set_vertex_buffer(0, buf.slice(..));
             rp.draw(0..self.line_count, 0..1);
+        }
+        if let (Some(buf), true) = (&self.wide_line_vbuf, self.wide_line_count > 0) {
+            rp.set_pipeline(&pipeline.wide_line_pipeline);
+            rp.set_bind_group(0, &self.point_bind_group, &[]);
+            rp.set_vertex_buffer(0, buf.slice(..));
+            rp.draw(0..6, 0..self.wide_line_count);
+            // Restore the scene bind group for the pipelines that follow.
+            rp.set_bind_group(0, &self.scene_bind_group, &[]);
         }
         // Shaded meshes (own bind group: MVP + normal matrix). Opaque; depth test
         // resolves occlusion against the flat triangles and lines above.

@@ -18,8 +18,8 @@ use crate::core::scene3d::mat4::{Mat4, Vec3, mat4_rotate};
 use crate::core::scene3d::plane::{Plane, box_plane_intersect, segment_plane_intersect};
 use crate::core::scene3d::transform::Item3DTransform;
 use crate::render::gpu_scene3d::{
-    ImageInterpolation, PointMarker, Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh,
-    flat_normal,
+    ImageInterpolation, PLANE_OUTLINE_WIDTH_PX, PointMarker, Scene3dGeometry, Scene3dImageLayer,
+    Scene3dTexturedMesh, flat_normal,
 };
 use crate::render::scene3d_tree::SceneItem;
 
@@ -562,11 +562,12 @@ impl Scatter2D {
                     }
                 }
                 for (a, b) in edges {
-                    geometry.add_line_gradient(
+                    geometry.add_wide_line_gradient(
                         self.position(a),
                         self.position(b),
                         self.color_rgba(a),
                         self.color_rgba(b),
+                        self.line_width,
                     );
                 }
                 // silx picks LINES mode at the data points (5 px square), not
@@ -3058,7 +3059,7 @@ fn append_cut_plane(
     // Border stroke: the plane/box intersection contour as a closed line loop
     // (silx PlaneInGroup.contourVertices, primitives.py:1082-1101
     // `boxPlaneIntersect` over the parent data bounds → `Lines(mode="loop")`).
-    // Drawn 1px like the rest of the line chrome; the contour is built in the
+    // Drawn 2px (`PlaneInGroup._width`); the contour is built in the
     // voxel frame like the slice itself.
     if cut_plane.stroke_visible
         && let Some(bounds) = raw_bounds
@@ -3068,7 +3069,12 @@ fn append_cut_plane(
         if contour.len() >= 3 {
             for (i, &a) in contour.iter().enumerate() {
                 let b = contour[(i + 1) % contour.len()];
-                geometry.add_line(a.to_array(), b.to_array(), cut_plane.stroke_color);
+                geometry.add_wide_line(
+                    a.to_array(),
+                    b.to_array(),
+                    cut_plane.stroke_color,
+                    PLANE_OUTLINE_WIDTH_PX,
+                );
             }
         }
     }
@@ -3993,6 +3999,11 @@ impl SceneItem for ComplexField3D {
 mod tests {
     use super::*;
 
+    /// The 2 px plane outline's endpoints, flattened (it lives in `wide_lines`).
+    fn outline(g: &Scene3dGeometry) -> Vec<crate::render::gpu_scene3d::Scene3dVertex> {
+        g.wide_lines.iter().flat_map(|w| [w.a, w.b]).collect()
+    }
+
     /// A 3×3×3 ramp field whose value equals its `z` index (so a known world
     /// position has a predictable sample): `data[z][y][x] = z`.
     fn ramp_field() -> ScalarField3D {
@@ -4333,6 +4344,23 @@ mod tests {
         assert_eq!(g2.points[0].pos[2], 0.0);
         assert_eq!(g2.points[1].pos[2], 2.0);
         assert_eq!(g2.points[2].pos[2], 4.0);
+    }
+
+    #[test]
+    fn scatter2d_lines_wider_than_one_pixel_use_the_wide_line_channel() {
+        let s = Scatter2D::new()
+            .with_data(
+                &[0.0, 1.0, 0.0, 1.0],
+                &[0.0, 0.0, 1.0, 1.0],
+                &[0.0, 1.0, 2.0, 3.0],
+            )
+            .with_visualization(Scatter2DVisualization::Lines)
+            .with_line_width(3.0);
+        let mut g = Scene3dGeometry::new();
+        s.append_to(&mut g);
+        assert!(g.lines.is_empty());
+        assert_eq!(g.wide_lines.len(), 5);
+        assert!(g.wide_lines.iter().all(|w| w.width == 3.0));
     }
 
     #[test]
@@ -5265,7 +5293,7 @@ mod tests {
         let mut g = Scene3dGeometry::new();
         sf.append_to(&mut g);
         let key = |p: [f32; 3]| p.map(|v| (v * 1000.0).round() as i32);
-        let mut got: Vec<[i32; 3]> = g.lines.iter().map(|v| key(v.pos)).collect();
+        let mut got: Vec<[i32; 3]> = outline(&g).iter().map(|v| key(v.pos)).collect();
         got.sort_unstable();
         got.dedup();
         let mut want: Vec<[i32; 3]> = [
@@ -5278,7 +5306,7 @@ mod tests {
         .to_vec();
         want.sort_unstable();
         assert_eq!(got, want);
-        assert_eq!(g.lines.len(), 8, "one closed loop, no second stroke");
+        assert_eq!(outline(&g).len(), 8, "one closed loop, no second stroke");
     }
 
     #[test]
@@ -5299,15 +5327,15 @@ mod tests {
         let mut g = Scene3dGeometry::new();
         sf.append_to(&mut g);
         // z=2.5 ∩ box = a square → 4 contour vertices → 4 loop segments.
-        assert_eq!(g.lines.len(), 8, "4 closed-loop segments, 2 verts each");
+        assert_eq!(outline(&g).len(), 8, "4 closed-loop segments, 2 verts each");
         let white = egui::Rgba::from(Color32::WHITE).to_array();
-        for v in &g.lines {
+        for v in &outline(&g) {
             assert_eq!(v.color, white, "stroke is white by default");
             assert!((v.pos[2] - 2.5).abs() < 1e-4, "stroke lies on the plane");
         }
         // Closed loop: every endpoint appears exactly twice.
         let mut counts: Vec<([i32; 3], usize)> = Vec::new();
-        for v in &g.lines {
+        for v in &outline(&g) {
             let key = [0, 1, 2].map(|k| (v.pos[k] * 1024.0).round() as i32);
             match counts.iter_mut().find(|(p, _)| *p == key) {
                 Some((_, n)) => *n += 1,
@@ -5335,14 +5363,14 @@ mod tests {
         let mut g = Scene3dGeometry::new();
         sf.append_to(&mut g);
         let red = egui::Rgba::from(Color32::RED).to_array();
-        assert!(!g.lines.is_empty());
-        assert!(g.lines.iter().all(|v| v.color == red));
+        assert!(!outline(&g).is_empty());
+        assert!(outline(&g).iter().all(|v| v.color == red));
 
         // strokeVisible = False suppresses the contour but keeps the slice.
         sf.cut_plane_mut().set_stroke_visible(false);
         let mut g2 = Scene3dGeometry::new();
         sf.append_to(&mut g2);
-        assert!(g2.lines.is_empty(), "stroke hidden → no loop");
+        assert!(outline(&g2).is_empty(), "stroke hidden → no loop");
         assert_eq!(g2.textured_meshes.len(), 1, "slice still drawn");
 
         // Hidden plane: neither slice nor stroke.
@@ -5350,7 +5378,7 @@ mod tests {
         sf.cut_plane_mut().set_visible(false);
         let mut g3 = Scene3dGeometry::new();
         sf.append_to(&mut g3);
-        assert!(g3.lines.is_empty() && g3.textured_meshes.is_empty());
+        assert!(outline(&g3).is_empty() && g3.textured_meshes.is_empty());
     }
 
     /// A 2×2×2 complex field with one distinctive sample (`3 + 4i`) so each
