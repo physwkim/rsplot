@@ -277,6 +277,10 @@ impl StatsWidget {
 
     /// List only the active item (silx `setDisplayOnlyActiveItem`).
     pub fn set_display_only_active_item(&mut self, only_active: bool) {
+        if only_active && !self.display_only_active {
+            self.selected = None;
+            self.selection_changed = false;
+        }
         self.display_only_active = only_active;
         self.needs_update = true;
     }
@@ -316,6 +320,9 @@ impl StatsWidget {
 
     /// Click a row (silx `currentItemChanged`).
     pub fn select_row(&mut self, legend: &str) {
+        if self.display_only_active {
+            return;
+        }
         if self.selected.as_deref() != Some(legend) {
             self.selected = Some(legend.to_owned());
             self.selection_changed = true;
@@ -488,7 +495,10 @@ impl StatsWidget {
             if ui.checkbox(&mut on_visible, "Visible data only").changed() {
                 self.set_on_visible_data(on_visible);
             }
-            ui.checkbox(&mut self.display_only_active, "Active item only");
+            let mut only_active = self.display_only_active;
+            if ui.checkbox(&mut only_active, "Active item only").changed() {
+                self.set_display_only_active_item(only_active);
+            }
             if self.update_mode == UpdateMode::Manual && ui.button("Update").clicked() {
                 self.request_update();
             }
@@ -1125,6 +1135,23 @@ mod table_tests {
         w.recompute(&items(), None);
         let legends: Vec<_> = w.rows().iter().map(|r| r.0.as_str()).collect();
         assert_eq!(legends, ["c", "i"]);
+    }
+
+    #[test]
+    fn active_item_only_mode_has_no_row_selection() {
+        // setDisplayOnlyActiveItem(True) -> NoSelection and a rebuilt table
+        // (StatsWidget.py:965-972): clicks select nothing, nothing is current.
+        let mut w = StatsWidget::new();
+        w.select_row("c");
+        w.take_selection_change();
+        w.set_display_only_active_item(true);
+        assert_eq!(w.selected(), None);
+        w.select_row("i");
+        assert_eq!(w.selected(), None);
+        assert_eq!(w.take_selection_change(), None);
+        w.set_display_only_active_item(false);
+        w.select_row("i");
+        assert_eq!(w.take_selection_change(), Some("i".to_owned()));
     }
 
     #[test]
