@@ -758,6 +758,148 @@ pub fn format_ticks_tz(ticks: &[f64], spacing: f64, unit: DtUnit, tz: TimeZone) 
 
 #[cfg(test)]
 mod tests {
+    /// `calcTicks` + `formatDatetimes` (UTC) reference values from silx.
+    #[test]
+    fn calc_ticks_matches_silx_reference_cases() {
+        use DtUnit::*;
+        struct Case {
+            range: (f64, f64),
+            n: usize,
+            spacing: f64,
+            unit: DtUnit,
+            count: usize,
+            ticks: (f64, f64, f64),
+            labels: (&'static str, &'static str),
+        }
+        let c = |min, max, n, spacing, unit, count, t0, t1, tl, l0, l1| Case {
+            range: (min, max),
+            n,
+            spacing,
+            unit,
+            count,
+            ticks: (t0, t1, tl),
+            labels: (l0, l1),
+        };
+        let cases = [
+            c(
+                0.0, 60.0, 5, 10.0, Seconds, 7, 0.0, 10.0, 60.0, "00:00:00", "00:00:10",
+            ),
+            c(
+                0.0, 18000.0, 5, 1.0, Hours, 6, 0.0, 3600.0, 18000.0, "00:00", "01:00",
+            ),
+            c(
+                1.6e9,
+                1600259200.0,
+                6,
+                0.5,
+                Days,
+                9,
+                1599955200.0,
+                1599998400.0,
+                1600300800.0,
+                "00:00",
+                "12:00",
+            ),
+            c(
+                1.6e9,
+                1617280000.0,
+                7,
+                2.0,
+                Months,
+                5,
+                1598918400.0,
+                1604188800.0,
+                1619827200.0,
+                "2020-09",
+                "2020-11",
+            ),
+            c(
+                1.6e9,
+                1726144000.0,
+                5,
+                1.0,
+                Years,
+                6,
+                1577836800.0,
+                1609459200.0,
+                1735689600.0,
+                "2020",
+                "2021",
+            ),
+            c(
+                1.6e9,
+                1600000000.5,
+                5,
+                100000.0,
+                MicroSeconds,
+                6,
+                1.6e9,
+                1600000000.1,
+                1600000000.5,
+                "40.0",
+                "40.1",
+            ),
+            c(
+                1.6e9,
+                1600000002.0,
+                4,
+                500000.0,
+                MicroSeconds,
+                5,
+                1.6e9,
+                1600000000.5,
+                1600000002.0,
+                "40.0",
+                "40.5",
+            ),
+            c(
+                0.0,
+                1892160000.0,
+                8,
+                10.0,
+                Years,
+                7,
+                0.0,
+                315532800.0,
+                1893456000.0,
+                "1970",
+                "1980",
+            ),
+            c(
+                1.6e9,
+                1603456000.0,
+                4,
+                14.0,
+                Days,
+                5,
+                1598918400.0,
+                1600128000.0,
+                1603756800.0,
+                "2020-09-01",
+                "2020-09-15",
+            ),
+        ];
+        for Case {
+            range: (min, max),
+            n,
+            spacing: sp,
+            unit,
+            count,
+            ticks: (t0, t1, tl),
+            labels: (l0, l1),
+        } in cases
+        {
+            let (ticks, spacing, u) = calc_ticks(min, max, n);
+            let ctx = format!("{min} {max} {n}");
+            assert_eq!((spacing, u, ticks.len()), (sp, unit, count), "{ctx}");
+            assert!((ticks[0] - t0).abs() < 1e-6, "{ctx}");
+            assert!((ticks[1] - t1).abs() < 1e-6, "{ctx}");
+            assert!((ticks[count - 1] - tl).abs() < 1e-6, "{ctx}");
+            let labels = format_ticks(&ticks, spacing, u);
+            assert_eq!((labels[0].as_str(), labels[1].as_str()), (l0, l1), "{ctx}");
+        }
+    }
+
     use super::*;
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
