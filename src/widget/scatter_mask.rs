@@ -61,7 +61,7 @@ impl Default for ThresholdState {
 }
 
 /// Decode a mask file (silx `ScatterMaskToolsWidget.load`): `.npy` is a 1D
-/// `uint8` array, csv/txt is `numpy.loadtxt` cast to `uint8`.
+/// numeric array cast to `uint8`, csv/txt is `numpy.loadtxt` cast to `uint8`.
 pub fn decode_scatter_mask(bytes: &[u8], format: ScatterMaskFormat) -> Result<Vec<u8>, String> {
     match format {
         ScatterMaskFormat::Npy => {
@@ -73,13 +73,51 @@ pub fn decode_scatter_mask(bytes: &[u8], format: ScatterMaskFormat) -> Result<Ve
                 .get(10..10 + hl)
                 .and_then(|h| std::str::from_utf8(h).ok())
                 .ok_or("truncated numpy header")?;
-            if !(header.contains("'|u1'") || header.contains("'<u1'") || header.contains("'u1'")) {
-                return Err("mask must be uint8".into());
-            }
             if header.contains("'fortran_order': True") {
                 return Err("Fortran order is not supported".into());
             }
-            Ok(bytes[10 + hl..].to_vec())
+            let descr = header
+                .split("'descr':")
+                .nth(1)
+                .and_then(|r| r.split('\'').nth(1))
+                .ok_or("missing numpy dtype")?;
+            let shape = header
+                .split("'shape':")
+                .nth(1)
+                .and_then(|r| r.split(')').next())
+                .ok_or("missing numpy shape")?;
+            // 1D only: "(N,)" holds exactly one comma-separated dimension.
+            if shape.split(',').filter(|d| !d.trim().is_empty()).count() != 1 {
+                return Err("mask must be a 1D array".into());
+            }
+            let big = descr.starts_with('>');
+            let body = &bytes[10 + hl..];
+            // numpy `asarray(mask, dtype=uint8)`: integers wrap, floats cast.
+            fn conv<const N: usize>(body: &[u8], big: bool, f: impl Fn([u8; N]) -> u8) -> Vec<u8> {
+                body.as_chunks::<N>()
+                    .0
+                    .iter()
+                    .map(|c| {
+                        let mut a = *c;
+                        if big {
+                            a.reverse();
+                        }
+                        f(a)
+                    })
+                    .collect()
+            }
+            Ok(match &descr[1..] {
+                "u1" | "i1" | "b1" => body.to_vec(),
+                "u2" => conv(body, big, |a| u16::from_le_bytes(a) as u8),
+                "i2" => conv(body, big, |a| i16::from_le_bytes(a) as u8),
+                "u4" => conv(body, big, |a| u32::from_le_bytes(a) as u8),
+                "i4" => conv(body, big, |a| i32::from_le_bytes(a) as u8),
+                "u8" => conv(body, big, |a| u64::from_le_bytes(a) as u8),
+                "i8" => conv(body, big, |a| i64::from_le_bytes(a) as u8),
+                "f4" => conv(body, big, |a| f32::from_le_bytes(a) as i64 as u8),
+                "f8" => conv(body, big, |a| f64::from_le_bytes(a) as i64 as u8),
+                other => return Err(format!("unsupported numpy dtype '{other}'")),
+            })
         }
         ScatterMaskFormat::Csv | ScatterMaskFormat::Txt => std::str::from_utf8(bytes)
             .map_err(|e| e.to_string())?
@@ -1524,6 +1562,41 @@ mod tests {
         assert_eq!(lut[3][3], 38); // 0.15 * 256 truncated
         m.set_transparency(7.0);
         assert_eq!(m.overlay_lut()[2][3], 255);
+    }
+
+    fn npy(descr: &str, shape: &str, body: &[u8]) -> Vec<u8> {
+        // numpy format 1.0: magic, version, u16 header length, padded header.
+        let mut h = format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
+        while (10 + h.len() + 1) % 64 != 0 {
+            h.push(' ');
+        }
+        h.push('\n');
+        let mut out = b"\x93NUMPY\x01\x00".to_vec();
+        out.extend((h.len() as u16).to_le_bytes());
+        out.extend(h.as_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn load_converts_any_numeric_npy_dtype_like_asarray_uint8() {
+        // silx setSelectionMask: numpy.asarray(mask, dtype=numpy.uint8).
+        let f8: Vec<u8> = [0.0f64, 1.0, 2.0, 255.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let got = decode_scatter_mask(&npy("<f8", "(4,)", &f8), ScatterMaskFormat::Npy);
+        assert_eq!(got, Ok(vec![0, 1, 2, 255]));
+        let i4: Vec<u8> = [3i32, 0, 7].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let got = decode_scatter_mask(&npy("<i4", "(3,)", &i4), ScatterMaskFormat::Npy);
+        assert_eq!(got, Ok(vec![3, 0, 7]));
+    }
+
+    #[test]
+    fn load_rejects_a_two_dimensional_npy() {
+        // A (2, 2) mask never equals the 1D scatter shape (ValueError).
+        let got = decode_scatter_mask(&npy("|u1", "(2, 2)", &[0, 1, 1, 0]), ScatterMaskFormat::Npy);
+        assert!(got.is_err());
     }
 
     #[test]
