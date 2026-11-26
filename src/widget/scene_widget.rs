@@ -38,9 +38,12 @@ use crate::render::gpu_scene3d::{
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
 };
 use crate::render::scene3d_items::{
-    ClipPlane, ComplexField3D, ImageData3D, ImageRgba3D, ScalarField3D, Scatter2D, Scatter3D,
+    Box3D, ClipPlane, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane, Cylinder3D,
+    HeightMapData, HeightMapRGBA, Hexagon3D, ImageData3D, ImageRgba3D, Isosurface, Mesh3D,
+    ScalarField3D, Scatter2D, Scatter3D,
 };
 use crate::render::scene3d_tree::{DEFAULT_FOREGROUND, ItemId, SceneItem, SceneTree, TreeHit};
+use crate::widget::scene_position_info::PositionReading;
 
 /// Default scene background: silx `Plot3DWidget` clears to `(0.2, 0.2, 0.2, 1.0)`
 /// (`Plot3DWidget.py:161`), i.e. grey 51.
@@ -1181,6 +1184,36 @@ impl SceneWidget {
             .min_by(|a, b| a.ndc_depth.total_cmp(&b.ndc_depth))
     }
 
+    /// What silx `PositionInfoWidget.pick` reads under `ndc`: the closest hit
+    /// among the supported item kinds (a later item wins a depth tie, `<=`),
+    /// with its label, scene position and data. `None` when nothing
+    /// supported is hit.
+    pub fn pick_reading(&self, ndc: (f32, f32)) -> Option<PositionReading> {
+        self.pick_reading_where(ndc, &|_| true)
+    }
+
+    /// [`Self::pick_reading`] further restricted by `pickable`.
+    pub fn pick_reading_where(
+        &self,
+        ndc: (f32, f32),
+        pickable: &dyn Fn(ItemId) -> bool,
+    ) -> Option<PositionReading> {
+        let tree = &self.tree;
+        let mut best: Option<ItemPick> = None;
+        for hit in self.pick_items_where(ndc, &|id| reading_supported(tree, id) && pickable(id)) {
+            if best.is_none_or(|b| hit.pick.ndc_depth <= b.pick.ndc_depth) {
+                best = Some(hit);
+            }
+        }
+        let hit = best?;
+        Some(PositionReading {
+            position: hit.pick.position,
+            item: tree.label(hit.item).unwrap_or_default().to_owned(),
+            data: reading_data(tree, hit.item, &hit.pick),
+            ndc_depth: hit.pick.ndc_depth,
+        })
+    }
+
     /// Every item hit under `ndc`, in tree order (silx
     /// `SceneWidget.pickItems`: top-down, left to right), each with its own
     /// nearest hit. Hidden nodes and nodes under a hidden group are skipped.
@@ -1218,6 +1251,89 @@ impl SceneWidget {
             })
             .collect()
     }
+}
+
+/// silx `PositionInfoWidget._SUPPORTED_ITEMS`. The colormapped mesh is not a
+/// `Mesh` subclass in silx, so it is not read.
+fn reading_supported(tree: &SceneTree, id: ItemId) -> bool {
+    tree.item::<Scatter3D>(id).is_some()
+        || tree.item::<Scatter2D>(id).is_some()
+        || tree.item::<ImageData3D>(id).is_some()
+        || tree.item::<ImageRgba3D>(id).is_some()
+        || tree.item::<HeightMapData>(id).is_some()
+        || tree.item::<HeightMapRGBA>(id).is_some()
+        || tree.item::<Mesh3D>(id).is_some()
+        || tree.item::<Box3D>(id).is_some()
+        || tree.item::<Cylinder3D>(id).is_some()
+        || tree.item::<Hexagon3D>(id).is_some()
+        || tree.item::<CutPlane>(id).is_some()
+        || tree.item::<Isosurface>(id).is_some()
+        || tree.item::<ComplexCutPlane>(id).is_some()
+        || tree.item::<ComplexIsosurface>(id).is_some()
+}
+
+/// The data silx's `PickingResult.getData` returns for `pick` on item `id`
+/// (empty when the item has none).
+fn reading_data(tree: &SceneTree, id: ItemId, pick: &ScenePick) -> Vec<f64> {
+    let point_index = match pick.kind {
+        ScenePickKind::Point { index }
+        | ScenePickKind::LinePoint { index }
+        | ScenePickKind::SolidVertex { index } => Some(index),
+        _ => None,
+    };
+    let rgba = |c: Color32| {
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        vec![r, g, b, a].into_iter().map(f64::from).collect()
+    };
+    if let Some(s) = tree.item::<Scatter3D>(id) {
+        return point_index
+            .and_then(|i| s.value_data().get(i).copied())
+            .into_iter()
+            .collect();
+    }
+    if let Some(s) = tree.item::<Scatter2D>(id) {
+        return point_index
+            .and_then(|i| s.value_data().get(i).copied())
+            .into_iter()
+            .collect();
+    }
+    if let (Some(img), ScenePickKind::Image { row, col, .. }) =
+        (tree.item::<ImageData3D>(id), pick.kind)
+    {
+        let (w, _) = img.dimensions();
+        return img.data().get(row * w + col).copied().into_iter().collect();
+    }
+    if let (Some(img), ScenePickKind::Image { row, col, .. }) =
+        (tree.item::<ImageRgba3D>(id), pick.kind)
+    {
+        return img.pixel(row, col).map_or_else(Vec::new, rgba);
+    }
+    if let Some(hm) = tree.item::<HeightMapData>(id) {
+        let (w, _) = hm.dimensions();
+        return point_index
+            .and_then(|i| hm.value_at_pixel(i / w, i % w))
+            .into_iter()
+            .collect();
+    }
+    if let Some(hm) = tree.item::<HeightMapRGBA>(id) {
+        let (w, _) = hm.dimensions();
+        return point_index
+            .and_then(|i| hm.color_at_pixel(i / w, i % w))
+            .map_or_else(Vec::new, rgba);
+    }
+    // Iso-surface and cut plane read the volume they are children of.
+    let field = tree.parent(id).and_then(|p| tree.item::<ScalarField3D>(p));
+    if let Some(field) = field {
+        let v = if tree.item::<Isosurface>(id).is_some() {
+            field.isosurface_value_at(pick.position)
+        } else if tree.item::<CutPlane>(id).is_some() {
+            field.cut_plane_value_at(pick.position)
+        } else {
+            None
+        };
+        return v.map(f64::from).into_iter().collect();
+    }
+    Vec::new()
 }
 
 /// The nearest hit of `content` under `ndc` (the body of [`SceneWidget::pick`]).

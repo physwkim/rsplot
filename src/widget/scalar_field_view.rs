@@ -30,6 +30,7 @@ use crate::core::scene3d::pick::picking_segment;
 use crate::render::gpu_scene3d::{ImageInterpolation, Scene3dId};
 use crate::render::scene3d_items::{CutPlane, Isosurface, ScalarField3D, SelectedRegion};
 use crate::render::scene3d_tree::ItemId;
+use crate::widget::scene_position_info::PositionReading;
 use crate::widget::scene_widget::{SceneInteractiveMode, ScenePickKind, SceneWidget};
 
 /// The data sliced by the cut plane (silx `_CutPlaneImage`,
@@ -769,6 +770,34 @@ impl ScalarFieldView {
             value,
             item,
         })
+    }
+
+    /// The readout under `ndc` for the whole scene (silx
+    /// `PositionInfoWidget.pick`): the field's iso-surface / cut-plane
+    /// [`pick`](Self::pick) competes by depth with every other supported item
+    /// kind in the tree (scatters, images, height maps, meshes, …); a later
+    /// item wins a depth tie.
+    pub fn pick_reading(&mut self, ndc: (f32, f32)) -> Option<PositionReading> {
+        let field = self.pick(ndc).map(|p| PositionReading {
+            position: p.position,
+            item: p.item.label().to_owned(),
+            data: p.value.map(f64::from).into_iter().collect(),
+            ndc_depth: self
+                .scene
+                .camera()
+                .matrix()
+                .transform_point(p.position, true)
+                .z,
+        });
+        let (field_id, cut_id) = (self.field_id, self.cut_plane_id);
+        let tree = self.scene.tree();
+        let others = self
+            .scene
+            .pick_reading_where(ndc, &|id| id != cut_id && tree.parent(id) != Some(field_id));
+        match (field, others) {
+            (Some(f), Some(o)) => Some(if o.ndc_depth <= f.ndc_depth { o } else { f }),
+            (f, o) => f.or(o),
+        }
     }
 
     /// Where the cut plane's point goes when a pan-plane drag started at window

@@ -19,15 +19,45 @@
 
 use egui::Ui;
 
-use crate::widget::scalar_field_view::FieldPick;
 use crate::widget::stats_widget::format_g_python;
+
+/// What silx `PositionInfoWidget.pick` shows for the closest picked item: the
+/// scene position, the item's label and its data at the hit (none for meshes
+/// and boxes; one value for scalar data; several for an RGB(A) pixel).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PositionReading {
+    /// Scene position of the hit.
+    pub position: crate::core::scene3d::mat4::Vec3,
+    /// The picked item's label (silx `getLabel`).
+    pub item: String,
+    /// The data at the hit.
+    pub data: Vec<f64>,
+    /// NDC depth of the hit (the key choosing the closest item).
+    pub ndc_depth: f32,
+}
+
+impl PositionReading {
+    /// The Data field text: `"%g"` for one value, `"%.3g"` joined by spaces
+    /// for several (`PositionInfoWidget.py:205-215`); `-` without data.
+    pub fn data_text(&self) -> String {
+        match self.data.as_slice() {
+            [] => dash(),
+            [v] => format_g_python(*v, 6),
+            many => many
+                .iter()
+                .map(|v| format_g_python(*v, 3))
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+}
 
 /// A position/value readout fed by [`crate::ScalarFieldView::pick`]. Hold one,
 /// call [`set`](ScenePositionInfo::set) with the current pick each frame, and
 /// [`ui`](ScenePositionInfo::ui) to draw the X/Y/Z/Data fields.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ScenePositionInfo {
-    last: Option<FieldPick>,
+    last: Option<PositionReading>,
     picking: bool,
 }
 
@@ -39,7 +69,7 @@ impl ScenePositionInfo {
 
     /// Set the current pick (or `None` to clear), as silx `pick` stores the
     /// closest `PickingResult`.
-    pub fn set(&mut self, pick: Option<FieldPick>) {
+    pub fn set(&mut self, pick: Option<PositionReading>) {
         self.last = pick;
     }
 
@@ -60,7 +90,7 @@ impl ScenePositionInfo {
     pub fn on_scene_click(
         &mut self,
         click: Option<(f32, f32)>,
-        pick: impl FnOnce((f32, f32)) -> Option<FieldPick>,
+        pick: impl FnOnce((f32, f32)) -> Option<PositionReading>,
     ) {
         if self.picking
             && let Some(pos) = click
@@ -75,28 +105,24 @@ impl ScenePositionInfo {
     }
 
     /// The last pick set on this readout, if any.
-    pub fn last(&self) -> Option<FieldPick> {
-        self.last
+    pub fn last(&self) -> Option<&PositionReading> {
+        self.last.as_ref()
     }
 
     /// Draw the X / Y / Z / Data / Item fields in one row (silx layout order,
     /// `PositionInfoWidget.py:56-60`), showing `-` for any field without a value
     /// (silx lays them out as `label: value` pairs).
     pub fn ui(&mut self, ui: &mut Ui) {
-        let (x, y, z) = match self.last {
+        let (x, y, z) = match &self.last {
             Some(p) => (g(p.position.x), g(p.position.y), g(p.position.z)),
             None => (dash(), dash(), dash()),
         };
-        let data = match self.last.and_then(|p| p.value) {
-            Some(v) => g(v),
-            None => dash(),
-        };
-        // The Item field: the picked item's silx label, or `-` when nothing is
-        // picked (silx leaves `_itemLabel` at its cleared `-`).
-        let item = match self.last {
-            Some(p) => p.item.label().to_string(),
-            None => dash(),
-        };
+        let data = self
+            .last
+            .as_ref()
+            .map_or_else(dash, PositionReading::data_text);
+        // The Item field: the picked item's label, or `-` when nothing is picked.
+        let item = self.last.as_ref().map_or_else(dash, |p| p.item.clone());
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.picking, "Selection")
                 .on_hover_text("Toggle selection information update with left button click");
@@ -134,14 +160,24 @@ fn g(v: f32) -> String {
 mod tests {
     use super::*;
     use crate::core::scene3d::mat4::Vec3;
-    use crate::widget::scalar_field_view::FieldPickItem;
 
-    fn a_pick() -> FieldPick {
-        FieldPick {
+    fn a_pick() -> PositionReading {
+        PositionReading {
             position: Vec3::new(1.0, 2.0, 3.0),
-            value: Some(4.0),
-            item: FieldPickItem::CutPlane,
+            data: vec![4.0],
+            item: "CutPlane".into(),
+            ndc_depth: 0.0,
         }
+    }
+
+    #[test]
+    fn data_text_is_g_for_one_value_and_3g_for_a_pixel() {
+        let mut r = a_pick();
+        assert_eq!(r.data_text(), "4");
+        r.data = vec![1.0, 2.5, 0.123456, 255.0];
+        assert_eq!(r.data_text(), "1 2.5 0.123 255");
+        r.data.clear();
+        assert_eq!(r.data_text(), "-");
     }
 
     #[test]

@@ -1987,6 +1987,11 @@ impl ImageRgba3D {
         self
     }
 
+    /// The pixel at `(row, col)` (silx `_Image._pickFull` data).
+    pub fn pixel(&self, row: usize, col: usize) -> Option<Color32> {
+        (col < self.width && row < self.height).then(|| self.pixels[row * self.width + col])
+    }
+
     /// Image dimensions `(width, height)` in pixels.
     pub fn dimensions(&self) -> (usize, usize) {
         (self.width, self.height)
@@ -2187,6 +2192,17 @@ impl HeightMapData {
         (vmin, vmax)
     }
 
+    /// The colormapped value drawn at height-field pixel `(row, col)`, after
+    /// the nearest-neighbour resample onto the height grid.
+    pub fn value_at_pixel(&self, row: usize, col: usize) -> Option<f64> {
+        if col >= self.h_width || row >= self.h_height || self.values.is_empty() {
+            return None;
+        }
+        let vr = nearest_src_index(row, self.h_height, self.v_height);
+        let vc = nearest_src_index(col, self.h_width, self.v_width);
+        self.values.get(vr * self.v_width + vc).copied()
+    }
+
     /// Height-field dimensions `(width, height)`.
     pub fn dimensions(&self) -> (usize, usize) {
         (self.h_width, self.h_height)
@@ -2309,6 +2325,17 @@ impl HeightMapRGBA {
     pub fn with_color_data(mut self, colors: &[Color32], width: usize, height: usize) -> Self {
         self.set_color_data(colors, width, height);
         self
+    }
+
+    /// The colour drawn at height-field pixel `(row, col)`, after the
+    /// nearest-neighbour resample onto the height grid.
+    pub fn color_at_pixel(&self, row: usize, col: usize) -> Option<Color32> {
+        if col >= self.h_width || row >= self.h_height || self.colors.is_empty() {
+            return None;
+        }
+        let cr = nearest_src_index(row, self.h_height, self.c_height);
+        let cc = nearest_src_index(col, self.h_width, self.c_width);
+        self.colors.get(cr * self.c_width + cc).copied()
     }
 
     /// Height-field dimensions `(width, height)`.

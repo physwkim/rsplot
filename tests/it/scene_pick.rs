@@ -684,3 +684,84 @@ fn pick_is_gated_by_the_group_bounds_too() {
     assert!(w.pick((x + 0.04, y)).is_some());
     assert!(w.pick((x - 0.04, y)).is_none());
 }
+
+/// A front-view widget (camera 200×200) holding `items` is built by `add`.
+fn empty_front_widget(id: u64) -> SceneWidget {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, id);
+    w.add_item(GeometryItem::new(Scene3dGeometry::new()));
+    w.set_viewpoint(CameraFace::Front);
+    w.camera_mut().set_size((200.0, 200.0));
+    w
+}
+
+/// silx `PositionInfoWidget.pick`: Scatter3D hit → its value, label and scene
+/// position.
+#[test]
+fn position_reading_of_a_scatter3d_point_carries_its_value() {
+    let mut w = empty_front_widget(60);
+    w.add_item(Scatter3D::new().with_data(&[0.5], &[0.5], &[0.5], &[7.0]));
+    let r = w.pick_reading((0.0, 0.0)).expect("point under the centre");
+    assert_eq!(r.item, "Scatter3D");
+    assert_eq!(r.data, vec![7.0]);
+    assert!((r.position.x - 0.5).abs() < 1e-5 && (r.position.y - 0.5).abs() < 1e-5);
+}
+
+/// silx `_Image._pickFull`: an RGBA image reports its pixel (4 values), a data
+/// image its scalar.
+#[test]
+fn position_reading_of_images_carries_the_picked_pixel() {
+    let mut w = empty_front_widget(61);
+    w.add_item(rsplot::ImageRgba3D::new().with_data(
+        &[Color32::from_rgba_unmultiplied(1, 2, 3, 255)],
+        1,
+        1,
+    ));
+    let r = w.pick_reading((0.0, 0.0)).expect("image under the centre");
+    assert_eq!(r.item, "ImageRgba");
+    assert_eq!(r.data, vec![1.0, 2.0, 3.0, 255.0]);
+
+    let mut w = empty_front_widget(62);
+    w.add_item(rsplot::ImageData3D::new().with_data(&[9.0], 1, 1));
+    let r = w.pick_reading((0.0, 0.0)).expect("image under the centre");
+    assert_eq!((r.item.as_str(), r.data), ("ImageData", vec![9.0]));
+}
+
+/// A height-map point reports the colormapped value of its pixel.
+#[test]
+fn position_reading_of_a_height_map_carries_the_pixel_value() {
+    let mut w = empty_front_widget(63);
+    let mut hm = HeightMapData::new();
+    assert!(hm.set_data(&[0.5; 4], 2, 2));
+    assert!(hm.set_colormapped_data(&[1.0, 2.0, 3.0, 4.0], 2, 2));
+    w.add_item(hm);
+    let r = w
+        .pick_reading(ndc_of(&w, Vec3::new(1.0, 0.0, 0.5)))
+        .expect("height-map point");
+    assert_eq!(r.data, vec![2.0], "row 0, col 1");
+}
+
+/// silx `_SUPPORTED_ITEMS` omits the colormapped mesh: it is never read, even
+/// under the click; a supported item stays readable.
+#[test]
+fn position_reading_skips_unsupported_item_kinds() {
+    let mut w = empty_front_widget(64);
+    w.add_item(rsplot::ColormapMesh3D::new().with_data(
+        &[[0.0, 0.0, 0.5], [1.0, 0.0, 0.5], [0.5, 1.0, 0.5]],
+        &[1.0, 2.0, 3.0],
+        None,
+        rsplot::MeshDrawMode::Triangles,
+        None,
+    ));
+    assert!(w.pick((0.0, 0.0)).is_some(), "the mesh itself is hit");
+    assert!(w.pick_reading((0.0, 0.0)).is_none());
+}
+
+/// silx keeps the closest result and lets a later one win a depth tie (`<=`).
+#[test]
+fn position_reading_prefers_the_later_item_on_a_depth_tie() {
+    let mut w = empty_front_widget(65);
+    w.add_item(rsplot::ImageData3D::new().with_data(&[1.0], 1, 1));
+    w.add_item(rsplot::ImageRgba3D::new().with_data(&[Color32::WHITE], 1, 1));
+    assert_eq!(w.pick_reading((0.0, 0.0)).unwrap().item, "ImageRgba");
+}
