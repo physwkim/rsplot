@@ -347,10 +347,11 @@ impl ScalarFieldView {
 
         let (_, position, item) = best?;
         // silx reads the picked data at the rounded index for an iso-surface
-        // (`Isosurface._pickFull`) but through the plane's sampling otherwise.
+        // (`Isosurface._pickFull`) and the floor index for the cut plane
+        // (`CutPlane._pickFull`) — never an interpolated sample.
         let value = match item {
             FieldPickItem::Isosurface => self.field().isosurface_value_at(position),
-            FieldPickItem::CutPlane => self.field().value_at(position),
+            FieldPickItem::CutPlane => self.field().cut_plane_value_at(position),
         };
         Some(FieldPick {
             position,

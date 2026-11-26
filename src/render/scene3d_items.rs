@@ -2873,6 +2873,21 @@ impl ScalarField3D {
         self.value_at_object(self.scene_to_object(world)?)
     }
 
+    /// The voxel value a cut-plane pick at scene position `world` reports: silx
+    /// `CutPlane._pickFull` returns `int(point)` per axis as the data index (floor
+    /// in the voxel frame, no interpolation) and rejects a negative coordinate or
+    /// an index past the extent. `None` when the field is empty.
+    pub fn cut_plane_value_at(&self, world: Vec3) -> Option<f32> {
+        let p = self.scene_to_object(world)?;
+        let index = |v: f32, n: usize| (v >= 0.0 && (v as usize) < n).then_some(v as usize);
+        let x = index(p.x, self.width)?;
+        let y = index(p.y, self.height)?;
+        let z = index(p.z, self.depth)?;
+        self.data
+            .get((z * self.height + y) * self.width + x)
+            .copied()
+    }
+
     /// The voxel value an iso-surface pick at scene position `world` reports:
     /// silx `Isosurface._pickFull` returns `round(marching-cubes position)` as
     /// the data index (numpy rounds half to even), and the picking result's data
@@ -4129,6 +4144,30 @@ mod tests {
                 .value_at(Vec3::new(1.0, 1.0, 1.0))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn cut_plane_value_at_is_the_floor_index_voxel_regardless_of_interpolation() {
+        let mut field = ramp_field();
+        field
+            .cut_plane_mut()
+            .set_interpolation(ImageInterpolation::Linear);
+        // z = 2.0 interpolates to 1.5, but silx reads the voxel int(2.0) = 2.
+        assert_eq!(
+            field.cut_plane_value_at(Vec3::new(1.5, 1.5, 2.0)),
+            Some(2.0)
+        );
+        assert_eq!(
+            field.cut_plane_value_at(Vec3::new(1.5, 1.5, 1.99)),
+            Some(1.0)
+        );
+        // silx rejects a negative coordinate and an index past the extent.
+        assert!(
+            field
+                .cut_plane_value_at(Vec3::new(-0.1, 1.0, 1.0))
+                .is_none()
+        );
+        assert!(field.cut_plane_value_at(Vec3::new(3.0, 1.0, 1.0)).is_none());
     }
 
     #[test]

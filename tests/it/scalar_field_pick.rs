@@ -138,3 +138,19 @@ fn isosurface_pick_reports_the_voxel_at_the_rounded_index_not_an_interpolation()
     assert!((pick.position.z - 2.9).abs() < 1e-3, "{:?}", pick.position);
     assert_eq!(pick.value, Some(2.0));
 }
+
+#[test]
+fn cut_plane_pick_reports_the_floor_index_voxel_not_an_interpolation() {
+    // silx `CutPlane._pickFull`: index = int(point), value = volume[index]. On the
+    // z = 3.0 plane with linear interpolation the sampled value is 2.5, but the
+    // picked voxel is z-index 3 → 3.0.
+    let mut view = front_field_view(33, 3.0, true);
+    view.field_mut()
+        .cut_plane_mut()
+        .set_interpolation(rsplot::ImageInterpolation::Linear);
+    let pick = view
+        .pick((0.0, 0.0))
+        .expect("centre ray hits the cut plane");
+    assert_eq!(pick.item, FieldPickItem::CutPlane);
+    assert_eq!(pick.value, Some(3.0));
+}
