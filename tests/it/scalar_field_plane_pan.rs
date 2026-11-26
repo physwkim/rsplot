@@ -51,10 +51,10 @@ fn pan_plane_mode_swaps_stroke_and_box_colours_like_silx() {
     let fg = Color32::WHITE;
     let hl = Color32::from_rgb(179, 179, 0);
     view.set_interactive_mode(SceneInteractiveMode::Rotate);
-    assert_eq!(view.field().cut_plane().stroke_color(), fg);
+    assert_eq!(view.cut_plane().stroke_color(), fg);
     assert_eq!(view.scene().foreground_color(), hl);
     view.set_interactive_mode(SceneInteractiveMode::PanPlane);
-    assert_eq!(view.field().cut_plane().stroke_color(), hl);
+    assert_eq!(view.cut_plane().stroke_color(), hl);
     assert_eq!(view.scene().foreground_color(), fg);
 }
 
@@ -62,15 +62,9 @@ fn pan_plane_mode_swaps_stroke_and_box_colours_like_silx() {
 /// ScalarFieldView's own plane starts linear (scene `CutPlane` primitive).
 #[test]
 fn view_cut_plane_starts_linear_while_the_bare_item_starts_nearest() {
-    use rsplot::{ImageInterpolation, ScalarField3D};
+    use rsplot::{CutPlane, ImageInterpolation};
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let view = ScalarFieldView::new(&rs, 64);
-    assert_eq!(
-        view.field().cut_plane().interpolation(),
-        ImageInterpolation::Linear
-    );
-    assert_eq!(
-        ScalarField3D::new().cut_plane().interpolation(),
-        ImageInterpolation::Nearest
-    );
+    assert_eq!(view.cut_plane().interpolation(), ImageInterpolation::Linear);
+    assert_eq!(CutPlane::new().interpolation(), ImageInterpolation::Nearest);
 }

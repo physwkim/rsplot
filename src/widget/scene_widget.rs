@@ -645,6 +645,7 @@ impl SceneWidget {
         if self.tree.revision() == self.synced_revision {
             return;
         }
+        self.tree.sync_children();
         self.synced_revision = self.tree.revision();
         self.content = self.tree.geometry();
         self.upload(&self.render_state);

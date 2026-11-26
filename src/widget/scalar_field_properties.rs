@@ -103,15 +103,15 @@ impl ScalarFieldProperties {
         ui.label("Cut plane");
 
         // Visibility.
-        let mut visible = view.field().cut_plane().is_visible();
+        let mut visible = view.cut_plane_visible();
         if ui.checkbox(&mut visible, "Visible").changed() {
-            view.field_mut().cut_plane_mut().set_visible(visible);
+            view.set_cut_plane_visible(visible);
             changed = true;
         }
 
         // Orientation (silx PlaneOrientationItem: "Plane 0/1/2" along the data axes).
         ui.horizontal(|ui| {
-            let normal = view.field().cut_plane().plane().normal();
+            let normal = view.cut_plane().plane().normal();
             for (i, axis) in [
                 Vec3::new(1.0, 0.0, 0.0),
                 Vec3::new(0.0, 1.0, 0.0),
@@ -122,30 +122,28 @@ impl ScalarFieldProperties {
             {
                 let current = (normal - axis).length() < 1e-6;
                 if ui.selectable_label(current, format!("Plane {i}")).clicked() && !current {
-                    view.field_mut().set_cut_plane_orientation(axis);
+                    view.set_cut_plane_orientation(axis);
                     changed = true;
                 }
             }
         });
 
         // Interpolation: linear when checked, nearest otherwise (silx PlaneInterpolationItem).
-        let mut linear = view.field().cut_plane().interpolation() == ImageInterpolation::Linear;
+        let mut linear = view.cut_plane().interpolation() == ImageInterpolation::Linear;
         if ui.checkbox(&mut linear, "Linear interpolation").changed() {
             let mode = if linear {
                 ImageInterpolation::Linear
             } else {
                 ImageInterpolation::Nearest
             };
-            view.field_mut().cut_plane_mut().set_interpolation(mode);
+            view.cut_plane_mut().set_interpolation(mode);
             changed = true;
         }
 
         // silx PlaneDisplayBelowMinItem.
-        let mut below = view.field().cut_plane().display_values_below_min();
+        let mut below = view.cut_plane().display_values_below_min();
         if ui.checkbox(&mut below, "Display values <= min").changed() {
-            view.field_mut()
-                .cut_plane_mut()
-                .set_display_values_below_min(below);
+            view.cut_plane_mut().set_display_values_below_min(below);
             changed = true;
         }
 
@@ -160,15 +158,12 @@ impl ScalarFieldProperties {
             });
         if name != self.colormap_name {
             self.colormap_name = name;
-            view.field_mut()
-                .cut_plane_mut()
-                .colormap_mut()
-                .set_name(name);
+            view.cut_plane_mut().colormap_mut().set_name(name);
             changed = true;
         }
 
         // Normalization (silx NormalizationNode: keeps the name and the range).
-        let norm = view.field().cut_plane().colormap().normalization;
+        let norm = view.cut_plane().colormap().normalization;
         let mut chosen = norm;
         egui::ComboBox::from_id_salt("scalar_field_norm")
             .selected_text(
@@ -184,7 +179,6 @@ impl ScalarFieldProperties {
             });
         if chosen != norm
             && view
-                .field_mut()
                 .cut_plane_mut()
                 .colormap_mut()
                 .set_normalization(chosen)
@@ -194,16 +188,16 @@ impl ScalarFieldProperties {
         }
 
         // Auto / User range (silx PlaneAutoScaleItem).
-        let mut auto = view.field().cut_plane().colormap().is_autoscale();
+        let mut auto = view.cut_plane().colormap().is_autoscale();
         if ui.checkbox(&mut auto, "Auto range").changed() {
             let range = view.field().data_range();
-            set_range_auto(view.field_mut().cut_plane_mut().colormap_mut(), auto, range);
+            set_range_auto(view.cut_plane_mut().colormap_mut(), auto, range);
             changed = true;
         }
 
         // Value range, editable only in User mode (silx disables the rows in Auto).
         let (mut vmin, mut vmax) = {
-            let cm = view.field().cut_plane().colormap();
+            let cm = view.cut_plane().colormap();
             (cm.vmin, cm.vmax)
         };
         ui.add_enabled_ui(!auto, |ui| {
@@ -211,7 +205,7 @@ impl ScalarFieldProperties {
                 ui.label("Range");
                 let r_min = ui.add(egui::DragValue::new(&mut vmin).speed(0.01));
                 let r_max = ui.add(egui::DragValue::new(&mut vmax).speed(0.01));
-                let cm = view.field_mut().cut_plane_mut().colormap_mut();
+                let cm = view.cut_plane_mut().colormap_mut();
                 if r_min.changed() {
                     set_range_bound(cm, vmin, true);
                     changed = true;
@@ -224,7 +218,7 @@ impl ScalarFieldProperties {
 
         // Autoscale the colormap over the volume data.
         ui.horizontal(|ui| {
-            let mut mode = view.field().cut_plane().colormap().autoscale_mode();
+            let mut mode = view.cut_plane().colormap().autoscale_mode();
             egui::ComboBox::from_id_salt("scalar_field_autoscale")
                 .selected_text(mode.label())
                 .show_ui(ui, |ui| {
@@ -232,20 +226,19 @@ impl ScalarFieldProperties {
                         ui.selectable_value(&mut mode, m, m.label());
                     }
                 });
-            let cm = view.field_mut().cut_plane_mut().colormap_mut();
+            let cm = view.cut_plane_mut().colormap_mut();
             if mode != cm.autoscale_mode() {
                 cm.set_autoscale_mode(mode);
             }
             if ui.button("Autoscale").clicked() {
-                let own = view.field().cut_plane().colormap().autoscale_mode();
-                view.field_mut().autoscale_cut_plane_colormap(own);
+                let own = view.cut_plane().colormap().autoscale_mode();
+                view.autoscale_cut_plane_colormap(own);
                 changed = true;
             }
         });
 
         // The 3D colorbar: the cut-plane colormap.
-        let colorbar =
-            ColorBarWidget::new(view.field().cut_plane().colormap().clone()).with_legend("Data");
+        let colorbar = ColorBarWidget::new(view.cut_plane().colormap().clone()).with_legend("Data");
         colorbar.ui(ui, egui::vec2(64.0, 160.0));
 
         ui.separator();
@@ -423,8 +416,7 @@ mod tests {
     #[test]
     fn panel_defaults_to_the_cut_plane_colormap_name() {
         // silx ScalarFieldView builds its cut-plane colormap as "gray".
-        let view_default = crate::render::scene3d_items::ScalarField3D::new()
-            .cut_plane()
+        let view_default = crate::render::scene3d_items::CutPlane::new()
             .colormap()
             .lut
             .clone();

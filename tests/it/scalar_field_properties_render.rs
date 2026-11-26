@@ -40,10 +40,7 @@ impl PanelApp {
         assert!(view.set_data(rs, &blob(), 5, 5, 5), "5³ blob is valid data");
         // Start the colormap at a non-default range so "Autoscale" visibly
         // changes it (the field data spans [0, 1]).
-        view.field_mut()
-            .cut_plane_mut()
-            .colormap_mut()
-            .set_vrange(5.0, 10.0);
+        view.cut_plane_mut().colormap_mut().set_vrange(5.0, 10.0);
         Self {
             view,
             panel: ScalarFieldProperties::new(),
@@ -72,7 +69,7 @@ fn scalar_field_properties_panel_drives_the_view() {
 
     // The cut plane is hidden by default.
     assert!(
-        !app.borrow().view.field().cut_plane().is_visible(),
+        !app.borrow().view.cut_plane_visible(),
         "cut plane starts hidden"
     );
 
@@ -80,7 +77,7 @@ fn scalar_field_properties_panel_drives_the_view() {
     harness.get_by_label("Visible").click();
     harness.run();
     assert!(
-        app.borrow().view.field().cut_plane().is_visible(),
+        app.borrow().view.cut_plane_visible(),
         "the Visible checkbox must show the cut plane"
     );
 
@@ -89,7 +86,7 @@ fn scalar_field_properties_panel_drives_the_view() {
     harness.run();
     {
         let borrow = app.borrow();
-        let cm = borrow.view.field().cut_plane().colormap();
+        let cm = borrow.view.cut_plane().colormap();
         assert!(
             (cm.vmin - 0.0).abs() < 1e-6 && (cm.vmax - 1.0).abs() < 1e-6,
             "Autoscale must fit the colormap to the data range [0, 1]; got [{}, {}]",
@@ -134,33 +131,21 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
 
     // silx PlaneInterpolationItem: checkable, linear by default.
     assert_eq!(
-        app.borrow().view.field().cut_plane().interpolation(),
+        app.borrow().view.cut_plane().interpolation(),
         rsplot::ImageInterpolation::Linear
     );
     harness.get_by_label("Linear interpolation").click();
     harness.run();
     assert_eq!(
-        app.borrow().view.field().cut_plane().interpolation(),
+        app.borrow().view.cut_plane().interpolation(),
         rsplot::ImageInterpolation::Nearest
     );
 
     // silx PlaneDisplayBelowMinItem: checkable, displayed by default.
-    assert!(
-        app.borrow()
-            .view
-            .field()
-            .cut_plane()
-            .display_values_below_min()
-    );
+    assert!(app.borrow().view.cut_plane().display_values_below_min());
     harness.get_by_label("Display values <= min").click();
     harness.run();
-    assert!(
-        !app.borrow()
-            .view
-            .field()
-            .cut_plane()
-            .display_values_below_min()
-    );
+    assert!(!app.borrow().view.cut_plane().display_values_below_min());
 
     // silx PlaneOrientationItem: "Plane 0/1/2" set the normal and recentre.
     harness.get_by_label("Plane 2").click();
@@ -168,7 +153,7 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
     harness.get_by_label("Plane 0").click();
     harness.run();
     let b = app.borrow();
-    let plane = b.view.field().cut_plane().plane();
+    let plane = b.view.cut_plane().plane();
     assert_eq!(plane.normal(), rsplot::Vec3::new(1.0, 0.0, 0.0));
     assert_eq!(plane.point(), rsplot::Vec3::new(2.5, 2.5, 2.5));
 }

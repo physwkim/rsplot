@@ -2519,7 +2519,9 @@ pub struct CutPlane {
     colormap: Colormap,
     interpolation: ImageInterpolation,
     resolution: usize,
-    visible: bool,
+    /// Required by [`SceneItem`]; a child is drawn through its parent's
+    /// transform stack, so this stays identity.
+    transform: Item3DTransform,
     /// Colour of the plane/box intersection contour (silx `PlaneInGroup` line
     /// colour, `primitives.py:1008` — default white `(1., 1., 1., 1.)`).
     stroke_color: Color32,
@@ -2552,7 +2554,7 @@ impl CutPlane {
             colormap: Colormap::autoscale(ColormapName::Gray),
             interpolation: ImageInterpolation::Nearest,
             resolution: DEFAULT_CUT_PLANE_RESOLUTION,
-            visible: false,
+            transform: Item3DTransform::default(),
             stroke_color: Color32::WHITE,
             stroke_visible: true,
             display_values_below_min: true,
@@ -2619,16 +2621,6 @@ impl CutPlane {
     /// Set the grid resolution (clamped to ≥ 1).
     pub fn set_resolution(&mut self, resolution: usize) {
         self.resolution = resolution.max(1);
-    }
-
-    /// Whether the cut plane is drawn (silx `setVisible`).
-    pub fn is_visible(&self) -> bool {
-        self.visible
-    }
-
-    /// Show or hide the cut plane (silx `setVisible`).
-    pub fn set_visible(&mut self, visible: bool) {
-        self.visible = visible;
     }
 
     /// The colour of the plane's border stroke — the plane/box intersection
@@ -2901,7 +2893,6 @@ pub struct ScalarField3D {
     selection_color: Color32,
     volume: Volume,
     isosurfaces: Vec<Isosurface>,
-    cut_plane: CutPlane,
     transform: Item3DTransform,
 }
 
@@ -2919,7 +2910,6 @@ impl ScalarField3D {
             selection_color: Color32::WHITE,
             volume: Volume::default(),
             isosurfaces: Vec::new(),
-            cut_plane: CutPlane::new(),
             transform: Item3DTransform::default(),
         }
     }
@@ -2944,7 +2934,6 @@ impl ScalarField3D {
         for iso in &mut self.isosurfaces {
             iso.resolve(&self.volume.data);
         }
-        self.resolve_cut_plane_colormap();
         true
     }
 
@@ -3087,48 +3076,6 @@ impl ScalarField3D {
         self.isosurfaces.clear();
     }
 
-    /// Read-only access to the cut plane (silx `getCutPlanes()[0]`).
-    pub fn cut_plane(&self) -> &CutPlane {
-        &self.cut_plane
-    }
-
-    /// Mutable access to the cut plane — set its position/normal, colormap,
-    /// interpolation, resolution, or visibility.
-    pub fn cut_plane_mut(&mut self) -> &mut CutPlane {
-        &mut self.cut_plane
-    }
-
-    /// Set the cut plane's colormap and resolve its autoscale bounds against the
-    /// field (silx `ScalarFieldView.setColormap` → `_syncSceneColormap`). Prefer
-    /// this over `cut_plane_mut().set_colormap`, which cannot see the volume and
-    /// so leaves an autoscale colormap at its placeholder range.
-    pub fn set_cut_plane_colormap(&mut self, colormap: Colormap) {
-        self.cut_plane.colormap = colormap;
-        self.resolve_cut_plane_colormap();
-    }
-
-    /// Refresh only the cut plane colormap's autoscale bounds from the volume
-    /// (silx re-autoscales the cut plane on `_updateData`); a no-op for a pinned
-    /// colormap or an empty field.
-    fn resolve_cut_plane_colormap(&mut self) {
-        resolve_cut_plane_colormap(&mut self.cut_plane, &self.volume.data);
-    }
-
-    /// Fit the cut plane's colormap range to the field with `mode` (silx
-    /// autoscales the cut-plane colormap over the volume data), returning the new
-    /// `(vmin, vmax)`. A no-op leaving the range unchanged when the field is
-    /// empty.
-    pub fn autoscale_cut_plane_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
-        if self.volume.data.is_empty() {
-            let cm = &self.cut_plane.colormap;
-            return (cm.vmin, cm.vmax);
-        }
-        let values: Vec<f64> = self.volume.data.iter().map(|&v| v as f64).collect();
-        let (vmin, vmax) = self.cut_plane.colormap.autoscale_range(mode, &values);
-        self.cut_plane.colormap.set_vrange(vmin, vmax);
-        (vmin, vmax)
-    }
-
     /// The raw volume box `(0,0,0)..(width,height,depth)` in the object (voxel)
     /// frame, or `None` when no data is set.
     pub(crate) fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -3157,9 +3104,14 @@ impl ScalarField3D {
         Some(inv.transform_point(p, false))
     }
 
-    /// [`value_at`](Self::value_at) with `obj` already in the object (voxel)
-    /// frame — the single box test + sampler both pick paths share.
-    fn value_at_object(&self, obj: Vec3) -> Option<f32> {
+    /// The field value at `obj` in the object (voxel) frame, sampled with
+    /// `interpolation`; `None` outside the volume box. The single box test and
+    /// sampler the cut plane's raster and pick share.
+    pub(crate) fn value_at_object(
+        &self,
+        obj: Vec3,
+        interpolation: ImageInterpolation,
+    ) -> Option<f32> {
         let (min, max) = self.raw_bounds()?;
         if obj.x < min.x
             || obj.y < min.y
@@ -3176,52 +3128,8 @@ impl ScalarField3D {
             self.volume.height,
             self.volume.width,
             obj,
-            self.cut_plane.interpolation(),
+            interpolation,
         ))
-    }
-
-    /// Sample the field value at scene position `world` (inverse-mapped through
-    /// the item transform into the voxel frame), or `None` when the field is
-    /// empty or the position lies outside the volume box. Uses the cut plane's
-    /// interpolation (nearest vs trilinear) so a picked value matches the slice
-    /// the user sees. The single field sampler (`sample_field_value`, the same
-    /// owner the cut-plane raster uses), with an explicit box test so a point
-    /// past the edge reads `None` rather than the clamped edge voxel.
-    pub fn value_at(&self, world: Vec3) -> Option<f32> {
-        self.value_at_object(self.scene_to_object(world)?)
-    }
-
-    /// Orient the cut plane along `normal` and move it to the volume centre
-    /// (silx `PlaneOrientationItem`: `setNormal` then `moveToCenter`). The
-    /// point is in the voxel frame, like [`CutPlane::set_point`].
-    pub fn set_cut_plane_orientation(&mut self, normal: Vec3) {
-        self.cut_plane.set_normal(normal);
-        if let Some((lo, hi)) = self.raw_bounds() {
-            self.cut_plane.set_point((lo + hi) * 0.5);
-        }
-    }
-
-    /// Clip the cut-plane point into the volume's bounding box (silx
-    /// `CutPlane._keepPlaneInBBox`, run on data and transform changes). The
-    /// box is the transformed data bounds, so the clip happens in scene space.
-    pub fn keep_cut_plane_in_bbox(&mut self) {
-        let (Some((lo, hi)), Some(raw)) = (self.bounds(), self.raw_bounds()) else {
-            return;
-        };
-        let matrix = self.transform.composed_matrix(Some(raw));
-        let Some(inverse) = matrix.inverse() else {
-            return;
-        };
-        let p = matrix.transform_point(self.cut_plane.plane().point(), false);
-        let clipped = Vec3::new(
-            p.x.clamp(lo.x, hi.x),
-            p.y.clamp(lo.y, hi.y),
-            p.z.clamp(lo.z, hi.z),
-        );
-        if clipped != p {
-            self.cut_plane
-                .set_point(inverse.transform_point(clipped, false));
-        }
     }
 
     /// The voxel value a cut-plane pick at scene position `world` reports: silx
@@ -3262,33 +3170,6 @@ impl ScalarField3D {
             .copied()
     }
 
-    /// Intersect the picking `segment` (`(near, far)` in scene space) with the
-    /// cut plane, returning the scene position of the hit when the cut plane is
-    /// **visible** and the hit lies inside the volume box, else `None`. Port of
-    /// silx `items.volume.CutPlane._pickFull` (segment/plane intersection, then
-    /// a data-bounds test — silx converts the pick ray into each object's frame
-    /// first, so the segment is mapped through the inverse item transform and
-    /// the hit mapped back). Pair with [`value_at`](Self::value_at) for the
-    /// sampled value at the hit — the value the colormapped slice shows there.
-    pub fn pick_cut_plane(&self, segment: (Vec3, Vec3)) -> Option<Vec3> {
-        if !self.cut_plane.is_visible() || self.volume.data.is_empty() {
-            return None;
-        }
-        let a = self.scene_to_object(segment.0)?;
-        let b = self.scene_to_object(segment.1)?;
-        let plane = self.cut_plane.plane();
-        let hit = segment_plane_intersect(a, b, plane.normal(), plane.point())
-            .into_iter()
-            .find(|&hit| self.value_at_object(hit).is_some())?;
-        Some(if self.transform.is_identity() {
-            hit
-        } else {
-            self.transform
-                .composed_matrix(self.raw_bounds())
-                .transform_point(hit, false)
-        })
-    }
-
     /// Append every iso-surface's triangles to `geometry`. Iso-surfaces are
     /// emitted from highest level to lowest (silx `_updateIsosurfaces` sorts by
     /// `-level`); a non-finite level or an empty surface is skipped.
@@ -3312,15 +3193,6 @@ impl ScalarField3D {
             self.volume.height,
             self.volume.width,
             &self.isosurfaces,
-        );
-        append_cut_plane(
-            geometry,
-            &self.volume.data,
-            self.volume.depth,
-            self.volume.height,
-            self.volume.width,
-            &self.cut_plane,
-            self.raw_bounds(),
         );
         if let Some([z, y, x]) = self.selected_range {
             let lo = [x[0] as f32, y[0] as f32, z[0] as f32];
@@ -3472,9 +3344,6 @@ fn append_cut_plane(
     cut_plane: &CutPlane,
     raw_bounds: Option<(Vec3, Vec3)>,
 ) {
-    if !cut_plane.visible {
-        return;
-    }
     if let Some(mesh) = build_cut_plane_mesh(data, depth, height, width, cut_plane) {
         geometry.add_textured_mesh(mesh);
     }
@@ -3503,6 +3372,143 @@ fn append_cut_plane(
 }
 
 impl_item3d_transform!(ScalarField3D);
+
+/// The cut plane reads its data from the [`ScalarField3D`] it is a child of
+/// (silx wires it with `copy=False`), so every operation that needs the volume
+/// takes the parent.
+impl CutPlane {
+    /// Orient the plane along `normal` and move it to the volume centre (silx
+    /// `PlaneOrientationItem`: `setNormal` then `moveToCenter`). The point is
+    /// in the voxel frame, like [`CutPlane::set_point`].
+    pub fn set_orientation(&mut self, field: &ScalarField3D, normal: Vec3) {
+        self.set_normal(normal);
+        if let Some((lo, hi)) = field.raw_bounds() {
+            self.set_point((lo + hi) * 0.5);
+        }
+    }
+
+    /// Clip the plane's point into the volume's bounding box (silx
+    /// `CutPlane._keepPlaneInBBox`, run on data and transform changes). The box
+    /// is the transformed data bounds, so the clip happens in scene space.
+    pub fn keep_in_bbox(&mut self, field: &ScalarField3D) {
+        let (Some((lo, hi)), Some(raw)) = (field.bounds(), field.raw_bounds()) else {
+            return;
+        };
+        let matrix = field.transform.composed_matrix(Some(raw));
+        let Some(inverse) = matrix.inverse() else {
+            return;
+        };
+        let p = matrix.transform_point(self.plane.point(), false);
+        let clipped = Vec3::new(
+            p.x.clamp(lo.x, hi.x),
+            p.y.clamp(lo.y, hi.y),
+            p.z.clamp(lo.z, hi.z),
+        );
+        if clipped != p {
+            self.set_point(inverse.transform_point(clipped, false));
+        }
+    }
+
+    /// Set the colormap and resolve its autoscale bounds against `field` (silx
+    /// `ScalarFieldView.setColormap` → `_syncSceneColormap`). Prefer this over
+    /// [`set_colormap`](Self::set_colormap), which cannot see the volume and so
+    /// leaves an autoscale colormap at its placeholder range.
+    pub fn set_colormap_for(&mut self, field: &ScalarField3D, colormap: Colormap) {
+        self.colormap = colormap;
+        resolve_cut_plane_colormap(self, &field.volume.data);
+    }
+
+    /// Fit the colormap range to `field` with `mode` (silx autoscales the
+    /// cut-plane colormap over the volume data), returning the new `(vmin,
+    /// vmax)`; the range is left unchanged when the field is empty.
+    pub fn autoscale_colormap(&mut self, field: &ScalarField3D, mode: AutoscaleMode) -> (f64, f64) {
+        if field.volume.data.is_empty() {
+            return (self.colormap.vmin, self.colormap.vmax);
+        }
+        let values: Vec<f64> = field.volume.data.iter().map(|&v| f64::from(v)).collect();
+        let (vmin, vmax) = self.colormap.autoscale_range(mode, &values);
+        self.colormap.set_vrange(vmin, vmax);
+        (vmin, vmax)
+    }
+
+    /// Sample `field` at scene position `world` (inverse-mapped through the
+    /// field's transform into the voxel frame) with this plane's interpolation,
+    /// so a picked value matches the slice the user sees; `None` when the field
+    /// is empty or the position lies outside the volume box.
+    pub fn value_at(&self, field: &ScalarField3D, world: Vec3) -> Option<f32> {
+        field.value_at_object(field.scene_to_object(world)?, self.interpolation)
+    }
+
+    /// Intersect the picking `segment` (`(near, far)` in scene space) with the
+    /// plane, returning the scene position of the hit when it lies inside the
+    /// volume box. Port of silx `items.volume.CutPlane._pickFull`: the pick ray
+    /// is mapped into the field's frame, intersected, and the hit mapped back.
+    pub fn pick(&self, field: &ScalarField3D, segment: (Vec3, Vec3)) -> Option<Vec3> {
+        if field.volume.data.is_empty() {
+            return None;
+        }
+        let a = field.scene_to_object(segment.0)?;
+        let b = field.scene_to_object(segment.1)?;
+        let hit = segment_plane_intersect(a, b, self.plane.normal(), self.plane.point())
+            .into_iter()
+            .find(|&hit| {
+                field
+                    .value_at_object(hit, ImageInterpolation::Nearest)
+                    .is_some()
+            })?;
+        Some(if field.transform.is_identity() {
+            hit
+        } else {
+            field
+                .transform
+                .composed_matrix(field.raw_bounds())
+                .transform_point(hit, false)
+        })
+    }
+}
+
+impl SceneItem for CutPlane {
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
+        let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() else {
+            return;
+        };
+        let volume = &field.volume;
+        append_cut_plane(
+            geometry,
+            &volume.data,
+            volume.depth,
+            volume.height,
+            volume.width,
+            self,
+            field.raw_bounds(),
+        );
+    }
+    fn parent_changed(&mut self, parent: &dyn SceneItem) {
+        if let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() {
+            resolve_cut_plane_colormap(self, &field.volume.data);
+            self.keep_in_bbox(field);
+        }
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "CutPlane"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
 
 /// Compute `(min, min_positive, max)` over the finite samples (silx
 /// `ScalarField3D._computeRangeFromData` via `min_max(..., min_positive=True,
@@ -3717,6 +3723,7 @@ pub struct ComplexField3D {
     volume: Volume,
     isosurfaces: Vec<Isosurface>,
     cut_plane: CutPlane,
+    cut_plane_visible: bool,
     transform: Item3DTransform,
 }
 
@@ -3752,6 +3759,7 @@ impl ComplexField3D {
             volume: Volume::default(),
             isosurfaces: Vec::new(),
             cut_plane: CutPlane::new(),
+            cut_plane_visible: false,
             transform: Item3DTransform::default(),
         }
     }
@@ -3898,6 +3906,16 @@ impl ComplexField3D {
         &mut self.cut_plane
     }
 
+    /// Whether the cut plane is drawn (hidden by default).
+    pub fn is_cut_plane_visible(&self) -> bool {
+        self.cut_plane_visible
+    }
+
+    /// Show or hide the cut plane.
+    pub fn set_cut_plane_visible(&mut self, visible: bool) {
+        self.cut_plane_visible = visible;
+    }
+
     /// The cut plane's own complex mode (silx `ComplexCutPlane.getComplexMode`):
     /// `None` follows the field's mode, `Some(m)` slices `m`'s projection.
     pub fn cut_plane_mode(&self) -> Option<ComplexMode> {
@@ -4014,6 +4032,7 @@ impl ComplexField3D {
         // own mode is set (or it equals the field mode) the inner field's slice
         // and colormap are used directly.
         match self.cut_plane_mode {
+            _ if !self.cut_plane_visible => {}
             Some(mode) if mode != self.mode => {
                 if let Some(data) = self.projected_data(mode) {
                     let mut cut_plane = self.cut_plane.clone();
@@ -4404,6 +4423,10 @@ impl SceneItem for ScalarField3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         ScalarField3D::append_to(self, geometry);
     }
+    /// silx `ScalarField3D.__init__` creates its cut plane, hidden.
+    fn default_children(&self) -> Vec<(Box<dyn SceneItem>, bool)> {
+        vec![(Box::new(CutPlane::new()), false)]
+    }
     fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
         ScalarField3D::raw_bounds(self)
     }
@@ -4451,6 +4474,7 @@ impl SceneItem for ComplexField3D {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::scene3d_tree::{ItemId, SceneTree};
 
     #[test]
     fn data_getters_return_what_was_set() {
@@ -4531,6 +4555,51 @@ mod tests {
 
     /// A 3×3×3 ramp field whose value equals its `z` index (so a known world
     /// position has a predictable sample): `data[z][y][x] = z`.
+    /// A scalar field in a scene tree with its cut-plane child node, as the
+    /// widgets use it.
+    struct Rig {
+        tree: SceneTree,
+        field: ItemId,
+        cut: ItemId,
+    }
+
+    impl Rig {
+        fn new(field: ScalarField3D) -> Self {
+            let mut tree = SceneTree::new();
+            let field = tree.add_to_root(field);
+            let cut = tree.children(field)[0];
+            Rig { tree, field, cut }
+        }
+        fn field(&self) -> &ScalarField3D {
+            self.tree.item(self.field).unwrap()
+        }
+        fn field_mut(&mut self) -> &mut ScalarField3D {
+            self.tree.item_mut(self.field).unwrap()
+        }
+        fn cut(&mut self) -> &CutPlane {
+            self.tree.sync_children();
+            self.tree.item(self.cut).unwrap()
+        }
+        fn cut_mut(&mut self) -> &mut CutPlane {
+            self.tree.sync_children();
+            self.tree.item_mut(self.cut).unwrap()
+        }
+        fn with_cut<R>(&mut self, f: impl FnOnce(&mut CutPlane, &ScalarField3D) -> R) -> R {
+            let (cut, field) = self
+                .tree
+                .child_with_parent_mut::<CutPlane, ScalarField3D>(self.cut)
+                .unwrap();
+            f(cut, field)
+        }
+        fn show(&mut self, visible: bool) {
+            self.tree.set_visible(self.cut, visible);
+        }
+        fn geometry(&mut self) -> Scene3dGeometry {
+            self.tree.sync_children();
+            self.tree.geometry()
+        }
+    }
+
     fn ramp_field() -> ScalarField3D {
         let (d, h, w) = (3usize, 3usize, 3usize);
         let mut data = vec![0.0f32; d * h * w];
@@ -4591,48 +4660,55 @@ mod tests {
         // The cut-plane colormap defaults to autoscale and, per silx
         // ScalarFieldView, re-ranges to the volume when data is set. The ramp
         // field spans z = 0..2, so MINMAX → (0, 2).
-        let field = ramp_field();
-        let cm = field.cut_plane().colormap();
+        let mut rig = Rig::new(ramp_field());
+        let cm = rig.cut().colormap();
         assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0));
+    }
+
+    #[test]
+    fn cut_plane_child_re_ranges_when_the_parent_data_changes() {
+        // silx re-autoscales the cut plane on the parent's `sigItemChanged`.
+        let mut rig = Rig::new(ramp_field());
+        assert_eq!(rig.cut().colormap().vmax, 2.0);
+        let data: Vec<f32> = (0..27).map(|i| i as f32).collect();
+        rig.field_mut().set_data(&data, 3, 3, 3);
+        let cm = rig.cut().colormap();
+        assert_eq!((cm.vmin, cm.vmax), (0.0, 26.0));
     }
 
     #[test]
     fn set_cut_plane_colormap_resolves_against_the_volume() {
         // Swapping to another autoscale colormap re-ranges against the field
         // (not the placeholder [0, 1]).
-        let mut field = ramp_field();
-        field.set_cut_plane_colormap(Colormap::autoscale(ColormapName::Viridis));
-        let cm = field.cut_plane().colormap();
+        let mut rig = Rig::new(ramp_field());
+        rig.with_cut(|cut, field| {
+            cut.set_colormap_for(field, Colormap::autoscale(ColormapName::Viridis))
+        });
+        let cm = rig.cut().colormap();
         assert_eq!(cm.lut, Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut);
         assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0));
     }
 
     #[test]
     fn value_at_samples_inside_and_rejects_outside_the_box() {
-        let mut field = ramp_field();
-        field
-            .cut_plane_mut()
-            .set_interpolation(ImageInterpolation::Linear);
+        let mut rig = Rig::new(ramp_field());
+        rig.cut_mut().set_interpolation(ImageInterpolation::Linear);
+        let at = |rig: &mut Rig, p: Vec3| rig.with_cut(|cut, field| cut.value_at(field, p));
         // Voxel-centre convention: world (·,·,1.5) is exactly z-index 1 → value 1.0.
-        let v = field
-            .value_at(Vec3::new(1.5, 1.5, 1.5))
-            .expect("inside the box");
+        let v = at(&mut rig, Vec3::new(1.5, 1.5, 1.5)).expect("inside the box");
         assert!((v - 1.0).abs() < 1e-5, "sampled {v}");
         // World z = 2.0 is half-way between z-index 1 (=1) and 2 (=2) → 1.5.
-        let mid = field.value_at(Vec3::new(1.5, 1.5, 2.0)).expect("inside");
+        let mid = at(&mut rig, Vec3::new(1.5, 1.5, 2.0)).expect("inside");
         assert!((mid - 1.5).abs() < 1e-5, "sampled {mid}");
         // The voxel centre at z-index 2 reads exactly 2.0.
-        let top = field.value_at(Vec3::new(1.5, 1.5, 2.5)).expect("inside");
+        let top = at(&mut rig, Vec3::new(1.5, 1.5, 2.5)).expect("inside");
         assert!((top - 2.0).abs() < 1e-5, "sampled {top}");
         // Outside the (0,0,0)..(3,3,3) box → None (no edge-clamp leak).
-        assert!(field.value_at(Vec3::new(3.5, 1.0, 1.0)).is_none());
-        assert!(field.value_at(Vec3::new(-0.1, 1.0, 1.0)).is_none());
+        assert!(at(&mut rig, Vec3::new(3.5, 1.0, 1.0)).is_none());
+        assert!(at(&mut rig, Vec3::new(-0.1, 1.0, 1.0)).is_none());
         // Empty field → None.
-        assert!(
-            ScalarField3D::new()
-                .value_at(Vec3::new(1.0, 1.0, 1.0))
-                .is_none()
-        );
+        let mut empty = Rig::new(ScalarField3D::new());
+        assert!(at(&mut empty, Vec3::new(1.0, 1.0, 1.0)).is_none());
     }
 
     #[test]
@@ -4671,19 +4747,18 @@ mod tests {
     #[test]
     fn set_cut_plane_orientation_sets_the_normal_and_centres_the_plane() {
         // silx `PlaneOrientationItem.__editorChanged`: setNormal + moveToCenter.
-        let mut field = ramp_field();
-        field.set_cut_plane_orientation(Vec3::new(1.0, 0.0, 0.0));
-        let plane = field.cut_plane().plane();
+        let mut rig = Rig::new(ramp_field());
+        rig.with_cut(|cut, field| cut.set_orientation(field, Vec3::new(1.0, 0.0, 0.0)));
+        let plane = rig.cut().plane();
         assert_eq!(plane.normal(), Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(plane.point(), Vec3::new(1.5, 1.5, 1.5));
     }
 
     #[test]
     fn cut_plane_value_at_is_the_floor_index_voxel_regardless_of_interpolation() {
-        let mut field = ramp_field();
-        field
-            .cut_plane_mut()
-            .set_interpolation(ImageInterpolation::Linear);
+        let mut rig = Rig::new(ramp_field());
+        rig.cut_mut().set_interpolation(ImageInterpolation::Linear);
+        let field = rig.field();
         // z = 2.0 interpolates to 1.5, but silx reads the voxel int(2.0) = 2.
         assert_eq!(
             field.cut_plane_value_at(Vec3::new(1.5, 1.5, 2.0)),
@@ -4713,59 +4788,62 @@ mod tests {
                 ((3 * z + 5 * y + 7 * x) % 11) as f32
             })
             .collect();
-        let mut field = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut field = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         field
-            .cut_plane_mut()
+            .cut_mut()
             .set_interpolation(ImageInterpolation::Nearest);
-        let at = |field: &ScalarField3D, p: Vec3| field.value_at(p).unwrap();
+        let at =
+            |rig: &mut Rig, p: Vec3| rig.with_cut(|cut, field| cut.value_at(field, p)).unwrap();
         // Plane y = 2 (silx image [x][z]); plane y = 2.5 gives the same slice.
         for py in [2.0, 2.5] {
-            field.cut_plane_mut().set_point(Vec3::new(0.0, py, 0.0));
-            assert_eq!(at(&field, Vec3::new(0.5, py, 0.5)), 10.0); // [0][0]
-            assert_eq!(at(&field, Vec3::new(1.5, py, 2.5)), 1.0); // [1][2]
-            assert_eq!(at(&field, Vec3::new(5.5, py, 3.5)), 10.0); // [5][3]
+            field.cut_mut().set_point(Vec3::new(0.0, py, 0.0));
+            assert_eq!(at(&mut field, Vec3::new(0.5, py, 0.5)), 10.0); // [0][0]
+            assert_eq!(at(&mut field, Vec3::new(1.5, py, 2.5)), 1.0); // [1][2]
+            assert_eq!(at(&mut field, Vec3::new(5.5, py, 3.5)), 10.0); // [5][3]
         }
         // Plane x = 3 (silx image [z][y]): [0][0]=10, [1][2]=1, [3][4]=6.
-        assert_eq!(at(&field, Vec3::new(3.0, 0.5, 0.5)), 10.0);
-        assert_eq!(at(&field, Vec3::new(3.0, 2.5, 1.5)), 1.0);
-        assert_eq!(at(&field, Vec3::new(3.0, 4.5, 3.5)), 6.0);
+        assert_eq!(at(&mut field, Vec3::new(3.0, 0.5, 0.5)), 10.0);
+        assert_eq!(at(&mut field, Vec3::new(3.0, 2.5, 1.5)), 1.0);
+        assert_eq!(at(&mut field, Vec3::new(3.0, 4.5, 3.5)), 6.0);
         // Plane z = 1 (silx image [y][x]): [0][0]=3, [1][1]=4, [4][5]=3.
-        assert_eq!(at(&field, Vec3::new(0.5, 0.5, 1.0)), 3.0);
-        assert_eq!(at(&field, Vec3::new(1.5, 1.5, 1.0)), 4.0);
-        assert_eq!(at(&field, Vec3::new(5.5, 4.5, 1.0)), 3.0);
+        assert_eq!(at(&mut field, Vec3::new(0.5, 0.5, 1.0)), 3.0);
+        assert_eq!(at(&mut field, Vec3::new(1.5, 1.5, 1.0)), 4.0);
+        assert_eq!(at(&mut field, Vec3::new(5.5, 4.5, 1.0)), 3.0);
     }
 
     #[test]
     fn pick_cut_plane_hidden_is_none_visible_hits_inside_box() {
-        let mut field = ramp_field();
+        let mut rig = Rig::new(ramp_field());
         // Default cut plane: normal (0,1,0) through the origin — through y = 0.
         // Move it to y = 1.5 (mid-volume) so a ray along -Y crosses it inside the box.
-        field.cut_plane_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
+        rig.cut_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
 
         // A segment piercing the plane at world (1.5, 1.5, 1.5).
         let seg = (Vec3::new(1.5, 3.0, 1.5), Vec3::new(1.5, 0.0, 1.5));
 
-        // Hidden by default → no pick.
-        assert!(field.pick_cut_plane(seg).is_none());
-
-        field.cut_plane_mut().set_visible(true);
-        let hit = field
-            .pick_cut_plane(seg)
+        // The plane is hidden by default and a hidden node is not picked.
+        assert!(!rig.tree.is_drawn(rig.cut));
+        rig.show(true);
+        assert!(rig.tree.is_drawn(rig.cut));
+        let hit = rig
+            .with_cut(|cut, field| cut.pick(field, seg))
             .expect("visible plane is crossed inside the box");
         assert!((hit.y - 1.5).abs() < 1e-5, "hit on the plane: {hit:?}");
         // The sampled value there matches value_at: world z = 1.5 is z-index 1 → 1.0.
-        let value = field.value_at(hit).expect("hit is inside the box");
+        let value = rig
+            .with_cut(|cut, field| cut.value_at(field, hit))
+            .expect("hit is inside the box");
         assert!((value - 1.0).abs() < 1e-5, "value {value}");
     }
 
     #[test]
     fn pick_cut_plane_outside_box_is_none() {
-        let mut field = ramp_field();
-        field.cut_plane_mut().set_visible(true);
+        let mut rig = Rig::new(ramp_field());
+        rig.show(true);
         // Plane at y = 1.5, but the ray crosses it far outside the x/z box extent.
-        field.cut_plane_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
+        rig.cut_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
         let seg = (Vec3::new(9.0, 3.0, 9.0), Vec3::new(9.0, 0.0, 9.0));
-        assert!(field.pick_cut_plane(seg).is_none());
+        assert!(rig.with_cut(|cut, field| cut.pick(field, seg)).is_none());
     }
 
     #[test]
@@ -4773,8 +4851,11 @@ mod tests {
         // A translated field (silx DataItem3D setTranslation): bounds, the
         // scene-frame value sampler, and the cut-plane pick must all read the
         // same composed transform — one owner, no per-path drift.
-        let mut field = ramp_field();
-        field.transform_mut().set_translation(10.0, 0.0, 0.0);
+        let mut rig = Rig::new(ramp_field());
+        rig.field_mut()
+            .transform_mut()
+            .set_translation(10.0, 0.0, 0.0);
+        let field = rig.field();
 
         // Bounds follow the transform.
         let (lo, hi) = field.bounds().expect("has data");
@@ -4783,29 +4864,33 @@ mod tests {
 
         // value_at takes scene coordinates: the voxel-frame sample (1.5,1.5,1.5)
         // (= value 1.0) now lives at x + 10; the raw location reads None.
-        let v = field
-            .value_at(Vec3::new(11.5, 1.5, 1.5))
-            .expect("inside the translated box");
+        let at = |rig: &mut Rig, p: Vec3| rig.with_cut(|cut, field| cut.value_at(field, p));
+        let v = at(&mut rig, Vec3::new(11.5, 1.5, 1.5)).expect("inside the translated box");
         assert!((v - 1.0).abs() < 1e-5, "sampled {v}");
-        assert!(field.value_at(Vec3::new(1.5, 1.5, 1.5)).is_none());
+        assert!(at(&mut rig, Vec3::new(1.5, 1.5, 1.5)).is_none());
 
         // Cut plane at voxel-frame y = 1.5: a scene-frame segment over the
         // translated box hits it, and the hit comes back in scene coordinates.
-        field.cut_plane_mut().set_visible(true);
-        field.cut_plane_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
+        rig.show(true);
+        rig.cut_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
         let seg = (Vec3::new(11.5, 3.0, 1.5), Vec3::new(11.5, 0.0, 1.5));
-        let hit = field.pick_cut_plane(seg).expect("crosses inside the box");
+        let hit = rig
+            .with_cut(|cut, field| cut.pick(field, seg))
+            .expect("crosses inside the box");
         assert!(
             (hit.x - 11.5).abs() < 1e-4 && (hit.y - 1.5).abs() < 1e-4,
             "scene-frame hit: {hit:?}"
         );
         // Feeding the returned scene position back into value_at agrees.
-        let value = field.value_at(hit).expect("hit inside the box");
+        let value = at(&mut rig, hit).expect("hit inside the box");
         assert!((value - 1.0).abs() < 1e-5, "value {value}");
 
         // The same segment placed over the RAW (untransformed) box misses.
         let raw_seg = (Vec3::new(1.5, 3.0, 1.5), Vec3::new(1.5, 0.0, 1.5));
-        assert!(field.pick_cut_plane(raw_seg).is_none());
+        assert!(
+            rig.with_cut(|cut, field| cut.pick(field, raw_seg))
+                .is_none()
+        );
     }
 
     #[test]
@@ -4874,10 +4959,12 @@ mod tests {
         s.set_data(&[0.0, 1.0], &[0.0; 2], &[0.0; 2], &[100.0, 200.0]);
         assert_eq!((s.colormap().vmin, s.colormap().vmax), fitted);
 
-        let mut field = ramp_field();
-        let fitted = field.autoscale_cut_plane_colormap(AutoscaleMode::MinMax);
-        field.set_cut_plane_colormap(field.cut_plane().colormap().clone());
-        let cm = field.cut_plane().colormap();
+        let mut rig = Rig::new(ramp_field());
+        let fitted =
+            rig.with_cut(|cut, field| cut.autoscale_colormap(field, AutoscaleMode::MinMax));
+        let pinned = rig.cut().colormap().clone();
+        rig.with_cut(|cut, field| cut.set_colormap_for(field, pinned));
+        let cm = rig.cut().colormap();
         assert_eq!((cm.vmin, cm.vmax), fitted);
         assert!(!cm.is_autoscale());
     }
@@ -5676,27 +5763,24 @@ mod tests {
     #[test]
     fn cut_plane_hidden_by_default_emits_nothing() {
         let (data, d, h, w) = blob_field();
-        let sf = ScalarField3D::new().with_data(&data, d, h, w);
-        assert!(!sf.cut_plane().is_visible(), "cut plane hidden by default");
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        assert!(!rig.tree.is_visible(rig.cut), "cut plane hidden by default");
+        let g = rig.geometry();
         assert!(g.textured_meshes.is_empty(), "hidden cut plane → no mesh");
     }
 
     #[test]
     fn cut_plane_config_setters() {
-        let mut sf = ScalarField3D::new();
-        let cp = sf.cut_plane_mut();
-        cp.set_visible(true);
+        let mut sf = Rig::new(ScalarField3D::new());
+        let cp = sf.cut_mut();
         cp.set_point(Vec3::new(1.0, 2.0, 3.0));
         cp.set_normal(Vec3::new(0.0, 0.0, 2.0)); // normalised to (0,0,1)
         cp.set_interpolation(ImageInterpolation::Nearest);
         cp.set_resolution(0); // clamps to ≥1
-        assert!(sf.cut_plane().is_visible());
-        assert_eq!(sf.cut_plane().plane().point().to_array(), [1.0, 2.0, 3.0]);
-        assert_eq!(sf.cut_plane().plane().normal().to_array(), [0.0, 0.0, 1.0]);
-        assert_eq!(sf.cut_plane().interpolation(), ImageInterpolation::Nearest);
-        assert_eq!(sf.cut_plane().resolution(), 1);
+        assert_eq!(sf.cut().plane().point().to_array(), [1.0, 2.0, 3.0]);
+        assert_eq!(sf.cut().plane().normal().to_array(), [0.0, 0.0, 1.0]);
+        assert_eq!(sf.cut().interpolation(), ImageInterpolation::Nearest);
+        assert_eq!(sf.cut().resolution(), 1);
     }
 
     #[test]
@@ -5756,17 +5840,16 @@ mod tests {
     #[test]
     fn visible_axis_cut_plane_emits_textured_mesh() {
         let (data, d, h, w) = blob_field(); // 5×5×5, central 3×3×3 block = 1.0
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        sf.autoscale_cut_plane_colormap(AutoscaleMode::MinMax);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        sf.with_cut(|cut, field| cut.autoscale_colormap(field, AutoscaleMode::MinMax));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5));
             cp.set_resolution(16);
-            cp.set_visible(true);
         }
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        sf.show(true);
+        let g = sf.geometry();
         assert_eq!(g.textured_meshes.len(), 1, "one cut-plane mesh");
         let m = &g.textured_meshes[0];
         // The z=2.5 plane ∩ the box is a square (4 contour verts) → fan = 2
@@ -5794,20 +5877,19 @@ mod tests {
         // 0.) { discard; }` on the normalized value, punching texels whose raw
         // value clamps to vmin (or below) out of the slice.
         let (data, d, h, w) = blob_field(); // background 0.0, central block 1.0
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             // vmin 0.5 → the 0.0 background (and the block/background trilinear
             // fringe below 0.5) normalizes to 0.
             cp.set_colormap(Colormap::new(ColormapName::Gray, 0.5, 1.0));
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5)); // z=2.5 slices the block
             cp.set_resolution(16);
-            cp.set_visible(true);
         }
-        let transparent = |sf: &ScalarField3D| -> usize {
-            let mut g = Scene3dGeometry::new();
-            sf.append_to(&mut g);
+        sf.show(true);
+        let transparent = |sf: &mut Rig| -> usize {
+            let g = sf.geometry();
             g.textured_meshes[0]
                 .pixels
                 .as_chunks::<4>()
@@ -5817,13 +5899,16 @@ mod tests {
                 .count()
         };
         // Default (display on): below-min texels are drawn opaque, none discarded.
-        assert_eq!(transparent(&sf), 0, "default draws below-min texels opaque");
-        sf.cut_plane_mut().set_display_values_below_min(false);
-        let holes = transparent(&sf);
+        assert_eq!(
+            transparent(&mut sf),
+            0,
+            "default draws below-min texels opaque"
+        );
+        sf.cut_mut().set_display_values_below_min(false);
+        let holes = transparent(&mut sf);
         assert!(holes > 0, "below-min discard punches transparent texels");
         // The above-vmin block core stays opaque (not everything discarded).
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let g = sf.geometry();
         let opaque = g.textured_meshes[0]
             .pixels
             .as_chunks::<4>()
@@ -5843,25 +5928,25 @@ mod tests {
     #[test]
     fn autoscale_cut_plane_colormap_fits_data_range() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        let (vmin, vmax) = sf.autoscale_cut_plane_colormap(AutoscaleMode::MinMax);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        let (vmin, vmax) =
+            sf.with_cut(|cut, field| cut.autoscale_colormap(field, AutoscaleMode::MinMax));
         assert_eq!((vmin, vmax), (0.0, 1.0));
-        assert_eq!(sf.cut_plane().colormap().vmin, 0.0);
-        assert_eq!(sf.cut_plane().colormap().vmax, 1.0);
+        assert_eq!(sf.cut().colormap().vmin, 0.0);
+        assert_eq!(sf.cut().colormap().vmax, 1.0);
     }
 
     #[test]
     fn cut_plane_not_slicing_the_volume_emits_nothing() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 100.0)); // z=100, outside the box
-            cp.set_visible(true);
         }
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        sf.show(true);
+        let g = sf.geometry();
         assert!(
             g.textured_meshes.is_empty(),
             "plane misses the volume → no mesh"
@@ -5877,17 +5962,18 @@ mod tests {
         // (x = 5, y ∈ [-1, 14], z ∈ [2, 4]); the data plane's own stroke is off.
         let (d, h, w) = (4, 5, 6);
         let data = vec![0.0_f32; d * h * w];
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        sf.transform_mut().set_scale(2.0, 3.0, 0.5);
-        sf.transform_mut().set_translation(1.0, -1.0, 2.0);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        sf.field_mut().transform_mut().set_scale(2.0, 3.0, 0.5);
+        sf.field_mut()
+            .transform_mut()
+            .set_translation(1.0, -1.0, 2.0);
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(1.0, 0.0, 0.0));
             cp.set_point(Vec3::new(2.0, 1.0, 1.0));
-            cp.set_visible(true);
         }
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        sf.show(true);
+        let g = sf.geometry();
         let key = |p: [f32; 3]| p.map(|v| (v * 1000.0).round() as i32);
         let mut got: Vec<[i32; 3]> = outline(&g).iter().map(|v| key(v.pos)).collect();
         got.sort_unstable();
@@ -5910,18 +5996,17 @@ mod tests {
         // silx PlaneInGroup: the visible plane draws its plane/box intersection
         // as a closed white line loop (primitives.py:1082-1126).
         let (data, d, h, w) = blob_field(); // 5×5×5
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5));
-            cp.set_visible(true);
         }
-        assert!(sf.cut_plane().is_stroke_visible(), "stroke on by default");
-        assert_eq!(sf.cut_plane().stroke_color(), Color32::WHITE);
+        sf.show(true);
+        assert!(sf.cut().is_stroke_visible(), "stroke on by default");
+        assert_eq!(sf.cut().stroke_color(), Color32::WHITE);
 
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let g = sf.geometry();
         // z=2.5 ∩ box = a square → 4 contour vertices → 4 loop segments.
         assert_eq!(outline(&g).len(), 8, "4 closed-loop segments, 2 verts each");
         let white = egui::Rgba::from(Color32::WHITE).to_array();
@@ -5948,32 +6033,29 @@ mod tests {
     #[test]
     fn cut_plane_stroke_color_and_visibility_api() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         {
-            let cp = sf.cut_plane_mut();
+            let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5));
-            cp.set_visible(true);
             cp.set_stroke_color(Color32::RED); // ScalarFieldView.setStrokeColor
         }
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        sf.show(true);
+        let g = sf.geometry();
         let red = egui::Rgba::from(Color32::RED).to_array();
         assert!(!outline(&g).is_empty());
         assert!(outline(&g).iter().all(|v| v.color == red));
 
         // strokeVisible = False suppresses the contour but keeps the slice.
-        sf.cut_plane_mut().set_stroke_visible(false);
-        let mut g2 = Scene3dGeometry::new();
-        sf.append_to(&mut g2);
+        sf.cut_mut().set_stroke_visible(false);
+        let g2 = sf.geometry();
         assert!(outline(&g2).is_empty(), "stroke hidden → no loop");
         assert_eq!(g2.textured_meshes.len(), 1, "slice still drawn");
 
         // Hidden plane: neither slice nor stroke.
-        sf.cut_plane_mut().set_stroke_visible(true);
-        sf.cut_plane_mut().set_visible(false);
-        let mut g3 = Scene3dGeometry::new();
-        sf.append_to(&mut g3);
+        sf.cut_mut().set_stroke_visible(true);
+        sf.show(false);
+        let g3 = sf.geometry();
         assert!(outline(&g3).is_empty() && g3.textured_meshes.is_empty());
     }
 
@@ -6062,10 +6144,10 @@ mod tests {
     fn complex_field_cut_plane_persists_across_mode_change() {
         let (re, im, d, h, w) = complex_field();
         let mut cf = ComplexField3D::new().with_data(&re, &im, d, h, w);
-        cf.cut_plane_mut().set_visible(true);
+        cf.set_cut_plane_visible(true);
         cf.set_complex_mode(ComplexMode::Phase);
         assert!(
-            cf.cut_plane().is_visible(),
+            cf.is_cut_plane_visible(),
             "the cut plane survives a mode change (only iso-surfaces are cleared)"
         );
     }
@@ -6236,7 +6318,7 @@ mod tests {
         // mode as the field falls back to the field slice.
         let (re, im) = ramp_complex_3();
         let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.cut_plane_mut().set_visible(true);
+        cf.set_cut_plane_visible(true);
         cf.cut_plane_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
 
         let mut g_default = Scene3dGeometry::new();

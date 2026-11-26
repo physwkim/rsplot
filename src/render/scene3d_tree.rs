@@ -27,7 +27,7 @@ use crate::core::scene3d::transform::Item3DTransform;
 use crate::render::gpu_scene3d::PointMarker;
 use crate::render::gpu_scene3d::{PLANE_OUTLINE_WIDTH_PX, Scene3dGeometry};
 use crate::render::scene3d_items::{
-    ClipPlane, ColormapMesh3D, HeightMapData, ImageData3D, ScalarField3D, Scatter2D, Scatter3D,
+    ClipPlane, ColormapMesh3D, CutPlane, HeightMapData, ImageData3D, Scatter2D, Scatter3D,
 };
 
 /// Identifies a node of a [`SceneTree`]; never reused within a tree.
@@ -59,6 +59,14 @@ pub trait SceneItem: Any + Debug {
     fn as_clip_plane(&self) -> Option<&ClipPlane> {
         None
     }
+    /// Items the tree adds below this one when it is inserted, with their
+    /// visibility (silx creates a `ScalarField3D`'s cut plane in `__init__`).
+    fn default_children(&self) -> Vec<(Box<dyn SceneItem>, bool)> {
+        Vec::new()
+    }
+    /// The parent's state changed (data, transform…): refresh what this child
+    /// derives from it. The tree calls it before the next read of its geometry.
+    fn parent_changed(&mut self, _parent: &dyn SceneItem) {}
     /// Upcast for [`SceneTree::item`].
     fn as_any(&self) -> &dyn Any;
     /// Upcast for [`SceneTree::item_mut`].
@@ -187,6 +195,9 @@ pub struct SceneTree {
     next_id: u64,
     label_counts: HashMap<&'static str, u32>,
     revision: u64,
+    /// Parents mutated since their children were last told
+    /// ([`SceneItem::parent_changed`]).
+    dirty_parents: Vec<ItemId>,
     selection: SceneSelection,
     /// Colour of item bounding boxes (silx `getForegroundColor`).
     foreground: Color32,
@@ -225,6 +236,7 @@ impl SceneTree {
             next_id: 1,
             label_counts: HashMap::new(),
             revision: 0,
+            dirty_parents: Vec::new(),
             selection: SceneSelection::default(),
             foreground: DEFAULT_FOREGROUND,
             highlight: DEFAULT_HIGHLIGHT_COLOR,
@@ -298,7 +310,78 @@ impl SceneTree {
             }
         }
         self.touch();
+        self.add_default_children(id);
         Some(id)
+    }
+
+    /// Give a new item node the children its type creates with it.
+    fn add_default_children(&mut self, id: ItemId) {
+        let Some(NodeContent::Item(item)) = self.nodes.get(&id).map(|n| &n.content) else {
+            return;
+        };
+        let children = item.default_children();
+        if children.is_empty() {
+            return;
+        }
+        for (child, visible) in children {
+            let label = self.default_label(child.type_name());
+            if let Some(child_id) = self.insert(id, None, label, NodeContent::Item(child)) {
+                self.set_visible(child_id, visible);
+            }
+        }
+        self.mark_dirty(id);
+    }
+
+    /// Remember that `id`'s children must be told about a change of `id`.
+    fn mark_dirty(&mut self, id: ItemId) {
+        let has_children = self.nodes.get(&id).is_some_and(|n| !n.children.is_empty());
+        if has_children && !self.dirty_parents.contains(&id) {
+            self.dirty_parents.push(id);
+        }
+    }
+
+    /// Tell the children of every parent changed since the last call (data,
+    /// transform…) so they refresh what they derive from it — silx children
+    /// re-sync on the parent's `sigItemChanged`. Called by the widget before it
+    /// reads geometry, and by whoever needs the children current at once.
+    pub fn sync_children(&mut self) {
+        for parent in std::mem::take(&mut self.dirty_parents) {
+            for child in self.children(parent) {
+                let Some(node) = self.nodes.get_mut(&child) else {
+                    continue;
+                };
+                // The child leaves the map while it reads its parent.
+                let mut content = std::mem::replace(
+                    &mut node.content,
+                    NodeContent::Group {
+                        transform: Item3DTransform::default(),
+                    },
+                );
+                if let (NodeContent::Item(item), Some(NodeContent::Item(p))) =
+                    (&mut content, self.nodes.get(&parent).map(|n| &n.content))
+                {
+                    item.parent_changed(p.as_ref());
+                }
+                if let Some(node) = self.nodes.get_mut(&child) {
+                    node.content = content;
+                }
+            }
+        }
+    }
+
+    /// A child item and its parent item, the child mutable: what an operation
+    /// that reads the parent's data (a cut plane against its field) needs.
+    pub fn child_with_parent_mut<C: SceneItem, P: SceneItem>(
+        &mut self,
+        child: ItemId,
+    ) -> Option<(&mut C, &P)> {
+        let parent = self.nodes.get(&child)?.parent?;
+        self.revision += 1;
+        let [c, p] = self.nodes.get_disjoint_mut([&child, &parent]);
+        let (NodeContent::Item(c), NodeContent::Item(p)) = (&mut c?.content, &p?.content) else {
+            return None;
+        };
+        Some((c.as_any_mut().downcast_mut()?, p.as_any().downcast_ref()?))
     }
 
     /// Add `item` as the last child of group `parent` (silx `addItem`);
@@ -550,8 +633,16 @@ impl SceneTree {
                             .map(|i| i.set_colormap(colormap.clone()))
                     })
                     .or_else(|| {
-                        self.item_mut::<ScalarField3D>(id)
-                            .map(|i| i.cut_plane_mut().set_colormap(colormap.clone()))
+                        let set = self
+                            .item_mut::<CutPlane>(id)
+                            .map(|i| i.set_colormap(colormap.clone()));
+                        // The parent's volume re-ranges an autoscale colormap.
+                        if set.is_some()
+                            && let Some(parent) = self.parent(id)
+                        {
+                            self.mark_dirty(parent);
+                        }
+                        set
                     })
                     .is_some(),
             );
@@ -695,6 +786,7 @@ impl SceneTree {
     /// widget re-uploads on the next frame.
     pub fn item_mut<T: SceneItem>(&mut self, id: ItemId) -> Option<&mut T> {
         self.revision += 1;
+        self.mark_dirty(id);
         match &mut self.nodes.get_mut(&id)?.content {
             NodeContent::Item(item) => item.as_any_mut().downcast_mut(),
             NodeContent::Group { .. } => None,
@@ -712,6 +804,7 @@ impl SceneTree {
     /// Mutable access to the node's transform stack. Counts as a change.
     pub fn transform_mut(&mut self, id: ItemId) -> Option<&mut Item3DTransform> {
         self.revision += 1;
+        self.mark_dirty(id);
         match &mut self.nodes.get_mut(&id)?.content {
             NodeContent::Item(item) => Some(item.transform_mut()),
             NodeContent::Group { transform, .. } => Some(transform),

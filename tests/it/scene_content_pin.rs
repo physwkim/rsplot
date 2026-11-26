@@ -6,8 +6,8 @@ use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    Box3D, ColormapMesh3D, ComplexField3D, Cylinder3D, HeightMapData, HeightMapRGBA, Hexagon3D,
-    ImageData3D, ImageRgba3D, Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D,
+    Box3D, ColormapMesh3D, ComplexField3D, CutPlane, Cylinder3D, HeightMapData, HeightMapRGBA,
+    Hexagon3D, ImageData3D, ImageRgba3D, Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D,
     Scatter2DVisualization, Scatter3D, Scene3dGeometry, SceneWidget, Vec3,
 };
 
@@ -141,14 +141,18 @@ fn scatter2d(g: &mut SceneWidget) {
 fn volume(g: &mut SceneWidget) {
     let mut f = ScalarField3D::new().with_data(&ramp(4 * 5 * 6), 4, 5, 6);
     f.add_isosurface(2.0, Color32::from_rgb(200, 30, 30));
-    f.cut_plane_mut().set_visible(true);
-    f.cut_plane_mut().set_point(Vec3::new(3.0, 2.0, 1.0));
-    g.add_item(f);
+    let id = g.add_item(f);
+    let cut = g.tree().children(id)[0];
+    g.tree_mut().set_visible(cut, true);
+    g.tree_mut()
+        .item_mut::<CutPlane>(cut)
+        .expect("cut plane child")
+        .set_point(Vec3::new(3.0, 2.0, 1.0));
     let n = 3 * 3 * 3;
     let re: Vec<f32> = ramp(n);
     let im: Vec<f32> = ramp(n).iter().rev().copied().collect();
     let mut c = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-    c.cut_plane_mut().set_visible(true);
+    c.set_cut_plane_visible(true);
     g.add_item(c);
 }
 

@@ -23,11 +23,12 @@
 use egui::{Color32, Response, Ui};
 use egui_wgpu::RenderState;
 
+use crate::core::colormap::{AutoscaleMode, Colormap};
 use crate::core::scene3d::interaction::unproject_window;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::picking_segment;
 use crate::render::gpu_scene3d::{ImageInterpolation, Scene3dId};
-use crate::render::scene3d_items::{ScalarField3D, SelectedRegion};
+use crate::render::scene3d_items::{CutPlane, ScalarField3D, SelectedRegion};
 use crate::render::scene3d_tree::ItemId;
 use crate::widget::scene_widget::{SceneInteractiveMode, ScenePickKind, SceneWidget};
 
@@ -111,6 +112,8 @@ pub struct ScalarFieldView {
     /// The field's node in the scene tree (silx: the volume item of the
     /// data group).
     field_id: ItemId,
+    /// The field's cut-plane child node (silx `getCutPlanes()[0]`).
+    cut_plane_id: ItemId,
     /// Whether data has ever been set — drives the silx `centerScene`-once
     /// behaviour (re-frame the camera on the first `set_data` only).
     had_data: bool,
@@ -138,14 +141,17 @@ impl ScalarFieldView {
         scene.set_light_shininess(32.0);
         // silx `ScalarFieldView` cut plane is the scene primitive, which
         // interpolates linearly; the standalone item starts nearest.
-        let mut field = ScalarField3D::new();
-        field
-            .cut_plane_mut()
-            .set_interpolation(ImageInterpolation::Linear);
-        let field_id = scene.add_item(field);
+        let field_id = scene.add_item(ScalarField3D::new());
+        let cut_plane_id = scene
+            .tree()
+            .children(field_id)
+            .into_iter()
+            .find(|&c| scene.tree().item::<CutPlane>(c).is_some())
+            .expect("a scalar field comes with its cut plane");
         let mut view = ScalarFieldView {
             scene,
             field_id,
+            cut_plane_id,
             had_data: false,
             plane_pan_origin: None,
             plane_was_visible: false,
@@ -153,6 +159,8 @@ impl ScalarFieldView {
             highlight: Color32::from_rgb(179, 179, 0),
             render_state: render_state.clone(),
         };
+        view.cut_plane_mut()
+            .set_interpolation(ImageInterpolation::Linear);
         view.update_colors();
         view
     }
@@ -170,7 +178,7 @@ impl ScalarFieldView {
         let rs = self.render_state.clone();
         self.scene.set_text_color(&rs, self.foreground);
         self.scene.set_foreground_color(&rs, box_color);
-        self.field_mut().cut_plane_mut().set_stroke_color(stroke);
+        self.cut_plane_mut().set_stroke_color(stroke);
         let foreground = self.foreground;
         self.field_mut().set_selection_color(foreground);
     }
@@ -226,7 +234,7 @@ impl ScalarFieldView {
             return false;
         }
         self.had_data = true;
-        self.field_mut().keep_cut_plane_in_bbox();
+        self.scene.tree_mut().sync_children();
         if let Some(bounds) = self.field().bounds() {
             if first {
                 self.scene.set_bounds(render_state, bounds);
@@ -252,7 +260,7 @@ impl ScalarFieldView {
     /// node in silx, so it goes with them.
     pub fn set_bounding_box_visible(&mut self, render_state: &RenderState, visible: bool) {
         self.scene.set_box_visible(render_state, visible);
-        self.field_mut().cut_plane_mut().set_stroke_visible(visible);
+        self.cut_plane_mut().set_stroke_visible(visible);
     }
 
     /// The render state the view was built with.
@@ -301,7 +309,7 @@ impl ScalarFieldView {
         }
         let (depth, height, width) = field.dimensions();
         let data = field.data();
-        let plane = field.cut_plane().plane();
+        let plane = self.cut_plane().plane();
         let (normal, point) = (plane.normal(), plane.point());
         let along = |axis: Vec3| {
             let c = normal.cross(axis);
@@ -464,6 +472,64 @@ impl ScalarFieldView {
             .expect("the field node lives as long as the view")
     }
 
+    /// The cut plane, the field's child node (silx `getCutPlanes()[0]`).
+    pub fn cut_plane(&self) -> &CutPlane {
+        self.scene
+            .tree()
+            .item(self.cut_plane_id)
+            .expect("the cut-plane node lives as long as the view")
+    }
+
+    /// Mutable access to the cut plane — position, normal, interpolation…
+    /// Operations that read the volume (orientation, colormap) are the
+    /// `set_cut_plane_*` methods below.
+    pub fn cut_plane_mut(&mut self) -> &mut CutPlane {
+        self.scene
+            .tree_mut()
+            .item_mut(self.cut_plane_id)
+            .expect("the cut-plane node lives as long as the view")
+    }
+
+    /// Whether the cut plane is drawn (silx `CutPlane.isVisible`; hidden by
+    /// default).
+    pub fn cut_plane_visible(&self) -> bool {
+        self.scene.tree().is_visible(self.cut_plane_id)
+    }
+
+    /// Show or hide the cut plane.
+    pub fn set_cut_plane_visible(&mut self, visible: bool) {
+        self.scene
+            .tree_mut()
+            .set_visible(self.cut_plane_id, visible);
+    }
+
+    /// Run `f` on the cut plane and its field (what a volume-reading
+    /// operation needs).
+    fn with_cut_plane<R>(&mut self, f: impl FnOnce(&mut CutPlane, &ScalarField3D) -> R) -> R {
+        let (plane, field) = self
+            .scene
+            .tree_mut()
+            .child_with_parent_mut::<CutPlane, ScalarField3D>(self.cut_plane_id)
+            .expect("the cut plane is a child of the field");
+        f(plane, field)
+    }
+
+    /// Orient the cut plane along `normal` and centre it (silx
+    /// `PlaneOrientationItem`).
+    pub fn set_cut_plane_orientation(&mut self, normal: Vec3) {
+        self.with_cut_plane(|plane, field| plane.set_orientation(field, normal));
+    }
+
+    /// Set the cut-plane colormap, resolving autoscale bounds against the data.
+    pub fn set_cut_plane_colormap(&mut self, colormap: Colormap) {
+        self.with_cut_plane(|plane, field| plane.set_colormap_for(field, colormap));
+    }
+
+    /// Fit the cut-plane colormap range to the data, returning `(vmin, vmax)`.
+    pub fn autoscale_cut_plane_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
+        self.with_cut_plane(|plane, field| plane.autoscale_colormap(field, mode))
+    }
+
     /// Read-only access to the inner scene widget (camera, bounds, background).
     pub fn scene(&self) -> &SceneWidget {
         &self.scene
@@ -557,7 +623,7 @@ impl ScalarFieldView {
     /// transformed volume box with the viewpoint reset (silx `centerScene`),
     /// and the geometry is re-baked through the new transform.
     fn transform_changed(&mut self, render_state: &RenderState) {
-        self.field_mut().keep_cut_plane_in_bbox();
+        self.scene.tree_mut().sync_children();
         if let Some(bounds) = self.field().bounds() {
             self.scene.set_bounds(render_state, bounds);
         }
@@ -617,7 +683,8 @@ impl ScalarFieldView {
         // The cut plane is also picked against the field directly (its exact
         // slice geometry), competing on depth with the scene channels above.
         if let Some(segment) = picking_segment(camera, ndc)
-            && let Some(pos) = self.field().pick_cut_plane(segment)
+            && self.cut_plane_visible()
+            && let Some(pos) = self.cut_plane().pick(self.field(), segment)
         {
             let depth = mvp.transform_point(pos, true).z;
             if best.is_none_or(|(d, _, _)| depth < d) {
@@ -676,7 +743,7 @@ impl ScalarFieldView {
     /// plane leaves it. A drag in that mode is reported by the scene; call
     /// [`Self::apply_plane_pan`] after this to move the plane.
     pub fn show(&mut self, ui: &mut Ui) -> Response {
-        let visible = self.field().cut_plane().is_visible();
+        let visible = self.cut_plane_visible();
         self.scene.set_plane_pan_available(visible);
         if visible && !self.plane_was_visible {
             self.set_interactive_mode(SceneInteractiveMode::PanPlane);
@@ -696,14 +763,14 @@ impl ScalarFieldView {
         };
         let origin = *self
             .plane_pan_origin
-            .get_or_insert(self.field().cut_plane().plane().point());
+            .get_or_insert(self.cut_plane().plane().point());
         let Some(point) = self.plane_pan_point(origin, drag.begin, drag.current, drag.ndc_z) else {
             return false;
         };
-        if point == self.field().cut_plane().plane().point() {
+        if point == self.cut_plane().plane().point() {
             return false;
         }
-        self.field_mut().cut_plane_mut().set_point(point);
+        self.cut_plane_mut().set_point(point);
         true
     }
 }
@@ -805,34 +872,22 @@ mod tests {
     #[test]
     fn plane_point_is_clipped_into_the_bounding_box_when_the_data_shrinks() {
         let (rs, mut view) = view_with_ramp(82);
-        view.field_mut()
-            .cut_plane_mut()
-            .set_point(Vec3::new(4.5, 4.5, 4.5));
+        view.cut_plane_mut().set_point(Vec3::new(4.5, 4.5, 4.5));
         let small = vec![0.0f32; 27];
         assert!(view.set_data(&rs, &small, 3, 3, 3));
         // silx CutPlane._keepPlaneInBBox clips the point to the data bounds.
-        assert_eq!(
-            view.field().cut_plane().plane().point(),
-            Vec3::new(3.0, 3.0, 3.0)
-        );
+        assert_eq!(view.cut_plane().plane().point(), Vec3::new(3.0, 3.0, 3.0));
     }
 
     #[test]
     fn plane_point_is_clipped_into_the_bounding_box_when_the_transform_changes() {
         let (rs, mut view) = view_with_ramp(83);
-        view.field_mut()
-            .cut_plane_mut()
-            .set_point(Vec3::new(2.5, 2.5, 2.5));
+        view.cut_plane_mut().set_point(Vec3::new(2.5, 2.5, 2.5));
         // Move the point outside the box on purpose, then a transform change
         // must pull it back (silx `_sfViewTransformChanged`).
-        view.field_mut()
-            .cut_plane_mut()
-            .set_point(Vec3::new(9.0, 2.5, 2.5));
+        view.cut_plane_mut().set_point(Vec3::new(9.0, 2.5, 2.5));
         view.set_scale(&rs, 2.0, 1.0, 1.0);
-        assert_eq!(
-            view.field().cut_plane().plane().point(),
-            Vec3::new(5.0, 2.5, 2.5)
-        );
+        assert_eq!(view.cut_plane().plane().point(), Vec3::new(5.0, 2.5, 2.5));
     }
 
     #[test]
@@ -855,9 +910,9 @@ mod tests {
         assert!(view.is_bounding_box_visible());
         view.set_bounding_box_visible(&rs, false);
         assert!(!view.is_bounding_box_visible());
-        assert!(!view.field().cut_plane().is_stroke_visible());
+        assert!(!view.cut_plane().is_stroke_visible());
         view.set_bounding_box_visible(&rs, true);
-        assert!(view.field().cut_plane().is_stroke_visible());
+        assert!(view.cut_plane().is_stroke_visible());
     }
 
     #[test]
@@ -881,12 +936,8 @@ mod tests {
         view.set_scale(&rs, 2.0, 3.0, 4.0);
         view.set_translation(&rs, 10.0, 20.0, 30.0);
         // data[z][y][x] = z*25 + y*5 + x.
-        view.field_mut()
-            .cut_plane_mut()
-            .set_normal(Vec3::new(0.0, 0.0, 1.0));
-        view.field_mut()
-            .cut_plane_mut()
-            .set_point(Vec3::new(2.5, 2.5, 3.5));
+        view.cut_plane_mut().set_normal(Vec3::new(0.0, 0.0, 1.0));
+        view.cut_plane_mut().set_point(Vec3::new(2.5, 2.5, 3.5));
         let img = view.cut_plane_image();
         assert!(img.is_valid);
         assert_eq!((img.index, img.shape), (3, (5, 5)));
@@ -905,12 +956,8 @@ mod tests {
         assert_eq!(img.position, 3.0 * 4.0 + 30.0);
 
         // Normal along y: transposed slice, image axes (z, x) = rows x, cols z.
-        view.field_mut()
-            .cut_plane_mut()
-            .set_normal(Vec3::new(0.0, 1.0, 0.0));
-        view.field_mut()
-            .cut_plane_mut()
-            .set_point(Vec3::new(2.5, 1.5, 2.5));
+        view.cut_plane_mut().set_normal(Vec3::new(0.0, 1.0, 0.0));
+        view.cut_plane_mut().set_point(Vec3::new(2.5, 1.5, 2.5));
         let img = view.cut_plane_image();
         assert_eq!((img.index, img.shape), (1, (5, 5)));
         // image[row=x][col=z] = z*25 + 1*5 + x
@@ -918,13 +965,9 @@ mod tests {
         assert_eq!(img.x_label, "Z");
 
         // Plane outside the data, or an oblique normal: invalid.
-        view.field_mut()
-            .cut_plane_mut()
-            .set_point(Vec3::new(2.5, 9.0, 2.5));
+        view.cut_plane_mut().set_point(Vec3::new(2.5, 9.0, 2.5));
         assert!(!view.cut_plane_image().is_valid);
-        view.field_mut()
-            .cut_plane_mut()
-            .set_normal(Vec3::new(1.0, 1.0, 0.0));
+        view.cut_plane_mut().set_normal(Vec3::new(1.0, 1.0, 0.0));
         assert!(!view.cut_plane_image().is_valid);
     }
 

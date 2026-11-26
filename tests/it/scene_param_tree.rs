@@ -8,7 +8,9 @@ use std::rc::Rc;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use rsplot::egui::accesskit::Role;
-use rsplot::{ClipPlane, ItemId, ScalarField3D, Scatter3D, SceneTree, Vec3, scene_param_tree};
+use rsplot::{
+    ClipPlane, CutPlane, ItemId, ScalarField3D, Scatter3D, SceneTree, Vec3, scene_param_tree,
+};
 
 fn scatter() -> Scatter3D {
     Scatter3D::new().with_data(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0])
@@ -125,23 +127,24 @@ fn choosing_a_named_plane_sets_the_normal() {
 }
 
 #[test]
-fn a_scalar_field_shows_its_cut_plane_and_isosurfaces_as_rows() {
+fn a_scalar_field_shows_its_cut_plane_as_a_hidden_child_and_isosurfaces_as_rows() {
     let mut t = SceneTree::new();
     let mut field =
         ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
     field.add_isosurface(3.0, rsplot::egui::Color32::RED);
     let id = t.add_to_root(field);
+    let cut = t.children(id)[0];
+    assert!(t.item::<CutPlane>(cut).is_some());
+    assert!(!t.is_visible(cut));
     let (tree, mut h) = harness(t);
     h.run();
-    h.get_by_label("Cut plane").click();
-    h.run();
+    h.get_by_label("Cut point");
+    h.get_by_label("Cut normal");
     h.get_by_label("Isosurfaces").click();
     h.run();
-    h.get_by_label("Cut plane visible").click();
     h.get_by_label("Isosurface 1").click();
     h.run();
     let tree = tree.borrow();
     let field = tree.item::<ScalarField3D>(id).unwrap();
-    assert!(field.cut_plane().is_visible());
     assert!(!field.isosurfaces()[0].is_visible());
 }

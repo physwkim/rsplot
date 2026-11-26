@@ -18,7 +18,7 @@ use rsplot::egui::{self, Color32};
 use rsplot::egui_wgpu::RenderState;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    Camera, Colormap, ScalarField3D, Scene3dGeometry, Vec3, install_scene3d, paint_scene3d,
+    Camera, Colormap, CutPlane, ScalarField3D, SceneTree, Vec3, install_scene3d, paint_scene3d,
     set_scene3d,
 };
 use std::cell::RefCell;
@@ -46,21 +46,21 @@ impl App {
                 }
             }
         }
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        let mut tree = SceneTree::new();
+        let field = tree.add_to_root(ScalarField3D::new().with_data(&data, d, h, w));
+        let cut = tree.children(field)[0];
         // Two-stop colormap: 0 → blue, 1 → red, over [0, 1].
         let cmap = Colormap::from_colors(&[[0, 0, 255, 255], [255, 0, 0, 255]], 0.0, 1.0)
             .expect("two-stop colormap");
         {
-            let cp = sf.cut_plane_mut();
+            let cp = tree.item_mut::<CutPlane>(cut).expect("cut plane child");
             cp.set_colormap(cmap);
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5));
-            cp.set_visible(true);
         }
-
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
-        set_scene3d(rs, SCENE_ID, &g);
+        tree.set_visible(cut, true);
+        tree.sync_children();
+        set_scene3d(rs, SCENE_ID, &tree.geometry());
 
         // Look straight down −z at the volume centre (2.5, 2.5, 2.5).
         let camera = Camera::new(

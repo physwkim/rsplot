@@ -15,7 +15,7 @@ use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
 use crate::render::gpu_scene3d::PointMarker;
-use crate::render::scene3d_items::{ClipPlane, ScalarField3D};
+use crate::render::scene3d_items::{ClipPlane, CutPlane, ScalarField3D};
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
@@ -190,6 +190,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             transform_rows(ui, tree, id);
             clip_plane_rows(ui, tree, id);
             scalar_field_rows(ui, tree, id);
+            cut_plane_rows(ui, tree, id);
             for child in tree.children(id) {
                 node_ui(ui, tree, child);
             }
@@ -368,31 +369,20 @@ fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     }
 }
 
-/// A scalar field's cut plane and iso-surfaces as sub-nodes (silx `ScalarField3D`
-/// is a group holding a `CutPlane` and an `Isosurface` per level): each with its
-/// visibility, the plane's point and normal, and every level and colour.
+/// A scalar field's iso-surfaces as rows (silx `ScalarField3D` holds an
+/// `Isosurface` per level); its cut plane is a child node with its own
+/// [`cut_plane_rows`].
 fn scalar_field_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     let Some(field) = tree.item::<ScalarField3D>(id) else {
         return;
     };
-    let cut = field.cut_plane();
-    let mut cut_visible = cut.is_visible();
-    let (p, n) = (cut.plane().point(), cut.plane().normal());
-    let (mut point, mut normal) = ([p.x, p.y, p.z], [n.x, n.y, n.z]);
     let mut isos: Vec<(bool, f32, egui::Color32)> = field
         .isosurfaces()
         .iter()
         .map(|i| (i.is_visible(), i.level(), i.color()))
         .collect();
     let before = isos.clone();
-    let (point_before, normal_before) = (point, normal);
-    let cut_visible_before = cut_visible;
 
-    ui.collapsing("Cut plane", |ui| {
-        ui.checkbox(&mut cut_visible, "Cut plane visible");
-        vec3_row(ui, "Cut point", &mut point);
-        vec3_row(ui, "Cut normal", &mut normal);
-    });
     ui.collapsing("Isosurfaces", |ui| {
         for (i, (visible, level, color)) in isos.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -404,19 +394,6 @@ fn scalar_field_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     });
 
     let field = tree.item_mut::<ScalarField3D>(id).expect("scalar field");
-    if cut_visible != cut_visible_before {
-        field.cut_plane_mut().set_visible(cut_visible);
-    }
-    if point != point_before {
-        field
-            .cut_plane_mut()
-            .set_point(Vec3::new(point[0], point[1], point[2]));
-    }
-    if normal != normal_before {
-        field
-            .cut_plane_mut()
-            .set_normal(Vec3::new(normal[0], normal[1], normal[2]));
-    }
     for (i, (new, old)) in isos.iter().zip(&before).enumerate() {
         if new != old
             && let Some(iso) = field.isosurface_mut(i)
@@ -424,6 +401,28 @@ fn scalar_field_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             iso.set_visible(new.0);
             iso.set_level(new.1);
             iso.set_color(new.2);
+        }
+    }
+}
+
+/// A cut-plane node's point and normal (its visibility is the node's own
+/// checkbox).
+fn cut_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(cut) = tree.item::<CutPlane>(id) else {
+        return;
+    };
+    let (p, n) = (cut.plane().point(), cut.plane().normal());
+    let (mut point, mut normal) = ([p.x, p.y, p.z], [n.x, n.y, n.z]);
+    let (point_before, normal_before) = (point, normal);
+    vec3_row(ui, "Cut point", &mut point);
+    vec3_row(ui, "Cut normal", &mut normal);
+    if point != point_before || normal != normal_before {
+        let cut = tree.item_mut::<CutPlane>(id).expect("cut plane");
+        if point != point_before {
+            cut.set_point(Vec3::new(point[0], point[1], point[2]));
+        }
+        if normal != normal_before {
+            cut.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
         }
     }
 }
