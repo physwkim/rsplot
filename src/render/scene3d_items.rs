@@ -2459,6 +2459,9 @@ impl Isosurface {
 }
 
 impl SceneItem for Isosurface {
+    fn is_data_item(&self) -> bool {
+        false
+    }
     fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
     fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
         let Some(volume) = parent_volume(parent) else {
@@ -3419,6 +3422,9 @@ impl CutPlane {
 }
 
 impl SceneItem for CutPlane {
+    fn is_data_item(&self) -> bool {
+        false
+    }
     fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
     fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
         let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() else {
@@ -3614,6 +3620,9 @@ impl ComplexIsosurface {
 }
 
 impl SceneItem for ComplexIsosurface {
+    fn is_data_item(&self) -> bool {
+        false
+    }
     fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
     fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
         let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() else {
@@ -3716,6 +3725,9 @@ impl ComplexCutPlane {
 }
 
 impl SceneItem for ComplexCutPlane {
+    fn is_data_item(&self) -> bool {
+        false
+    }
     fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
     fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
         let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() else {
@@ -6353,6 +6365,9 @@ impl ClipPlane {
 }
 
 impl SceneItem for ClipPlane {
+    fn is_data_item(&self) -> bool {
+        false
+    }
     /// Draws nothing here: the tree draws the outline against its group's
     /// bounds and applies the clip to the siblings that follow.
     fn append_to(&self, _geometry: &mut Scene3dGeometry) {}

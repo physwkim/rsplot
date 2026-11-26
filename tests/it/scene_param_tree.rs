@@ -200,3 +200,25 @@ fn clip_plane_outline_edit_leaves_point_and_normal_bit_exact() {
         );
     }
 }
+
+/// silx `nodeFromItem` adds the bounding-box and transform rows only for a
+/// `DataItem3D`; a clip plane is a plain `Item3D` and gets neither.
+#[test]
+fn bbox_and_transform_rows_only_on_data_items() {
+    let mut t = SceneTree::new();
+    t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (_tree, mut h) = harness(t);
+    h.run();
+    // Only the scene root's own rows remain.
+    assert_eq!(h.query_all_by_label("Bounding box").count(), 1);
+    assert_eq!(h.query_all_by_label("Transform").count(), 1);
+
+    let (t, _, _) = two_items();
+    let (_tree, mut h) = harness(t);
+    h.run();
+    assert_eq!(h.query_all_by_label("Bounding box").count(), 3);
+    assert_eq!(h.query_all_by_label("Transform").count(), 3);
+}

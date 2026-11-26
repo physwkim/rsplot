@@ -56,6 +56,12 @@ pub trait SceneItem: Any + Debug {
     fn transform_mut(&mut self) -> &mut Item3DTransform;
     /// The silx class name, the base of the default label.
     fn type_name(&self) -> &'static str;
+    /// Whether the item is a silx `DataItem3D`, the only kind that has a
+    /// bounding-box and a transform row; a plain `Item3D` (iso-surface, cut
+    /// plane, clip plane) is not.
+    fn is_data_item(&self) -> bool {
+        true
+    }
     /// The item as a [`ClipPlane`] when it is one: the tree clips the siblings
     /// that follow it and picks it through the pick context.
     fn as_clip_plane(&self) -> Option<&ClipPlane> {
@@ -825,6 +831,16 @@ impl SceneTree {
         match &mut self.nodes.get_mut(&id)?.content {
             NodeContent::Item(item) => item.as_any_mut().downcast_mut(),
             NodeContent::Group { .. } => None,
+        }
+    }
+
+    /// Whether the node has the bounding-box and transform rows: a group or
+    /// a silx `DataItem3D`.
+    pub fn is_data_item(&self, id: ItemId) -> bool {
+        match self.nodes.get(&id).map(|n| &n.content) {
+            Some(NodeContent::Item(item)) => item.is_data_item(),
+            Some(NodeContent::Group { .. }) => true,
+            None => false,
         }
     }
 

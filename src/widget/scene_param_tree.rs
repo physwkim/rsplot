@@ -188,8 +188,10 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             clicked = ui.selectable_label(selected, label).clicked();
         })
         .body(|ui| {
-            bbox_row(ui, tree, id);
-            transform_rows(ui, tree, id);
+            if tree.is_data_item(id) {
+                bbox_row(ui, tree, id);
+                transform_rows(ui, tree, id);
+            }
             clip_plane_rows(ui, tree, id);
             isosurface_rows(ui, tree, id);
             cut_plane_rows(ui, tree, id);
