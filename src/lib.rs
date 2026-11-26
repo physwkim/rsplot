@@ -224,6 +224,9 @@ pub use crate::widget::tool_buttons::{
     RulerToolButton, ScatterToolChange, ScatterVisualizationToolButton, SymbolToolButton,
     SymbolToolChange,
 };
+pub use crate::widget::toolbars::{
+    CurveToolBar, ImageToolBar, InteractiveModeToolBar, OutputToolBar, ScatterToolBar,
+};
 pub use crate::widget::volume_raycaster::VolumeRaycaster;
 
 // Plotting-library convention: re-export so downstreams use the same
