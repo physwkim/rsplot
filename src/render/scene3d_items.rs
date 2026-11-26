@@ -3624,8 +3624,8 @@ impl ComplexField3D {
 }
 
 /// Pre-built [`Scene3dGeometry`] as a scene item: custom primitives (lines,
-/// triangles, image layers…) with a transform stack. Its bounds are unknown
-/// (`None`), so frame the scene with [`crate::SceneWidget::set_bounds`].
+/// triangles, image layers…) with a transform stack. Its bounds are those of
+/// the wrapped geometry.
 #[derive(Clone, Debug, Default)]
 pub struct GeometryItem {
     geometry: Scene3dGeometry,
@@ -3643,9 +3643,13 @@ impl GeometryItem {
 
     /// Append the primitives through the item's transform.
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
-        append_with_transform(&self.transform, None, geometry, |g| {
+        append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
             g.extend_from(&self.geometry)
         });
+    }
+
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.geometry.bounds()
     }
 }
 
@@ -3654,7 +3658,7 @@ impl SceneItem for GeometryItem {
         GeometryItem::append_to(self, geometry);
     }
     fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
-        None
+        GeometryItem::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         &self.transform
@@ -5639,5 +5643,94 @@ mod tests {
             g_same.textured_meshes[0].pixels, g_default.textured_meshes[0].pixels,
             "own mode equal to the field mode uses the field slice"
         );
+    }
+}
+
+/// A clipping plane (silx `items/clipplane.py`): the items that follow it in
+/// its group, and their descendants, are cut away on the negative side of the
+/// plane; the plane's outline with the group's bounds is drawn. The plane is
+/// in the frame of the group holding it. Like silx's `ClipPlane` (an `Item3D`,
+/// not a `DataItem3D`) it has no transform of its own: the transform stack the
+/// tree exposes for it is ignored.
+#[derive(Clone, Debug)]
+pub struct ClipPlane {
+    plane: Plane,
+    color: Color32,
+    stroke_visible: bool,
+    transform: Item3DTransform,
+}
+
+impl ClipPlane {
+    /// A plane through `point` with `normal`; a zero normal is no plane and
+    /// clips nothing. The outline is white and visible, as silx's default.
+    pub fn new(point: Vec3, normal: Vec3) -> Self {
+        ClipPlane {
+            plane: Plane::new(point, normal),
+            color: Color32::WHITE,
+            stroke_visible: true,
+            transform: Item3DTransform::default(),
+        }
+    }
+
+    /// The plane (point and unit normal).
+    pub fn plane(&self) -> &Plane {
+        &self.plane
+    }
+
+    /// Set a point of the plane.
+    pub fn set_point(&mut self, point: Vec3) {
+        self.plane.set_point(point);
+    }
+
+    /// Set the normal; it is normalised, a zero normal removes the plane.
+    pub fn set_normal(&mut self, normal: Vec3) {
+        self.plane.set_normal(normal);
+    }
+
+    /// Whether the plane outline is drawn (silx `setStrokeVisible`).
+    pub fn set_stroke_visible(&mut self, visible: bool) {
+        self.stroke_visible = visible;
+    }
+
+    /// Whether the plane outline is drawn.
+    pub fn stroke_visible(&self) -> bool {
+        self.stroke_visible
+    }
+
+    /// Set the outline colour (silx `setColor`).
+    pub fn set_color(&mut self, color: Color32) {
+        self.color = color;
+    }
+
+    /// The outline colour.
+    pub fn color(&self) -> Color32 {
+        self.color
+    }
+}
+
+impl SceneItem for ClipPlane {
+    /// Draws nothing here: the tree draws the outline against its group's
+    /// bounds and applies the clip to the siblings that follow.
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "ClipPlane"
+    }
+    fn as_clip_plane(&self) -> Option<&ClipPlane> {
+        Some(self)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }

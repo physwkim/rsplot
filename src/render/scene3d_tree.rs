@@ -17,9 +17,13 @@ use std::fmt::Debug;
 
 use egui::Color32;
 
-use crate::core::scene3d::mat4::Vec3;
+use crate::core::scene3d::camera::Camera;
+use crate::core::scene3d::mat4::{Mat4, Vec3};
+use crate::core::scene3d::pick::{clip_segment_to_bounds, picking_segment_in};
+use crate::core::scene3d::plane::{Plane, box_plane_intersect, segment_plane_intersect};
 use crate::core::scene3d::transform::Item3DTransform;
 use crate::render::gpu_scene3d::Scene3dGeometry;
+use crate::render::scene3d_items::ClipPlane;
 
 /// Identifies a node of a [`SceneTree`]; never reused within a tree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -38,6 +42,11 @@ pub trait SceneItem: Any + Debug {
     fn transform_mut(&mut self) -> &mut Item3DTransform;
     /// The silx class name, the base of the default label.
     fn type_name(&self) -> &'static str;
+    /// The item as a [`ClipPlane`] when it is one: the tree clips the siblings
+    /// that follow it and picks it through the pick context.
+    fn as_clip_plane(&self) -> Option<&ClipPlane> {
+        None
+    }
     /// Upcast for [`SceneTree::item`].
     fn as_any(&self) -> &dyn Any;
     /// Upcast for [`SceneTree::item_mut`].
@@ -81,6 +90,33 @@ pub const DEFAULT_FOREGROUND: Color32 = Color32::WHITE;
 
 /// silx `SceneWidget._highlightColor = (0.7, 0.7, 0.0, 1.0)`.
 pub const DEFAULT_HIGHLIGHT_COLOR: Color32 = Color32::from_rgb(179, 179, 0);
+
+/// A hit of [`SceneTree::pick_items`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TreeHit<R> {
+    /// A data item's hit, as the caller's picker reported it.
+    Geometry(R),
+    /// The ray crossed a [`ClipPlane`] inside its group's bounds.
+    ClipPlane { position: Vec3, ndc_depth: f32 },
+}
+
+/// silx `PickContext`: what a clip plane changes for the following siblings.
+#[derive(Clone, Copy, Debug)]
+struct PickContext {
+    enabled: bool,
+    z_range: (f32, f32),
+}
+
+/// Picks one leaf's world-baked geometry within an NDC depth range.
+pub type LeafPicker<'a, R> = dyn FnMut(&Scene3dGeometry, (f32, f32)) -> Option<R> + 'a;
+
+struct PickEnv<'a, R> {
+    camera: &'a Camera,
+    ndc: (f32, f32),
+    pickable: &'a dyn Fn(ItemId) -> bool,
+    pick_geometry: &'a mut LeafPicker<'a, R>,
+    out: Vec<(ItemId, TreeHit<R>)>,
+}
 
 /// What a node holds.
 #[derive(Debug)]
@@ -579,10 +615,26 @@ impl SceneTree {
                 children,
                 transform,
             } => {
-                let mut out: Vec<_> = children
-                    .iter()
-                    .flat_map(|&c| self.leaf_geometry(c))
-                    .collect();
+                let mut out: Vec<(ItemId, Scene3dGeometry)> = Vec::new();
+                // silx `ClipPlane.renderGL2`: the plane set by a clip child stays
+                // active for the siblings after it, and their descendants.
+                let mut clip: Option<Plane> = None;
+                for &child in children {
+                    if let Some(cp) = self.visible_clip_plane(child) {
+                        if let Some(outline) = self.clip_outline(id, cp) {
+                            out.push((child, outline));
+                        }
+                        clip = cp.plane().is_plane().then_some(*cp.plane());
+                        continue;
+                    }
+                    let mut part = self.leaf_geometry(child);
+                    if let Some(plane) = clip {
+                        for (_, g) in &mut part {
+                            g.clip_to_half_space(plane.point(), plane.normal());
+                        }
+                    }
+                    out.extend(part);
+                }
                 if let Some(bbox) = self.bbox_geometry(id) {
                     out.push((id, bbox));
                 }
@@ -593,6 +645,191 @@ impl SceneTree {
                     }
                 }
                 out
+            }
+        }
+    }
+
+    /// The node's item when it is a visible [`ClipPlane`].
+    fn visible_clip_plane(&self, id: ItemId) -> Option<&ClipPlane> {
+        let node = self.nodes.get(&id)?;
+        match (&node.content, node.visible) {
+            (NodeContent::Item(item), true) => item.as_clip_plane(),
+            _ => None,
+        }
+    }
+
+    /// silx `PlaneInGroup`: the contour of the plane with the group's bounds,
+    /// as a closed loop in the group's frame.
+    fn clip_outline(&self, group: ItemId, cp: &ClipPlane) -> Option<Scene3dGeometry> {
+        let plane = cp.plane();
+        if !cp.stroke_visible() || !plane.is_plane() {
+            return None;
+        }
+        let contour =
+            box_plane_intersect(self.raw_group_bounds(group)?, plane.normal(), plane.point());
+        if contour.len() < 3 {
+            return None;
+        }
+        let mut g = Scene3dGeometry::new();
+        for (i, a) in contour.iter().enumerate() {
+            let b = contour[(i + 1) % contour.len()];
+            g.add_line(a.to_array(), b.to_array(), cp.color());
+        }
+        Some(g)
+    }
+
+    /// The group's own matrix (identity when it has no transform).
+    fn group_matrix(&self, id: ItemId) -> Mat4 {
+        match self.nodes.get(&id).map(|n| &n.content) {
+            Some(NodeContent::Group { transform, .. }) if !transform.is_identity() => {
+                transform.composed_matrix(self.raw_group_bounds(id))
+            }
+            _ => Mat4::IDENTITY,
+        }
+    }
+
+    /// Pick through the tree like silx `BaseNodeItem._pickItems`: top-down,
+    /// left to right, skipping hidden nodes. `pick_geometry` picks one leaf's
+    /// world-baked geometry within the NDC depth range it is given;
+    /// `pickable` is silx's `condition`. A [`ClipPlane`] narrows the depth
+    /// range, or disables picking, for the siblings after it (its pick rule,
+    /// `items/clipplane.py:_pick`).
+    pub fn pick_items<R>(
+        &self,
+        camera: &Camera,
+        ndc: (f32, f32),
+        pickable: &dyn Fn(ItemId) -> bool,
+        pick_geometry: &mut LeafPicker<'_, R>,
+    ) -> Vec<(ItemId, TreeHit<R>)> {
+        let mut env = PickEnv {
+            camera,
+            ndc,
+            pickable,
+            pick_geometry,
+            out: Vec::new(),
+        };
+        let mut frames = Vec::new();
+        let ctx = PickContext {
+            enabled: true,
+            z_range: (-1.0, 1.0),
+        };
+        self.pick_group(self.root, &mut frames, ctx, &mut env);
+        env.out
+    }
+
+    /// `frames` holds the matrices of the groups above and including `id`,
+    /// outermost first. `ctx` is this group's own copy: a clip plane's changes
+    /// do not outlive the group (silx `PickContext.copy`).
+    fn pick_group<R>(
+        &self,
+        id: ItemId,
+        frames: &mut Vec<Mat4>,
+        mut ctx: PickContext,
+        env: &mut PickEnv<'_, R>,
+    ) {
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        let NodeContent::Group { children, .. } = &node.content else {
+            return;
+        };
+        if !node.visible || !ctx.enabled {
+            return;
+        }
+        frames.push(self.group_matrix(id));
+        for &child in children {
+            let Some(c) = self.nodes.get(&child) else {
+                continue;
+            };
+            if !c.visible || !ctx.enabled {
+                continue;
+            }
+            match &c.content {
+                NodeContent::Group { .. } => self.pick_group(child, frames, ctx, env),
+                NodeContent::Item(item) => {
+                    if let Some(cp) = item.as_clip_plane() {
+                        self.pick_clip_plane(child, id, cp, frames, &mut ctx, env);
+                    } else if (env.pickable)(child) {
+                        let mut g = Scene3dGeometry::new();
+                        item.append_to(&mut g);
+                        for m in frames.iter().rev() {
+                            g.apply_transform(m);
+                        }
+                        if let Some(hit) = (env.pick_geometry)(&g, ctx.z_range) {
+                            env.out.push((child, TreeHit::Geometry(hit)));
+                        }
+                    }
+                }
+            }
+        }
+        frames.pop();
+    }
+
+    /// silx `ClipPlane._pick` + `__pickPreProcessing`, in the plane's frame
+    /// (the frame of its parent group, `parent`).
+    fn pick_clip_plane<R>(
+        &self,
+        id: ItemId,
+        parent: ItemId,
+        cp: &ClipPlane,
+        frames: &[Mat4],
+        ctx: &mut PickContext,
+        env: &mut PickEnv<'_, R>,
+    ) {
+        let plane = cp.plane();
+        if !plane.is_plane() {
+            return;
+        }
+        let to_world = frames.iter().fold(Mat4::IDENTITY, |acc, m| acc * *m);
+        let (Some(inverse), Some(bounds), Some(world_ray)) = (
+            to_world.inverse(),
+            self.raw_group_bounds(parent),
+            picking_segment_in(env.camera, env.ndc, ctx.z_range),
+        ) else {
+            return;
+        };
+        let ray = (
+            inverse.transform_point(world_ray.0, false),
+            inverse.transform_point(world_ray.1, false),
+        );
+        let Some(ray) = clip_segment_to_bounds(ray, bounds) else {
+            return; // the ray misses the group's bounds
+        };
+        let points = segment_plane_intersect(ray.0, ray.1, plane.normal(), plane.point());
+        let (lo, hi) = (bounds.0.to_array(), bounds.1.to_array());
+        let picked = match points[..] {
+            [p] => (0..3).all(|k| lo[k] <= p.to_array()[k] && p.to_array()[k] <= hi[k]),
+            _ => false,
+        };
+        if picked {
+            let to_ndc = env.camera.matrix() * to_world;
+            let ndc_z = to_ndc.transform_point(points[0], true).z;
+            if (env.pickable)(id) {
+                env.out.push((
+                    id,
+                    TreeHit::ClipPlane {
+                        position: to_world.transform_point(points[0], false),
+                        ndc_depth: ndc_z,
+                    },
+                ));
+            }
+            let Some(inv) = to_ndc.inverse() else {
+                return;
+            };
+            let n = plane.normal();
+            // silx `transformNormal`: (M⁻¹)ᵀ n, only its z sign matters.
+            let normal_z = inv.rows[0][2] * n.x + inv.rows[1][2] * n.y + inv.rows[2][2] * n.z;
+            ctx.z_range = if normal_z < 0.0 {
+                (-1.0, ndc_z)
+            } else {
+                (ndc_z, 1.0)
+            };
+        } else {
+            // The ray never crosses the plane inside the bounds: if it starts on
+            // the clipped side, everything after is clipped away.
+            let [a, b, c, d] = plane.parameters();
+            if a * ray.0.x + b * ray.0.y + c * ray.0.z + d < 0.0 {
+                ctx.enabled = false;
             }
         }
     }

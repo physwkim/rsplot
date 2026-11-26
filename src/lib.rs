@@ -84,7 +84,8 @@ pub use crate::core::scene3d::mat4::{
     mat4_translate,
 };
 pub use crate::core::scene3d::pick::{
-    TriangleHit, picking_segment, segment_triangles_intersection,
+    TriangleHit, clip_segment_to_bounds, picking_segment, picking_segment_in,
+    segment_triangles_intersection,
 };
 pub use crate::core::scene3d::plane::{
     Plane, angle_between_vectors, box_plane_intersect, segment_plane_intersect,
@@ -117,14 +118,14 @@ pub use crate::render::save::{
     rgba_to_rgb, save_graph, save_graph_with_format,
 };
 pub use crate::render::scene3d_items::{
-    Box3D, ColormapMesh3D, ComplexField3D, ComplexIsosurface, CutPlane, Cylinder3D,
+    Box3D, ClipPlane, ColormapMesh3D, ComplexField3D, ComplexIsosurface, CutPlane, Cylinder3D,
     DEFAULT_CUT_PLANE_RESOLUTION, DEFAULT_ISOSURFACE_COLOR, DEFAULT_SCATTER2D_LINE_WIDTH,
     DEFAULT_SCATTER3D_SIZE, GeometryItem, HeightMapData, HeightMapRGBA, Hexagon3D, ImageData3D,
     ImageRgba3D, Isosurface, Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D,
     Scatter2DVisualization, Scatter3D, mean_plus_std,
 };
 pub use crate::render::scene3d_tree::{
-    HighlightMode, ItemId, SceneItem, SceneSelection, SceneTree,
+    HighlightMode, ItemId, SceneItem, SceneSelection, SceneTree, TreeHit,
 };
 pub use crate::widget::actions;
 pub use crate::widget::actions::io::{SaveTarget, curve_to_csv};

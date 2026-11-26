@@ -28,14 +28,14 @@ use crate::core::scene3d::axes::{dash_segments, labelled_axes_chrome};
 use crate::core::scene3d::camera::{Camera, CameraDirection, CameraFace};
 use crate::core::scene3d::interaction::{OrbitDrag, PanDrag, window_to_ndc};
 use crate::core::scene3d::mat4::Vec3;
-use crate::core::scene3d::pick::{picking_segment, segment_triangles_intersection};
+use crate::core::scene3d::pick::{picking_segment_in, segment_triangles_intersection};
 use crate::core::scene3d::plane::segment_plane_intersect;
 pub use crate::render::gpu_scene3d::PICK_POINT_MIN_PX;
 use crate::render::gpu_scene3d::{
     OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId, Scene3dShading,
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
 };
-use crate::render::scene3d_tree::{DEFAULT_FOREGROUND, ItemId, SceneItem, SceneTree};
+use crate::render::scene3d_tree::{DEFAULT_FOREGROUND, ItemId, SceneItem, SceneTree, TreeHit};
 
 /// Default scene background: silx `Plot3DWidget` clears to `(0.2, 0.2, 0.2, 1.0)`
 /// (`Plot3DWidget.py:161`), i.e. grey 51.
@@ -793,7 +793,7 @@ impl SceneWidget {
     /// Uses the camera's current viewport size, so call after [`SceneWidget::show`]
     /// has run this frame (it syncs the camera aspect to the rendered rect).
     pub fn pick(&self, ndc: (f32, f32)) -> Option<ScenePick> {
-        pick_content(&self.camera, &self.content, ndc)
+        pick_content(&self.camera, &self.content, ndc, (-1.0, 1.0))
     }
 
     /// Every item hit under `ndc`, in tree order (silx
@@ -801,19 +801,48 @@ impl SceneWidget {
     /// nearest hit. Hidden nodes and nodes under a hidden group are skipped.
     /// Reads the tree directly, so it needs no [`Self::sync_tree`].
     pub fn pick_items(&self, ndc: (f32, f32)) -> Vec<ItemPick> {
+        self.pick_items_where(ndc, &|_| true)
+    }
+
+    /// [`Self::pick_items`] restricted to the items `pickable` accepts (silx's
+    /// `condition` argument).
+    pub fn pick_items_where(
+        &self,
+        ndc: (f32, f32),
+        pickable: &dyn Fn(ItemId) -> bool,
+    ) -> Vec<ItemPick> {
+        let camera = &self.camera;
         self.tree
-            .visit_geometry()
+            .pick_items(camera, ndc, pickable, &mut |geometry, z_range| {
+                pick_content(camera, geometry, ndc, z_range)
+            })
             .into_iter()
-            .filter_map(|(item, geometry)| {
-                pick_content(&self.camera, &geometry, ndc).map(|pick| ItemPick { item, pick })
+            .map(|(item, hit)| ItemPick {
+                item,
+                pick: match hit {
+                    TreeHit::Geometry(pick) => pick,
+                    TreeHit::ClipPlane {
+                        position,
+                        ndc_depth,
+                    } => ScenePick {
+                        position,
+                        ndc_depth,
+                        kind: ScenePickKind::ClipPlane,
+                    },
+                },
             })
             .collect()
     }
 }
 
 /// The nearest hit of `content` under `ndc` (the body of [`SceneWidget::pick`]).
-fn pick_content(camera: &Camera, content: &Scene3dGeometry, ndc: (f32, f32)) -> Option<ScenePick> {
-    let segment = picking_segment(camera, ndc)?;
+fn pick_content(
+    camera: &Camera,
+    content: &Scene3dGeometry,
+    ndc: (f32, f32),
+    z_range: (f32, f32),
+) -> Option<ScenePick> {
+    let segment = picking_segment_in(camera, ndc, z_range)?;
     let mvp = camera.matrix();
 
     let mut best: Option<ScenePick> = None;
@@ -849,7 +878,7 @@ fn pick_content(camera: &Camera, content: &Scene3dGeometry, ndc: (f32, f32)) -> 
     let (vw, vh) = camera.size();
     for (index, (world, pick_px)) in content.pick_points().into_iter().enumerate() {
         let p = mvp.transform_point(world, true);
-        if !(-1.0..=1.0).contains(&p.z) {
+        if !(z_range.0..=z_range.1).contains(&p.z) {
             continue; // outside the depth frustum (behind camera / clipped)
         }
         if (p.x - ndc.0).abs() < 2.0 * pick_px / vw.max(1.0)
@@ -872,7 +901,7 @@ fn pick_content(camera: &Camera, content: &Scene3dGeometry, ndc: (f32, f32)) -> 
     for (index, &pos) in content.line_pick_anchors().iter().enumerate() {
         let world = Vec3::new(pos[0], pos[1], pos[2]);
         let p = mvp.transform_point(world, true);
-        if !(-1.0..=1.0).contains(&p.z) {
+        if !(z_range.0..=z_range.1).contains(&p.z) {
             continue;
         }
         if (p.x - ndc.0).abs() < square_ndc_x && (p.y - ndc.1).abs() < square_ndc_y {
@@ -986,6 +1015,9 @@ pub enum ScenePickKind {
     /// (`interaction.py:153-156, 228-229, 331` via `viewport._pickNdcZGL`), so
     /// this channel keeps orbit/pan/zoom anchored on the slice.
     TexturedSurface { mesh: usize },
+    /// A [`crate::ClipPlane`] crossed inside its group's bounds (only from
+    /// [`SceneWidget::pick_items`]).
+    ClipPlane,
 }
 
 /// One item's nearest hit from [`SceneWidget::pick_items`].

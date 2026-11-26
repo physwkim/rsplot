@@ -539,6 +539,175 @@ impl Scene3dGeometry {
         }
     }
 
+    /// Axis-aligned bounds of every vertex, point, anchor and textured
+    /// position (image layers by their quad); `None` when empty.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut acc: Option<(Vec3, Vec3)> = None;
+        let mut grow = |p: [f32; 3]| {
+            let v = Vec3::from_array(p);
+            acc = Some(match acc {
+                None => (v, v),
+                Some((lo, hi)) => (
+                    Vec3::new(lo.x.min(v.x), lo.y.min(v.y), lo.z.min(v.z)),
+                    Vec3::new(hi.x.max(v.x), hi.y.max(v.y), hi.z.max(v.z)),
+                ),
+            });
+        };
+        self.lines.iter().for_each(|v| grow(v.pos));
+        self.triangles.iter().for_each(|v| grow(v.pos));
+        self.points.iter().for_each(|v| grow(v.pos));
+        self.meshes.iter().for_each(|v| grow(v.pos));
+        self.line_pick_anchors.iter().for_each(|&p| grow(p));
+        for mesh in &self.textured_meshes {
+            mesh.vertices.iter().for_each(|&p| grow(p));
+        }
+        for layer in &self.images {
+            let [ox, oy, oz] = layer.origin;
+            grow([ox, oy, oz]);
+            grow([
+                ox + layer.width as f32 * layer.scale[0],
+                oy + layer.height as f32 * layer.scale[1],
+                oz,
+            ]);
+        }
+        acc
+    }
+
+    /// Keep only the part on the positive side of the plane `(point, normal)`,
+    /// cutting lines and triangles at the plane and interpolating colour,
+    /// normal and texture coordinate (silx `ClippingPlane`: a fragment is
+    /// discarded when `normal·(p − point) < 1e-4`). Points and pick anchors
+    /// are kept or dropped whole; an image layer the plane crosses becomes a
+    /// textured mesh.
+    pub fn clip_to_half_space(&mut self, point: Vec3, normal: Vec3) {
+        let side = |p: [f32; 3]| normal.dot(Vec3::from_array(p) - point) - CLIP_EPSILON;
+        let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+            [
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t,
+                a[2] + (b[2] - a[2]) * t,
+            ]
+        };
+        let mix4 = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] {
+            std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+        };
+        let vertex = |a: &Scene3dVertex, b: &Scene3dVertex, t: f32| Scene3dVertex {
+            pos: mix(a.pos, b.pos, t),
+            color: mix4(a.color, b.color, t),
+        };
+
+        let mut lines = Vec::with_capacity(self.lines.len());
+        for seg in self.lines.as_chunks::<2>().0 {
+            let (sa, sb) = (side(seg[0].pos), side(seg[1].pos));
+            match (sa >= 0.0, sb >= 0.0) {
+                (true, true) => lines.extend_from_slice(seg),
+                (false, false) => {}
+                (true, false) => lines.extend([seg[0], vertex(&seg[0], &seg[1], sa / (sa - sb))]),
+                (false, true) => lines.extend([vertex(&seg[0], &seg[1], sa / (sa - sb)), seg[1]]),
+            }
+        }
+        self.lines = lines;
+
+        let mut triangles = Vec::with_capacity(self.triangles.len());
+        for tri in self.triangles.as_chunks::<3>().0 {
+            let poly = clip_polygon(tri, |v| side(v.pos), vertex);
+            fan_triangulate(&poly, &mut triangles);
+        }
+        self.triangles = triangles;
+
+        let mesh_vertex = |a: &(Scene3dMeshVertex, u32), b: &(Scene3dMeshVertex, u32), t: f32| {
+            let normal = mix(a.0.normal, b.0.normal, t);
+            (
+                Scene3dMeshVertex {
+                    pos: mix(a.0.pos, b.0.pos, t),
+                    color: mix4(a.0.color, b.0.color, t),
+                    normal,
+                },
+                NO_DATA_INDEX,
+            )
+        };
+        let mut meshes = Vec::with_capacity(self.meshes.len());
+        let mut mesh_data_index = Vec::with_capacity(self.mesh_data_index.len());
+        for (tri, idx) in self
+            .meshes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(self.mesh_data_index.as_chunks::<3>().0)
+        {
+            let tri: [(Scene3dMeshVertex, u32); 3] = std::array::from_fn(|i| (tri[i], idx[i]));
+            let poly = clip_polygon(&tri, |v| side(v.0.pos), mesh_vertex);
+            let mut out = Vec::new();
+            fan_triangulate(&poly, &mut out);
+            for (v, i) in out {
+                meshes.push(v);
+                mesh_data_index.push(i);
+            }
+        }
+        self.meshes = meshes;
+        self.mesh_data_index = mesh_data_index;
+
+        let keep: Vec<bool> = self.points.iter().map(|p| side(p.pos) >= 0.0).collect();
+        let mut flags = keep.iter();
+        self.points.retain(|_| *flags.next().unwrap());
+        let mut flags = keep.iter();
+        self.point_pick_px.retain(|_| *flags.next().unwrap());
+        self.line_pick_anchors.retain(|&p| side(p) >= 0.0);
+
+        // Image layers the plane crosses become textured meshes so they can be cut.
+        let mut meshes = std::mem::take(&mut self.textured_meshes);
+        for layer in std::mem::take(&mut self.images) {
+            let [ox, oy, oz] = layer.origin;
+            let (x1, y1) = (
+                ox + layer.width as f32 * layer.scale[0],
+                oy + layer.height as f32 * layer.scale[1],
+            );
+            let kept = [[ox, oy], [x1, oy], [x1, y1], [ox, y1]]
+                .iter()
+                .filter(|c| side([c[0], c[1], oz]) >= 0.0)
+                .count();
+            match kept {
+                4 => self.images.push(layer),
+                0 => {}
+                _ => meshes.push(image_layer_to_textured_mesh(&layer, &Mat4::IDENTITY)),
+            }
+        }
+        let textured_vertex = |a: &([f32; 3], [f32; 2]), b: &([f32; 3], [f32; 2]), t: f32| {
+            (
+                mix(a.0, b.0, t),
+                [
+                    a.1[0] + (b.1[0] - a.1[0]) * t,
+                    a.1[1] + (b.1[1] - a.1[1]) * t,
+                ],
+            )
+        };
+        for mut mesh in meshes {
+            let mut vertices = Vec::new();
+            let mut uvs = Vec::new();
+            for (tri, uv) in mesh
+                .vertices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(mesh.uvs.as_chunks::<3>().0)
+            {
+                let tri: [([f32; 3], [f32; 2]); 3] = std::array::from_fn(|i| (tri[i], uv[i]));
+                let poly = clip_polygon(&tri, |v| side(v.0), textured_vertex);
+                let mut out = Vec::new();
+                fan_triangulate(&poly, &mut out);
+                for (p, uv) in out {
+                    vertices.push(p);
+                    uvs.push(uv);
+                }
+            }
+            if !vertices.is_empty() {
+                mesh.vertices = vertices;
+                mesh.uvs = uvs;
+                self.textured_meshes.push(mesh);
+            }
+        }
+    }
+
     /// World-space pick-only anchors (see [`Self::add_line_pick_anchor`]).
     pub fn line_pick_anchors(&self) -> &[[f32; 3]] {
         &self.line_pick_anchors
@@ -1797,6 +1966,38 @@ fn axis_aligned_positive_scale(m: &Mat4) -> Option<(f32, f32, f32)> {
         && r[3][3] == 1.0;
     (off_diagonal_zero && r[0][0] > 0.0 && r[1][1] > 0.0 && r[2][2] > 0.0)
         .then_some((r[0][0], r[1][1], r[2][2]))
+}
+
+/// silx `ClippingPlane.isClipped`: a position is clipped when its signed
+/// distance to the plane is below this.
+const CLIP_EPSILON: f32 = 1e-4;
+
+/// Sutherland–Hodgman against one half-space: `side(v) >= 0` is kept, and
+/// `lerp(a, b, t)` makes the vertex at fraction `t` of the edge `a → b`.
+fn clip_polygon<V: Copy>(
+    poly: &[V],
+    side: impl Fn(&V) -> f32,
+    lerp: impl Fn(&V, &V, f32) -> V,
+) -> Vec<V> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for (i, cur) in poly.iter().enumerate() {
+        let prev = &poly[(i + poly.len() - 1) % poly.len()];
+        let (sp, sc) = (side(prev), side(cur));
+        if (sc >= 0.0) != (sp >= 0.0) {
+            out.push(lerp(prev, cur, sp / (sp - sc)));
+        }
+        if sc >= 0.0 {
+            out.push(*cur);
+        }
+    }
+    out
+}
+
+/// Append the triangle fan `(0, i, i + 1)` of the convex `poly`.
+fn fan_triangulate<V: Copy>(poly: &[V], out: &mut Vec<V>) {
+    for i in 1..poly.len().saturating_sub(1) {
+        out.extend([poly[0], poly[i], poly[i + 1]]);
+    }
 }
 
 /// Convert an axis-aligned image layer into the equivalent textured-mesh quad
