@@ -38,6 +38,30 @@ pub enum Normalization {
 }
 
 impl Normalization {
+    /// The silx normalization string (`Colormap.LINEAR` etc.).
+    pub fn silx_name(self) -> &'static str {
+        match self {
+            Normalization::Linear => "linear",
+            Normalization::Log => "log",
+            Normalization::Sqrt => "sqrt",
+            Normalization::Gamma => "gamma",
+            Normalization::Arcsinh => "arcsinh",
+        }
+    }
+
+    /// Inverse of [`Self::silx_name`].
+    pub fn from_silx_name(name: &str) -> Option<Self> {
+        [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+            Normalization::Gamma,
+            Normalization::Arcsinh,
+        ]
+        .into_iter()
+        .find(|n| n.silx_name() == name)
+    }
+
     /// Shader normalization code (must match the `if`-chain in `image.wgsl`,
     /// and silx `GLPlotImage` `normID`: linear 0, log 1, sqrt 2, gamma 3,
     /// arcsinh 4).
@@ -1100,6 +1124,90 @@ impl Colormap {
         }
     }
 
+    /// silx `Colormap.getName`: the catalog or registered name whose LUT this
+    /// colormap holds (`"reversed <name>"` for a reversed catalog entry), or
+    /// `None` for a LUT that matches none. rsplot stores the LUT, not the name.
+    pub fn name(&self) -> Option<String> {
+        let matches = |lut: &[[u8; 4]]| lut == self.lut.as_slice();
+        for (n, catalog) in SILX_NAMES {
+            let lut = catalog.build_lut();
+            if matches(&lut) {
+                return Some(n.to_owned());
+            }
+            if lut.iter().rev().eq(self.lut.iter()) {
+                return Some(format!("reversed {n}"));
+            }
+        }
+        let registry = registry().read().unwrap();
+        registry
+            .iter()
+            .find(|(_, entry)| matches(&entry.lut))
+            .map(|(n, _)| n.clone())
+    }
+
+    /// silx `Colormap.saveState`: the colormap in a Qt `QDataStream`
+    /// (big-endian) — class name, serial version 3, name, both bounds as
+    /// `QVariant` doubles, normalization, gamma (a double, only under gamma),
+    /// autoscale mode and the NaN colour.
+    pub fn save_state(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_qstring(&mut out, Some("Colormap"));
+        out.extend_from_slice(&STATE_SERIAL_VERSION.to_be_bytes());
+        write_qstring(&mut out, self.name().as_deref());
+        for (value, auto) in [(self.vmin, self.vmin_auto), (self.vmax, self.vmax_auto)] {
+            out.push(u8::from(auto));
+            if !auto {
+                out.extend_from_slice(&QVARIANT_DOUBLE.to_be_bytes());
+                out.push(0);
+                out.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        write_qstring(&mut out, Some(self.normalization.silx_name()));
+        if self.normalization == Normalization::Gamma {
+            // PySide6's writeFloat honours the stream's double precision.
+            out.extend_from_slice(&f64::from(self.gamma).to_be_bytes());
+        }
+        write_qstring(&mut out, Some(self.autoscale_mode.name()));
+        for c in self.nan_color {
+            out.extend_from_slice(&i32::from(c).to_be_bytes());
+        }
+        out
+    }
+
+    /// silx `Colormap.restoreState`: `Ok(false)` for a foreign class name, an
+    /// unknown serial version, a truncated stream or values silx's setters
+    /// reject (nothing is changed; silx would raise after a partial update),
+    /// `Err(NotEditable)` for a non-editable colormap.
+    pub fn restore_state(&mut self, bytes: &[u8]) -> Result<bool, ColormapError> {
+        if !self.editable {
+            return Err(ColormapError::NotEditable);
+        }
+        let Some(state) = parse_state(bytes) else {
+            return Ok(false);
+        };
+        let mut next = self.clone();
+        if let Some(name) = &state.name {
+            let Some(named) = Colormap::from_name(name, 0.0, 1.0) else {
+                return Ok(false);
+            };
+            next.lut = named.lut;
+            next.cursor_color = named.cursor_color;
+        }
+        next.normalization = state.normalization;
+        next.autoscale_mode = state.autoscale_mode;
+        if next.try_set_vrange(state.vmin, state.vmax).is_err() {
+            return Ok(false);
+        }
+        if let Some(gamma) = state.gamma
+            && next.set_gamma(gamma).is_err()
+        {
+            return Ok(false);
+        }
+        next.nan_color = state.nan_color;
+        *self = next;
+        Ok(true)
+    }
+
     /// Colour every value of `data` (silx `Colormap.applyToData`). Bounds the
     /// colormap leaves open are autoscaled from `reference`, or from `data`
     /// when there is none. Like silx's CPU `cmap`, a value the normalization
@@ -1437,6 +1545,137 @@ impl Colormap {
         cm.vmax = vmax;
         cm
     }
+}
+
+const STATE_SERIAL_VERSION: u32 = 3;
+const QVARIANT_DOUBLE: u32 = 6;
+
+/// `QDataStream::writeQString`: UTF-16 big-endian behind a byte length; a null
+/// string is `0xFFFFFFFF`.
+fn write_qstring(out: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        None => out.extend_from_slice(&u32::MAX.to_be_bytes()),
+        Some(s) => {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            out.extend_from_slice(&(units.len() as u32 * 2).to_be_bytes());
+            for u in units {
+                out.extend_from_slice(&u.to_be_bytes());
+            }
+        }
+    }
+}
+
+struct StreamReader<'a>(&'a [u8]);
+
+impl StreamReader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let (head, tail) = self.0.split_at_checked(n)?;
+        self.0 = tail;
+        Some(head)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn i32(&mut self) -> Option<i32> {
+        Some(self.u32()? as i32)
+    }
+    fn string(&mut self) -> Option<Option<String>> {
+        let len = self.u32()?;
+        if len == u32::MAX {
+            return Some(None);
+        }
+        let bytes = self.take(len as usize)?;
+        if bytes.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = bytes
+            .iter()
+            .step_by(2)
+            .zip(bytes.iter().skip(1).step_by(2))
+            .map(|(&hi, &lo)| u16::from_be_bytes([hi, lo]))
+            .collect();
+        String::from_utf16(&units).ok().map(Some)
+    }
+    /// A `QVariant` number (`readQVariant` of a Python float or int).
+    fn variant(&mut self) -> Option<f64> {
+        let ty = self.u32()?;
+        let _is_null = self.u8()?;
+        match ty {
+            2 => Some(f64::from(self.i32()?)),
+            3 => Some(f64::from(self.u32()?)),
+            4 => Some(i64::from_be_bytes(self.take(8)?.try_into().ok()?) as f64),
+            5 => Some(u64::from_be_bytes(self.take(8)?.try_into().ok()?) as f64),
+            6 => Some(f64::from_be_bytes(self.take(8)?.try_into().ok()?)),
+            38 => Some(f64::from(f32::from_be_bytes(
+                self.take(4)?.try_into().ok()?,
+            ))),
+            _ => None,
+        }
+    }
+}
+
+struct ColormapState {
+    name: Option<String>,
+    vmin: Option<f64>,
+    vmax: Option<f64>,
+    normalization: Normalization,
+    gamma: Option<f32>,
+    autoscale_mode: AutoscaleMode,
+    nan_color: [u8; 4],
+}
+
+/// Decode a [`Colormap::save_state`] stream (serial versions 1 to 3).
+fn parse_state(bytes: &[u8]) -> Option<ColormapState> {
+    let mut r = StreamReader(bytes);
+    if r.string()?.as_deref() != Some("Colormap") {
+        return None;
+    }
+    let version = r.u32()?;
+    if !(1..=STATE_SERIAL_VERSION).contains(&version) {
+        return None;
+    }
+    let name = r.string()?;
+    let bound = |r: &mut StreamReader| -> Option<Option<f64>> {
+        if r.u8()? != 0 {
+            Some(None)
+        } else {
+            r.variant().map(Some)
+        }
+    };
+    let vmin = bound(&mut r)?;
+    let vmax = bound(&mut r)?;
+    let normalization = Normalization::from_silx_name(&r.string()??)?;
+    let gamma = if normalization == Normalization::Gamma {
+        Some(f64::from_be_bytes(r.take(8)?.try_into().ok()?) as f32)
+    } else {
+        None
+    };
+    let autoscale_mode = if version == 1 {
+        AutoscaleMode::MinMax
+    } else {
+        AutoscaleMode::from_name(&r.string()??)?
+    };
+    let nan_color = if version <= 2 {
+        DEFAULT_NAN_COLOR
+    } else {
+        let mut c = [0u8; 4];
+        for v in &mut c {
+            *v = u8::try_from(r.i32()?).ok()?;
+        }
+        c
+    };
+    Some(ColormapState {
+        name,
+        vmin,
+        vmax,
+        normalization,
+        gamma,
+        autoscale_mode,
+        nan_color,
+    })
 }
 
 /// silx's default `(low, high)` percentiles for [`AutoscaleMode::Percentile`]
@@ -1788,6 +2027,73 @@ mod tests {
     }
 
     /// silx `Colormap(name)` for the names of its preferred list.
+    #[test]
+    fn save_state_matches_the_silx_qdatastream_bytes() {
+        // silx Colormap.saveState (ref23.py).
+        let hex = |b: &[u8]| b.iter().map(|v| format!("{v:02x}")).collect::<String>();
+        let a = Colormap::from_name("viridis", 1.5, 9.25)
+            .unwrap()
+            .with_normalization(Normalization::Log);
+        assert_eq!(
+            hex(&a.save_state()),
+            "000000100043006f006c006f0072006d00610070000000030000000e00760069007200690064006900730000000006003ff8000000000000000000000600402280000000000000000006006c006f00670000000c006d0069006e006d00610078000000ff000000ff000000ff00000000"
+        );
+        let mut b = Colormap::from_name("reversed gray", 0.0, 3.0).unwrap();
+        b.vmin_auto = true;
+        b.normalization = Normalization::Gamma;
+        b.gamma = 0.5;
+        b.autoscale_mode = AutoscaleMode::Stddev3;
+        b.nan_color = [10, 20, 30, 40];
+        assert_eq!(
+            hex(&b.save_state()),
+            "000000100043006f006c006f0072006d00610070000000030000001a00720065007600650072007300650064002000670072006100790100000000060040080000000000000000000a00670061006d006d00613fe00000000000000000000e00730074006400640065007600330000000a000000140000001e00000028"
+        );
+        let mut c = Colormap::autoscale(ColormapName::Jet);
+        c.normalization = Normalization::Sqrt;
+        assert_eq!(
+            hex(&c.save_state()),
+            "000000100043006f006c006f0072006d006100700000000300000006006a0065007401010000000800730071007200740000000c006d0069006e006d00610078000000ff000000ff000000ff00000000"
+        );
+    }
+
+    #[test]
+    fn restore_state_round_trips_and_rejects_foreign_streams() {
+        let mut src = Colormap::from_name("reversed gray", 2.0, 8.0).unwrap();
+        src.vmax_auto = true;
+        src.normalization = Normalization::Gamma;
+        src.gamma = 0.5;
+        src.autoscale_mode = AutoscaleMode::Percentile;
+        src.nan_color = [1, 2, 3, 4];
+        let mut dst = Colormap::viridis(0.0, 1.0);
+        assert_eq!(dst.restore_state(&src.save_state()), Ok(true));
+        assert_eq!(dst.lut, src.lut);
+        assert_eq!((dst.vmin, dst.vmin_auto, dst.vmax_auto), (2.0, false, true));
+        assert_eq!((dst.normalization, dst.gamma), (Normalization::Gamma, 0.5));
+        assert_eq!(dst.autoscale_mode, AutoscaleMode::Percentile);
+        assert_eq!(dst.nan_color, [1, 2, 3, 4]);
+        // Foreign class name, unknown version, truncation: false, unchanged.
+        let before = dst.clone();
+        let mut bad_class = src.save_state();
+        bad_class[7] ^= 1;
+        let mut bad_version = src.save_state();
+        bad_version[19] = 9;
+        for bytes in [
+            &bad_class[..],
+            &bad_version[..],
+            &src.save_state()[..30],
+            &[],
+        ] {
+            assert_eq!(dst.restore_state(bytes), Ok(false));
+            assert_eq!(dst.lut, before.lut);
+            assert_eq!(dst.vmin, before.vmin);
+        }
+        dst.editable = false;
+        assert_eq!(
+            dst.restore_state(&src.save_state()),
+            Err(ColormapError::NotEditable)
+        );
+    }
+
     #[test]
     fn from_name_resolves_silx_names() {
         let gray = Colormap::from_name("gray", 0.0, 1.0).unwrap();
