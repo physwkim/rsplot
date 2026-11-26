@@ -2873,6 +2873,27 @@ impl ScalarField3D {
         self.value_at_object(self.scene_to_object(world)?)
     }
 
+    /// The voxel value an iso-surface pick at scene position `world` reports:
+    /// silx `Isosurface._pickFull` returns `round(marching-cubes position)` as
+    /// the data index (numpy rounds half to even), and the picking result's data
+    /// is the volume at that index — no interpolation. Marching-cubes
+    /// coordinates are the scene's minus the `(0.5, 0.5, 0.5)` offset
+    /// (`ScalarField3D._isogroup`). `None` when the field is empty or the index
+    /// falls outside it.
+    pub fn isosurface_value_at(&self, world: Vec3) -> Option<f32> {
+        let p = self.scene_to_object(world)?;
+        let index = |v: f32, n: usize| {
+            let i = (v - 0.5).round_ties_even();
+            (i >= 0.0 && (i as usize) < n).then_some(i as usize)
+        };
+        let x = index(p.x, self.width)?;
+        let y = index(p.y, self.height)?;
+        let z = index(p.z, self.depth)?;
+        self.data
+            .get((z * self.height + y) * self.width + x)
+            .copied()
+    }
+
     /// Intersect the picking `segment` (`(near, far)` in scene space) with the
     /// cut plane, returning the scene position of the hit when the cut plane is
     /// **visible** and the hit lies inside the volume box, else `None`. Port of

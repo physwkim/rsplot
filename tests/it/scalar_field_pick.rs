@@ -118,3 +118,23 @@ fn pick_returns_none_when_nothing_is_pickable() {
         "a hidden cut plane with no iso-surface leaves nothing to pick"
     );
 }
+
+#[test]
+fn isosurface_pick_reports_the_voxel_at_the_rounded_index_not_an_interpolation() {
+    // silx `Isosurface._pickFull`: data index = round(marching-cubes position),
+    // value = volume[index]. The level-2.4 surface of the z ramp sits at scene
+    // z = 2.9 (marching-cubes 2.4 + the 0.5 offset): index 2 → 2.0, not 2.4.
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut view = ScalarFieldView::new(&rs, 32);
+    assert!(view.set_data(&rs, &ramp_z(), N, N, N));
+    view.add_isosurface(2.4, Color32::RED);
+    view.scene_mut().set_viewpoint(CameraFace::Front);
+    view.scene_mut().camera_mut().set_size((200.0, 200.0));
+
+    let pick = view
+        .pick((0.0, 0.0))
+        .expect("centre ray crosses the surface");
+    assert_eq!(pick.item, FieldPickItem::Isosurface);
+    assert!((pick.position.z - 2.9).abs() < 1e-3, "{:?}", pick.position);
+    assert_eq!(pick.value, Some(2.0));
+}
