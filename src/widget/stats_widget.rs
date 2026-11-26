@@ -479,6 +479,13 @@ impl StatsWidget {
         &self.rows
     }
 
+    fn scope(&self, viewport: Viewport) -> StatScope {
+        match (self.on_visible_data, viewport) {
+            (true, Some((x_range, y_range))) => StatScope::OnLimits { x_range, y_range },
+            _ => StatScope::All,
+        }
+    }
+
     /// Recompute the cached rows from the supplied inputs if needed.
     ///
     /// In [`UpdateMode::Auto`] this always recomputes; in
@@ -491,10 +498,7 @@ impl StatsWidget {
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
         let should_all = self.update_mode == UpdateMode::Auto || self.needs_update;
-        let scope = match (self.on_visible_data, viewport) {
-            (true, Some((x_range, y_range))) => StatScope::OnLimits { x_range, y_range },
-            _ => StatScope::All,
-        };
+        let scope = self.scope(viewport);
         let listed: Vec<&(&str, StatsInput<'_>)> = inputs
             .iter()
             .filter(|(label, _)| {
@@ -621,6 +625,251 @@ impl StatsWidget {
                         }
                     });
             });
+    }
+}
+
+/// The label / read-only value pairs shared by [`BasicLineStatsWidget`] and
+/// [`BasicGridStatsWidget`] (silx `_BaseLineStatsWidget`,
+/// StatsWidget.py:1330-1488): the default stats of the active item of one
+/// kind.
+#[derive(Clone, Debug)]
+struct LineStats {
+    kind: &'static str,
+    table: StatsWidget,
+    /// One text per default stat; empty while no item is shown.
+    values: Vec<String>,
+}
+
+impl LineStats {
+    fn new(kind: &'static str) -> Self {
+        let mut table = StatsWidget::new();
+        table.set_display_only_active_item(true);
+        Self {
+            kind,
+            table,
+            values: vec![String::new(); STAT_COLUMNS.len()],
+        }
+    }
+
+    /// `_updateAllStats`: fills the values from the single active item of the
+    /// kind and leaves them untouched when there is none.
+    fn update_all(&mut self, inputs: &[(&str, StatsInput<'_>)], active: &[&str], vp: Viewport) {
+        if let Some(texts) = self.compute_active(inputs, active, vp) {
+            self.values = texts;
+        }
+    }
+
+    /// `_updateItemObserve`: like [`Self::update_all`] but blanks the values
+    /// when no item of the kind is active; does nothing in manual mode.
+    fn observe(&mut self, inputs: &[(&str, StatsInput<'_>)], active: &[&str], vp: Viewport) {
+        if self.table.update_mode() == UpdateMode::Manual {
+            return;
+        }
+        self.values = self
+            .compute_active(inputs, active, vp)
+            .unwrap_or_else(|| vec![String::new(); STAT_COLUMNS.len()]);
+    }
+
+    fn compute_active(
+        &mut self,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        vp: Viewport,
+    ) -> Option<Vec<String>> {
+        let (_, input) = inputs
+            .iter()
+            .find(|(label, input)| input.kind() == self.kind && active.contains(label))?;
+        let stats = input.compute(self.table.scope(vp), self.table.x_range_roi);
+        Some(row_cells(&stats).to_vec())
+    }
+}
+
+type Viewport = Option<((f64, f64), (f64, f64))>;
+
+fn stat_labels() -> Vec<String> {
+    STAT_COLUMNS.iter().map(|n| format!("{n}:")).collect()
+}
+
+/// Mirrors silx `BasicGridStatsWidget` (StatsWidget.py:1643): a
+/// `name:` label and read-only value per default stat of the active item of
+/// one kind, `stats_per_line` pairs per grid row.
+#[derive(Clone, Debug)]
+pub struct BasicGridStatsWidget {
+    core: LineStats,
+    stats_per_line: usize,
+}
+
+impl BasicGridStatsWidget {
+    /// A grid for items of `kind` (`"curve"`, `"image"`, ...), 4 stats per line.
+    pub fn new(kind: &'static str) -> Self {
+        Self {
+            core: LineStats::new(kind),
+            stats_per_line: 4,
+        }
+    }
+
+    /// Stats per grid row (silx `_n_statistics_per_line`).
+    pub fn with_stats_per_line(mut self, n: usize) -> Self {
+        self.stats_per_line = n.max(1);
+        self
+    }
+
+    /// Item kind displayed (silx `getKind`).
+    pub fn kind(&self) -> &'static str {
+        self.core.kind
+    }
+
+    /// Change the displayed kind (silx `setKind`); the values are refreshed
+    /// by the next [`Self::update`] unless in manual mode.
+    pub fn set_kind(&mut self, kind: &'static str) {
+        self.core.kind = kind;
+    }
+
+    /// Current update mode (silx `getUpdateMode`).
+    pub fn update_mode(&self) -> UpdateMode {
+        self.core.table.update_mode()
+    }
+
+    /// silx `setUpdateMode`.
+    pub fn set_update_mode(&mut self, mode: UpdateMode) {
+        self.core.table.set_update_mode(mode);
+    }
+
+    /// silx `setStatsOnVisibleData`.
+    pub fn set_stats_on_visible_data(&mut self, on: bool) {
+        self.core.table.set_on_visible_data(on);
+    }
+
+    /// The `name:` labels in display order.
+    pub fn labels(&self) -> Vec<String> {
+        stat_labels()
+    }
+
+    /// The value texts in display order (empty while nothing is shown).
+    pub fn values(&self) -> &[String] {
+        &self.core.values
+    }
+
+    /// Grid `(row, label column, value column)` of stat `i` (silx
+    /// `_addStatsWidgetsToLayout`).
+    pub fn grid_position(&self, i: usize) -> (usize, usize, usize) {
+        let column = i % self.stats_per_line;
+        (i / self.stats_per_line, column * 2, column * 2 + 1)
+    }
+
+    /// Refresh from the plot's items (silx `_updateItemObserve`): a no-op in
+    /// manual mode.
+    pub fn update(
+        &mut self,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        self.core.observe(inputs, active, viewport);
+    }
+
+    /// The manual update button (silx `_updateAllStats`).
+    pub fn request_update(
+        &mut self,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        self.core.update_all(inputs, active, viewport);
+    }
+
+    /// Draw the label / value grid.
+    pub fn ui(&self, ui: &mut egui::Ui) {
+        egui::Grid::new("basic_grid_stats").show(ui, |ui| {
+            for (i, label) in self.labels().iter().enumerate() {
+                ui.label(label);
+                ui.label(&self.core.values[i]);
+                if (i + 1) % self.stats_per_line == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+    }
+}
+
+/// Mirrors silx `BasicLineStatsWidget` (StatsWidget.py:1529): the same
+/// `name:` / value pairs as [`BasicGridStatsWidget`] in a wrapping line.
+#[derive(Clone, Debug)]
+pub struct BasicLineStatsWidget {
+    core: LineStats,
+}
+
+impl BasicLineStatsWidget {
+    /// A line for items of `kind`.
+    pub fn new(kind: &'static str) -> Self {
+        Self {
+            core: LineStats::new(kind),
+        }
+    }
+
+    /// Item kind displayed (silx `getKind`).
+    pub fn kind(&self) -> &'static str {
+        self.core.kind
+    }
+
+    /// silx `setKind`.
+    pub fn set_kind(&mut self, kind: &'static str) {
+        self.core.kind = kind;
+    }
+
+    /// Current update mode (silx `getUpdateMode`).
+    pub fn update_mode(&self) -> UpdateMode {
+        self.core.table.update_mode()
+    }
+
+    /// silx `setUpdateMode`.
+    pub fn set_update_mode(&mut self, mode: UpdateMode) {
+        self.core.table.set_update_mode(mode);
+    }
+
+    /// silx `setStatsOnVisibleData`.
+    pub fn set_stats_on_visible_data(&mut self, on: bool) {
+        self.core.table.set_on_visible_data(on);
+    }
+
+    /// The `name:` labels in display order.
+    pub fn labels(&self) -> Vec<String> {
+        stat_labels()
+    }
+
+    /// The value texts in display order.
+    pub fn values(&self) -> &[String] {
+        &self.core.values
+    }
+
+    /// See [`BasicGridStatsWidget::update`].
+    pub fn update(
+        &mut self,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        self.core.observe(inputs, active, viewport);
+    }
+
+    /// See [`BasicGridStatsWidget::request_update`].
+    pub fn request_update(
+        &mut self,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        self.core.update_all(inputs, active, viewport);
+    }
+
+    /// Draw the wrapping label / value line.
+    pub fn ui(&self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (label, value) in self.labels().iter().zip(&self.core.values) {
+                ui.label(label);
+                ui.label(value);
+            }
+        });
     }
 }
 
@@ -1420,5 +1669,66 @@ mod table_tests {
         w.recompute(&items(), None);
         assert_eq!(w.row_texts(0).last().unwrap(), "6.000");
         assert_eq!(w.row_texts(1).last().unwrap(), "--");
+    }
+
+    fn curve_and_image<'a>() -> Vec<(&'a str, StatsInput<'a>)> {
+        items()
+    }
+
+    #[test]
+    fn basic_grid_labels_positions_and_values() {
+        // `_addItemForStatistic`: label "<name>:"; `_addStatsWidgetsToLayout`:
+        // (row, col*2) label and (row, col*2+1) value with 4 per line.
+        let mut w = BasicGridStatsWidget::new("curve");
+        assert_eq!(
+            w.labels(),
+            [
+                "min:",
+                "coords min:",
+                "max:",
+                "coords max:",
+                "COM:",
+                "mean:",
+                "std:"
+            ]
+        );
+        assert_eq!(w.grid_position(0), (0, 0, 1));
+        assert_eq!(w.grid_position(3), (0, 6, 7));
+        assert_eq!(w.grid_position(4), (1, 0, 1));
+        let items = curve_and_image();
+        w.update(&items, &["c", "i"], None);
+        // ys = [1, 3] at xs = [0, 1]: min 1 at x=0, max 3 at x=1, mean 2.
+        assert_eq!(
+            w.values(),
+            [
+                "1.000", "(0.0,)", "3.000", "(1.0,)", "(0.75,)", "2.000", "1.000"
+            ]
+        );
+        // Only the active item of the displayed kind counts.
+        w.update(&items, &["i"], None);
+        assert!(w.values().iter().all(String::is_empty));
+        w.set_kind("image");
+        w.update(&items, &["i"], None);
+        assert_eq!(w.values()[0], "1.000");
+    }
+
+    #[test]
+    fn basic_line_manual_mode_waits_for_request_and_keeps_values() {
+        let mut w = BasicLineStatsWidget::new("curve");
+        w.set_update_mode(UpdateMode::Manual);
+        let items = curve_and_image();
+        w.update(&items, &["c"], None);
+        assert!(
+            w.values().iter().all(String::is_empty),
+            "manual: no auto refresh"
+        );
+        w.request_update(&items, &["c"], None);
+        assert_eq!(w.values()[0], "1.000");
+        // `_updateAllStats` leaves the texts alone when no item is active.
+        w.request_update(&items, &[], None);
+        assert_eq!(w.values()[0], "1.000");
+        w.set_update_mode(UpdateMode::Auto);
+        w.update(&items, &[], None);
+        assert!(w.values().iter().all(String::is_empty));
     }
 }
