@@ -392,7 +392,11 @@ impl ScalarFieldProperties {
         ui.horizontal(|ui| {
             ui.label("Light azimuth");
             changed |= ui
-                .add(egui::DragValue::new(&mut azimuth).suffix("°"))
+                .add(
+                    egui::DragValue::new(&mut azimuth)
+                        .range(-90.0..=90.0)
+                        .suffix("°"),
+                )
                 .changed();
         });
         ui.horizontal(|ui| {

@@ -5,7 +5,7 @@
 //! egui/AccessKit interactions, and rebuilds the view without error.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RenderState;
@@ -209,4 +209,43 @@ fn showing_the_cut_plane_from_the_panel_moves_it_to_the_data_centre() {
     harness.run();
     assert!(!app.borrow().view.cut_plane_visible());
     assert_eq!(app.borrow().view.cut_plane().plane().point(), corner);
+}
+
+/// silx `ProxyRow(name="Azimuth", editorHint=(-90, 90))`: the azimuth editor
+/// stops at ±90 like the altitude one.
+#[test]
+fn light_azimuth_editor_is_limited_to_plus_minus_90() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    app.borrow_mut()
+        .view
+        .scene_mut()
+        .set_light_angles(90.0, 0.0);
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    harness.step();
+
+    let rect = harness
+        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|n| n.accesskit_node().numeric_value() == Some(90.0))
+        .expect("the azimuth drag-value shows 90")
+        .rect();
+    let start = rect.center();
+    let end = egui::pos2(start.x + 80.0, start.y);
+    harness.drag_at(start);
+    harness.step();
+    for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        harness.hover_at(start + (end - start) * t);
+        harness.step();
+    }
+    harness.drop_at(end);
+    harness.step();
+    harness.step();
+    assert_eq!(app.borrow().view.scene().light_angles().0, 90.0);
 }
