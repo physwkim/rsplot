@@ -2,7 +2,7 @@
 //! opens the tool in silx's slot.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
@@ -410,4 +410,24 @@ fn plot2d_profile_drag_adds_one_roi_and_moves_it_on_the_next_drag() {
         panic!("a horizontal profile sits at a position");
     };
     assert!((2.0..3.0).contains(&y), "{y}");
+}
+
+#[test]
+fn colormap_dialog_gamma_box_is_disabled_unless_the_normalization_is_gamma() {
+    use rsplot::Normalization;
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    let disabled_boxes = |h: &Harness<'_>| {
+        h.query_all_by_role(egui::accesskit::Role::SpinButton)
+            .filter(|n| n.accesskit_node().is_disabled())
+            .count()
+    };
+    assert!(h.query_by_label("Gamma:").is_some(), "always listed");
+    let linear = disabled_boxes(&h);
+
+    p.borrow_mut().colormap_dialog_mut().normalization = Normalization::Gamma;
+    h.run();
+    assert!(h.query_by_label("Gamma:").is_some());
+    assert_eq!(disabled_boxes(&h) + 1, linear, "the gamma box is enabled");
 }

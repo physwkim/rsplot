@@ -585,23 +585,23 @@ impl ColormapDialog {
                     }
                 });
 
-                if self.normalization == Normalization::Gamma {
-                    ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Gamma:");
-                        let prev = self.gamma;
-                        ui.add(
-                            egui::DragValue::new(&mut self.gamma)
-                                .speed(0.1)
-                                .max_decimals(4)
-                                // silx _gammaSpinBox.setRange(0.01, 100.0)
-                                // (ColormapDialog.py:947).
-                                .range(0.01..=100.0),
-                        );
-                        if self.gamma != prev {
-                            changed = true;
-                        }
-                    });
-                }
+                // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
+                ui.horizontal(|ui| {
+                    crate::widget::form::label(ui, LABEL_W, "Gamma:");
+                    let prev = self.gamma;
+                    ui.add_enabled(
+                        self.normalization == Normalization::Gamma,
+                        egui::DragValue::new(&mut self.gamma)
+                            .speed(0.1)
+                            .max_decimals(4)
+                            // silx _gammaSpinBox.setRange(0.01, 100.0)
+                            // (ColormapDialog.py:947).
+                            .range(0.01..=100.0),
+                    );
+                    if self.gamma != prev {
+                        changed = true;
+                    }
+                });
 
                 // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
                 // for Not-A-Number samples. The picker round-trips through an
