@@ -101,7 +101,7 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     let s = t.scale();
     let mut sv = [s.x, s.y, s.z];
     if vec3_row(ui, "Scale", &mut sv) {
-        t.set_scale(sv[0], sv[1], sv[2]);
+        apply_scale(t, sv);
     }
 
     let m = t.matrix();
@@ -118,6 +118,16 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     if mm != m {
         t.set_matrix(Some(mm));
     }
+}
+
+/// silx `DataItem3DTransformRow._setScale`: a scale with a zero component is
+/// ignored (the panel snaps back to the item's scale on the next frame).
+fn apply_scale(t: &mut Item3DTransform, s: [f32; 3]) -> bool {
+    if s.contains(&0.0) {
+        return false;
+    }
+    t.set_scale(s[0], s[1], s[2]);
+    true
 }
 
 fn vec3_row(ui: &mut Ui, name: &str, v: &mut [f32; 3]) -> bool {
@@ -225,4 +235,18 @@ fn plane_name(normal: &Vec3) -> &'static str {
 /// silx `PlaneEquationRow.data`: `{a:g}x {b:+g}y {c:+g}z {d:+g} = 0`.
 fn equation_text(p: &[f32; 4]) -> String {
     format!("{}x {:+}y {:+}z {:+} = 0", p[0], p[1], p[2], p[3])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zero_scale_component_is_rejected() {
+        let mut t = Item3DTransform::default();
+        assert!(!apply_scale(&mut t, [2.0, 0.0, 3.0]));
+        assert_eq!(t.scale(), Vec3::new(1.0, 1.0, 1.0));
+        assert!(apply_scale(&mut t, [2.0, 4.0, 3.0]));
+        assert_eq!(t.scale(), Vec3::new(2.0, 4.0, 3.0));
+    }
 }
