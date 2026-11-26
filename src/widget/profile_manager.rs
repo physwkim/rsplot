@@ -15,7 +15,7 @@ use crate::core::plot::PlotId;
 use crate::core::scatter_viz::{GridMajorOrder, RegularGrid, scatter_line_profile};
 use crate::widget::high_level::{
     ProfileMethod, StackPerspective, StackProfile, StackProfileDimension, aligned_profile_values,
-    free_line_profile, line_profile_band, stack_frame,
+    free_line_profile, line_profile_band, rect_profile_values, stack_frame,
 };
 use crate::widget::profile_window::{
     ProfileLabels, ProfileWindow, aligned_band, format_g, line_profile_desc_in,
@@ -34,6 +34,10 @@ pub enum ProfileRoiKind {
     ImageLine,
     /// `ProfileImageDirectedLineROI`.
     ImageDirectedLine,
+    /// An rsplot extra with no silx class: the mean (or sum) of the rows of a
+    /// rectangle, per column. Its geometry is a [`ProfileGeometry::Segment`] of
+    /// two opposite corners.
+    ImageRect,
     /// `ProfileScatterHorizontalLineROI`.
     ScatterHLine,
     /// `ProfileScatterVerticalLineROI`.
@@ -197,12 +201,12 @@ pub struct StackItem {
 /// A scatter item to profile (silx `items.Scatter`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScatterItem {
-    /// Point X.
-    pub x: Vec<f64>,
-    /// Point Y.
-    pub y: Vec<f64>,
-    /// Point values.
-    pub values: Vec<f64>,
+    /// Point X, shared with the view that owns the scatter.
+    pub x: std::sync::Arc<[f64]>,
+    /// Point Y, shared like `x`.
+    pub y: std::sync::Arc<[f64]>,
+    /// Point values, shared like `x`.
+    pub values: std::sync::Arc<[f64]>,
     /// The regular grid the slice ROIs index (silx `GRID_SHAPE` /
     /// `GRID_MAJOR_ORDER`); `None` when the scatter is not a regular grid.
     pub grid: Option<RegularGrid>,
@@ -451,6 +455,28 @@ impl ProfileRoi {
                 let title = line_title_template(start.0, start.1, end.0, end.1);
                 curve(coords, profile, title, "√({xlabel}²+{ylabel}²)".into())
             }
+            (ProfileRoiKind::ImageRect, ProfileGeometry::Segment { start, end }) => {
+                let ((ox, oy), (sx, sy)) = (img.origin, img.scale);
+                let (x0, x1) = ((start.0 - ox) / sx, (end.0 - ox) / sx);
+                let (y0, y1) = ((start.1 - oy) / sy, (end.1 - oy) / sy);
+                let rect = (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1));
+                let (cols, profile) =
+                    rect_profile_values(img.width, img.height, &img.data, rect, true, method)
+                        .ok()?;
+                if profile.is_empty() {
+                    return None;
+                }
+                let y_range =
+                    |lo: f64, hi: f64| format!("{{ylabel}} = [{}, {}]", format_g(lo), format_g(hi));
+                let title = y_range(rect.2.round().max(0.0) * sy + oy, rect.3.round() * sy + oy);
+                Some(ProfileData::Curve(CurveProfile {
+                    coords: cols.iter().map(|c| c * sx + ox).collect(),
+                    profile,
+                    title: relabel(&title, &labels.x, &labels.y),
+                    x_label: relabel("{xlabel}", &labels.x, &labels.y),
+                    y_label,
+                }))
+            }
             _ => None,
         }
     }
@@ -683,7 +709,7 @@ impl ProfileRoiKind {
         matches!(
             (self, item),
             (
-                ImageHLine | ImageVLine | ImageLine | ImageDirectedLine,
+                ImageHLine | ImageVLine | ImageLine | ImageDirectedLine | ImageRect,
                 ProfileItem::Image(_) | ProfileItem::Stack(_)
             ) | (
                 ScatterHLine | ScatterVLine | ScatterLine | ScatterSliceH | ScatterSliceV,
@@ -834,6 +860,11 @@ impl ProfileManager {
     /// silx `setSingleProfile`.
     pub fn set_single_profile(&mut self, single: bool) {
         self.single_profile = single;
+    }
+
+    /// The profiled item.
+    pub fn item(&self) -> Option<&ProfileItem> {
+        self.item.as_ref()
     }
 
     /// Set the profiled item (`None` clears it), then recompute every profile
@@ -1169,13 +1200,20 @@ pub enum WindowKind {
 }
 
 /// The windows the manager's ROIs call for: one per ROI that has a profile,
-/// an image window for 2D profiles (silx `ProfileWindow.prepareWidget`).
+/// an image window for 2D profiles (silx `ProfileWindow.prepareWidget`). The
+/// ROI `shown_elsewhere`, and its lines, get none: an embedded view draws that
+/// profile in its own side plots.
 pub fn wanted_windows(
     manager: &ProfileManager,
+    shown_elsewhere: Option<ProfileRoiId>,
 ) -> std::collections::BTreeMap<ProfileRoiId, WindowKind> {
+    let skipped = |id: ProfileRoiId| {
+        shown_elsewhere.is_some_and(|root| id == root || manager.children(root).contains(&id))
+    };
     manager
         .rois()
         .into_iter()
+        .filter(|&id| !skipped(id))
         .filter_map(|id| {
             let kind = match manager.profile(id)? {
                 ProfileData::Curve(_) => WindowKind::Curve,
@@ -1234,9 +1272,15 @@ impl ProfileWindows {
         }
     }
 
-    /// Open, update and close windows to match the manager's profiles.
-    pub fn sync(&mut self, manager: &ProfileManager, render_state: &RenderState) {
-        let wanted = wanted_windows(manager);
+    /// Open, update and close windows to match the manager's profiles, but for
+    /// the ROI `shown_elsewhere` (see [`wanted_windows`]).
+    pub fn sync(
+        &mut self,
+        manager: &ProfileManager,
+        render_state: &RenderState,
+        shown_elsewhere: Option<ProfileRoiId>,
+    ) {
+        let wanted = wanted_windows(manager, shown_elsewhere);
         let stale: Vec<_> = self
             .windows
             .iter()
@@ -1872,8 +1916,8 @@ mod tests {
         // numpy RandomState(3): uniform(0,10) x, uniform(0,8) y, then
         // v = 1.5 x - 0.5 y + sin x (see the silx generator).
         ScatterItem {
-            x: SCATTER_X.to_vec(),
-            y: SCATTER_Y.to_vec(),
+            x: SCATTER_X.into(),
+            y: SCATTER_Y.into(),
             values: SCATTER_X
                 .iter()
                 .zip(SCATTER_Y)
@@ -1937,9 +1981,9 @@ mod tests {
             }
         }
         ScatterItem {
-            x,
-            y,
-            values: v,
+            x: x.into(),
+            y: y.into(),
+            values: v.into(),
             grid: Some(RegularGrid {
                 shape: (5, 4),
                 order: GridMajorOrder::Row,
@@ -2115,6 +2159,42 @@ mod tests {
     }
 
     #[test]
+    fn an_image_rect_profiles_the_mean_of_its_rows_per_column() {
+        let mut m = image_manager();
+        // Plot (12,23)-(16,29) is pixels (1,1)-(3,3) of the origin-(10,20),
+        // scale-(2,3) image.
+        let id = m.add_roi(
+            ManagedKind::Roi(ImageRect),
+            ManagedGeometry::Segment {
+                start: (16.0, 29.0),
+                end: (12.0, 23.0),
+            },
+        );
+        let img = image();
+        let (cols, mean) = rect_profile_values(
+            img.width,
+            img.height,
+            &img.data,
+            (1.0, 3.0, 1.0, 3.0),
+            true,
+            ProfileMethod::Mean,
+        )
+        .unwrap();
+        let Some(ProfileData::Curve(c)) = m.profile(id) else {
+            panic!("a rectangle on an image profiles to a curve");
+        };
+        let want: Vec<f64> = cols.iter().map(|i| i * 2.0 + 10.0).collect();
+        assert_eq!(c.coords, want);
+        assert_eq!(c.profile, mean);
+        assert_eq!(c.y_label, "Mean");
+        m.set_method(id, ProfileMethod::Sum);
+        let Some(ProfileData::Curve(c)) = m.profile(id) else {
+            panic!("still a curve");
+        };
+        assert_ne!(c.profile, mean);
+    }
+
+    #[test]
     fn single_profile_replaces_the_previous_root_roi() {
         let mut m = image_manager();
         let a = m.add_roi(
@@ -2269,7 +2349,11 @@ mod tests {
         let [h, v] = m.children(cross)[..] else {
             panic!("a cross has two lines");
         };
-        let want = wanted_windows(&m);
+        let want = wanted_windows(&m, None);
+        assert!(
+            wanted_windows(&m, Some(cross)).is_empty(),
+            "the ROI an embedded view shows takes no window, nor do its lines"
+        );
         assert_eq!(
             want.into_iter().collect::<Vec<_>>(),
             vec![(h, WindowKind::Curve), (v, WindowKind::Curve)]
@@ -2281,11 +2365,11 @@ mod tests {
             ManagedGeometry::Position(29.0),
         );
         m.set_profile_type(id, StackProfileDimension::TwoD);
-        assert_eq!(wanted_windows(&m).get(&id), Some(&WindowKind::Image));
+        assert_eq!(wanted_windows(&m, None).get(&id), Some(&WindowKind::Image));
         m.set_profile_type(id, StackProfileDimension::OneD);
-        assert_eq!(wanted_windows(&m).get(&id), Some(&WindowKind::Curve));
+        assert_eq!(wanted_windows(&m, None).get(&id), Some(&WindowKind::Curve));
         m.set_item(None);
-        assert!(wanted_windows(&m).is_empty());
+        assert!(wanted_windows(&m, None).is_empty());
     }
 
     #[test]

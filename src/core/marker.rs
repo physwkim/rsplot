@@ -231,6 +231,9 @@ pub struct Marker {
     /// default `false`). The interaction layer reads this to decide whether to
     /// move the marker on drag; the constraint below only applies while dragging.
     pub is_draggable: bool,
+    /// Whether a click may select the marker (silx `addMarker` `selectable`,
+    /// default `false`).
+    pub is_selectable: bool,
     /// Drag-time position filter (silx `MarkerBase._setConstraint` and the
     /// `Marker` `'horizontal'` / `'vertical'` presets). Defaults to
     /// [`MarkerConstraint::None`].
@@ -283,6 +286,7 @@ impl Marker {
             line_width: 1.0,
             y_axis: YAxis::Left,
             is_draggable: false,
+            is_selectable: false,
             constraint: MarkerConstraint::None,
             text_anchor: TextAnchor::TopLeft,
             seq: DrawSeq::default(),
@@ -346,6 +350,13 @@ impl Marker {
     /// Set whether the user may drag the marker (silx `DraggableMixIn`).
     pub fn with_draggable(mut self, draggable: bool) -> Self {
         self.is_draggable = draggable;
+        self
+    }
+
+    /// Set whether a click may select the marker (silx `addMarker`
+    /// `selectable`).
+    pub fn with_selectable(mut self, selectable: bool) -> Self {
+        self.is_selectable = selectable;
         self
     }
 

@@ -50,7 +50,7 @@ impl App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        self.windows.sync(&self.manager, &self.rs);
+        self.windows.sync(&self.manager, &self.rs, None);
         self.windows.show(ui.ctx());
     }
 }

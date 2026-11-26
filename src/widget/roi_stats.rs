@@ -233,6 +233,21 @@ pub fn curve_roi_stats(roi: &Roi, x: &[f64], y: &[f64]) -> RoiStats {
     acc.finish(1.0)
 }
 
+/// Statistics over a scatter's `values` inside the `x`-span of `roi`. Unlike
+/// [`curve_roi_stats`], the mask is silx's `_ScatterContext` `(x < from) |
+/// (x > to)` (stats.py:480-485), so a NaN `x` is kept.
+pub fn scatter_roi_stats(roi: &Roi, x: &[f64], y: &[f64], values: &[f64]) -> RoiStats {
+    let mut acc = Accumulator::default();
+    if let Some((x0, x1)) = roi_x_span(roi) {
+        for ((&xi, &yi), &vi) in x.iter().zip(y).zip(values) {
+            if !(xi < x0 || xi > x1) {
+                acc.push(vi, xi, Some(yi));
+            }
+        }
+    }
+    acc.finish(1.0)
+}
+
 /// Curve-ROI raw/net counts and raw/net area, mirroring silx
 /// `ROI.computeRawAndNetCounts` / `computeRawAndNetArea`
 /// (`CurvesROIWidget.py:1178-1256`) — the per-ROI columns of silx's 1D

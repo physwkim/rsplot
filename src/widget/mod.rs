@@ -24,6 +24,7 @@ pub mod image_stack;
 pub mod interaction;
 pub mod items_selection_dialog;
 pub mod legend_selector;
+pub(crate) mod legend_symbol;
 pub mod limits_widget;
 pub mod mask_tools;
 pub(crate) mod plot_font;

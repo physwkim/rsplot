@@ -23,7 +23,7 @@
 use egui::{Color32, Response, Ui};
 use egui_wgpu::RenderState;
 
-use crate::core::colormap::{AutoscaleMode, Colormap};
+use crate::core::colormap::Colormap;
 use crate::core::scene3d::interaction::unproject_window;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::picking_segment;
@@ -524,8 +524,8 @@ impl ScalarFieldView {
     }
 
     /// Fit the cut-plane colormap range to the data, returning `(vmin, vmax)`.
-    pub fn autoscale_cut_plane_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
-        self.with_cut_plane(|plane, field| plane.autoscale_colormap(field, mode))
+    pub fn autoscale_cut_plane_colormap(&mut self) -> (f64, f64) {
+        self.with_cut_plane(|plane, field| plane.autoscale_colormap(field))
     }
 
     /// Read-only access to the inner scene widget (camera, bounds, background).

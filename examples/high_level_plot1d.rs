@@ -181,6 +181,10 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::ActiveItemChanged { previous, current } => {
             format!("active {previous:?} -> {current:?}")
         }
+        PlotEvent::CurrentItemChanged { previous, current } => {
+            format!("current {previous:?} -> {current:?}")
+        }
+        PlotEvent::SelectedItemsChanged => "selected items changed".to_string(),
         PlotEvent::LimitsChanged { x, y, y2 } => {
             format!("limits x{x:?} y{y:?} y2{y2:?}")
         }
@@ -199,6 +203,14 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::RoiInteractionModeChanged { index, mode } => {
             format!("roi #{index} mode {}", mode.label())
         }
+        PlotEvent::InteractiveModeChanged { mode, select_draw } => {
+            format!("interactive mode {mode:?} select-draw {select_draw:?}")
+        }
+        PlotEvent::GraphGridChanged { mode } => format!("grid {mode:?}"),
+        PlotEvent::GraphCursorChanged { enabled } => format!("cursor {enabled}"),
+        PlotEvent::KeepDataAspectRatioChanged { enabled } => format!("keep aspect {enabled}"),
+        PlotEvent::ItemAboutToBeRemoved { handle, .. } => format!("about to remove #{handle}"),
+        PlotEvent::PanWithArrowKeysChanged { enabled } => format!("arrow pan {enabled}"),
         PlotEvent::MarkerMoved { handle } => format!("marker moved #{handle}"),
         PlotEvent::MarkerDragStarted { handle } => format!("marker drag start #{handle}"),
         PlotEvent::MarkerDragFinished { handle } => format!("marker drag finish #{handle}"),

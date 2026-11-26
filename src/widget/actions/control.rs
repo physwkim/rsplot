@@ -47,8 +47,8 @@ pub fn show_axis_toggle(plot: &mut PlotWidget) -> bool {
 ///
 /// Returns the new `pan_with_arrow_keys` value after the toggle.
 pub fn toggle_pan_with_arrow_keys(plot: &mut PlotWidget) -> bool {
-    let next = !plot.plot().pan_with_arrow_keys();
-    plot.plot_mut().set_pan_with_arrow_keys(next);
+    let next = !plot.pan_with_arrow_keys();
+    plot.set_pan_with_arrow_keys(next);
     next
 }
 

@@ -17,6 +17,130 @@ use crate::render::save::SaveFormat;
 /// default). See [`format_csv_float`].
 const CSV_FLOAT_PRECISION: usize = 18;
 
+/// The kind of data a save filter writes (silx `SaveAction` `dataKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterKind {
+    All,
+    Curve,
+    Curves,
+    Image,
+    Scatter,
+}
+
+impl FilterKind {
+    const COUNT: usize = 5;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Saves the plot to `path` for the chosen name filter; `true` on success
+/// (silx `func(plot, filename, nameFilter)`).
+pub type SaveFunc = std::rc::Rc<dyn Fn(&Path, &str) -> bool>;
+
+/// The name filters of the save dialog, per kind of data and in dialog order
+/// (silx `SaveAction._filters`, `setFileFilter`, `getFileFilters`).
+#[derive(Clone, Default)]
+pub struct FileFilters {
+    filters: [Vec<(String, SaveFunc)>; FilterKind::COUNT],
+    append: Vec<String>,
+}
+
+impl FileFilters {
+    /// Add or replace `name_filter` for `kind` (silx `setFileFilter`). A
+    /// replaced filter keeps its place unless `index` moves it; a negative
+    /// `index` counts from the end and one past the end leaves it where it is.
+    /// `append_to_file` marks filters that add to an existing file, which the
+    /// dialog must not ask to overwrite.
+    pub fn set_file_filter(
+        &mut self,
+        kind: FilterKind,
+        name_filter: &str,
+        func: SaveFunc,
+        index: Option<i64>,
+        append_to_file: bool,
+    ) {
+        if append_to_file {
+            self.append.push(name_filter.to_owned());
+        }
+        let list = &mut self.filters[kind.index()];
+        match list.iter_mut().find(|(n, _)| n == name_filter) {
+            Some(entry) => entry.1 = func,
+            None => list.push((name_filter.to_owned(), func)),
+        }
+        let Some(index) = index else {
+            return;
+        };
+        let len = list.len() as i64;
+        let index = if index < 0 {
+            (len + index).max(0)
+        } else {
+            index
+        };
+        if index >= len {
+            return;
+        }
+        let at = list.iter().position(|(n, _)| n == name_filter).unwrap();
+        let entry = list.remove(at);
+        list.insert(index as usize, entry);
+    }
+
+    /// The name filters of `kind` with their functions, in order (silx
+    /// `getFileFilters`).
+    pub fn file_filters(&self, kind: FilterKind) -> &[(String, SaveFunc)] {
+        &self.filters[kind.index()]
+    }
+
+    /// The filters a dialog offers for `kinds`, in silx's order (one list per
+    /// kind, later kinds replacing a same-named earlier filter in place), each
+    /// with the extensions its `(*.ext ...)` suffix names, for `rfd`'s
+    /// `add_filter`.
+    pub fn dialog_filters(&self, kinds: &[FilterKind]) -> Vec<(String, Vec<String>)> {
+        let mut names: Vec<&str> = Vec::new();
+        for kind in kinds {
+            for (name, _) in self.file_filters(*kind) {
+                if !names.contains(&name.as_str()) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+            .into_iter()
+            .map(|n| (n.to_owned(), filter_extensions(n)))
+            .collect()
+    }
+
+    /// Save to `path` with the function registered for `name_filter` under
+    /// `kinds` (the last kind listing it wins, as in silx's merged dict);
+    /// `None` when no such filter is registered.
+    pub fn save(&self, kinds: &[FilterKind], name_filter: &str, path: &Path) -> Option<bool> {
+        kinds
+            .iter()
+            .rev()
+            .flat_map(|k| self.file_filters(*k))
+            .find(|(n, _)| n == name_filter)
+            .map(|(_, f)| f(path, name_filter))
+    }
+
+    /// Whether saving with `name_filter` appends to the chosen file.
+    pub fn appends_to_file(&self, name_filter: &str) -> bool {
+        self.append.iter().any(|n| n == name_filter)
+    }
+}
+
+/// The extensions of a Qt name filter such as `"Curve data (*.csv *.txt)"`.
+fn filter_extensions(name_filter: &str) -> Vec<String> {
+    let inner = name_filter
+        .rfind('(')
+        .map_or("", |i| name_filter[i + 1..].trim_end_matches(')'));
+    inner
+        .split_whitespace()
+        .filter_map(|w| w.strip_prefix("*."))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// What a chosen save path resolves to, mirroring silx `SaveAction` splitting
 /// its name-filters into figure snapshots and curve-data exports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,6 +625,32 @@ pub enum NxArray<'a> {
     U8(&'a [u8]),
 }
 
+/// An NXdata error array in the shapes silx writes as given from
+/// `getYErrorData()` / `getXErrorData()`.
+#[derive(Clone, Copy, Debug)]
+pub enum NxErrors<'a> {
+    /// A scalar error, shape `()`.
+    Scalar(f64),
+    /// One error per point, shape `(N,)`.
+    Symmetric(&'a [f64]),
+    /// Row-major `(2, N)`: below then above.
+    Asymmetric(&'a [f64]),
+}
+
+impl NxErrors<'_> {
+    fn shape_and_values(&self) -> std::io::Result<(Vec<usize>, Vec<f64>)> {
+        match *self {
+            NxErrors::Scalar(v) => Ok((vec![], vec![v])),
+            NxErrors::Symmetric(v) => Ok((vec![v.len()], v.to_vec())),
+            NxErrors::Asymmetric(v) if v.len() % 2 == 0 => Ok((vec![2, v.len() / 2], v.to_vec())),
+            NxErrors::Asymmetric(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "asymmetric errors need an even number of values (2, N)",
+            )),
+        }
+    }
+}
+
 /// One NXdata axis (silx `axes` / `axes_names` / `axes_long_names` /
 /// `axes_errors`).
 #[derive(Clone, Copy, Debug)]
@@ -509,11 +659,11 @@ pub struct NxAxis<'a> {
     pub data: &'a [f64],
     pub long_name: Option<&'a str>,
     /// Written as `<name>_errors`.
-    pub errors: Option<&'a [f64]>,
+    pub errors: Option<NxErrors<'a>>,
 }
 
 /// What silx `save_NXdata` takes (`silx/io/nxdata/write.py`), restricted to the
-/// arrays rsplot has: a signal of `shape`, 1-D `f64` axes and `f64` errors.
+/// arrays rsplot has: a signal of `shape`, 1-D `f64` axes and `f64` errors of any shape.
 #[derive(Clone, Copy, Debug)]
 pub struct NxData<'a> {
     pub signal_name: &'a str,
@@ -521,7 +671,7 @@ pub struct NxData<'a> {
     pub shape: &'a [usize],
     pub signal_long_name: Option<&'a str>,
     /// Written as the `errors` dataset.
-    pub signal_errors: Option<&'a [f64]>,
+    pub signal_errors: Option<NxErrors<'a>>,
     pub axes: &'a [NxAxis<'a>],
     pub title: Option<&'a str>,
     /// `@interpretation` of the signal (`image`, `rgba-image`).
@@ -648,27 +798,29 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
     if let Some(interpretation) = data.interpretation {
         set_str_attr(&signal, "interpretation", interpretation)?;
     }
-    let write_f64 = |name: &str, values: &[f64]| -> std::io::Result<rust_hdf5::H5Dataset> {
+    let write_f64 = |name: &str, values: &[f64], shape: &[usize]| {
         let ds = group
             .new_dataset::<f64>()
-            .shape([values.len()])
+            .shape(shape)
             .create(name)
             .map_err(to_io)?;
         ds.write_raw(values).map_err(to_io)?;
-        Ok(ds)
+        Ok::<_, std::io::Error>(ds)
     };
     for axis in data.axes {
-        let ds = write_f64(axis.name, axis.data)?;
+        let ds = write_f64(axis.name, axis.data, &[axis.data.len()])?;
         if let Some(long) = axis.long_name {
             set_str_attr(&ds, "long_name", long)?;
         }
     }
     if let Some(errors) = data.signal_errors {
-        write_f64("errors", errors)?;
+        let (shape, values) = errors.shape_and_values()?;
+        write_f64("errors", &values, &shape)?;
     }
     for axis in data.axes {
         if let Some(errors) = axis.errors {
-            write_f64(&format!("{}_errors", axis.name), errors)?;
+            let (shape, values) = errors.shape_and_values()?;
+            write_f64(&format!("{}_errors", axis.name), &values, &shape)?;
         }
     }
     if !entry_attrs.iter().any(|a| a == "default") {
@@ -837,14 +989,14 @@ mod tests {
             name: "x",
             data: &[1.0, 2.0, 3.0],
             long_name: Some("X"),
-            errors: Some(&[0.5, 0.5, 0.5]),
+            errors: Some(NxErrors::Symmetric(&[0.5, 0.5, 0.5])),
         }];
         let d = NxData {
             signal_name: "y",
             signal: NxArray::F64(&[4.0, 5.0, 7.0]),
             shape: &[3],
             signal_long_name: Some("Y"),
-            signal_errors: Some(&[0.1, 0.2, 0.3]),
+            signal_errors: Some(NxErrors::Symmetric(&[0.1, 0.2, 0.3])),
             axes: &axes,
             title: None,
             interpretation: None,
@@ -863,6 +1015,56 @@ mod tests {
                 .unwrap(),
             vec![0.1, 0.2, 0.3]
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn nxdata_writes_asymmetric_errors_with_their_shape() {
+        // silx `save_NXdata(signal_errors=(2,3), axes_errors=[(2,3)])` writes
+        // `errors` and `x_errors` as float64 (2, 3), rows as given.
+        let path = temp_h5("asym");
+        let ye = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6];
+        let xe = [0.7, 0.8, 0.9, 1.0, 1.1, 1.2];
+        let axes = [NxAxis {
+            name: "x",
+            data: &[1.0, 2.0, 3.0],
+            long_name: None,
+            errors: Some(NxErrors::Asymmetric(&xe)),
+        }];
+        let d = NxData {
+            signal_name: "y",
+            signal: NxArray::F64(&[4.0, 5.0, 7.0]),
+            shape: &[3],
+            signal_long_name: None,
+            signal_errors: Some(NxErrors::Asymmetric(&ye)),
+            axes: &axes,
+            title: None,
+            interpretation: None,
+        };
+        save_nxdata(&path, "/entry", &d).unwrap();
+        let f = rust_hdf5::H5File::open(&path).unwrap();
+        for (n, want) in [("errors", ye), ("x_errors", xe)] {
+            let ds = f.dataset(&format!("entry/data0/{n}")).unwrap();
+            assert_eq!(ds.shape(), vec![2, 3], "{n}");
+            assert_eq!(ds.read_raw::<f64>().unwrap(), want, "{n}");
+        }
+        drop(f);
+        // An odd asymmetric length cannot be (2, N): an error.
+        let bad = NxData {
+            signal_errors: Some(NxErrors::Asymmetric(&ye[..5])),
+            ..d
+        };
+        assert!(save_nxdata(&path, "/entry", &bad).is_err());
+        // silx writes a scalar error as a shape-() dataset.
+        let scalar = NxData {
+            signal_errors: Some(NxErrors::Scalar(0.25)),
+            ..d
+        };
+        let name = save_nxdata(&path, "/entry", &scalar).unwrap();
+        let f = rust_hdf5::H5File::open(&path).unwrap();
+        let ds = f.dataset(&format!("entry/{name}/errors")).unwrap();
+        assert_eq!(ds.shape(), Vec::<usize>::new());
+        assert_eq!(ds.read_raw::<f64>().unwrap(), vec![0.25]);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1203,6 +1405,75 @@ mod tests {
         assert_eq!(format_g7(-2.5), "-2.5");
         assert_eq!(format_g7(f64::NAN), "nan");
         assert_eq!(format_g7(f64::INFINITY), "inf");
+    }
+
+    #[test]
+    fn file_filters_follow_silx_set_file_filter_ordering() {
+        let ok: SaveFunc = std::rc::Rc::new(|_, _| true);
+        let mut f = FileFilters::default();
+        for n in ["a", "b", "c"] {
+            f.set_file_filter(FilterKind::Curve, n, ok.clone(), None, false);
+        }
+        let names = |f: &FileFilters, k| -> Vec<String> {
+            f.file_filters(k).iter().map(|(n, _)| n.clone()).collect()
+        };
+        assert_eq!(names(&f, FilterKind::Curve), ["a", "b", "c"]);
+        // Kinds are independent.
+        assert!(f.file_filters(FilterKind::Image).is_empty());
+
+        f.set_file_filter(FilterKind::Curve, "c", ok.clone(), Some(0), false);
+        assert_eq!(names(&f, FilterKind::Curve), ["c", "a", "b"]);
+        // Negative index counts from the end.
+        f.set_file_filter(FilterKind::Curve, "c", ok.clone(), Some(-1), true);
+        assert_eq!(names(&f, FilterKind::Curve), ["a", "b", "c"]);
+        // Past the end: unchanged.
+        f.set_file_filter(FilterKind::Curve, "a", ok.clone(), Some(9), false);
+        assert_eq!(names(&f, FilterKind::Curve), ["a", "b", "c"]);
+        // Replacing keeps the place and swaps the function.
+        let no: SaveFunc = std::rc::Rc::new(|_, _| false);
+        f.set_file_filter(FilterKind::Curve, "b", no, None, false);
+        assert_eq!(names(&f, FilterKind::Curve), ["a", "b", "c"]);
+        assert!(!(f.file_filters(FilterKind::Curve)[1].1)(
+            Path::new("x"),
+            "b"
+        ));
+        assert!(f.appends_to_file("c") && !f.appends_to_file("a"));
+    }
+
+    #[test]
+    fn file_filters_feed_the_dialog_and_run_the_chosen_function() {
+        let mut f = FileFilters::default();
+        let hit = |tag: bool| -> SaveFunc { std::rc::Rc::new(move |_, _| tag) };
+        f.set_file_filter(
+            FilterKind::Curve,
+            "Curve CSV (*.csv *.txt)",
+            hit(true),
+            None,
+            false,
+        );
+        f.set_file_filter(FilterKind::All, "Figure (*.png)", hit(true), None, false);
+        f.set_file_filter(FilterKind::Image, "Image (*.npy)", hit(true), None, false);
+        let kinds = [FilterKind::Curve, FilterKind::All];
+        assert_eq!(
+            f.dialog_filters(&kinds),
+            [
+                (
+                    "Curve CSV (*.csv *.txt)".to_owned(),
+                    vec!["csv".to_owned(), "txt".to_owned()]
+                ),
+                ("Figure (*.png)".to_owned(), vec!["png".to_owned()]),
+            ]
+        );
+        assert_eq!(
+            f.save(&kinds, "Figure (*.png)", Path::new("a.png")),
+            Some(true)
+        );
+        assert_eq!(f.save(&kinds, "Image (*.npy)", Path::new("a.npy")), None);
+        f.set_file_filter(FilterKind::All, "Figure (*.png)", hit(false), None, false);
+        assert_eq!(
+            f.save(&kinds, "Figure (*.png)", Path::new("a.png")),
+            Some(false)
+        );
     }
 
     #[test]

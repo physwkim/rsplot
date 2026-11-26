@@ -95,3 +95,13 @@ fn axis_names_are_hidden_behind_nearer_geometry() {
     let plain = snapshot_with_x_name("", true);
     assert_eq!(differing_pixels(&named, &plain), 0);
 }
+
+#[test]
+fn scene_projection_is_exported_from_the_crate_root() {
+    use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+    use rsplot::egui_wgpu::RendererOptions;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 901);
+    w.set_projection(rsplot::SceneProjection::Orthographic);
+    assert_eq!(w.projection(), rsplot::SceneProjection::Orthographic);
+}
