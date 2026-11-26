@@ -6237,6 +6237,17 @@ impl PlotWidget {
         self.edit_curve(handle, |d| d.line_style = style)
     }
 
+    /// Set the line color of a curve-like item (silx `ColorMixIn.setColor`).
+    pub fn set_curve_color(&mut self, handle: ItemHandle, color: Color32) -> bool {
+        self.edit_curve(handle, |d| d.color = color)
+    }
+
+    /// Set the color filling the gaps of a dashed line, `None` for transparent
+    /// gaps (silx `LineGapColorMixIn.setLineGapColor`).
+    pub fn set_curve_gap_color(&mut self, handle: ItemHandle, color: Option<Color32>) -> bool {
+        self.edit_curve(handle, |d| d.gap_color = color)
+    }
+
     /// Handles of every curve-like item that carries retained [`CurveData`]
     /// (curve, histogram, scatter) — the rsplot equivalent of the silx
     /// `SymbolMixIn` items a `SymbolToolButton` iterates over.

@@ -36,3 +36,17 @@ fn line_width_and_style_are_set_per_curve() {
     let d = plot.curve_data(h).unwrap();
     assert_eq!((d.width, d.line_style.clone()), (3.0, LineStyle::Dashed));
 }
+
+#[test]
+fn color_and_gap_color_are_set_per_curve() {
+    let (mut plot, h) = plot_with_curve();
+    assert!(plot.set_curve_color(h, Color32::GREEN));
+    assert!(plot.set_curve_gap_color(h, Some(Color32::YELLOW)));
+    let d = plot.curve_data(h).unwrap();
+    assert_eq!(
+        (d.color, d.gap_color),
+        (Color32::GREEN, Some(Color32::YELLOW))
+    );
+    assert!(plot.set_curve_gap_color(h, None));
+    assert_eq!(plot.curve_data(h).unwrap().gap_color, None);
+}
