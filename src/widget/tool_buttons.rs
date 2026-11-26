@@ -10,6 +10,8 @@
 //!   `SymbolToolButton` (`PlotToolButtons.py:394-477`).
 //! - [`AspectToolButton`] — keep or release the data aspect ratio, silx
 //!   `AspectToolButton` (`PlotToolButtons.py:57-125`).
+//! - [`AxisOriginToolButton`] — invert an axis, silx `X/YAxisOriginToolButton`
+//!   (`PlotToolButtons.py:127-225`).
 //! - [`AxisScaleToolButton`] — pick an axis' scale, silx
 //!   `XAxisScaleToolButton`/`YAxisScaleToolButton` (`PlotToolButtons.py:227-380`).
 //!
@@ -297,6 +299,116 @@ impl AspectToolButton {
     }
 }
 
+/// silx `XAxisOriginToolButton` / `YAxisOriginToolButton`
+/// (`PlotToolButtons.py:127-225`, states from `_utils/axis_orientation_states.py`):
+/// a dropdown choosing whether one axis is inverted. Menu order is silx's:
+/// not inverted first, then inverted. The host applies a returned change to
+/// the axis and feeds external changes back through [`Self::set_inverted`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisOriginToolButton {
+    y_axis: bool,
+    inverted: bool,
+}
+
+impl AxisOriginToolButton {
+    /// X-axis origin button (silx `XAxisOriginToolButton`), not inverted.
+    pub fn x_axis() -> Self {
+        Self {
+            y_axis: false,
+            inverted: false,
+        }
+    }
+
+    /// Y-axis origin button (silx `YAxisOriginToolButton`), not inverted.
+    pub fn y_axis() -> Self {
+        Self {
+            y_axis: true,
+            inverted: false,
+        }
+    }
+
+    /// Whether the axis is shown inverted.
+    pub fn inverted(&self) -> bool {
+        self.inverted
+    }
+
+    /// Mirror the axis' `isInverted` (silx `_axisInvertedChanged`). Returns
+    /// `true` if the shown state changed.
+    pub fn set_inverted(&mut self, inverted: bool) -> bool {
+        let changed = inverted != self.inverted;
+        self.inverted = inverted;
+        changed
+    }
+
+    /// silx `*_AXIS_STATE[inverted]["icon"]`.
+    pub fn icon_name(&self, inverted: bool) -> &'static str {
+        match (self.y_axis, inverted) {
+            (false, true) => "plot-xleft",
+            (false, false) => "plot-xright",
+            (true, true) => "plot-ydown",
+            (true, false) => "plot-yup",
+        }
+    }
+
+    /// silx `*_AXIS_STATE[inverted]["action"]`.
+    pub fn action_label(&self, inverted: bool) -> &'static str {
+        match (self.y_axis, inverted) {
+            (false, true) => "Set X-axis origin on the right",
+            (false, false) => "Set X-axis origin on the left",
+            (true, true) => "Set Y-axis origin at the top",
+            (true, false) => "Set Y-axis origin at the bottom",
+        }
+    }
+
+    /// silx `*_AXIS_STATE[inverted]["state"]`.
+    pub fn state_tooltip(&self, inverted: bool) -> &'static str {
+        match (self.y_axis, inverted) {
+            (false, true) => "X-axis origin is on the right",
+            (false, false) => "X-axis origin is on the left",
+            (true, true) => "Y-axis origin is at the top",
+            (true, false) => "Y-axis origin is at the bottom",
+        }
+    }
+
+    /// Render the `InstantPopup` button; returns `Some(new_inverted)` when the
+    /// user picked a different state. GPU/UI — only the painted icons are tested.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let face = icons::icon_button(
+            ui,
+            self.icon_name(self.inverted),
+            false,
+            true,
+            self.state_tooltip(self.inverted),
+        );
+        let mut changed = None;
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let mut changed = None;
+        for inverted in [false, true] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, self.icon_name(inverted), icons::IconMode::Normal);
+                    ui.selectable_label(self.inverted == inverted, self.action_label(inverted))
+                        .on_hover_text(self.state_tooltip(inverted))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_inverted(inverted) {
+                    changed = Some(inverted);
+                }
+                ui.close();
+            }
+        }
+        changed
+    }
+}
+
 /// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`
 /// (`PlotToolButtons.py:227-380`): a dropdown toolbar button choosing one
 /// axis' scale. The selected scale is mirrored onto the button (silx swaps
@@ -564,6 +676,43 @@ mod tests {
     #[test]
     fn aspect_button_face_and_menu_paint_icons() {
         let mut b = AspectToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.menu_ui(ui);
+            }),
+            2
+        );
+    }
+
+    #[test]
+    fn axis_origin_states_match_silx() {
+        let x = AxisOriginToolButton::x_axis();
+        let y = AxisOriginToolButton::y_axis();
+        assert!(!x.inverted() && !y.inverted());
+        assert_eq!(x.icon_name(true), "plot-xleft");
+        assert_eq!(x.icon_name(false), "plot-xright");
+        assert_eq!(y.icon_name(true), "plot-ydown");
+        assert_eq!(y.icon_name(false), "plot-yup");
+        assert_eq!(x.action_label(true), "Set X-axis origin on the right");
+        assert_eq!(x.action_label(false), "Set X-axis origin on the left");
+        assert_eq!(y.action_label(true), "Set Y-axis origin at the top");
+        assert_eq!(y.action_label(false), "Set Y-axis origin at the bottom");
+        assert_eq!(x.state_tooltip(true), "X-axis origin is on the right");
+        assert_eq!(y.state_tooltip(false), "Y-axis origin is at the bottom");
+        let mut y = y;
+        assert!(!y.set_inverted(false));
+        assert!(y.set_inverted(true));
+    }
+
+    #[test]
+    fn axis_origin_face_and_menu_paint_icons() {
+        let mut b = AxisOriginToolButton::y_axis();
         assert_eq!(
             icons::textured_meshes(|ui| {
                 b.ui(ui);
