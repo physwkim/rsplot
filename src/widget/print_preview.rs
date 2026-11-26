@@ -569,7 +569,8 @@ impl PrintPreview {
         for i in (0..self.items.len()).rev() {
             let rect = self.items[i].rect;
             if Self::handle_rect(rect).contains(p) {
-                self.selected = Some(i);
+                // silx's handle press clears the scene selection.
+                self.selected = None;
                 self.drag = Some(Drag {
                     item: i,
                     kind: DragKind::Resize,
@@ -731,6 +732,23 @@ mod tests {
         // add removes nothing.
         let mut pv = PrintPreview::new();
         pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        pv.remove_selected();
+        assert_eq!(pv.item_count(), 1);
+    }
+
+    #[test]
+    fn pressing_the_resize_handle_deselects_the_item() {
+        // silx _GraphicsResizeRectItem.mousePressEvent calls
+        // scene.clearSelection(), so a resized item ends up unselected.
+        let mut pv = PrintPreview::new();
+        pv.add_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        let rect = pv.items[0].rect;
+        pv.begin_drag(rect.center()); // select by pressing the body
+        let handle = pv.items[0].rect.max - vec2(5.0, 5.0);
+        pv.begin_drag(handle);
+        pv.apply_drag(vec2(20.0, 20.0));
+        pv.drag = None;
+        assert!(pv.items[0].rect.width() > rect.width(), "item was resized");
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
     }
