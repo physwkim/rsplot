@@ -11,7 +11,7 @@
 use egui::collapsing_header::CollapsingState;
 use egui::{Color32, ComboBox, DragValue, Ui};
 
-use crate::core::colormap::{Colormap, ColormapName, Normalization};
+use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
 use crate::render::gpu_scene3d::{ImageInterpolation, PointMarker};
@@ -20,6 +20,7 @@ use crate::render::scene3d_items::{
     ScalarField3D, Scatter2D, Scatter2DVisualization,
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
+use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
 
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
 /// `SceneModel`'s scene group). Clicking a label makes the node current.
@@ -29,13 +30,13 @@ pub fn scene_param_tree(ui: &mut Ui, tree: &mut SceneTree) {
 }
 
 /// What the group properties panel will apply on its next "Set" click.
-#[derive(Clone, Debug)]
 pub struct GroupPropertiesState {
-    /// Colormap to give every item with one: name, range and normalization,
-    /// as the silx colormap dialog holds them.
+    /// Colormap the shared dialog edits and every item of the group receives.
     pub colormap: Colormap,
-    /// The catalog name shown for [`colormap`](Self::colormap)'s table.
-    pub colormap_name: ColormapName,
+    /// The shared colormap dialog (silx `GroupPropertiesWidget._colormapDialog`).
+    dialog: ColormapDialog,
+    /// The group `dialog` was last loaded for.
+    dialog_group: Option<ItemId>,
     /// Marker to give every scatter.
     pub marker: PointMarker,
     /// Marker size in pixels, `1..=MAX_MARKER_SIZE`.
@@ -53,31 +54,14 @@ impl Default for GroupPropertiesState {
     fn default() -> Self {
         Self {
             colormap: Colormap::autoscale(ColormapName::Gray),
-            colormap_name: ColormapName::Gray,
+            dialog: ColormapDialog::new(),
+            dialog_group: None,
             marker: PointMarker::Circle,
             marker_size: 1,
             line_width: 1,
         }
     }
 }
-
-fn normalization_label(n: Normalization) -> &'static str {
-    match n {
-        Normalization::Linear => "Linear",
-        Normalization::Log => "Logarithmic",
-        Normalization::Sqrt => "Square root",
-        Normalization::Gamma => "Gamma correction",
-        Normalization::Arcsinh => "Arcsinh",
-    }
-}
-
-const NORMALIZATIONS: [Normalization; 5] = [
-    Normalization::Linear,
-    Normalization::Log,
-    Normalization::Sqrt,
-    Normalization::Gamma,
-    Normalization::Arcsinh,
-];
 
 /// The silx `SymbolMixIn` symbols, in its order, with their menu names.
 const MARKER_NAMES: [(PointMarker, &str); 10] = [
@@ -101,46 +85,24 @@ pub fn scene_group_properties(
     group: ItemId,
     state: &mut GroupPropertiesState,
 ) {
-    ui.horizontal(|ui| {
-        ui.label("Colormap");
-        ComboBox::from_id_salt("group_colormap")
-            .selected_text(format!("{:?}", state.colormap_name))
-            .show_ui(ui, |ui| {
-                for name in ColormapName::ALL {
-                    if ui
-                        .selectable_value(&mut state.colormap_name, name, format!("{name:?}"))
-                        .changed()
-                    {
-                        state.colormap.set_name(name);
-                    }
-                }
-            });
-        let cm = &mut state.colormap;
-        ui.label("Min");
-        let (mut lo, mut hi) = (cm.vmin, cm.vmax);
-        if ui.add(DragValue::new(&mut lo).speed(0.1)).changed() {
-            cm.set_vrange(lo, cm.vmax);
-        }
-        ui.label("Max");
-        if ui.add(DragValue::new(&mut hi).speed(0.1)).changed() {
-            cm.set_vrange(cm.vmin, hi);
-        }
-        ComboBox::from_id_salt("group_colormap_norm")
-            .selected_text(normalization_label(cm.normalization))
-            .show_ui(ui, |ui| {
-                for n in NORMALIZATIONS {
-                    if ui
-                        .selectable_label(cm.normalization == n, normalization_label(n))
-                        .clicked()
-                    {
-                        let _ = cm.set_normalization(n);
-                    }
-                }
-            });
-        if ui.button("Set colormap").clicked() {
-            tree.set_group_colormap(group, &state.colormap);
-        }
-    });
+    if state.dialog_group != Some(group) {
+        state.dialog.set_colormap(&state.colormap);
+        state.dialog_group = Some(group);
+    }
+    if ui.button("Set colormap").clicked() {
+        state.dialog.open = true;
+    }
+    let source = ColormapSource {
+        pixels: None,
+        image_width: 0,
+        stats_range: None,
+        visible_bounds: None,
+    };
+    let mut colormap = state.colormap.clone();
+    if state.dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
+        tree.set_group_colormap(group, &colormap);
+        state.colormap = colormap;
+    }
     ui.horizontal(|ui| {
         ui.label("Marker");
         let shown = MARKER_NAMES
@@ -721,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn set_colormap_copies_the_dialog_range_and_normalization() {
+    fn set_colormap_opens_the_shared_dialog_and_applies_its_edit_to_every_item() {
         use crate::render::scene3d_items::Scatter3D;
         use egui_kittest::Harness;
         use egui_kittest::kittest::Queryable;
@@ -729,24 +691,28 @@ mod tests {
 
         let mut t = SceneTree::new();
         let a = t.add_to_root(Scatter3D::new().with_data(&[0.0], &[0.0], &[0.0], &[0.0]));
+        let b = t.add_to_root(Scatter3D::new().with_data(&[1.0], &[1.0], &[1.0], &[1.0]));
         let tree = Rc::new(RefCell::new(t));
-        let mut cm = Colormap::new(ColormapName::Viridis, 2.0, 50.0);
-        cm.set_normalization(Normalization::Log).unwrap();
-        let state = Rc::new(RefCell::new(GroupPropertiesState {
-            colormap: cm.clone(),
-            colormap_name: ColormapName::Viridis,
-            ..Default::default()
-        }));
+        let state = Rc::new(RefCell::new(GroupPropertiesState::default()));
         let (t2, s2) = (tree.clone(), state.clone());
-        let mut h = Harness::builder().build_ui(move |ui| {
-            let root = t2.borrow().root();
-            scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut s2.borrow_mut());
-        });
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(600.0, 800.0))
+            .build_ui(move |ui| {
+                let root = t2.borrow().root();
+                scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut s2.borrow_mut());
+            });
         h.run();
         h.get_by_label("Set colormap").click();
         h.run();
+        h.get_by_value("Gray").click();
+        h.run();
+        h.get_by_label(ColormapName::Viridis.label()).click();
+        h.run();
+        let want = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
         let tree = tree.borrow();
-        assert_eq!(tree.item::<Scatter3D>(a).unwrap().colormap(), &cm);
+        for id in [a, b] {
+            assert_eq!(tree.item::<Scatter3D>(id).unwrap().colormap().lut, want);
+        }
     }
 
     #[test]
