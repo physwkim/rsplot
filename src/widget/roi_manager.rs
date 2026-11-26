@@ -634,10 +634,10 @@ pub fn roi_description(roi: &Roi) -> String {
         Roi::VLine { x } => format!("x: {}", f(*x)),
         Roi::Rect { x, y } => format!(
             "origin: {} {}; width: {}; height: {}",
-            f(x.0.min(x.1)),
-            f(y.0.min(y.1)),
-            f((x.1 - x.0).abs()),
-            f((y.1 - y.0).abs())
+            f(x.0),
+            f(y.0),
+            f(x.1 - x.0),
+            f(y.1 - y.0)
         ),
         Roi::Circle { center, radius } => format!(
             "center: {} {}; radius: {};",
@@ -1066,5 +1066,21 @@ mod tests {
         RoiTableEdit::Delete { index: a }.apply(&mut plot);
         assert_eq!(plot.rois().len(), 1);
         assert_eq!(plot.rois()[0].roi, Roi::VLine { x: 2.0 });
+    }
+
+    #[test]
+    fn rect_description_keeps_the_given_origin_and_signed_size() {
+        // silx `RectangleROI.setGeometry(origin, size)` stores the origin as
+        // given; a negative size is not normalised, and `str()` reports both.
+        let reversed = Roi::Rect {
+            x: (4.0, 1.0),
+            y: (3.0, 2.0),
+        };
+        assert_eq!(
+            roi_description(&reversed),
+            "Origin: 4.000000 3.000000; Width: -3.000000; Height: -1.000000"
+        );
+        // The label handle sits on that origin too.
+        assert_eq!(reversed.label_position(), Some((4.0, 3.0)));
     }
 }

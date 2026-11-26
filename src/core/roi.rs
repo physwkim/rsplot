@@ -965,7 +965,7 @@ impl Roi {
     }
 
     /// Where silx puts the label handle (`_handleLabel.setPosition`) in data
-    /// space: the point itself, the middle of a line, the lower-left corner of a
+    /// space: the point itself, the middle of a line, the origin corner of a
     /// rectangle, the centre of a circle or ellipse, and the lowest vertex
     /// (first on a tie) of a polygon or band. `None` for the full-span kinds
     /// (lines, ranges) and the arc, whose label sits on a marker or on the
@@ -980,7 +980,7 @@ impl Roi {
             Roi::Point { x, y } => Some((*x, *y)),
             Roi::Cross { center } => Some(*center),
             Roi::Line { start, end } => Some(((start.0 + end.0) * 0.5, (start.1 + end.1) * 0.5)),
-            Roi::Rect { x, y } => Some((x.0.min(x.1), y.0.min(y.1))),
+            Roi::Rect { x, y } => Some((x.0, y.0)),
             Roi::Circle { center, .. } | Roi::Ellipse { center, .. } => Some(*center),
             Roi::Polygon { vertices } => lowest(vertices),
             Roi::Band { .. } => band_corners(self).and_then(|c| lowest(&c)),
@@ -3601,7 +3601,7 @@ mod tests {
                 x: (3.0, 1.0),
                 y: (5.0, 2.0)
             }),
-            Some((1.0, 2.0))
+            Some((3.0, 5.0))
         );
         assert_eq!(
             p(Roi::Circle {
