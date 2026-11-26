@@ -108,7 +108,7 @@ all pass.
 
 **Image re-upload preserves interpolation/aggregation too (main, not pushed):** ≈228 Done · ~92 open (no count change —
 rows 1157/1160 were already ✅) — structural follow-up closing the rest of the field-drop family the alpha fix exposed.
-`RetainedItemData::Image` now also retains `interpolation` + `aggregation` + `aggregation_block`, and a single owner
+`RetainedItemData::Image` now also retains `interpolation` + `aggregation`, and a single owner
 `ImageDisplayAttrs::apply` is the one place that restores all carried-over display attributes (geometry, alpha,
 interpolation, aggregation) onto the rebuilt `ImageSpec::scalar` — so the generic re-upload paths (level edit, autoscale,
 median filter, the new `set_image_alpha`) no longer silently reset a non-default `Linear`/`Max` image to the
