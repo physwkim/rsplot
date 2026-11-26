@@ -37,7 +37,9 @@ use crate::render::gpu_scene3d::{
     OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId, Scene3dShading,
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
 };
-use crate::render::scene3d_items::ClipPlane;
+use crate::render::scene3d_items::{
+    ClipPlane, ComplexField3D, ImageData3D, ImageRgba3D, ScalarField3D, Scatter2D, Scatter3D,
+};
 use crate::render::scene3d_tree::{DEFAULT_FOREGROUND, ItemId, SceneItem, SceneTree, TreeHit};
 
 /// Default scene background: silx `Plot3DWidget` clears to `(0.2, 0.2, 0.2, 1.0)`
@@ -550,6 +552,93 @@ impl SceneWidget {
     /// Add `item` to the root group (silx `SceneWidget.addItem`-style).
     pub fn add_item(&mut self, item: impl SceneItem) -> ItemId {
         self.tree.add_to_root(item)
+    }
+
+    /// Add `item` to the root group at `index`, or last when `None` (silx
+    /// `addItem(item, index)`).
+    pub fn add_item_at(&mut self, item: impl SceneItem, index: Option<usize>) -> ItemId {
+        match index {
+            Some(i) => {
+                let root = self.tree.root();
+                self.tree
+                    .insert_at(root, i, item)
+                    .expect("the root is a group")
+            }
+            None => self.tree.add_to_root(item),
+        }
+    }
+
+    /// Add a scalar volume, `(depth, height, width)` order, each at least 2
+    /// (silx `addVolume`); `None` when the shape does not match `data`.
+    pub fn add_volume(
+        &mut self,
+        data: &[f32],
+        dims: (usize, usize, usize),
+        index: Option<usize>,
+    ) -> Option<ItemId> {
+        let mut field = ScalarField3D::new();
+        field
+            .set_data(data, dims.0, dims.1, dims.2)
+            .then(|| self.add_item_at(field, index))
+    }
+
+    /// Add a complex volume (silx `addVolume` with complex data).
+    pub fn add_complex_volume(
+        &mut self,
+        re: &[f32],
+        im: &[f32],
+        dims: (usize, usize, usize),
+        index: Option<usize>,
+    ) -> Option<ItemId> {
+        let mut field = ComplexField3D::new();
+        field
+            .set_data(re, im, dims.0, dims.1, dims.2)
+            .then(|| self.add_item_at(field, index))
+    }
+
+    /// Add a 3D scatter (silx `add3DScatter`).
+    pub fn add_3d_scatter(
+        &mut self,
+        x: &[f32],
+        y: &[f32],
+        z: &[f32],
+        values: &[f64],
+        index: Option<usize>,
+    ) -> ItemId {
+        self.add_item_at(Scatter3D::new().with_data(x, y, z, values), index)
+    }
+
+    /// Add a 2D scatter (silx `add2DScatter`).
+    pub fn add_2d_scatter(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        values: &[f64],
+        index: Option<usize>,
+    ) -> ItemId {
+        self.add_item_at(Scatter2D::new().with_data(x, y, values), index)
+    }
+
+    /// Add a data image (silx `addImage` with a 2D array).
+    pub fn add_image(
+        &mut self,
+        data: &[f64],
+        width: usize,
+        height: usize,
+        index: Option<usize>,
+    ) -> ItemId {
+        self.add_item_at(ImageData3D::new().with_data(data, width, height), index)
+    }
+
+    /// Add an RGBA image (silx `addImage` with a 3D array).
+    pub fn add_image_rgba(
+        &mut self,
+        pixels: &[Color32],
+        width: usize,
+        height: usize,
+        index: Option<usize>,
+    ) -> ItemId {
+        self.add_item_at(ImageRgba3D::new().with_data(pixels, width, height), index)
     }
 
     /// Rebuild `content` from the tree and re-upload if the tree changed since
@@ -1446,6 +1535,43 @@ pub fn viewpoint_menu(ui: &mut Ui, scene: &mut SceneWidget) -> Option<CameraFace
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_adders_build_the_item_and_honour_the_index() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 96);
+        let vol = w
+            .add_volume(&[0.0; 8], (2, 2, 2), None)
+            .expect("2x2x2 volume");
+        assert!(
+            w.add_volume(&[0.0; 7], (2, 2, 2), None).is_none(),
+            "shape mismatch"
+        );
+        let cvol = w.add_complex_volume(&[0.0; 8], &[1.0; 8], (2, 2, 2), None);
+        let s3 = w.add_3d_scatter(&[0.0, 1.0], &[0.0; 2], &[0.0; 2], &[1.0, 2.0], None);
+        let s2 = w.add_2d_scatter(&[0.0, 1.0], &[0.0; 2], &[1.0, 2.0], None);
+        let img = w.add_image(&[1.0; 4], 2, 2, None);
+        let rgba = w.add_image_rgba(&[Color32::RED; 4], 2, 2, None);
+        let first = w.add_3d_scatter(&[5.0], &[5.0], &[5.0], &[1.0], Some(0));
+        let root = w.tree().root();
+        let expected = vec![first, vol, cvol.unwrap(), s3, s2, img, rgba];
+        assert_eq!(w.tree().children(root), expected);
+        assert_eq!(
+            w.tree().item::<Scatter3D>(s3).unwrap().x_data(),
+            &[0.0, 1.0]
+        );
+        assert_eq!(
+            w.tree().item::<ImageData3D>(img).unwrap().dimensions(),
+            (2, 2)
+        );
+        assert_eq!(
+            w.tree().item::<ScalarField3D>(vol).unwrap().dimensions(),
+            (2, 2, 2)
+        );
+    }
+
     #[test]
     fn tick_lines_are_dashed_in_screen_pixels() {
         // silx `LabelledAxes` ticks: `DashedLines` 5 px on / 10 px off.
