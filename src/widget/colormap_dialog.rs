@@ -104,6 +104,8 @@ pub struct ColormapDialog {
     pub selecting: bool,
     /// Which histogram marker the current drag holds.
     dragging: Option<Bound>,
+    /// The marker whose drag ended this frame, for [`Self::release_bound`].
+    released: Option<Bound>,
 }
 
 /// The editable colormap settings Reset/Cancel restore.
@@ -233,6 +235,7 @@ impl Default for ColormapDialog {
             image_geometry: ImageGeometry::default(),
             selecting: false,
             dragging: None,
+            released: None,
         }
     }
 }
@@ -357,6 +360,15 @@ impl ColormapDialog {
                 self.vmax_auto = false;
             }
             Bound::Gamma => self.gamma = gamma_from_marker(value, self.vmin, self.vmax),
+        }
+    }
+
+    /// A histogram drag ended (silx `_histogramRangeMoved`): after moving a
+    /// range marker both bounds are pinned at `shown`, the range displayed
+    /// while dragging. Moving the gamma marker pins nothing.
+    pub(crate) fn release_bound(&mut self, bound: Bound, shown: (f64, f64)) {
+        if bound != Bound::Gamma {
+            self.set_range_pinned(shown.0, shown.1);
         }
     }
 
@@ -767,6 +779,11 @@ impl ColormapDialog {
 
         self.win.apply_signals(&signals, &mut self.open);
 
+        if let Some(bound) = self.released.take() {
+            let shown = self.resolve_range(plot);
+            self.release_bound(bound, shown);
+            changed = true;
+        }
         if changed {
             self.apply(plot);
         }
@@ -1024,7 +1041,7 @@ impl ColormapDialog {
                 changed = true;
             }
             if response.drag_stopped() {
-                self.dragging = None;
+                self.released = self.dragging.take();
             }
         }
         changed
@@ -1664,5 +1681,23 @@ mod tests {
         // A bound cannot cross the other one.
         dialog.drag_bound(Bound::Min, 9.0);
         assert_eq!(dialog.vmin, 8.0);
+    }
+
+    #[test]
+    fn releasing_a_range_marker_pins_both_bounds_gamma_pins_nothing() {
+        // silx `_histogramRangeMoved`: `_setColormapRange(vmin, vmax)` pins the
+        // other, still-auto bound at the range shown during the drag.
+        let mut dialog = ColormapDialog::new();
+        dialog.vmin_auto = false;
+        dialog.vmax_auto = true;
+        dialog.drag_bound(Bound::Min, 4.0);
+        assert!(dialog.vmax_auto, "while moving only the dragged bound pins");
+        dialog.release_bound(Bound::Min, (4.0, 9.0));
+        assert_eq!((dialog.vmin, dialog.vmax), (4.0, 9.0));
+        assert!(!dialog.vmin_auto && !dialog.vmax_auto);
+
+        dialog.vmax_auto = true;
+        dialog.release_bound(Bound::Gamma, (4.0, 9.0));
+        assert!(dialog.vmax_auto, "a gamma drag leaves the range alone");
     }
 }
