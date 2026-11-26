@@ -53,7 +53,7 @@ pub struct Scene3dVertex {
 pub(crate) const PLANE_OUTLINE_WIDTH_PX: f32 = 2.0;
 
 /// One wide line segment (one instance): both endpoints and the width in
-/// physical pixels. `repr(C)` so the 60-byte stride matches
+/// physical pixels. `repr(C)` so the 68-byte stride matches
 /// `SCENE3D_WIDE_LINE_ATTRS` and `scene3d_wide_lines.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -61,9 +61,12 @@ pub(crate) struct Scene3dWideLine {
     pub a: Scene3dVertex,
     pub b: Scene3dVertex,
     pub width: f32,
+    /// Dash `[on, off]` lengths in physical pixels measured along the line on
+    /// screen from `a`; `[0, 0]` is solid.
+    pub dash: [f32; 2],
 }
 
-const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 5] = [
+const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 6] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -88,6 +91,11 @@ const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 5] = [
         format: wgpu::VertexFormat::Float32,
         offset: 56,
         shader_location: 4,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x2,
+        offset: 60,
+        shader_location: 5,
     },
 ];
 
@@ -129,12 +137,29 @@ pub enum PointMarker {
     HLine,
     /// `'|'` — vertical line.
     VLine,
+    /// `'.'` — a point: a circle of `ceil(size / 2) + 1` pixels (silx
+    /// `SymbolMixIn._getSceneSymbol`, mimicking matplotlib).
+    Point,
+    /// `','` — a one-pixel square, whatever the size.
+    Pixel,
 }
 
 impl PointMarker {
-    /// The `marker` id handed to the GPU; must match `scene3d_points.wgsl`.
-    pub fn id(self) -> u32 {
+    /// The marker and pixel size the scene actually draws for an item symbol of
+    /// `size` (silx `SymbolMixIn._getSceneSymbol`): `Point` and `Pixel` are
+    /// item-level symbols drawn as a small circle and a 1 px square.
+    pub fn scene_symbol(self, size: f32) -> (PointMarker, f32) {
         match self {
+            PointMarker::Point => (PointMarker::Circle, (0.5 * size).ceil() + 1.0),
+            PointMarker::Pixel => (PointMarker::Square, 1.0),
+            other => (other, size),
+        }
+    }
+
+    /// The `marker` id handed to the GPU; must match `scene3d_points.wgsl`.
+    /// `Point` and `Pixel` have none of their own: see [`Self::scene_symbol`].
+    pub fn id(self) -> u32 {
+        match self.scene_symbol(0.0).0 {
             PointMarker::Circle => 0,
             PointMarker::Diamond => 1,
             PointMarker::Square => 2,
@@ -143,6 +168,7 @@ impl PointMarker {
             PointMarker::Asterisk => 5,
             PointMarker::HLine => 6,
             PointMarker::VLine => 7,
+            PointMarker::Point | PointMarker::Pixel => unreachable!("mapped by scene_symbol"),
         }
     }
 }
@@ -341,6 +367,8 @@ struct Scene3dMeshParams {
     /// silx `DirectionalLight` default (function.py:296-300); `on` 0 returns
     /// the colour unlit (`fragmentShaderFunctionNoop`).
     light: [f32; 4],
+    /// The light's direction in the camera frame (xyz; w unused).
+    light_dir: [f32; 4],
 }
 
 /// Params block for `scene3d_points.wgsl` (read-only storage, as
@@ -819,6 +847,34 @@ impl Scene3dGeometry {
             self.add_line_gradient(a, b, rgba_a, rgba_b);
             return;
         }
+        self.push_wide_line(a, b, rgba_a, rgba_b, width, [0.0, 0.0]);
+    }
+
+    /// A line segment `a→b` dashed `on` pixels drawn / `off` pixels skipped,
+    /// counted along the line on screen from `a` (silx `DashedLines`, whose
+    /// fragment shader dashes in screen space), `width` pixels across.
+    pub fn add_dashed_line(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        color: Color32,
+        width: f32,
+        on: f32,
+        off: f32,
+    ) {
+        let rgba = egui::Rgba::from(color).to_array();
+        self.push_wide_line(a, b, rgba, rgba, width.max(1.0), [on, off]);
+    }
+
+    fn push_wide_line(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        rgba_a: [f32; 4],
+        rgba_b: [f32; 4],
+        width: f32,
+        dash: [f32; 2],
+    ) {
         self.wide_lines.push(Scene3dWideLine {
             a: Scene3dVertex {
                 pos: a,
@@ -829,6 +885,7 @@ impl Scene3dGeometry {
                 color: rgba_b,
             },
             width,
+            dash,
         });
     }
 
@@ -908,6 +965,7 @@ impl Scene3dGeometry {
         size: f32,
         marker: PointMarker,
     ) {
+        let (marker, size) = marker.scene_symbol(size);
         self.add_point_rgba_picked(pos, rgba, size, marker, (size / 2.0).max(PICK_POINT_MIN_PX));
     }
 
@@ -922,6 +980,7 @@ impl Scene3dGeometry {
         marker: PointMarker,
         pick_px: f32,
     ) {
+        let (marker, size) = marker.scene_symbol(size);
         self.points.push(Scene3dPoint {
             pos,
             color: rgba,
@@ -2586,6 +2645,9 @@ pub struct Scene3dShading {
     pub shininess: f32,
     /// Directional light on (silx `Plot3DWidget.setLightMode`; default on).
     pub lighting: bool,
+    /// Direction the light travels, in the camera frame (silx
+    /// `viewport.light.direction`, default `(0, 0, -1)`: a headlight).
+    pub light_direction: [f32; 3],
 }
 
 impl Default for Scene3dShading {
@@ -2594,6 +2656,7 @@ impl Default for Scene3dShading {
             fog: None,
             shininess: 0.0,
             lighting: true,
+            light_direction: [0.0, 0.0, -1.0],
         }
     }
 }
@@ -2641,6 +2704,7 @@ fn build_frame(
         fog_color: [fog.color[0], fog.color[1], fog.color[2], 0.0],
         shininess: shading.shininess,
         lighting: shading.lighting,
+        light_direction: shading.light_direction,
         overview: overview.map(|ov_id| build_overview_frame(ov_id, &cam)),
     }
 }
@@ -2772,6 +2836,8 @@ struct Scene3dFrame {
     shininess: f32,
     /// Directional light on.
     lighting: bool,
+    /// Light direction in the camera frame.
+    light_direction: [f32; 3],
     /// The orientation indicator's second pass (silx `_OverviewViewport`);
     /// `None` when hidden.
     overview: Option<Scene3dOverviewFrame>,
@@ -2792,6 +2858,7 @@ impl Scene3dFrame {
             self.fog_color,
             self.shininess,
             self.lighting,
+            self.light_direction,
             [self.size_px[0] as f32, self.size_px[1] as f32],
         );
     }
@@ -2824,6 +2891,7 @@ impl Scene3dOverviewFrame {
             [0.0; 4],
             0.0,
             true,
+            [0.0, 0.0, -1.0],
             [OVERVIEW_SIZE_PX as f32, OVERVIEW_SIZE_PX as f32],
         );
     }
@@ -2876,6 +2944,7 @@ fn write_scene_uniforms(
     fog_color: [f32; 4],
     shininess: f32,
     lighting: bool,
+    light_direction: [f32; 3],
     viewport: [f32; 2],
 ) {
     let params = Scene3dParams {
@@ -2904,6 +2973,12 @@ fn write_scene_uniforms(
         fog_info,
         fog_color,
         light: mesh_light(shininess, lighting),
+        light_dir: [
+            light_direction[0],
+            light_direction[1],
+            light_direction[2],
+            0.0,
+        ],
     };
     queue.write_buffer(&scene.mesh_params_buf, 0, bytemuck::bytes_of(&mesh_params));
 }
@@ -2952,6 +3027,27 @@ impl egui_wgpu::CallbackTrait for Scene3dCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_and_pixel_symbols_draw_as_silx_scene_symbols() {
+        // silx `_getSceneSymbol`: "." → circle of ceil(size/2)+1, "," → 1 px square.
+        let mut g = Scene3dGeometry::new();
+        g.add_point([0.0; 3], Color32::WHITE, 7.0, PointMarker::Point);
+        g.add_point([0.0; 3], Color32::WHITE, 7.0, PointMarker::Pixel);
+        assert_eq!(
+            (g.points[0].marker, g.points[0].size),
+            (PointMarker::Circle.id(), 5.0)
+        );
+        assert_eq!(
+            (g.points[1].marker, g.points[1].size),
+            (PointMarker::Square.id(), 1.0)
+        );
+        // Picking uses the scene size, as silx `_getPickingDistances`.
+        assert_eq!(
+            g.point_pick_px,
+            vec![PICK_POINT_MIN_PX.max(2.5), PICK_POINT_MIN_PX.max(0.5)]
+        );
+    }
 
     #[test]
     fn clipping_a_mesh_gives_cut_vertices_the_nearer_data_index() {

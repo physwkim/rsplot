@@ -14,7 +14,7 @@ use rsplot::{ScalarFieldProperties, ScalarFieldView};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const WIN: f32 = 520.0;
+const WIN: f32 = 760.0;
 
 /// A `5×5×5` field whose interior `3³` block is `1.0` and the rest `0.0`.
 fn blob() -> Vec<f32> {
@@ -171,4 +171,26 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
     let plane = b.view.field().cut_plane().plane();
     assert_eq!(plane.normal(), rsplot::Vec3::new(1.0, 0.0, 0.0));
     assert_eq!(plane.point(), rsplot::Vec3::new(2.5, 2.5, 2.5));
+}
+
+#[test]
+fn panel_toggles_bounding_box_and_axes_indicator() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    assert!(app.borrow().view.is_bounding_box_visible());
+    harness.get_by_label("Bounding Box").click();
+    harness.run();
+    assert!(!app.borrow().view.is_bounding_box_visible());
+    assert!(app.borrow().view.scene().is_orientation_indicator_visible());
+    harness.get_by_label("Axes indicator").click();
+    harness.run();
+    assert!(!app.borrow().view.scene().is_orientation_indicator_visible());
 }

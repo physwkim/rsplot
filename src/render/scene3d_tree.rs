@@ -17,13 +17,18 @@ use std::fmt::Debug;
 
 use egui::Color32;
 
+use crate::core::colormap::Colormap;
+use crate::core::scene3d::axes::labelled_axes_chrome;
 use crate::core::scene3d::camera::Camera;
 use crate::core::scene3d::mat4::{Mat4, Vec3};
 use crate::core::scene3d::pick::{clip_segment_to_bounds, picking_segment_in};
 use crate::core::scene3d::plane::{Plane, box_plane_intersect, segment_plane_intersect};
 use crate::core::scene3d::transform::Item3DTransform;
+use crate::render::gpu_scene3d::PointMarker;
 use crate::render::gpu_scene3d::{PLANE_OUTLINE_WIDTH_PX, Scene3dGeometry};
-use crate::render::scene3d_items::ClipPlane;
+use crate::render::scene3d_items::{
+    ClipPlane, ColormapMesh3D, HeightMapData, ImageData3D, ScalarField3D, Scatter2D, Scatter3D,
+};
 
 /// Identifies a node of a [`SceneTree`]; never reused within a tree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -158,6 +163,9 @@ struct Node {
     label: String,
     visible: bool,
     bbox_visible: bool,
+    /// Axis names of a group drawn with labelled axes (silx
+    /// `GroupWithAxesItem`); `None` for a plain group or an item.
+    axes: Option<[String; 3]>,
     content: NodeContent,
 }
 
@@ -194,6 +202,7 @@ impl SceneTree {
                 label: "Data".to_owned(),
                 visible: true,
                 bbox_visible: false,
+                axes: None,
                 content: NodeContent::Group {
                     children: Vec::new(),
                     transform: Item3DTransform::default(),
@@ -258,6 +267,7 @@ impl SceneTree {
                 label,
                 visible: true,
                 bbox_visible: false,
+                axes: None,
                 content,
             },
         );
@@ -315,6 +325,56 @@ impl SceneTree {
                 transform: Item3DTransform::default(),
             },
         )
+    }
+
+    /// Add an empty group drawn with labelled axes around its content (silx
+    /// `GroupWithAxesItem`).
+    pub fn add_group_with_axes(&mut self, parent: ItemId) -> Option<ItemId> {
+        let id = self.add_group(parent)?;
+        self.nodes.get_mut(&id)?.axes = Some(Default::default());
+        self.touch();
+        Some(id)
+    }
+
+    /// The axis names of a group with axes (silx `getAxesLabels`); `None` for
+    /// anything else.
+    pub fn axes_labels(&self, id: ItemId) -> Option<&[String; 3]> {
+        self.nodes.get(&id)?.axes.as_ref()
+    }
+
+    /// Set the axis names, `None` leaving one unchanged (silx
+    /// `setAxesLabels`). Returns false when `id` is not a group with axes.
+    pub fn set_axes_labels(&mut self, id: ItemId, labels: [Option<&str>; 3]) -> bool {
+        let Some(axes) = self.nodes.get_mut(&id).and_then(|n| n.axes.as_mut()) else {
+            return false;
+        };
+        for (slot, new) in axes.iter_mut().zip(labels) {
+            if let Some(new) = new {
+                *slot = new.to_owned();
+            }
+        }
+        self.touch();
+        true
+    }
+
+    /// The box, tick lines and their bounds of a group with axes, in the
+    /// group's own frame, drawn in the foreground colour (silx
+    /// `LabelledAxes`).
+    fn axes_geometry(&self, id: ItemId) -> Option<Scene3dGeometry> {
+        self.nodes.get(&id)?.axes.as_ref()?;
+        let bounds = self.raw_group_bounds(id)?;
+        let mut g = Scene3dGeometry::new();
+        g.add_bounding_box_with_axes(bounds, self.foreground);
+        let tick = Color32::from_rgba_unmultiplied(
+            self.foreground.r(),
+            self.foreground.g(),
+            self.foreground.b(),
+            (self.foreground.a() as f32 * 0.6).round() as u8,
+        );
+        for &(a, b) in &labelled_axes_chrome(bounds, ["", "", ""]).tick_segments {
+            g.add_dashed_line(a.to_array(), b.to_array(), tick, 1.0, 5.0, 10.0);
+        }
+        Some(g)
     }
 
     /// Remove `id` and its subtree (silx `removeItem`). The root cannot be
@@ -451,6 +511,104 @@ impl SceneTree {
             out.extend(self.visit(child, true));
         }
         out
+    }
+
+    /// Set the colormap of every item under `group` that has one (silx
+    /// `GroupPropertiesWidget` colormap, over `group.visit()`); a scalar field
+    /// takes it on its cut plane. Returns how many items changed.
+    pub fn set_group_colormap(&mut self, group: ItemId, colormap: &Colormap) -> usize {
+        let mut n = 0;
+        for id in self.visit(group, true) {
+            n += usize::from(
+                self.item_mut::<Scatter3D>(id)
+                    .map(|i| i.set_colormap(colormap.clone()))
+                    .or_else(|| {
+                        self.item_mut::<Scatter2D>(id)
+                            .map(|i| i.set_colormap(colormap.clone()))
+                    })
+                    .or_else(|| {
+                        self.item_mut::<ColormapMesh3D>(id)
+                            .map(|i| i.set_colormap(colormap.clone()))
+                    })
+                    .or_else(|| {
+                        self.item_mut::<ImageData3D>(id)
+                            .map(|i| i.set_colormap(colormap.clone()))
+                    })
+                    .or_else(|| {
+                        self.item_mut::<HeightMapData>(id)
+                            .map(|i| i.set_colormap(colormap.clone()))
+                    })
+                    .or_else(|| {
+                        self.item_mut::<ScalarField3D>(id)
+                            .map(|i| i.cut_plane_mut().set_colormap(colormap.clone()))
+                    })
+                    .is_some(),
+            );
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
+    }
+
+    /// Set the marker of every scatter under `group` (silx
+    /// `GroupPropertiesWidget` marker). Returns how many items changed.
+    pub fn set_group_marker(&mut self, group: ItemId, marker: PointMarker) -> usize {
+        let mut n = 0;
+        for id in self.visit(group, true) {
+            n += usize::from(
+                self.item_mut::<Scatter3D>(id)
+                    .map(|i| i.set_marker(marker))
+                    .or_else(|| self.item_mut::<Scatter2D>(id).map(|i| i.set_marker(marker)))
+                    .is_some(),
+            );
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
+    }
+
+    /// Set the marker size of every scatter under `group`: the size of one
+    /// with a single size, the size scale factor of one with a size array
+    /// (silx `GroupPropertiesWidget` marker size). Returns how many changed.
+    pub fn set_group_marker_size(&mut self, group: ItemId, size: f32) -> usize {
+        let mut n = 0;
+        for id in self.visit(group, true) {
+            if let Some(i) = self.item_mut::<Scatter3D>(id) {
+                match i.sizes() {
+                    None => i.set_size(size),
+                    Some(_) => i.set_size_scale_factor(size),
+                }
+                n += 1;
+            } else if let Some(i) = self.item_mut::<Scatter2D>(id) {
+                match i.sizes() {
+                    None => i.set_size(size),
+                    Some(_) => i.set_size_scale_factor(size),
+                }
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
+    }
+
+    /// Set the line width of every item under `group` that has one (silx
+    /// `GroupPropertiesWidget` line width). Returns how many items changed.
+    pub fn set_group_line_width(&mut self, group: ItemId, width: f32) -> usize {
+        let mut n = 0;
+        for id in self.visit(group, true) {
+            if let Some(i) = self.item_mut::<Scatter2D>(id) {
+                i.set_line_width(width);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
     }
 
     /// The label (silx `getLabel`).
@@ -664,7 +822,7 @@ impl SceneTree {
                 for &child in children {
                     if let Some(cp) = self.visible_clip_plane(child) {
                         // silx `PlaneInGroup` draws before the plane takes effect.
-                        if let Some(outline) = self.clip_outline(id, cp) {
+                        if let Some(outline) = self.clip_outline(id, child, cp) {
                             out.push((child, outline, *clip));
                         }
                         // `setClipPlane` replaces whatever plane was set.
@@ -676,6 +834,9 @@ impl SceneTree {
                 }
                 if let Some(bbox) = self.bbox_geometry(id) {
                     out.push((id, bbox, *clip));
+                }
+                if let Some(axes) = self.axes_geometry(id) {
+                    out.push((id, axes, *clip));
                 }
                 // `ClipPlane.postRender`: leaving the group disables clipping.
                 if had_clip_plane {
@@ -705,8 +866,9 @@ impl SceneTree {
     }
 
     /// silx `PlaneInGroup`: the contour of the plane with the group's bounds,
-    /// as a closed loop in the group's frame.
-    fn clip_outline(&self, group: ItemId, cp: &ClipPlane) -> Option<Scene3dGeometry> {
+    /// as a closed loop in the group's frame, in the foreground colour or, for
+    /// the selected plane, the highlight colour (silx `_setForegroundColor`).
+    fn clip_outline(&self, group: ItemId, id: ItemId, cp: &ClipPlane) -> Option<Scene3dGeometry> {
         let plane = cp.effective_plane();
         if !cp.stroke_visible() || !plane.is_plane() {
             return None;
@@ -722,7 +884,11 @@ impl SceneTree {
             g.add_wide_line(
                 a.to_array(),
                 b.to_array(),
-                cp.color(),
+                if self.selection.current == Some(id) {
+                    self.highlight
+                } else {
+                    self.foreground
+                },
                 PLANE_OUTLINE_WIDTH_PX,
             );
         }
@@ -737,6 +903,22 @@ impl SceneTree {
             }
             _ => Mat4::IDENTITY,
         }
+    }
+
+    /// The frame the item `id` lives in: the matrices of the groups above it
+    /// composed, outermost first (identity at the root), and the bounds of its
+    /// holding group in that frame — what a plane pan clamps the plane point to
+    /// (silx `PlanePan.drag` reads `plane.parent.bounds(dataBounds=True)`).
+    pub fn holding_frame(&self, id: ItemId) -> Option<(Mat4, Option<(Vec3, Vec3)>)> {
+        let parent = self.parent(id)?;
+        let mut chain = Vec::new();
+        let mut cur = Some(parent);
+        while let Some(g) = cur {
+            chain.push(self.group_matrix(g));
+            cur = self.parent(g);
+        }
+        let frame = chain.iter().rev().fold(Mat4::IDENTITY, |acc, m| acc * *m);
+        Some((frame, self.raw_group_bounds(parent)))
     }
 
     /// Pick through the tree like silx `BaseNodeItem._pickItems`: top-down,
@@ -943,5 +1125,133 @@ mod tests {
         // silx SceneWidget `_SceneGroup` root: `setLabel("Data")`.
         let tree = SceneTree::new();
         assert_eq!(tree.label(tree.root()), Some("Data"));
+    }
+
+    /// The colour of the first outline segment of the tree's geometry.
+    fn outline_color(tree: &SceneTree) -> [f32; 4] {
+        let g = tree.geometry();
+        g.wide_lines.first().expect("the plane outline").a.color
+    }
+
+    fn as_drawn(color: Color32) -> [f32; 4] {
+        let mut g = Scene3dGeometry::new();
+        g.add_wide_line([0.0; 3], [1.0; 3], color, 2.0);
+        g.wide_lines[0].a.color
+    }
+
+    #[test]
+    fn a_plane_outline_takes_the_foreground_and_the_highlight_when_selected() {
+        // silx `SceneWidget.setForegroundColor` / `setHighlightColor` reach every
+        // plane's `_setForegroundColor`; the selected one gets the highlight.
+        let mut tree = SceneTree::new();
+        tree.add_to_root(crate::render::scene3d_items::Scatter3D::new().with_data(
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+        ));
+        let plane = tree.add_to_root(ClipPlane::new(
+            Vec3::new(0.5, 0.5, 0.5),
+            Vec3::new(0.0, 0.0, 1.0),
+        ));
+        assert_eq!(outline_color(&tree), as_drawn(DEFAULT_FOREGROUND));
+
+        let fg = Color32::from_rgb(10, 200, 30);
+        let hl = Color32::from_rgb(200, 10, 30);
+        tree.set_foreground_color(fg);
+        tree.set_highlight_color(hl);
+        assert_eq!(outline_color(&tree), as_drawn(fg));
+
+        tree.set_current_item(Some(plane));
+        assert_eq!(outline_color(&tree), as_drawn(hl));
+    }
+
+    #[test]
+    fn a_group_with_axes_draws_a_labelled_box_around_its_content_in_its_own_frame() {
+        let scatter = || {
+            crate::render::scene3d_items::Scatter3D::new().with_data(
+                &[0.0, 4.0],
+                &[0.0, 4.0],
+                &[0.0, 4.0],
+                &[0.0, 1.0],
+            )
+        };
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let plain = tree.add_group(root).unwrap();
+        tree.add(plain, scatter()).unwrap();
+        let plain_lines = tree.geometry().wide_lines.len() + tree.geometry().lines.len();
+
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let grp = tree.add_group_with_axes(root).unwrap();
+        tree.add(grp, scatter()).unwrap();
+        assert!(tree.set_axes_labels(grp, [Some("X"), None, Some("Z")]));
+        assert_eq!(
+            tree.axes_labels(grp).unwrap().clone(),
+            ["X".to_owned(), String::new(), "Z".to_owned()]
+        );
+        assert!(!tree.set_axes_labels(root, [Some("X"), None, None]));
+        let g = tree.geometry();
+        assert!(
+            g.wide_lines.len() + g.lines.len() > plain_lines,
+            "box + ticks"
+        );
+        assert!(
+            g.wide_lines.iter().any(|l| l.dash == [5.0, 10.0]),
+            "dashed ticks"
+        );
+
+        // The box lives in the group's frame: translating the group moves it.
+        let x_of = |g: &Scene3dGeometry| {
+            g.wide_lines
+                .iter()
+                .flat_map(|l| [l.a.pos[0], l.b.pos[0]])
+                .fold(f32::INFINITY, f32::min)
+        };
+        let before = x_of(&tree.geometry());
+        tree.transform_mut(grp)
+            .unwrap()
+            .set_translation(10.0, 0.0, 0.0);
+        assert!((x_of(&tree.geometry()) - before - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn group_properties_reach_every_item_below_the_group() {
+        let scatter =
+            || Scatter3D::new().with_data(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0]);
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let outer = tree.add_group(root).unwrap();
+        let inner = tree.add_group(outer).unwrap();
+        let direct = tree.add(outer, scatter()).unwrap();
+        let nested = tree.add(inner, scatter()).unwrap();
+        let sized = tree.add(inner, scatter()).unwrap();
+        tree.item_mut::<Scatter3D>(sized)
+            .unwrap()
+            .set_sizes(&[2.0, 3.0]);
+        let outside = tree.add_to_root(scatter());
+        let s2 = tree
+            .add(inner, Scatter2D::new().with_data(&[0.0], &[0.0], &[0.0]))
+            .unwrap();
+
+        assert_eq!(tree.set_group_marker(outer, PointMarker::Diamond), 4);
+        assert_eq!(tree.set_group_marker_size(outer, 7.0), 4);
+        assert_eq!(tree.set_group_line_width(outer, 3.0), 1);
+        let cm = Colormap::autoscale(crate::core::colormap::ColormapName::Viridis);
+        assert_eq!(tree.set_group_colormap(outer, &cm), 4);
+
+        for id in [direct, nested] {
+            let s = tree.item::<Scatter3D>(id).unwrap();
+            assert_eq!((s.marker(), s.size()), (PointMarker::Diamond, 7.0));
+            assert_eq!(s.colormap(), &cm);
+        }
+        // A size array keeps its sizes and takes the value as scale factor.
+        let s = tree.item::<Scatter3D>(sized).unwrap();
+        assert_eq!((s.size_scale_factor(), s.sizes().is_some()), (7.0, true));
+        assert_eq!(tree.item::<Scatter2D>(s2).unwrap().line_width(), 3.0);
+        // Outside the group nothing moves.
+        let s = tree.item::<Scatter3D>(outside).unwrap();
+        assert_eq!(s.marker(), PointMarker::Circle);
     }
 }

@@ -18,6 +18,10 @@ struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) cam_z: f32,
+    // Screen-space distance from the segment start, in pixels, and the dash
+    // [on, off] lengths (off == 0: solid). Linear in screen space.
+    @location(2) @interpolate(linear) dist: f32,
+    @location(3) @interpolate(flat) dash: vec2<f32>,
 };
 
 // Smallest clip-space w kept; endpoints behind the eye are moved along the
@@ -32,6 +36,7 @@ fn vs_main(
     @location(2) pb: vec3<f32>,
     @location(3) cb: vec4<f32>,
     @location(4) width: f32,
+    @location(5) dash: vec2<f32>,
 ) -> VsOut {
     // Two triangles: (end 0/1, side -1/+1).
     var ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
@@ -48,6 +53,8 @@ fn vs_main(
         out.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         out.color = ca;
         out.cam_z = 0.0;
+        out.dist = 0.0;
+        out.dash = vec2<f32>(0.0, 0.0);
         return out;
     }
     if (a.w < W_MIN) {
@@ -77,6 +84,8 @@ fn vs_main(
     out.clip = vec4<f32>(p.xy + offset_ndc * p.w, p.z, p.w);
     out.color = mix(ca, cb, end);
     out.cam_z = mix(za, zb, end);
+    out.dist = end * length(sb - sa);
+    out.dash = dash;
     return out;
 }
 
@@ -92,5 +101,9 @@ fn apply_fog(color: vec4<f32>, cam_z: f32) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let period = in.dash.x + in.dash.y;
+    if (period > 0.0 && (in.dist - floor(in.dist / period) * period) >= in.dash.x) {
+        discard;
+    }
     return apply_fog(in.color, in.cam_z);
 }

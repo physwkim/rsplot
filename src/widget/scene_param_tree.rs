@@ -11,9 +11,11 @@
 use egui::collapsing_header::CollapsingState;
 use egui::{ComboBox, DragValue, Ui};
 
+use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
-use crate::render::scene3d_items::ClipPlane;
+use crate::render::gpu_scene3d::PointMarker;
+use crate::render::scene3d_items::{ClipPlane, ScalarField3D};
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
@@ -21,6 +23,106 @@ use crate::render::scene3d_tree::{ItemId, SceneTree};
 pub fn scene_param_tree(ui: &mut Ui, tree: &mut SceneTree) {
     let root = tree.root();
     node_ui(ui, tree, root);
+}
+
+/// What the group properties panel will apply on its next "Set" click.
+#[derive(Clone, Debug)]
+pub struct GroupPropertiesState {
+    /// Colormap to give every item with one.
+    pub colormap: ColormapName,
+    /// Marker to give every scatter.
+    pub marker: PointMarker,
+    /// Marker size in pixels, `1..=MAX_MARKER_SIZE`.
+    pub marker_size: u32,
+    /// Line width in pixels, `1..=MAX_LINE_WIDTH`.
+    pub line_width: u32,
+}
+
+/// silx `GroupPropertiesWidget.MAX_MARKER_SIZE`.
+pub const MAX_MARKER_SIZE: u32 = 20;
+/// silx `GroupPropertiesWidget.MAX_LINE_WIDTH`.
+pub const MAX_LINE_WIDTH: u32 = 10;
+
+impl Default for GroupPropertiesState {
+    fn default() -> Self {
+        Self {
+            colormap: ColormapName::Gray,
+            marker: PointMarker::Circle,
+            marker_size: 1,
+            line_width: 1,
+        }
+    }
+}
+
+/// The silx `SymbolMixIn` symbols, in its order, with their menu names.
+const MARKER_NAMES: [(PointMarker, &str); 10] = [
+    (PointMarker::Circle, "Circle"),
+    (PointMarker::Diamond, "Diamond"),
+    (PointMarker::Square, "Square"),
+    (PointMarker::Plus, "Plus"),
+    (PointMarker::Cross, "Cross"),
+    (PointMarker::Asterisk, "Star"),
+    (PointMarker::VLine, "Vertical Line"),
+    (PointMarker::HLine, "Horizontal Line"),
+    (PointMarker::Point, "Point"),
+    (PointMarker::Pixel, "Pixel"),
+];
+
+/// Set colormap, marker, marker size and line width for all items of `group`
+/// (silx `GroupPropertiesWidget`); each "Set" button applies one property.
+pub fn scene_group_properties(
+    ui: &mut Ui,
+    tree: &mut SceneTree,
+    group: ItemId,
+    state: &mut GroupPropertiesState,
+) {
+    ui.horizontal(|ui| {
+        ui.label("Colormap");
+        ComboBox::from_id_salt("group_colormap")
+            .selected_text(format!("{:?}", state.colormap))
+            .show_ui(ui, |ui| {
+                for name in ColormapName::ALL {
+                    ui.selectable_value(&mut state.colormap, name, format!("{name:?}"));
+                }
+            });
+        if ui.button("Set colormap").clicked() {
+            tree.set_group_colormap(group, &Colormap::autoscale(state.colormap));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Marker");
+        let shown = MARKER_NAMES
+            .iter()
+            .find(|(m, _)| *m == state.marker)
+            .map_or("", |(_, n)| n);
+        ComboBox::from_id_salt("group_marker")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for (m, n) in MARKER_NAMES {
+                    ui.selectable_value(&mut state.marker, m, n);
+                }
+            });
+        if ui.button("Set marker").clicked() {
+            tree.set_group_marker(group, state.marker);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Marker Size");
+        ui.add(egui::Slider::new(
+            &mut state.marker_size,
+            1..=MAX_MARKER_SIZE,
+        ));
+        if ui.button("Set marker size").clicked() {
+            tree.set_group_marker_size(group, state.marker_size as f32);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Line Width");
+        ui.add(egui::Slider::new(&mut state.line_width, 1..=MAX_LINE_WIDTH));
+        if ui.button("Set line width").clicked() {
+            tree.set_group_line_width(group, state.line_width as f32);
+        }
+    });
 }
 
 fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
@@ -38,6 +140,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             bbox_row(ui, tree, id);
             transform_rows(ui, tree, id);
             clip_plane_rows(ui, tree, id);
+            scalar_field_rows(ui, tree, id);
             for child in tree.children(id) {
                 node_ui(ui, tree, child);
             }
@@ -101,7 +204,7 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     let s = t.scale();
     let mut sv = [s.x, s.y, s.z];
     if vec3_row(ui, "Scale", &mut sv) {
-        t.set_scale(sv[0], sv[1], sv[2]);
+        apply_scale(t, sv);
     }
 
     let m = t.matrix();
@@ -118,6 +221,16 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     if mm != m {
         t.set_matrix(Some(mm));
     }
+}
+
+/// silx `DataItem3DTransformRow._setScale`: a scale with a zero component is
+/// ignored (the panel snaps back to the item's scale on the next frame).
+fn apply_scale(t: &mut Item3DTransform, s: [f32; 3]) -> bool {
+    if s.contains(&0.0) {
+        return false;
+    }
+    t.set_scale(s[0], s[1], s[2]);
+    true
 }
 
 fn vec3_row(ui: &mut Ui, name: &str, v: &mut [f32; 3]) -> bool {
@@ -143,6 +256,11 @@ fn center_row(ui: &mut Ui, name: &str, c: &mut RotationCenter) {
     };
     ui.horizontal(|ui| {
         ui.label(name);
+        // silx's editor also accepts any number: an absolute centre is edited
+        // in place.
+        if let RotationCenter::Absolute(v) = c {
+            ui.add(DragValue::new(v).speed(0.01));
+        }
         ComboBox::from_id_salt(name)
             .selected_text(text)
             .show_ui(ui, |ui| {
@@ -201,6 +319,66 @@ fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     }
 }
 
+/// A scalar field's cut plane and iso-surfaces as sub-nodes (silx `ScalarField3D`
+/// is a group holding a `CutPlane` and an `Isosurface` per level): each with its
+/// visibility, the plane's point and normal, and every level and colour.
+fn scalar_field_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(field) = tree.item::<ScalarField3D>(id) else {
+        return;
+    };
+    let cut = field.cut_plane();
+    let mut cut_visible = cut.is_visible();
+    let (p, n) = (cut.plane().point(), cut.plane().normal());
+    let (mut point, mut normal) = ([p.x, p.y, p.z], [n.x, n.y, n.z]);
+    let mut isos: Vec<(bool, f32, egui::Color32)> = field
+        .isosurfaces()
+        .iter()
+        .map(|i| (i.is_visible(), i.level(), i.color()))
+        .collect();
+    let before = isos.clone();
+    let (point_before, normal_before) = (point, normal);
+    let cut_visible_before = cut_visible;
+
+    ui.collapsing("Cut plane", |ui| {
+        ui.checkbox(&mut cut_visible, "Cut plane visible");
+        vec3_row(ui, "Cut point", &mut point);
+        vec3_row(ui, "Cut normal", &mut normal);
+    });
+    ui.collapsing("Isosurfaces", |ui| {
+        for (i, (visible, level, color)) in isos.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.checkbox(visible, format!("Isosurface {}", i + 1));
+                ui.add(DragValue::new(level).speed(0.01));
+                ui.color_edit_button_srgba(color);
+            });
+        }
+    });
+
+    let field = tree.item_mut::<ScalarField3D>(id).expect("scalar field");
+    if cut_visible != cut_visible_before {
+        field.cut_plane_mut().set_visible(cut_visible);
+    }
+    if point != point_before {
+        field
+            .cut_plane_mut()
+            .set_point(Vec3::new(point[0], point[1], point[2]));
+    }
+    if normal != normal_before {
+        field
+            .cut_plane_mut()
+            .set_normal(Vec3::new(normal[0], normal[1], normal[2]));
+    }
+    for (i, (new, old)) in isos.iter().zip(&before).enumerate() {
+        if new != old
+            && let Some(iso) = field.isosurface_mut(i)
+        {
+            iso.set_visible(new.0);
+            iso.set_level(new.1);
+            iso.set_color(new.2);
+        }
+    }
+}
+
 /// silx `PlaneRow._PLANES`: the named axis-aligned planes ("-" is any other).
 const PLANE_NAMES: [&str; 4] = ["Plane 0", "Plane 1", "Plane 2", "-"];
 const PLANE_NORMALS: [(&str, [f32; 3]); 3] = [
@@ -220,4 +398,47 @@ fn plane_name(normal: &Vec3) -> &'static str {
 /// silx `PlaneEquationRow.data`: `{a:g}x {b:+g}y {c:+g}z {d:+g} = 0`.
 fn equation_text(p: &[f32; 4]) -> String {
     format!("{}x {:+}y {:+}z {:+} = 0", p[0], p[1], p[2], p[3])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_properties_buttons_apply_the_chosen_values_to_the_group() {
+        use crate::render::scene3d_items::Scatter3D;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut t = SceneTree::new();
+        let a = t.add_to_root(Scatter3D::new().with_data(&[0.0], &[0.0], &[0.0], &[0.0]));
+        let tree = Rc::new(RefCell::new(t));
+        let state = Rc::new(RefCell::new(GroupPropertiesState {
+            marker: PointMarker::Diamond,
+            marker_size: 9,
+            ..Default::default()
+        }));
+        let (t2, s2) = (tree.clone(), state.clone());
+        let mut h = Harness::builder().build_ui(move |ui| {
+            let root = t2.borrow().root();
+            scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut s2.borrow_mut());
+        });
+        h.run();
+        h.get_by_label("Set marker").click();
+        h.get_by_label("Set marker size").click();
+        h.run();
+        let tree = tree.borrow();
+        let s = tree.item::<Scatter3D>(a).unwrap();
+        assert_eq!((s.marker(), s.size()), (PointMarker::Diamond, 9.0));
+    }
+
+    #[test]
+    fn a_zero_scale_component_is_rejected() {
+        let mut t = Item3DTransform::default();
+        assert!(!apply_scale(&mut t, [2.0, 0.0, 3.0]));
+        assert_eq!(t.scale(), Vec3::new(1.0, 1.0, 1.0));
+        assert!(apply_scale(&mut t, [2.0, 4.0, 3.0]));
+        assert_eq!(t.scale(), Vec3::new(2.0, 4.0, 3.0));
+    }
 }

@@ -68,6 +68,7 @@ fn linear_fog_fades_far_geometry_toward_background() {
         fog: Some(Scene3dFog::linear(&cam, bounds, Color32::BLACK)),
         shininess: 0.0,
         lighting: true,
+        ..Scene3dShading::default()
     };
     let fogged =
         snapshot_scene3d_with(&rs, 7, &cam, Color32::BLACK, SIZE, shading, None).expect("snapshot");
@@ -111,6 +112,7 @@ fn specular_term_activates_with_shininess() {
         fog: None,
         shininess: 32.0,
         lighting: true,
+        ..Scene3dShading::default()
     };
     let shiny =
         snapshot_scene3d_with(&rs, 8, &cam, Color32::BLACK, SIZE, shading, None).expect("snapshot");
@@ -142,6 +144,7 @@ fn light_off_draws_meshes_unlit() {
             fog: None,
             shininess: 0.0,
             lighting,
+            ..Scene3dShading::default()
         };
         let img = snapshot_scene3d_with(&rs, 9, &cam, Color32::BLACK, SIZE, shading, None)
             .expect("snapshot");
@@ -152,5 +155,41 @@ fn light_off_draws_meshes_unlit() {
     assert!(
         u32::from(lit) * 4 < u32::from(unlit) * 3,
         "lit away-facing mesh is dark: {lit} vs {unlit}"
+    );
+}
+
+#[test]
+fn light_direction_sets_the_lambert_term() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    install_scene3d(&rs);
+
+    // A grey mesh facing the camera: the default headlight direction (0,0,-1)
+    // lights it fully; a light shining from behind it leaves only the ambient.
+    let mut g = Scene3dGeometry::new();
+    g.add_mesh_triangle(
+        [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.5, 0.0]],
+        Color32::from_rgb(200, 200, 200),
+        [[0.0, 0.0, 1.0]; 3],
+    );
+    set_scene3d(&rs, 12, &g);
+    let cam = camera();
+    let centre = |light_direction| {
+        let shading = Scene3dShading {
+            light_direction,
+            ..Scene3dShading::default()
+        };
+        let img = snapshot_scene3d_with(&rs, 12, &cam, Color32::BLACK, SIZE, shading, None)
+            .expect("snapshot");
+        centre_pixel(&img).0
+    };
+    let front = centre([0.0, 0.0, -1.0]);
+    let behind = centre([0.0, 0.0, 1.0]);
+    assert!(
+        front > 180,
+        "front-lit centre should be near 200, got {front}"
+    );
+    assert!(
+        (100..130).contains(&behind),
+        "back-lit centre keeps only the 0.3 ambient in linear light (~116), got {behind}"
     );
 }

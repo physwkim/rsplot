@@ -27,9 +27,35 @@ use crate::core::scene3d::interaction::unproject_window;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::picking_segment;
 use crate::render::gpu_scene3d::{ImageInterpolation, Scene3dId};
-use crate::render::scene3d_items::ScalarField3D;
+use crate::render::scene3d_items::{ScalarField3D, SelectedRegion};
 use crate::render::scene3d_tree::ItemId;
 use crate::widget::scene_widget::{SceneInteractiveMode, ScenePickKind, SceneWidget};
+
+/// The data sliced by the cut plane (silx `_CutPlaneImage`,
+/// `ScalarFieldView.py:711-840`): an un-interpolated slice with the plane
+/// normal towards the point of view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutPlaneImage {
+    /// Whether a slice is defined: data present, plane normal along an axis
+    /// and plane inside the data.
+    pub is_valid: bool,
+    /// Row-major slice, `rows * columns` samples.
+    pub data: Vec<f32>,
+    /// `(rows, columns)` of `data`.
+    pub shape: (usize, usize),
+    /// Array index of the slice along the normal axis.
+    pub index: usize,
+    pub x_label: String,
+    pub y_label: String,
+    pub normal_label: String,
+    /// `(sx, sy)` of the image axes; NaN when a transform matrix is set.
+    pub scale: (f32, f32),
+    /// `(ox, oy)` of the image axes; NaN when a transform matrix is set.
+    pub translation: (f32, f32),
+    /// Position along the normal axis in data coordinates; NaN when a
+    /// transform matrix is set.
+    pub position: f32,
+}
 
 /// The result of picking a [`ScalarFieldView`] at a screen position: the nearest
 /// hit's world-space position and the field value sampled there (`None` when the
@@ -145,6 +171,8 @@ impl ScalarFieldView {
         self.scene.set_text_color(&rs, self.foreground);
         self.scene.set_foreground_color(&rs, box_color);
         self.field_mut().cut_plane_mut().set_stroke_color(stroke);
+        let foreground = self.foreground;
+        self.field_mut().set_selection_color(foreground);
     }
 
     /// Set the interactive mode (see [`SceneWidget::set_interactive_mode`]) and
@@ -152,6 +180,16 @@ impl ScalarFieldView {
     pub fn set_interactive_mode(&mut self, mode: SceneInteractiveMode) {
         self.scene.set_interactive_mode(mode);
         self.update_colors();
+    }
+
+    /// The foreground colour (silx `getForegroundColor`).
+    pub fn foreground_color(&self) -> Color32 {
+        self.foreground
+    }
+
+    /// The highlight colour (silx `getHighlightColor`).
+    pub fn highlight_color(&self) -> Color32 {
+        self.highlight
     }
 
     /// Set the foreground colour (silx `setForegroundColor`).
@@ -188,6 +226,7 @@ impl ScalarFieldView {
             return false;
         }
         self.had_data = true;
+        self.field_mut().keep_cut_plane_in_bbox();
         if let Some(bounds) = self.field().bounds() {
             if first {
                 self.scene.set_bounds(render_state, bounds);
@@ -196,6 +235,216 @@ impl ScalarFieldView {
             }
         }
         true
+    }
+
+    /// Remove the data (silx `setData(None)`): the field empties, the scene
+    /// returns to its default unit bounds with the viewpoint reset, and the
+    /// next [`set_data`](Self::set_data) frames the camera again.
+    pub fn clear_data(&mut self, render_state: &RenderState) {
+        self.field_mut().clear_data();
+        self.had_data = false;
+        self.scene
+            .set_bounds(render_state, (Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0)));
+    }
+
+    /// Show or hide the axes labels, grid and bounding box (silx
+    /// `setBoundingBoxVisible`). The cut-plane stroke is a child of the same
+    /// node in silx, so it goes with them.
+    pub fn set_bounding_box_visible(&mut self, render_state: &RenderState, visible: bool) {
+        self.scene.set_box_visible(render_state, visible);
+        self.field_mut().cut_plane_mut().set_stroke_visible(visible);
+    }
+
+    /// The render state the view was built with.
+    pub(crate) fn render_state(&self) -> RenderState {
+        self.render_state.clone()
+    }
+
+    /// Whether the bounding box is shown (silx `isBoundingBoxVisible`).
+    pub fn is_bounding_box_visible(&self) -> bool {
+        self.scene.box_visible()
+    }
+
+    /// Select a box of the data by array-index ranges (silx
+    /// `setSelectedRegion`); see [`ScalarField3D::set_selected_region`].
+    pub fn set_selected_region(
+        &mut self,
+        z: Option<(i64, i64)>,
+        y: Option<(i64, i64)>,
+        x: Option<(i64, i64)>,
+    ) -> bool {
+        self.field_mut().set_selected_region(z, y, x)
+    }
+
+    /// The selected region, if any (silx `getSelectedRegion`).
+    pub fn selected_region(&self) -> Option<SelectedRegion> {
+        self.field().selected_region()
+    }
+
+    /// The data slice under the cut plane (silx `CutPlane.getImageData`).
+    pub fn cut_plane_image(&self) -> CutPlaneImage {
+        let mut image = CutPlaneImage {
+            is_valid: false,
+            data: Vec::new(),
+            shape: (0, 0),
+            index: 0,
+            x_label: String::new(),
+            y_label: String::new(),
+            normal_label: String::new(),
+            scale: (f32::NAN, f32::NAN),
+            translation: (f32::NAN, f32::NAN),
+            position: f32::NAN,
+        };
+        let field = self.field();
+        if field.is_empty() {
+            return image;
+        }
+        let (depth, height, width) = field.dimensions();
+        let data = field.data();
+        let plane = field.cut_plane().plane();
+        let (normal, point) = (plane.normal(), plane.point());
+        let along = |axis: Vec3| {
+            let c = normal.cross(axis);
+            c.length() < 0.0017
+        };
+        // (axis of the normal, image x axis, image y axis) as 0=x, 1=y, 2=z.
+        let (n_axis, x_axis, y_axis) = if along(Vec3::new(1.0, 0.0, 0.0)) {
+            (0, 1, 2)
+        } else if along(Vec3::new(0.0, 1.0, 0.0)) {
+            (1, 2, 0)
+        } else if along(Vec3::new(0.0, 0.0, 1.0)) {
+            (2, 0, 1)
+        } else {
+            return image;
+        };
+        let extent = [width, height, depth];
+        let p = point.to_array()[n_axis];
+        if !(0.0..=extent[n_axis] as f32).contains(&p) {
+            return image;
+        }
+        let index = (p as usize).min(extent[n_axis] - 1);
+        let at = |x: usize, y: usize, z: usize| data[(z * height + y) * width + x];
+        let (rows, cols) = (extent[y_axis], extent[x_axis]);
+        let mut slice = Vec::with_capacity(rows * cols);
+        for r in 0..rows {
+            for c in 0..cols {
+                let mut xyz = [0usize; 3];
+                xyz[n_axis] = index;
+                xyz[x_axis] = c;
+                xyz[y_axis] = r;
+                slice.push(at(xyz[0], xyz[1], xyz[2]));
+            }
+        }
+        image.is_valid = true;
+        image.data = slice;
+        image.shape = (rows, cols);
+        image.index = index;
+        // Extra information only without a transform matrix (it would be
+        // meaningless otherwise).
+        if self.transform_matrix() == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+            let (lx, ly, lz) = self.scene.axes_labels();
+            let labels = [lx, ly, lz];
+            image.x_label = labels[x_axis].to_owned();
+            image.y_label = labels[y_axis].to_owned();
+            image.normal_label = labels[n_axis].to_owned();
+            let scale = self.scale().to_array();
+            let translation = self.translation().to_array();
+            image.scale = (scale[x_axis], scale[y_axis]);
+            image.translation = (translation[x_axis], translation[y_axis]);
+            image.position = index as f32 * scale[n_axis] + translation[n_axis];
+        }
+        image
+    }
+
+    /// Save the view state (silx `saveConfig`, `ScalarFieldView.py:930-969`):
+    /// the iso-surfaces' colour, level and visibility, and the background,
+    /// foreground and highlight colours, in silx's `QDataStream` layout
+    /// (big-endian, NUL-terminated length-prefixed tags), so Qt-saved files
+    /// load here and the reverse. Auto-level functions are not saved.
+    pub fn save_config(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        write_tag(out, "<ScalarFieldView>")?;
+        let isos = self.field().isosurfaces();
+        if !isos.is_empty() {
+            write_tag(out, &format!("<IsoSurfaces nIso={}>", isos.len()))?;
+            for iso in isos {
+                write_color(out, iso.color())?;
+                out.write_all(&f64::from(iso.level()).to_be_bytes())?;
+                out.write_all(&[u8::from(iso.is_visible())])?;
+            }
+            write_tag(out, "</IsoSurfaces>")?;
+        }
+        write_tag(out, "<Style>")?;
+        write_color(out, self.scene.background())?;
+        write_color(out, self.foreground)?;
+        write_color(out, self.highlight)?;
+        write_tag(out, "</Style>")?;
+        write_tag(out, "</ScalarFieldView>")
+    }
+
+    /// Load a state written by [`save_config`](Self::save_config) (silx
+    /// `loadConfig`, `ScalarFieldView.py:971-1062`). A malformed stream is an
+    /// `InvalidData` error; entries applied before the error stay applied,
+    /// as in silx.
+    pub fn load_config(&mut self, input: &mut impl std::io::Read) -> std::io::Result<()> {
+        let bad = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+        if read_tag(input)? != "<ScalarFieldView>" {
+            return Err(bad("Unknown data.".into()));
+        }
+        let mut stack: Vec<String> = Vec::new();
+        let mut item = "ScalarFieldView".to_owned();
+        loop {
+            let tag = read_tag(input)?;
+            if let Some(close) = tag.strip_prefix("</").and_then(|t| t.strip_suffix('>')) {
+                if close != item {
+                    return Err(bad(format!(
+                        "Unexpected closing tag {close} (expected {item})"
+                    )));
+                }
+                match stack.pop() {
+                    Some(parent) if item != "ScalarFieldView" => item = parent,
+                    _ => break,
+                }
+                continue;
+            }
+            let inner = tag
+                .strip_prefix('<')
+                .and_then(|t| t.strip_suffix('>'))
+                .ok_or_else(|| bad("Unknown data.".into()))?;
+            let (name, args) = inner.split_once(' ').unwrap_or((inner, ""));
+            stack.push(std::mem::replace(&mut item, name.to_owned()));
+            match name {
+                "IsoSurfaces" => {
+                    let n: usize = args
+                        .trim()
+                        .strip_prefix("nIso=")
+                        .and_then(|n| n.parse().ok())
+                        .ok_or_else(|| bad(format!("Failed to parse args \"{args}\".")))?;
+                    if n > 0 {
+                        self.field_mut().clear_isosurfaces();
+                        for _ in 0..n {
+                            let color = read_color(input)?;
+                            let level = read_f64(input)? as f32;
+                            let mut visible = [0u8; 1];
+                            input.read_exact(&mut visible)?;
+                            let i = self.add_isosurface(level, color);
+                            if let Some(iso) = self.field_mut().isosurface_mut(i) {
+                                iso.set_visible(visible[0] != 0);
+                            }
+                        }
+                    }
+                }
+                "Style" => {
+                    let background = read_color(input)?;
+                    let foreground = read_color(input)?;
+                    let highlight = read_color(input)?;
+                    self.scene.set_background(background);
+                    self.set_foreground_color(foreground);
+                    self.set_highlight_color(highlight);
+                }
+                other => return Err(bad(format!("Unknown entry tag {other}."))),
+            }
+        }
+        Ok(())
     }
 
     /// Read-only access to the underlying field.
@@ -274,10 +523,41 @@ impl ScalarFieldView {
         self.field().transform().translation()
     }
 
+    /// Set the scale applied to the whole scene including the axes (silx
+    /// `ScalarFieldView.setOuterScale`, `ScalarFieldView.py:1215-1225`),
+    /// useful when axis lengths in data space differ a lot. Always followed
+    /// by `centerScene`, as in silx.
+    pub fn set_outer_scale(&mut self, render_state: &RenderState, sx: f32, sy: f32, sz: f32) {
+        self.field_mut().transform_mut().set_outer_scale(sx, sy, sz);
+        self.transform_changed(render_state);
+    }
+
+    /// The scale set by [`set_outer_scale`](Self::set_outer_scale).
+    pub fn outer_scale(&self) -> Vec3 {
+        self.field().transform().outer_scale()
+    }
+
+    /// Set the 3×3 matrix applied to the data (silx
+    /// `ScalarFieldView.setTransformMatrix`, `ScalarFieldView.py:1268-1279`).
+    /// A no-op when unchanged.
+    pub fn set_transform_matrix(&mut self, render_state: &RenderState, matrix: [[f32; 3]; 3]) {
+        if self.transform_matrix() == matrix {
+            return;
+        }
+        self.field_mut().transform_mut().set_matrix(Some(matrix));
+        self.transform_changed(render_state);
+    }
+
+    /// The matrix set by [`set_transform_matrix`](Self::set_transform_matrix).
+    pub fn transform_matrix(&self) -> [[f32; 3]; 3] {
+        self.field().transform().matrix()
+    }
+
     /// Shared tail of the transform setters: the scene bounds follow the
     /// transformed volume box with the viewpoint reset (silx `centerScene`),
     /// and the geometry is re-baked through the new transform.
     fn transform_changed(&mut self, render_state: &RenderState) {
+        self.field_mut().keep_cut_plane_in_bbox();
         if let Some(bounds) = self.field().bounds() {
             self.scene.set_bounds(render_state, bounds);
         }
@@ -425,5 +705,278 @@ impl ScalarFieldView {
         }
         self.field_mut().cut_plane_mut().set_point(point);
         true
+    }
+}
+
+/// `QDataStream::writeString`: big-endian `u32` length counting the NUL, the
+/// bytes, then the NUL.
+fn write_tag(out: &mut impl std::io::Write, tag: &str) -> std::io::Result<()> {
+    out.write_all(&(tag.len() as u32 + 1).to_be_bytes())?;
+    out.write_all(tag.as_bytes())?;
+    out.write_all(&[0])
+}
+
+fn read_tag(input: &mut impl std::io::Read) -> std::io::Result<String> {
+    let mut len = [0u8; 4];
+    input.read_exact(&mut len)?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len == 0 || len > 4096 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "bad tag length",
+        ));
+    }
+    let mut bytes = vec![0u8; len];
+    input.read_exact(&mut bytes)?;
+    bytes.pop(); // the NUL
+    String::from_utf8(bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+}
+
+fn read_f64(input: &mut impl std::io::Read) -> std::io::Result<f64> {
+    let mut b = [0u8; 8];
+    input.read_exact(&mut b)?;
+    Ok(f64::from_be_bytes(b))
+}
+
+/// `QColor` in a `QDataStream`: spec byte `1` (Rgb), then alpha, red, green,
+/// blue and a pad as big-endian `u16`, each 8-bit channel replicated (`*257`).
+fn write_color(out: &mut impl std::io::Write, color: Color32) -> std::io::Result<()> {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    out.write_all(&[1])?;
+    for v in [a, r, g, b, 0] {
+        out.write_all(&(u16::from(v) * 257).to_be_bytes())?;
+    }
+    Ok(())
+}
+
+fn read_color(input: &mut impl std::io::Read) -> std::io::Result<Color32> {
+    let mut spec = [0u8; 1];
+    input.read_exact(&mut spec)?;
+    if spec[0] != 1 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "only RGB colours are supported",
+        ));
+    }
+    let mut ch = [0u8; 10];
+    input.read_exact(&mut ch)?;
+    let c = |i: usize| (u16::from_be_bytes([ch[2 * i], ch[2 * i + 1]]) / 257) as u8;
+    Ok(Color32::from_rgba_unmultiplied(c(1), c(2), c(3), c(0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_wgpu::RendererOptions;
+
+    fn view_with_ramp(id: Scene3dId) -> (RenderState, ScalarFieldView) {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            RendererOptions::default(),
+        );
+        let mut view = ScalarFieldView::new(&rs, id);
+        let data: Vec<f32> = (0..5 * 5 * 5).map(|i| i as f32).collect();
+        assert!(view.set_data(&rs, &data, 5, 5, 5));
+        (rs, view)
+    }
+
+    #[test]
+    fn outer_scale_scales_the_scene_bounds_and_reframes() {
+        let (rs, mut view) = view_with_ramp(80);
+        assert_eq!(view.outer_scale(), Vec3::new(1.0, 1.0, 1.0));
+        view.set_outer_scale(&rs, 2.0, 1.0, 0.5);
+        assert_eq!(view.outer_scale(), Vec3::new(2.0, 1.0, 0.5));
+        let (lo, hi) = view.field().bounds().expect("bounds");
+        assert_eq!((lo, hi), (Vec3::ZERO, Vec3::new(10.0, 5.0, 2.5)));
+    }
+
+    #[test]
+    fn transform_matrix_maps_the_data_box_and_is_a_noop_when_unchanged() {
+        let (rs, mut view) = view_with_ramp(81);
+        // Shear x by z: the box's x extent grows from 5 to 10.
+        let m = [[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        view.set_transform_matrix(&rs, m);
+        assert_eq!(view.transform_matrix(), m);
+        let (lo, hi) = view.field().bounds().expect("bounds");
+        assert_eq!((lo, hi), (Vec3::ZERO, Vec3::new(10.0, 5.0, 5.0)));
+    }
+
+    #[test]
+    fn plane_point_is_clipped_into_the_bounding_box_when_the_data_shrinks() {
+        let (rs, mut view) = view_with_ramp(82);
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(4.5, 4.5, 4.5));
+        let small = vec![0.0f32; 27];
+        assert!(view.set_data(&rs, &small, 3, 3, 3));
+        // silx CutPlane._keepPlaneInBBox clips the point to the data bounds.
+        assert_eq!(
+            view.field().cut_plane().plane().point(),
+            Vec3::new(3.0, 3.0, 3.0)
+        );
+    }
+
+    #[test]
+    fn plane_point_is_clipped_into_the_bounding_box_when_the_transform_changes() {
+        let (rs, mut view) = view_with_ramp(83);
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(2.5, 2.5, 2.5));
+        // Move the point outside the box on purpose, then a transform change
+        // must pull it back (silx `_sfViewTransformChanged`).
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(9.0, 2.5, 2.5));
+        view.set_scale(&rs, 2.0, 1.0, 1.0);
+        assert_eq!(
+            view.field().cut_plane().plane().point(),
+            Vec3::new(5.0, 2.5, 2.5)
+        );
+    }
+
+    #[test]
+    fn clear_data_empties_the_field_and_the_next_set_data_reframes() {
+        let (rs, mut view) = view_with_ramp(84);
+        view.clear_data(&rs);
+        assert!(view.field().is_empty());
+        assert_eq!(view.field().data_range(), None);
+        assert_eq!(view.field().bounds(), None);
+        assert_eq!(view.scene().center(), Vec3::new(0.5, 0.5, 0.5));
+        // `centerScene` runs again on the first data after a clear.
+        let data = vec![1.0f32; 4 * 4 * 4];
+        assert!(view.set_data(&rs, &data, 4, 4, 4));
+        assert_eq!(view.scene().center(), Vec3::new(2.0, 2.0, 2.0));
+    }
+
+    #[test]
+    fn bounding_box_visibility_hides_the_box_and_the_plane_stroke() {
+        let (rs, mut view) = view_with_ramp(85);
+        assert!(view.is_bounding_box_visible());
+        view.set_bounding_box_visible(&rs, false);
+        assert!(!view.is_bounding_box_visible());
+        assert!(!view.field().cut_plane().is_stroke_visible());
+        view.set_bounding_box_visible(&rs, true);
+        assert!(view.field().cut_plane().is_stroke_visible());
+    }
+
+    #[test]
+    fn selected_region_data_range_follows_scale_and_translation_not_outer_scale() {
+        let (rs, mut view) = view_with_ramp(86);
+        view.set_scale(&rs, 2.0, 1.0, 1.0);
+        view.set_translation(&rs, 1.0, 0.0, 0.0);
+        view.set_outer_scale(&rs, 3.0, 3.0, 3.0);
+        assert!(view.set_selected_region(Some((1, 3)), Some((0, 5)), Some((1, 2))));
+        let r = view.selected_region().expect("region");
+        assert_eq!(r.array_range, [[1, 3], [0, 5], [1, 2]]);
+        assert_eq!(r.data_range, [[3.0, 5.0], [0.0, 5.0], [1.0, 3.0]]);
+        assert_eq!(r.scale, Vec3::new(2.0, 1.0, 1.0));
+        assert_eq!(r.translation, Vec3::new(1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn cut_plane_image_slices_by_normal_axis_like_silx() {
+        let (rs, mut view) = view_with_ramp(87);
+        view.set_axes_labels(Some("X"), Some("Y"), Some("Z"));
+        view.set_scale(&rs, 2.0, 3.0, 4.0);
+        view.set_translation(&rs, 10.0, 20.0, 30.0);
+        // data[z][y][x] = z*25 + y*5 + x.
+        view.field_mut()
+            .cut_plane_mut()
+            .set_normal(Vec3::new(0.0, 0.0, 1.0));
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(2.5, 2.5, 3.5));
+        let img = view.cut_plane_image();
+        assert!(img.is_valid);
+        assert_eq!((img.index, img.shape), (3, (5, 5)));
+        assert_eq!(img.data[0], 75.0);
+        assert_eq!(img.data[7], 75.0 + 5.0 + 2.0);
+        assert_eq!(
+            (
+                img.x_label.as_str(),
+                img.y_label.as_str(),
+                img.normal_label.as_str()
+            ),
+            ("X", "Y", "Z")
+        );
+        assert_eq!(img.scale, (2.0, 3.0));
+        assert_eq!(img.translation, (10.0, 20.0));
+        assert_eq!(img.position, 3.0 * 4.0 + 30.0);
+
+        // Normal along y: transposed slice, image axes (z, x) = rows x, cols z.
+        view.field_mut()
+            .cut_plane_mut()
+            .set_normal(Vec3::new(0.0, 1.0, 0.0));
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(2.5, 1.5, 2.5));
+        let img = view.cut_plane_image();
+        assert_eq!((img.index, img.shape), (1, (5, 5)));
+        // image[row=x][col=z] = z*25 + 1*5 + x
+        assert_eq!(img.data[2 * 5 + 3], 3.0 * 25.0 + 5.0 + 2.0);
+        assert_eq!(img.x_label, "Z");
+
+        // Plane outside the data, or an oblique normal: invalid.
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(2.5, 9.0, 2.5));
+        assert!(!view.cut_plane_image().is_valid);
+        view.field_mut()
+            .cut_plane_mut()
+            .set_normal(Vec3::new(1.0, 1.0, 0.0));
+        assert!(!view.cut_plane_image().is_valid);
+    }
+
+    #[test]
+    fn config_round_trips_and_uses_the_qdatastream_layout() {
+        let (_rs, mut view) = view_with_ramp(88);
+        view.add_isosurface(12.5, Color32::from_rgb(1, 2, 3));
+        let i = view.add_isosurface(40.0, Color32::from_rgba_unmultiplied(9, 8, 7, 100));
+        view.field_mut()
+            .isosurface_mut(i)
+            .unwrap()
+            .set_visible(false);
+        view.scene_mut()
+            .set_background(Color32::from_rgb(10, 20, 30));
+        view.set_foreground_color(Color32::from_rgb(40, 50, 60));
+        view.set_highlight_color(Color32::from_rgb(70, 80, 90));
+        let mut bytes = Vec::new();
+        view.save_config(&mut bytes).unwrap();
+        // First tag: u32 length 18 (with NUL) + "<ScalarFieldView>" + NUL.
+        assert_eq!(&bytes[..4], &18u32.to_be_bytes());
+        assert_eq!(&bytes[4..21], b"<ScalarFieldView>");
+        assert_eq!(bytes[21], 0);
+
+        let (_rs2, mut other) = view_with_ramp(89);
+        other.add_isosurface(1.0, Color32::WHITE);
+        other.load_config(&mut bytes.as_slice()).unwrap();
+        let isos = other.field().isosurfaces();
+        assert_eq!(isos.len(), 2);
+        assert_eq!(
+            (isos[0].level(), isos[0].color()),
+            (12.5, Color32::from_rgb(1, 2, 3))
+        );
+        assert_eq!(isos[1].level(), 40.0);
+        assert!(!isos[1].is_visible());
+        assert_eq!(
+            isos[1].color(),
+            Color32::from_rgba_unmultiplied(9, 8, 7, 100)
+        );
+        assert_eq!(other.scene().background(), Color32::from_rgb(10, 20, 30));
+        assert_eq!(other.foreground, Color32::from_rgb(40, 50, 60));
+        assert_eq!(other.highlight, Color32::from_rgb(70, 80, 90));
+    }
+
+    #[test]
+    fn load_config_rejects_unknown_data_and_unknown_tags() {
+        let (_rs, mut view) = view_with_ramp(90);
+        let mut bad = Vec::new();
+        write_tag(&mut bad, "<Other>").unwrap();
+        assert!(view.load_config(&mut bad.as_slice()).is_err());
+        let mut unknown = Vec::new();
+        write_tag(&mut unknown, "<ScalarFieldView>").unwrap();
+        write_tag(&mut unknown, "<Nope>").unwrap();
+        assert!(view.load_config(&mut unknown.as_slice()).is_err());
     }
 }

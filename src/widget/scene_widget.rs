@@ -24,11 +24,11 @@
 use egui::{Align2, Color32, FontId, PointerButton, Pos2, Response, Sense, Ui};
 use egui_wgpu::RenderState;
 
-use crate::core::scene3d::axes::{dash_segments, labelled_axes_chrome};
+use crate::core::scene3d::axes::labelled_axes_chrome;
 use crate::core::scene3d::camera::{
     Camera, CameraDirection, CameraFace, CameraMove, Orthographic, Perspective, Projection,
 };
-use crate::core::scene3d::interaction::{OrbitDrag, PanDrag, window_to_ndc};
+use crate::core::scene3d::interaction::{OrbitDrag, PanDrag, unproject_window, window_to_ndc};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::{picking_segment_in, segment_triangles_intersection};
 use crate::core::scene3d::plane::segment_plane_intersect;
@@ -36,6 +36,9 @@ pub use crate::render::gpu_scene3d::PICK_POINT_MIN_PX;
 use crate::render::gpu_scene3d::{
     OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId, Scene3dShading,
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
+};
+use crate::render::scene3d_items::{
+    ClipPlane, ComplexField3D, ImageData3D, ImageRgba3D, ScalarField3D, Scatter2D, Scatter3D,
 };
 use crate::render::scene3d_tree::{DEFAULT_FOREGROUND, ItemId, SceneItem, SceneTree, TreeHit};
 
@@ -64,6 +67,19 @@ pub enum FogMode {
     None,
     /// Linear fog over the scene's camera-space depth extent.
     Linear,
+}
+
+/// silx `_DirectionalLightProxy._updateLight`: the direction the light travels
+/// for an azimuth/altitude pair in degrees; `(0, 0)` is the `(0, 0, -1)`
+/// headlight.
+fn light_direction(azimuth_deg: f32, altitude_deg: f32) -> [f32; 3] {
+    let azimuth = azimuth_deg.to_radians();
+    let delta = std::f32::consts::FRAC_PI_2 - altitude_deg.to_radians();
+    [
+        -delta.sin() * azimuth.sin(),
+        -delta.cos(),
+        -delta.sin() * azimuth.cos(),
+    ]
 }
 
 /// The viewport lighting, silx `Plot3DWidget.setLightMode`.
@@ -147,6 +163,15 @@ impl SceneInteractiveMode {
         }
     }
 
+    /// Whether a left click reports the scene position (silx's `selectCB` is
+    /// wired on the rotate and pan camera controls only).
+    fn selects_on_click(self) -> bool {
+        matches!(
+            self,
+            SceneInteractiveMode::Rotate | SceneInteractiveMode::Pan
+        )
+    }
+
     /// Whether the wheel zooms in this mode (every mode but `Disabled`).
     fn wheel_zooms(self) -> bool {
         !matches!(self, SceneInteractiveMode::Disabled)
@@ -218,6 +243,9 @@ pub struct SceneWidget {
     /// Phong shininess of the viewport light (silx `viewport.light.shininess`);
     /// 0 (no specular) for plain scenes, 32 in [`crate::ScalarFieldView`].
     light_shininess: f32,
+    /// Light direction angles in degrees (silx `_DirectionalLightProxy`).
+    light_azimuth: f32,
+    light_altitude: f32,
     light_mode: LightMode,
     /// Whether the corner orientation indicator (disc + RGB axes) is drawn;
     /// on by default, as silx (`Plot3DWidget.py:165`).
@@ -234,6 +262,9 @@ pub struct SceneWidget {
     /// Current camera interaction mode (silx `Plot3DWidget.setInteractiveMode`);
     /// `Rotate` by default, matching silx's default `RotateCameraControl`.
     interaction_mode: SceneInteractiveMode,
+    /// silx `LabelledAxes.boxVisible`: the bounding box, grid ticks and axes
+    /// labels.
+    box_visible: bool,
     /// Whether the camera was reframed for a real viewport size yet (silx
     /// `resizeGL` runs `centerScene` on the first size, since the camera
     /// distance depends on the viewport aspect).
@@ -247,6 +278,13 @@ pub struct SceneWidget {
     /// In-progress pan-plane drag ([`SceneInteractiveMode::PanPlane`]).
     plane_pan: Option<PlanePanDrag>,
     plane_pan_available: bool,
+    /// The selected plane the mode last followed, and the plane point the
+    /// current tree plane drag started from.
+    followed_plane: Option<ItemId>,
+    tree_plane_origin: Option<Vec3>,
+    /// The left click released on the scene during the last [`Self::show`], in
+    /// widget-local logical points (silx `Plot3DWidget.sigSceneClicked`).
+    scene_click: Option<(f32, f32)>,
 }
 
 impl SceneWidget {
@@ -284,6 +322,8 @@ impl SceneWidget {
             background: DEFAULT_BACKGROUND,
             fog_mode: FogMode::None,
             light_shininess: 0.0,
+            light_azimuth: 0.0,
+            light_altitude: 0.0,
             light_mode: LightMode::default(),
             orientation_indicator: true,
             content: Scene3dGeometry::new(),
@@ -292,10 +332,14 @@ impl SceneWidget {
             render_state: render_state.clone(),
             interaction_mode: SceneInteractiveMode::default(),
             sized: false,
+            box_visible: true,
             orbit: None,
             pan: None,
             plane_pan: None,
             plane_pan_available: false,
+            followed_plane: None,
+            tree_plane_origin: None,
+            scene_click: None,
         };
         widget.upload(render_state);
         // Upload the orientation indicator's companion scene once: its
@@ -407,6 +451,19 @@ impl SceneWidget {
         self.light_shininess
     }
 
+    /// Set the light's azimuth (angle from the -z axis in the zx plane) and
+    /// altitude (angle above the horizontal plane), in degrees (silx
+    /// `_DirectionalLightProxy.setAzimuthAngle` / `setAltitudeAngle`).
+    pub fn set_light_angles(&mut self, azimuth: f32, altitude: f32) {
+        self.light_azimuth = azimuth;
+        self.light_altitude = altitude;
+    }
+
+    /// The light's `(azimuth, altitude)` in degrees.
+    pub fn light_angles(&self) -> (f32, f32) {
+        (self.light_azimuth, self.light_altitude)
+    }
+
     /// The per-frame shading options (fog + shininess) matching this widget's
     /// current state — the one owner used by both [`SceneWidget::show`] and
     /// [`SceneWidget::snapshot`], so the snapshot matches the screen.
@@ -416,6 +473,7 @@ impl SceneWidget {
                 .then(|| Scene3dFog::linear(&self.camera, self.bounds, self.background)),
             shininess: self.light_shininess,
             lighting: self.light_mode == LightMode::Directional,
+            light_direction: light_direction(self.light_azimuth, self.light_altitude),
         }
     }
 
@@ -494,6 +552,93 @@ impl SceneWidget {
     /// Add `item` to the root group (silx `SceneWidget.addItem`-style).
     pub fn add_item(&mut self, item: impl SceneItem) -> ItemId {
         self.tree.add_to_root(item)
+    }
+
+    /// Add `item` to the root group at `index`, or last when `None` (silx
+    /// `addItem(item, index)`).
+    pub fn add_item_at(&mut self, item: impl SceneItem, index: Option<usize>) -> ItemId {
+        match index {
+            Some(i) => {
+                let root = self.tree.root();
+                self.tree
+                    .insert_at(root, i, item)
+                    .expect("the root is a group")
+            }
+            None => self.tree.add_to_root(item),
+        }
+    }
+
+    /// Add a scalar volume, `(depth, height, width)` order, each at least 2
+    /// (silx `addVolume`); `None` when the shape does not match `data`.
+    pub fn add_volume(
+        &mut self,
+        data: &[f32],
+        dims: (usize, usize, usize),
+        index: Option<usize>,
+    ) -> Option<ItemId> {
+        let mut field = ScalarField3D::new();
+        field
+            .set_data(data, dims.0, dims.1, dims.2)
+            .then(|| self.add_item_at(field, index))
+    }
+
+    /// Add a complex volume (silx `addVolume` with complex data).
+    pub fn add_complex_volume(
+        &mut self,
+        re: &[f32],
+        im: &[f32],
+        dims: (usize, usize, usize),
+        index: Option<usize>,
+    ) -> Option<ItemId> {
+        let mut field = ComplexField3D::new();
+        field
+            .set_data(re, im, dims.0, dims.1, dims.2)
+            .then(|| self.add_item_at(field, index))
+    }
+
+    /// Add a 3D scatter (silx `add3DScatter`).
+    pub fn add_3d_scatter(
+        &mut self,
+        x: &[f32],
+        y: &[f32],
+        z: &[f32],
+        values: &[f64],
+        index: Option<usize>,
+    ) -> ItemId {
+        self.add_item_at(Scatter3D::new().with_data(x, y, z, values), index)
+    }
+
+    /// Add a 2D scatter (silx `add2DScatter`).
+    pub fn add_2d_scatter(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        values: &[f64],
+        index: Option<usize>,
+    ) -> ItemId {
+        self.add_item_at(Scatter2D::new().with_data(x, y, values), index)
+    }
+
+    /// Add a data image (silx `addImage` with a 2D array).
+    pub fn add_image(
+        &mut self,
+        data: &[f64],
+        width: usize,
+        height: usize,
+        index: Option<usize>,
+    ) -> ItemId {
+        self.add_item_at(ImageData3D::new().with_data(data, width, height), index)
+    }
+
+    /// Add an RGBA image (silx `addImage` with a 3D array).
+    pub fn add_image_rgba(
+        &mut self,
+        pixels: &[Color32],
+        width: usize,
+        height: usize,
+        index: Option<usize>,
+    ) -> ItemId {
+        self.add_item_at(ImageRgba3D::new().with_data(pixels, width, height), index)
     }
 
     /// Rebuild `content` from the tree and re-upload if the tree changed since
@@ -634,6 +779,73 @@ impl SceneWidget {
         }
     }
 
+    /// The tree's current item when it is a drawn [`ClipPlane`] (silx
+    /// `PlaneMixIn` selection): the plane "Pan plane" moves.
+    pub fn selected_plane(&self) -> Option<ItemId> {
+        let id = self.tree.selection().current()?;
+        (self.tree.is_drawn(id) && self.tree.item::<ClipPlane>(id).is_some()).then_some(id)
+    }
+
+    /// Follow the tree selection as silx `_handleSelectionChanged` and the
+    /// "Pan plane" action's `_selectionChanged`: selecting a plane enters
+    /// `PanPlane`; selecting anything else (or hiding the plane) leaves it.
+    fn follow_selected_plane(&mut self) {
+        let selected = self.selected_plane();
+        if selected == self.followed_plane {
+            return;
+        }
+        if selected.is_some() {
+            self.set_interactive_mode(SceneInteractiveMode::PanPlane);
+        } else if self.interaction_mode == SceneInteractiveMode::PanPlane
+            && !self.plane_pan_available
+        {
+            self.set_interactive_mode(SceneInteractiveMode::Rotate);
+        }
+        self.followed_plane = selected;
+    }
+
+    /// Move the selected [`ClipPlane`] to follow the pan-plane drag in
+    /// progress (silx `PlanePan.drag`): the cursor's displacement at the depth
+    /// picked on press, in the plane's holding frame, added to the point the
+    /// drag started from and clamped to the group's bounds. Call after
+    /// [`Self::show`]; `true` when the plane moved.
+    pub fn apply_selected_plane_pan(&mut self) -> bool {
+        let (Some(id), Some(drag)) = (self.selected_plane(), self.plane_pan) else {
+            self.tree_plane_origin = None;
+            return false;
+        };
+        let Some((frame, bounds)) = self.tree.holding_frame(id) else {
+            return false;
+        };
+        let Some(current) = self.tree.item::<ClipPlane>(id).map(|c| c.plane().point()) else {
+            return false;
+        };
+        let origin = *self.tree_plane_origin.get_or_insert(current);
+        let size = self.camera.size();
+        let at = |win| {
+            let p = unproject_window(&self.camera, win, size, drag.ndc_z)?;
+            Some(frame.inverse()?.transform_point(p, false))
+        };
+        let (Some(from), Some(to)) = (at(drag.begin), at(drag.current)) else {
+            return false;
+        };
+        let mut point = origin + (to - from);
+        if let Some((lo, hi)) = bounds {
+            point = Vec3::new(
+                point.x.clamp(lo.x, hi.x),
+                point.y.clamp(lo.y, hi.y),
+                point.z.clamp(lo.z, hi.z),
+            );
+        }
+        if point == current {
+            return false;
+        }
+        if let Some(c) = self.tree.item_mut::<ClipPlane>(id) {
+            c.set_point(point);
+        }
+        true
+    }
+
     /// The pan-plane drag in progress, if any; the plane's owner turns it into
     /// a plane move each frame.
     pub fn plane_pan(&self) -> Option<PlanePanDrag> {
@@ -662,29 +874,44 @@ impl SceneWidget {
     /// Build the combined geometry (chrome + content) and upload it for this
     /// scene id.
     fn upload(&self, render_state: &RenderState) {
+        set_scene3d(render_state, self.id, &self.build_geometry());
+    }
+
+    /// The chrome (unless hidden) followed by the data-item content.
+    fn build_geometry(&self) -> Scene3dGeometry {
         let mut geometry = Scene3dGeometry::new();
-        geometry.add_bounding_box_with_axes(self.bounds, self.box_color);
-        self.add_tick_lines(&mut geometry);
+        if self.box_visible {
+            geometry.add_bounding_box_with_axes(self.bounds, self.box_color);
+            self.add_tick_lines(&mut geometry);
+        }
         // Append every data-item channel beneath the chrome (points, meshes,
         // images, and textured meshes too — not only lines/triangles), so the
         // P1.x/P2.x items render through the widget.
         geometry.extend_from(&self.content);
-        set_scene3d(render_state, self.id, &geometry);
+        geometry
+    }
+
+    /// Show or hide the bounding box, grid and axes labels (silx
+    /// `LabelledAxes.boxVisible`).
+    pub fn set_box_visible(&mut self, render_state: &RenderState, visible: bool) {
+        if self.box_visible != visible {
+            self.box_visible = visible;
+            self.upload(render_state);
+        }
+    }
+
+    /// Whether the bounding box, grid and axes labels are shown.
+    pub fn box_visible(&self) -> bool {
+        self.box_visible
     }
 
     /// Dashed tick lines of the LabelledAxes chrome (silx
     /// `LabelledAxes._updateTicks`, `scene/axes.py:172-213`): per tick one
     /// segment across each of the two box planes containing its axis, drawn
-    /// in the text colour at 60 % alpha (`axes.py:110-118`). silx dashes
-    /// 5 px on / 10 px off in *screen* space via a fragment shader
-    /// (`axes.py:71-73`, `primitives.py:589-593`); here the dashes are
-    /// generated CPU-side in world units scaled to the bounds diagonal
-    /// (5/500 · diagonal on, 10/500 off — a ~500 px viewport shows roughly
-    /// the silx period), so the on-screen dash length varies with zoom
-    /// (documented deviation).
+    /// in the text colour at 60 % alpha (`axes.py:110-118`), dashed 5 px on /
+    /// 10 px off in screen space (`axes.py:71-73`).
     fn add_tick_lines(&self, geometry: &mut Scene3dGeometry) {
         let chrome = labelled_axes_chrome(self.bounds, ["", "", ""]);
-        let unit = (self.bounds.1 - self.bounds.0).length() / 500.0;
         let color = Color32::from_rgba_unmultiplied(
             self.text_color.r(),
             self.text_color.g(),
@@ -692,9 +919,7 @@ impl SceneWidget {
             (self.text_color.a() as f32 * 0.6).round() as u8,
         );
         for &(a, b) in &chrome.tick_segments {
-            for (s, e) in dash_segments(a, b, 5.0 * unit, 10.0 * unit) {
-                geometry.add_line(s.to_array(), e.to_array(), color);
-            }
+            geometry.add_dashed_line(a.to_array(), b.to_array(), color, 1.0, 5.0, 10.0);
         }
     }
 
@@ -742,10 +967,19 @@ impl SceneWidget {
         }
     }
 
+    /// The left click on the scene during the last [`Self::show`], as
+    /// `(x, y)` logical points from the widget's top-left corner (silx
+    /// `Plot3DWidget.sigSceneClicked`, emitted from the rotate and pan
+    /// controls' `selectCB` when a press is released without a drag).
+    pub fn scene_click(&self) -> Option<(f32, f32)> {
+        self.scene_click
+    }
+
     /// Lay out the scene over the available space, handle interaction, and paint.
     /// Returns the egui [`Response`] for the scene rect.
     pub fn show(&mut self, ui: &mut Ui) -> Response {
         self.sync_tree();
+        self.follow_selected_plane();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let size_px = (
@@ -781,6 +1015,16 @@ impl SceneWidget {
             }
         }
         let center = self.center();
+
+        self.scene_click = if self.interaction_mode.selects_on_click()
+            && response.clicked_by(PointerButton::Primary)
+        {
+            response
+                .interact_pointer_pos()
+                .map(|p| (p.x - rect.min.x, p.y - rect.min.y))
+        } else {
+            None
+        };
 
         // Pointer position in physical pixels relative to the scene rect's origin.
         let to_local = |p: Pos2| ((p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp);
@@ -902,7 +1146,9 @@ impl SceneWidget {
             self.shading(),
             self.orientation_indicator.then(|| self.overview_id()),
         );
-        self.draw_axes_labels(ui, rect);
+        if self.box_visible {
+            self.draw_axes_labels(ui, rect);
+        }
         response
     }
 
@@ -1289,6 +1535,197 @@ pub fn viewpoint_menu(ui: &mut Ui, scene: &mut SceneWidget) -> Option<CameraFace
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_adders_build_the_item_and_honour_the_index() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 96);
+        let vol = w
+            .add_volume(&[0.0; 8], (2, 2, 2), None)
+            .expect("2x2x2 volume");
+        assert!(
+            w.add_volume(&[0.0; 7], (2, 2, 2), None).is_none(),
+            "shape mismatch"
+        );
+        let cvol = w.add_complex_volume(&[0.0; 8], &[1.0; 8], (2, 2, 2), None);
+        let s3 = w.add_3d_scatter(&[0.0, 1.0], &[0.0; 2], &[0.0; 2], &[1.0, 2.0], None);
+        let s2 = w.add_2d_scatter(&[0.0, 1.0], &[0.0; 2], &[1.0, 2.0], None);
+        let img = w.add_image(&[1.0; 4], 2, 2, None);
+        let rgba = w.add_image_rgba(&[Color32::RED; 4], 2, 2, None);
+        let first = w.add_3d_scatter(&[5.0], &[5.0], &[5.0], &[1.0], Some(0));
+        let root = w.tree().root();
+        let expected = vec![first, vol, cvol.unwrap(), s3, s2, img, rgba];
+        assert_eq!(w.tree().children(root), expected);
+        assert_eq!(
+            w.tree().item::<Scatter3D>(s3).unwrap().x_data(),
+            &[0.0, 1.0]
+        );
+        assert_eq!(
+            w.tree().item::<ImageData3D>(img).unwrap().dimensions(),
+            (2, 2)
+        );
+        assert_eq!(
+            w.tree().item::<ScalarField3D>(vol).unwrap().dimensions(),
+            (2, 2, 2)
+        );
+    }
+
+    #[test]
+    fn tick_lines_are_dashed_in_screen_pixels() {
+        // silx `LabelledAxes` ticks: `DashedLines` 5 px on / 10 px off.
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 95);
+        w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
+        let g = w.build_geometry();
+        assert!(!g.wide_lines.is_empty(), "tick lines are dashed lines");
+        assert!(g.wide_lines.iter().all(|l| l.dash == [5.0, 10.0]));
+    }
+
+    #[test]
+    fn a_pan_plane_drag_moves_the_selected_clip_plane_within_its_group_bounds() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 94);
+        w.add_item(crate::render::scene3d_items::Scatter3D::new().with_data(
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+        ));
+        let plane = w.add_item(ClipPlane::new(
+            Vec3::new(0.5, 0.5, 0.5),
+            Vec3::new(0.0, 0.0, 1.0),
+        ));
+        let point = |w: &SceneWidget| w.tree().item::<ClipPlane>(plane).unwrap().plane().point();
+
+        // Not selected: the mode stays Rotate.
+        run_frames(&mut w, vec![vec![]]);
+        assert_eq!(w.interactive_mode(), SceneInteractiveMode::Rotate);
+
+        // Selecting the plane switches to PanPlane (silx `_handleSelectionChanged`).
+        w.tree_mut().set_current_item(Some(plane));
+        run_frames(&mut w, vec![vec![]]);
+        assert_eq!(w.interactive_mode(), SceneInteractiveMode::PanPlane);
+
+        let ctx = egui::Context::default();
+        let a = egui::pos2(100.0, 100.0);
+        let mut moved = false;
+        let frames = [
+            vec![egui::Event::PointerMoved(a)],
+            vec![button(a, true)],
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, 60.0))],
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, 20.0))],
+        ];
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                w.show(ui);
+                moved |= w.apply_selected_plane_pan();
+            });
+        }
+        assert!(moved, "the drag moved the plane");
+        let p = point(&w);
+        assert_ne!(p, Vec3::new(0.5, 0.5, 0.5));
+        for c in [p.x, p.y, p.z] {
+            assert!((0.0..=1.0).contains(&c), "clamped to the bounds: {p:?}");
+        }
+
+        // Deselecting leaves the mode.
+        w.tree_mut().set_current_item(None);
+        run_frames(&mut w, vec![vec![]]);
+        assert_eq!(w.interactive_mode(), SceneInteractiveMode::Rotate);
+    }
+
+    /// Run `w.show` over a 200x200 screen, once per entry of `frames`.
+    fn run_frames(w: &mut SceneWidget, frames: Vec<Vec<egui::Event>>) {
+        let ctx = egui::Context::default();
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                w.show(ui);
+            });
+        }
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_left_click_reports_the_scene_position_but_a_drag_does_not() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 93);
+        let at = egui::pos2(60.0, 40.0);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![button(at, false)],
+            ],
+        );
+        assert_eq!(w.scene_click(), Some((60.0, 40.0)));
+
+        let far = egui::pos2(160.0, 140.0);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![egui::Event::PointerMoved(far)],
+                vec![button(far, false)],
+            ],
+        );
+        assert_eq!(w.scene_click(), None);
+    }
+
+    #[test]
+    fn only_the_camera_modes_select_on_click() {
+        assert!(SceneInteractiveMode::Rotate.selects_on_click());
+        assert!(SceneInteractiveMode::Pan.selects_on_click());
+        assert!(!SceneInteractiveMode::PanPlane.selects_on_click());
+        assert!(!SceneInteractiveMode::Disabled.selects_on_click());
+    }
+
+    #[test]
+    fn light_direction_follows_silx_angles() {
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+        assert!(close(light_direction(0.0, 0.0), [0.0, 0.0, -1.0]));
+        // Azimuth 90°: the source sits on the -x side… silx: x = -sin(delta)sin(az).
+        assert!(close(light_direction(90.0, 0.0), [-1.0, 0.0, 0.0]));
+        // Altitude 90° (zenith): the light travels straight down.
+        assert!(close(light_direction(0.0, 90.0), [0.0, -1.0, 0.0]));
+    }
+
     use super::*;
     use crate::test_util::HeadlessRun;
     use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase, Vec2};
@@ -1302,6 +1739,20 @@ mod tests {
             phase: TouchPhase::Move,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn hiding_the_box_removes_the_chrome_geometry() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 93);
+        assert!(w.box_visible());
+        assert!(!w.build_geometry().lines.is_empty());
+        w.set_box_visible(&rs, false);
+        assert!(!w.box_visible());
+        assert!(w.build_geometry().lines.is_empty());
     }
 
     #[test]

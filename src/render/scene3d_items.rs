@@ -97,6 +97,8 @@ pub struct Scatter3D {
     colormap: Colormap,
     marker: PointMarker,
     size: f32,
+    sizes: Option<Vec<f32>>,
+    size_scale: f32,
     transform: Item3DTransform,
 }
 
@@ -107,6 +109,36 @@ impl Default for Scatter3D {
 }
 
 impl Scatter3D {
+    /// Point x coordinates (silx `Scatter3D.getXData`).
+    pub fn x_data(&self) -> &[f32] {
+        &self.x
+    }
+
+    /// Point y coordinates (silx `getYData`).
+    pub fn y_data(&self) -> &[f32] {
+        &self.y
+    }
+
+    /// Point z coordinates (silx `getZData`).
+    pub fn z_data(&self) -> &[f32] {
+        &self.z
+    }
+
+    /// Point values (silx `getValueData`).
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// The marker shape (silx `getSymbol`).
+    pub fn marker(&self) -> PointMarker {
+        self.marker
+    }
+
+    /// The single marker size in pixels (silx `getSymbolSize`).
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
     /// An empty scatter with silx defaults: the gray colormap over `[0, 1]`,
     /// circle markers at [`DEFAULT_SCATTER3D_SIZE`].
     pub fn new() -> Self {
@@ -118,6 +150,8 @@ impl Scatter3D {
             colormap: Colormap::autoscale(ColormapName::Gray),
             marker: PointMarker::Circle,
             size: DEFAULT_SCATTER3D_SIZE,
+            sizes: None,
+            size_scale: 1.0,
             transform: Item3DTransform::default(),
         }
     }
@@ -200,6 +234,43 @@ impl Scatter3D {
     /// to be non-negative.
     pub fn set_size(&mut self, size: f32) {
         self.size = size.max(0.0);
+        self.sizes = None;
+    }
+
+    /// Give every point its own marker size in pixels (silx `setSymbolSize`
+    /// with an array); a later [`set_size`](Self::set_size) goes back to one
+    /// size. Points past the end of `sizes` take the single size.
+    pub fn set_sizes(&mut self, sizes: &[f32]) {
+        self.sizes = Some(sizes.iter().map(|s| s.max(0.0)).collect());
+    }
+
+    /// The per-point sizes, if set (silx `getSymbolSize` on an array).
+    pub fn sizes(&self) -> Option<&[f32]> {
+        self.sizes.as_deref()
+    }
+
+    /// Multiplier applied to every drawn marker size (silx
+    /// `SymbolMixIn.setSymbolSizeScaleFactor`), default 1.
+    pub fn set_size_scale_factor(&mut self, factor: f32) {
+        self.size_scale = factor;
+    }
+
+    /// The marker size scale factor.
+    pub fn size_scale_factor(&self) -> f32 {
+        self.size_scale
+    }
+
+    /// Marker and drawn size of point `i`: silx `_getSceneSymbol` size times
+    /// the scale factor.
+    fn symbol_at(&self, i: usize) -> (PointMarker, f32) {
+        let size = self
+            .sizes
+            .as_ref()
+            .and_then(|s| s.get(i))
+            .copied()
+            .unwrap_or(self.size);
+        let (marker, size) = self.marker.scene_symbol(size);
+        (marker, size * self.size_scale)
     }
 
     /// Builder form of [`set_size`](Self::set_size).
@@ -251,11 +322,12 @@ impl Scatter3D {
         append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
             for i in 0..self.len() {
                 let [r, gr, b, a] = self.colormap.color_at(self.values[i]);
+                let (marker, size) = self.symbol_at(i);
                 g.add_point(
                     [self.x[i], self.y[i], self.z[i]],
                     Color32::from_rgba_unmultiplied(r, gr, b, a),
-                    self.size,
-                    self.marker,
+                    size,
+                    marker,
                 );
             }
         });
@@ -304,6 +376,8 @@ pub struct Scatter2D {
     colormap: Colormap,
     marker: PointMarker,
     size: f32,
+    sizes: Option<Vec<f32>>,
+    size_scale: f32,
     line_width: f32,
     height_map: bool,
     visualization: Scatter2DVisualization,
@@ -317,6 +391,31 @@ impl Default for Scatter2D {
 }
 
 impl Scatter2D {
+    /// Point x coordinates (silx `Scatter2D.getXData`).
+    pub fn x_data(&self) -> &[f64] {
+        &self.x
+    }
+
+    /// Point y coordinates (silx `getYData`).
+    pub fn y_data(&self) -> &[f64] {
+        &self.y
+    }
+
+    /// Point values (silx `getValueData`).
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// The marker shape (silx `getSymbol`).
+    pub fn marker(&self) -> PointMarker {
+        self.marker
+    }
+
+    /// The single marker size in pixels (silx `getSymbolSize`).
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
     /// An empty scatter with silx defaults: the gray colormap over `[0, 1]`,
     /// circle markers at [`DEFAULT_SCATTER3D_SIZE`], POINTS visualization, flat
     /// (not height-map).
@@ -328,6 +427,8 @@ impl Scatter2D {
             colormap: Colormap::autoscale(ColormapName::Gray),
             marker: PointMarker::Circle,
             size: DEFAULT_SCATTER3D_SIZE,
+            sizes: None,
+            size_scale: 1.0,
             line_width: DEFAULT_SCATTER2D_LINE_WIDTH,
             height_map: false,
             visualization: Scatter2DVisualization::Points,
@@ -442,6 +543,43 @@ impl Scatter2D {
     /// (silx `SymbolMixIn.setSymbolSize`), clamped to be non-negative.
     pub fn set_size(&mut self, size: f32) {
         self.size = size.max(0.0);
+        self.sizes = None;
+    }
+
+    /// Give every point its own marker size in pixels (silx `setSymbolSize`
+    /// with an array); a later [`set_size`](Self::set_size) goes back to one
+    /// size. Points past the end of `sizes` take the single size.
+    pub fn set_sizes(&mut self, sizes: &[f32]) {
+        self.sizes = Some(sizes.iter().map(|s| s.max(0.0)).collect());
+    }
+
+    /// The per-point sizes, if set (silx `getSymbolSize` on an array).
+    pub fn sizes(&self) -> Option<&[f32]> {
+        self.sizes.as_deref()
+    }
+
+    /// Multiplier applied to every drawn marker size (silx
+    /// `SymbolMixIn.setSymbolSizeScaleFactor`), default 1.
+    pub fn set_size_scale_factor(&mut self, factor: f32) {
+        self.size_scale = factor;
+    }
+
+    /// The marker size scale factor.
+    pub fn size_scale_factor(&self) -> f32 {
+        self.size_scale
+    }
+
+    /// Marker and drawn size of point `i`: silx `_getSceneSymbol` size times
+    /// the scale factor.
+    fn symbol_at(&self, i: usize) -> (PointMarker, f32) {
+        let size = self
+            .sizes
+            .as_ref()
+            .and_then(|s| s.get(i))
+            .copied()
+            .unwrap_or(self.size);
+        let (marker, size) = self.marker.scene_symbol(size);
+        (marker, size * self.size_scale)
     }
 
     /// Builder form of [`set_size`](Self::set_size).
@@ -535,11 +673,12 @@ impl Scatter2D {
             Scatter2DVisualization::Points => {
                 for i in 0..self.len() {
                     let [r, g, b, a] = self.colormap.color_at(self.values[i]);
+                    let (marker, size) = self.symbol_at(i);
                     geometry.add_point(
                         self.position(i),
                         Color32::from_rgba_unmultiplied(r, g, b, a),
-                        self.size,
-                        self.marker,
+                        size,
+                        marker,
                     );
                 }
             }
@@ -707,6 +846,26 @@ impl Default for Mesh3D {
 }
 
 impl Mesh3D {
+    /// Vertex positions (silx `Mesh.getPositionData`).
+    pub fn position_data(&self) -> &[[f32; 3]] {
+        &self.positions
+    }
+
+    /// Vertex colours (silx `getColorData`).
+    pub fn color_data(&self) -> &MeshColor {
+        &self.colors
+    }
+
+    /// Vertex normals, if any (silx `getNormalData`).
+    pub fn normal_data(&self) -> Option<&[[f32; 3]]> {
+        self.normals.as_deref()
+    }
+
+    /// Vertex indices, if any (silx `getIndices`).
+    pub fn indices(&self) -> Option<&[u32]> {
+        self.indices.as_deref()
+    }
+
     /// An empty mesh (white, `Triangles` mode).
     pub fn new() -> Self {
         Self {
@@ -846,6 +1005,26 @@ impl Default for ColormapMesh3D {
 }
 
 impl ColormapMesh3D {
+    /// Vertex positions (silx `ColormapMesh.getPositionData`).
+    pub fn position_data(&self) -> &[[f32; 3]] {
+        &self.positions
+    }
+
+    /// Vertex values (silx `getValueData`).
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// Vertex normals, if any (silx `getNormalData`).
+    pub fn normal_data(&self) -> Option<&[[f32; 3]]> {
+        self.normals.as_deref()
+    }
+
+    /// Vertex indices, if any (silx `getIndices`).
+    pub fn indices(&self) -> Option<&[u32]> {
+        self.indices.as_deref()
+    }
+
     /// An empty colormap mesh with silx defaults: the gray colormap over
     /// `[0, 1]`, `Triangles` mode.
     pub fn new() -> Self {
@@ -1544,6 +1723,26 @@ impl Default for ImageData3D {
 }
 
 impl ImageData3D {
+    /// The pixel values, row-major (silx `ImageData.getData`).
+    pub fn data(&self) -> &[f64] {
+        &self.data
+    }
+
+    /// World position of the image's first pixel corner.
+    pub fn origin(&self) -> [f32; 3] {
+        self.origin
+    }
+
+    /// World size of one pixel along x and y.
+    pub fn scale(&self) -> [f32; 2] {
+        self.scale
+    }
+
+    /// The sampling mode (silx `getInterpolation`).
+    pub fn interpolation(&self) -> ImageInterpolation {
+        self.interpolation
+    }
+
     /// An empty image with silx defaults: gray over `[0, 1]`, origin `(0,0,0)`,
     /// unit pixel scale, nearest sampling.
     pub fn new() -> Self {
@@ -1885,6 +2084,16 @@ impl Default for HeightMapData {
 }
 
 impl HeightMapData {
+    /// The height grid, row-major (silx `HeightMapData.getData`).
+    pub fn height_data(&self) -> &[f32] {
+        &self.heights
+    }
+
+    /// The value grid driving the colormap, row-major.
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
     /// An empty height map with gray over `[0, 1]`.
     pub fn new() -> Self {
         Self {
@@ -2616,6 +2825,10 @@ fn build_cut_plane_mesh(
 /// the plane with `copy=False`).
 #[derive(Clone, Debug)]
 pub struct ScalarField3D {
+    /// silx `ScalarFieldView._selectedRange`: `((zmin, zmax), (ymin, ymax),
+    /// (xmin, xmax))` array indices of the selection box.
+    selected_range: Option<[[usize; 2]; 3]>,
+    selection_color: Color32,
     data: Vec<f32>,
     depth: usize,
     height: usize,
@@ -2636,6 +2849,8 @@ impl ScalarField3D {
     /// An empty scalar field with no iso-surfaces and a hidden cut plane.
     pub fn new() -> Self {
         Self {
+            selected_range: None,
+            selection_color: Color32::WHITE,
             data: Vec::new(),
             depth: 0,
             height: 0,
@@ -2660,6 +2875,15 @@ impl ScalarField3D {
         self.height = height;
         self.width = width;
         self.data_range = compute_data_range(&self.data);
+        // silx re-applies the previous selection so it is clipped to the new
+        // array range.
+        if let Some([z, y, x]) = self.selected_range {
+            self.set_selected_region(
+                Some((z[0] as i64, z[1] as i64)),
+                Some((y[0] as i64, y[1] as i64)),
+                Some((x[0] as i64, x[1] as i64)),
+            );
+        }
         let data = std::mem::take(&mut self.data);
         for iso in &mut self.isosurfaces {
             iso.resolve(&data);
@@ -2667,6 +2891,76 @@ impl ScalarField3D {
         self.data = data;
         self.resolve_cut_plane_colormap();
         true
+    }
+
+    /// Remove the field data (silx `setData(None)`): no samples, no data
+    /// range, no bounds. Iso-surfaces and the cut plane keep their settings.
+    pub fn clear_data(&mut self) {
+        self.data.clear();
+        self.depth = 0;
+        self.height = 0;
+        self.width = 0;
+        self.data_range = None;
+        self.selected_range = None;
+    }
+
+    /// Set the selected region as array-index ranges `(min, max)` per axis,
+    /// clipped to the data shape with `min <= max` (silx
+    /// `ScalarFieldView.setSelectedRegion`, `ScalarFieldView.py:1416-1470`).
+    /// A `None` range takes the whole axis; all three `None` clears the
+    /// selection. Without data a selection cannot be built (silx raises), so
+    /// nothing changes. Returns whether the selection changed.
+    pub fn set_selected_region(
+        &mut self,
+        z: Option<(i64, i64)>,
+        y: Option<(i64, i64)>,
+        x: Option<(i64, i64)>,
+    ) -> bool {
+        let new = if z.is_none() && y.is_none() && x.is_none() {
+            None
+        } else if self.data.is_empty() {
+            return false;
+        } else {
+            let clip = |r: Option<(i64, i64)>, n: usize| {
+                let (a, b) = r.unwrap_or((0, n as i64));
+                [
+                    a.min(b).max(0) as usize,
+                    (a.max(b).min(n as i64)).max(0) as usize,
+                ]
+            };
+            Some([
+                clip(z, self.depth),
+                clip(y, self.height),
+                clip(x, self.width),
+            ])
+        };
+        let changed = new != self.selected_range;
+        self.selected_range = new;
+        changed
+    }
+
+    /// The selected region (silx `getSelectedRegion`), or `None`.
+    pub fn selected_region(&self) -> Option<SelectedRegion> {
+        let range = self.selected_range?;
+        // silx transforms the box with the data group's transforms, which
+        // exclude the view's outer scale.
+        let mut group = self.transform;
+        group.set_outer_scale(1.0, 1.0, 1.0);
+        let lo = Vec3::new(range[2][0] as f32, range[1][0] as f32, range[0][0] as f32);
+        let hi = Vec3::new(range[2][1] as f32, range[1][1] as f32, range[0][1] as f32);
+        let (blo, bhi) = group.transform_bounds(Some((lo, hi)))?;
+        Some(SelectedRegion {
+            array_range: range,
+            data_range: [[blo.x, bhi.x], [blo.y, bhi.y], [blo.z, bhi.z]],
+            translation: self.transform.translation(),
+            scale: self.transform.scale(),
+        })
+    }
+
+    /// Colour of the selection box outline (silx `_selectionBox.strokeColor`,
+    /// the view's foreground colour).
+    pub fn set_selection_color(&mut self, color: Color32) {
+        self.selection_color = color;
     }
 
     /// Builder form of [`set_data`](Self::set_data); inconsistent data leaves the
@@ -2866,6 +3160,29 @@ impl ScalarField3D {
         }
     }
 
+    /// Clip the cut-plane point into the volume's bounding box (silx
+    /// `CutPlane._keepPlaneInBBox`, run on data and transform changes). The
+    /// box is the transformed data bounds, so the clip happens in scene space.
+    pub fn keep_cut_plane_in_bbox(&mut self) {
+        let (Some((lo, hi)), Some(raw)) = (self.bounds(), self.raw_bounds()) else {
+            return;
+        };
+        let matrix = self.transform.composed_matrix(Some(raw));
+        let Some(inverse) = matrix.inverse() else {
+            return;
+        };
+        let p = matrix.transform_point(self.cut_plane.plane().point(), false);
+        let clipped = Vec3::new(
+            p.x.clamp(lo.x, hi.x),
+            p.y.clamp(lo.y, hi.y),
+            p.z.clamp(lo.z, hi.z),
+        );
+        if clipped != p {
+            self.cut_plane
+                .set_point(inverse.transform_point(clipped, false));
+        }
+    }
+
     /// The voxel value a cut-plane pick at scene position `world` reports: silx
     /// `CutPlane._pickFull` returns `int(point)` per axis as the data index (floor
     /// in the voxel frame, no interpolation) and rejects a negative coordinate or
@@ -2962,7 +3279,40 @@ impl ScalarField3D {
             &self.cut_plane,
             self.raw_bounds(),
         );
+        if let Some([z, y, x]) = self.selected_range {
+            let lo = [x[0] as f32, y[0] as f32, z[0] as f32];
+            let hi = [x[1] as f32, y[1] as f32, z[1] as f32];
+            let corner = |i: usize| {
+                [
+                    if i & 1 == 0 { lo[0] } else { hi[0] },
+                    if i & 2 == 0 { lo[1] } else { hi[1] },
+                    if i & 4 == 0 { lo[2] } else { hi[2] },
+                ]
+            };
+            for i in 0..8usize {
+                for bit in [1usize, 2, 4] {
+                    if i & bit == 0 {
+                        geometry.add_line(corner(i), corner(i | bit), self.selection_color);
+                    }
+                }
+            }
+        }
     }
+}
+
+/// The selected region of a [`ScalarField3D`] (silx
+/// `ScalarFieldView.SelectedRegion`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectedRegion {
+    /// `((zmin, zmax), (ymin, ymax), (xmin, xmax))` array indices.
+    pub array_range: [[usize; 2]; 3],
+    /// `((xmin, xmax), (ymin, ymax), (zmin, zmax))` in data coordinates: the
+    /// bounding box of the selection under the data transform.
+    pub data_range: [[f32; 2]; 3],
+    /// Offset from array to data coordinates `(ox, oy, oz)`.
+    pub translation: Vec3,
+    /// Scale from array to data coordinates `(sx, sy, sz)`.
+    pub scale: Vec3,
 }
 
 /// Map a marching-cubes triangle to world-space vertex positions: each zyx voxel
@@ -4022,6 +4372,78 @@ impl SceneItem for ComplexField3D {
 mod tests {
     use super::*;
 
+    #[test]
+    fn data_getters_return_what_was_set() {
+        let pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let s3 = Scatter3D::new()
+            .with_data(&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0], &[7.0, 8.0])
+            .with_marker(PointMarker::Plus)
+            .with_size(9.0);
+        assert_eq!(s3.x_data(), &[1.0, 2.0]);
+        assert_eq!(s3.y_data(), &[3.0, 4.0]);
+        assert_eq!(s3.z_data(), &[5.0, 6.0]);
+        assert_eq!(s3.value_data(), &[7.0, 8.0]);
+        assert_eq!((s3.marker(), s3.size()), (PointMarker::Plus, 9.0));
+
+        let s2 = Scatter2D::new().with_data(&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0]);
+        assert_eq!(
+            (s2.x_data(), s2.y_data(), s2.value_data()),
+            (&[1.0, 2.0][..], &[3.0, 4.0][..], &[5.0, 6.0][..])
+        );
+
+        let mesh = Mesh3D::new().with_data(
+            &pos,
+            MeshColor::Uniform(Color32::RED),
+            None,
+            MeshDrawMode::Triangles,
+            Some(&[0, 1, 2]),
+        );
+        assert_eq!(mesh.position_data(), &pos);
+        assert!(matches!(mesh.color_data(), MeshColor::Uniform(c) if *c == Color32::RED));
+        assert_eq!(
+            (mesh.normal_data(), mesh.indices()),
+            (None, Some(&[0u32, 1, 2][..]))
+        );
+
+        let cm =
+            ColormapMesh3D::new().with_data(&pos, &[1.0, 2.0, 3.0], None, MeshDrawMode::Fan, None);
+        assert_eq!(cm.position_data(), &pos);
+        assert_eq!(cm.value_data(), &[1.0, 2.0, 3.0]);
+        assert!(cm.indices().is_none());
+
+        let img = ImageData3D::new().with_data(&[1.0, 2.0, 3.0, 4.0], 2, 2);
+        assert_eq!(img.data(), &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!((img.origin(), img.scale()), ([0.0; 3], [1.0; 2]));
+
+        let hm = HeightMapData::new().with_data(&[1.0, 2.0, 3.0, 4.0], 2, 2);
+        assert_eq!(hm.height_data(), &[1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn scatter_sizes_array_and_scale_factor_set_each_drawn_marker_size() {
+        let (x, y, z, v) = ([0.0, 1.0, 2.0], [0.0; 3], [0.0; 3], [0.0, 1.0, 2.0]);
+        let mut s3 = Scatter3D::new().with_data(&x, &y, &z, &v);
+        let (x2, y2) = ([0.0f64, 1.0, 2.0], [0.0f64; 3]);
+        let mut s2 = Scatter2D::new().with_data(&x2, &y2, &v);
+        s3.set_sizes(&[2.0, 4.0, 8.0]);
+        s2.set_sizes(&[2.0, 4.0, 8.0]);
+        s3.set_size_scale_factor(2.0);
+        s2.set_size_scale_factor(2.0);
+        let sizes = |f: &dyn Fn(&mut Scene3dGeometry)| {
+            let mut g = Scene3dGeometry::new();
+            f(&mut g);
+            g.points.iter().map(|p| p.size).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&|g| s3.append_to(g)), vec![4.0, 8.0, 16.0]);
+        assert_eq!(sizes(&|g| s2.append_to(g)), vec![4.0, 8.0, 16.0]);
+        assert_eq!(s3.sizes(), Some(&[2.0, 4.0, 8.0][..]));
+        // A single size replaces the array; '.' keeps silx's ceil(size/2)+1.
+        s3.set_size(6.0);
+        s3.set_marker(PointMarker::Point);
+        assert!(s3.sizes().is_none());
+        assert_eq!(sizes(&|g| s3.append_to(g)), vec![8.0; 3]);
+    }
+
     /// The 2 px plane outline's endpoints, flattened (it lives in `wide_lines`).
     fn outline(g: &Scene3dGeometry) -> Vec<crate::render::gpu_scene3d::Scene3dVertex> {
         g.wide_lines.iter().flat_map(|w| [w.a, w.b]).collect()
@@ -4131,6 +4553,39 @@ mod tests {
                 .value_at(Vec3::new(1.0, 1.0, 1.0))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn selected_region_is_clipped_defaulted_and_kept_through_set_data() {
+        let mut f = ramp_field();
+        assert!(f.selected_region().is_none());
+        // 3x3x3 ramp: z beyond the shape is clipped, reversed y is ordered,
+        // None x takes the whole axis.
+        assert!(f.set_selected_region(Some((-2, 9)), Some((2, 1)), None));
+        let r = f.selected_region().expect("region");
+        assert_eq!(r.array_range, [[0, 3], [1, 2], [0, 3]]);
+        assert_eq!(r.data_range, [[0.0, 3.0], [1.0, 2.0], [0.0, 3.0]]);
+        assert!(!f.set_selected_region(Some((0, 3)), Some((1, 2)), None));
+        // Shrinking the data clips the kept selection (silx setData).
+        assert!(f.set_data(&[0.0; 8], 2, 2, 2));
+        assert_eq!(
+            f.selected_region().unwrap().array_range,
+            [[0, 2], [1, 2], [0, 2]]
+        );
+        assert!(f.set_selected_region(None, None, None));
+        assert!(f.selected_region().is_none());
+    }
+
+    #[test]
+    fn selected_region_draws_a_twelve_edge_box() {
+        let mut f = ramp_field();
+        let mut g = Scene3dGeometry::new();
+        f.append_to(&mut g);
+        let before = g.lines.len();
+        f.set_selected_region(Some((1, 2)), Some((1, 2)), Some((1, 2)));
+        let mut g = Scene3dGeometry::new();
+        f.append_to(&mut g);
+        assert_eq!(g.lines.len() - before, 12 * 2);
     }
 
     #[test]
@@ -5737,13 +6192,13 @@ mod tests {
 
 /// A clipping plane (silx `items/clipplane.py`): the items that follow it in
 /// its group, and their descendants, are cut away on the negative side of the
-/// plane; the plane's outline with the group's bounds is drawn. The plane is
+/// plane; the plane's outline with the group's bounds is drawn, in the tree's
+/// foreground colour (its highlight colour while selected). The plane is
 /// in the frame of the group holding it, moved by the item's own transform
 /// (silx's `ClipPlane` is an `Item3D` with none, so this goes beyond silx).
 #[derive(Clone, Debug)]
 pub struct ClipPlane {
     plane: Plane,
-    color: Color32,
     stroke_visible: bool,
     transform: Item3DTransform,
 }
@@ -5754,7 +6209,6 @@ impl ClipPlane {
     pub fn new(point: Vec3, normal: Vec3) -> Self {
         ClipPlane {
             plane: Plane::new(point, normal),
-            color: Color32::WHITE,
             stroke_visible: true,
             transform: Item3DTransform::default(),
         }
@@ -5802,16 +6256,6 @@ impl ClipPlane {
     /// Whether the plane outline is drawn.
     pub fn stroke_visible(&self) -> bool {
         self.stroke_visible
-    }
-
-    /// Set the outline colour (silx `setColor`).
-    pub fn set_color(&mut self, color: Color32) {
-        self.color = color;
-    }
-
-    /// The outline colour.
-    pub fn color(&self) -> Color32 {
-        self.color
     }
 }
 

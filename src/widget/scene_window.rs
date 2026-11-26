@@ -10,7 +10,7 @@
 //! - a [`ScalarFieldProperties`] panel (silx `GroupPropertiesWidget`) in a
 //!   toggleable side column,
 //! - a [`ScenePositionInfo`] readout (silx `PositionInfoWidget`) in a bottom
-//!   row, fed each frame from the cursor pick over the scene,
+//!   row, updated by a left click while its "Selection" toggle is on,
 //! - a collapsed [`scene_param_tree`] (silx `ParamTreeView`) under the properties.
 //!
 //! Like the other plot3d widgets, geometry is uploaded eagerly when the data
@@ -28,7 +28,9 @@ use crate::widget::actions::io::rgba_to_clipboard_image;
 use crate::widget::print_dialog::{PrintDialog, PrintDialogAction};
 use crate::widget::scalar_field_properties::ScalarFieldProperties;
 use crate::widget::scalar_field_view::ScalarFieldView;
-use crate::widget::scene_param_tree::scene_param_tree;
+use crate::widget::scene_param_tree::{
+    GroupPropertiesState, scene_group_properties, scene_param_tree,
+};
 use crate::widget::scene_position_info::ScenePositionInfo;
 use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
 use crate::widget::scene_widget::{interactive_mode_buttons, viewpoint_menu};
@@ -44,11 +46,13 @@ const PROPERTIES_WIDTH: f32 = 200.0;
 pub struct SceneWindow {
     view: ScalarFieldView,
     properties: ScalarFieldProperties,
+    /// Values the group properties panel applies (silx `GroupPropertiesWidget`).
+    group_properties: GroupPropertiesState,
     /// Whether the properties side panel is shown (silx tabs the GroupProperties
     /// dock; here it is a toggle).
     show_properties: bool,
-    /// Cursor position/value readout (silx `PositionInfoWidget` dock), fed each
-    /// frame from the scene hover.
+    /// Click position/value readout (silx `PositionInfoWidget` dock), fed by a
+    /// click on the scene.
     position_info: ScenePositionInfo,
     /// The "Rotate scene" animation is running (silx `RotateViewpoint`).
     rotating: bool,
@@ -119,6 +123,7 @@ impl SceneWindow {
         Self {
             view: ScalarFieldView::new(render_state, id),
             properties: ScalarFieldProperties::new(),
+            group_properties: GroupPropertiesState::default(),
             show_properties: true,
             position_info: ScenePositionInfo::new(),
             rotating: false,
@@ -428,6 +433,13 @@ impl SceneWindow {
                 .show(ui, |ui| {
                     self.properties.ui(ui, &mut self.view);
                     ui.separator();
+                    egui::CollapsingHeader::new("Group properties")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let tree = self.view.scene_mut().tree_mut();
+                            let root = tree.root();
+                            scene_group_properties(ui, tree, root, &mut self.group_properties);
+                        });
                     egui::CollapsingHeader::new("Object parameters")
                         .default_open(false)
                         .show(ui, |ui| {
@@ -458,28 +470,83 @@ impl SceneWindow {
             (response.rect.height() * ppp).round().max(1.0) as u32,
         );
 
-        // Update the readout from the cursor over the scene (silx
-        // `PositionInfoWidget.updateInfo` picks at the cursor position).
-        if let Some(pos) = response.hover_pos() {
-            let rect = response.rect;
-            let local = ((pos.x - rect.min.x) * ppp, (pos.y - rect.min.y) * ppp);
-            let size_px = (
-                (rect.width() * ppp).max(1.0),
-                (rect.height() * ppp).max(1.0),
-            );
-            let ndc = window_to_ndc(local, size_px);
-            self.position_info.set(self.view.pick(ndc));
-        } else {
-            self.position_info.clear();
+        // Copy shortcut over the scene (silx `Plot3DWidget` adds `CopyAction`,
+        // whose shortcut context is the widget).
+        if response.contains_pointer() && ui.input(|i| copy_shortcut_pressed(&i.events)) {
+            log_failure("copy", self.copy_snapshot(render_state, self.scene_size_px));
         }
+
+        // Update the readout from a left click on the scene while the
+        // "Selection" toggle is on (silx `PickingModeAction.sigSceneClicked`).
+        let rect = response.rect;
+        let size_px = (
+            (rect.width() * ppp).max(1.0),
+            (rect.height() * ppp).max(1.0),
+        );
+        let click = self.view.scene().scene_click();
+        let view = &mut self.view;
+        self.position_info.on_scene_click(click, |(x, y)| {
+            view.pick(window_to_ndc((x * ppp, y * ppp), size_px))
+        });
 
         response
     }
+}
+
+/// Whether `events` hold the platform Copy shortcut (silx `CopyAction`'s
+/// `QKeySequence.Copy`): egui turns Ctrl/Cmd+C into [`egui::Event::Copy`], and
+/// a backend that does not still delivers the key press.
+fn copy_shortcut_pressed(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| {
+        matches!(e, egui::Event::Copy)
+            || matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::C,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command && !modifiers.shift && !modifiers.alt
+            )
+    })
 }
 
 /// Report a failed output action on stderr (silx logs it with `_logger.error`).
 fn log_failure(action: &str, result: Result<(), SaveError>) {
     if let Err(e) = result {
         eprintln!("SceneWindow {action}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn the_copy_shortcut_is_ctrl_c_or_the_copy_event() {
+        assert!(copy_shortcut_pressed(&[egui::Event::Copy]));
+        assert!(copy_shortcut_pressed(&[key(
+            egui::Key::C,
+            egui::Modifiers::COMMAND
+        )]));
+        assert!(!copy_shortcut_pressed(&[key(
+            egui::Key::C,
+            egui::Modifiers::NONE
+        )]));
+        assert!(!copy_shortcut_pressed(&[key(
+            egui::Key::V,
+            egui::Modifiers::COMMAND
+        )]));
+        assert!(!copy_shortcut_pressed(&[egui::Event::Cut]));
     }
 }
