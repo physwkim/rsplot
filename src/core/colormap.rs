@@ -1231,8 +1231,13 @@ impl Colormap {
     /// `vmin` track the data" resolves to `(autoscale_min, vmax)`. A fully
     /// pinned colormap resolves to an unchanged clone.
     pub fn resolved(&self, mode: AutoscaleMode, data: &[f64]) -> Colormap {
+        // silx `getColormapRange` (colors.py:709-720): a pinned bound the
+        // normalization cannot take counts as autoscale.
+        let valid = |v: f64| self.normalization.is_valid_autoscale_value(v);
+        let vmin_auto = self.vmin_auto || !valid(self.vmin);
+        let vmax_auto = self.vmax_auto || !valid(self.vmax);
         let mut cm = self.clone();
-        if !self.is_autoscale() {
+        if !vmin_auto && !vmax_auto {
             return cm;
         }
         let (amin, amax) = self.autoscale_range(mode, data);
@@ -1244,20 +1249,12 @@ impl Colormap {
         // with `vmin` auto gives `(3, 2)`, which violates `norm_bounds`' `vmax >
         // vmin` precondition and collapses the whole item to the low color. silx
         // returns the degenerate-but-ordered `(2, 2)` instead.
-        let vmin = if self.vmin_auto {
-            if self.vmax_auto {
-                amin
-            } else {
-                amin.min(self.vmax)
-            }
+        let vmin = if vmin_auto {
+            if vmax_auto { amin } else { amin.min(self.vmax) }
         } else {
             self.vmin
         };
-        let vmax = if self.vmax_auto {
-            amax.max(vmin)
-        } else {
-            self.vmax
-        };
+        let vmax = if vmax_auto { amax.max(vmin) } else { self.vmax };
         cm.vmin = vmin;
         cm.vmax = vmax;
         cm
@@ -1556,6 +1553,26 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    /// silx `getColormapRange` (colors.py:693-750) treats a pinned bound the
+    /// normalization cannot take (`vmin <= 0` under log, `< 0` under sqrt) as
+    /// autoscale. Values dumped from silx 3 over data `[2, 5, 10]`.
+    #[test]
+    fn resolved_treats_invalid_pinned_bounds_as_autoscale() {
+        let data = [2.0, 5.0, 10.0];
+        let cases = [
+            (-1.0, 8.0, Normalization::Log, (2.0, 8.0)),
+            (-1.0, -1.0, Normalization::Log, (2.0, 10.0)),
+            (0.0, 6.0, Normalization::Log, (2.0, 6.0)),
+            (-4.0, 8.0, Normalization::Sqrt, (2.0, 8.0)),
+            (-4.0, -2.0, Normalization::Log, (2.0, 10.0)),
+        ];
+        for (vmin, vmax, norm, want) in cases {
+            let cm = Colormap::new(ColormapName::Gray, vmin, vmax).with_normalization(norm);
+            let r = cm.resolved(AutoscaleMode::MinMax, &data);
+            assert_eq!((r.vmin, r.vmax), want, "{vmin} {vmax} {norm:?}");
+        }
+    }
+
     /// silx `setVMin`/`setVMax`/`setVRange` (colors.py:609-796): `None` is
     /// autoscale, a crossed or non-finite pair raises `ValueError`, and a
     /// non-editable colormap raises `NotEditableError`.
