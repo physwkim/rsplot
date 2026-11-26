@@ -15421,16 +15421,8 @@ fn regular_grid_image(x: &[f64], y: &[f64], values: &[f64]) -> Option<GridImage>
     // nearest `begin` (scatter.py:441-447).
     let (xb, xe) = grid_axis_bounds(x);
     let (yb, ye) = grid_axis_bounds(y);
-    let mut sx = if cols > 1 {
-        (xe - xb) / (cols - 1) as f64
-    } else {
-        0.0
-    };
-    let mut sy = if rows > 1 {
-        (ye - yb) / (rows - 1) as f64
-    } else {
-        0.0
-    };
+    let mut sx = (xe - xb) / cols.saturating_sub(1).max(1) as f64;
+    let mut sy = (ye - yb) / rows.saturating_sub(1).max(1) as f64;
     // silx zero-scale fallbacks (scatter.py:454-459).
     match (sx == 0.0, sy == 0.0) {
         (true, true) => {
@@ -20333,6 +20325,19 @@ mod tests {
         // strictly nearer the minimum; at the midpoint it is (max, min).
         assert_eq!(grid_axis_bounds(&[1.0, 0.0, 2.0]), (2.0, 0.0));
         assert_eq!(grid_axis_bounds(&[0.5, 0.0, 2.0]), (0.0, 2.0));
+    }
+
+    #[test]
+    fn regular_grid_single_column_scale_spans_its_x_extent() {
+        // silx: scale = (end - begin) / max(1, n - 1), so a one-column grid whose
+        // x still varies gets scale_x = the x span, not the y scale.
+        let x = [0.0, 0.0, 1.0];
+        let y = [0.0, 2.0, 4.0];
+        let v = [1.0, 2.0, 3.0];
+        let img = regular_grid_image(&x, &y, &v).expect("line along y");
+        assert_eq!(img.shape, (3, 1));
+        assert_eq!(img.scale, (1.0, 2.0));
+        assert_eq!(img.origin, (-0.5, -1.0));
     }
 
     #[test]
