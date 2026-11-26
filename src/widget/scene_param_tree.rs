@@ -13,7 +13,7 @@ use egui::{ComboBox, DragValue, Ui};
 
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
-use crate::render::scene3d_items::ClipPlane;
+use crate::render::scene3d_items::{ClipPlane, ScalarField3D};
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
@@ -38,6 +38,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             bbox_row(ui, tree, id);
             transform_rows(ui, tree, id);
             clip_plane_rows(ui, tree, id);
+            scalar_field_rows(ui, tree, id);
             for child in tree.children(id) {
                 node_ui(ui, tree, child);
             }
@@ -213,6 +214,66 @@ fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         cp.set_point(Vec3::new(point[0], point[1], point[2]));
         cp.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
         cp.set_stroke_visible(outline);
+    }
+}
+
+/// A scalar field's cut plane and iso-surfaces as sub-nodes (silx `ScalarField3D`
+/// is a group holding a `CutPlane` and an `Isosurface` per level): each with its
+/// visibility, the plane's point and normal, and every level and colour.
+fn scalar_field_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(field) = tree.item::<ScalarField3D>(id) else {
+        return;
+    };
+    let cut = field.cut_plane();
+    let mut cut_visible = cut.is_visible();
+    let (p, n) = (cut.plane().point(), cut.plane().normal());
+    let (mut point, mut normal) = ([p.x, p.y, p.z], [n.x, n.y, n.z]);
+    let mut isos: Vec<(bool, f32, egui::Color32)> = field
+        .isosurfaces()
+        .iter()
+        .map(|i| (i.is_visible(), i.level(), i.color()))
+        .collect();
+    let before = isos.clone();
+    let (point_before, normal_before) = (point, normal);
+    let cut_visible_before = cut_visible;
+
+    ui.collapsing("Cut plane", |ui| {
+        ui.checkbox(&mut cut_visible, "Cut plane visible");
+        vec3_row(ui, "Cut point", &mut point);
+        vec3_row(ui, "Cut normal", &mut normal);
+    });
+    ui.collapsing("Isosurfaces", |ui| {
+        for (i, (visible, level, color)) in isos.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.checkbox(visible, format!("Isosurface {}", i + 1));
+                ui.add(DragValue::new(level).speed(0.01));
+                ui.color_edit_button_srgba(color);
+            });
+        }
+    });
+
+    let field = tree.item_mut::<ScalarField3D>(id).expect("scalar field");
+    if cut_visible != cut_visible_before {
+        field.cut_plane_mut().set_visible(cut_visible);
+    }
+    if point != point_before {
+        field
+            .cut_plane_mut()
+            .set_point(Vec3::new(point[0], point[1], point[2]));
+    }
+    if normal != normal_before {
+        field
+            .cut_plane_mut()
+            .set_normal(Vec3::new(normal[0], normal[1], normal[2]));
+    }
+    for (i, (new, old)) in isos.iter().zip(&before).enumerate() {
+        if new != old
+            && let Some(iso) = field.isosurface_mut(i)
+        {
+            iso.set_visible(new.0);
+            iso.set_level(new.1);
+            iso.set_color(new.2);
+        }
     }
 }
 
