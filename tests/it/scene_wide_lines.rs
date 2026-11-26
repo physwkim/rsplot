@@ -95,3 +95,53 @@ fn the_clip_plane_outline_is_two_pixels_wide() {
     // thickness across is 2 px, not the 1 px of a hardware line.
     assert!((2..=4).contains(&n), "{n} px changed");
 }
+
+/// Lengths of the magenta runs and of the gaps between them along the row
+/// holding the most magenta, ignoring the runs that touch the image edge.
+fn runs_and_gaps(rgba: &[u8]) -> (Vec<usize>, Vec<usize>) {
+    let w = SIZE as usize;
+    let row = (0..w)
+        .max_by_key(|&y| {
+            (0..w)
+                .filter(|&x| is_magenta(&rgba[(y * w + x) * 4..][..4]))
+                .count()
+        })
+        .unwrap();
+    let lit: Vec<bool> = (0..w)
+        .map(|x| is_magenta(&rgba[(row * w + x) * 4..][..4]))
+        .collect();
+    let (mut runs, mut gaps) = (Vec::new(), Vec::new());
+    let mut start = 0;
+    for x in 1..=w {
+        if x == w || lit[x] != lit[start] {
+            if start > 0 && x < w {
+                if lit[start] { &mut runs } else { &mut gaps }.push(x - start);
+            }
+            start = x;
+        }
+    }
+    (runs, gaps)
+}
+
+#[test]
+fn a_dashed_line_keeps_its_dash_period_in_screen_pixels_at_any_zoom() {
+    // silx `DashedLines`: 5 px on / 10 px off in screen space, whatever the
+    // world length that the camera maps to the viewport.
+    // A taller blue line in the scene changes the framing, hence the zoom.
+    for length in [1.0f32, 3.0] {
+        let rgba = render(|g| {
+            g.add_dashed_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 2.0, 5.0, 10.0);
+            g.add_line([0.0, 0.0, 0.5], [0.0, length, 0.5], Color32::BLUE);
+        });
+        let (runs, gaps) = runs_and_gaps(&rgba);
+        assert!(runs.len() >= 3, "length {length}: runs {runs:?}");
+        assert!(
+            runs.iter().all(|&r| (4..=6).contains(&r)),
+            "length {length}: runs {runs:?}"
+        );
+        assert!(
+            gaps.iter().all(|&g| (9..=11).contains(&g)),
+            "length {length}: gaps {gaps:?}"
+        );
+    }
+}

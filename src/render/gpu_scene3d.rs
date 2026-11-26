@@ -53,7 +53,7 @@ pub struct Scene3dVertex {
 pub(crate) const PLANE_OUTLINE_WIDTH_PX: f32 = 2.0;
 
 /// One wide line segment (one instance): both endpoints and the width in
-/// physical pixels. `repr(C)` so the 60-byte stride matches
+/// physical pixels. `repr(C)` so the 68-byte stride matches
 /// `SCENE3D_WIDE_LINE_ATTRS` and `scene3d_wide_lines.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -61,9 +61,12 @@ pub(crate) struct Scene3dWideLine {
     pub a: Scene3dVertex,
     pub b: Scene3dVertex,
     pub width: f32,
+    /// Dash `[on, off]` lengths in physical pixels measured along the line on
+    /// screen from `a`; `[0, 0]` is solid.
+    pub dash: [f32; 2],
 }
 
-const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 5] = [
+const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 6] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -88,6 +91,11 @@ const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 5] = [
         format: wgpu::VertexFormat::Float32,
         offset: 56,
         shader_location: 4,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x2,
+        offset: 60,
+        shader_location: 5,
     },
 ];
 
@@ -821,6 +829,34 @@ impl Scene3dGeometry {
             self.add_line_gradient(a, b, rgba_a, rgba_b);
             return;
         }
+        self.push_wide_line(a, b, rgba_a, rgba_b, width, [0.0, 0.0]);
+    }
+
+    /// A line segment `a→b` dashed `on` pixels drawn / `off` pixels skipped,
+    /// counted along the line on screen from `a` (silx `DashedLines`, whose
+    /// fragment shader dashes in screen space), `width` pixels across.
+    pub fn add_dashed_line(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        color: Color32,
+        width: f32,
+        on: f32,
+        off: f32,
+    ) {
+        let rgba = egui::Rgba::from(color).to_array();
+        self.push_wide_line(a, b, rgba, rgba, width.max(1.0), [on, off]);
+    }
+
+    fn push_wide_line(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        rgba_a: [f32; 4],
+        rgba_b: [f32; 4],
+        width: f32,
+        dash: [f32; 2],
+    ) {
         self.wide_lines.push(Scene3dWideLine {
             a: Scene3dVertex {
                 pos: a,
@@ -831,6 +867,7 @@ impl Scene3dGeometry {
                 color: rgba_b,
             },
             width,
+            dash,
         });
     }
 
