@@ -1,0 +1,29 @@
+//! silx `MarkerBase` text, background color and constraint accessors.
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui::Color32;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{ItemHandle, Marker, PlotWidget};
+
+fn plot_with_marker() -> (PlotWidget, ItemHandle) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut plot = PlotWidget::new(&rs, 0);
+    let h = plot.add_marker_data(&Marker::point(1.0, 2.0));
+    (plot, h)
+}
+
+#[test]
+fn text_and_background_color_are_set_per_marker() {
+    let (mut plot, h) = plot_with_marker();
+    assert_eq!(plot.marker(h).unwrap().text, None);
+    assert!(plot.set_marker_text(h, Some("peak")));
+    assert!(plot.set_marker_bg_color(h, Some(Color32::YELLOW)));
+    let m = plot.marker(h).unwrap();
+    assert_eq!(m.text.as_deref(), Some("peak"));
+    assert_eq!(m.bgcolor, Some(Color32::YELLOW));
+    assert!(plot.set_marker_text(h, None));
+    assert_eq!(plot.marker(h).unwrap().text, None);
+    plot.remove(h);
+    assert!(!plot.set_marker_text(h, None), "removed marker");
+    assert!(plot.marker(h).is_none());
+}

@@ -5582,6 +5582,34 @@ impl PlotWidget {
         self.backend.marker(handle).map(Marker::position)
     }
 
+    /// The marker `handle`, or `None` for an unknown or non-marker handle.
+    pub fn marker(&self, handle: ItemHandle) -> Option<&Marker> {
+        self.backend.marker(handle)
+    }
+
+    /// Apply `edit` to the marker `handle` and store it back; `false` when no
+    /// such marker exists.
+    fn edit_marker(&mut self, handle: ItemHandle, edit: impl FnOnce(&mut Marker)) -> bool {
+        let Some(mut marker) = self.backend.marker(handle).cloned() else {
+            return false;
+        };
+        edit(&mut marker);
+        self.backend.update_marker(handle, marker);
+        true
+    }
+
+    /// Set the label of a marker, `None` for no label (silx
+    /// `MarkerBase.setText`).
+    pub fn set_marker_text(&mut self, handle: ItemHandle, text: Option<&str>) -> bool {
+        self.edit_marker(handle, |m| m.text = text.map(str::to_owned))
+    }
+
+    /// Set the box drawn behind a marker's label, `None` for no box (silx
+    /// `MarkerBase.setBackgroundColor`).
+    pub fn set_marker_bg_color(&mut self, handle: ItemHandle, color: Option<Color32>) -> bool {
+        self.edit_marker(handle, |m| m.bgcolor = color)
+    }
+
     /// Move the marker `handle` to data position `(x, y)`, applying the marker's
     /// drag constraint (silx `MarkerBase.setPosition`), and emit
     /// [`PlotEvent::MarkerMoved`]. Returns `false` if no marker with that handle

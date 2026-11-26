@@ -4,6 +4,7 @@ mod compare_images_signals;
 mod curve_item_setters;
 mod fit_root_exports;
 mod image_view_colors;
+mod marker_item_setters;
 mod reset_interactive_mode_sites;
 mod scene_root_exports;
 mod common {
