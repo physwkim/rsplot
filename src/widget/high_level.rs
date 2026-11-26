@@ -6204,6 +6204,28 @@ impl PlotWidget {
         true
     }
 
+    /// Apply `edit` to a curve-like item's retained [`CurveData`] and re-upload
+    /// it; `false` when the handle is unknown or carries no curve data.
+    fn edit_curve(&mut self, handle: ItemHandle, edit: impl FnOnce(&mut CurveData)) -> bool {
+        let Some(mut data) = self.record_curve_data(handle).cloned() else {
+            return false;
+        };
+        edit(&mut data);
+        self.update_curve_data(handle, &data)
+    }
+
+    /// Set the marker symbol of a curve-like item, `None` for no markers (silx
+    /// `SymbolMixIn.setSymbol`).
+    pub fn set_curve_symbol(&mut self, handle: ItemHandle, symbol: Option<Symbol>) -> bool {
+        self.edit_curve(handle, |d| d.symbol = symbol)
+    }
+
+    /// Set the marker size in pixels of a curve-like item (silx
+    /// `SymbolMixIn.setSymbolSize`).
+    pub fn set_curve_symbol_size(&mut self, handle: ItemHandle, size: f32) -> bool {
+        self.edit_curve(handle, |d| d.marker_size = size)
+    }
+
     /// Handles of every curve-like item that carries retained [`CurveData`]
     /// (curve, histogram, scatter) — the rsplot equivalent of the silx
     /// `SymbolMixIn` items a `SymbolToolButton` iterates over.
