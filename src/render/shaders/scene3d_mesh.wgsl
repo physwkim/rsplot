@@ -25,13 +25,15 @@ struct MeshParams {
     // DirectionalLight default, function.py:296-300); y = light on/off (off:
     // silx `fragmentShaderFunctionNoop`, the colour is returned unlit); zw unused.
     light: vec4<f32>,
+    // Light direction in the camera frame (xyz); silx `light.direction`.
+    light_dir: vec4<f32>,
 };
 
 @group(0) @binding(0) var<storage, read> params: MeshParams;
 
 // silx viewport DirectionalLight defaults, camera frame (viewport.py:227-233
-// direction (0,0,-1), ambient 0.3, diffuse 0.7; specular defaults to (1,1,1)).
-const LIGHT_DIR: vec3<f32> = vec3<f32>(0.0, 0.0, -1.0);
+// ambient 0.3, diffuse 0.7; specular defaults to (1,1,1)); the direction is a
+// uniform (default (0,0,-1)).
 const AMBIENT: f32 = 0.3;
 const DIFFUSE: f32 = 0.7;
 const SPECULAR: vec3<f32> = vec3<f32>(1.0, 1.0, 1.0);
@@ -77,14 +79,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let n = normalize(in.normal_cam);
     // One-sided Lambert term (silx `max(0.0, dot(normal, -lightDir))`).
-    let n_dot_l = max(0.0, dot(n, -LIGHT_DIR));
+    let n_dot_l = max(0.0, dot(n, -params.light_dir.xyz));
 
     // Specular, gated exactly as silx DirectionalLight (function.py:263-275):
     // shininess > 0 and the face lit. In the camera frame the view position is
     // the origin, so viewDir = normalize(-pos_cam).
     var spec_factor = 0.0;
     if (params.light.x > 0.0 && n_dot_l > 0.0) {
-        let reflection = reflect(LIGHT_DIR, n);
+        let reflection = reflect(params.light_dir.xyz, n);
         let view_dir = normalize(-in.pos_cam);
         spec_factor = max(0.0, dot(reflection, view_dir));
         if (spec_factor > 0.0) {

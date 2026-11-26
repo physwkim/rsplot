@@ -66,6 +66,19 @@ pub enum FogMode {
     Linear,
 }
 
+/// silx `_DirectionalLightProxy._updateLight`: the direction the light travels
+/// for an azimuth/altitude pair in degrees; `(0, 0)` is the `(0, 0, -1)`
+/// headlight.
+fn light_direction(azimuth_deg: f32, altitude_deg: f32) -> [f32; 3] {
+    let azimuth = azimuth_deg.to_radians();
+    let delta = std::f32::consts::FRAC_PI_2 - altitude_deg.to_radians();
+    [
+        -delta.sin() * azimuth.sin(),
+        -delta.cos(),
+        -delta.sin() * azimuth.cos(),
+    ]
+}
+
 /// The viewport lighting, silx `Plot3DWidget.setLightMode`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LightMode {
@@ -218,6 +231,9 @@ pub struct SceneWidget {
     /// Phong shininess of the viewport light (silx `viewport.light.shininess`);
     /// 0 (no specular) for plain scenes, 32 in [`crate::ScalarFieldView`].
     light_shininess: f32,
+    /// Light direction angles in degrees (silx `_DirectionalLightProxy`).
+    light_azimuth: f32,
+    light_altitude: f32,
     light_mode: LightMode,
     /// Whether the corner orientation indicator (disc + RGB axes) is drawn;
     /// on by default, as silx (`Plot3DWidget.py:165`).
@@ -287,6 +303,8 @@ impl SceneWidget {
             background: DEFAULT_BACKGROUND,
             fog_mode: FogMode::None,
             light_shininess: 0.0,
+            light_azimuth: 0.0,
+            light_altitude: 0.0,
             light_mode: LightMode::default(),
             orientation_indicator: true,
             content: Scene3dGeometry::new(),
@@ -411,6 +429,19 @@ impl SceneWidget {
         self.light_shininess
     }
 
+    /// Set the light's azimuth (angle from the -z axis in the zx plane) and
+    /// altitude (angle above the horizontal plane), in degrees (silx
+    /// `_DirectionalLightProxy.setAzimuthAngle` / `setAltitudeAngle`).
+    pub fn set_light_angles(&mut self, azimuth: f32, altitude: f32) {
+        self.light_azimuth = azimuth;
+        self.light_altitude = altitude;
+    }
+
+    /// The light's `(azimuth, altitude)` in degrees.
+    pub fn light_angles(&self) -> (f32, f32) {
+        (self.light_azimuth, self.light_altitude)
+    }
+
     /// The per-frame shading options (fog + shininess) matching this widget's
     /// current state — the one owner used by both [`SceneWidget::show`] and
     /// [`SceneWidget::snapshot`], so the snapshot matches the screen.
@@ -420,6 +451,7 @@ impl SceneWidget {
                 .then(|| Scene3dFog::linear(&self.camera, self.bounds, self.background)),
             shininess: self.light_shininess,
             lighting: self.light_mode == LightMode::Directional,
+            light_direction: light_direction(self.light_azimuth, self.light_altitude),
         }
     }
 
@@ -1316,6 +1348,16 @@ pub fn viewpoint_menu(ui: &mut Ui, scene: &mut SceneWidget) -> Option<CameraFace
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn light_direction_follows_silx_angles() {
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+        assert!(close(light_direction(0.0, 0.0), [0.0, 0.0, -1.0]));
+        // Azimuth 90°: the source sits on the -x side… silx: x = -sin(delta)sin(az).
+        assert!(close(light_direction(90.0, 0.0), [-1.0, 0.0, 0.0]));
+        // Altitude 90° (zenith): the light travels straight down.
+        assert!(close(light_direction(0.0, 90.0), [0.0, -1.0, 0.0]));
+    }
+
     use super::*;
     use crate::test_util::HeadlessRun;
     use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase, Vec2};

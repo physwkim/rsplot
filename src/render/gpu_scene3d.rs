@@ -341,6 +341,8 @@ struct Scene3dMeshParams {
     /// silx `DirectionalLight` default (function.py:296-300); `on` 0 returns
     /// the colour unlit (`fragmentShaderFunctionNoop`).
     light: [f32; 4],
+    /// The light's direction in the camera frame (xyz; w unused).
+    light_dir: [f32; 4],
 }
 
 /// Params block for `scene3d_points.wgsl` (read-only storage, as
@@ -2586,6 +2588,9 @@ pub struct Scene3dShading {
     pub shininess: f32,
     /// Directional light on (silx `Plot3DWidget.setLightMode`; default on).
     pub lighting: bool,
+    /// Direction the light travels, in the camera frame (silx
+    /// `viewport.light.direction`, default `(0, 0, -1)`: a headlight).
+    pub light_direction: [f32; 3],
 }
 
 impl Default for Scene3dShading {
@@ -2594,6 +2599,7 @@ impl Default for Scene3dShading {
             fog: None,
             shininess: 0.0,
             lighting: true,
+            light_direction: [0.0, 0.0, -1.0],
         }
     }
 }
@@ -2641,6 +2647,7 @@ fn build_frame(
         fog_color: [fog.color[0], fog.color[1], fog.color[2], 0.0],
         shininess: shading.shininess,
         lighting: shading.lighting,
+        light_direction: shading.light_direction,
         overview: overview.map(|ov_id| build_overview_frame(ov_id, &cam)),
     }
 }
@@ -2772,6 +2779,8 @@ struct Scene3dFrame {
     shininess: f32,
     /// Directional light on.
     lighting: bool,
+    /// Light direction in the camera frame.
+    light_direction: [f32; 3],
     /// The orientation indicator's second pass (silx `_OverviewViewport`);
     /// `None` when hidden.
     overview: Option<Scene3dOverviewFrame>,
@@ -2792,6 +2801,7 @@ impl Scene3dFrame {
             self.fog_color,
             self.shininess,
             self.lighting,
+            self.light_direction,
             [self.size_px[0] as f32, self.size_px[1] as f32],
         );
     }
@@ -2824,6 +2834,7 @@ impl Scene3dOverviewFrame {
             [0.0; 4],
             0.0,
             true,
+            [0.0, 0.0, -1.0],
             [OVERVIEW_SIZE_PX as f32, OVERVIEW_SIZE_PX as f32],
         );
     }
@@ -2876,6 +2887,7 @@ fn write_scene_uniforms(
     fog_color: [f32; 4],
     shininess: f32,
     lighting: bool,
+    light_direction: [f32; 3],
     viewport: [f32; 2],
 ) {
     let params = Scene3dParams {
@@ -2904,6 +2916,12 @@ fn write_scene_uniforms(
         fog_info,
         fog_color,
         light: mesh_light(shininess, lighting),
+        light_dir: [
+            light_direction[0],
+            light_direction[1],
+            light_direction[2],
+            0.0,
+        ],
     };
     queue.write_buffer(&scene.mesh_params_buf, 0, bytemuck::bytes_of(&mesh_params));
 }
