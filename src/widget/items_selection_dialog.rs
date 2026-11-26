@@ -196,14 +196,28 @@ impl ItemsSelectionDialog {
         }
     }
 
-    /// Restrict the offered kinds to exactly `kinds` and show them all (silx
-    /// `setAvailableKinds` + `selectAllKinds`). The fit tool calls this with
-    /// `[Curve, Histogram]` so only fittable items are listed
-    /// (`actions/fit.py:240`). Rows of any other kind are hidden.
+    /// Restrict the offered kinds to exactly `kinds` (silx `setAvailableKinds`).
+    /// Nothing is shown until [`select_all_kinds`](Self::select_all_kinds); the
+    /// fit tool calls both with `[Curve, Histogram]` so only fittable items are
+    /// listed (`actions/fit.py:240-241`).
     pub fn set_available_kinds(&mut self, kinds: &[PlotItemKind]) {
-        let kinds = in_kind_order(kinds);
-        self.shown_kinds = kinds.clone();
-        self.available_override = Some(kinds);
+        self.available_override = Some(in_kind_order(kinds));
+        // `KindsSelector.setAvailableKinds` clears the list: no kind is
+        // selected until `select_all_kinds`.
+        self.set_shown_kinds(Vec::new());
+    }
+
+    /// The single owner of the shown-kind set. silx rebuilds the table on every
+    /// kind-selection change (`PlotItemsSelector.updatePlotItems`), which drops
+    /// the row selection; no rebuild happens when the set is unchanged.
+    fn set_shown_kinds(&mut self, kinds: Vec<PlotItemKind>) {
+        if kinds == self.shown_kinds {
+            return;
+        }
+        self.shown_kinds = kinds;
+        for item in &mut self.items {
+            item.selected = false;
+        }
     }
 
     /// The current selection mode (single vs multi).
@@ -222,7 +236,8 @@ impl ItemsSelectionDialog {
 
     /// Show every available kind (silx `ItemsSelectionDialog.selectAllKinds`).
     pub fn select_all_kinds(&mut self) {
-        self.shown_kinds = self.available_kinds();
+        let kinds = self.available_kinds();
+        self.set_shown_kinds(kinds);
     }
 
     /// Whether `kind` is currently shown by the kind filter.
@@ -231,18 +246,18 @@ impl ItemsSelectionDialog {
     }
 
     /// Show or hide all rows of `kind` via the kind filter (silx
-    /// `KindsSelector` selecting / deselecting a kind). Hiding a kind does not
-    /// change the per-item selection state — silx's filter only governs
-    /// visibility — so re-showing it restores the prior selection.
+    /// `KindsSelector` selecting / deselecting a kind). A change drops every row
+    /// selection (see [`Self::set_shown_kinds`]).
     pub fn set_kind_shown(&mut self, kind: PlotItemKind, shown: bool) {
-        let present = self.shown_kinds.iter().position(|k| *k == kind);
-        match (shown, present) {
-            (true, None) => self.shown_kinds.push(kind),
+        let mut kinds = self.shown_kinds.clone();
+        match (shown, kinds.iter().position(|k| *k == kind)) {
+            (true, None) => kinds.push(kind),
             (false, Some(i)) => {
-                self.shown_kinds.remove(i);
+                kinds.remove(i);
             }
-            _ => {}
+            _ => return,
         }
+        self.set_shown_kinds(in_kind_order(&kinds));
     }
 
     /// Set the selection state of the item at `index` (out-of-range is a
@@ -390,6 +405,41 @@ mod tests {
     }
 
     #[test]
+    fn set_available_kinds_shows_nothing_until_select_all_kinds() {
+        // silx KindsSelector.setAvailableKinds clears the list, leaving no kind
+        // selected; the fit action then calls selectAllKinds (fit.py:240-241).
+        let mut d = sample();
+        d.set_available_kinds(&[PlotItemKind::Curve, PlotItemKind::Image]);
+        assert!(!d.is_kind_shown(PlotItemKind::Curve));
+        assert!(!d.is_kind_shown(PlotItemKind::Image));
+        assert!(d.selected_items().next().is_none());
+        d.select_all_kinds();
+        assert!(d.is_kind_shown(PlotItemKind::Curve));
+        assert!(d.is_kind_shown(PlotItemKind::Image));
+    }
+
+    #[test]
+    fn changing_the_kind_filter_rebuilds_the_table_and_drops_row_selection() {
+        // silx PlotItemsSelector.updatePlotItems clears the table on every
+        // kind-filter change, so no row stays selected.
+        let mut d = sample();
+        d.set_kind_shown(PlotItemKind::Scatter, false);
+        assert!(d.selected_items().next().is_none());
+        d.set_kind_shown(PlotItemKind::Scatter, true);
+        assert!(d.selected_items().next().is_none());
+    }
+
+    #[test]
+    fn unchanged_kind_filter_keeps_row_selection() {
+        // No itemSelectionChanged is emitted when the kind set does not change.
+        let mut d = sample();
+        d.set_kind_shown(PlotItemKind::Curve, true);
+        d.select_all_kinds();
+        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
+        assert_eq!(labels, vec!["curve A", "image A"]);
+    }
+
+    #[test]
     fn available_kinds_are_distinct_in_kind_order() {
         // Curve appears twice in the entries but once in available_kinds, in
         // KIND_ORDER order (Curve before Image before Scatter).
@@ -432,16 +482,12 @@ mod tests {
     }
 
     #[test]
-    fn hiding_a_kind_drops_its_items_from_the_subset_without_clearing_selection() {
+    fn hiding_a_kind_drops_its_items_from_the_subset() {
         let mut d = sample();
-        // Hide curves: curve A is selected but now filtered out of the subset.
         d.set_kind_shown(PlotItemKind::Curve, false);
+        d.set_selected(2, true);
         let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
         assert_eq!(labels, vec!["image A"]);
-        // Per-item selection is untouched: re-showing curves restores curve A.
-        d.set_kind_shown(PlotItemKind::Curve, true);
-        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
-        assert_eq!(labels, vec!["curve A", "image A"]);
     }
 
     #[test]
@@ -502,11 +548,9 @@ mod tests {
             d.available_kinds(),
             vec![PlotItemKind::Curve, PlotItemKind::Histogram]
         );
-        // Image is no longer shown, so image A drops out of the subset even
-        // though it stays selected internally.
+        d.select_all_kinds();
         assert!(!d.is_kind_shown(PlotItemKind::Image));
-        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
-        assert_eq!(labels, vec!["curve A"]);
+        assert!(d.selected_items().next().is_none());
     }
 
     #[test]
@@ -519,6 +563,7 @@ mod tests {
         ]);
         d.set_available_kinds(&[PlotItemKind::Curve, PlotItemKind::Histogram]);
         d.set_selection_mode(SelectionMode::Single);
+        d.select_all_kinds();
 
         // User picks curve B.
         d.set_selected(1, true);
