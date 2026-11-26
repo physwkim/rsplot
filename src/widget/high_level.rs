@@ -11608,6 +11608,14 @@ impl DerefMut for Plot2D {
 
 // ─── CompareImages ────────────────────────────────────────────────────────────
 
+/// A change reported by [`CompareImages::drain_compare_events`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareImagesEvent {
+    /// The visualization mode, alignment mode or keypoint visibility changed
+    /// (silx `sigConfigurationChanged`).
+    ConfigurationChanged,
+}
+
 /// Visual mode for [`CompareImages`].
 ///
 /// Mirrors the `VisualizationMode` options in silx `CompareImages.py`.
@@ -11750,6 +11758,8 @@ pub struct CompareImages {
     /// Handle of the live keypoint scatter overlay (silx `__scatter`), or `None`
     /// when hidden / no registration is in effect. Rebuilt with the composite.
     keypoint_overlay: Option<ItemHandle>,
+    /// Changes since the last [`Self::drain_compare_events`].
+    compare_events: Vec<CompareImagesEvent>,
 }
 
 impl CompareImages {
@@ -11787,7 +11797,14 @@ impl CompareImages {
             auto: None,
             keypoints_visible: false,
             keypoint_overlay: None,
+            compare_events: Vec::new(),
         }
+    }
+
+    /// Take the configuration changes queued since the last call (silx
+    /// `sigConfigurationChanged`).
+    pub fn drain_compare_events(&mut self) -> Vec<CompareImagesEvent> {
+        mem::take(&mut self.compare_events)
     }
 
     /// Upload both images. Unlike the old single-shape API, A and B may have
@@ -11914,6 +11931,8 @@ impl CompareImages {
         if alignment != self.alignment {
             self.alignment = alignment;
             self.dirty = true;
+            self.compare_events
+                .push(CompareImagesEvent::ConfigurationChanged);
         }
     }
 
@@ -11950,6 +11969,8 @@ impl CompareImages {
         if visible != self.keypoints_visible {
             self.keypoints_visible = visible;
             self.dirty = true;
+            self.compare_events
+                .push(CompareImagesEvent::ConfigurationChanged);
         }
     }
 
@@ -12012,6 +12033,8 @@ impl CompareImages {
         if mode != self.mode {
             self.mode = mode;
             self.dirty = true;
+            self.compare_events
+                .push(CompareImagesEvent::ConfigurationChanged);
         }
     }
 
@@ -12127,14 +12150,8 @@ impl CompareImages {
             ui.checkbox(&mut keypoints, "kp")
                 .on_hover_text("Show the matched SIFT keypoints (AUTO alignment)");
         });
-        if mode != self.mode {
-            self.mode = mode;
-            self.dirty = true;
-        }
-        if alignment != self.alignment {
-            self.alignment = alignment;
-            self.dirty = true;
-        }
+        self.set_mode(mode);
+        self.set_alignment(alignment);
         if split_changed {
             self.vline_split = vline;
             self.hline_split = hline;
@@ -12168,6 +12185,8 @@ impl CompareImages {
                 self.auto = self.compute_auto_alignment();
                 if self.auto.is_none() {
                     self.alignment = CompareAlignment::Origin;
+                    self.compare_events
+                        .push(CompareImagesEvent::ConfigurationChanged);
                 }
             } else {
                 self.auto = None;
