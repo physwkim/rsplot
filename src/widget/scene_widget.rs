@@ -234,6 +234,9 @@ pub struct SceneWidget {
     /// Current camera interaction mode (silx `Plot3DWidget.setInteractiveMode`);
     /// `Rotate` by default, matching silx's default `RotateCameraControl`.
     interaction_mode: SceneInteractiveMode,
+    /// silx `LabelledAxes.boxVisible`: the bounding box, grid ticks and axes
+    /// labels.
+    box_visible: bool,
     /// Whether the camera was reframed for a real viewport size yet (silx
     /// `resizeGL` runs `centerScene` on the first size, since the camera
     /// distance depends on the viewport aspect).
@@ -292,6 +295,7 @@ impl SceneWidget {
             render_state: render_state.clone(),
             interaction_mode: SceneInteractiveMode::default(),
             sized: false,
+            box_visible: true,
             orbit: None,
             pan: None,
             plane_pan: None,
@@ -662,14 +666,35 @@ impl SceneWidget {
     /// Build the combined geometry (chrome + content) and upload it for this
     /// scene id.
     fn upload(&self, render_state: &RenderState) {
+        set_scene3d(render_state, self.id, &self.build_geometry());
+    }
+
+    /// The chrome (unless hidden) followed by the data-item content.
+    fn build_geometry(&self) -> Scene3dGeometry {
         let mut geometry = Scene3dGeometry::new();
-        geometry.add_bounding_box_with_axes(self.bounds, self.box_color);
-        self.add_tick_lines(&mut geometry);
+        if self.box_visible {
+            geometry.add_bounding_box_with_axes(self.bounds, self.box_color);
+            self.add_tick_lines(&mut geometry);
+        }
         // Append every data-item channel beneath the chrome (points, meshes,
         // images, and textured meshes too — not only lines/triangles), so the
         // P1.x/P2.x items render through the widget.
         geometry.extend_from(&self.content);
-        set_scene3d(render_state, self.id, &geometry);
+        geometry
+    }
+
+    /// Show or hide the bounding box, grid and axes labels (silx
+    /// `LabelledAxes.boxVisible`).
+    pub fn set_box_visible(&mut self, render_state: &RenderState, visible: bool) {
+        if self.box_visible != visible {
+            self.box_visible = visible;
+            self.upload(render_state);
+        }
+    }
+
+    /// Whether the bounding box, grid and axes labels are shown.
+    pub fn box_visible(&self) -> bool {
+        self.box_visible
     }
 
     /// Dashed tick lines of the LabelledAxes chrome (silx
@@ -902,7 +927,9 @@ impl SceneWidget {
             self.shading(),
             self.orientation_indicator.then(|| self.overview_id()),
         );
-        self.draw_axes_labels(ui, rect);
+        if self.box_visible {
+            self.draw_axes_labels(ui, rect);
+        }
         response
     }
 
@@ -1302,6 +1329,20 @@ mod tests {
             phase: TouchPhase::Move,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn hiding_the_box_removes_the_chrome_geometry() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 93);
+        assert!(w.box_visible());
+        assert!(!w.build_geometry().lines.is_empty());
+        w.set_box_visible(&rs, false);
+        assert!(!w.box_visible());
+        assert!(w.build_geometry().lines.is_empty());
     }
 
     #[test]

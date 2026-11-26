@@ -209,6 +209,19 @@ impl ScalarFieldView {
             .set_bounds(render_state, (Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0)));
     }
 
+    /// Show or hide the axes labels, grid and bounding box (silx
+    /// `setBoundingBoxVisible`). The cut-plane stroke is a child of the same
+    /// node in silx, so it goes with them.
+    pub fn set_bounding_box_visible(&mut self, render_state: &RenderState, visible: bool) {
+        self.scene.set_box_visible(render_state, visible);
+        self.field_mut().cut_plane_mut().set_stroke_visible(visible);
+    }
+
+    /// Whether the bounding box is shown (silx `isBoundingBoxVisible`).
+    pub fn is_bounding_box_visible(&self) -> bool {
+        self.scene.box_visible()
+    }
+
     /// Read-only access to the underlying field.
     pub fn field(&self) -> &ScalarField3D {
         self.scene
@@ -552,5 +565,16 @@ mod tests {
         let data = vec![1.0f32; 4 * 4 * 4];
         assert!(view.set_data(&rs, &data, 4, 4, 4));
         assert_eq!(view.scene().center(), Vec3::new(2.0, 2.0, 2.0));
+    }
+
+    #[test]
+    fn bounding_box_visibility_hides_the_box_and_the_plane_stroke() {
+        let (rs, mut view) = view_with_ramp(85);
+        assert!(view.is_bounding_box_visible());
+        view.set_bounding_box_visible(&rs, false);
+        assert!(!view.is_bounding_box_visible());
+        assert!(!view.field().cut_plane().is_stroke_visible());
+        view.set_bounding_box_visible(&rs, true);
+        assert!(view.field().cut_plane().is_stroke_visible());
     }
 }
