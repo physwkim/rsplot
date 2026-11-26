@@ -277,3 +277,42 @@ fn colormap_picker_follows_the_cut_plane_colormap() {
         .collect();
     assert!(shown.iter().any(|s| s == "Viridis"), "{shown:?}");
 }
+
+/// silx `NormalizationNode.__editorChanged` calls `setColormap(..., vmin=getVMin(),
+/// vmax=getVMax())`: an autoscaled colormap re-resolves its range under the
+/// new normalization (log ignores the zeros of the blob).
+#[test]
+fn normalization_change_recomputes_an_autoscaled_range() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    {
+        let mut a = app.borrow_mut();
+        let mut cm = a.view.cut_plane().colormap().clone();
+        cm.try_set_vrange(None, None).unwrap();
+        a.view.set_cut_plane_colormap(cm);
+        assert_eq!(a.view.cut_plane().colormap().vmin, 0.0);
+    }
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    harness
+        .get_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().value().as_deref() == Some("linear"))
+        .expect("normalization combo")
+        .click();
+    harness.run();
+    harness.get_by_label("log").click();
+    harness.run();
+    let cm = app.borrow().view.cut_plane().colormap().clone();
+    assert_eq!(cm.normalization, rsplot::Normalization::Log);
+    assert!(
+        cm.vmin > 0.0,
+        "log range must skip the zeros, vmin = {}",
+        cm.vmin
+    );
+}

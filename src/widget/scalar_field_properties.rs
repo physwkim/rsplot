@@ -182,14 +182,14 @@ impl ScalarFieldProperties {
                     ui.selectable_value(&mut chosen, n, label);
                 }
             });
-        if chosen != norm
-            && view
-                .cut_plane_mut()
-                .colormap_mut()
-                .set_normalization(chosen)
-                .is_ok()
-        {
-            changed = true;
+        if chosen != norm {
+            // silx re-applies the colormap with its bounds, so an autoscaled
+            // range is resolved again under the new normalization.
+            let mut cm = view.cut_plane().colormap().clone();
+            if cm.set_normalization(chosen).is_ok() {
+                view.set_cut_plane_colormap(cm);
+                changed = true;
+            }
         }
 
         // Auto / User range (silx PlaneAutoScaleItem).
