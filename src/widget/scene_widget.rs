@@ -420,6 +420,11 @@ impl SceneWidget {
         self.upload(render_state);
     }
 
+    /// The data-item geometry handed to the GPU (without the box/axes chrome).
+    pub fn content(&self) -> &Scene3dGeometry {
+        &self.content
+    }
+
     /// Re-frame the camera to the current bounds without changing orientation.
     pub fn reset_camera(&mut self) {
         self.camera.reset_camera(self.bounds);
