@@ -10509,39 +10509,10 @@ impl ProfileHost {
             .collect()
     }
 
-    /// The ROI as the overlay draws it, in pixel-index space of an image with
-    /// the given `origin` and `scale` (identity for a scatter).
-    fn overlay_roi(&self, origin: (f64, f64), scale: (f64, f64)) -> Option<Roi> {
-        use ProfileRoiKind as K;
+    /// The ROI as the overlay draws it (see [`overlay_roi_of`]).
+    fn overlay_roi(&self) -> Option<Roi> {
         let (id, kind) = self.roi?;
-        let geometry = self.manager.geometry(id)?;
-        let col = |x: f64| (x - origin.0) / scale.0;
-        let row = |y: f64| (y - origin.1) / scale.1;
-        match (kind, geometry) {
-            (ManagedKind::Roi(K::ImageHLine | K::StackHLine), ManagedGeometry::Position(p)) => {
-                let r = row(p).floor();
-                Some(Roi::HRange { y: (r, r) })
-            }
-            (ManagedKind::Roi(K::ImageVLine | K::StackVLine), ManagedGeometry::Position(p)) => {
-                let c = col(p).floor();
-                Some(Roi::VRange { x: (c, c) })
-            }
-            (
-                ManagedKind::Roi(
-                    K::ImageLine | K::ImageDirectedLine | K::StackLine | K::ScatterLine,
-                ),
-                ManagedGeometry::Segment { start, end },
-            ) => Some(Roi::Line {
-                start: (col(start.0), row(start.1)),
-                end: (col(end.0), row(end.1)),
-            }),
-            (ManagedKind::ImageCross | ManagedKind::StackCross, ManagedGeometry::Cross(x, y)) => {
-                Some(Roi::Cross {
-                    center: (col(x).floor(), row(y).floor()),
-                })
-            }
-            _ => None,
-        }
+        overlay_roi_of(kind, self.manager.geometry(id)?)
     }
 
     /// Follow the windows the user closed, open and update those the manager's
@@ -10572,6 +10543,29 @@ impl ProfileHost {
             self.windows.sync(&self.manager, &self.render_state);
         }
         self.windows.show(ctx);
+    }
+}
+
+/// The profile ROI of `kind` at `geometry` as the overlay draws it, in plot
+/// coordinates: the `ProfileRoi` position, before the image's origin and scale
+/// map it to pixels ([`draw_profile_roi_overlay`] does that for the bands).
+fn overlay_roi_of(kind: ManagedKind, geometry: ManagedGeometry) -> Option<Roi> {
+    use ProfileRoiKind as K;
+    match (kind, geometry) {
+        (ManagedKind::Roi(K::ImageHLine | K::StackHLine), ManagedGeometry::Position(p)) => {
+            Some(Roi::HRange { y: (p, p) })
+        }
+        (ManagedKind::Roi(K::ImageVLine | K::StackVLine), ManagedGeometry::Position(p)) => {
+            Some(Roi::VRange { x: (p, p) })
+        }
+        (
+            ManagedKind::Roi(K::ImageLine | K::ImageDirectedLine | K::StackLine | K::ScatterLine),
+            ManagedGeometry::Segment { start, end },
+        ) => Some(Roi::Line { start, end }),
+        (ManagedKind::ImageCross | ManagedKind::StackCross, ManagedGeometry::Cross(x, y)) => {
+            Some(Roi::Cross { center: (x, y) })
+        }
+        _ => None,
     }
 }
 
@@ -10632,12 +10626,16 @@ impl ProfileTool {
             {
                 self.host.place(kind, geometry);
             }
-            if let Some(roi) = self.host.overlay_roi(origin, scale) {
+            if let Some(roi) = self.host.overlay_roi() {
                 draw_profile_roi_overlay(
                     &ui.painter_at(t.area),
                     t,
                     &roi,
-                    dims,
+                    OverlayImage {
+                        origin,
+                        scale,
+                        dims,
+                    },
                     self.host.params.line_width,
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                     self.mode,
@@ -12772,11 +12770,34 @@ const PROFILE_OVERLAY_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 64, 19
 /// to clamp the band exactly as the extraction does ([`aligned_band`]). The
 /// caller clips to the data area (`ui.painter_at(transform.area)`); `line_width`
 /// is ignored by the line / rectangle kinds and other ROI kinds draw nothing.
+/// The image an overlay is drawn over: the bands and the cross snap to its pixels.
+#[derive(Clone, Copy)]
+struct OverlayImage {
+    origin: (f64, f64),
+    scale: (f64, f64),
+    dims: (u32, u32),
+}
+
+impl OverlayImage {
+    /// A scatter: no pixels, plot coordinates as they are.
+    const PLAIN: Self = Self {
+        origin: (0.0, 0.0),
+        scale: (1.0, 1.0),
+        dims: (0, 0),
+    };
+}
+
+/// The centre of the pixel under the plot position `p` of an image.
+fn cross_centre(p: (f64, f64), origin: (f64, f64), scale: (f64, f64)) -> (f64, f64) {
+    let c = |v: f64, o: f64, s: f64| o + (((v - o) / s).floor() + 0.5) * s;
+    (c(p.0, origin.0, scale.0), c(p.1, origin.1, scale.1))
+}
+
 fn draw_profile_roi_overlay(
     painter: &egui::Painter,
     t: &Transform,
     roi: &Roi,
-    dims: (u32, u32),
+    geom: OverlayImage,
     line_width: u32,
     stroke: egui::Stroke,
     mode: ProfileMode,
@@ -12787,15 +12808,21 @@ fn draw_profile_roi_overlay(
         stroke.color.b(),
         48,
     );
-    let (img_w, img_h) = dims;
+    let OverlayImage {
+        origin,
+        scale,
+        dims: (img_w, img_h),
+    } = geom;
     match roi {
         Roi::HRange { y } => {
             // Integration band (rows `[lo, hi]`) spanning data-y `[lo, hi+1]`
             // under identity image geometry — the same band the profile averages.
-            let (lo, hi) =
-                crate::widget::profile_window::aligned_band((y.0 + y.1) * 0.5, img_h, line_width);
-            let top = t.data_to_pixel(t.x.min, lo as f64).y;
-            let bot = t.data_to_pixel(t.x.min, (hi + 1) as f64).y;
+            let row = (((y.0 + y.1) * 0.5 - origin.1) / scale.1).floor();
+            let (lo, hi) = crate::widget::profile_window::aligned_band(row, img_h, line_width);
+            let top = t.data_to_pixel(t.x.min, origin.1 + lo as f64 * scale.1).y;
+            let bot = t
+                .data_to_pixel(t.x.min, origin.1 + (hi + 1) as f64 * scale.1)
+                .y;
             if line_width > 1 {
                 let band = egui::Rect::from_x_y_ranges(
                     t.area.x_range(),
@@ -12806,10 +12833,12 @@ fn draw_profile_roi_overlay(
             painter.hline(t.area.x_range(), (top + bot) * 0.5, stroke);
         }
         Roi::VRange { x } => {
-            let (lo, hi) =
-                crate::widget::profile_window::aligned_band((x.0 + x.1) * 0.5, img_w, line_width);
-            let left = t.data_to_pixel(lo as f64, t.y.min).x;
-            let right = t.data_to_pixel((hi + 1) as f64, t.y.min).x;
+            let col = (((x.0 + x.1) * 0.5 - origin.0) / scale.0).floor();
+            let (lo, hi) = crate::widget::profile_window::aligned_band(col, img_w, line_width);
+            let left = t.data_to_pixel(origin.0 + lo as f64 * scale.0, t.y.min).x;
+            let right = t
+                .data_to_pixel(origin.0 + (hi + 1) as f64 * scale.0, t.y.min)
+                .x;
             if line_width > 1 {
                 let band = egui::Rect::from_x_y_ranges(
                     egui::Rangef::new(left.min(right), left.max(right)),
@@ -12829,7 +12858,8 @@ fn draw_profile_roi_overlay(
             );
         }
         Roi::Cross { center } => {
-            let c = t.data_to_pixel(center.0 + 0.5, center.1 + 0.5);
+            let c = cross_centre(*center, origin, scale);
+            let c = t.data_to_pixel(c.0, c.1);
             painter.hline(t.area.x_range(), c.y, stroke);
             painter.vline(c.x, t.area.y_range(), stroke);
         }
@@ -12851,7 +12881,10 @@ fn draw_profile_roi_overlay(
     let handles = match roi {
         Roi::HRange { .. } | Roi::VRange { .. } => Vec::new(),
         Roi::Cross { center } => vec![crate::core::roi::RoiHandle {
-            pos: [center.0 + 0.5, center.1 + 0.5],
+            pos: {
+                let c = cross_centre(*center, origin, scale);
+                [c.0, c.1]
+            },
             kind: crate::core::roi::HandleKind::Vertex,
         }],
         other => other.handles(),
@@ -14691,13 +14724,13 @@ impl ScatterView {
                     ManagedGeometry::Segment { start, end },
                 );
             }
-            if let Some(roi) = self.profile.overlay_roi((0.0, 0.0), (1.0, 1.0)) {
+            if let Some(roi) = self.profile.overlay_roi() {
                 // A free line: no aligned band, so identity dims and unit width.
                 draw_profile_roi_overlay(
                     &ui.painter_at(t.area),
                     t,
                     &roi,
-                    (0, 0),
+                    OverlayImage::PLAIN,
                     1,
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                     ProfileMode::Line,
@@ -16260,12 +16293,16 @@ impl StackView {
                 self.profile.place(kind, geometry);
             }
             let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
-            if let Some(roi) = self.profile.overlay_roi(origin, scale) {
+            if let Some(roi) = self.profile.overlay_roi() {
                 draw_profile_roi_overlay(
                     &ui.painter_at(t.area),
                     t,
                     &roi,
-                    (self.width, self.height),
+                    OverlayImage {
+                        origin,
+                        scale,
+                        dims: (self.width, self.height),
+                    },
                     self.profile.params.line_width,
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                     self.profile_mode,
@@ -20012,7 +20049,10 @@ mod tests {
                 ui.painter(),
                 &t,
                 roi,
-                (10, 10),
+                OverlayImage {
+                    dims: (10, 10),
+                    ..OverlayImage::PLAIN
+                },
                 1,
                 egui::Stroke::new(1.5_f32, egui::Color32::RED),
                 mode,
@@ -20047,5 +20087,61 @@ mod tests {
             profile_overlay_glyphs(&hline, ProfileMode::Horizontal),
             (0, 0, 1)
         );
+    }
+
+    /// The overlay is drawn in plot coordinates: a line through an image whose
+    /// origin and scale are not the identity keeps its plot position.
+    #[test]
+    fn overlay_roi_is_in_plot_coordinates() {
+        let roi = overlay_roi_of(
+            ManagedKind::Roi(ProfileRoiKind::ImageLine),
+            ManagedGeometry::Segment {
+                start: (12.0, 23.0),
+                end: (18.0, 41.0),
+            },
+        );
+        assert_eq!(
+            roi,
+            Some(Roi::Line {
+                start: (12.0, 23.0),
+                end: (18.0, 41.0)
+            })
+        );
+    }
+
+    /// A horizontal profile line over an image with origin 20 and scale 3 sits
+    /// in the middle of its pixel row, in plot coordinates.
+    #[test]
+    fn overlay_hline_snaps_to_the_scaled_pixel_row() {
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 0.0, 100.0, area);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            draw_profile_roi_overlay(
+                ui.painter(),
+                &t,
+                &Roi::HRange { y: (33.5, 33.5) },
+                OverlayImage {
+                    origin: (0.0, 20.0),
+                    scale: (1.0, 3.0),
+                    dims: (10, 10),
+                },
+                1,
+                egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                ProfileMode::Horizontal,
+            );
+        });
+        out.textures_delta.clear();
+        // Row 4 spans plot y 32..35; its middle is 33.5.
+        let want = t.data_to_pixel(0.0, 33.5).y;
+        let ys: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, .. } => Some(points[0].y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ys, vec![want]);
     }
 }
