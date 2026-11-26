@@ -602,7 +602,8 @@ pub fn calc_ticks_adaptive_tz(
     tick_density: f64,
     tz: TimeZone,
 ) -> (Vec<f64>, f64, DtUnit) {
-    let n = (tick_density * axis_length).round() as i64;
+    // Python `int(round(x))`: ties to even.
+    let n = (tick_density * axis_length).round_ties_even() as i64;
     let n = n.max(2) as usize;
     calc_ticks_tz(min, max, n, tz)
 }
@@ -1263,5 +1264,22 @@ mod tests {
         // a different set of positions (their wall clock is 15:00 the prior day).
         let (utc_ticks, _, _) = calc_ticks_tz(min, max, 5, TimeZone::Utc);
         assert_ne!(ticks, utc_ticks);
+    }
+
+    #[test]
+    fn calc_ticks_adaptive_rounds_half_to_even_like_python_round() {
+        // density * length = 2.5 -> Python `round(2.5)` = 2 ticks, not 3.
+        let min = DateTime::from_civil(2021, 1, 1, 0, 0, 0, 0).to_epoch_seconds();
+        let max = DateTime::from_civil(2021, 1, 11, 0, 0, 0, 0).to_epoch_seconds();
+        assert_ne!(calc_ticks(min, max, 2), calc_ticks(min, max, 3));
+        assert_eq!(
+            calc_ticks_adaptive(min, max, 5.0, 0.5),
+            calc_ticks(min, max, 2)
+        );
+        // 3.5 -> 4.
+        assert_eq!(
+            calc_ticks_adaptive(min, max, 7.0, 0.5),
+            calc_ticks(min, max, 4)
+        );
     }
 }
