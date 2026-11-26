@@ -9,8 +9,9 @@ use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    CameraFace, ImageInterpolation, PointMarker, Scatter2D, Scatter2DVisualization, Scatter3D,
-    Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh, ScenePickKind, SceneWidget, Vec3,
+    CameraFace, HeightMapData, ImageInterpolation, PointMarker, Scatter2D, Scatter2DVisualization,
+    Scatter3D, Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh, ScenePickKind, SceneWidget,
+    Vec3,
 };
 
 /// A textured-mesh quad (two triangles) spanning `(0,0)..(1,1)` in the `z` plane,
@@ -425,4 +426,33 @@ fn pick_image_matches_silx_grid_of_clicks() {
             }
         }
     }
+}
+
+#[test]
+fn pick_height_map_vertex_within_one_pixel_like_silx() {
+    // silx `_HeightMap._pickFull` tests the grid vertices in a 1 px square
+    // (threshold 0 + 1); measured on a 3×4 height map at 200×200: hits for
+    // offsets below 1 px, none beyond.
+    let h: Vec<f32> = vec![0., 1., 2., 3., 1., 2., 3., 4., 2., 3., 4., 5.];
+    let values: Vec<f64> = h.iter().map(|&v| f64::from(v)).collect();
+    let mut item = HeightMapData::new();
+    item.set_data(&h, 4, 3);
+    item.set_colormapped_data(&values, 4, 3);
+    let mut geo = Scene3dGeometry::new();
+    item.append_to(&mut geo);
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 28);
+    w.set_geometry(&rs, geo);
+    w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 2.0, 5.0)));
+    w.camera_mut().set_size((200.0, 200.0));
+    w.set_viewpoint(CameraFace::Front);
+
+    // Vertex (col 1, row 1, z 2) is data index 5.
+    let (x, y) = ndc_of(&w, Vec3::new(1.0, 1.0, 2.0));
+    let px = 0.01; // one pixel in NDC
+    let pick = w.pick((x + 0.75 * px, y)).expect("0.75 px off picks");
+    assert_eq!(pick.kind, ScenePickKind::Point { index: 5 });
+    assert!(w.pick((x, y + 0.75 * px)).is_some());
+    assert!(w.pick((x + 1.25 * px, y)).is_none(), "1.25 px off misses");
+    assert!(w.pick((x, y + 1.25 * px)).is_none());
 }

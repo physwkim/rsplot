@@ -316,6 +316,10 @@ struct Scene3dPointParams {
     _pad: [f32; 2],
 }
 
+/// Lower bound, in pixels, of the scatter-point pick threshold: silx
+/// `_getPickingDistances` is `max(size / 2, 3)`.
+pub const PICK_POINT_MIN_PX: f32 = 3.0;
+
 /// CPU-side geometry for one scene: a flat line-list and a flat triangle-list,
 /// each vertex carrying its own color. Build with [`Scene3dGeometry::add_line`]
 /// / [`Scene3dGeometry::add_triangle`], then upload via [`set_scene3d`].
@@ -328,6 +332,9 @@ pub struct Scene3dGeometry {
     pub(crate) triangles: Vec<Scene3dVertex>,
     /// Scatter points, each drawn as a billboarded marker sprite.
     pub(crate) points: Vec<Scene3dPoint>,
+    /// Pick half-extent in pixels of each entry of `points` (parallel): silx
+    /// `_getPickingDistances` for scatters, 1 px for height-map vertices.
+    pub(crate) point_pick_px: Vec<f32>,
     /// Triples of vertices, each triple one triangle of a **lit** mesh (carries
     /// per-vertex normals; `TriangleList` topology).
     pub(crate) meshes: Vec<Scene3dMeshVertex>,
@@ -365,6 +372,7 @@ impl Scene3dGeometry {
         self.lines.clear();
         self.triangles.clear();
         self.points.clear();
+        self.point_pick_px.clear();
         self.meshes.clear();
         self.images.clear();
         self.textured_meshes.clear();
@@ -389,6 +397,7 @@ impl Scene3dGeometry {
         self.lines.extend_from_slice(&other.lines);
         self.triangles.extend_from_slice(&other.triangles);
         self.points.extend_from_slice(&other.points);
+        self.point_pick_px.extend_from_slice(&other.point_pick_px);
         self.meshes.extend_from_slice(&other.meshes);
         self.images.extend_from_slice(&other.images);
         self.textured_meshes
@@ -422,12 +431,13 @@ impl Scene3dGeometry {
         out
     }
 
-    /// World-space scatter-point positions and sprite sizes in pixels (the
-    /// `points` channel), for threshold picking. Used by [`crate::SceneWidget::pick`].
+    /// World-space scatter-point positions and their pixel pick half-extents
+    /// (the `points` channel), for threshold picking. Used by [`crate::SceneWidget::pick`].
     pub fn pick_points(&self) -> Vec<(Vec3, f32)> {
         self.points
             .iter()
-            .map(|p| (Vec3::from_array(p.pos), p.size))
+            .zip(&self.point_pick_px)
+            .map(|(p, &pick_px)| (Vec3::from_array(p.pos), pick_px))
             .collect()
     }
 
@@ -575,6 +585,20 @@ impl Scene3dGeometry {
         self.add_point_rgba(pos, rgba, size, marker);
     }
 
+    /// [`Self::add_point`] with an explicit pixel pick half-extent (silx
+    /// `_pickPoints` threshold) instead of `max(size / 2, PICK_POINT_MIN_PX)`.
+    pub fn add_point_picked(
+        &mut self,
+        pos: [f32; 3],
+        color: Color32,
+        size: f32,
+        marker: PointMarker,
+        pick_px: f32,
+    ) {
+        let rgba = egui::Rgba::from(color).to_array();
+        self.add_point_rgba_picked(pos, rgba, size, marker, pick_px);
+    }
+
     /// Append one scatter point with explicit linear-premultiplied RGBA.
     pub fn add_point_rgba(
         &mut self,
@@ -583,12 +607,27 @@ impl Scene3dGeometry {
         size: f32,
         marker: PointMarker,
     ) {
+        self.add_point_rgba_picked(pos, rgba, size, marker, (size / 2.0).max(PICK_POINT_MIN_PX));
+    }
+
+    /// [`Self::add_point_rgba`] with an explicit pick half-extent in pixels
+    /// (silx `_pickPoints` threshold) instead of the scatter rule
+    /// `max(size / 2, PICK_POINT_MIN_PX)`.
+    pub fn add_point_rgba_picked(
+        &mut self,
+        pos: [f32; 3],
+        rgba: [f32; 4],
+        size: f32,
+        marker: PointMarker,
+        pick_px: f32,
+    ) {
         self.points.push(Scene3dPoint {
             pos,
             color: rgba,
             size,
             marker: marker.id(),
         });
+        self.point_pick_px.push(pick_px);
     }
 
     /// Append one lit-mesh triangle with explicit per-vertex positions, linear-

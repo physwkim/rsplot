@@ -25,6 +25,10 @@ use crate::render::gpu_scene3d::{
 /// silx's default plot symbol size in pixels (`_config.DEFAULT_PLOT_SYMBOL_SIZE`).
 pub const DEFAULT_SCATTER3D_SIZE: f32 = 6.0;
 
+/// Pick half-extent in pixels of a height-map vertex: silx `_HeightMap._pickFull`
+/// adds 1 px to its 0 threshold (`items/image.py:225`).
+const HEIGHT_MAP_PICK_PX: f32 = 1.0;
+
 /// The autoscale mode a colormapped 3D item uses to refresh its auto bounds on
 /// data change — silx's default `Colormap.MINMAX` (`Colormap._DEFAULT_MODE`).
 const DEFAULT_COLORMAP_AUTOSCALE_MODE: AutoscaleMode = AutoscaleMode::MinMax;
@@ -1996,11 +2000,12 @@ impl HeightMapData {
                     let vc = nearest_src_index(col, self.h_width, self.v_width);
                     let z = self.heights[row * self.h_width + col];
                     let [r, gr, b, a] = self.colormap.color_at(self.values[vr * self.v_width + vc]);
-                    g.add_point(
+                    g.add_point_picked(
                         [col as f32, row as f32, z],
                         Color32::from_rgba_unmultiplied(r, gr, b, a),
                         1.0,
                         PointMarker::Square,
+                        HEIGHT_MAP_PICK_PX,
                     );
                 }
             }
@@ -2117,7 +2122,13 @@ impl HeightMapRGBA {
                     let cc = nearest_src_index(col, self.h_width, self.c_width);
                     let z = self.heights[row * self.h_width + col];
                     let color = self.colors[cr * self.c_width + cc];
-                    g.add_point([col as f32, row as f32, z], color, 1.0, PointMarker::Square);
+                    g.add_point_picked(
+                        [col as f32, row as f32, z],
+                        color,
+                        1.0,
+                        PointMarker::Square,
+                        HEIGHT_MAP_PICK_PX,
+                    );
                 }
             }
         });

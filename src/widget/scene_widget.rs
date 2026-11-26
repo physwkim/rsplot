@@ -30,6 +30,7 @@ use crate::core::scene3d::interaction::{OrbitDrag, PanDrag, window_to_ndc};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::{picking_segment, segment_triangles_intersection};
 use crate::core::scene3d::plane::segment_plane_intersect;
+pub use crate::render::gpu_scene3d::PICK_POINT_MIN_PX;
 use crate::render::gpu_scene3d::{
     OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId, Scene3dShading,
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
@@ -678,7 +679,8 @@ impl SceneWidget {
     /// `Scene3dGeometry::pick_triangles` — flat fills, lit meshes,
     /// iso-surfaces); scatter points are hit-tested by projecting each to NDC
     /// and keeping those inside the silx square of half-size
-    /// `max(size / 2, `[`PICK_POINT_MIN_PX`]`)` pixels around the click;
+    /// `max(size / 2, `[`PICK_POINT_MIN_PX`]`)` pixels (1 px for height-map
+    /// vertices) around the click;
     /// Scatter2D-LINES data points via the [`PICK_LINE_TOLERANCE_PX`] square
     /// test (silx `_pickPoints`); image quads by plane intersection with a
     /// pixel row/column payload (silx `_Image._pickFull`). The bounding-box /
@@ -710,18 +712,17 @@ impl SceneWidget {
             });
         }
 
-        // Scatter points: silx `_pickPoints` with `_getPickingDistances` =
-        // max(size / 2, 3) px, tested as a per-axis square (`|Δndc| <
+        // Points: silx `_pickPoints` with the item's threshold (scatter
+        // `max(size / 2, 3)` px, height map 1 px), a per-axis square (`|Δndc| <
         // 2·threshold/viewport`) over the picking segment's depth range.
         let (vw, vh) = self.camera.size();
-        for (index, (world, size)) in self.content.pick_points().into_iter().enumerate() {
+        for (index, (world, pick_px)) in self.content.pick_points().into_iter().enumerate() {
             let p = mvp.transform_point(world, true);
             if !(-1.0..=1.0).contains(&p.z) {
                 continue; // outside the depth frustum (behind camera / clipped)
             }
-            let threshold = (size / 2.0).max(PICK_POINT_MIN_PX);
-            if (p.x - ndc.0).abs() < 2.0 * threshold / vw.max(1.0)
-                && (p.y - ndc.1).abs() < 2.0 * threshold / vh.max(1.0)
+            if (p.x - ndc.0).abs() < 2.0 * pick_px / vw.max(1.0)
+                && (p.y - ndc.1).abs() < 2.0 * pick_px / vh.max(1.0)
             {
                 consider(ScenePick {
                     position: world,
@@ -819,10 +820,6 @@ impl SceneWidget {
         best
     }
 }
-
-/// Lower bound, in pixels, of the scatter-point pick threshold: silx
-/// `_getPickingDistances` is `max(size / 2, 3)`.
-pub const PICK_POINT_MIN_PX: f32 = 3.0;
 
 /// Pixel threshold of the pick-anchor square test — silx picks `Scatter2D`
 /// LINES mode at its data points with `threshold=5.0`
