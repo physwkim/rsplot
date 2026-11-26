@@ -30,7 +30,9 @@ pub use crate::core::background::{
     DEFAULT_STRIP_ITERATIONS, DEFAULT_STRIP_THRESHOLD_FACTOR, DEFAULT_STRIP_WIDTH,
     compute_backgrounds, poly_eval, polyfit, snip_background, strip_background,
 };
-pub use crate::core::calibration::Calibration;
+pub use crate::core::calibration::{
+    ArrayCalibration, Calibration, CalibrationError, FunctionCalibration,
+};
 pub use crate::core::colormap::{
     AutoscaleMode, Colormap, ColormapError, ColormapName, DEFAULT_PERCENTILES, Normalization,
     register_colormap, registered_colormap_cursor_color, registered_colormaps,
