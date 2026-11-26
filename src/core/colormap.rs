@@ -1313,6 +1313,20 @@ impl Colormap {
         self.vmin_auto || self.vmax_auto
     }
 
+    /// silx `Colormap.__eq__`: equal normalization, gamma (compared only under
+    /// gamma, tolerance 0.001), pinned bounds (an autoscale bound is `None`) and
+    /// LUT. The NaN colour, editable flag and values behind an autoscale flag
+    /// are ignored.
+    pub fn eq_silx(&self, other: &Colormap) -> bool {
+        let pinned = |v: f64, auto: bool| (!auto).then_some(v);
+        self.normalization == other.normalization
+            && (self.normalization != Normalization::Gamma
+                || (f64::from(self.gamma) - f64::from(other.gamma)).abs() <= 0.001)
+            && pinned(self.vmin, self.vmin_auto) == pinned(other.vmin, other.vmin_auto)
+            && pinned(self.vmax, self.vmax_auto) == pinned(other.vmax, other.vmax_auto)
+            && self.lut == other.lut
+    }
+
     /// Clone `self` with only its *auto* bounds refreshed from `data`, keeping
     /// pinned bounds and the auto flags — silx `getColormapRange(data)`, which
     /// fills a `None` bound from the data and keeps a set one
@@ -1700,6 +1714,42 @@ mod tests {
             Colormap::new(ColormapName::TwilightShifted, 0.0, 1.0).lut
         );
         assert!(Colormap::from_name("nope", 0.0, 1.0).is_none());
+    }
+
+    /// silx `Colormap.__eq__`: normalization, gamma (only for gamma, within
+    /// 0.001), pinned bounds (autoscale == `None`) and the LUT; the NaN
+    /// colour, editable flag and stale autoscale values are ignored.
+    #[test]
+    fn eq_silx_follows_colormap_dunder_eq() {
+        let a = Colormap::new(ColormapName::Viridis, 0.0, 1.0);
+        let mut b = a.clone();
+        b.nan_color = [1, 2, 3, 4];
+        b.editable = false;
+        assert!(a.eq_silx(&b));
+        let mut c = a.clone();
+        c.vmax = 2.0;
+        assert!(!a.eq_silx(&c));
+        // Stale values behind an autoscale flag do not count.
+        let (mut d, mut e) = (a.clone(), a.clone());
+        d.vmin_auto = true;
+        e.vmin_auto = true;
+        e.vmin = 7.0;
+        assert!(d.eq_silx(&e));
+        assert!(!a.eq_silx(&d));
+        // Gamma matters only under the gamma normalization, tolerance 0.001.
+        let (mut g, mut h) = (a.clone(), a.clone());
+        g.gamma = 3.0;
+        assert!(a.eq_silx(&g));
+        g.normalization = Normalization::Gamma;
+        h.normalization = Normalization::Gamma;
+        h.gamma = 2.0005;
+        g.gamma = 2.0;
+        assert!(g.eq_silx(&h));
+        h.gamma = 2.002;
+        assert!(!g.eq_silx(&h));
+        let mut l = a.clone();
+        l.lut[3][0] ^= 1;
+        assert!(!a.eq_silx(&l));
     }
 
     /// silx `getColormapRange` (colors.py:693-750) treats a pinned bound the
