@@ -955,6 +955,26 @@ impl Roi {
         }
     }
 
+    /// `(major radius, minor radius, orientation)` of an [`Roi::Ellipse`] as
+    /// silx reports them (`getMajorRadius`, `getMinorRadius`, `getOrientation`):
+    /// the orientation is the angle of the major axis in `[0, 2π)`, whichever of
+    /// `radii.0` / `radii.1` that is. `None` for other kinds.
+    pub fn ellipse_major_minor(&self) -> Option<(f64, f64, f64)> {
+        let Roi::Ellipse {
+            radii, orientation, ..
+        } = self
+        else {
+            return None;
+        };
+        let turn = std::f64::consts::TAU;
+        if radii.0 >= radii.1 {
+            Some((radii.0, radii.1, orientation.rem_euclid(turn)))
+        } else {
+            let major_angle = orientation + std::f64::consts::FRAC_PI_2;
+            Some((radii.1, radii.0, major_angle.rem_euclid(turn)))
+        }
+    }
+
     /// The draggable handles this ROI exposes, in data space (silx
     /// `HandleBasedROI` markers; `items/_roi_base.py`). Pure geometry: no
     /// pointer/event state. Handle roles mirror silx (`addHandle` "default"
@@ -3361,5 +3381,26 @@ mod tests {
         assert_eq!(m.text(), "b");
         m.set_text(None);
         assert_eq!(m.text(), "c");
+    }
+
+    #[test]
+    fn ellipse_major_minor_orientation_follow_silx_getters() {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let e = |radii, orientation| Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii,
+            orientation,
+        };
+        assert_eq!(
+            e((4.0, 2.0), -FRAC_PI_2).ellipse_major_minor(),
+            Some((4.0, 2.0, TAU - FRAC_PI_2))
+        );
+        // The second semi-axis is the major one: the major axis is 90° on.
+        let (major, minor, angle) = e((2.0, 5.0), 0.0).ellipse_major_minor().unwrap();
+        assert_eq!((major, minor), (5.0, 2.0));
+        assert!((angle - FRAC_PI_2).abs() < 1e-12);
+        let (_, _, angle) = e((2.0, 5.0), PI).ellipse_major_minor().unwrap();
+        assert!((angle - 1.5 * PI).abs() < 1e-12);
+        assert_eq!(Roi::Point { x: 0.0, y: 0.0 }.ellipse_major_minor(), None);
     }
 }
