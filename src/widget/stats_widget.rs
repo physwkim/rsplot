@@ -82,8 +82,24 @@ impl StatsInput<'_> {
         }
     }
 
-    /// Compute the stats for this input under the given scope.
-    fn compute(&self, scope: StatScope) -> Stats {
+    /// Compute the stats for this input under the given scope. An x-range ROI
+    /// applies only under [`StatScope::All`] (silx tests `onlimits` before
+    /// `roi`) and only to curve, histogram and scatter inputs; an image ROI is
+    /// 2D and not expressible as an x-range.
+    fn compute(&self, scope: StatScope, roi: Option<(f64, f64)>) -> Stats {
+        let roi = roi.filter(|_| scope == StatScope::All);
+        match (self, roi) {
+            (StatsInput::Curve { xs, ys }, Some((from, to))) => {
+                return Stats::for_curve_roi(xs, ys, from, to);
+            }
+            (StatsInput::Histogram { xs, counts }, Some((from, to))) => {
+                return Stats::for_curve_roi(xs, counts, from, to);
+            }
+            (StatsInput::Scatter { xs, ys, values }, Some((from, to))) => {
+                return Stats::for_scatter_roi(xs, ys, values, from, to);
+            }
+            _ => {}
+        }
         match self {
             StatsInput::Curve { xs, ys } => Stats::for_curve(xs, ys, scope),
             // silx _HistogramContext reduces exactly like the curve context:
@@ -177,6 +193,9 @@ pub struct StatsWidget {
     /// When true, restrict stats to the visible data range
     /// ([`StatScope::OnLimits`]); silx `setStatsOnVisibleData`.
     on_visible_data: bool,
+    /// x-range ROI `(from, to)` for curve, histogram and scatter items (silx
+    /// `roi` of the stats contexts); ignored while `on_visible_data` is set.
+    x_range_roi: Option<(f64, f64)>,
     /// Pending recompute flag for manual mode.
     needs_update: bool,
     /// Last computed rows: `(label, stats)`.
@@ -202,6 +221,7 @@ impl StatsWidget {
         Self {
             update_mode: UpdateMode::Auto,
             on_visible_data: false,
+            x_range_roi: None,
             needs_update: true,
             rows: Vec::new(),
             kinds: Vec::new(),
@@ -309,6 +329,18 @@ impl StatsWidget {
         self.needs_update = true;
     }
 
+    /// Restrict curve, histogram and scatter statistics to `from <= x <= to`
+    /// (silx stats `roi`); `None` clears it.
+    pub fn set_x_range_roi(&mut self, roi: Option<(f64, f64)>) {
+        self.x_range_roi = roi;
+        self.needs_update = true;
+    }
+
+    /// The x-range ROI, if set.
+    pub fn x_range_roi(&self) -> Option<(f64, f64)> {
+        self.x_range_roi
+    }
+
     /// Request a recompute on the next [`Self::recompute`] / [`Self::ui`] call,
     /// regardless of update mode (silx manual update button).
     pub fn request_update(&mut self) {
@@ -347,7 +379,7 @@ impl StatsWidget {
             .collect();
         self.rows = listed
             .iter()
-            .map(|(label, input)| ((*label).to_owned(), input.compute(scope)))
+            .map(|(label, input)| ((*label).to_owned(), input.compute(scope, self.x_range_roi)))
             .collect();
         self.kinds = listed.iter().map(|(_, input)| input.kind()).collect();
         self.custom_values = listed
@@ -859,6 +891,32 @@ mod tests {
         assert_eq!(w.rows().len(), 1);
         assert_eq!(w.rows()[0].0, "c");
         assert_eq!(w.rows()[0].1.included_count, 3);
+    }
+
+    #[test]
+    fn x_range_roi_reaches_curve_and_scatter_stats() {
+        let mut w = StatsWidget::new();
+        w.set_x_range_roi(Some((1.0, 2.0)));
+        let xs = [0.0, 1.0, 2.0, 3.0, f64::NAN];
+        let ys = [9.0, 1.0, 2.0, 9.0, 9.0];
+        let inputs: Vec<(&str, StatsInput<'_>)> = vec![
+            ("c", StatsInput::Curve { xs: &xs, ys: &ys }),
+            (
+                "s",
+                StatsInput::Scatter {
+                    xs: &xs,
+                    ys: &ys,
+                    values: &ys,
+                },
+            ),
+        ];
+        w.recompute(&inputs, None);
+        // Curve mask drops the NaN x; scatter mask `(x<from)|(x>to)` keeps it.
+        assert_eq!(w.rows()[0].1.included_count, 2);
+        assert_eq!(w.rows()[1].1.included_count, 3);
+        w.set_x_range_roi(None);
+        w.recompute(&inputs, None);
+        assert_eq!(w.rows()[1].1.included_count, 5);
     }
 
     #[test]
