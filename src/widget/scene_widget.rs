@@ -24,7 +24,7 @@
 use egui::{Align2, Color32, FontId, PointerButton, Pos2, Response, Sense, Ui};
 use egui_wgpu::RenderState;
 
-use crate::core::scene3d::axes::{dash_segments, labelled_axes_chrome};
+use crate::core::scene3d::axes::labelled_axes_chrome;
 use crate::core::scene3d::camera::{
     Camera, CameraDirection, CameraFace, CameraMove, Orthographic, Perspective, Projection,
 };
@@ -819,16 +819,10 @@ impl SceneWidget {
     /// Dashed tick lines of the LabelledAxes chrome (silx
     /// `LabelledAxes._updateTicks`, `scene/axes.py:172-213`): per tick one
     /// segment across each of the two box planes containing its axis, drawn
-    /// in the text colour at 60 % alpha (`axes.py:110-118`). silx dashes
-    /// 5 px on / 10 px off in *screen* space via a fragment shader
-    /// (`axes.py:71-73`, `primitives.py:589-593`); here the dashes are
-    /// generated CPU-side in world units scaled to the bounds diagonal
-    /// (5/500 · diagonal on, 10/500 off — a ~500 px viewport shows roughly
-    /// the silx period), so the on-screen dash length varies with zoom
-    /// (documented deviation).
+    /// in the text colour at 60 % alpha (`axes.py:110-118`), dashed 5 px on /
+    /// 10 px off in screen space (`axes.py:71-73`).
     fn add_tick_lines(&self, geometry: &mut Scene3dGeometry) {
         let chrome = labelled_axes_chrome(self.bounds, ["", "", ""]);
-        let unit = (self.bounds.1 - self.bounds.0).length() / 500.0;
         let color = Color32::from_rgba_unmultiplied(
             self.text_color.r(),
             self.text_color.g(),
@@ -836,9 +830,7 @@ impl SceneWidget {
             (self.text_color.a() as f32 * 0.6).round() as u8,
         );
         for &(a, b) in &chrome.tick_segments {
-            for (s, e) in dash_segments(a, b, 5.0 * unit, 10.0 * unit) {
-                geometry.add_line(s.to_array(), e.to_array(), color);
-            }
+            geometry.add_dashed_line(a.to_array(), b.to_array(), color, 1.0, 5.0, 10.0);
         }
     }
 
@@ -1454,6 +1446,20 @@ pub fn viewpoint_menu(ui: &mut Ui, scene: &mut SceneWidget) -> Option<CameraFace
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tick_lines_are_dashed_in_screen_pixels() {
+        // silx `LabelledAxes` ticks: `DashedLines` 5 px on / 10 px off.
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 95);
+        w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
+        let g = w.build_geometry();
+        assert!(!g.wide_lines.is_empty(), "tick lines are dashed lines");
+        assert!(g.wide_lines.iter().all(|l| l.dash == [5.0, 10.0]));
+    }
+
     #[test]
     fn a_pan_plane_drag_moves_the_selected_clip_plane_within_its_group_bounds() {
         let rs = egui_kittest::wgpu::create_render_state(

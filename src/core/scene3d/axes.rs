@@ -167,32 +167,6 @@ pub fn labelled_axes_chrome(bounds: (Vec3, Vec3), axis_names: [&str; 3]) -> Axes
     }
 }
 
-/// Split the segment `(a, b)` into its on-dash pieces with world-space dash
-/// lengths `on`/`off`. CPU stand-in for silx `DashedLines`' screen-space
-/// fragment dash (`scene/primitives.py:589-593`: a fragment survives while
-/// `mod(dist, on + off) ≤ on`, measured in pixels from the segment origin);
-/// here the dash period is fixed in world units chosen by the caller —
-/// documented deviation, the dash no longer has a constant on-screen size.
-pub fn dash_segments(a: Vec3, b: Vec3, on: f32, off: f32) -> Vec<(Vec3, Vec3)> {
-    let dir = b - a;
-    let length = dir.length();
-    if length == 0.0 || on <= 0.0 {
-        return Vec::new();
-    }
-    if off <= 0.0 {
-        return vec![(a, b)];
-    }
-    let period = on + off;
-    let mut out = Vec::new();
-    let mut s = 0.0f32;
-    while s < length {
-        let e = (s + on).min(length);
-        out.push((a + dir * (s / length), a + dir * (e / length)));
-        s += period;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,23 +239,5 @@ mod tests {
                 .any(|&(a, b)| a == Vec3::new(0.0, 4.0, 0.0) && b == Vec3::new(2.0, 4.0, 0.0)),
             "y tick at 4 must span the XY plane"
         );
-    }
-
-    #[test]
-    fn dash_segments_cover_on_lengths_only() {
-        // Length 3 with on = 1, off = 0.5 → dashes [0,1] and [1.5,2.5]; the
-        // third period would start exactly at the segment end and is dropped.
-        let out = dash_segments(Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0), 1.0, 0.5);
-        assert_eq!(out.len(), 2);
-        assert!((out[0].0.x - 0.0).abs() < 1e-6 && (out[0].1.x - 1.0).abs() < 1e-6);
-        assert!((out[1].0.x - 1.5).abs() < 1e-6 && (out[1].1.x - 2.5).abs() < 1e-6);
-
-        // A degenerate segment or non-positive on-length draws nothing.
-        assert!(dash_segments(Vec3::ZERO, Vec3::ZERO, 1.0, 1.0).is_empty());
-        assert!(dash_segments(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 0.0, 1.0).is_empty());
-
-        // No gap → the whole segment.
-        let solid = dash_segments(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 5.0, 0.0);
-        assert_eq!(solid, vec![(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0))]);
     }
 }
