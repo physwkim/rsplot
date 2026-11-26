@@ -9322,7 +9322,7 @@ impl PlotWidget {
     /// axis `x`, the Y errors as `errors` and the X errors as `x_errors`.
     fn save_curve_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
         use crate::core::items::ErrorBars;
-        use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
+        use crate::widget::actions::io::{NxArray, NxAxis, NxData, NxErrors, save_nxdata};
 
         let Some(handle) = self.curve_to_save() else {
             return Ok(false);
@@ -9340,30 +9340,42 @@ impl PlotWidget {
             .and_then(|r| r.y_label.clone())
             .or_else(|| plot.displayed_y_label())
             .unwrap_or_default();
-        // `save_nxdata` takes 1-D errors: a scalar error is broadcast to (N,)
-        // (silx writes the scalar, which its own NXdata parser rejects).
-        let errors = |e: &ErrorBars| -> Option<Vec<f64>> {
+        // A scalar error is broadcast to (N,) (silx writes the scalar, which
+        // its own NXdata parser rejects); an asymmetric one is the row-major
+        // (2, N) `[lower.., upper..]` silx `getYErrorData` returns.
+        let errors = |e: &ErrorBars| -> (Vec<f64>, bool) {
             match e {
-                ErrorBars::Symmetric(v) => Some(vec![*v; y.len()]),
-                ErrorBars::PerPoint(v) => Some(v.clone()),
-                ErrorBars::Asymmetric { .. } => None,
+                ErrorBars::Symmetric(v) => (vec![*v; y.len()], false),
+                ErrorBars::PerPoint(v) => (v.clone(), false),
+                ErrorBars::Asymmetric { lower, upper } => {
+                    (lower.iter().chain(upper).copied().collect(), true)
+                }
             }
         };
         let curve_data = record.and_then(|r| r.curve_data.as_ref());
-        let yerr = curve_data.and_then(|c| c.y_error.as_ref()).and_then(errors);
-        let xerr = curve_data.and_then(|c| c.x_error.as_ref()).and_then(errors);
+        let yerr = curve_data.and_then(|c| c.y_error.as_ref()).map(errors);
+        let xerr = curve_data.and_then(|c| c.x_error.as_ref()).map(errors);
+        fn as_nx(e: &Option<(Vec<f64>, bool)>) -> Option<NxErrors<'_>> {
+            e.as_ref().map(|(v, asym)| {
+                if *asym {
+                    NxErrors::Asymmetric(v)
+                } else {
+                    NxErrors::Symmetric(v)
+                }
+            })
+        }
         let axes = [NxAxis {
             name: "x",
             data: x,
             long_name: Some(&xlabel),
-            errors: xerr.as_deref(),
+            errors: as_nx(&xerr),
         }];
         let data = NxData {
             signal_name: "y",
             signal: NxArray::F64(y),
             shape: &[y.len()],
             signal_long_name: Some(&ylabel),
-            signal_errors: yerr.as_deref(),
+            signal_errors: as_nx(&yerr),
             axes: &axes,
             title: self.graph_title(),
             interpretation: None,

@@ -129,7 +129,10 @@ fn a_curve_is_saved_as_nxdata_with_its_errors() {
     p.set_graph_title("T");
     let mut c = CurveSpec::new(&X, &Y, Color32::RED);
     c.y_error = Some(ErrorBars::Symmetric(0.5));
-    c.x_error = Some(ErrorBars::PerPoint(vec![0.1, 0.2, 0.3]));
+    c.x_error = Some(ErrorBars::Asymmetric {
+        lower: vec![0.1, 0.2, 0.3],
+        upper: vec![0.4, 0.5, 0.6],
+    });
     p.add_curve_spec(c);
     let dir = std::env::temp_dir().join(format!("rsplot-nxc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -163,8 +166,11 @@ fn a_curve_is_saved_as_nxdata_with_its_errors() {
         [0.5; 3]
     );
     let xe = f.dataset("entry/data0/x_errors").unwrap();
-    assert_eq!(xe.shape(), vec![3]);
-    assert_eq!(xe.read_raw::<f64>().unwrap(), [0.1, 0.2, 0.3]);
+    assert_eq!(xe.shape(), vec![2, 3]);
+    assert_eq!(
+        xe.read_raw::<f64>().unwrap(),
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+    );
 }
 
 #[test]
@@ -232,7 +238,7 @@ fn the_nxdata_writer_types_are_exported_from_the_crate_root() {
         signal: rsplot::NxArray::F64(&x),
         shape: &[2],
         signal_long_name: None,
-        signal_errors: None,
+        signal_errors: Some(rsplot::NxErrors::Symmetric(&x)),
         axes: &axes,
         title: None,
         interpretation: None,
