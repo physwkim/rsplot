@@ -224,6 +224,16 @@ impl ScatterMaskWidget {
         std::mem::take(&mut self.events)
     }
 
+    /// The directory the load/save dialogs start in.
+    pub fn mask_file_directory(&self) -> Option<&std::path::Path> {
+        self.mask_file_dir.as_deref()
+    }
+
+    /// Set that directory (silx `setMaskFileDirectory`).
+    pub fn set_mask_file_directory(&mut self, dir: Option<std::path::PathBuf>) {
+        self.mask_file_dir = dir;
+    }
+
     /// Number of points covered by the mask.
     pub fn len(&self) -> usize {
         self.mask.len()
@@ -1640,6 +1650,14 @@ mod tests {
         assert!(events.contains(&MaskEvent::Changed));
         m.undo();
         assert_eq!(m.drain_events(), vec![MaskEvent::Changed]);
+    }
+
+    #[test]
+    fn mask_file_directory_round_trips() {
+        let mut m = ScatterMaskWidget::new(0);
+        assert_eq!(m.mask_file_directory(), None);
+        m.set_mask_file_directory(Some("/data".into()));
+        assert_eq!(m.mask_file_directory(), Some(std::path::Path::new("/data")));
     }
 
     #[test]
