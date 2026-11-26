@@ -35,7 +35,7 @@ pub struct RoiStatsRow {
 /// A per-ROI statistics table (silx `ROIStatsWidget`).
 ///
 /// Holds the rows computed from the active item + ROI list and renders them as
-/// a grid: `ROI | N | min | max | mean | sum | integral`. Fill it via
+/// a grid of [`Self::columns`]. Fill it via
 /// [`PlotWidget::feed_roi_stats`] (or render+fill in one call with
 /// [`PlotWidget::show_roi_stats_widget`]); [`Self::ui`] draws the current rows.
 ///
@@ -65,40 +65,115 @@ impl RoiStatsWidget {
         self.rows = rows;
     }
 
-    /// Render the ROI-stats table. Columns: `ROI | N | min | max | mean | sum |
-    /// integral | COM | coord min | coord max` (silx ROIStatsWidget stat
-    /// columns incl. `StatCOM`/`StatCoordMin`/`StatCoordMax`); numeric cells use
+    /// The column headers: `Roi` (silx `_ROI_HEADER_DATA.title()`), `N`, then
+    /// each stat name through Python `str.capitalize` as `setStats` titles
+    /// them (ROIStatsWidget.py:378).
+    pub fn columns(&self) -> Vec<&'static str> {
+        vec![
+            "Roi",
+            "N",
+            "Min",
+            "Max",
+            "Mean",
+            "Sum",
+            "Integral",
+            "Com",
+            "Coords min",
+            "Coords max",
+        ]
+    }
+
+    /// The cell texts of row `i` in [`Self::columns`] order.
+    pub fn row_texts(&self, i: usize) -> Vec<String> {
+        let row = &self.rows[i];
+        vec![
+            row.label.clone(),
+            row.stats.count.to_string(),
+            format_stat(row.stats.min),
+            format_stat(row.stats.max),
+            format_stat(row.stats.mean),
+            format_stat(Some(row.stats.sum)),
+            format_stat(Some(row.stats.integral)),
+            format_coord(row.stats.com),
+            format_coord(row.stats.coord_min),
+            format_coord(row.stats.coord_max),
+        ]
+    }
+
+    /// Render the ROI-stats table with [`Self::columns`] (silx ROIStatsWidget
+    /// stat columns incl. `StatCOM`/`StatCoordMin`/`StatCoordMax`); numeric cells use
     /// the shared [`format_stat`] formatting (silx-style significant digits, `-`
     /// for an empty selection), coordinate cells use `format_coord`.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         egui::Grid::new("roi_stats_grid")
             .striped(true)
             .show(ui, |ui| {
-                ui.strong("ROI");
-                ui.strong("N");
-                ui.strong("min");
-                ui.strong("max");
-                ui.strong("mean");
-                ui.strong("sum");
-                ui.strong("integral");
-                ui.strong("COM");
-                ui.strong("coord min");
-                ui.strong("coord max");
+                for title in self.columns() {
+                    ui.strong(title);
+                }
                 ui.end_row();
 
-                for row in &self.rows {
-                    ui.label(&row.label);
-                    ui.label(row.stats.count.to_string());
-                    ui.label(format_stat(row.stats.min));
-                    ui.label(format_stat(row.stats.max));
-                    ui.label(format_stat(row.stats.mean));
-                    ui.label(format_stat(Some(row.stats.sum)));
-                    ui.label(format_stat(Some(row.stats.integral)));
-                    ui.label(format_coord(row.stats.com));
-                    ui.label(format_coord(row.stats.coord_min));
-                    ui.label(format_coord(row.stats.coord_max));
+                for i in 0..self.rows.len() {
+                    for cell in self.row_texts(i) {
+                        ui.label(cell);
+                    }
                     ui.end_row();
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::stats::ComCoord;
+
+    #[test]
+    fn headers_are_python_capitalized_stat_names() {
+        assert_eq!(
+            RoiStatsWidget::new().columns(),
+            [
+                "Roi",
+                "N",
+                "Min",
+                "Max",
+                "Mean",
+                "Sum",
+                "Integral",
+                "Com",
+                "Coords min",
+                "Coords max"
+            ]
+        );
+    }
+
+    #[test]
+    fn row_texts_follow_the_columns() {
+        let mut w = RoiStatsWidget::new();
+        w.set_rows(vec![RoiStatsRow {
+            label: "r".to_owned(),
+            stats: RoiStats {
+                count: 2,
+                min: Some(1.0),
+                max: Some(3.0),
+                mean: Some(2.0),
+                sum: 4.0,
+                integral: 4.0,
+                com: ComCoord {
+                    x: Some(0.5),
+                    y: None,
+                },
+                coord_min: ComCoord::NONE,
+                coord_max: ComCoord::NONE,
+            },
+        }]);
+        let cells = w.row_texts(0);
+        assert_eq!(cells.len(), w.columns().len());
+        assert_eq!(
+            cells,
+            [
+                "r", "2", "1.000", "3.000", "2.000", "4.000", "4.000", "(0.5,)", "--", "--"
+            ]
+        );
     }
 }
