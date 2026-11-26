@@ -187,6 +187,20 @@ pub fn decode_colormap(text: &str) -> Result<Colormap, ColormapIoError> {
     if !have_lut {
         return Err(ColormapIoError::MissingField("lut"));
     }
+    // silx `setVRange` / `setGammaNormalizationParameter` raise ValueError on
+    // restore; an autoscaled bound is `None` there and is not checked.
+    if !cm.vmin_auto && !cm.vmin.is_finite() {
+        return Err(ColormapIoError::BadValue("vmin"));
+    }
+    if !cm.vmax_auto && !cm.vmax.is_finite() {
+        return Err(ColormapIoError::BadValue("vmax"));
+    }
+    if !cm.vmin_auto && !cm.vmax_auto && cm.vmin > cm.vmax {
+        return Err(ColormapIoError::BadValue("vmin"));
+    }
+    if cm.gamma < 0.0 || !cm.gamma.is_finite() {
+        return Err(ColormapIoError::BadValue("gamma"));
+    }
     Ok(cm)
 }
 
@@ -435,5 +449,31 @@ mod tests {
             decode_colormap(short_lut),
             Err(ColormapIoError::BadValue("lut"))
         );
+    }
+
+    #[test]
+    fn restore_rejects_what_silx_set_vrange_and_gamma_reject() {
+        let cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        let good = encode_colormap(&cm);
+        let bad = |from: &str, to: &str| decode_colormap(&good.replace(from, to));
+        // setVRange: vmin > vmax, non-finite bound.
+        assert_eq!(
+            bad("vmin 0\n", "vmin 5\n"),
+            Err(ColormapIoError::BadValue("vmin"))
+        );
+        assert_eq!(
+            bad("vmax 1\n", "vmax NaN\n"),
+            Err(ColormapIoError::BadValue("vmax"))
+        );
+        // setGammaNormalizationParameter: negative or non-finite.
+        assert_eq!(
+            bad("gamma 2\n", "gamma -1\n"),
+            Err(ColormapIoError::BadValue("gamma"))
+        );
+        // An autoscaled bound is None in silx: its stored value is not checked.
+        let auto = good
+            .replace("vmin 0\n", "vmin 5\n")
+            .replace("vmin_auto false", "vmin_auto true");
+        assert!(decode_colormap(&auto).is_ok());
     }
 }
