@@ -41,9 +41,87 @@ pub struct RoiStatsRow {
 ///
 /// [`PlotWidget::feed_roi_stats`]: crate::widget::high_level::PlotWidget::feed_roi_stats
 /// [`PlotWidget::show_roi_stats_widget`]: crate::widget::high_level::PlotWidget::show_roi_stats_widget
-#[derive(Default)]
 pub struct RoiStatsWidget {
     rows: Vec<RoiStatsRow>,
+    stats: Vec<RoiStat>,
+}
+
+impl Default for RoiStatsWidget {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            stats: RoiStat::DEFAULT.to_vec(),
+        }
+    }
+}
+
+/// A statistic column of the ROI-stats table, chosen by the caller through
+/// [`RoiStatsWidget::set_stats`] (silx `ROIStatsWidget.setStats`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoiStat {
+    /// Number of samples in the ROI.
+    N,
+    /// Smallest sample.
+    Min,
+    /// Largest sample.
+    Max,
+    /// Arithmetic mean.
+    Mean,
+    /// Sum of the samples.
+    Sum,
+    /// Integral over the ROI.
+    Integral,
+    /// Center of mass.
+    Com,
+    /// Coordinates of the first minimum.
+    CoordMin,
+    /// Coordinates of the first maximum.
+    CoordMax,
+}
+
+impl RoiStat {
+    /// The columns shown until the caller sets its own list.
+    pub const DEFAULT: [RoiStat; 9] = [
+        RoiStat::N,
+        RoiStat::Min,
+        RoiStat::Max,
+        RoiStat::Mean,
+        RoiStat::Sum,
+        RoiStat::Integral,
+        RoiStat::Com,
+        RoiStat::CoordMin,
+        RoiStat::CoordMax,
+    ];
+
+    /// Column header: the stat name through Python `str.capitalize`
+    /// (ROIStatsWidget.py:378).
+    fn title(self) -> &'static str {
+        match self {
+            RoiStat::N => "N",
+            RoiStat::Min => "Min",
+            RoiStat::Max => "Max",
+            RoiStat::Mean => "Mean",
+            RoiStat::Sum => "Sum",
+            RoiStat::Integral => "Integral",
+            RoiStat::Com => "Com",
+            RoiStat::CoordMin => "Coords min",
+            RoiStat::CoordMax => "Coords max",
+        }
+    }
+
+    fn cell(self, stats: &RoiStats) -> String {
+        match self {
+            RoiStat::N => stats.count.to_string(),
+            RoiStat::Min => format_stat(stats.min),
+            RoiStat::Max => format_stat(stats.max),
+            RoiStat::Mean => format_stat(stats.mean),
+            RoiStat::Sum => format_stat(Some(stats.sum)),
+            RoiStat::Integral => format_stat(Some(stats.integral)),
+            RoiStat::Com => format_coord(stats.com),
+            RoiStat::CoordMin => format_coord(stats.coord_min),
+            RoiStat::CoordMax => format_coord(stats.coord_max),
+        }
+    }
 }
 
 impl RoiStatsWidget {
@@ -65,39 +143,32 @@ impl RoiStatsWidget {
         self.rows = rows;
     }
 
-    /// The column headers: `Roi` (silx `_ROI_HEADER_DATA.title()`), `N`, then
-    /// each stat name through Python `str.capitalize` as `setStats` titles
-    /// them (ROIStatsWidget.py:378).
+    /// Replace the stat columns (silx `ROIStatsWidget.setStats`); the `Roi`
+    /// column always comes first.
+    pub fn set_stats(&mut self, stats: Vec<RoiStat>) {
+        self.stats = stats;
+    }
+
+    /// The stat columns, in display order.
+    pub fn stats(&self) -> &[RoiStat] {
+        &self.stats
+    }
+
+    /// The column headers: `Roi` (silx `_ROI_HEADER_DATA.title()`), then each
+    /// stat of [`Self::stats`] through Python `str.capitalize` as `setStats`
+    /// titles them (ROIStatsWidget.py:378).
     pub fn columns(&self) -> Vec<&'static str> {
-        vec![
-            "Roi",
-            "N",
-            "Min",
-            "Max",
-            "Mean",
-            "Sum",
-            "Integral",
-            "Com",
-            "Coords min",
-            "Coords max",
-        ]
+        std::iter::once("Roi")
+            .chain(self.stats.iter().map(|s| s.title()))
+            .collect()
     }
 
     /// The cell texts of row `i` in [`Self::columns`] order.
     pub fn row_texts(&self, i: usize) -> Vec<String> {
         let row = &self.rows[i];
-        vec![
-            row.label.clone(),
-            row.stats.count.to_string(),
-            format_stat(row.stats.min),
-            format_stat(row.stats.max),
-            format_stat(row.stats.mean),
-            format_stat(Some(row.stats.sum)),
-            format_stat(Some(row.stats.integral)),
-            format_coord(row.stats.com),
-            format_coord(row.stats.coord_min),
-            format_coord(row.stats.coord_max),
-        ]
+        std::iter::once(row.label.clone())
+            .chain(self.stats.iter().map(|s| s.cell(&row.stats)))
+            .collect()
     }
 
     /// Render the ROI-stats table with [`Self::columns`] (silx ROIStatsWidget
@@ -145,6 +216,30 @@ mod tests {
                 "Coords max"
             ]
         );
+    }
+
+    #[test]
+    fn columns_come_from_the_caller_supplied_stats() {
+        // silx `ROIStatsWidget.setStats`: the caller's list decides the
+        // columns and their order, after the leading `Roi` column.
+        let mut w = RoiStatsWidget::new();
+        w.set_stats(vec![RoiStat::Sum, RoiStat::N, RoiStat::CoordMax]);
+        assert_eq!(w.columns(), ["Roi", "Sum", "N", "Coords max"]);
+        w.set_rows(vec![RoiStatsRow {
+            label: "r".to_owned(),
+            stats: RoiStats {
+                count: 2,
+                min: Some(1.0),
+                max: Some(3.0),
+                mean: Some(2.0),
+                sum: 4.0,
+                integral: 4.0,
+                com: ComCoord::NONE,
+                coord_min: ComCoord::NONE,
+                coord_max: ComCoord::NONE,
+            },
+        }]);
+        assert_eq!(w.row_texts(0), ["r", "4.000", "2", "--"]);
     }
 
     #[test]

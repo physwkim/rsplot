@@ -217,7 +217,7 @@ pub use crate::widget::roi_manager::{
 pub use crate::widget::roi_stats::{
     CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_stats, image_roi_stats, roi_x_span,
 };
-pub use crate::widget::roi_stats_widget::{RoiStatsRow, RoiStatsWidget};
+pub use crate::widget::roi_stats_widget::{RoiStat, RoiStatsRow, RoiStatsWidget};
 pub use crate::widget::scalar_field_properties::ScalarFieldProperties;
 pub use crate::widget::scalar_field_view::{
     CutPlaneImage, FieldPick, FieldPickItem, ScalarFieldView,
