@@ -4,6 +4,7 @@ mod compare_images_signals;
 mod fit_root_exports;
 mod image_view_colors;
 mod reset_interactive_mode_sites;
+mod scene_root_exports;
 mod common {
     pub mod marker_cov;
 }
