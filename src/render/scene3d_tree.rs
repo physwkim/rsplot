@@ -191,7 +191,7 @@ impl SceneTree {
             root,
             Node {
                 parent: None,
-                label: "GroupWithAxesItem".to_owned(),
+                label: "Data".to_owned(),
                 visible: true,
                 bbox_visible: false,
                 content: NodeContent::Group {
@@ -931,5 +931,17 @@ impl SceneTree {
     /// Bounds of everything drawn.
     pub fn scene_bounds(&self) -> Option<(Vec3, Vec3)> {
         self.raw_group_bounds(self.root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_group_is_labelled_data_like_silx_scene_widget() {
+        // silx SceneWidget `_SceneGroup` root: `setLabel("Data")`.
+        let tree = SceneTree::new();
+        assert_eq!(tree.label(tree.root()), Some("Data"));
     }
 }
