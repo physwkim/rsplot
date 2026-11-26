@@ -148,6 +148,8 @@ pub struct CustomStat {
     /// `StatFormatter("{0:.<n>f}")` decimals; `None` is silx's no-formatter
     /// `str(val)`.
     decimals: Option<usize>,
+    /// Compatible item kinds (silx `StatBase.compatibleKinds`).
+    kinds: Vec<&'static str>,
     compute: Arc<CustomCompute>,
 }
 
@@ -161,6 +163,7 @@ impl CustomStat {
             name: name.into(),
             description: None,
             decimals: None,
+            kinds: vec!["curve", "image", "scatter", "histogram"],
             compute: Arc::new(compute),
         }
     }
@@ -168,6 +171,14 @@ impl CustomStat {
     /// Header tooltip (silx `Stat.description`).
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Restrict the statistic to these item kinds (`"curve"`, `"image"`,
+    /// `"scatter"`, `"histogram"`); other kinds show an undefined value. The
+    /// default is all four (silx `BASIC_COMPATIBLE_KINDS`).
+    pub fn with_kinds(mut self, kinds: &[&'static str]) -> Self {
+        self.kinds = kinds.to_vec();
         self
     }
 
@@ -441,7 +452,12 @@ impl StatsWidget {
             .map(|(_, input)| {
                 self.custom_stats
                     .iter()
-                    .map(|s| (s.compute)(input, scope))
+                    .map(|s| {
+                        s.kinds
+                            .contains(&input.kind())
+                            .then(|| (s.compute)(input, scope))
+                            .flatten()
+                    })
                     .collect()
             })
             .collect();
@@ -1190,6 +1206,21 @@ mod table_tests {
         // No formatter: silx `StatsHandler.format` returns `str(val)`.
         assert_eq!(w.row_texts(0).last().unwrap(), "6.0");
         assert_eq!(w.row_texts(1).last().unwrap(), "None");
+    }
+
+    #[test]
+    fn custom_stat_is_not_computed_for_incompatible_kinds() {
+        // Stats.calculate stores None for a kind outside
+        // `stat.compatibleKinds` (stats.py:92-96) without calling it.
+        let mut w = StatsWidget::new();
+        w.add_custom_stat(
+            CustomStat::new("one", |_, _| Some(1.0))
+                .with_kinds(&["image", "scatter"])
+                .with_fixed_decimals(3),
+        );
+        w.recompute(&items(), None);
+        assert_eq!(w.row_texts(0).last().unwrap(), "--", "curve");
+        assert_eq!(w.row_texts(1).last().unwrap(), "1.000", "image");
     }
 
     #[test]
