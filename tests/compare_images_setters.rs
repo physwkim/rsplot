@@ -80,3 +80,38 @@ fn rgba_images_compare_by_luminosity() {
     assert!((b.unwrap() - 0.72).abs() < 1e-6);
     assert!(v.set_image1_rgba((2, 1), &[[0; 4]]).is_err());
 }
+
+#[test]
+fn rgba_images_stay_rgba_in_the_plain_and_line_modes() {
+    // silx shows RGB(A) data as is in ONLY_A / ONLY_B / the line modes and
+    // converts to luminosity only for the composite modes.
+    use rsplot::CompareMode;
+    let mut v = view();
+    v.set_image1_rgba((2, 1), &[[255, 0, 0, 255], [0, 0, 255, 255]])
+        .unwrap();
+    v.set_image2_rgba((2, 1), &[[0, 255, 0, 255], [9, 8, 7, 6]])
+        .unwrap();
+    v.set_mode(CompareMode::OnlyA);
+    let (px, w, h) = v.displayed_rgba();
+    assert_eq!((w, h), (2, 1));
+    assert_eq!(px, [[255, 0, 0, 255], [0, 0, 255, 255]]);
+    v.set_mode(CompareMode::OnlyB);
+    assert_eq!(v.displayed_rgba().0, [[0, 255, 0, 255], [9, 8, 7, 6]]);
+    // Vertical line at the middle: column 0 from A, column 1 from B.
+    v.set_mode(CompareMode::HalfHalf);
+    assert_eq!(v.displayed_rgba().0, [[255, 0, 0, 255], [9, 8, 7, 6]]);
+    // Composite modes work on luminosity: grey-ish, never the raw colour.
+    v.set_mode(CompareMode::RedBlueGray);
+    assert_ne!(v.displayed_rgba().0[0], [255, 0, 0, 255]);
+}
+
+#[test]
+fn an_rgba_image_beside_a_smaller_one_gets_a_transparent_margin() {
+    use rsplot::CompareMode;
+    let mut v = view();
+    v.set_image1_rgba((2, 1), &[[1, 2, 3, 255], [4, 5, 6, 255]])
+        .unwrap();
+    v.set_image2_rgba((1, 1), &[[7, 8, 9, 255]]).unwrap();
+    v.set_mode(CompareMode::OnlyB);
+    assert_eq!(v.displayed_rgba().0, [[7, 8, 9, 255], [0, 0, 0, 0]]);
+}

@@ -11520,6 +11520,12 @@ pub struct CompareImages {
     height_b: u32,
     data_a: Vec<f32>,
     data_b: Vec<f32>,
+    /// The RGBA pixels an image was set from ([`Self::set_image1_rgba`]); then
+    /// `data_a`/`data_b` hold their luminosity, which only the composite modes,
+    /// the readout and the colormap range use (silx keeps the RGB(A) array and
+    /// converts it where it needs an intensity).
+    rgba_a: Option<Vec<[u8; 4]>>,
+    rgba_b: Option<Vec<[u8; 4]>>,
     colormap: Colormap,
     composite_handle: Option<ItemHandle>,
     /// Fraction of the width shown as A in [`CompareMode::HalfHalf`] (silx `__vline`).
@@ -11580,6 +11586,8 @@ impl CompareImages {
             height_b: 0,
             data_a: Vec::new(),
             data_b: Vec::new(),
+            rgba_a: None,
+            rgba_b: None,
             // silx's CompareImages starts from `Colormap()` = gray with
             // autoscale (vmin/vmax = None); `build_composite` seals that range
             // over both images' combined data each rebuild. A caller may pass a
@@ -11640,6 +11648,8 @@ impl CompareImages {
         self.height_b = height_b;
         self.data_a = data_a.to_vec();
         self.data_b = data_b.to_vec();
+        self.rgba_a = None;
+        self.rgba_b = None;
         self.colormap = colormap;
         self.dirty = true;
         Ok(())
@@ -11650,6 +11660,7 @@ impl CompareImages {
         validate_image_len(shape.0, shape.1, data.len())?;
         (self.width_a, self.height_a) = shape;
         self.data_a = data.to_vec();
+        self.rgba_a = None;
         self.dirty = true;
         Ok(())
     }
@@ -11659,19 +11670,23 @@ impl CompareImages {
         validate_image_len(shape.0, shape.1, data.len())?;
         (self.width_b, self.height_b) = shape;
         self.data_b = data.to_vec();
+        self.rgba_b = None;
         self.dirty = true;
         Ok(())
     }
 
     /// Set image 1 from RGBA bytes (silx `setImage1` with a `[h, w, 4]` array).
-    /// The image is compared by its luminosity, `0.21 R + 0.72 G + 0.07 B`
-    /// scaled to `0..1`, with alpha ignored (silx `__luminosityImage`).
+    /// The pixels are shown as they are in the plain and line modes; the
+    /// composite modes and the readout use their luminosity, `0.21 R + 0.72 G
+    /// + 0.07 B` scaled to `0..1`, alpha ignored (silx `__luminosityImage`).
     pub fn set_image1_rgba(
         &mut self,
         shape: (u32, u32),
         pixels: &[[u8; 4]],
     ) -> Result<(), PlotDataError> {
-        self.set_image1(shape, &rgba_luminosity(pixels))
+        self.set_image1(shape, &rgba_luminosity(pixels))?;
+        self.rgba_a = Some(pixels.to_vec());
+        Ok(())
     }
 
     /// Set image 2 from RGBA bytes; see [`Self::set_image1_rgba`].
@@ -11680,7 +11695,9 @@ impl CompareImages {
         shape: (u32, u32),
         pixels: &[[u8; 4]],
     ) -> Result<(), PlotDataError> {
-        self.set_image2(shape, &rgba_luminosity(pixels))
+        self.set_image2(shape, &rgba_luminosity(pixels))?;
+        self.rgba_b = Some(pixels.to_vec());
+        Ok(())
     }
 
     /// Remove both images (silx `clear`, `setData(None, None)`).
@@ -11688,6 +11705,8 @@ impl CompareImages {
         (self.width_a, self.height_a, self.width_b, self.height_b) = (0, 0, 0, 0);
         self.data_a.clear();
         self.data_b.clear();
+        self.rgba_a = None;
+        self.rgba_b = None;
         self.dirty = true;
     }
 
@@ -11969,7 +11988,7 @@ impl CompareImages {
             } else {
                 self.auto = None;
             }
-            let (composite, cw, ch) = self.build_composite();
+            let (composite, cw, ch) = self.displayed_rgba();
             self.composite_w = cw;
             self.composite_h = ch;
             if let Some(handle) = self.composite_handle {
@@ -12174,6 +12193,11 @@ impl CompareImages {
     /// keypoints match. Pure data layer ([`sift_auto_align`]); only invoked from
     /// the dirty path in [`Self::show`].
     fn compute_auto_alignment(&self) -> Option<SiftAlignment> {
+        // silx's sift cannot take RGB(A) data ("sift implementation do not
+        // support RGBA images"): the failure falls back to the default alignment.
+        if self.rgba_a.is_some() || self.rgba_b.is_some() {
+            return None;
+        }
         sift_auto_align(
             &self.data_a,
             self.width_a as usize,
@@ -12208,7 +12232,9 @@ impl CompareImages {
         self.keypoint_overlay = Some(handle);
     }
 
-    fn build_composite(&self) -> (Vec<[u8; 4]>, u32, u32) {
+    /// The RGBA pixels the plot shows for the current mode and split, with the
+    /// common-grid `(width, height)` (silx `getPlot().getImage(..)` data).
+    pub fn displayed_rgba(&self) -> (Vec<[u8; 4]>, u32, u32) {
         // AUTO uses the cached SIFT result (B already warped onto the common
         // grid); A is padded top-left onto the same grid (silx pads to max before
         // SIFT). Every other mode places both images via `align_compare_images`.
@@ -12245,20 +12271,57 @@ impl CompareImages {
         // Both images seal to the same range in every mode — silx keeps both in
         // `__item` even for ONLY_A/ONLY_B (core.py sets both before the mode
         // reduction).
+        // RGB(A) images go through the same placement, channel by channel; the
+        // zero margin is then transparent (silx `__createMarginImage`).
+        let (rgba1, rgba2) = match (&self.rgba_a, &self.rgba_b) {
+            (None, None) => (None, None),
+            (ra, rb) => {
+                let opaque = |n: usize| vec![[0u8; 4]; n];
+                let ra = ra
+                    .clone()
+                    .unwrap_or_else(|| opaque((self.width_a * self.height_a) as usize));
+                let rb = rb
+                    .clone()
+                    .unwrap_or_else(|| opaque((self.width_b * self.height_b) as usize));
+                let (pa, pb) = align_compare_rgba(
+                    self.alignment,
+                    &ra,
+                    (self.width_a, self.height_a),
+                    &rb,
+                    (self.width_b, self.height_b),
+                );
+                (
+                    self.rgba_a.is_some().then_some(pa),
+                    self.rgba_b.is_some().then_some(pb),
+                )
+            }
+        };
         let colormap = seal_compare_colormap(&self.colormap, &data1, &data2);
+        // What each image shows on its own: RGB(A) as is, a scalar through the
+        // colormap.
+        let shown1 = || {
+            rgba1
+                .clone()
+                .unwrap_or_else(|| colormap_to_rgba(cw, &data1, &colormap))
+        };
+        let shown2 = || {
+            rgba2
+                .clone()
+                .unwrap_or_else(|| colormap_to_rgba(cw, &data2, &colormap))
+        };
 
         let pixels = match self.mode {
-            CompareMode::OnlyA => colormap_to_rgba(cw, &data1, &colormap),
-            CompareMode::OnlyB => colormap_to_rgba(cw, &data2, &colormap),
+            CompareMode::OnlyA => shown1(),
+            CompareMode::OnlyB => shown2(),
             CompareMode::HalfHalf => {
-                let rgba_a = colormap_to_rgba(cw, &data1, &colormap);
-                let rgba_b = colormap_to_rgba(cw, &data2, &colormap);
+                let rgba_a = shown1();
+                let rgba_b = shown2();
                 let split_col = (self.vline_split * cw as f32).round() as usize;
                 split_composite(&rgba_a, &rgba_b, w, h, split_col, false)
             }
             CompareMode::SplitHorizontal => {
-                let rgba_a = colormap_to_rgba(cw, &data1, &colormap);
-                let rgba_b = colormap_to_rgba(cw, &data2, &colormap);
+                let rgba_a = shown1();
+                let rgba_b = shown2();
                 let split_row = (self.hline_split * ch as f32).round() as usize;
                 split_composite(&rgba_a, &rgba_b, w, h, split_row, true)
             }
@@ -12281,6 +12344,34 @@ impl CompareImages {
         };
         (pixels, cw, ch)
     }
+}
+
+/// [`align_compare_images`] for RGBA images: each channel is placed (and, for
+/// Stretch, resampled) on its own, so the zero margin is transparent black.
+fn align_compare_rgba(
+    mode: CompareAlignment,
+    a: &[[u8; 4]],
+    (wa, ha): (u32, u32),
+    b: &[[u8; 4]],
+    (wb, hb): (u32, u32),
+) -> (Vec<[u8; 4]>, Vec<[u8; 4]>) {
+    let mut out_a = Vec::new();
+    let mut out_b = Vec::new();
+    for c in 0..4 {
+        let plane = |px: &[[u8; 4]]| px.iter().map(|p| f32::from(p[c])).collect::<Vec<_>>();
+        let (pa, pb, ..) = align_compare_images(mode, &plane(a), wa, ha, &plane(b), wb, hb);
+        if c == 0 {
+            out_a = vec![[0u8; 4]; pa.len()];
+            out_b = vec![[0u8; 4]; pb.len()];
+        }
+        for (o, v) in out_a.iter_mut().zip(&pa) {
+            o[c] = v.round() as u8;
+        }
+        for (o, v) in out_b.iter_mut().zip(&pb) {
+            o[c] = v.round() as u8;
+        }
+    }
+    (out_a, out_b)
 }
 
 /// silx `CompareImages.__luminosityImage` for uint8 RGB(A) pixels.
