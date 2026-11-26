@@ -28,3 +28,15 @@ fn hypermet_estimation_is_exported_at_the_root() {
     let cfg = HypermetConfig::default();
     let _: HypermetTail = cfg.short_tail;
 }
+
+#[test]
+fn colormap_dialog_and_save_types_are_exported_at_the_root() {
+    use rsplot::{
+        ColormapError, DisplayMode, FileFilters, FilterKind, ModeChange, SaveFunc,
+        cursor_color_for_colormap, supported_colormaps,
+    };
+    assert!(supported_colormaps().iter().any(|n| n == "viridis"));
+    assert_eq!(cursor_color_for_colormap("viridis").len(), 4);
+    let _: Option<(DisplayMode, FileFilters, FilterKind, ModeChange, SaveFunc)> = None;
+    let _: Option<ColormapError> = None;
+}

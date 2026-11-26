@@ -37,7 +37,8 @@ pub use crate::core::calibration::{
 pub use crate::core::color::{ColorError, greyed, rgba_from_f64, rgba_from_name, rgba_from_u8};
 pub use crate::core::colormap::{
     AutoscaleMode, Colormap, ColormapError, ColormapName, DEFAULT_PERCENTILES, Normalization,
-    register_colormap, registered_colormap_cursor_color, registered_colormaps,
+    cursor_color_for_colormap, register_colormap, registered_colormap_cursor_color,
+    registered_colormaps, supported_colormaps,
 };
 pub use crate::core::colormap_io::{
     ColormapIoError, decode_colormap, encode_colormap, load_colormap, save_colormap,
@@ -137,9 +138,9 @@ pub use crate::render::scene3d_tree::{
 };
 pub use crate::widget::actions;
 pub use crate::widget::actions::io::{
-    CurveFormat, ImageTextFormat, NxArray, NxAxis, NxData, NxErrors, SaveTarget, curve_to_csv,
-    encode_curve, encode_image_edf, encode_image_npy, encode_image_png, encode_image_text,
-    encode_image_tiff, save_nxdata,
+    CurveFormat, FileFilters, FilterKind, ImageTextFormat, NxArray, NxAxis, NxData, NxErrors,
+    SaveFunc, SaveTarget, curve_to_csv, encode_curve, encode_image_edf, encode_image_npy,
+    encode_image_png, encode_image_text, encode_image_tiff, save_nxdata,
 };
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{
@@ -149,7 +150,7 @@ pub use crate::widget::background_widget::{
     BackgroundDialog, BackgroundDialogResult, BackgroundWidget,
 };
 pub use crate::widget::colorbar::{ColorBarOrientation, ColorBarWidget, TickDisplay};
-pub use crate::widget::colormap_dialog::ColormapDialog;
+pub use crate::widget::colormap_dialog::{ColormapDialog, DisplayMode};
 pub use crate::widget::complex_image_view::{
     ComplexDisplayedData, ComplexImageView, ComplexMode, ComplexViewEvent,
 };
@@ -212,7 +213,7 @@ pub use crate::widget::radar_view::{
     DataRect, RadarMapping, RadarResponse, RadarView, clamp_viewport, point_in_rect,
 };
 pub use crate::widget::roi_manager::{
-    CreateRoiModeAction, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
+    CreateRoiModeAction, ModeChange, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
 };
 pub use crate::widget::roi_stats::{
     CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_stats, image_roi_stats, roi_x_span,
