@@ -30,13 +30,13 @@ pub fn format_param_value_error(value: f64, error: f64) -> String {
     }
 }
 
-/// Format the reduced chi-square goodness-of-fit metric for the results table
-/// (silx `FitWidget` shows `chisq` / reduced chi-square). `None` (non-positive
-/// degrees of freedom) renders as `N/A`.
+/// The chi-square status text of silx `FitWidget.fitStatus`: `"%6.2f"`, or a
+/// single space when there is none.
 pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
     match reduced_chisq {
-        Some(rc) if rc.is_finite() => format!("{rc:.6}"),
-        _ => "N/A".to_string(),
+        None => " ".to_string(),
+        Some(v) if v.is_nan() => "   nan".to_string(),
+        Some(v) => format!("{v:6.2}"),
     }
 }
 
@@ -1535,9 +1535,11 @@ mod tests {
 
     #[test]
     fn format_reduced_chisq_some_and_none() {
-        assert_eq!(format_reduced_chisq(Some(0.5)), "0.500000");
-        assert_eq!(format_reduced_chisq(None), "N/A");
-        assert_eq!(format_reduced_chisq(Some(f64::INFINITY)), "N/A");
+        assert_eq!(format_reduced_chisq(Some(0.5)), "  0.50");
+        assert_eq!(format_reduced_chisq(Some(1234.567)), "1234.57");
+        assert_eq!(format_reduced_chisq(None), " ");
+        assert_eq!(format_reduced_chisq(Some(f64::INFINITY)), "   inf");
+        assert_eq!(format_reduced_chisq(Some(f64::NAN)), "   nan");
     }
 
     #[test]
