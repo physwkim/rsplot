@@ -320,6 +320,18 @@ const VISIBLE_STROKE: Color32 = Color32::BLUE;
 /// `RadarView.py:174`).
 pub const DEFAULT_SIZE: f32 = 256.0;
 
+/// The plot's active items whose bounds the radar outlines (silx
+/// `_imageRect`, `_scatterRect`, `_curveRect`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RadarActiveItem {
+    /// The active image.
+    Image,
+    /// The active scatter.
+    Scatter,
+    /// The active curve.
+    Curve,
+}
+
 /// A miniature overview of a 2D plot: the full data extent with a draggable
 /// inner rectangle marking the current viewport.
 ///
@@ -338,6 +350,10 @@ pub struct RadarView {
     pub viewport: DataRect,
     /// Plot Y axis inverted (y grows downward); `false` flips the view.
     y_inverted: bool,
+    /// Outline colour of the active-item rects (silx `_ACTIVEDATA_PEN`).
+    active_item_color: Color32,
+    /// Bounds of the active image / scatter / curve; `None` is hidden.
+    active_bounds: [Option<DataRect>; 3],
 }
 
 impl Default for RadarView {
@@ -348,6 +364,8 @@ impl Default for RadarView {
             data_extent: DataRect::new(0.0, 0.0, 1.0, 1.0),
             viewport: DataRect::new(0.0, 0.0, 1.0, 1.0),
             y_inverted: true,
+            active_item_color: Color32::BLACK,
+            active_bounds: [None; 3],
         }
     }
 }
@@ -359,8 +377,26 @@ impl RadarView {
         Self {
             data_extent,
             viewport: data_extent,
-            y_inverted: true,
+            ..Self::default()
         }
+    }
+
+    /// The outline colour of the active-item rects (silx
+    /// `getActiveItemColor`); black by default.
+    pub fn active_item_color(&self) -> Color32 {
+        self.active_item_color
+    }
+
+    /// Set the outline colour of the active-item rects (silx
+    /// `setActiveItemColor`); the data and visible rects are unaffected.
+    pub fn set_active_item_color(&mut self, color: Color32) {
+        self.active_item_color = color;
+    }
+
+    /// Show the outline of the active `item` at `bounds` in data coordinates,
+    /// or hide it with `None` (silx `__updateItem`).
+    pub fn set_active_item_bounds(&mut self, item: RadarActiveItem, bounds: Option<DataRect>) {
+        self.active_bounds[item as usize] = bounds;
     }
 
     /// Match the connected plot's Y direction (silx `_updateYAxisInverted`,
@@ -407,7 +443,11 @@ impl RadarView {
     /// `itemsBoundingRect`, the bounding box of all items including the
     /// visible rect, `RadarView.py:223`).
     pub fn mapping(&self, widget: Rect) -> RadarMapping {
-        let bounds = self.data_extent.union(&self.viewport);
+        let bounds = self
+            .active_bounds
+            .iter()
+            .flatten()
+            .fold(self.data_extent.union(&self.viewport), |u, r| u.union(r));
         RadarMapping::fit_with(&bounds, widget, !self.y_inverted)
     }
 
@@ -475,6 +515,15 @@ impl RadarView {
             Stroke::new(1.0_f32, DATA_STROKE),
             egui::StrokeKind::Inside,
         );
+
+        for rect in self.active_bounds.iter().flatten() {
+            painter.rect_stroke(
+                mapping.data_rect_to_widget(rect),
+                0.0,
+                Stroke::new(2.0_f32, self.active_item_color),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         let view_px = mapping.data_rect_to_widget(&self.viewport);
         painter.rect_stroke(
@@ -753,5 +802,34 @@ mod tests {
         assert!((x - 3.0).abs() < 1e-3 && (y - 4.0).abs() < 1e-3);
         let r = m.data_rect_to_widget(&DataRect::new(2.0, 2.0, 4.0, 4.0));
         assert!((r.min.y - 80.0).abs() < 1e-4 && (r.max.y - 160.0).abs() < 1e-4);
+    }
+
+    /// silx `_ACTIVEDATA_PEN` is black (RadarView.py:155) and
+    /// `setActiveItemColor` recolors the three active-item outlines.
+    #[test]
+    fn active_item_color_defaults_to_black_and_is_settable() {
+        let mut view = RadarView::default();
+        assert_eq!(view.active_item_color(), Color32::BLACK);
+        view.set_active_item_color(Color32::RED);
+        assert_eq!(view.active_item_color(), Color32::RED);
+    }
+
+    /// A visible active-item rect is a scene item, so `itemsBoundingRect`
+    /// (what `fitInView` fits) grows to cover it; hiding it (`None`, as
+    /// `__updateItem` does) restores the fit.
+    #[test]
+    fn visible_active_item_rect_enters_the_fitted_bounds() {
+        let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
+        let mut view = RadarView::new(extent);
+        assert!((view.mapping(widget_rect()).scale - 20.0).abs() < EPS);
+
+        view.set_active_item_bounds(
+            RadarActiveItem::Curve,
+            Some(DataRect::new(0.0, 0.0, 20.0, 5.0)),
+        );
+        assert!((view.mapping(widget_rect()).scale - 10.0).abs() < EPS);
+
+        view.set_active_item_bounds(RadarActiveItem::Curve, None);
+        assert!((view.mapping(widget_rect()).scale - 20.0).abs() < EPS);
     }
 }
