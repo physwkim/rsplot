@@ -122,6 +122,8 @@ pub enum ColormapError {
     VMinAboveVMax,
     /// Gamma is negative or not finite.
     InvalidGamma,
+    /// No usable colormap name was given.
+    NoColormap,
 }
 
 /// A named colormap in the built-in catalog. The perceptual maps are backed by
@@ -701,7 +703,83 @@ pub fn register_colormap(name: &str, colors: &[[u8; 4]], cursor_color: Option<[u
         cursor_color: cursor_color.unwrap_or(DEFAULT_CURSOR_COLOR),
     };
     registry().write().unwrap().insert(name.to_owned(), entry);
+    // silx `registerLUT(preferred=True)`: appended once the preferred list
+    // has been loaded (colors.py:1126-1133).
+    if let Some(list) = preferred_state().write().unwrap().as_mut()
+        && !list.iter().any(|n| n == name)
+    {
+        list.push(name.to_owned());
+    }
     true
+}
+
+/// The silx names (`colors.py:1081-1097`) the built-in catalog answers to,
+/// besides `"reversed gray"` and `<name>_r`-style reversals handled by
+/// [`Colormap::from_name`].
+const SILX_NAMES: [(&str, ColormapName); 14] = [
+    ("gray", ColormapName::Gray),
+    ("red", ColormapName::Red),
+    ("green", ColormapName::Green),
+    ("blue", ColormapName::Blue),
+    ("viridis", ColormapName::Viridis),
+    ("cividis", ColormapName::Cividis),
+    ("magma", ColormapName::Magma),
+    ("inferno", ColormapName::Inferno),
+    ("plasma", ColormapName::Plasma),
+    ("temperature", ColormapName::Temperature),
+    ("jet", ColormapName::Jet),
+    ("hsv", ColormapName::Hsv),
+    ("twilight", ColormapName::Twilight),
+    ("twilight_shifted", ColormapName::TwilightShifted),
+];
+
+const DEFAULT_PREFERRED: [&str; 15] = [
+    "gray",
+    "reversed gray",
+    "red",
+    "green",
+    "blue",
+    "viridis",
+    "cividis",
+    "magma",
+    "inferno",
+    "plasma",
+    "temperature",
+    "jet",
+    "hsv",
+    "twilight",
+    "twilight_shifted",
+];
+
+fn preferred_state() -> &'static RwLock<Option<Vec<String>>> {
+    static PREFERRED: OnceLock<RwLock<Option<Vec<String>>>> = OnceLock::new();
+    PREFERRED.get_or_init(|| RwLock::new(None))
+}
+
+/// silx `preferredColormaps()` (colors.py:1102-1115): the colormap names
+/// dialogs offer first. Defaults to silx's list.
+pub fn preferred_colormaps() -> Vec<String> {
+    if let Some(list) = preferred_state().read().unwrap().as_ref() {
+        return list.clone();
+    }
+    let list: Vec<String> = DEFAULT_PREFERRED.iter().map(|s| (*s).to_owned()).collect();
+    *preferred_state().write().unwrap() = Some(list.clone());
+    list
+}
+
+/// silx `setPreferredColormaps` (colors.py:1118-1133): unknown names are
+/// dropped; `Err(NoColormap)` (nothing changed) when none remains.
+pub fn set_preferred_colormaps(names: &[&str]) -> Result<(), ColormapError> {
+    let kept: Vec<String> = names
+        .iter()
+        .filter(|n| Colormap::from_name(n, 0.0, 1.0).is_some())
+        .map(|n| (*n).to_owned())
+        .collect();
+    if kept.is_empty() {
+        return Err(ColormapError::NoColormap);
+    }
+    *preferred_state().write().unwrap() = Some(kept);
+    Ok(())
 }
 
 /// The names of all currently registered custom colormaps, in sorted order
@@ -918,6 +996,18 @@ impl Colormap {
             // `cursor_color`, black by default).
             cursor_color,
         })
+    }
+
+    /// silx `Colormap(name)`: a built-in silx name (see the `preferred`
+    /// list), `"reversed <name>"`, or a registered name; `None` if unknown.
+    pub fn from_name(name: &str, vmin: f64, vmax: f64) -> Option<Self> {
+        if let Some(base) = name.strip_prefix("reversed ") {
+            return Self::from_name(base, vmin, vmax).map(Self::reversed);
+        }
+        match SILX_NAMES.iter().find(|(n, _)| *n == name) {
+            Some((_, catalog)) => Some(Self::new(*catalog, vmin, vmax)),
+            None => Self::from_registered(name, vmin, vmax),
+        }
     }
 
     /// Whether the editable-guarded setters may mutate this colormap (silx
@@ -1231,8 +1321,13 @@ impl Colormap {
     /// `vmin` track the data" resolves to `(autoscale_min, vmax)`. A fully
     /// pinned colormap resolves to an unchanged clone.
     pub fn resolved(&self, mode: AutoscaleMode, data: &[f64]) -> Colormap {
+        // silx `getColormapRange` (colors.py:709-720): a pinned bound the
+        // normalization cannot take counts as autoscale.
+        let valid = |v: f64| self.normalization.is_valid_autoscale_value(v);
+        let vmin_auto = self.vmin_auto || !valid(self.vmin);
+        let vmax_auto = self.vmax_auto || !valid(self.vmax);
         let mut cm = self.clone();
-        if !self.is_autoscale() {
+        if !vmin_auto && !vmax_auto {
             return cm;
         }
         let (amin, amax) = self.autoscale_range(mode, data);
@@ -1244,20 +1339,12 @@ impl Colormap {
         // with `vmin` auto gives `(3, 2)`, which violates `norm_bounds`' `vmax >
         // vmin` precondition and collapses the whole item to the low color. silx
         // returns the degenerate-but-ordered `(2, 2)` instead.
-        let vmin = if self.vmin_auto {
-            if self.vmax_auto {
-                amin
-            } else {
-                amin.min(self.vmax)
-            }
+        let vmin = if vmin_auto {
+            if vmax_auto { amin } else { amin.min(self.vmax) }
         } else {
             self.vmin
         };
-        let vmax = if self.vmax_auto {
-            amax.max(vmin)
-        } else {
-            self.vmax
-        };
+        let vmax = if vmax_auto { amax.max(vmin) } else { self.vmax };
         cm.vmin = vmin;
         cm.vmax = vmax;
         cm
@@ -1556,6 +1643,85 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    /// silx `preferredColormaps()` defaults, `setPreferredColormaps` dropping
+    /// unavailable names and refusing an empty result, and `registerLUT`
+    /// appending (colors.py:1076-1133).
+    #[test]
+    fn preferred_colormaps_follow_silx() {
+        let default = [
+            "gray",
+            "reversed gray",
+            "red",
+            "green",
+            "blue",
+            "viridis",
+            "cividis",
+            "magma",
+            "inferno",
+            "plasma",
+            "temperature",
+            "jet",
+            "hsv",
+            "twilight",
+            "twilight_shifted",
+        ];
+        assert_eq!(preferred_colormaps(), default);
+        assert!(set_preferred_colormaps(&["nope"]).is_err());
+        assert_eq!(
+            preferred_colormaps(),
+            default,
+            "a refused set changes nothing"
+        );
+        set_preferred_colormaps(&["viridis", "nope", "reversed gray"]).unwrap();
+        assert_eq!(preferred_colormaps(), ["viridis", "reversed gray"]);
+        assert!(register_colormap(
+            "my-lut-pref",
+            &[[0, 0, 0, 255], [9, 9, 9, 255]],
+            None
+        ));
+        assert_eq!(
+            preferred_colormaps(),
+            ["viridis", "reversed gray", "my-lut-pref"]
+        );
+    }
+
+    /// silx `Colormap(name)` for the names of its preferred list.
+    #[test]
+    fn from_name_resolves_silx_names() {
+        let gray = Colormap::from_name("gray", 0.0, 1.0).unwrap();
+        let rev = Colormap::from_name("reversed gray", 0.0, 1.0).unwrap();
+        let mut flipped = gray.lut.clone();
+        flipped.reverse();
+        assert_eq!(rev.lut, flipped);
+        assert_eq!(
+            Colormap::from_name("twilight_shifted", 0.0, 1.0)
+                .unwrap()
+                .lut,
+            Colormap::new(ColormapName::TwilightShifted, 0.0, 1.0).lut
+        );
+        assert!(Colormap::from_name("nope", 0.0, 1.0).is_none());
+    }
+
+    /// silx `getColormapRange` (colors.py:693-750) treats a pinned bound the
+    /// normalization cannot take (`vmin <= 0` under log, `< 0` under sqrt) as
+    /// autoscale. Values dumped from silx 3 over data `[2, 5, 10]`.
+    #[test]
+    fn resolved_treats_invalid_pinned_bounds_as_autoscale() {
+        let data = [2.0, 5.0, 10.0];
+        let cases = [
+            (-1.0, 8.0, Normalization::Log, (2.0, 8.0)),
+            (-1.0, -1.0, Normalization::Log, (2.0, 10.0)),
+            (0.0, 6.0, Normalization::Log, (2.0, 6.0)),
+            (-4.0, 8.0, Normalization::Sqrt, (2.0, 8.0)),
+            (-4.0, -2.0, Normalization::Log, (2.0, 10.0)),
+        ];
+        for (vmin, vmax, norm, want) in cases {
+            let cm = Colormap::new(ColormapName::Gray, vmin, vmax).with_normalization(norm);
+            let r = cm.resolved(AutoscaleMode::MinMax, &data);
+            assert_eq!((r.vmin, r.vmax), want, "{vmin} {vmax} {norm:?}");
+        }
+    }
+
     /// silx `setVMin`/`setVMax`/`setVRange` (colors.py:609-796): `None` is
     /// autoscale, a crossed or non-finite pair raises `ValueError`, and a
     /// non-editable colormap raises `NotEditableError`.
