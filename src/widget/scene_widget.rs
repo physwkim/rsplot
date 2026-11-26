@@ -991,18 +991,23 @@ impl SceneWidget {
         }
         let center = self.center();
 
+        // Pointer position in physical pixels relative to the scene rect's origin.
+        let to_local = |p: Pos2| ((p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp);
+        // silx reports a click only when the press landed on something
+        // (`ndcZ != 1.0`, interaction.py:140-147).
         self.scene_click = if self.interaction_mode.selects_on_click()
             && response.clicked_by(PointerButton::Primary)
         {
             response
                 .interact_pointer_pos()
+                .filter(|&p| {
+                    self.pick(window_to_ndc(to_local(p), size_px))
+                        .is_some_and(|hit| hit.ndc_depth != 1.0)
+                })
                 .map(|p| (p.x - rect.min.x, p.y - rect.min.y))
         } else {
             None
         };
-
-        // Pointer position in physical pixels relative to the scene rect's origin.
-        let to_local = |p: Pos2| ((p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp);
         // Where the button went down. A drag is only *recognised* after the pointer
         // clears egui's click-vs-drag threshold, by which point
         // `interact_pointer_pos` has already moved; anchoring the orbit/pan at the
@@ -1656,6 +1661,16 @@ mod tests {
             egui_wgpu::RendererOptions::default(),
         );
         let mut w = SceneWidget::new(&rs, 93);
+        // An opaque sheet through the whole view, so every click lands on an item.
+        let mut sheet = Scene3dGeometry::new();
+        sheet.add_triangle(
+            [-900.0, -900.0, 0.0],
+            [900.0, -900.0, 0.0],
+            [0.0, 900.0, 0.0],
+            Color32::from_rgb(40, 90, 200),
+        );
+        w.add_item(GeometryItem::new(sheet));
+        w.set_viewpoint(CameraFace::Front);
         let at = egui::pos2(60.0, 40.0);
         run_frames(
             &mut w,
@@ -1680,6 +1695,28 @@ mod tests {
         assert_eq!(w.scene_click(), None);
     }
 
+    /// silx emits `sigSceneClicked` only when the press hit something
+    /// (`ndcZ != 1.0`, `interaction.py:140-147`), so a click on empty space
+    /// reports nothing and leaves the position readout as it was.
+    #[test]
+    fn a_click_on_empty_space_reports_no_scene_click() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 94);
+        let at = egui::pos2(60.0, 40.0);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![button(at, false)],
+            ],
+        );
+        assert_eq!(w.scene_click(), None);
+    }
+
     #[test]
     fn only_the_camera_modes_select_on_click() {
         assert!(SceneInteractiveMode::Rotate.selects_on_click());
@@ -1699,6 +1736,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::render::scene3d_items::GeometryItem;
     use crate::test_util::HeadlessRun;
     use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase, Vec2};
 
