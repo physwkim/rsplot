@@ -16797,6 +16797,13 @@ impl StackView {
         if let Some((data, shape)) = &self.volume {
             return Some((data.clone(), *shape));
         }
+        self.current_data()
+    }
+
+    /// The stack as displayed (silx `getCurrentData`): frame index first, in
+    /// the order of the current perspective, as `[frames, height, width]`.
+    /// `None` before any stack is set.
+    pub fn current_data(&self) -> Option<(Vec<f32>, [usize; 3])> {
         if self.frames.is_empty() {
             return None;
         }

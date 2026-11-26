@@ -291,3 +291,19 @@ fn first_stack_dimension_shifts_the_default_labels_and_the_browser_label() {
     v.set_perspective(StackPerspective::Axis1);
     assert_eq!(v.browser_label(), "Image index (Dim5):");
 }
+
+#[test]
+fn current_data_has_the_frame_index_first_in_the_displayed_perspective() {
+    use rsplot::StackPerspective;
+    let mut v = view();
+    assert!(v.current_data().is_none());
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data.clone(), [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    assert_eq!(v.current_data(), Some((data, [2, 3, 4])));
+    v.set_perspective(StackPerspective::Axis2);
+    let (flat, shape) = v.current_data().unwrap();
+    assert_eq!(shape, [4, 2, 3]);
+    // Frame 1 along dimension 2 holds the elements with last index 1.
+    assert_eq!(flat[6..12], [1.0, 5.0, 9.0, 13.0, 17.0, 21.0]);
+}
