@@ -3597,6 +3597,56 @@ impl ComplexField3D {
     }
 }
 
+/// Pre-built [`Scene3dGeometry`] as a scene item: custom primitives (lines,
+/// triangles, image layers…) with a transform stack. Its bounds are unknown
+/// (`None`), so frame the scene with [`crate::SceneWidget::set_bounds`].
+#[derive(Clone, Debug, Default)]
+pub struct GeometryItem {
+    geometry: Scene3dGeometry,
+    transform: Item3DTransform,
+}
+
+impl GeometryItem {
+    /// Wrap `geometry`.
+    pub fn new(geometry: Scene3dGeometry) -> Self {
+        GeometryItem {
+            geometry,
+            transform: Item3DTransform::default(),
+        }
+    }
+
+    /// Append the primitives through the item's transform.
+    pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        append_with_transform(&self.transform, None, geometry, |g| {
+            g.extend_from(&self.geometry)
+        });
+    }
+}
+
+impl SceneItem for GeometryItem {
+    fn append_to(&self, geometry: &mut Scene3dGeometry) {
+        GeometryItem::append_to(self, geometry);
+    }
+    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "GeometryItem"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 impl SceneItem for Scatter3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         Scatter3D::append_to(self, geometry);
