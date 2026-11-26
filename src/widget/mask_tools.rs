@@ -667,15 +667,16 @@ impl MaskToolsWidget {
 
     /// Set the overlay transparency (silx `transparencySlider` -> alpha).
     ///
-    /// `alpha` is clamped to `[0, 1]`. Mirrors silx `_updateColors` passing
+    /// `alpha` snaps to the silx slider's steps, `3/10..=10/10` (`setRange(3,
+    /// 10)`). Mirrors silx `_updateColors` passing
     /// `transparencySlider.value() / maximum()` to `_setMaskColors`: the
     /// selected level renders at this alpha, other masked levels at half.
     pub fn set_transparency(&mut self, alpha: f32) {
-        self.alpha = alpha.clamp(0.0, 1.0);
+        self.alpha = (alpha * 10.0).round().clamp(3.0, 10.0) / 10.0;
         self.is_dirty = true;
     }
 
-    /// The current overlay transparency in `[0, 1]` (silx
+    /// The current overlay transparency in `[0.3, 1]` (silx
     /// `transparencySlider.value() / maximum()`). Symmetric with
     /// [`set_transparency`](Self::set_transparency); defaults to `0.8`
     /// (silx `transparencySlider` default `8/10`).
@@ -973,7 +974,11 @@ impl MaskToolsWidget {
             ui.end_row();
             let mut alpha = self.alpha;
             if ui
-                .add(egui::Slider::new(&mut alpha, 0.0..=1.0).text("Transparency"))
+                .add(
+                    egui::Slider::new(&mut alpha, 0.3..=1.0)
+                        .step_by(0.1)
+                        .text("Transparency"),
+                )
                 .changed()
             {
                 self.set_transparency(alpha);
@@ -3072,6 +3077,21 @@ mod tests {
         assert_eq!(w.mask[(3 * 10 + 7) as usize], 0, "col right must be clear");
         // The fill is committed (undo available).
         assert!(w.can_undo(), "fill_from_draw must commit to undo history");
+    }
+
+    #[test]
+    fn transparency_follows_the_silx_slider_steps() {
+        // silx `transparencySlider.setRange(3, 10)`, value / maximum: the
+        // overlay is never more transparent than 0.3, in steps of 0.1.
+        let mut w = MaskToolsWidget::new(2, 2);
+        for (set, want) in [(0.0, 3), (0.2, 3), (0.5, 5), (0.84, 8), (2.0, 10)] {
+            w.set_transparency(set);
+            assert!(
+                (w.transparency() - want as f32 / 10.0).abs() < 1e-6,
+                "{set} -> {}",
+                w.transparency()
+            );
+        }
     }
 
     #[test]
