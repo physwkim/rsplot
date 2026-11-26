@@ -52,7 +52,7 @@ fn level_setter_reports_colormap_only() {
 fn aggregation_setter_reports_visualization_mode_only() {
     let mut p = plot();
     let h = image(&mut p);
-    p.set_image_aggregation(h, AggregationMode::Max, (2, 2));
+    p.set_image_aggregation(h, AggregationMode::Max);
     assert_eq!(changes(&mut p), [ItemChangedType::VisualizationMode]);
 }
 

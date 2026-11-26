@@ -1017,7 +1017,7 @@ fn image_changes(
     if old.origin != new.origin {
         out.push(ItemChangedType::Position);
     }
-    if (old.aggregation, old.aggregation_block) != (new.aggregation, new.aggregation_block) {
+    if old.aggregation != new.aggregation {
         out.push(ItemChangedType::VisualizationMode);
     }
     out
@@ -2470,7 +2470,6 @@ fn image_spec_retained_data(spec: &ImageSpec<'_>) -> Option<RetainedItemData> {
             alpha: spec.alpha,
             interpolation: spec.interpolation,
             aggregation: spec.aggregation,
-            aggregation_block: spec.aggregation_block,
             alpha_map: spec.alpha_map.map(|a| a.to_vec()),
         }),
         ImagePixelsSpec::Rgba { .. } => None,
@@ -2652,7 +2651,6 @@ fn image_spec_from_data(image: &ImageData) -> ImageSpec<'_> {
             // `image` already holds the (possibly aggregated) data, so the
             // round-tripped spec must not re-aggregate.
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             // The alpha map (if any) is already at the displayed resolution on
             // the `ImageData`, so it carries through 1:1 with the data.
             alpha_map: image.alpha_map.as_deref(),
@@ -2668,7 +2666,6 @@ fn image_spec_from_data(image: &ImageData) -> ImageSpec<'_> {
             alpha: image.alpha,
             interpolation: image.interpolation,
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             // Per-pixel alpha is scalar-only (silx `ImageData.setAlphaData`).
             alpha_map: None,
         },
@@ -2819,12 +2816,9 @@ enum RetainedItemData {
         /// [`ImageSpec::scalar`], which would otherwise reset this to the
         /// [`Nearest`](InterpolationMode::Nearest) default.
         interpolation: InterpolationMode,
-        /// Block aggregation mode (silx `ImageDataAggregated`), retained across
-        /// re-uploads alongside `aggregation_block`.
+        /// Aggregation mode (silx `ImageDataAggregated`), retained across
+        /// re-uploads.
         aggregation: AggregationMode,
-        /// Per-axis aggregation block factors `(block_x, block_y)`, retained so a
-        /// re-upload preserves the level-of-detail reduction.
-        aggregation_block: (u32, u32),
         /// Per-pixel alpha map (silx `ImageData.getAlphaData`), row-major at the
         /// displayed resolution, retained for the same reason as `alpha`: a
         /// re-upload rebuilds the spec via [`ImageSpec::scalar`], whose builder
@@ -2855,7 +2849,6 @@ struct ImageDisplayAttrs {
     alpha: f32,
     interpolation: InterpolationMode,
     aggregation: AggregationMode,
-    aggregation_block: (u32, u32),
     alpha_map: Option<Vec<f32>>,
 }
 
@@ -2870,7 +2863,6 @@ impl ImageDisplayAttrs {
         spec.alpha = self.alpha;
         spec.interpolation = self.interpolation;
         spec.aggregation = self.aggregation;
-        spec.aggregation_block = self.aggregation_block;
         spec.alpha_map = self.alpha_map.as_deref();
     }
 }
@@ -2887,7 +2879,6 @@ impl RetainedItemData {
                 alpha,
                 interpolation,
                 aggregation,
-                aggregation_block,
                 alpha_map,
                 ..
             } => Some(ImageDisplayAttrs {
@@ -2896,7 +2887,6 @@ impl RetainedItemData {
                 alpha: *alpha,
                 interpolation: *interpolation,
                 aggregation: *aggregation,
-                aggregation_block: *aggregation_block,
                 alpha_map: alpha_map.clone(),
             }),
             RetainedItemData::Curve { .. }
@@ -2935,7 +2925,6 @@ impl RgbaImageState {
                 alpha: spec.alpha,
                 interpolation: spec.interpolation,
                 aggregation: spec.aggregation,
-                aggregation_block: spec.aggregation_block,
                 alpha_map: spec.alpha_map.map(|a| a.to_vec()),
             },
         })
@@ -9068,28 +9057,18 @@ impl PlotWidget {
     }
 
     /// Block aggregation of a scalar image (silx
-    /// `ImageDataAggregated.getAggregationMode`) with its `(block_x, block_y)`
-    /// factors; `None` for any other item.
-    pub fn image_aggregation(&self, handle: ItemHandle) -> Option<(AggregationMode, (u32, u32))> {
+    /// `ImageDataAggregated.getAggregationMode`); `None` for any other item.
+    pub fn image_aggregation(&self, handle: ItemHandle) -> Option<AggregationMode> {
         match self.retained_data(handle)? {
-            RetainedItemData::Image {
-                aggregation,
-                aggregation_block,
-                ..
-            } => Some((*aggregation, *aggregation_block)),
+            RetainedItemData::Image { aggregation, .. } => Some(*aggregation),
             _ => None,
         }
     }
 
-    /// Set a scalar image's block aggregation (silx `setAggregationMode`) and
+    /// Set a scalar image's aggregation (silx `setAggregationMode`) and
     /// re-upload it; every other display attribute is kept. `false` for an
     /// unknown handle or an item that is not a scalar image.
-    pub fn set_image_aggregation(
-        &mut self,
-        handle: ItemHandle,
-        mode: AggregationMode,
-        block: (u32, u32),
-    ) -> bool {
+    pub fn set_image_aggregation(&mut self, handle: ItemHandle, mode: AggregationMode) -> bool {
         let (data, width, height, cm, mut attrs) = match self.retained_data(handle) {
             Some(
                 retained @ RetainedItemData::Image {
@@ -9109,7 +9088,6 @@ impl PlotWidget {
             _ => return false,
         };
         attrs.aggregation = mode;
-        attrs.aggregation_block = (block.0.max(1), block.1.max(1));
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
         let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
         attrs.apply(&mut spec);
@@ -14248,13 +14226,11 @@ fn image_view_image_spec<'a>(
     alpha: f32,
     interpolation: InterpolationMode,
     aggregation: AggregationMode,
-    aggregation_block: (u32, u32),
 ) -> ImageSpec<'a> {
     let mut spec = ImageSpec::scalar(width, height, pixels, colormap.clone());
     spec.alpha = alpha;
     spec.interpolation = interpolation;
     spec.aggregation = aggregation;
-    spec.aggregation_block = aggregation_block;
     spec
 }
 
@@ -14288,11 +14264,6 @@ pub struct ImageView {
     /// Block aggregation of the active image (silx `ImageDataAggregated`,
     /// items/image.py: max / mean / min).
     aggregation: AggregationMode,
-    /// Per-axis block factors `(block_x, block_y)` for [`aggregation`]
-    /// (silx level-of-detail `(lodx, lody)`).
-    ///
-    /// [`aggregation`]: ImageView::aggregation
-    aggregation_block: (u32, u32),
     events: Vec<ImageViewEvent>,
     /// Cursor-coordinate readout fed by the live pointer (silx
     /// `tools/PositionInfo.PositionInfo`, bound to the plot `sigMouseMoved`).
@@ -14523,7 +14494,6 @@ impl ImageView {
             alpha: crate::widget::alpha_slider::AlphaSlider::default(),
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
-            aggregation_block: (1, 1),
             events: Vec::new(),
             position_info: crate::widget::position_info::PositionInfo::with_xy(),
             cursor: None,
@@ -14673,7 +14643,6 @@ impl ImageView {
             self.alpha.alpha(),
             self.interpolation,
             self.aggregation,
-            self.aggregation_block,
         );
         if let Some(handle) = self.image_handle {
             self.image_plot.update_image_spec(handle, spec);
@@ -14734,20 +14703,12 @@ impl ImageView {
         self.aggregation
     }
 
-    /// The active image's per-axis aggregation block factors `(block_x,
-    /// block_y)` (silx level-of-detail `(lodx, lody)`).
-    pub fn aggregation_block(&self) -> (u32, u32) {
-        self.aggregation_block
-    }
-
-    /// Set the active image's block aggregation `mode` and per-axis block
-    /// factors, then re-upload it (silx `ImageDataAggregated.setAggregationMode`,
-    /// items/image_aggregated.py). Each block factor is clamped to `>= 1`.
-    pub fn set_aggregation(&mut self, mode: AggregationMode, block: (u32, u32)) {
-        let block = (block.0.max(1), block.1.max(1));
-        if mode != self.aggregation || block != self.aggregation_block {
+    /// Set the active image's aggregation `mode`, then re-upload it (silx
+    /// `ImageDataAggregated.setAggregationMode`, items/image_aggregated.py); the
+    /// level of detail follows the zoom.
+    pub fn set_aggregation(&mut self, mode: AggregationMode) {
+        if mode != self.aggregation {
             self.aggregation = mode;
-            self.aggregation_block = block;
             self.events.push(ImageViewEvent::AggregationModeChanged);
             self.upload_image();
         }
@@ -14872,16 +14833,14 @@ impl ImageView {
     }
 
     /// The detached "Aggregation" window, opened from the toolbar's `agg`
-    /// button: the level-of-detail reduction (none / max / mean / min) and its
-    /// block factors (silx `AggregationModeAction` toolbutton menu +
-    /// `ImageDataAggregated` `lodx`/`lody`).
+    /// button: the level-of-detail reduction (none / max / mean / min) (silx
+    /// `AggregationModeAction` toolbutton menu).
     fn show_aggregation_window(&mut self, ui: &mut egui::Ui) {
         let open_id = egui::Id::new(self.image_plot.plot().id).with("agg_open");
         if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
             return;
         }
         let mut aggregation = self.aggregation;
-        let mut block = self.aggregation_block;
         let signals = crate::widget::detached::show_detached(
             ui.ctx(),
             open_id.with("win"),
@@ -14893,24 +14852,10 @@ impl ImageView {
                 ui.radio_value(&mut aggregation, AggregationMode::Max, "max");
                 ui.radio_value(&mut aggregation, AggregationMode::Mean, "mean");
                 ui.radio_value(&mut aggregation, AggregationMode::Min, "min");
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("block");
-                    ui.add(
-                        egui::DragValue::new(&mut block.0)
-                            .range(1..=64)
-                            .prefix("bx "),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut block.1)
-                            .range(1..=64)
-                            .prefix("by "),
-                    );
-                });
             },
         );
-        if aggregation != self.aggregation || block != self.aggregation_block {
-            self.set_aggregation(aggregation, block);
+        if aggregation != self.aggregation {
+            self.set_aggregation(aggregation);
         }
         if signals.close_requested {
             ui.data_mut(|d| d.insert_temp(open_id, false));
@@ -17125,7 +17070,7 @@ pub enum StackViewEvent {
     /// `sigPlaneSelectionChanged`), reported before the re-sliced stack's
     /// [`Self::StackChanged`].
     PlaneSelectionChanged(StackPerspective),
-    /// The frame aggregation mode or block changed (silx
+    /// The frame aggregation mode changed (silx
     /// `AggregationModeAction.sigAggregationModeChanged`).
     AggregationModeChanged,
 }
@@ -17133,7 +17078,7 @@ pub enum StackViewEvent {
 /// A change reported by [`ImageView::drain_image_events`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageViewEvent {
-    /// The aggregation mode or block changed (silx
+    /// The aggregation mode changed (silx
     /// `AggregationModeAction.sigAggregationModeChanged`).
     AggregationModeChanged,
 }
@@ -17183,9 +17128,6 @@ pub struct StackView {
     /// `ImageDataAggregated` max/mean/min as [`ImageView`]). Default
     /// [`AggregationMode::None`].
     aggregation: AggregationMode,
-    /// Per-axis block factors `(block_x, block_y)` for [`aggregation`] (silx
-    /// level-of-detail `(lodx, lody)`); each `>= 1`, `(1, 1)` is a no-op.
-    aggregation_block: (u32, u32),
     /// Armed profile-ROI tool of the Profile3D toolbar (silx
     /// `Profile3DToolBar`'s `ProfileImageStack*ROI` actions); [`ProfileMode::None`]
     /// when no profile tool is active.
@@ -17234,7 +17176,6 @@ impl StackView {
             first_stack_dimension: 0,
             calibrations: [Calibration::None; 3],
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             profile_mode: ProfileMode::None,
             stack_events: Vec::new(),
             keep_view_on_add: false,
@@ -17946,21 +17887,12 @@ impl StackView {
         self.aggregation
     }
 
-    /// The current per-axis aggregation block factors `(block_x, block_y)`.
-    pub fn aggregation_block(&self) -> (u32, u32) {
-        self.aggregation_block
-    }
-
-    /// Set the per-frame block aggregation `mode` and per-axis block factors,
-    /// then re-upload the current frame (silx StackView `AggregationModeAction`
-    /// -> `_stackItem.setAggregationMode`). Each block factor is clamped to
-    /// `>= 1`; the aggregated frame's scale grows with the block so it covers
-    /// the same calibrated data extent (silx `ImageDataAggregated`).
-    pub fn set_aggregation(&mut self, mode: AggregationMode, block: (u32, u32)) {
-        let block = (block.0.max(1), block.1.max(1));
-        if mode != self.aggregation || block != self.aggregation_block {
+    /// Set the per-frame aggregation `mode`, then re-upload the current frame
+    /// (silx StackView `AggregationModeAction` ->
+    /// `_stackItem.setAggregationMode`); the level of detail follows the zoom.
+    pub fn set_aggregation(&mut self, mode: AggregationMode) {
+        if mode != self.aggregation {
             self.aggregation = mode;
-            self.aggregation_block = block;
             self.stack_events
                 .push(StackViewEvent::AggregationModeChanged);
             self.mark_dirty();
@@ -18023,20 +17955,8 @@ impl StackView {
                     ui.selectable_value(&mut aggregation, AggregationMode::Min, "min");
                 });
 
-            // Per-axis block factors (silx level-of-detail (lodx, lody)).
-            let mut block = self.aggregation_block;
-            let bx = ui.add(
-                egui::DragValue::new(&mut block.0)
-                    .range(1..=64)
-                    .prefix("bx "),
-            );
-            let by = ui.add(
-                egui::DragValue::new(&mut block.1)
-                    .range(1..=64)
-                    .prefix("by "),
-            );
-            if aggregation != self.aggregation || bx.changed() || by.changed() {
-                self.set_aggregation(aggregation, block);
+            if aggregation != self.aggregation {
+                self.set_aggregation(aggregation);
             }
         });
     }
@@ -18054,7 +17974,6 @@ impl StackView {
             spec.origin = origin;
             spec.scale = scale;
             spec.aggregation = self.aggregation;
-            spec.aggregation_block = self.aggregation_block;
             if let Some(handle) = self.image_handle {
                 self.inner.update_image_spec(handle, spec);
             } else {
@@ -20024,7 +19943,6 @@ mod tests {
             slider.alpha(),
             InterpolationMode::default(),
             AggregationMode::default(),
-            (1, 1),
         );
         // 0.25 -> round(255*0.25)=64 -> 64/255 == slider.alpha().
         assert_eq!(spec.alpha, slider.alpha());
@@ -20034,7 +19952,7 @@ mod tests {
     #[test]
     fn image_view_interpolation_aggregation_update_spec() {
         // Item 5: selecting interpolation / aggregation modes updates the image
-        // spec's interpolation/aggregation/block (silx image interpolation +
+        // spec's interpolation/aggregation (silx image interpolation +
         // ImageDataAggregated).
         let pixels = [1.0_f32, 2.0, 3.0, 4.0];
         let cmap = Colormap::viridis(0.0, 4.0);
@@ -20046,11 +19964,9 @@ mod tests {
             1.0,
             InterpolationMode::Linear,
             AggregationMode::Mean,
-            (2, 3),
         );
         assert_eq!(spec.interpolation, InterpolationMode::Linear);
         assert_eq!(spec.aggregation, AggregationMode::Mean);
-        assert_eq!(spec.aggregation_block, (2, 3));
     }
 
     #[test]
@@ -20692,7 +20608,6 @@ mod tests {
             alpha: 1.0,
             interpolation: InterpolationMode::Nearest,
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             alpha_map: None,
         };
         let input = retained_data_to_stats_input(&data);
@@ -20864,7 +20779,6 @@ mod tests {
         spec.alpha = 0.4;
         spec.interpolation = InterpolationMode::Linear;
         spec.aggregation = AggregationMode::Max;
-        spec.aggregation_block = (2, 2);
         spec.alpha_map = Some(&am);
 
         let retained = image_spec_retained_data(&spec).expect("scalar image retains data");
@@ -20886,7 +20800,6 @@ mod tests {
         assert_eq!(rebuilt.alpha, 0.4);
         assert_eq!(rebuilt.interpolation, InterpolationMode::Linear);
         assert_eq!(rebuilt.aggregation, AggregationMode::Max);
-        assert_eq!(rebuilt.aggregation_block, (2, 2));
         assert_eq!(rebuilt.alpha_map, Some(am.as_slice()));
     }
 
@@ -20907,7 +20820,6 @@ mod tests {
             alpha: 1.0,
             interpolation: InterpolationMode::Nearest,
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             alpha_map: None,
         };
         let mut named = ManagedRoi::new(Roi::Rect {
@@ -21067,7 +20979,6 @@ mod tests {
             alpha: 1.0,
             interpolation: InterpolationMode::Nearest,
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             alpha_map: None,
         };
         assert!(retained_curve_xy(&image).is_none());

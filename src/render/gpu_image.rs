@@ -71,6 +71,22 @@ pub enum AggregationMode {
     Min,
 }
 
+/// silx `ImageDataAggregated._getLevelOfDetails`: the block factors that bring
+/// an image of pixel `scale` down to screen resolution, given the size of a
+/// screen pixel in data units — `max(1, ceil(units per pixel / scale))` per
+/// axis.
+pub fn level_of_detail(pixel_size: (f64, f64), scale: (f64, f64)) -> (u32, u32) {
+    let lod = |unit: f64, scale: f64| -> u32 {
+        let n = (unit / scale).ceil();
+        if n.is_finite() && n >= 1.0 {
+            n.min(f64::from(u32::MAX)) as u32
+        } else {
+            1
+        }
+    };
+    (lod(pixel_size.0, scale.0), lod(pixel_size.1, scale.1))
+}
+
 /// Block-downsample a row-major `width × height` scalar field by integer factors
 /// `block_x` (columns) and `block_y` (rows), reducing each `block_y × block_x`
 /// block with `mode`. Mirrors silx `ImageDataAggregated._addBackendRenderer`:

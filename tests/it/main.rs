@@ -6,6 +6,7 @@ mod complex_image_item;
 mod curve_item_setters;
 mod fit_root_exports;
 mod image_aggregation_item;
+mod image_level_of_detail;
 mod image_view_colors;
 mod item_changed_event;
 mod item_visible_bounds;
