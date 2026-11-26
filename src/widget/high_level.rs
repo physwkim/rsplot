@@ -11917,6 +11917,11 @@ impl CompareImages {
         }
     }
 
+    /// The colormap of the composite modes (silx `CompareImages.getColormap`).
+    pub fn colormap(&self) -> &Colormap {
+        &self.colormap
+    }
+
     /// The affine transform applied to image B to align it onto image A, or
     /// `None` when no SIFT registration is in effect — silx
     /// `CompareImages.getTransformation`.
