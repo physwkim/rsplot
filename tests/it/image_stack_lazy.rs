@@ -297,3 +297,19 @@ fn navigating_to_a_new_slot_loads_it() {
         "the newly-browsed slot was never loaded"
     );
 }
+
+#[test]
+fn enabling_auto_reset_zoom_resets_the_view_at_once() {
+    // silx `setAutoResetZoom(True)` calls `plot.resetZoom()` immediately.
+    let (app, mut harness) = harness_lazy(Arc::new(CountingLoader::new()), vec!["8x8".to_string()]);
+    assert!(step_until(&mut harness, &app, |s| s.current_is_displayable()));
+    app.borrow_mut().set_auto_reset_zoom(false);
+    app.borrow_mut()
+        .plot_mut()
+        .set_limits(2.0, 3.0, 2.0, 3.0, None);
+    harness.step();
+    assert_eq!(app.borrow().plot().x_limits(), (2.0, 3.0));
+
+    app.borrow_mut().set_auto_reset_zoom(true);
+    assert_eq!(app.borrow().plot().x_limits(), (0.0, 8.0));
+}
