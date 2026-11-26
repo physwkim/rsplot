@@ -441,6 +441,14 @@ impl MaskToolsWidget {
         self.push_event(MaskEvent::Changed);
     }
 
+    /// Signal a completed load. silx `load` raises `RuntimeWarning` for a
+    /// resized mask before `sigMaskLoaded.emit`, so a resize signals nothing.
+    fn finish_load(&self, path: &std::path::Path, resized: bool) {
+        if !resized {
+            self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        }
+    }
+
     /// Take the pending [`MaskEvent`]s, oldest first.
     pub fn drain_events(&self) -> Vec<MaskEvent> {
         std::mem::take(&mut *self.events.lock().unwrap_or_else(|e| e.into_inner()))
@@ -1741,7 +1749,7 @@ impl MaskToolsWidget {
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
         let resized = self.read_npy(reader)?;
-        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        self.finish_load(path, resized);
         Ok(resized)
     }
 
@@ -1789,7 +1797,7 @@ impl MaskToolsWidget {
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
         let resized = self.read_edf(reader)?;
-        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        self.finish_load(path, resized);
         Ok(resized)
     }
 
@@ -1838,7 +1846,7 @@ impl MaskToolsWidget {
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
         let resized = self.read_tiff(reader)?;
-        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        self.finish_load(path, resized);
         Ok(resized)
     }
 
@@ -1887,7 +1895,7 @@ impl MaskToolsWidget {
         let file = std::fs::File::open(path)?;
         let reader = io::BufReader::new(file);
         let resized = self.read_msk(reader)?;
-        self.push_event(MaskEvent::Loaded(path.to_path_buf()));
+        self.finish_load(path, resized);
         Ok(resized)
     }
 
@@ -1937,7 +1945,7 @@ impl MaskToolsWidget {
     pub fn load_h5(&mut self, path: impl AsRef<std::path::Path>) -> io::Result<bool> {
         let (height, width, data) = crate::render::save::read_mask_hdf5_auto(path.as_ref())?;
         let resized = self.apply_loaded_mask(height, width, data);
-        self.push_event(MaskEvent::Loaded(path.as_ref().to_path_buf()));
+        self.finish_load(path.as_ref(), resized);
         Ok(resized)
     }
 
@@ -1954,7 +1962,7 @@ impl MaskToolsWidget {
     ) -> io::Result<bool> {
         let (height, width, data) = crate::render::save::read_mask_hdf5(path.as_ref(), data_path)?;
         let resized = self.apply_loaded_mask(height, width, data);
-        self.push_event(MaskEvent::Loaded(path.as_ref().to_path_buf()));
+        self.finish_load(path.as_ref(), resized);
         Ok(resized)
     }
 
@@ -4150,6 +4158,23 @@ mod tests {
         assert!(w.drain_events().is_empty());
         w.undo();
         assert_eq!(w.selection_mask(), &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn loading_a_resized_mask_does_not_signal_loaded() {
+        // silx `load` raises RuntimeWarning for a resized mask before it
+        // reaches `sigMaskLoaded.emit`.
+        let mut w = MaskToolsWidget::new(2, 2);
+        let mut path = std::env::temp_dir();
+        path.push(format!("rsplot_mask_resized_{}.npy", std::process::id()));
+        std::fs::write(&path, npy_bytes(1, 3, &[1, 1, 1])).unwrap();
+        w.drain_events();
+        let resized = w.load_npy(&path).unwrap();
+        let events = w.drain_events();
+        let _ = std::fs::remove_file(&path);
+        assert!(resized);
+        assert_eq!(w.selection_mask(), &[1, 1, 0, 0]);
+        assert!(!events.contains(&MaskEvent::Loaded(path)));
     }
 
     #[test]
