@@ -757,6 +757,10 @@ impl SceneWidget {
     /// interaction. Any drag in progress is cancelled so the new binding takes
     /// effect on the next press rather than mid-gesture.
     pub fn set_interactive_mode(&mut self, mode: SceneInteractiveMode) {
+        // silx returns at once for the current mode, leaving a drag untouched.
+        if mode == self.interaction_mode {
+            return;
+        }
         self.interaction_mode = mode;
         self.orbit = None;
         self.pan = None;

@@ -190,3 +190,47 @@ fn scene_widget_forwards_and_renders_content_mesh() {
         "the content box (magenta) must render through the widget; only {magenta} px"
     );
 }
+
+/// silx `Plot3DWidget.setInteractiveMode` returns at once when the mode is
+/// unchanged, so re-selecting the active mode must not drop a drag in progress
+/// (e.g. a toolbar re-asserting its checked button every frame).
+#[test]
+fn reselecting_the_active_mode_keeps_a_plane_pan_drag_alive() {
+    use rsplot::SceneInteractiveMode;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(App::new(&rs)));
+    app.borrow_mut()
+        .scene
+        .set_interactive_mode(SceneInteractiveMode::PanPlane);
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let a = app.borrow().last_rect.expect("scene rect").center();
+    harness.hover_at(a);
+    harness.drag_at(a);
+    harness.step();
+    for k in 1..=3 {
+        harness.hover_at(a + egui::vec2(10.0 * k as f32, 0.0));
+        harness.step();
+    }
+    assert!(app.borrow().scene.plane_pan().is_some(), "drag not started");
+    app.borrow_mut()
+        .scene
+        .set_interactive_mode(SceneInteractiveMode::PanPlane);
+    assert!(
+        app.borrow().scene.plane_pan().is_some(),
+        "re-selecting the active mode dropped the drag"
+    );
+    app.borrow_mut()
+        .scene
+        .set_interactive_mode(SceneInteractiveMode::Rotate);
+    assert!(
+        app.borrow().scene.plane_pan().is_none(),
+        "switching to another mode must cancel the drag"
+    );
+}
