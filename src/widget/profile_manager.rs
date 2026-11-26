@@ -201,12 +201,12 @@ pub struct StackItem {
 /// A scatter item to profile (silx `items.Scatter`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScatterItem {
-    /// Point X.
-    pub x: Vec<f64>,
-    /// Point Y.
-    pub y: Vec<f64>,
-    /// Point values.
-    pub values: Vec<f64>,
+    /// Point X, shared with the view that owns the scatter.
+    pub x: std::sync::Arc<[f64]>,
+    /// Point Y, shared like `x`.
+    pub y: std::sync::Arc<[f64]>,
+    /// Point values, shared like `x`.
+    pub values: std::sync::Arc<[f64]>,
     /// The regular grid the slice ROIs index (silx `GRID_SHAPE` /
     /// `GRID_MAJOR_ORDER`); `None` when the scatter is not a regular grid.
     pub grid: Option<RegularGrid>,
@@ -860,6 +860,11 @@ impl ProfileManager {
     /// silx `setSingleProfile`.
     pub fn set_single_profile(&mut self, single: bool) {
         self.single_profile = single;
+    }
+
+    /// The profiled item.
+    pub fn item(&self) -> Option<&ProfileItem> {
+        self.item.as_ref()
     }
 
     /// Set the profiled item (`None` clears it), then recompute every profile
@@ -1911,8 +1916,8 @@ mod tests {
         // numpy RandomState(3): uniform(0,10) x, uniform(0,8) y, then
         // v = 1.5 x - 0.5 y + sin x (see the silx generator).
         ScatterItem {
-            x: SCATTER_X.to_vec(),
-            y: SCATTER_Y.to_vec(),
+            x: SCATTER_X.into(),
+            y: SCATTER_Y.into(),
             values: SCATTER_X
                 .iter()
                 .zip(SCATTER_Y)
@@ -1976,9 +1981,9 @@ mod tests {
             }
         }
         ScatterItem {
-            x,
-            y,
-            values: v,
+            x: x.into(),
+            y: y.into(),
+            values: v.into(),
             grid: Some(RegularGrid {
                 shape: (5, 4),
                 order: GridMajorOrder::Row,

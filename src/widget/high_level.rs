@@ -9,6 +9,7 @@ use std::fmt;
 use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use egui::Color32;
 use egui_wgpu::RenderState;
@@ -2770,9 +2771,9 @@ enum RetainedItemData {
     /// per-point `values` drive the stats context (`_ScatterContext`,
     /// stats.py:425-498) while `(x, y)` are the position axes.
     Scatter {
-        x: Vec<f64>,
-        y: Vec<f64>,
-        values: Vec<f64>,
+        x: Arc<[f64]>,
+        y: Arc<[f64]>,
+        values: Arc<[f64]>,
     },
     /// A scalar image's row-major pixels (as `f64`), its geometry, its
     /// colormap, and its global opacity (retained so a raw-pixel autoscale can
@@ -2907,6 +2908,10 @@ struct ItemRecord {
     /// Retained raw data for live stats/fit consumers; `None` for items whose
     /// data is not retained (RGBA images, triangles, shapes, markers).
     data: Option<RetainedItemData>,
+    /// Which write of [`Self::data`] this is: a [`PlotWidget`]-wide counter value
+    /// set by [`PlotWidget::set_retained_data`], so a reader can tell the data
+    /// changed without comparing it.
+    data_revision: u64,
     /// Full retained [`CurveData`] (data + style) of a curve-like item, so the
     /// curve-style cycle action (silx `CurveStyleAction`) can clone it, change
     /// the line style, and re-apply without losing color/symbol/error bars.
@@ -3537,6 +3542,8 @@ type LimitsSnapshot = ((f64, f64, f64, f64), Option<(f64, f64)>);
 pub struct PlotWidget {
     backend: WgpuBackend,
     item_records: Vec<ItemRecord>,
+    /// Last value handed out as an [`ItemRecord::data_revision`].
+    data_revisions: u64,
     data_bounds: DataBounds,
     default_colormap: Colormap,
     auto_reset_zoom: bool,
@@ -3630,6 +3637,7 @@ impl PlotWidget {
         Self {
             backend,
             item_records: Vec::new(),
+            data_revisions: 0,
             data_bounds: DataBounds::default(),
             // silx's plot default colormap is gray with linear normalization
             // (PlotWidget.setDefaultColormap(None), PlotWidget.py:3056-3062;
@@ -4337,6 +4345,7 @@ impl PlotWidget {
             stats,
             visual,
             data: None,
+            data_revision: 0,
             curve_data: None,
             hidden_symbol: None,
             hidden_line_style: None,
@@ -4382,6 +4391,7 @@ impl PlotWidget {
                 stats,
                 visual,
                 data: None,
+                data_revision: 0,
                 curve_data: None,
                 hidden_symbol: None,
                 hidden_line_style: None,
@@ -4487,9 +4497,19 @@ impl PlotWidget {
         if invalidate {
             self.median_filter_original = None;
         }
+        self.data_revisions += 1;
+        let revision = self.data_revisions;
         if let Some(record) = self.item_record_mut(handle) {
             record.data = data;
+            record.data_revision = revision;
         }
+    }
+
+    /// A number that changes every time the item's retained data is written,
+    /// so a consumer that copies the data can skip the copy while it is the
+    /// same. `None` for an unknown item.
+    pub fn item_data_revision(&self, handle: ItemHandle) -> Option<u64> {
+        self.item_record(handle).map(|record| record.data_revision)
     }
 
     /// The retained raw data for an item, if any.
@@ -8690,8 +8710,12 @@ impl PlotWidget {
                         });
                     }
                 }
-                Some(RetainedItemData::Curve { x, y })
-                | Some(RetainedItemData::Scatter { x, y, .. }) => {
+                Some(RetainedItemData::Curve { .. } | RetainedItemData::Scatter { .. }) => {
+                    let (x, y): (&[f64], &[f64]) = match &record.data {
+                        Some(RetainedItemData::Curve { x, y }) => (x, y),
+                        Some(RetainedItemData::Scatter { x, y, .. }) => (x, y),
+                        _ => unreachable!("matched above"),
+                    };
                     let has_line = curve.line_style != LineStyle::None;
                     let has_symbol = curve.symbol.is_some();
                     if !has_line && !has_symbol {
@@ -10382,7 +10406,9 @@ struct ProfileHost {
     /// Horizontal, vertical and cross image profiles go to the host's side
     /// plots instead of windows ([`ProfileWindowBehavior::Embedded`]).
     embedded: bool,
-    item: Option<ProfileItem>,
+    /// The plot item and data revision the manager was last given, for
+    /// [`Self::follow_item`]; the manager owns the data.
+    item_key: Option<(ItemHandle, u64)>,
     plot: Option<(AxisLabels, PlotLimits)>,
 }
 
@@ -10396,16 +10422,27 @@ impl ProfileHost {
             drag_start: None,
             params: ProfileParams::default(),
             embedded: false,
-            item: None,
+            item_key: None,
             plot: None,
         }
     }
 
-    /// Tell the manager the profiled item, when it differs from the last one.
+    /// Tell the manager the profiled item. The caller knows the item changed.
     fn set_item(&mut self, item: Option<ProfileItem>) {
-        if self.item != item {
-            self.manager.set_item(item.clone());
-            self.item = item;
+        self.item_key = None;
+        self.manager.set_item(item);
+    }
+
+    /// Follow the plot item `key` (its handle and data revision): `build` makes
+    /// the item only when the key differs from the last one.
+    fn follow_item(
+        &mut self,
+        key: Option<(ItemHandle, u64)>,
+        build: impl FnOnce() -> Option<ProfileItem>,
+    ) {
+        if self.item_key != key {
+            self.manager.set_item(build());
+            self.item_key = key;
         }
     }
 
@@ -10608,10 +10645,11 @@ impl ProfileTool {
         &mut self,
         ui: &egui::Ui,
         plot_response: &PlotResponse,
-        image: Option<ImageItem>,
+        image: Option<(ItemHandle, u64)>,
+        build_image: impl FnOnce() -> Option<ImageItem>,
         labels: (&str, &str),
     ) {
-        if let Some(image) = image {
+        if image.is_some() {
             let t = &plot_response.transform;
             self.host.set_plot(
                 AxisLabels {
@@ -10623,8 +10661,12 @@ impl ProfileTool {
                     y: (t.y.min, t.y.max),
                 },
             );
-            let (origin, scale, dims) = (image.origin, image.scale, (image.width, image.height));
-            self.host.set_item(Some(ProfileItem::Image(image)));
+            self.host
+                .follow_item(image, || build_image().map(ProfileItem::Image));
+            let Some(ProfileItem::Image(item)) = self.host.manager.item() else {
+                return;
+            };
+            let (origin, scale, dims) = (item.origin, item.scale, (item.width, item.height));
             if let Some((start, end)) = self.host.drag(plot_response)
                 && let Some((kind, geometry)) = image_roi_from_drag(self.mode, start, end)
             {
@@ -10647,7 +10689,7 @@ impl ProfileTool {
             }
         } else {
             self.host.drag_start = None;
-            self.host.set_item(None);
+            self.host.follow_item(None, || None);
         }
         self.host.show_windows(ui.ctx());
     }
@@ -10856,9 +10898,9 @@ impl Plot2D {
     }
 
     /// The active scalar image as the manager profiles it, or `None` without one.
-    fn active_profile_image(&self) -> Option<ImageItem> {
-        let handle = self.inner.active_image_handle()?;
-        match self.inner.retained_data(handle)? {
+    fn active_profile_image(inner: &PlotWidget) -> Option<ImageItem> {
+        let handle = inner.active_image_handle()?;
+        match inner.retained_data(handle)? {
             RetainedItemData::Image {
                 data,
                 width,
@@ -10883,7 +10925,8 @@ impl Plot2D {
         let image = if self.profile.mode == ProfileMode::None && !self.profile.host.has_profile() {
             None
         } else {
-            self.active_profile_image()
+            let handle = self.inner.active_image_handle();
+            handle.zip(handle.and_then(|h| self.inner.item_data_revision(h)))
         };
         let x_label = self.inner.graph_x_label().unwrap_or("Columns").to_string();
         let y_label = self
@@ -10891,7 +10934,13 @@ impl Plot2D {
             .graph_y_label(YAxis::Left)
             .unwrap_or("Rows")
             .to_string();
-        self.profile.show(ui, response, image, (&x_label, &y_label));
+        self.profile.show(
+            ui,
+            response,
+            image,
+            || Self::active_profile_image(&self.inner),
+            (&x_label, &y_label),
+        );
     }
 
     /// Whether the colormap dialog the toolbar's colormap button opens is shown
@@ -14374,6 +14423,9 @@ pub fn scatter_position_info(
 /// sv.show_toolbar(ui);
 /// sv.show(ui);
 /// ```
+/// The `(x, y, values)` arrays of a scatter, shared by handle.
+type ScatterPoints = (Arc<[f64]>, Arc<[f64]>, Arc<[f64]>);
+
 pub struct ScatterView {
     inner: PlotWidget,
     scatter_handle: Option<ItemHandle>,
@@ -14401,7 +14453,8 @@ pub struct ScatterView {
     /// Retained `(x, y, values)` of the last [`Self::set_data`], so a
     /// visualization-mode change can rebuild the grid image without re-supplying
     /// the data (silx caches the scatter data on the item).
-    points: Option<(Vec<f64>, Vec<f64>, Vec<f64>)>,
+    /// The scatter arrays, shared with the profile manager's item.
+    points: Option<ScatterPoints>,
     /// Uncertainties of the last [`Self::set_data_with_errors`] (silx `Scatter`
     /// `xerror` / `yerror`), drawn as error bars in `Points` mode.
     xerror: Option<ErrorBars>,
@@ -14576,7 +14629,7 @@ impl ScatterView {
         if self.mask.len() != x.len() {
             self.mask.reset_len(x.len());
         }
-        self.points = Some((x.to_vec(), y.to_vec(), values.to_vec()));
+        self.points = Some((x.into(), y.into(), values.into()));
         self.sync_profile_item();
         self.xerror = xerror;
         self.yerror = yerror;
@@ -14645,9 +14698,9 @@ impl ScatterView {
     fn sync_profile_item(&mut self) {
         let item = self.points.as_ref().map(|(x, y, values)| {
             ProfileItem::Scatter(ScatterItem {
-                x: x.clone(),
-                y: y.clone(),
-                values: values.clone(),
+                x: Arc::clone(x),
+                y: Arc::clone(y),
+                values: Arc::clone(values),
                 grid: None,
             })
         });
@@ -14902,9 +14955,9 @@ impl ScatterView {
                 self.inner.set_retained_data(
                     handle,
                     Some(RetainedItemData::Scatter {
-                        x: x.clone(),
-                        y: y.clone(),
-                        values: values.clone(),
+                        x: Arc::clone(&x),
+                        y: Arc::clone(&y),
+                        values: Arc::clone(&values),
                     }),
                 );
             }
@@ -15166,7 +15219,7 @@ impl ScatterView {
                     let cursor_px = response.transform.data_to_pixel(cx, cy);
                     let points_px: Vec<(f32, f32)> = xs
                         .iter()
-                        .zip(ys)
+                        .zip(ys.iter())
                         .map(|(&x, &y)| {
                             let p = response.transform.data_to_pixel(x, y);
                             (p.x, p.y)
@@ -19389,9 +19442,9 @@ mod tests {
         // with (x, y) position axes — and a scatter is not a fit target.
         use crate::widget::stats_widget::{StatsWidget, UpdateMode};
         let data = RetainedItemData::Scatter {
-            x: vec![0.0, 1.0, 2.0],
-            y: vec![10.0, 11.0, 12.0],
-            values: vec![5.0, 1.0, 3.0],
+            x: vec![0.0, 1.0, 2.0].into(),
+            y: vec![10.0, 11.0, 12.0].into(),
+            values: vec![5.0, 1.0, 3.0].into(),
         };
         let input = retained_data_to_stats_input(&data);
         let mut w = StatsWidget::new();

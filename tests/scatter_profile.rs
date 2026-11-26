@@ -15,7 +15,7 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::widget::profile_manager::{
-    ManagedGeometry, ManagedKind, ProfileData, ProfileRoiId, ProfileRoiKind,
+    ManagedGeometry, ManagedKind, ProfileData, ProfileItem, ProfileRoiId, ProfileRoiKind,
 };
 use rsplot::{Colormap, ScatterView, YAxis};
 
@@ -212,4 +212,24 @@ fn scatter_tool_button_changes_drive_the_binned_statistic() {
     let img = view.grid_image().expect("binned image");
     assert_eq!(img.shape, (10, 10));
     assert_eq!(img.data.iter().sum::<f64>(), 2.0, "count, not mean");
+}
+
+/// The scatter points live once: the view and the profile manager read the same
+/// arrays.
+#[test]
+fn the_manager_shares_the_view_s_scatter_arrays() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+
+    let mut view = ScatterView::new(&rs, 0);
+    let (x, y, values) = affine_scatter();
+    view.set_data(&x, &y, &values, Colormap::viridis(0.0, 12.0))
+        .expect("equal-length scatter data");
+    let Some(ProfileItem::Scatter(item)) = view.profile_manager().item() else {
+        panic!("the manager profiles the scatter");
+    };
+    let data = view.get_data().expect("data");
+    assert_eq!(item.x.as_ptr(), data.x.as_ptr());
+    assert_eq!(item.y.as_ptr(), data.y.as_ptr());
+    assert_eq!(item.values.as_ptr(), data.values.as_ptr());
 }
