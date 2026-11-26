@@ -174,3 +174,29 @@ fn editing_an_isosurface_colour_keeps_its_auto_level() {
     assert_eq!(iso.color().r(), 254, "the colour edit did not land");
     assert!(iso.is_auto_level(), "a colour edit dropped the auto-level");
 }
+
+/// silx writes each clip-plane row on its own: editing Outline must leave the
+/// point and normal exactly as they were (no renormalising rewrite).
+#[test]
+fn clip_plane_outline_edit_leaves_point_and_normal_bit_exact() {
+    for normal in [
+        Vec3::new(1.0, 2.0, 2.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(0.3, -0.7, 0.9),
+        Vec3::new(5.0, 3.0, 1.0),
+        Vec3::new(2.0, 7.0, -4.0),
+    ] {
+        let mut t = SceneTree::new();
+        let c = t.add_to_root(ClipPlane::new(Vec3::new(0.1, 0.2, 0.3), normal));
+        let (tree, mut h) = harness(t);
+        h.run();
+        let before = tree.borrow().item::<ClipPlane>(c).unwrap().plane().normal();
+        h.get_by_label("Outline").click();
+        h.run();
+        let after = tree.borrow().item::<ClipPlane>(c).unwrap().plane().normal();
+        assert_eq!(
+            before.to_array().map(f32::to_bits),
+            after.to_array().map(f32::to_bits)
+        );
+    }
+}

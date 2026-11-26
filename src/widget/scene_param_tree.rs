@@ -364,11 +364,18 @@ fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         let cp = tree.item_mut::<ClipPlane>(id).expect("clip plane");
         cp.set_parameters(equation);
     }
+    // Each row writes only its own property, as silx's rows do.
     if point_changed || normal_changed || outline != stroke {
         let cp = tree.item_mut::<ClipPlane>(id).expect("clip plane");
-        cp.set_point(Vec3::new(point[0], point[1], point[2]));
-        cp.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
-        cp.set_stroke_visible(outline);
+        if point_changed {
+            cp.set_point(Vec3::new(point[0], point[1], point[2]));
+        }
+        if normal_changed {
+            cp.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
+        }
+        if outline != stroke {
+            cp.set_stroke_visible(outline);
+        }
     }
 }
 
