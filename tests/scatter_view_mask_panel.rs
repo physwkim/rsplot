@@ -60,6 +60,33 @@ fn the_mask_scatter_is_two_larger_than_the_data_scatter() {
 }
 
 #[test]
+fn the_mask_scatter_is_drawn_one_above_the_data_scatter() {
+    let (app, mut h) = harness();
+    app.borrow_mut()
+        .set_selection_mask(&[1, 0, 0])
+        .expect("mask length matches");
+    h.step();
+    h.step();
+    let v = app.borrow();
+    let curves = v.get_all_curves();
+    let z_of = |legend: &str| {
+        curves
+            .iter()
+            .copied()
+            .find(|&c| v.item_legend(c) == Some(legend))
+            .map(|c| v.item_z_value(c))
+    };
+    let mask = z_of("scatter mask").expect("mask scatter");
+    let data = curves
+        .iter()
+        .copied()
+        .filter(|&c| v.item_legend(c) != Some("scatter mask"))
+        .map(|c| v.item_z_value(c))
+        .fold(f32::MIN, f32::max);
+    assert_eq!(mask, data + 1.0);
+}
+
+#[test]
 fn the_pencil_masks_the_points_it_is_dragged_over() {
     let (app, mut h) = harness();
     h.get_by_label("Pencil").click();

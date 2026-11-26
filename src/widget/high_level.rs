@@ -15226,7 +15226,7 @@ impl ScatterView {
 
     /// Keep the mask scatter equal to the mask: the data scatter's points, each
     /// coloured by its level through the mask LUT (level 0 transparent), at the
-    /// data symbol size plus 2.0 (silx `_updatePlotMask`,
+    /// data symbol size plus 2.0 and z one above (silx `_updatePlotMask`,
     /// ScatterMaskToolsWidget.py:251-270).
     fn sync_mask_overlay(&mut self) {
         let Some((x, y, _)) = self.points.as_ref() else {
@@ -15253,6 +15253,11 @@ impl ScatterView {
             .and_then(|h| self.inner.curve_data(h))
             .map_or(6.0, |d| d.marker_size);
         let size = crate::widget::scatter_mask::mask_symbol_size(data_size);
+        // One above the data scatter (silx `_updatePlotMask`: `z=self._z`).
+        let z = self
+            .scatter_handle
+            .map_or(0.0, |h| self.inner.item_z_value(h))
+            + 1.0;
         let mut spec = CurveSpec::new(x, y, Color32::WHITE);
         spec.color = crate::core::backend::CurveColor::PerVertex(&colors);
         spec.line_style = LineStyle::None;
@@ -15268,11 +15273,13 @@ impl ScatterView {
             Some((handle, _)) => {
                 let handle = *handle;
                 self.inner.update_curve_spec(handle, spec);
+                self.inner.set_item_z(handle, z);
                 self.mask_overlay = Some((handle, colors));
             }
             None => {
                 let handle = self.inner.add_curve_spec(spec);
                 self.inner.set_item_legend(handle, "scatter mask");
+                self.inner.set_item_z(handle, z);
                 self.mask_overlay = Some((handle, colors));
             }
         }
