@@ -1,0 +1,96 @@
+// 3D wide lines — GL `glLineWidth(w)` for w > 1, which wgpu lines (always 1 px)
+// cannot do. Each segment is one instance, expanded to a screen-space quad
+// `width` pixels across (butt ends, like GL non-antialiased wide lines). Shares
+// the point pipeline's params block (MVP, fog, viewport).
+
+struct Params {
+    mvp: mat4x4<f32>,
+    fog_info: vec4<f32>,
+    fog_color: vec4<f32>,
+    view_row_z: vec4<f32>,
+    viewport: vec2<f32>,
+    _pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var<storage, read> params: Params;
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) cam_z: f32,
+};
+
+// Smallest clip-space w kept; endpoints behind the eye are moved along the
+// segment to it so the screen direction stays defined.
+const W_MIN: f32 = 1e-4;
+
+@vertex
+fn vs_main(
+    @builtin(vertex_index) vi: u32,
+    @location(0) pa: vec3<f32>,
+    @location(1) ca: vec4<f32>,
+    @location(2) pb: vec3<f32>,
+    @location(3) cb: vec4<f32>,
+    @location(4) width: f32,
+) -> VsOut {
+    // Two triangles: (end 0/1, side -1/+1).
+    var ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
+    var sides = array<f32, 6>(-1.0, -1.0, 1.0, -1.0, 1.0, 1.0);
+    let end = ends[vi];
+    let side = sides[vi];
+
+    var a = params.mvp * vec4<f32>(pa, 1.0);
+    var b = params.mvp * vec4<f32>(pb, 1.0);
+    var za = dot(params.view_row_z, vec4<f32>(pa, 1.0));
+    var zb = dot(params.view_row_z, vec4<f32>(pb, 1.0));
+    var out: VsOut;
+    if (a.w < W_MIN && b.w < W_MIN) {
+        out.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        out.color = ca;
+        out.cam_z = 0.0;
+        return out;
+    }
+    if (a.w < W_MIN) {
+        let t = (W_MIN - a.w) / (b.w - a.w);
+        a = mix(a, b, t);
+        za = mix(za, zb, t);
+    } else if (b.w < W_MIN) {
+        let t = (W_MIN - b.w) / (a.w - b.w);
+        b = mix(b, a, t);
+        zb = mix(zb, za, t);
+    }
+
+    // Screen-space direction in pixels, then its normal.
+    let half = params.viewport * 0.5;
+    let sa = a.xy / a.w * half;
+    let sb = b.xy / b.w * half;
+    var dir = sb - sa;
+    if (length(dir) < 1e-6) {
+        dir = vec2<f32>(1.0, 0.0);
+    }
+    dir = normalize(dir);
+    let normal = vec2<f32>(-dir.y, dir.x);
+
+    let p = mix(a, b, end);
+    let offset_px = normal * side * width * 0.5;
+    let offset_ndc = offset_px / half;
+    out.clip = vec4<f32>(p.xy + offset_ndc * p.w, p.z, p.w);
+    out.color = mix(ca, cb, end);
+    out.cam_z = mix(za, zb, end);
+    return out;
+}
+
+// Linear fog, as scene3d_points.wgsl (premultiplied colour).
+fn apply_fog(color: vec4<f32>, cam_z: f32) -> vec4<f32> {
+    if (params.fog_info.z == 0.0) {
+        return color;
+    }
+    let factor = clamp(params.fog_info.x * (cam_z - params.fog_info.y), 0.0, 1.0);
+    let rgb = mix(color.rgb, params.fog_color.rgb * color.a, factor);
+    return vec4<f32>(rgb, color.a);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return apply_fog(in.color, in.cam_z);
+}

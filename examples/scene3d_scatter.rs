@@ -11,7 +11,7 @@
 //! Run with: `cargo run --example scene3d_scatter`
 
 use eframe::egui;
-use rsplot::{Colormap, ColormapName, PointMarker, Scatter3D, Scene3dGeometry, SceneWidget, Vec3};
+use rsplot::{Colormap, ColormapName, PointMarker, Scatter3D, SceneWidget, Vec3};
 
 const N: usize = 1000;
 
@@ -44,12 +44,9 @@ impl ScatterApp {
             .with_marker(PointMarker::Diamond)
             .with_size(11.0);
 
-        let mut geometry = Scene3dGeometry::new();
-        scatter.append_to(&mut geometry);
-
         let mut scene = SceneWidget::new(rs, 0);
+        scene.add_item(scatter);
         scene.set_bounds(rs, (Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0)));
-        scene.set_geometry(rs, geometry);
         Self { scene }
     }
 }

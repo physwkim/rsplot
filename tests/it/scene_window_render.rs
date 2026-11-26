@@ -53,7 +53,7 @@ impl WindowApp {
         );
         window
             .view_mut()
-            .add_isosurface(rs, 0.5, Color32::from_rgb(255, 0, 255));
+            .add_isosurface(0.5, Color32::from_rgb(255, 0, 255));
         Self {
             window,
             rs: rs.clone(),

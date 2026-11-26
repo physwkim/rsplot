@@ -173,6 +173,17 @@ impl Mat4 {
         Vec3::new(r[0], r[1], r[2])
     }
 
+    /// Apply the transform to a plane normal (inverse transpose of the linear
+    /// part), as silx `Transform.transformNormal`. A singular matrix returns
+    /// the normal unchanged.
+    pub fn transform_normal(&self, n: Vec3) -> Vec3 {
+        let Some(inv) = self.inverse() else {
+            return n;
+        };
+        let col = |i: usize| inv.rows[0][i] * n.x + inv.rows[1][i] * n.y + inv.rows[2][i] * n.z;
+        Vec3::new(col(0), col(1), col(2))
+    }
+
     /// Column-major copy for upload to a WGSL `mat4x4<f32>` (the transpose of the
     /// row-major storage). Use for model/view matrices that carry no projection.
     pub fn to_gpu_cols(&self) -> [[f32; 4]; 4] {

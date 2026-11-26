@@ -1285,8 +1285,25 @@ pub fn draw_rois(
             continue;
         }
         let appearance = roi_appearance(r, default_color);
-        draw_roi(painter, t, &r.roi, &appearance, style, r.interaction_mode());
+        let mode = r.interaction_mode();
+        let handles = displayed_handles(&r.roi, mode, r.handles());
+        draw_roi_with_handles(painter, t, &r.roi, &appearance, style, mode, &handles);
     }
+}
+
+/// The handles to draw: an Arc in ThreePointMode shows its three control points
+/// (silx `ArcROI._interactiveModeUpdated`), every other ROI `managed_handles`.
+fn displayed_handles(
+    roi: &Roi,
+    mode: Option<RoiInteractionMode>,
+    managed_handles: Vec<RoiHandle>,
+) -> Vec<RoiHandle> {
+    if mode == Some(RoiInteractionMode::ArcThreePoint)
+        && let Some(h) = interaction::arc_three_point_handles(roi)
+    {
+        return h.to_vec();
+    }
+    managed_handles
 }
 
 /// Resolve a [`ManagedRoi`]'s drawing overrides into a [`RoiAppearance`] (silx
@@ -1361,32 +1378,6 @@ fn arc_outline(
     pts
 }
 
-/// Draw the handle glyphs of a ROI in `color`, one per [`RoiHandle`]. Mirrors
-/// the silx handle markers (`items/_roi_base.py` `addHandle`/`addTranslateHandle`):
-/// a translate or center handle is a `+` (silx `"+"`), every other handle (shape
-/// vertex / band edge) is a small filled square (silx default `"s"`).
-///
-/// In silx **ThreePointMode** an Arc shows its three control-point handles
-/// instead of the four polar handles ([`RoiInteractionMode::ArcThreePoint`]); the
-/// handle set is otherwise [`Roi::handles`].
-fn draw_roi_handles(
-    painter: &Painter,
-    t: &Transform,
-    roi: &Roi,
-    color: Color32,
-    mode: Option<RoiInteractionMode>,
-) {
-    let three_point = mode == Some(RoiInteractionMode::ArcThreePoint);
-    let handles = match three_point
-        .then(|| interaction::arc_three_point_handles(roi))
-        .flatten()
-    {
-        Some(h) => h.to_vec(),
-        None => roi.handles(),
-    };
-    draw_handle_glyphs(painter, t, &handles, color, &[]);
-}
-
 /// A handle marker other than the kind's default (silx `Marker.setSymbol`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HandleSymbol {
@@ -1440,6 +1431,21 @@ pub fn draw_roi(
     appearance: &RoiAppearance,
     style: &Style,
     mode: Option<RoiInteractionMode>,
+) {
+    let handles = displayed_handles(roi, mode, roi.handles());
+    draw_roi_with_handles(painter, t, roi, appearance, style, mode, &handles);
+}
+
+/// [`draw_roi`] with the handle set given by the caller (a [`ManagedRoi`]'s
+/// mode-aware [`ManagedRoi::handles`]).
+fn draw_roi_with_handles(
+    painter: &Painter,
+    t: &Transform,
+    roi: &Roi,
+    appearance: &RoiAppearance,
+    style: &Style,
+    mode: Option<RoiInteractionMode>,
+    handles: &[RoiHandle],
 ) {
     let color = appearance.color.unwrap_or(style.axis);
     // Base width from the appearance (silx default 1.0); a selected/current ROI
@@ -1688,7 +1694,7 @@ pub fn draw_roi(
     // A PointROI's own symbol doubles as its handle (silx `PointROI` is a single
     // marker, not a `HandleBasedROI`), so it is not drawn over again.
     if !matches!(roi, Roi::Point { .. }) {
-        draw_roi_handles(painter, t, roi, color, mode);
+        draw_handle_glyphs(painter, t, handles, color, &[]);
     }
 
     if let (Some(name), Some(anchor)) = (appearance.name.filter(|s| !s.is_empty()), label_anchor) {
@@ -3406,6 +3412,52 @@ mod tests {
         assert!(c.admit(90.0, 100.0));
         assert!(!c.admit(85.0, 95.0));
         assert!(c.admit(70.0, 80.0));
+    }
+
+    /// silx `ArcROI._interactiveModeUpdated`: in translation mode only the mid
+    /// handle (a `+`) and the centre remain; start/end/weight squares are hidden.
+    #[test]
+    fn draw_rois_arc_translation_mode_shows_only_the_mid_and_centre_plus_handles() {
+        use crate::core::roi::ManagedRoi;
+        let glyphs = |mode: RoiInteractionMode| {
+            let mut m = ManagedRoi::new(Roi::Arc {
+                center: (0.5, 0.5),
+                radius: 0.3,
+                weight: 0.1,
+                start_angle: 0.0,
+                end_angle: std::f64::consts::PI,
+            });
+            assert!(m.set_interaction_mode(mode));
+            let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+            let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_rois(
+                    ui.painter(),
+                    &t,
+                    std::slice::from_ref(&m),
+                    Color32::RED,
+                    &Style::from_visuals(&egui::Visuals::dark()),
+                )
+            });
+            let (mut plus, mut squares) = (0, 0);
+            for s in &out.shapes {
+                match &s.shape {
+                    egui::epaint::Shape::LineSegment { points, .. }
+                        if points[0].y == points[1].y
+                            && (points[1].x - points[0].x).abs() == 8.0 =>
+                    {
+                        plus += 1
+                    }
+                    egui::epaint::Shape::Rect(r) if r.rect.size() == vec2(6.0, 6.0) => squares += 1,
+                    _ => {}
+                }
+            }
+            (plus, squares)
+        };
+        assert_eq!(glyphs(RoiInteractionMode::ArcTranslation), (2, 0));
+        let (_, polar_squares) = glyphs(RoiInteractionMode::ArcPolar);
+        assert_eq!(polar_squares, 4, "polar mode keeps its four vertex handles");
     }
 
     #[test]

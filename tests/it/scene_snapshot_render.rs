@@ -41,11 +41,11 @@ fn snapshot_captures_isosurface_and_encodes_png() {
         view.set_data(&rs, &blob(), 5, 5, 5),
         "5³ blob is valid data"
     );
-    view.add_isosurface(&rs, 0.5, Color32::from_rgb(255, 0, 255));
+    view.add_isosurface(0.5, Color32::from_rgb(255, 0, 255));
 
     let (w, h) = (256u32, 256u32);
     let rgba = view
-        .scene()
+        .scene_mut()
         .snapshot(&rs, (w, h))
         .expect("scene snapshot reads back");
     assert_eq!(
@@ -72,11 +72,11 @@ fn snapshot_size_tracks_requested_pixels() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut view = ScalarFieldView::new(&rs, 8);
     assert!(view.set_data(&rs, &blob(), 5, 5, 5), "valid data");
-    view.add_isosurface(&rs, 0.5, Color32::from_rgb(255, 0, 255));
+    view.add_isosurface(0.5, Color32::from_rgb(255, 0, 255));
 
     // A non-square size (whose padded row stride exceeds the tight stride)
     // still returns a tightly packed buffer of exactly width*height*4 bytes.
     let (w, h) = (200u32, 120u32);
-    let rgba = view.scene().snapshot(&rs, (w, h)).expect("snapshot");
+    let rgba = view.scene_mut().snapshot(&rs, (w, h)).expect("snapshot");
     assert_eq!(rgba.len(), (w * h * 4) as usize);
 }

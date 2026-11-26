@@ -17,31 +17,31 @@
 //! [`Disabled`](SceneInteractiveMode::Disabled) which takes no pointer
 //! interaction. The right button is unbound, as in silx's string modes.
 //! The scene chrome (bounding box + RGB axes) is generated from the bounds via
-//! [`Scene3dGeometry::add_bounding_box_with_axes`]; data-item geometry set with
-//! [`SceneWidget::set_geometry`] is merged in beneath the chrome (every channel,
+//! [`Scene3dGeometry::add_bounding_box_with_axes`]; the geometry of the items in
+//! [`SceneWidget::tree`] is merged in beneath the chrome (every channel,
 //! via [`Scene3dGeometry::extend_from`]).
 
 use egui::{Align2, Color32, FontId, PointerButton, Pos2, Response, Sense, Ui};
 use egui_wgpu::RenderState;
 
 use crate::core::scene3d::axes::{dash_segments, labelled_axes_chrome};
-use crate::core::scene3d::camera::{Camera, CameraDirection, CameraFace};
+use crate::core::scene3d::camera::{
+    Camera, CameraDirection, CameraFace, CameraMove, Orthographic, Perspective, Projection,
+};
 use crate::core::scene3d::interaction::{OrbitDrag, PanDrag, window_to_ndc};
 use crate::core::scene3d::mat4::Vec3;
-use crate::core::scene3d::pick::{picking_segment, segment_triangles_intersection};
+use crate::core::scene3d::pick::{picking_segment_in, segment_triangles_intersection};
 use crate::core::scene3d::plane::segment_plane_intersect;
+pub use crate::render::gpu_scene3d::PICK_POINT_MIN_PX;
 use crate::render::gpu_scene3d::{
     OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId, Scene3dShading,
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
 };
+use crate::render::scene3d_tree::{DEFAULT_FOREGROUND, ItemId, SceneItem, SceneTree, TreeHit};
 
 /// Default scene background: silx `Plot3DWidget` clears to `(0.2, 0.2, 0.2, 1.0)`
 /// (`Plot3DWidget.py:161`), i.e. grey 51.
 const DEFAULT_BACKGROUND: Color32 = Color32::from_gray(51);
-/// Default foreground (bounding-box / wireframe) colour: white, as silx
-/// `SceneWidget` (`SceneWidget.py:374` `_foregroundColor = 1., 1., 1., 1.`,
-/// matching `primitives.py` `BoxWithAxes(color=(1., 1., 1., 1.))`).
-const DEFAULT_FOREGROUND: Color32 = Color32::WHITE;
 /// Default text colour (axis/tick labels): white, as silx `SceneWidget`
 /// (`SceneWidget.py:373` `_textColor = 1., 1., 1., 1.`).
 const DEFAULT_TEXT_COLOR: Color32 = Color32::WHITE;
@@ -99,6 +99,11 @@ pub enum SceneInteractiveMode {
     Rotate,
     /// Left-drag pans, Ctrl+left-drag orbits (silx `PanCameraControl`).
     Pan,
+    /// Left-drag moves the cut plane along the view, Ctrl+left-drag orbits
+    /// (silx `PanPlaneZoomOnWheelControl`, ScalarFieldView's "plane" mode). The
+    /// widget only reports the drag ([`SceneWidget::plane_pan`]); the owner of
+    /// the plane applies it.
+    PanPlane,
     /// No pointer interaction (silx `setInteractiveMode(None)`).
     Disabled,
 }
@@ -108,6 +113,17 @@ pub enum SceneInteractiveMode {
 enum LeftGesture {
     Orbit,
     Pan,
+    PlanePan,
+}
+
+/// A running pan-plane drag, in physical pixels relative to the scene rect
+/// (silx `PlanePan`: press window position, current position, and the NDC depth
+/// the press picked, which the cursor is un-projected at).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanePanDrag {
+    pub begin: (f32, f32),
+    pub current: (f32, f32),
+    pub ndc_z: f32,
 }
 
 impl SceneInteractiveMode {
@@ -120,9 +136,10 @@ impl SceneInteractiveMode {
     /// pans (orbits under Ctrl), `Disabled` does nothing.
     fn left_gesture(self, ctrl: bool) -> Option<LeftGesture> {
         match (self, ctrl) {
-            (SceneInteractiveMode::Rotate, false) | (SceneInteractiveMode::Pan, true) => {
-                Some(LeftGesture::Orbit)
-            }
+            (SceneInteractiveMode::Rotate, false)
+            | (SceneInteractiveMode::Pan, true)
+            | (SceneInteractiveMode::PanPlane, true) => Some(LeftGesture::Orbit),
+            (SceneInteractiveMode::PanPlane, false) => Some(LeftGesture::PlanePan),
             (SceneInteractiveMode::Pan, false) | (SceneInteractiveMode::Rotate, true) => {
                 Some(LeftGesture::Pan)
             }
@@ -134,6 +151,51 @@ impl SceneInteractiveMode {
     fn wheel_zooms(self) -> bool {
         !matches!(self, SceneInteractiveMode::Disabled)
     }
+}
+
+/// What an arrow key does to the camera (silx `Plot3DWidget.keyPressEvent`):
+/// Ctrl rotates the camera in place, Shift moves it, no modifier orbits the scene
+/// centre. Qt compares `modifiers()` for equality, so any other combination
+/// (e.g. Ctrl+Shift) falls through to the orbit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameraKeyAction {
+    Rotate(CameraDirection),
+    Move(CameraMove),
+    Orbit(CameraDirection),
+}
+
+fn camera_key_action(key: egui::Key, mods: egui::Modifiers) -> Option<CameraKeyAction> {
+    let direction = match key {
+        egui::Key::ArrowLeft => CameraDirection::Left,
+        egui::Key::ArrowRight => CameraDirection::Right,
+        egui::Key::ArrowUp => CameraDirection::Up,
+        egui::Key::ArrowDown => CameraDirection::Down,
+        _ => return None,
+    };
+    let only_ctrl = mods.command && !mods.shift && !mods.alt;
+    let only_shift = mods.shift && !mods.command && !mods.alt;
+    Some(if only_ctrl {
+        CameraKeyAction::Rotate(direction)
+    } else if only_shift {
+        CameraKeyAction::Move(match direction {
+            CameraDirection::Up => CameraMove::Up,
+            CameraDirection::Down => CameraMove::Down,
+            CameraDirection::Left => CameraMove::Left,
+            CameraDirection::Right => CameraMove::Right,
+        })
+    } else {
+        CameraKeyAction::Orbit(direction)
+    })
+}
+
+/// Camera projection (silx `Plot3DWidget.setProjection`: `'perspective'` or
+/// `'orthographic'`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneProjection {
+    /// Perspective projection, field of view 30° (silx default).
+    Perspective,
+    /// Orthographic projection.
+    Orthographic,
 }
 
 /// An interactive 3D scene widget. Construct with [`SceneWidget::new`], optionally
@@ -161,17 +223,30 @@ pub struct SceneWidget {
     /// on by default, as silx (`Plot3DWidget.py:165`).
     orientation_indicator: bool,
     /// Data-item geometry (excludes the box/axes chrome, which is regenerated
-    /// from `bounds` on every upload). Empty until [`SceneWidget::set_geometry`].
+    /// from `bounds` on every upload). Rebuilt from `tree`.
     content: Scene3dGeometry,
+    /// The item tree (silx `SceneWidget.getSceneGroup`). `content` is rebuilt
+    /// from it whenever its revision moves past `synced_revision`.
+    tree: SceneTree,
+    synced_revision: u64,
+    /// Handle kept to re-upload when the tree changes between frames.
+    render_state: RenderState,
     /// Current camera interaction mode (silx `Plot3DWidget.setInteractiveMode`);
     /// `Rotate` by default, matching silx's default `RotateCameraControl`.
     interaction_mode: SceneInteractiveMode,
+    /// Whether the camera was reframed for a real viewport size yet (silx
+    /// `resizeGL` runs `centerScene` on the first size, since the camera
+    /// distance depends on the viewport aspect).
+    sized: bool,
     /// In-progress orbit drag, if any. Driven by the left button whenever the
     /// active [`SceneInteractiveMode`] + Ctrl resolves to [`LeftGesture::Orbit`].
     orbit: Option<OrbitDrag>,
     /// In-progress pan drag, if any. Driven by the left button whenever the active
     /// [`SceneInteractiveMode`] + Ctrl resolves to [`LeftGesture::Pan`].
     pan: Option<PanDrag>,
+    /// In-progress pan-plane drag ([`SceneInteractiveMode::PanPlane`]).
+    plane_pan: Option<PlanePanDrag>,
+    plane_pan_available: bool,
 }
 
 impl SceneWidget {
@@ -212,9 +287,15 @@ impl SceneWidget {
             light_mode: LightMode::default(),
             orientation_indicator: true,
             content: Scene3dGeometry::new(),
+            tree: SceneTree::new(),
+            synced_revision: 0,
+            render_state: render_state.clone(),
             interaction_mode: SceneInteractiveMode::default(),
+            sized: false,
             orbit: None,
             pan: None,
+            plane_pan: None,
+            plane_pan_available: false,
         };
         widget.upload(render_state);
         // Upload the orientation indicator's companion scene once: its
@@ -240,6 +321,7 @@ impl SceneWidget {
     pub fn set_foreground_color(&mut self, render_state: &RenderState, color: Color32) {
         if self.box_color != color {
             self.box_color = color;
+            self.tree.set_foreground_color(color);
             self.upload(render_state);
         }
     }
@@ -391,10 +473,122 @@ impl SceneWidget {
         self.upload(render_state);
     }
 
-    /// Replace the data-item geometry (the box/axes chrome is kept) and re-upload.
-    pub fn set_geometry(&mut self, render_state: &RenderState, geometry: Scene3dGeometry) {
-        self.content = geometry;
-        self.upload(render_state);
+    /// The data-item geometry handed to the GPU (without the box/axes chrome),
+    /// rebuilt first when the tree changed.
+    pub fn content(&mut self) -> &Scene3dGeometry {
+        self.sync_tree();
+        &self.content
+    }
+
+    /// The item tree (silx `SceneWidget.getSceneGroup`).
+    pub fn tree(&self) -> &SceneTree {
+        &self.tree
+    }
+
+    /// Mutable item tree; changes reach `content`, picks and the GPU on the
+    /// next read of any of them.
+    pub fn tree_mut(&mut self) -> &mut SceneTree {
+        &mut self.tree
+    }
+
+    /// Add `item` to the root group (silx `SceneWidget.addItem`-style).
+    pub fn add_item(&mut self, item: impl SceneItem) -> ItemId {
+        self.tree.add_to_root(item)
+    }
+
+    /// Rebuild `content` from the tree and re-upload if the tree changed since
+    /// the last sync. Every reader of `content` calls this first.
+    fn sync_tree(&mut self) {
+        if self.tree.revision() == self.synced_revision {
+            return;
+        }
+        self.synced_revision = self.tree.revision();
+        self.content = self.tree.geometry();
+        self.upload(&self.render_state);
+    }
+
+    /// Set the scene bounds to those of everything drawn in the tree and
+    /// re-frame the camera (silx recomputes the root bounds from its items).
+    pub fn frame_tree(&mut self) {
+        if let Some(b) = self.tree.scene_bounds() {
+            let rs = self.render_state.clone();
+            self.set_bounds(&rs, b);
+        }
+    }
+
+    /// Rotate the camera around the scene centre by `angle` degrees (silx
+    /// `Viewport.orbitCamera`).
+    pub fn orbit_camera(&mut self, direction: CameraDirection, angle: f32) {
+        let center = self.center();
+        self.camera.extrinsic.orbit(direction, center, angle);
+    }
+
+    /// Move the camera relative to the image plane by `step` of the scene
+    /// extent in NDC (silx `Viewport.moveCamera`, default step 0.1): the scene
+    /// centre is shifted by `2 * step` in NDC and the camera moves the
+    /// resulting distance.
+    pub fn move_camera(&mut self, direction: CameraMove, step: f32) {
+        let center = self.center();
+        let view_center = self
+            .camera
+            .extrinsic
+            .matrix()
+            .transform_point(center, false);
+        let proj = self.camera.intrinsic.matrix();
+        let mut ndc = proj.transform_point(view_center, true);
+        let step = step * 2.0;
+        match direction {
+            CameraMove::Up => ndc.y -= step,
+            CameraMove::Down => ndc.y += step,
+            CameraMove::Right => ndc.x -= step,
+            CameraMove::Left => ndc.x += step,
+            CameraMove::Forward => ndc.z += step,
+            CameraMove::Backward => ndc.z -= step,
+        }
+        let Some(inv) = proj.inverse() else { return };
+        let moved = inv.transform_point(ndc, true);
+        let distance = (moved - view_center).length();
+        self.camera.extrinsic.move_to(direction, distance);
+    }
+
+    /// Apply one arrow-key press (silx `Plot3DWidget.keyPressEvent`).
+    fn apply_camera_key(&mut self, action: CameraKeyAction) {
+        match action {
+            CameraKeyAction::Rotate(d) => {
+                self.camera.extrinsic.rotate(d, 1.0);
+            }
+            CameraKeyAction::Move(d) => self.move_camera(d, 0.1),
+            CameraKeyAction::Orbit(d) => self.orbit_camera(d, 1.0),
+        }
+    }
+
+    /// Change the camera projection and re-frame the scene (silx
+    /// `Plot3DWidget.setProjection`: replaces `camera.intrinsic` with a fresh
+    /// `Perspective(fovy=30)` / `Orthographic` of the viewport size, then
+    /// `resetCamera`).
+    pub fn set_projection(&mut self, projection: SceneProjection) {
+        let size = self.camera.size();
+        self.camera.intrinsic = match projection {
+            SceneProjection::Perspective => {
+                Projection::Perspective(Perspective::new(30.0, 0.1, 1.0, size))
+            }
+            SceneProjection::Orthographic => Projection::Orthographic(Orthographic::new(
+                [0.0, 1.0, 1.0, 0.0],
+                -1.0,
+                1.0,
+                size,
+                true,
+            )),
+        };
+        self.reset_camera();
+    }
+
+    /// The camera projection in use (silx `Plot3DWidget.getProjection`).
+    pub fn projection(&self) -> SceneProjection {
+        match self.camera.intrinsic {
+            Projection::Perspective(_) => SceneProjection::Perspective,
+            Projection::Orthographic(_) => SceneProjection::Orthographic,
+        }
     }
 
     /// Re-frame the camera to the current bounds without changing orientation.
@@ -422,6 +616,28 @@ impl SceneWidget {
         self.interaction_mode = mode;
         self.orbit = None;
         self.pan = None;
+        self.plane_pan = None;
+    }
+
+    /// Whether the "Pan plane" mode is offered (set by the owner of a movable
+    /// plane while it is visible; silx enables the action only then).
+    pub fn plane_pan_available(&self) -> bool {
+        self.plane_pan_available
+    }
+
+    /// Offer or withdraw the "Pan plane" mode. Withdrawing it while active falls
+    /// back to `Rotate` (silx `ScalarFieldView._updateInteractiveMode`).
+    pub fn set_plane_pan_available(&mut self, available: bool) {
+        self.plane_pan_available = available;
+        if !available && self.interaction_mode == SceneInteractiveMode::PanPlane {
+            self.set_interactive_mode(SceneInteractiveMode::Rotate);
+        }
+    }
+
+    /// The pan-plane drag in progress, if any; the plane's owner turns it into
+    /// a plane move each frame.
+    pub fn plane_pan(&self) -> Option<PlanePanDrag> {
+        self.plane_pan
     }
 
     /// The current camera interaction mode.
@@ -529,6 +745,7 @@ impl SceneWidget {
     /// Lay out the scene over the available space, handle interaction, and paint.
     /// Returns the egui [`Response`] for the scene rect.
     pub fn show(&mut self, ui: &mut Ui) -> Response {
+        self.sync_tree();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let size_px = (
@@ -538,6 +755,31 @@ impl SceneWidget {
         // Keep the camera aspect in sync so interaction un-projection matches the
         // rendered frame (paint_scene3d uses the same physical pixel size).
         self.camera.set_size(size_px);
+        if !self.sized {
+            self.sized = true;
+            self.reset_camera();
+        }
+        // Arrow keys drive the camera while the widget has focus (silx
+        // `Plot3DWidget.keyPressEvent`; the widget takes StrongFocus).
+        if response.has_focus() {
+            let actions: Vec<CameraKeyAction> = ui.ctx().input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } => camera_key_action(*key, *modifiers),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for a in actions {
+                self.apply_camera_key(a);
+            }
+        }
         let center = self.center();
 
         // Pointer position in physical pixels relative to the scene rect's origin.
@@ -583,6 +825,17 @@ impl SceneWidget {
                         .map_or(1.0, |hit| hit.ndc_depth);
                     self.pan = Some(PanDrag::begin(win, size_px, plane_z));
                 }
+                Some(LeftGesture::PlanePan) => {
+                    // silx PlanePan.beginDrag reads the depth under the press.
+                    let ndc_z = self
+                        .pick(window_to_ndc(win, size_px))
+                        .map_or(1.0, |hit| hit.ndc_depth);
+                    self.plane_pan = Some(PlanePanDrag {
+                        begin: win,
+                        current: win,
+                        ndc_z,
+                    });
+                }
                 None => {}
             }
         }
@@ -597,10 +850,14 @@ impl SceneWidget {
                 pan.update(&mut self.camera, local, size_px);
                 self.pan = Some(pan);
             }
+            if let Some(drag) = self.plane_pan.as_mut() {
+                drag.current = local;
+            }
         }
         if response.drag_stopped_by(PointerButton::Primary) {
             self.orbit = None;
             self.pan = None;
+            self.plane_pan = None;
         }
 
         // Zoom — wheel while hovering. Un-project the cursor at its own picked
@@ -654,7 +911,8 @@ impl SceneWidget {
     /// row first), or `None` if the GPU readback fails. Off-screen and
     /// synchronous — independent of the egui frame loop — so it suits saving a
     /// scene to an image file (pair with [`crate::encode_png`]).
-    pub fn snapshot(&self, render_state: &RenderState, size_px: (u32, u32)) -> Option<Vec<u8>> {
+    pub fn snapshot(&mut self, render_state: &RenderState, size_px: (u32, u32)) -> Option<Vec<u8>> {
+        self.sync_tree();
         snapshot_scene3d_with(
             render_state,
             self.id,
@@ -677,7 +935,9 @@ impl SceneWidget {
     /// ([`segment_triangles_intersection`] over
     /// `Scene3dGeometry::pick_triangles` — flat fills, lit meshes,
     /// iso-surfaces); scatter points are hit-tested by projecting each to NDC
-    /// and keeping those within [`PICK_POINT_TOLERANCE_PX`] of the click;
+    /// and keeping those inside the silx square of half-size
+    /// `max(size / 2, `[`PICK_POINT_MIN_PX`]`)` pixels (1 px for height-map
+    /// vertices) around the click;
     /// Scatter2D-LINES data points via the [`PICK_LINE_TOLERANCE_PX`] square
     /// test (silx `_pickPoints`); image quads by plane intersection with a
     /// pixel row/column payload (silx `_Image._pickFull`). The bounding-box /
@@ -686,143 +946,196 @@ impl SceneWidget {
     ///
     /// Uses the camera's current viewport size, so call after [`SceneWidget::show`]
     /// has run this frame (it syncs the camera aspect to the rendered rect).
-    pub fn pick(&self, ndc: (f32, f32)) -> Option<ScenePick> {
-        let segment = picking_segment(&self.camera, ndc)?;
-        let mvp = self.camera.matrix();
+    pub fn pick(&mut self, ndc: (f32, f32)) -> Option<ScenePick> {
+        self.pick_items(ndc)
+            .into_iter()
+            .map(|hit| hit.pick)
+            .min_by(|a, b| a.ndc_depth.total_cmp(&b.ndc_depth))
+    }
 
-        let mut best: Option<ScenePick> = None;
-        let mut consider = |cand: ScenePick| {
-            if best.is_none_or(|b| cand.ndc_depth < b.ndc_depth) {
-                best = Some(cand);
-            }
-        };
+    /// Every item hit under `ndc`, in tree order (silx
+    /// `SceneWidget.pickItems`: top-down, left to right), each with its own
+    /// nearest hit. Hidden nodes and nodes under a hidden group are skipped.
+    /// Reads the tree directly.
+    pub fn pick_items(&self, ndc: (f32, f32)) -> Vec<ItemPick> {
+        self.pick_items_where(ndc, &|_| true)
+    }
 
-        // Surfaces: the nearest triangle hit (the list is depth-sorted).
-        let triangles = self.content.pick_triangles();
-        if let Some(hit) = segment_triangles_intersection(segment, &triangles).first() {
-            let position = hit.position(segment.0, segment.1);
-            let ndc_depth = mvp.transform_point(position, true).z;
-            consider(ScenePick {
-                position,
-                ndc_depth,
-                kind: ScenePickKind::Surface,
-            });
-        }
-
-        // Scatter points: nearest within the click tolerance, in front of the camera.
-        let (vw, vh) = self.camera.size();
-        let radius_ndc_x = 2.0 * PICK_POINT_TOLERANCE_PX / vw.max(1.0);
-        let radius_ndc_y = 2.0 * PICK_POINT_TOLERANCE_PX / vh.max(1.0);
-        for (index, world) in self.content.pick_points().into_iter().enumerate() {
-            let p = mvp.transform_point(world, true);
-            if !(-1.0..=1.0).contains(&p.z) {
-                continue; // outside the depth frustum (behind camera / clipped)
-            }
-            let dx = (p.x - ndc.0) / radius_ndc_x;
-            let dy = (p.y - ndc.1) / radius_ndc_y;
-            if dx * dx + dy * dy <= 1.0 {
-                consider(ScenePick {
-                    position: world,
-                    ndc_depth: p.z,
-                    kind: ScenePickKind::Point { index },
-                });
-            }
-        }
-
-        // Pick-only anchors (Scatter2D LINES mode): silx `_pickPoints` with a
-        // 5 px threshold (items/scatter.py:424-434, called with threshold=5.0
-        // from :511) — a per-axis square test `|Δndc| < threshold/viewport`
-        // plus the segment depth range `z ∈ [-1, 1]`, nearest by depth.
-        let square_ndc_x = PICK_LINE_TOLERANCE_PX / vw.max(1.0);
-        let square_ndc_y = PICK_LINE_TOLERANCE_PX / vh.max(1.0);
-        for (index, &pos) in self.content.line_pick_anchors().iter().enumerate() {
-            let world = Vec3::new(pos[0], pos[1], pos[2]);
-            let p = mvp.transform_point(world, true);
-            if !(-1.0..=1.0).contains(&p.z) {
-                continue;
-            }
-            if (p.x - ndc.0).abs() < square_ndc_x && (p.y - ndc.1).abs() < square_ndc_y {
-                consider(ScenePick {
-                    position: world,
-                    ndc_depth: p.z,
-                    kind: ScenePickKind::LinePoint { index },
-                });
-            }
-        }
-
-        // Image quads: silx `_Image._pickFull` (items/image.py:55-84) —
-        // intersect the picking segment with the image plane; exactly one
-        // crossing (a coplanar segment picks nothing), reject in front of the
-        // origin edge, then floor to the pixel row/column and bounds-check.
-        // The layer is axis-aligned in its z = origin.z plane, pixel (col,row)
-        // spanning origin + (col..col+1, row..row+1)·scale.
-        for (image, layer) in self.content.images.iter().enumerate() {
-            let hits = segment_plane_intersect(
-                segment.0,
-                segment.1,
-                Vec3::new(0.0, 0.0, 1.0),
-                Vec3::new(0.0, 0.0, layer.origin[2]),
-            );
-            let [hit] = hits.as_slice() else {
-                continue; // no crossing, or segment coplanar with the image
-            };
-            // World → image-frame (column, row) continuous coordinates.
-            let col_f = (hit.x - layer.origin[0]) / layer.scale[0];
-            let row_f = (hit.y - layer.origin[1]) / layer.scale[1];
-            if col_f < 0.0 || row_f < 0.0 {
-                continue; // outside image (silx rejects negatives)
-            }
-            let (col, row) = (col_f as usize, row_f as usize);
-            if row >= layer.height as usize || col >= layer.width as usize {
-                continue; // outside image
-            }
-            consider(ScenePick {
-                position: *hit,
-                ndc_depth: mvp.transform_point(*hit, true).z,
-                kind: ScenePickKind::Image { image, row, col },
-            });
-        }
-
-        // Textured meshes (the cut plane): silx's gesture anchors read the depth
-        // buffer, which contains every rendered fragment — the cut plane included
-        // (`interaction.py:153-156, 228-229, 331` via `viewport._pickNdcZGL`), so
-        // orbit/pan/zoom anchor on the slice, not the far plane. The
-        // `pick_triangles` channel deliberately excludes these (they are not raw
-        // data triangles); intersect them here as their own channel so the
-        // gesture depth read is geometry-complete like silx's buffer read.
-        for (mesh, tm) in self.content.textured_meshes.iter().enumerate() {
-            let tris: Vec<[Vec3; 3]> = tm
-                .vertices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|t| {
-                    [
-                        Vec3::from_array(t[0]),
-                        Vec3::from_array(t[1]),
-                        Vec3::from_array(t[2]),
-                    ]
-                })
-                .collect();
-            if let Some(hit) = segment_triangles_intersection(segment, &tris).first() {
-                let position = hit.position(segment.0, segment.1);
-                consider(ScenePick {
-                    position,
-                    ndc_depth: mvp.transform_point(position, true).z,
-                    kind: ScenePickKind::TexturedSurface { mesh },
-                });
-            }
-        }
-
-        best
+    /// [`Self::pick_items`] restricted to the items `pickable` accepts (silx's
+    /// `condition` argument).
+    pub fn pick_items_where(
+        &self,
+        ndc: (f32, f32),
+        pickable: &dyn Fn(ItemId) -> bool,
+    ) -> Vec<ItemPick> {
+        let camera = &self.camera;
+        self.tree
+            .pick_items(camera, ndc, pickable, &mut |geometry, z_range| {
+                pick_content(camera, geometry, ndc, z_range)
+            })
+            .into_iter()
+            .map(|(item, hit)| ItemPick {
+                item,
+                pick: match hit {
+                    TreeHit::Geometry(pick) => pick,
+                    TreeHit::ClipPlane {
+                        position,
+                        ndc_depth,
+                    } => ScenePick {
+                        position,
+                        ndc_depth,
+                        kind: ScenePickKind::ClipPlane,
+                    },
+                },
+            })
+            .collect()
     }
 }
 
-/// Pixel tolerance for scatter-point picking: a point is pickable when it
-/// projects within this many pixels of the click. silx tests against the
-/// marker footprint; a fixed tolerance is a documented simplification (the
-/// per-point marker size is not threaded into the pick path).
-pub const PICK_POINT_TOLERANCE_PX: f32 = 7.0;
+/// The nearest hit of `content` under `ndc` (the body of [`SceneWidget::pick`]).
+fn pick_content(
+    camera: &Camera,
+    content: &Scene3dGeometry,
+    ndc: (f32, f32),
+    z_range: (f32, f32),
+) -> Option<ScenePick> {
+    let segment = picking_segment_in(camera, ndc, z_range)?;
+    let mvp = camera.matrix();
+
+    let mut best: Option<ScenePick> = None;
+    let mut consider = |cand: ScenePick| {
+        if best.is_none_or(|b| cand.ndc_depth < b.ndc_depth) {
+            best = Some(cand);
+        }
+    };
+
+    // Surfaces: the nearest triangle hit (the list is depth-sorted).
+    let triangles = content.pick_triangles();
+    if let Some(hit) = segment_triangles_intersection(segment, &triangles).first() {
+        let position = hit.position(segment.0, segment.1);
+        let ndc_depth = mvp.transform_point(position, true).z;
+        // silx `Scatter._pickSolid`: the data point with the largest
+        // barycentric weight of the hit triangle.
+        let nearest = (0..3)
+            .rev() // ties go to the lowest corner, like numpy argmax
+            .max_by(|&a, &b| hit.barycentric[a].total_cmp(&hit.barycentric[b]))
+            .and_then(|c| content.pick_triangle_data_index(hit.triangle, c));
+        consider(ScenePick {
+            position,
+            ndc_depth,
+            kind: nearest.map_or(ScenePickKind::Surface, |index| ScenePickKind::SolidVertex {
+                index,
+            }),
+        });
+    }
+
+    // Points: silx `_pickPoints` with the item's threshold (scatter
+    // `max(size / 2, 3)` px, height map 1 px), a per-axis square (`|Δndc| <
+    // 2·threshold/viewport`) over the picking segment's depth range.
+    let (vw, vh) = camera.size();
+    for (index, (world, pick_px)) in content.pick_points().into_iter().enumerate() {
+        let p = mvp.transform_point(world, true);
+        if !(z_range.0..=z_range.1).contains(&p.z) {
+            continue; // outside the depth frustum (behind camera / clipped)
+        }
+        if (p.x - ndc.0).abs() < 2.0 * pick_px / vw.max(1.0)
+            && (p.y - ndc.1).abs() < 2.0 * pick_px / vh.max(1.0)
+        {
+            consider(ScenePick {
+                position: world,
+                ndc_depth: p.z,
+                kind: ScenePickKind::Point { index },
+            });
+        }
+    }
+
+    // Pick-only anchors (Scatter2D LINES mode): silx `_pickPoints` with a
+    // 5 px threshold (items/scatter.py:424-434, called with threshold=5.0
+    // from :511) — a per-axis square test `|Δndc| < threshold/viewport`
+    // plus the segment depth range `z ∈ [-1, 1]`, nearest by depth.
+    let square_ndc_x = PICK_LINE_TOLERANCE_PX / vw.max(1.0);
+    let square_ndc_y = PICK_LINE_TOLERANCE_PX / vh.max(1.0);
+    for (index, &pos) in content.line_pick_anchors().iter().enumerate() {
+        let world = Vec3::new(pos[0], pos[1], pos[2]);
+        let p = mvp.transform_point(world, true);
+        if !(z_range.0..=z_range.1).contains(&p.z) {
+            continue;
+        }
+        if (p.x - ndc.0).abs() < square_ndc_x && (p.y - ndc.1).abs() < square_ndc_y {
+            consider(ScenePick {
+                position: world,
+                ndc_depth: p.z,
+                kind: ScenePickKind::LinePoint { index },
+            });
+        }
+    }
+
+    // Image quads: silx `_Image._pickFull` (items/image.py:55-84) —
+    // intersect the picking segment with the image plane; exactly one
+    // crossing (a coplanar segment picks nothing), reject in front of the
+    // origin edge, then floor to the pixel row/column and bounds-check.
+    // The layer is axis-aligned in its z = origin.z plane, pixel (col,row)
+    // spanning origin + (col..col+1, row..row+1)·scale.
+    for (image, layer) in content.images.iter().enumerate() {
+        let hits = segment_plane_intersect(
+            segment.0,
+            segment.1,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, layer.origin[2]),
+        );
+        let [hit] = hits.as_slice() else {
+            continue; // no crossing, or segment coplanar with the image
+        };
+        // World → image-frame (column, row) continuous coordinates.
+        let col_f = (hit.x - layer.origin[0]) / layer.scale[0];
+        let row_f = (hit.y - layer.origin[1]) / layer.scale[1];
+        if col_f < 0.0 || row_f < 0.0 {
+            continue; // outside image (silx rejects negatives)
+        }
+        let (col, row) = (col_f as usize, row_f as usize);
+        if row >= layer.height as usize || col >= layer.width as usize {
+            continue; // outside image
+        }
+        consider(ScenePick {
+            position: *hit,
+            ndc_depth: mvp.transform_point(*hit, true).z,
+            kind: ScenePickKind::Image { image, row, col },
+        });
+    }
+
+    // Textured meshes (the cut plane): silx's gesture anchors read the depth
+    // buffer, which contains every rendered fragment — the cut plane included
+    // (`interaction.py:153-156, 228-229, 331` via `viewport._pickNdcZGL`), so
+    // orbit/pan/zoom anchor on the slice, not the far plane. The
+    // `pick_triangles` channel deliberately excludes these (they are not raw
+    // data triangles); intersect them here as their own channel so the
+    // gesture depth read is geometry-complete like silx's buffer read.
+    for (mesh, tm) in content.textured_meshes.iter().enumerate() {
+        let tris: Vec<[Vec3; 3]> = tm
+            .vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                [
+                    Vec3::from_array(t[0]),
+                    Vec3::from_array(t[1]),
+                    Vec3::from_array(t[2]),
+                ]
+            })
+            .collect();
+        if let Some(hit) = segment_triangles_intersection(segment, &tris).first() {
+            let position = hit.position(segment.0, segment.1);
+            consider(ScenePick {
+                position,
+                ndc_depth: mvp.transform_point(position, true).z,
+                kind: ScenePickKind::TexturedSurface { mesh },
+            });
+        }
+    }
+
+    best
+}
 
 /// Pixel threshold of the pick-anchor square test — silx picks `Scatter2D`
 /// LINES mode at its data points with `threshold=5.0`
@@ -835,6 +1148,9 @@ pub const PICK_LINE_TOLERANCE_PX: f32 = 5.0;
 pub enum ScenePickKind {
     /// A data surface (a triangle of a fill, lit mesh, or iso-surface).
     Surface,
+    /// The data point of a solid Scatter2D nearest the hit (silx
+    /// `Scatter._pickSolid`), with its index in the item's data.
+    SolidVertex { index: usize },
     /// A scatter point, with its index in the points channel.
     Point { index: usize },
     /// A pick-only data-point anchor (Scatter2D LINES mode — silx picks the
@@ -856,6 +1172,18 @@ pub enum ScenePickKind {
     /// (`interaction.py:153-156, 228-229, 331` via `viewport._pickNdcZGL`), so
     /// this channel keeps orbit/pan/zoom anchored on the slice.
     TexturedSurface { mesh: usize },
+    /// A [`crate::ClipPlane`] crossed inside its group's bounds (only from
+    /// [`SceneWidget::pick_items`]).
+    ClipPlane,
+}
+
+/// One item's nearest hit from [`SceneWidget::pick_items`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemPick {
+    /// The picked tree node.
+    pub item: ItemId,
+    /// Its nearest hit; channel indices are local to the item's own geometry.
+    pub pick: ScenePick,
 }
 
 /// The nearest scene hit from [`SceneWidget::pick`].
@@ -929,6 +1257,10 @@ pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
         .on_hover_text("Rotate the viewpoint. Press Ctrl to pan.");
     ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
         .on_hover_text("Pan the viewpoint. Press Ctrl to rotate.");
+    if scene.plane_pan_available() {
+        ui.selectable_value(&mut mode, SceneInteractiveMode::PanPlane, "Pan plane")
+            .on_hover_text("Move the cut plane. Press Ctrl to rotate.");
+    }
     if mode != before {
         scene.set_interactive_mode(mode);
     }
@@ -958,6 +1290,7 @@ pub fn viewpoint_menu(ui: &mut Ui, scene: &mut SceneWidget) -> Option<CameraFace
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::HeadlessRun;
     use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase, Vec2};
 
     fn wheel(unit: MouseWheelUnit, x: f32, y: f32) -> Event {
@@ -969,6 +1302,110 @@ mod tests {
             phase: TouchPhase::Move,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn first_show_reframes_the_camera_for_the_real_viewport_size() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 92);
+        w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
+        // Framed at the 1x1 placeholder size: a portrait pane then clips.
+        let framed_at_unit = w.camera().extrinsic.position();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(100.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_headless(input, |ui| {
+            w.show(ui);
+        });
+        let (width, height) = w.camera().size();
+        assert!(width < height, "portrait viewport {width}x{height}");
+        let framed = w.camera().extrinsic.position();
+        assert!(
+            (framed - w.center()).length() > (framed_at_unit - w.center()).length() * 1.5,
+            "a portrait pane needs a larger camera distance: {framed:?} vs {framed_at_unit:?}"
+        );
+    }
+
+    #[test]
+    fn arrow_keys_map_to_orbit_rotate_and_move_by_modifier() {
+        let none = Modifiers::NONE;
+        assert_eq!(
+            camera_key_action(egui::Key::ArrowLeft, none),
+            Some(CameraKeyAction::Orbit(CameraDirection::Left))
+        );
+        assert_eq!(
+            camera_key_action(egui::Key::ArrowUp, Modifiers::COMMAND),
+            Some(CameraKeyAction::Rotate(CameraDirection::Up))
+        );
+        assert_eq!(
+            camera_key_action(egui::Key::ArrowRight, Modifiers::SHIFT),
+            Some(CameraKeyAction::Move(CameraMove::Right))
+        );
+        assert_eq!(camera_key_action(egui::Key::A, none), None);
+    }
+
+    #[test]
+    fn orbit_and_move_camera_follow_silx_viewport() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 91);
+        w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
+        w.camera_mut().set_size((200.0, 200.0));
+        w.reset_camera();
+        let c = w.center();
+        let d0 = (w.camera().extrinsic.position() - c).length();
+        w.orbit_camera(CameraDirection::Left, 10.0);
+        let d1 = (w.camera().extrinsic.position() - c).length();
+        assert!(
+            (d0 - d1).abs() < 1e-3,
+            "orbit keeps the distance to the centre"
+        );
+        assert!(
+            w.camera().extrinsic.direction().x.abs() > 1e-3,
+            "direction rotated"
+        );
+        // Moving the camera right by 0.1 shifts the centre left by 0.2 NDC on screen.
+        let ndc = |w: &SceneWidget| w.camera().matrix().transform_point(w.center(), true);
+        let before = ndc(&w);
+        w.move_camera(CameraMove::Right, 0.1);
+        let after = ndc(&w);
+        assert!(
+            (before.x - after.x - 0.2).abs() < 1e-2,
+            "{before:?} {after:?}"
+        );
+    }
+
+    #[test]
+    fn set_projection_switches_and_reframes_like_silx() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 90);
+        w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
+        w.camera_mut().set_size((200.0, 100.0));
+        assert_eq!(w.projection(), SceneProjection::Perspective);
+        w.set_projection(SceneProjection::Orthographic);
+        assert_eq!(w.projection(), SceneProjection::Orthographic);
+        assert_eq!(w.camera().size(), (200.0, 100.0));
+        // Reframed: the bounds centre projects to the NDC origin.
+        let c = w
+            .camera()
+            .matrix()
+            .transform_point(Vec3::new(2.0, 2.0, 2.0), true);
+        assert!(c.x.abs() < 1e-4 && c.y.abs() < 1e-4, "{c:?}");
+        w.set_projection(SceneProjection::Perspective);
+        assert_eq!(w.projection(), SceneProjection::Perspective);
     }
 
     #[test]
@@ -1023,6 +1460,17 @@ mod tests {
         let m = SceneInteractiveMode::Rotate;
         assert_eq!(m.left_gesture(false), Some(LeftGesture::Orbit));
         assert_eq!(m.left_gesture(true), Some(LeftGesture::Pan));
+    }
+
+    #[test]
+    fn pan_plane_mode_left_gesture_moves_plane_and_ctrl_orbits() {
+        // silx PanPlaneZoomOnWheelControl: plain left-drag pans the plane,
+        // Ctrl rotates the scene, the wheel still zooms.
+        use super::*;
+        let m = SceneInteractiveMode::PanPlane;
+        assert_eq!(m.left_gesture(false), Some(LeftGesture::PlanePan));
+        assert_eq!(m.left_gesture(true), Some(LeftGesture::Orbit));
+        assert!(m.wheel_zooms());
     }
 
     #[test]

@@ -14,7 +14,7 @@ use rsplot::egui;
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RenderState;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Box3D, Scene3dGeometry, SceneWidget, Vec3};
+use rsplot::{Box3D, SceneWidget, Vec3};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -146,9 +146,7 @@ impl ContentApp {
             &[[0.5, 0.5, 0.5]],
             (0.0, [0.0, 0.0, 1.0]),
         );
-        let mut g = Scene3dGeometry::new();
-        bx.append_to(&mut g);
-        scene.set_geometry(rs, g);
+        scene.add_item(bx);
         Self {
             scene,
             last_rect: None,

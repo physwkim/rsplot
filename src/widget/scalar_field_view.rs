@@ -15,23 +15,21 @@
 //!   `set_data` calls update the data and bounds but keep the user's viewpoint.
 //! - **`addIsosurface` / `removeIsosurface` / `clearIsosurfaces`** manage the
 //!   field's iso-surfaces; **`getCutPlanes()`** exposes the single cut plane
-//!   (here via [`ScalarFieldView::field_mut`] + [`ScalarFieldView::rebuild`]).
+//!   (here via [`ScalarFieldView::field_mut`]).
 //!
-//! Like [`SceneWidget`], geometry is uploaded eagerly when the data layer
-//! changes (not rebuilt per frame): the mutating methods take a [`RenderState`]
-//! and re-extract the field's geometry into the inner widget. After editing the
-//! field through [`field_mut`](ScalarFieldView::field_mut) (e.g. configuring the
-//! cut plane or an iso-surface level), call
-//! [`rebuild`](ScalarFieldView::rebuild) to push the change to the GPU.
+//! Edits made through [`field_mut`](ScalarFieldView::field_mut) reach the GPU,
+//! picks and snapshots on their next use; nothing needs to be rebuilt by hand.
 
 use egui::{Color32, Response, Ui};
 use egui_wgpu::RenderState;
 
+use crate::core::scene3d::interaction::unproject_window;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::picking_segment;
-use crate::render::gpu_scene3d::{Scene3dGeometry, Scene3dId};
+use crate::render::gpu_scene3d::{ImageInterpolation, Scene3dId};
 use crate::render::scene3d_items::ScalarField3D;
-use crate::widget::scene_widget::{ScenePickKind, SceneWidget};
+use crate::render::scene3d_tree::ItemId;
+use crate::widget::scene_widget::{SceneInteractiveMode, ScenePickKind, SceneWidget};
 
 /// The result of picking a [`ScalarFieldView`] at a screen position: the nearest
 /// hit's world-space position and the field value sampled there (`None` when the
@@ -84,10 +82,22 @@ impl FieldPickItem {
 /// plane, then call [`show`](ScalarFieldView::show) each frame.
 pub struct ScalarFieldView {
     scene: SceneWidget,
-    field: ScalarField3D,
+    /// The field's node in the scene tree (silx: the volume item of the
+    /// data group).
+    field_id: ItemId,
     /// Whether data has ever been set — drives the silx `centerScene`-once
     /// behaviour (re-frame the camera on the first `set_data` only).
     had_data: bool,
+    /// The cut plane's point when the running pan-plane drag began.
+    plane_pan_origin: Option<Vec3>,
+    /// The cut plane was visible at the last [`Self::show`] (silx
+    /// `_planeVisibilityChanged` acts on changes only).
+    plane_was_visible: bool,
+    /// silx `_foregroundColor`: text, ticks and the plane stroke outside plane mode.
+    foreground: Color32,
+    /// silx `_highlightColor`: the plane stroke in plane mode, else the box.
+    highlight: Color32,
+    render_state: RenderState,
 }
 
 impl ScalarFieldView {
@@ -100,11 +110,60 @@ impl ScalarFieldView {
         // `viewport.light.shininess = 32` (ScalarFieldView.py:928); the plain
         // SceneWidget keeps the DirectionalLight default of 0 (off).
         scene.set_light_shininess(32.0);
-        ScalarFieldView {
+        // silx `ScalarFieldView` cut plane is the scene primitive, which
+        // interpolates linearly; the standalone item starts nearest.
+        let mut field = ScalarField3D::new();
+        field
+            .cut_plane_mut()
+            .set_interpolation(ImageInterpolation::Linear);
+        let field_id = scene.add_item(field);
+        let mut view = ScalarFieldView {
             scene,
-            field: ScalarField3D::new(),
+            field_id,
             had_data: false,
-        }
+            plane_pan_origin: None,
+            plane_was_visible: false,
+            foreground: Color32::WHITE,
+            highlight: Color32::from_rgb(179, 179, 0),
+            render_state: render_state.clone(),
+        };
+        view.update_colors();
+        view
+    }
+
+    /// silx `ScalarFieldView._updateColors`: in plane mode the plane stroke is
+    /// the highlight colour and the box the foreground colour; otherwise the
+    /// two swap.
+    fn update_colors(&mut self) {
+        let (stroke, box_color) = if self.scene.interactive_mode() == SceneInteractiveMode::PanPlane
+        {
+            (self.highlight, self.foreground)
+        } else {
+            (self.foreground, self.highlight)
+        };
+        let rs = self.render_state.clone();
+        self.scene.set_text_color(&rs, self.foreground);
+        self.scene.set_foreground_color(&rs, box_color);
+        self.field_mut().cut_plane_mut().set_stroke_color(stroke);
+    }
+
+    /// Set the interactive mode (see [`SceneWidget::set_interactive_mode`]) and
+    /// recolour the box and plane stroke for it.
+    pub fn set_interactive_mode(&mut self, mode: SceneInteractiveMode) {
+        self.scene.set_interactive_mode(mode);
+        self.update_colors();
+    }
+
+    /// Set the foreground colour (silx `setForegroundColor`).
+    pub fn set_foreground_color(&mut self, color: Color32) {
+        self.foreground = color;
+        self.update_colors();
+    }
+
+    /// Set the highlight colour (silx `setHighlightColor`).
+    pub fn set_highlight_color(&mut self, color: Color32) {
+        self.highlight = color;
+        self.update_colors();
     }
 
     /// Set the 3D scalar field, `data` row-major as `(depth, height, width)` with
@@ -125,31 +184,35 @@ impl ScalarFieldView {
         width: usize,
     ) -> bool {
         let first = !self.had_data;
-        if !self.field.set_data(data, depth, height, width) {
+        if !self.field_mut().set_data(data, depth, height, width) {
             return false;
         }
         self.had_data = true;
-        if let Some(bounds) = self.field.bounds() {
+        if let Some(bounds) = self.field().bounds() {
             if first {
                 self.scene.set_bounds(render_state, bounds);
             } else {
                 self.scene.set_bounds_keep_view(render_state, bounds);
             }
         }
-        self.rebuild(render_state);
         true
     }
 
     /// Read-only access to the underlying field.
     pub fn field(&self) -> &ScalarField3D {
-        &self.field
+        self.scene
+            .tree()
+            .item(self.field_id)
+            .expect("the field node lives as long as the view")
     }
 
     /// Mutable access to the underlying field — configure the cut plane, change
-    /// an iso-surface level, etc. Call [`rebuild`](ScalarFieldView::rebuild)
-    /// afterwards to push the change to the GPU.
+    /// an iso-surface level, etc.
     pub fn field_mut(&mut self) -> &mut ScalarField3D {
-        &mut self.field
+        self.scene
+            .tree_mut()
+            .item_mut(self.field_id)
+            .expect("the field node lives as long as the view")
     }
 
     /// Read-only access to the inner scene widget (camera, bounds, background).
@@ -181,16 +244,16 @@ impl ScalarFieldView {
     /// when unchanged; otherwise the geometry is re-baked and the viewpoint
     /// reset to the new volume box.
     pub fn set_scale(&mut self, render_state: &RenderState, sx: f32, sy: f32, sz: f32) {
-        if self.field.transform().scale() == Vec3::new(sx, sy, sz) {
+        if self.field().transform().scale() == Vec3::new(sx, sy, sz) {
             return;
         }
-        self.field.transform_mut().set_scale(sx, sy, sz);
+        self.field_mut().transform_mut().set_scale(sx, sy, sz);
         self.transform_changed(render_state);
     }
 
     /// The voxel scale set by [`set_scale`](Self::set_scale) (silx `getScale`).
     pub fn scale(&self) -> Vec3 {
-        self.field.transform().scale()
+        self.field().transform().scale()
     }
 
     /// Set the translation of the data origin (silx
@@ -198,79 +261,49 @@ impl ScalarFieldView {
     /// the data group's `_dataTranslate` transform, then `centerScene()`). A
     /// no-op when unchanged.
     pub fn set_translation(&mut self, render_state: &RenderState, x: f32, y: f32, z: f32) {
-        if self.field.transform().translation() == Vec3::new(x, y, z) {
+        if self.field().transform().translation() == Vec3::new(x, y, z) {
             return;
         }
-        self.field.transform_mut().set_translation(x, y, z);
+        self.field_mut().transform_mut().set_translation(x, y, z);
         self.transform_changed(render_state);
     }
 
     /// The offset set by [`set_translation`](Self::set_translation) (silx
     /// `getTranslation`).
     pub fn translation(&self) -> Vec3 {
-        self.field.transform().translation()
+        self.field().transform().translation()
     }
 
     /// Shared tail of the transform setters: the scene bounds follow the
     /// transformed volume box with the viewpoint reset (silx `centerScene`),
     /// and the geometry is re-baked through the new transform.
     fn transform_changed(&mut self, render_state: &RenderState) {
-        if let Some(bounds) = self.field.bounds() {
+        if let Some(bounds) = self.field().bounds() {
             self.scene.set_bounds(render_state, bounds);
         }
-        self.rebuild(render_state);
     }
 
-    /// Add a fixed-level iso-surface and rebuild (silx `addIsosurface`). Returns
+    /// Add a fixed-level iso-surface (silx `addIsosurface`). Returns
     /// the iso-surface index.
-    pub fn add_isosurface(
-        &mut self,
-        render_state: &RenderState,
-        level: f32,
-        color: Color32,
-    ) -> usize {
-        let index = self.field.add_isosurface(level, color);
-        self.rebuild(render_state);
-        index
+    pub fn add_isosurface(&mut self, level: f32, color: Color32) -> usize {
+        self.field_mut().add_isosurface(level, color)
     }
 
-    /// Add an auto-level iso-surface (silx `addIsosurface` with a callable) and
-    /// rebuild. Returns the iso-surface index.
-    pub fn add_auto_isosurface(
-        &mut self,
-        render_state: &RenderState,
-        auto: fn(&[f32]) -> f32,
-        color: Color32,
-    ) -> usize {
-        let index = self.field.add_auto_isosurface(auto, color);
-        self.rebuild(render_state);
-        index
+    /// Add an auto-level iso-surface (silx `addIsosurface` with a callable).
+    /// Returns the iso-surface index.
+    pub fn add_auto_isosurface(&mut self, auto: fn(&[f32]) -> f32, color: Color32) -> usize {
+        self.field_mut().add_auto_isosurface(auto, color)
     }
 
-    /// Remove the iso-surface at `index` and rebuild (silx `removeIsosurface`);
-    /// out-of-range is a no-op returning `false` (no rebuild).
-    pub fn remove_isosurface(&mut self, render_state: &RenderState, index: usize) -> bool {
-        if self.field.remove_isosurface(index) {
-            self.rebuild(render_state);
-            true
-        } else {
-            false
-        }
+    /// Remove the iso-surface at `index` (silx `removeIsosurface`);
+    /// out-of-range is a no-op returning `false`.
+    pub fn remove_isosurface(&mut self, index: usize) -> bool {
+        self.field_mut().remove_isosurface(index)
     }
 
-    /// Remove all iso-surfaces and rebuild (silx `clearIsosurfaces`).
-    pub fn clear_isosurfaces(&mut self, render_state: &RenderState) {
-        self.field.clear_isosurfaces();
-        self.rebuild(render_state);
-    }
-
-    /// Re-extract the field's geometry (iso-surfaces + cut plane) and re-upload
-    /// it to the inner scene widget. Call this after mutating the field through
-    /// [`field_mut`](ScalarFieldView::field_mut).
-    pub fn rebuild(&mut self, render_state: &RenderState) {
-        let mut geometry = Scene3dGeometry::new();
-        self.field.append_to(&mut geometry);
-        self.scene.set_geometry(render_state, geometry);
+    /// Remove all iso-surfaces (silx `clearIsosurfaces`).
+    pub fn clear_isosurfaces(&mut self) {
+        self.field_mut().clear_isosurfaces();
     }
 
     /// Pick the field under a click at normalized device coordinates `ndc`
@@ -283,7 +316,8 @@ impl ScalarFieldView {
     /// ([`ScalarField3D::pick_cut_plane`]). The nearest by NDC depth wins; the
     /// value is sampled with [`ScalarField3D::value_at`] at the chosen position.
     /// Call after [`show`](ScalarFieldView::show) so the camera aspect is current.
-    pub fn pick(&self, ndc: (f32, f32)) -> Option<FieldPick> {
+    pub fn pick(&mut self, ndc: (f32, f32)) -> Option<FieldPick> {
+        let scene_hit = self.scene.pick(ndc);
         let camera = self.scene.camera();
         let mvp = camera.matrix();
 
@@ -293,7 +327,7 @@ impl ScalarFieldView {
         // plane's colormapped slice (`TexturedSurface`); everything else that
         // could appear is an iso-surface for a scalar field.
         let mut best: Option<(f32, Vec3, FieldPickItem)> = None;
-        if let Some(hit) = self.scene.pick(ndc) {
+        if let Some(hit) = scene_hit {
             let item = match hit.kind {
                 ScenePickKind::TexturedSurface { .. } => FieldPickItem::CutPlane,
                 _ => FieldPickItem::Isosurface,
@@ -303,7 +337,7 @@ impl ScalarFieldView {
         // The cut plane is also picked against the field directly (its exact
         // slice geometry), competing on depth with the scene channels above.
         if let Some(segment) = picking_segment(camera, ndc)
-            && let Some(pos) = self.field.pick_cut_plane(segment)
+            && let Some(pos) = self.field().pick_cut_plane(segment)
         {
             let depth = mvp.transform_point(pos, true).z;
             if best.is_none_or(|(d, _, _)| depth < d) {
@@ -312,16 +346,84 @@ impl ScalarFieldView {
         }
 
         let (_, position, item) = best?;
+        // silx reads the picked data at the rounded index for an iso-surface
+        // (`Isosurface._pickFull`) and the floor index for the cut plane
+        // (`CutPlane._pickFull`) — never an interpolated sample.
+        let value = match item {
+            FieldPickItem::Isosurface => self.field().isosurface_value_at(position),
+            FieldPickItem::CutPlane => self.field().cut_plane_value_at(position),
+        };
         Some(FieldPick {
             position,
-            value: self.field.value_at(position),
+            value,
             item,
         })
     }
 
+    /// Where the cut plane's point goes when a pan-plane drag started at window
+    /// pixel `begin` (plane point `begin_point`, pan depth `ndc_z`) reaches
+    /// `cur`: the scene-space displacement of the unprojected cursor, moved into
+    /// the field's frame, added to `begin_point` and clipped to the volume box
+    /// (silx `PlanePan.beginDrag`/`drag`). `None` for a singular camera or
+    /// transform.
+    pub fn plane_pan_point(
+        &self,
+        begin_point: Vec3,
+        begin: (f32, f32),
+        cur: (f32, f32),
+        ndc_z: f32,
+    ) -> Option<Vec3> {
+        let camera = self.scene.camera();
+        let size = camera.size();
+        let at = |win| {
+            let p = unproject_window(camera, win, size, ndc_z)?;
+            self.field().scene_to_object(p)
+        };
+        let moved = begin_point + (at(cur)? - at(begin)?);
+        let (lo, hi) = self.field().raw_bounds()?;
+        Some(Vec3::new(
+            moved.x.clamp(lo.x, hi.x),
+            moved.y.clamp(lo.y, hi.y),
+            moved.z.clamp(lo.z, hi.z),
+        ))
+    }
+
     /// Lay out the view, handle orbit/pan/zoom interaction, and paint. Returns
     /// the egui [`Response`] for the scene rect.
+    ///
+    /// The "Pan plane" mode follows the cut plane's visibility as silx
+    /// `_planeVisibilityChanged`: showing the plane switches to it, hiding the
+    /// plane leaves it. A drag in that mode is reported by the scene; call
+    /// [`Self::apply_plane_pan`] after this to move the plane.
     pub fn show(&mut self, ui: &mut Ui) -> Response {
+        let visible = self.field().cut_plane().is_visible();
+        self.scene.set_plane_pan_available(visible);
+        if visible && !self.plane_was_visible {
+            self.set_interactive_mode(SceneInteractiveMode::PanPlane);
+        }
+        self.plane_was_visible = visible;
+        self.update_colors();
         self.scene.show(ui)
+    }
+
+    /// Move the cut plane to follow the pan-plane drag the scene reports
+    /// (silx `PlanePan`). Returns `true` when the plane moved and the geometry
+    /// was re-uploaded.
+    pub fn apply_plane_pan(&mut self) -> bool {
+        let Some(drag) = self.scene.plane_pan() else {
+            self.plane_pan_origin = None;
+            return false;
+        };
+        let origin = *self
+            .plane_pan_origin
+            .get_or_insert(self.field().cut_plane().plane().point());
+        let Some(point) = self.plane_pan_point(origin, drag.begin, drag.current, drag.ndc_z) else {
+            return false;
+        };
+        if point == self.field().cut_plane().plane().point() {
+            return false;
+        }
+        self.field_mut().cut_plane_mut().set_point(point);
+        true
     }
 }

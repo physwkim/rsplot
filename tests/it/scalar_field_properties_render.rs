@@ -14,7 +14,7 @@ use rsplot::{ScalarFieldProperties, ScalarFieldView};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const WIN: f32 = 360.0;
+const WIN: f32 = 520.0;
 
 /// A `5×5×5` field whose interior `3³` block is `1.0` and the rest `0.0`.
 fn blob() -> Vec<f32> {
@@ -32,7 +32,6 @@ fn blob() -> Vec<f32> {
 struct PanelApp {
     view: ScalarFieldView,
     panel: ScalarFieldProperties,
-    rs: RenderState,
 }
 
 impl PanelApp {
@@ -48,12 +47,11 @@ impl PanelApp {
         Self {
             view,
             panel: ScalarFieldProperties::new(),
-            rs: rs.clone(),
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        self.panel.ui(ui, &mut self.view, &self.rs);
+        self.panel.ui(ui, &mut self.view);
     }
 }
 
@@ -119,4 +117,58 @@ fn scalar_field_properties_panel_drives_the_view() {
         (level - 0.5).abs() < 1e-6,
         "the new iso-surface level should default to the data-range midpoint; got {level}"
     );
+}
+
+#[test]
+fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+
+    // silx PlaneInterpolationItem: checkable, linear by default.
+    assert_eq!(
+        app.borrow().view.field().cut_plane().interpolation(),
+        rsplot::ImageInterpolation::Linear
+    );
+    harness.get_by_label("Linear interpolation").click();
+    harness.run();
+    assert_eq!(
+        app.borrow().view.field().cut_plane().interpolation(),
+        rsplot::ImageInterpolation::Nearest
+    );
+
+    // silx PlaneDisplayBelowMinItem: checkable, displayed by default.
+    assert!(
+        app.borrow()
+            .view
+            .field()
+            .cut_plane()
+            .display_values_below_min()
+    );
+    harness.get_by_label("Display values <= min").click();
+    harness.run();
+    assert!(
+        !app.borrow()
+            .view
+            .field()
+            .cut_plane()
+            .display_values_below_min()
+    );
+
+    // silx PlaneOrientationItem: "Plane 0/1/2" set the normal and recentre.
+    harness.get_by_label("Plane 2").click();
+    harness.run();
+    harness.get_by_label("Plane 0").click();
+    harness.run();
+    let b = app.borrow();
+    let plane = b.view.field().cut_plane().plane();
+    assert_eq!(plane.normal(), rsplot::Vec3::new(1.0, 0.0, 0.0));
+    assert_eq!(plane.point(), rsplot::Vec3::new(2.5, 2.5, 2.5));
 }

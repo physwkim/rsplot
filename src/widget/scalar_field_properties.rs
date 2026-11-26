@@ -2,8 +2,7 @@
 //!
 //! Port of silx `plot3d.tools.GroupPropertiesWidget` adapted to the
 //! `ScalarField3D` item set: a form that sets the presentation properties of the
-//! field's colormapped item (the cut plane) and its iso-surfaces, then rebuilds
-//! the view. silx's `GroupPropertiesWidget` applies one property (colormap /
+//! field's colormapped item (the cut plane) and its iso-surfaces. silx's `GroupPropertiesWidget` applies one property (colormap /
 //! marker / marker size / line width) to *all* `ColormapMixIn` / `SymbolMixIn`
 //! items in a group; a `ScalarFieldView` owns one colormapped item (the cut
 //! plane) plus solid-colour iso-surfaces, so the panel exposes exactly those:
@@ -22,16 +21,17 @@
 //! item set. This concrete per-field form covers the editable properties of a
 //! `ScalarFieldView`.
 
+use crate::core::scene3d::mat4::Vec3;
+use crate::render::gpu_scene3d::ImageInterpolation;
 use egui::Color32;
-use egui_wgpu::RenderState;
 
 use crate::core::colormap::{AutoscaleMode, ColormapName};
 use crate::widget::colorbar::ColorBarWidget;
 use crate::widget::scalar_field_view::ScalarFieldView;
 
-/// A default colour for newly-added iso-surfaces (gold), matching the
-/// distinct-from-chrome convention used elsewhere.
-const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(255, 215, 0);
+/// Colour of a newly-added iso-surface: silx `SFViewParamTree` `__addClicked`
+/// adds it as `"#0000FF"`.
+const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
 
 /// Stateful properties panel for a [`ScalarFieldView`]. Construct with
 /// [`ScalarFieldProperties::new`], then call [`ui`](ScalarFieldProperties::ui)
@@ -50,10 +50,10 @@ impl Default for ScalarFieldProperties {
 }
 
 impl ScalarFieldProperties {
-    /// A panel defaulting to the viridis colormap name and min/max autoscale.
+    /// A panel defaulting to the gray colormap name (silx cut-plane default) and min/max autoscale.
     pub fn new() -> Self {
         Self {
-            colormap_name: ColormapName::Viridis,
+            colormap_name: ColormapName::Gray,
         }
     }
 
@@ -62,14 +62,8 @@ impl ScalarFieldProperties {
         self.colormap_name
     }
 
-    /// Draw the panel, mutating `view` and rebuilding its geometry when any
-    /// property changes. Returns `true` if a change was applied this frame.
-    pub fn ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        view: &mut ScalarFieldView,
-        render_state: &RenderState,
-    ) -> bool {
+    /// Draw the panel, mutating `view` when any property changes. Returns `true` if a change was applied this frame.
+    pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
         let mut changed = false;
 
         ui.label("Cut plane");
@@ -78,6 +72,46 @@ impl ScalarFieldProperties {
         let mut visible = view.field().cut_plane().is_visible();
         if ui.checkbox(&mut visible, "Visible").changed() {
             view.field_mut().cut_plane_mut().set_visible(visible);
+            changed = true;
+        }
+
+        // Orientation (silx PlaneOrientationItem: "Plane 0/1/2" along the data axes).
+        ui.horizontal(|ui| {
+            let normal = view.field().cut_plane().plane().normal();
+            for (i, axis) in [
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let current = (normal - axis).length() < 1e-6;
+                if ui.selectable_label(current, format!("Plane {i}")).clicked() && !current {
+                    view.field_mut().set_cut_plane_orientation(axis);
+                    changed = true;
+                }
+            }
+        });
+
+        // Interpolation: linear when checked, nearest otherwise (silx PlaneInterpolationItem).
+        let mut linear = view.field().cut_plane().interpolation() == ImageInterpolation::Linear;
+        if ui.checkbox(&mut linear, "Linear interpolation").changed() {
+            let mode = if linear {
+                ImageInterpolation::Linear
+            } else {
+                ImageInterpolation::Nearest
+            };
+            view.field_mut().cut_plane_mut().set_interpolation(mode);
+            changed = true;
+        }
+
+        // silx PlaneDisplayBelowMinItem.
+        let mut below = view.field().cut_plane().display_values_below_min();
+        if ui.checkbox(&mut below, "Display values <= min").changed() {
+            view.field_mut()
+                .cut_plane_mut()
+                .set_display_values_below_min(below);
             changed = true;
         }
 
@@ -207,9 +241,33 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
-        if changed {
-            view.rebuild(render_state);
-        }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_defaults_to_the_cut_plane_colormap_name() {
+        // silx ScalarFieldView builds its cut-plane colormap as "gray".
+        let view_default = crate::render::scene3d_items::ScalarField3D::new()
+            .cut_plane()
+            .colormap()
+            .lut
+            .clone();
+        let gray = crate::core::colormap::Colormap::new(ColormapName::Gray, 0.0, 1.0).lut;
+        assert_eq!(view_default, gray);
+        assert_eq!(
+            ScalarFieldProperties::new().colormap_name(),
+            ColormapName::Gray
+        );
+    }
+
+    #[test]
+    fn new_iso_surface_colour_is_silx_blue() {
+        // silx SFViewParamTree `__addClicked`: addIsosurface(mean, "#0000FF").
+        assert_eq!(DEFAULT_NEW_ISO_COLOR, Color32::from_rgb(0, 0, 255));
     }
 }

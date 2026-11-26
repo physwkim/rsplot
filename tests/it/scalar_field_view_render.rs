@@ -61,7 +61,7 @@ impl IsoApp {
             "5³ blob is valid data"
         );
         // A magenta iso-surface around the central block.
-        view.add_isosurface(rs, 0.5, Color32::from_rgb(255, 0, 255));
+        view.add_isosurface(0.5, Color32::from_rgb(255, 0, 255));
         Self { view }
     }
 
@@ -96,7 +96,7 @@ fn scalar_field_view_renders_isosurface_and_clear_removes_it() {
     );
 
     // Frame 2: clearing the iso-surfaces rebuilds the scene without the mesh.
-    app.borrow_mut().view.clear_isosurfaces(&rs);
+    app.borrow_mut().view.clear_isosurfaces();
     harness.step();
     let image2 = harness.render().expect("headless wgpu render");
     let magenta_clear = count_magenta(image2.as_raw(), iw, ih);

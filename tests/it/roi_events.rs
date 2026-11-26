@@ -173,3 +173,113 @@ fn remove_roi_out_of_range_emits_nothing() {
     );
     assert_eq!(plot.rois().len(), 1, "nothing was removed");
 }
+
+mod drag {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use egui_kittest::Harness;
+    use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+    use rsplot::egui;
+    use rsplot::egui_wgpu::RendererOptions;
+    use rsplot::{PlotWidget, Roi, RoiInteractionMode, YAxis};
+
+    /// An arc centred at the origin, radius 2, 0..π: mid handle at (0, 2),
+    /// start handle at (2, 0).
+    fn arc_plot(mode: RoiInteractionMode) -> (Rc<RefCell<PlotWidget>>, Harness<'static>) {
+        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        rsplot::install(&rs);
+        let mut plot = PlotWidget::new(&rs, 0);
+        plot.set_limits(-5.0, 5.0, -5.0, 5.0, None);
+        let i = plot.add_roi(Roi::Arc {
+            center: (0.0, 0.0),
+            radius: 2.0,
+            weight: 1.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        });
+        assert!(plot.set_roi_interaction_mode(i, mode));
+        let app = Rc::new(RefCell::new(plot));
+        let app_ui = app.clone();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(400.0, 400.0))
+            .with_pixels_per_point(1.0)
+            .renderer(WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                app_ui.borrow_mut().show(ui);
+            });
+        harness.step();
+        harness.step();
+        (app, harness)
+    }
+
+    fn drag(harness: &mut Harness<'static>, p0: egui::Pos2, p1: egui::Pos2) {
+        harness.drag_at(p0);
+        harness.step();
+        for t in [0.2f32, 0.5, 0.8, 1.0] {
+            harness.hover_at(p0 + (p1 - p0) * t);
+            harness.step();
+        }
+        harness.drop_at(p1);
+        harness.step();
+        harness.step();
+    }
+
+    fn px(app: &Rc<RefCell<PlotWidget>>, x: f64, y: f64) -> egui::Pos2 {
+        app.borrow()
+            .data_to_pixel(x, y, YAxis::Left)
+            .expect("transform cached")
+    }
+
+    fn center(app: &Rc<RefCell<PlotWidget>>) -> (f64, f64) {
+        match app.borrow().rois()[0].roi {
+            Roi::Arc { center, .. } => center,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn arc_translation_mode_mid_handle_drag_moves_the_whole_arc() {
+        let (app, mut h) = arc_plot(RoiInteractionMode::ArcTranslation);
+        drag(&mut h, px(&app, 0.0, 2.0), px(&app, 1.0, 3.0));
+        let c = center(&app);
+        assert!(
+            (c.0 - 1.0).abs() < 0.1 && (c.1 - 1.0).abs() < 0.1,
+            "centre {c:?}"
+        );
+        match app.borrow().rois()[0].roi {
+            Roi::Arc { radius, weight, .. } => {
+                assert!((radius - 2.0).abs() < 1e-9 && (weight - 1.0).abs() < 1e-9)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn arc_translation_mode_start_handle_is_not_grabbable() {
+        let (app, mut h) = arc_plot(RoiInteractionMode::ArcTranslation);
+        let before = app.borrow().rois()[0].roi.clone();
+        // Start handle (2, 0): hidden in translation mode; dragging it must not
+        // reshape the arc (the press falls through to a body translate at most).
+        drag(&mut h, px(&app, 2.0, 0.0), px(&app, 3.0, 0.5));
+        match (&before, &app.borrow().rois()[0].roi) {
+            (
+                Roi::Arc {
+                    radius: r0,
+                    weight: w0,
+                    start_angle: s0,
+                    end_angle: e0,
+                    ..
+                },
+                Roi::Arc {
+                    radius: r1,
+                    weight: w1,
+                    start_angle: s1,
+                    end_angle: e1,
+                    ..
+                },
+            ) => assert_eq!((r0, w0, s0, e0), (r1, w1, s1, e1)),
+            _ => unreachable!(),
+        }
+    }
+}

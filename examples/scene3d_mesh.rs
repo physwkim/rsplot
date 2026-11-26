@@ -14,7 +14,7 @@ use eframe::egui;
 use rsplot::egui::Color32;
 use rsplot::{
     Box3D, Colormap, ColormapMesh3D, ColormapName, Cylinder3D, Hexagon3D, MeshDrawMode,
-    Scene3dGeometry, SceneWidget, Vec3,
+    SceneWidget, Vec3,
 };
 
 struct MeshApp {
@@ -28,13 +28,10 @@ impl MeshApp {
             .as_ref()
             .expect("eframe must use the wgpu renderer");
 
-        let mut geometry = Scene3dGeometry::new();
-        ripple_surface().append_to(&mut geometry);
-        cylindrical_volumes(&mut geometry);
-
         let mut scene = SceneWidget::new(rs, 0);
+        scene.add_item(ripple_surface());
+        cylindrical_volumes(&mut scene);
         scene.set_bounds(rs, (Vec3::new(-4.0, -4.0, -1.5), Vec3::new(4.0, 4.0, 3.0)));
-        scene.set_geometry(rs, geometry);
         Self { scene }
     }
 }
@@ -80,7 +77,7 @@ fn ripple_surface() -> ColormapMesh3D {
 }
 
 /// A box, a cylinder, and a hexagonal prism standing in a row at `z ≈ 2`.
-fn cylindrical_volumes(geometry: &mut Scene3dGeometry) {
+fn cylindrical_volumes(scene: &mut SceneWidget) {
     let no_rotation = (0.0, [0.0, 0.0, 1.0]);
 
     let mut cube = Box3D::new();
@@ -90,7 +87,7 @@ fn cylindrical_volumes(geometry: &mut Scene3dGeometry) {
         &[[-2.5, 0.0, 2.0]],
         no_rotation,
     );
-    cube.append_to(geometry);
+    scene.add_item(cube);
 
     let mut cyl = Cylinder3D::new();
     cyl.set_data(
@@ -101,7 +98,7 @@ fn cylindrical_volumes(geometry: &mut Scene3dGeometry) {
         &[[0.0, 0.0, 2.0]],
         no_rotation,
     );
-    cyl.append_to(geometry);
+    scene.add_item(cyl);
 
     let mut hex = Hexagon3D::new();
     hex.set_data(
@@ -111,7 +108,7 @@ fn cylindrical_volumes(geometry: &mut Scene3dGeometry) {
         &[[2.5, 0.0, 2.0]],
         no_rotation,
     );
-    hex.append_to(geometry);
+    scene.add_item(hex);
 }
 
 fn main() -> eframe::Result {

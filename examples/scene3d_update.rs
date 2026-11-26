@@ -2,24 +2,23 @@
 //!
 //! The rsplot analogue of silx `examples/plot3dUpdateScatterFromThread.py`: a 3D
 //! scatter whose geometry is rebuilt every frame (here a double helix spun about
-//! the vertical axis), re-uploaded through [`SceneWidget::set_geometry`] and kept
+//! the vertical axis), re-uploaded through the scene tree and kept
 //! animating with `ctx.request_repaint()`. silx pushes new data from a worker
 //! thread; egui's immediate-mode loop rebuilds in `ui` instead — the data path
-//! (`set_geometry` re-upload) is the same.
+//! (tree re-upload) is the same.
 //!
 //! Left-drag orbits, right-drag pans, wheel zooms while it spins.
 //!
 //! Run with: `cargo run --example scene3d_update`
 
 use eframe::egui;
-use rsplot::egui_wgpu::RenderState;
-use rsplot::{Colormap, PointMarker, Scatter3D, Scene3dGeometry, SceneWidget, Vec3};
+use rsplot::{Colormap, ItemId, PointMarker, Scatter3D, SceneWidget, Vec3};
 
 const N: usize = 300;
 
 struct UpdateApp {
     scene: SceneWidget,
-    rs: RenderState,
+    scatter: ItemId,
 }
 
 impl UpdateApp {
@@ -30,10 +29,8 @@ impl UpdateApp {
             .expect("eframe must use the wgpu renderer");
         let mut scene = SceneWidget::new(rs, 0);
         scene.set_bounds(rs, (Vec3::new(-1.2, -1.2, -1.2), Vec3::new(1.2, 1.2, 1.2)));
-        Self {
-            scene,
-            rs: rs.clone(),
-        }
+        let scatter = scene.add_item(Scatter3D::new());
+        Self { scene, scatter }
     }
 
     /// Rebuild the helix scatter rotated by `angle` (radians) about the Z axis.
@@ -58,9 +55,11 @@ impl UpdateApp {
             .with_colormap(Colormap::viridis(0.0, 1.0))
             .with_marker(PointMarker::Circle)
             .with_size(8.0);
-        let mut geometry = Scene3dGeometry::new();
-        scatter.append_to(&mut geometry);
-        self.scene.set_geometry(&self.rs, geometry);
+        *self
+            .scene
+            .tree_mut()
+            .item_mut::<Scatter3D>(self.scatter)
+            .expect("the scatter node lives as long as the app") = scatter;
     }
 }
 
