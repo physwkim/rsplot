@@ -91,6 +91,34 @@ fn fit_ready_data(
     (xs, ys)
 }
 
+/// The fit curve to draw, one point per in-range finite-x sample: silx
+/// `FitManager.gendata()` is NaN where `ydata` is not finite, so the curve
+/// breaks there (silx PR #4854). `y_fit` is the model over [`fit_ready_data`]'s
+/// pairs, in order.
+fn fit_curve_with_gaps(
+    x_data: &[f64],
+    y_data: &[f64],
+    range: Option<(f64, f64)>,
+    y_fit: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
+    let range = range.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
+    let mut fitted = y_fit.iter();
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for (&xi, &yi) in x_data.iter().zip(y_data.iter()) {
+        if !xi.is_finite() || range.is_some_and(|(lo, hi)| xi < lo || xi > hi) {
+            continue;
+        }
+        xs.push(xi);
+        ys.push(if yi.is_finite() {
+            fitted.next().copied().unwrap_or(f64::NAN)
+        } else {
+            f64::NAN
+        });
+    }
+    (xs, ys)
+}
+
 /// The background theories offered by the [`FitWidget`] background combo, in
 /// silx `bgtheories.THEORY` order, each paired with its silx display label.
 const BACKGROUND_CHOICES: [(Background, &str); 9] = [
@@ -472,8 +500,8 @@ pub struct FitWidget {
     // Fit state
     selected_function_idx: usize,
     fit_result: Option<FitResult>,
-    /// The last successful fit's drawn points `(x, y_fit)`: the ranged, finite
-    /// xs the fit ran on and the model evaluated over them. Exposed via
+    /// The last successful fit's drawn points `(x, y_fit)`: the ranged, finite-x
+    /// samples with the model over them, NaN where the data's y is not finite. Exposed via
     /// [`Self::fit_curve`] so the source plot can overlay the result (silx
     /// FitAction `handle_signal`, actions/fit.py:429-451). Cleared on new
     /// data and on a failed fit.
@@ -553,8 +581,9 @@ impl FitWidget {
         self.fit_range
     }
 
-    /// The last successful fit's `(x, y_fit)` points — the ranged, finite xs
-    /// the fit ran on and the fitted model evaluated over them. `None` while
+    /// The last successful fit's `(x, y_fit)` points — the ranged, finite-x
+    /// samples with the fitted model over them, NaN where the data's y is not
+    /// finite (silx `gendata`). `None` while
     /// no fit has run, after a failed fit, or after new data. This is what
     /// silx overlays on the source plot as the `Fit <legend>` curve
     /// ([`PlotWidget::sync_fit_overlay`]; silx actions/fit.py:429-451).
@@ -836,18 +865,19 @@ impl FitWidget {
 
         match result {
             Some(result) => {
-                let curve = CurveData::new(xs.clone(), result.y_fit.clone(), Color32::RED);
+                let (cx, cy) =
+                    fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
+                let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
                 if let Some(handle) = self.fit_handle {
                     self.plot.update_curve_data(handle, &curve);
                 } else {
-                    self.fit_handle = Some(self.plot.add_curve_with_legend(
-                        &xs,
-                        &result.y_fit,
-                        Color32::RED,
-                        "Fit",
-                    ));
+                    self.fit_handle =
+                        Some(
+                            self.plot
+                                .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
+                        );
                 }
-                self.fit_points = Some((xs, result.y_fit.clone()));
+                self.fit_points = Some((cx, cy));
                 self.fit_result = Some(result);
             }
             None => {
@@ -877,17 +907,19 @@ impl FitWidget {
         // plot's visible window by `set_fit_target`).
         let (xs, ys) = self.ranged_data();
         if let Some(result) = func.fit(&xs, &ys) {
-            let curve = CurveData::new(xs.clone(), result.y_fit.clone(), Color32::RED);
+            let (cx, cy) =
+                fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
+            let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
             if let Some(handle) = self.fit_handle {
                 self.plot.update_curve_data(handle, &curve);
             } else {
                 self.fit_handle =
                     Some(
                         self.plot
-                            .add_curve_with_legend(&xs, &result.y_fit, Color32::RED, "Fit"),
+                            .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
                     );
             }
-            self.fit_points = Some((xs, result.y_fit.clone()));
+            self.fit_points = Some((cx, cy));
             self.fit_result = Some(result);
         } else {
             // Fit failed
@@ -1200,6 +1232,21 @@ mod tests {
         let (fx, fy) = fit_ready_data(&xs, &ys, None);
         assert_eq!(fx, vec![1.0, 4.0]);
         assert_eq!(fy, vec![10.0, 40.0]);
+    }
+
+    #[test]
+    fn fit_curve_breaks_at_samples_with_non_finite_y() {
+        let xs = [0.0, 1.0, 2.0, f64::NAN, 4.0, 5.0];
+        let ys = [0.0, f64::NAN, 20.0, 30.0, 40.0, 50.0];
+        let (fx, fy) = fit_ready_data(&xs, &ys, Some((0.0, 4.0)));
+        let fitted: Vec<f64> = fy.iter().map(|y| y + 0.5).collect();
+        let (cx, cy) = fit_curve_with_gaps(&xs, &ys, Some((0.0, 4.0)), &fitted);
+        assert_eq!(fx, vec![0.0, 2.0, 4.0]);
+        // x = 1 keeps its slot with a NaN gap; the NaN x is dropped.
+        assert_eq!(cx, vec![0.0, 1.0, 2.0, 4.0]);
+        assert_eq!(cy[0], 0.5);
+        assert!(cy[1].is_nan());
+        assert_eq!(&cy[2..], &[20.5, 40.5]);
     }
 
     #[test]
