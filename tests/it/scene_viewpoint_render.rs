@@ -160,3 +160,35 @@ fn viewpoint_menu_click_reorients_the_camera() {
         "menu 'Top' must orient the camera along +Y; got offset {offset:?}"
     );
 }
+
+/// silx `RotateArcballAction` / `PanAction` / the ScalarFieldView pan-plane
+/// action: the tooltip texts the toolbar shows.
+#[test]
+fn interactive_mode_buttons_carry_the_silx_tooltips() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let scene = Rc::new(RefCell::new(SceneWidget::new(&rs, 3)));
+    scene.borrow_mut().set_plane_pan_available(true);
+    let s = scene.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, 60.0))
+        .build_ui(move |ui| {
+            ui.horizontal(|ui| {
+                rsplot::interactive_mode_buttons(ui, &mut s.borrow_mut());
+            });
+        });
+    harness.run();
+    for (button, tip) in [
+        ("Rotate", "Rotate the view. Press Ctrl to pan."),
+        ("Pan", "Pan the view. Press Ctrl to rotate."),
+        (
+            "Pan plane",
+            "Pan the cutting plane. Press Ctrl to rotate the scene.",
+        ),
+    ] {
+        harness.get_by_label(button).hover();
+        harness.run();
+        harness.get_by_label(tip);
+        harness.get_by_label("Rotate").hover();
+        harness.run();
+    }
+}

@@ -1598,12 +1598,12 @@ pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
     let before = scene.interactive_mode();
     let mut mode = before;
     ui.selectable_value(&mut mode, SceneInteractiveMode::Rotate, "Rotate")
-        .on_hover_text("Rotate the viewpoint. Press Ctrl to pan.");
+        .on_hover_text("Rotate the view. Press Ctrl to pan.");
     ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
-        .on_hover_text("Pan the viewpoint. Press Ctrl to rotate.");
+        .on_hover_text("Pan the view. Press Ctrl to rotate.");
     if scene.plane_pan_available() {
         ui.selectable_value(&mut mode, SceneInteractiveMode::PanPlane, "Pan plane")
-            .on_hover_text("Move the cut plane. Press Ctrl to rotate.");
+            .on_hover_text("Pan the cutting plane. Press Ctrl to rotate the scene.");
     }
     if mode != before {
         scene.set_interactive_mode(mode);
