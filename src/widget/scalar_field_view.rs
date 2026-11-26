@@ -28,7 +28,7 @@ use crate::core::scene3d::interaction::unproject_window;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::picking_segment;
 use crate::render::gpu_scene3d::{ImageInterpolation, Scene3dId};
-use crate::render::scene3d_items::{CutPlane, ScalarField3D, SelectedRegion};
+use crate::render::scene3d_items::{CutPlane, Isosurface, ScalarField3D, SelectedRegion};
 use crate::render::scene3d_tree::ItemId;
 use crate::widget::scene_widget::{SceneInteractiveMode, ScenePickKind, SceneWidget};
 
@@ -371,13 +371,13 @@ impl ScalarFieldView {
     /// load here and the reverse. Auto-level functions are not saved.
     pub fn save_config(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
         write_tag(out, "<ScalarFieldView>")?;
-        let isos = self.field().isosurfaces();
+        let isos = self.isosurfaces();
         if !isos.is_empty() {
             write_tag(out, &format!("<IsoSurfaces nIso={}>", isos.len()))?;
-            for iso in isos {
+            for (i, iso) in isos.iter().enumerate() {
                 write_color(out, iso.color())?;
                 out.write_all(&f64::from(iso.level()).to_be_bytes())?;
-                out.write_all(&[u8::from(iso.is_visible())])?;
+                out.write_all(&[u8::from(self.isosurface_visible(i))])?;
             }
             write_tag(out, "</IsoSurfaces>")?;
         }
@@ -428,16 +428,14 @@ impl ScalarFieldView {
                         .and_then(|n| n.parse().ok())
                         .ok_or_else(|| bad(format!("Failed to parse args \"{args}\".")))?;
                     if n > 0 {
-                        self.field_mut().clear_isosurfaces();
+                        self.clear_isosurfaces();
                         for _ in 0..n {
                             let color = read_color(input)?;
                             let level = read_f64(input)? as f32;
                             let mut visible = [0u8; 1];
                             input.read_exact(&mut visible)?;
                             let i = self.add_isosurface(level, color);
-                            if let Some(iso) = self.field_mut().isosurface_mut(i) {
-                                iso.set_visible(visible[0] != 0);
-                            }
+                            self.set_isosurface_visible(i, visible[0] != 0);
                         }
                     }
                 }
@@ -629,27 +627,81 @@ impl ScalarFieldView {
         }
     }
 
+    /// The field's iso-surface child nodes, in insertion order (silx
+    /// `getIsosurfaces()`).
+    fn isosurface_ids(&self) -> Vec<ItemId> {
+        let tree = self.scene.tree();
+        tree.children(self.field_id)
+            .into_iter()
+            .filter(|&c| tree.item::<Isosurface>(c).is_some())
+            .collect()
+    }
+
+    /// Add `iso` as a child of the field and let it read the data (silx
+    /// `addIsosurface`). Returns its index among the iso-surfaces.
+    fn push_isosurface(&mut self, iso: Isosurface) -> usize {
+        let tree = self.scene.tree_mut();
+        tree.add(self.field_id, iso)
+            .expect("an item accepts item children");
+        tree.sync_children();
+        self.isosurface_ids().len() - 1
+    }
+
     /// Add a fixed-level iso-surface (silx `addIsosurface`). Returns
     /// the iso-surface index.
     pub fn add_isosurface(&mut self, level: f32, color: Color32) -> usize {
-        self.field_mut().add_isosurface(level, color)
+        self.push_isosurface(Isosurface::new(level, color))
     }
 
     /// Add an auto-level iso-surface (silx `addIsosurface` with a callable).
     /// Returns the iso-surface index.
     pub fn add_auto_isosurface(&mut self, auto: fn(&[f32]) -> f32, color: Color32) -> usize {
-        self.field_mut().add_auto_isosurface(auto, color)
+        self.push_isosurface(Isosurface::new_auto(auto, color))
+    }
+
+    /// The iso-surfaces, in insertion order.
+    pub fn isosurfaces(&self) -> Vec<&Isosurface> {
+        let tree = self.scene.tree();
+        self.isosurface_ids()
+            .into_iter()
+            .filter_map(|id| tree.item(id))
+            .collect()
+    }
+
+    /// Mutable access to one iso-surface (level, colour…).
+    pub fn isosurface_mut(&mut self, index: usize) -> Option<&mut Isosurface> {
+        let id = *self.isosurface_ids().get(index)?;
+        self.scene.tree_mut().item_mut(id)
+    }
+
+    /// Whether the iso-surface at `index` is drawn (`false` when out of range).
+    pub fn isosurface_visible(&self, index: usize) -> bool {
+        self.isosurface_ids()
+            .get(index)
+            .is_some_and(|&id| self.scene.tree().is_visible(id))
+    }
+
+    /// Show or hide the iso-surface at `index`.
+    pub fn set_isosurface_visible(&mut self, index: usize, visible: bool) {
+        if let Some(&id) = self.isosurface_ids().get(index) {
+            self.scene.tree_mut().set_visible(id, visible);
+        }
     }
 
     /// Remove the iso-surface at `index` (silx `removeIsosurface`);
     /// out-of-range is a no-op returning `false`.
     pub fn remove_isosurface(&mut self, index: usize) -> bool {
-        self.field_mut().remove_isosurface(index)
+        match self.isosurface_ids().get(index) {
+            Some(&id) => self.scene.tree_mut().remove(id),
+            None => false,
+        }
     }
 
     /// Remove all iso-surfaces (silx `clearIsosurfaces`).
     pub fn clear_isosurfaces(&mut self) {
-        self.field_mut().clear_isosurfaces();
+        for id in self.isosurface_ids() {
+            self.scene.tree_mut().remove(id);
+        }
     }
 
     /// Pick the field under a click at normalized device coordinates `ndc`
@@ -976,10 +1028,7 @@ mod tests {
         let (_rs, mut view) = view_with_ramp(88);
         view.add_isosurface(12.5, Color32::from_rgb(1, 2, 3));
         let i = view.add_isosurface(40.0, Color32::from_rgba_unmultiplied(9, 8, 7, 100));
-        view.field_mut()
-            .isosurface_mut(i)
-            .unwrap()
-            .set_visible(false);
+        view.set_isosurface_visible(i, false);
         view.scene_mut()
             .set_background(Color32::from_rgb(10, 20, 30));
         view.set_foreground_color(Color32::from_rgb(40, 50, 60));
@@ -994,14 +1043,14 @@ mod tests {
         let (_rs2, mut other) = view_with_ramp(89);
         other.add_isosurface(1.0, Color32::WHITE);
         other.load_config(&mut bytes.as_slice()).unwrap();
-        let isos = other.field().isosurfaces();
+        let isos = other.isosurfaces();
         assert_eq!(isos.len(), 2);
         assert_eq!(
             (isos[0].level(), isos[0].color()),
             (12.5, Color32::from_rgb(1, 2, 3))
         );
         assert_eq!(isos[1].level(), 40.0);
-        assert!(!isos[1].is_visible());
+        assert!(!other.isosurface_visible(1));
         assert_eq!(
             isos[1].color(),
             Color32::from_rgba_unmultiplied(9, 8, 7, 100)

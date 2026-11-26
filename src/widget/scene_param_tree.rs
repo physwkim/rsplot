@@ -15,7 +15,7 @@ use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
 use crate::render::gpu_scene3d::PointMarker;
-use crate::render::scene3d_items::{ClipPlane, CutPlane, ScalarField3D};
+use crate::render::scene3d_items::{ClipPlane, CutPlane, Isosurface};
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
@@ -189,7 +189,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             bbox_row(ui, tree, id);
             transform_rows(ui, tree, id);
             clip_plane_rows(ui, tree, id);
-            scalar_field_rows(ui, tree, id);
+            isosurface_rows(ui, tree, id);
             cut_plane_rows(ui, tree, id);
             for child in tree.children(id) {
                 node_ui(ui, tree, child);
@@ -369,39 +369,22 @@ fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     }
 }
 
-/// A scalar field's iso-surfaces as rows (silx `ScalarField3D` holds an
-/// `Isosurface` per level); its cut plane is a child node with its own
-/// [`cut_plane_rows`].
-fn scalar_field_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
-    let Some(field) = tree.item::<ScalarField3D>(id) else {
+/// An iso-surface node's level and colour (its visibility is the node's own
+/// checkbox).
+fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(iso) = tree.item::<Isosurface>(id) else {
         return;
     };
-    let mut isos: Vec<(bool, f32, egui::Color32)> = field
-        .isosurfaces()
-        .iter()
-        .map(|i| (i.is_visible(), i.level(), i.color()))
-        .collect();
-    let before = isos.clone();
-
-    ui.collapsing("Isosurfaces", |ui| {
-        for (i, (visible, level, color)) in isos.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                ui.checkbox(visible, format!("Isosurface {}", i + 1));
-                ui.add(DragValue::new(level).speed(0.01));
-                ui.color_edit_button_srgba(color);
-            });
-        }
+    let (mut level, mut color) = (iso.level(), iso.color());
+    let before = (level, color);
+    ui.horizontal(|ui| {
+        ui.add(DragValue::new(&mut level).speed(0.01));
+        ui.color_edit_button_srgba(&mut color);
     });
-
-    let field = tree.item_mut::<ScalarField3D>(id).expect("scalar field");
-    for (i, (new, old)) in isos.iter().zip(&before).enumerate() {
-        if new != old
-            && let Some(iso) = field.isosurface_mut(i)
-        {
-            iso.set_visible(new.0);
-            iso.set_level(new.1);
-            iso.set_color(new.2);
-        }
+    if (level, color) != before {
+        let iso = tree.item_mut::<Isosurface>(id).expect("iso-surface");
+        iso.set_level(level);
+        iso.set_color(color);
     }
 }
 

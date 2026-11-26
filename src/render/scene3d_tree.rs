@@ -64,6 +64,11 @@ pub trait SceneItem: Any + Debug {
     fn default_children(&self) -> Vec<(Box<dyn SceneItem>, bool)> {
         Vec::new()
     }
+    /// Position among its siblings when drawn, ascending (stable): silx sorts
+    /// iso-surfaces by `-level` so the transparent ones blend in order.
+    fn draw_order(&self) -> f32 {
+        0.0
+    }
     /// The parent's state changed (data, transform…): refresh what this child
     /// derives from it. The tree calls it before the next read of its geometry.
     fn parent_changed(&mut self, _parent: &dyn SceneItem) {}
@@ -311,6 +316,9 @@ impl SceneTree {
         }
         self.touch();
         self.add_default_children(id);
+        // A child added to an item reads its parent at once (silx
+        // `_syncDataWithParent` on `addItem`).
+        self.mark_dirty(parent);
         Some(id)
     }
 
@@ -914,7 +922,7 @@ impl SceneTree {
                     g.extend_from(&bbox);
                 }
                 let mut out = vec![(id, g, *clip)];
-                for &child in &node.children {
+                for child in self.draw_ordered(&node.children) {
                     if let Some(g) = self.child_geometry(child, item.as_ref()) {
                         out.push((child, g, *clip));
                     }
@@ -961,6 +969,17 @@ impl SceneTree {
                 out
             }
         }
+    }
+
+    /// `children` sorted by their items' [`SceneItem::draw_order`].
+    fn draw_ordered(&self, children: &[ItemId]) -> Vec<ItemId> {
+        let order = |id: &ItemId| match self.nodes.get(id).map(|n| &n.content) {
+            Some(NodeContent::Item(item)) => item.draw_order(),
+            _ => 0.0,
+        };
+        let mut out = children.to_vec();
+        out.sort_by(|a, b| order(a).total_cmp(&order(b)));
+        out
     }
 
     /// An item child's geometry in its parent's parent frame: built in the
@@ -1153,7 +1172,7 @@ impl SceneTree {
                         }
                         // The item's own children sit in its frame and are
                         // hit by the click when the item's box is.
-                        for &sub in &c.children {
+                        for sub in self.draw_ordered(&c.children) {
                             if !(env.pickable)(sub) {
                                 continue;
                             }

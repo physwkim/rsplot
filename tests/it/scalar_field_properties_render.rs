@@ -97,19 +97,19 @@ fn scalar_field_properties_panel_drives_the_view() {
 
     // Add an iso-surface.
     assert_eq!(
-        app.borrow().view.field().isosurfaces().len(),
+        app.borrow().view.isosurfaces().len(),
         0,
         "no iso-surfaces initially"
     );
     harness.get_by_label("Add iso-surface").click();
     harness.run();
     assert_eq!(
-        app.borrow().view.field().isosurfaces().len(),
+        app.borrow().view.isosurfaces().len(),
         1,
         "the Add button must append an iso-surface"
     );
     // Its level defaults to the middle of the data range [0, 1].
-    let level = app.borrow().view.field().isosurfaces()[0].level();
+    let level = app.borrow().view.isosurfaces()[0].level();
     assert!(
         (level - 0.5).abs() < 1e-6,
         "the new iso-surface level should default to the data-range midpoint; got {level}"

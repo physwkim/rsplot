@@ -16,7 +16,7 @@ use rsplot::egui::{self, Color32};
 use rsplot::egui_wgpu::RenderState;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    Camera, DEFAULT_ISOSURFACE_COLOR, ScalarField3D, Scene3dGeometry, Vec3, install_scene3d,
+    Camera, DEFAULT_ISOSURFACE_COLOR, Isosurface, ScalarField3D, SceneTree, Vec3, install_scene3d,
     paint_scene3d, set_scene3d,
 };
 use std::cell::RefCell;
@@ -44,11 +44,12 @@ impl App {
                 }
             }
         }
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        sf.add_isosurface(0.5, DEFAULT_ISOSURFACE_COLOR);
-
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let mut tree = SceneTree::new();
+        let field = tree.add_to_root(ScalarField3D::new().with_data(&data, d, h, w));
+        tree.add(field, Isosurface::new(0.5, DEFAULT_ISOSURFACE_COLOR))
+            .unwrap();
+        tree.sync_children();
+        let g = tree.geometry();
         set_scene3d(rs, SCENE_ID, &g);
 
         // Look down −z at the volume centre (2.5, 2.5, 2.5); the +z cube face is

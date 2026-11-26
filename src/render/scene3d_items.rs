@@ -2408,8 +2408,11 @@ pub struct Isosurface {
     /// Whether the surface is emitted (silx `Item3D.setVisible`,
     /// `items/core.py:183-231`; default `True`). Hiding a surface keeps its
     /// level/colour while suppressing its geometry — the counterpart of the
-    /// sibling owned child [`CutPlane`]'s `visible` flag.
+    /// sibling owned child [`CutPlane`]'s `visible` flag. Only
+    /// [`ComplexField3D`] reads it; a [`ScalarField3D`] child is shown or hidden
+    /// through its tree node.
     visible: bool,
+    transform: Item3DTransform,
 }
 
 impl Isosurface {
@@ -2420,6 +2423,7 @@ impl Isosurface {
             auto: None,
             color,
             visible: true,
+            transform: Item3DTransform::default(),
         }
     }
 
@@ -2431,6 +2435,7 @@ impl Isosurface {
             auto: Some(auto),
             color,
             visible: true,
+            transform: Item3DTransform::default(),
         }
     }
 
@@ -2484,6 +2489,52 @@ impl Isosurface {
         if let Some(f) = self.auto {
             self.level = f(data);
         }
+    }
+}
+
+impl SceneItem for Isosurface {
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
+        let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() else {
+            return;
+        };
+        let volume = &field.volume;
+        append_solid_isosurfaces(
+            geometry,
+            &volume.data,
+            volume.depth,
+            volume.height,
+            volume.width,
+            std::slice::from_ref(self),
+        );
+    }
+    fn parent_changed(&mut self, parent: &dyn SceneItem) {
+        if let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() {
+            self.resolve(&field.volume.data);
+        }
+    }
+    /// silx draws iso-surfaces from the highest level to the lowest
+    /// (`_updateIsosurfaces` sorts by `-level`).
+    fn draw_order(&self) -> f32 {
+        -self.level
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "Isosurface"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 
@@ -2892,7 +2943,6 @@ pub struct ScalarField3D {
     selected_range: Option<[[usize; 2]; 3]>,
     selection_color: Color32,
     volume: Volume,
-    isosurfaces: Vec<Isosurface>,
     transform: Item3DTransform,
 }
 
@@ -2909,7 +2959,6 @@ impl ScalarField3D {
             selected_range: None,
             selection_color: Color32::WHITE,
             volume: Volume::default(),
-            isosurfaces: Vec::new(),
             transform: Item3DTransform::default(),
         }
     }
@@ -2930,9 +2979,6 @@ impl ScalarField3D {
                 Some((y[0] as i64, y[1] as i64)),
                 Some((x[0] as i64, x[1] as i64)),
             );
-        }
-        for iso in &mut self.isosurfaces {
-            iso.resolve(&self.volume.data);
         }
         true
     }
@@ -3030,50 +3076,6 @@ impl ScalarField3D {
     /// True when no field data is set.
     pub fn is_empty(&self) -> bool {
         self.volume.data.is_empty()
-    }
-
-    /// Add a fixed-level iso-surface, returning its index (silx `addIsosurface`).
-    pub fn add_isosurface(&mut self, level: f32, color: Color32) -> usize {
-        self.isosurfaces.push(Isosurface::new(level, color));
-        self.isosurfaces.len() - 1
-    }
-
-    /// Add an auto-level iso-surface (silx `addIsosurface` with a callable),
-    /// resolving the level against the current data immediately. Returns its
-    /// index.
-    pub fn add_auto_isosurface(&mut self, auto: fn(&[f32]) -> f32, color: Color32) -> usize {
-        let mut iso = Isosurface::new_auto(auto, color);
-        if !self.volume.data.is_empty() {
-            iso.resolve(&self.volume.data);
-        }
-        self.isosurfaces.push(iso);
-        self.isosurfaces.len() - 1
-    }
-
-    /// All iso-surfaces, in insertion order.
-    pub fn isosurfaces(&self) -> &[Isosurface] {
-        &self.isosurfaces
-    }
-
-    /// Mutable access to one iso-surface (e.g. to change its level or colour).
-    pub fn isosurface_mut(&mut self, index: usize) -> Option<&mut Isosurface> {
-        self.isosurfaces.get_mut(index)
-    }
-
-    /// Remove the iso-surface at `index` (silx `removeIsosurface`); out-of-range
-    /// is a no-op returning `false`.
-    pub fn remove_isosurface(&mut self, index: usize) -> bool {
-        if index < self.isosurfaces.len() {
-            self.isosurfaces.remove(index);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Remove all iso-surfaces (silx `clearIsosurfaces`).
-    pub fn clear_isosurfaces(&mut self) {
-        self.isosurfaces.clear();
     }
 
     /// The raw volume box `(0,0,0)..(width,height,depth)` in the object (voxel)
@@ -3186,14 +3188,6 @@ impl ScalarField3D {
     /// iso-surface and cut-plane emission is factored into free helpers so
     /// [`ComplexField3D`] can reuse them with per-child mode projections.
     fn append_raw(&self, geometry: &mut Scene3dGeometry) {
-        append_solid_isosurfaces(
-            geometry,
-            &self.volume.data,
-            self.volume.depth,
-            self.volume.height,
-            self.volume.width,
-            &self.isosurfaces,
-        );
         if let Some([z, y, x]) = self.selected_range {
             let lo = [x[0] as f32, y[0] as f32, z[0] as f32];
             let hi = [x[1] as f32, y[1] as f32, z[1] as f32];
@@ -4594,6 +4588,17 @@ mod tests {
         fn show(&mut self, visible: bool) {
             self.tree.set_visible(self.cut, visible);
         }
+        fn add_iso(&mut self, iso: Isosurface) -> ItemId {
+            self.tree.add(self.field, iso).unwrap()
+        }
+        fn isos(&mut self) -> Vec<(ItemId, &Isosurface)> {
+            self.tree.sync_children();
+            self.tree
+                .children(self.field)
+                .into_iter()
+                .filter_map(|id| Some((id, self.tree.item::<Isosurface>(id)?)))
+                .collect()
+        }
         fn geometry(&mut self) -> Scene3dGeometry {
             self.tree.sync_children();
             self.tree.geometry()
@@ -5631,45 +5636,51 @@ mod tests {
     }
 
     #[test]
-    fn add_remove_clear_isosurfaces() {
+    fn isosurfaces_are_field_children_that_can_be_added_and_removed() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        let i0 = sf.add_isosurface(0.5, Color32::RED);
-        let i1 = sf.add_isosurface(0.25, DEFAULT_ISOSURFACE_COLOR);
-        assert_eq!((i0, i1), (0, 1));
-        assert_eq!(sf.isosurfaces().len(), 2);
-        assert_eq!(sf.isosurfaces()[0].level(), 0.5);
-        assert_eq!(sf.isosurfaces()[1].color(), DEFAULT_ISOSURFACE_COLOR);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        let a = rig.add_iso(Isosurface::new(0.5, Color32::RED));
+        let b = rig.add_iso(Isosurface::new(0.25, DEFAULT_ISOSURFACE_COLOR));
+        assert_eq!(rig.tree.parent(a), Some(rig.field));
+        let isos = rig.isos();
+        assert_eq!(isos.len(), 2);
+        assert_eq!(isos[0].1.level(), 0.5);
+        assert_eq!(isos[1].1.color(), DEFAULT_ISOSURFACE_COLOR);
 
-        sf.isosurface_mut(0).unwrap().set_level(0.75);
-        assert_eq!(sf.isosurfaces()[0].level(), 0.75);
+        rig.tree.item_mut::<Isosurface>(a).unwrap().set_level(0.75);
+        assert_eq!(rig.isos()[0].1.level(), 0.75);
 
-        assert!(sf.remove_isosurface(0));
-        assert!(!sf.remove_isosurface(5));
-        assert_eq!(sf.isosurfaces().len(), 1);
-        sf.clear_isosurfaces();
-        assert!(sf.isosurfaces().is_empty());
+        assert!(rig.tree.remove(b));
+        assert_eq!(rig.isos().len(), 1);
+        assert!(rig.tree.remove(a));
+        assert!(rig.isos().is_empty());
     }
 
     #[test]
-    fn auto_level_resolves_on_data_and_on_add() {
+    fn auto_level_resolves_when_the_child_joins_and_when_the_data_changes() {
         let (data, d, h, w) = blob_field();
-        // mean = 27/125 = 0.216; std = sqrt(mean*(1-mean)) for a 0/1 field.
         let expect = mean_plus_std(&data);
         assert!(expect.is_finite() && expect > 0.0);
 
-        // Auto added before data → NaN until data is set, then resolved.
-        let mut sf = ScalarField3D::new();
-        sf.add_auto_isosurface(mean_plus_std, DEFAULT_ISOSURFACE_COLOR);
-        assert!(sf.isosurfaces()[0].level().is_nan());
-        assert!(sf.set_data(&data, d, h, w));
-        assert!((sf.isosurfaces()[0].level() - expect).abs() < 1e-6);
+        // Added before data → NaN until the field has data, then resolved.
+        let mut rig = Rig::new(ScalarField3D::new());
+        rig.add_iso(Isosurface::new_auto(
+            mean_plus_std,
+            DEFAULT_ISOSURFACE_COLOR,
+        ));
+        assert!(rig.isos()[0].1.level().is_nan());
+        assert!(rig.field_mut().set_data(&data, d, h, w));
+        let iso = rig.isos()[0].1;
+        assert!((iso.level() - expect).abs() < 1e-6);
+        assert!(iso.is_auto_level());
 
-        // Auto added after data → resolved immediately.
-        let mut sf2 = ScalarField3D::new().with_data(&data, d, h, w);
-        sf2.add_auto_isosurface(mean_plus_std, DEFAULT_ISOSURFACE_COLOR);
-        assert!((sf2.isosurfaces()[0].level() - expect).abs() < 1e-6);
-        assert!(sf2.isosurfaces()[0].is_auto_level());
+        // Added after data → resolved on the next sync.
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        rig.add_iso(Isosurface::new_auto(
+            mean_plus_std,
+            DEFAULT_ISOSURFACE_COLOR,
+        ));
+        assert!((rig.isos()[0].1.level() - expect).abs() < 1e-6);
     }
 
     #[test]
@@ -5683,11 +5694,9 @@ mod tests {
     #[test]
     fn isosurface_emits_swapped_offset_triangles() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        sf.add_isosurface(0.5, DEFAULT_ISOSURFACE_COLOR);
-
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        rig.add_iso(Isosurface::new(0.5, DEFAULT_ISOSURFACE_COLOR));
+        let g = rig.geometry();
 
         // The closed surface of a 3×3×3 block has triangles (3 mesh vertices each).
         assert!(!g.meshes.is_empty(), "isosurface produced triangles");
@@ -5725,38 +5734,48 @@ mod tests {
 
     #[test]
     fn hidden_isosurface_emits_no_geometry_but_keeps_level_and_colour() {
-        // R3-8: silx Item3D.setVisible(False) suppresses a surface's geometry
-        // while keeping its level/colour — the CutPlane visibility contract now
-        // extended to isosurfaces.
+        // silx Item3D.setVisible(False) suppresses a surface's geometry while
+        // keeping its level/colour; here the node carries the flag.
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        let idx = sf.add_isosurface(0.5, DEFAULT_ISOSURFACE_COLOR);
-
-        let mut visible = Scene3dGeometry::new();
-        sf.append_to(&mut visible);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        let id = rig.add_iso(Isosurface::new(0.5, DEFAULT_ISOSURFACE_COLOR));
         assert!(
-            !visible.meshes.is_empty(),
+            !rig.geometry().meshes.is_empty(),
             "visible surface emits triangles"
         );
 
-        sf.isosurface_mut(idx).unwrap().set_visible(false);
-        assert!(!sf.isosurfaces()[idx].is_visible());
-        // Level and colour are retained across the hide.
-        assert_eq!(sf.isosurfaces()[idx].level(), 0.5);
-        assert_eq!(sf.isosurfaces()[idx].color(), DEFAULT_ISOSURFACE_COLOR);
+        rig.tree.set_visible(id, false);
+        let iso = rig.isos()[0].1;
+        assert_eq!(iso.level(), 0.5);
+        assert_eq!(iso.color(), DEFAULT_ISOSURFACE_COLOR);
+        assert!(
+            rig.geometry().meshes.is_empty(),
+            "hidden surface emits no geometry"
+        );
+    }
 
-        let mut hidden = Scene3dGeometry::new();
-        sf.append_to(&mut hidden);
-        assert!(hidden.meshes.is_empty(), "hidden surface emits no geometry");
+    #[test]
+    fn isosurfaces_are_drawn_from_the_highest_level_to_the_lowest() {
+        let (data, d, h, w) = blob_field();
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        let low = Color32::RED;
+        let high = Color32::BLUE;
+        // Inserted low first: the draw order must still put the high one first.
+        rig.add_iso(Isosurface::new(0.25, low));
+        rig.add_iso(Isosurface::new(0.75, high));
+        let g = rig.geometry();
+        let first = egui::Rgba::from(high).to_array();
+        let last = egui::Rgba::from(low).to_array();
+        assert_eq!(g.meshes.first().unwrap().color, first);
+        assert_eq!(g.meshes.last().unwrap().color, last);
     }
 
     #[test]
     fn non_finite_level_emits_nothing() {
         let (data, d, h, w) = blob_field();
-        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
-        sf.add_isosurface(f32::NAN, DEFAULT_ISOSURFACE_COLOR);
-        let mut g = Scene3dGeometry::new();
-        sf.append_to(&mut g);
+        let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        rig.add_iso(Isosurface::new(f32::NAN, DEFAULT_ISOSURFACE_COLOR));
+        let g = rig.geometry();
         assert!(g.meshes.is_empty(), "NaN level → no triangles");
     }
 

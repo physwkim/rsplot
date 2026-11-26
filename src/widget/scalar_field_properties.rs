@@ -247,14 +247,14 @@ impl ScalarFieldProperties {
         // Snapshot the iso-surfaces, render editable rows, then apply the edits
         // (the rows borrow the field immutably; the edits need it mutably).
         let isos: Vec<(f32, Color32, bool, bool)> = view
-            .field()
             .isosurfaces()
             .iter()
-            .map(|iso| {
+            .enumerate()
+            .map(|(i, iso)| {
                 (
                     iso.level(),
                     iso.color(),
-                    iso.is_visible(),
+                    view.isosurface_visible(i),
                     iso.is_auto_level(),
                 )
             })
@@ -303,25 +303,23 @@ impl ScalarFieldProperties {
         }
 
         for (i, lvl) in level_edits {
-            if let Some(iso) = view.field_mut().isosurface_mut(i) {
+            if let Some(iso) = view.isosurface_mut(i) {
                 iso.set_level(lvl);
                 changed = true;
             }
         }
         for (i, vis) in visible_edits {
-            if let Some(iso) = view.field_mut().isosurface_mut(i) {
-                iso.set_visible(vis);
-                changed = true;
-            }
+            view.set_isosurface_visible(i, vis);
+            changed = true;
         }
         for (i, col) in color_edits {
-            if let Some(iso) = view.field_mut().isosurface_mut(i) {
+            if let Some(iso) = view.isosurface_mut(i) {
                 iso.set_color(col);
                 changed = true;
             }
         }
         if let Some(i) = remove {
-            view.field_mut().remove_isosurface(i);
+            view.remove_isosurface(i);
             changed = true;
         }
 
@@ -334,8 +332,7 @@ impl ScalarFieldProperties {
                 .data_range()
                 .map(|(min, _, max)| 0.5 * (min + max))
                 .unwrap_or(0.5);
-            view.field_mut()
-                .add_isosurface(level, DEFAULT_NEW_ISO_COLOR);
+            view.add_isosurface(level, DEFAULT_NEW_ISO_COLOR);
             changed = true;
         }
 

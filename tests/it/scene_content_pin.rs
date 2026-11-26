@@ -7,8 +7,9 @@ use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
     Box3D, ColormapMesh3D, ComplexField3D, CutPlane, Cylinder3D, HeightMapData, HeightMapRGBA,
-    Hexagon3D, ImageData3D, ImageRgba3D, Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D,
-    Scatter2DVisualization, Scatter3D, Scene3dGeometry, SceneWidget, Vec3,
+    Hexagon3D, ImageData3D, ImageRgba3D, Isosurface, Mesh3D, MeshColor, MeshDrawMode,
+    ScalarField3D, Scatter2D, Scatter2DVisualization, Scatter3D, Scene3dGeometry, SceneWidget,
+    Vec3,
 };
 
 fn fnv(g: &Scene3dGeometry) -> u64 {
@@ -139,9 +140,11 @@ fn scatter2d(g: &mut SceneWidget) {
 }
 
 fn volume(g: &mut SceneWidget) {
-    let mut f = ScalarField3D::new().with_data(&ramp(4 * 5 * 6), 4, 5, 6);
-    f.add_isosurface(2.0, Color32::from_rgb(200, 30, 30));
+    let f = ScalarField3D::new().with_data(&ramp(4 * 5 * 6), 4, 5, 6);
     let id = g.add_item(f);
+    g.tree_mut()
+        .add(id, Isosurface::new(2.0, Color32::from_rgb(200, 30, 30)))
+        .expect("iso-surface child");
     let cut = g.tree().children(id)[0];
     g.tree_mut().set_visible(cut, true);
     g.tree_mut()
