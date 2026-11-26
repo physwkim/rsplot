@@ -135,18 +135,19 @@ fn u8_from_alpha(alpha: f32) -> u8 {
 /// the slider disables (silx disables when `getItem()` is `None`).
 ///
 /// Immediate-mode binding: the host calls [`show`](Self::show) each frame with
-/// the plot, instead of silx connecting to `sigActiveImageChanged`. One
-/// deliberate deviation from silx: when the active image *switches* to a
-/// different image, this re-seeds the slider from the new image's alpha (so the
-/// slider always shows the bound image's opacity), whereas silx pushes the
-/// slider's current value onto the newly-activated image. The first bind and
-/// the write-on-change paths match silx.
+/// the plot, instead of silx connecting to `sigActiveImageChanged`. As in
+/// silx, only the first `show` (the constructor) seeds from the active image;
+/// when the active image later changes, the slider keeps its value and
+/// applies it to the newly activated image (`_activeImageChanged` →
+/// `_updateItem`).
 #[derive(Clone, Debug, Default)]
 pub struct ActiveImageAlphaSlider {
     slider: AlphaSlider,
-    /// The image handle the slider is currently seeded from, so a change of
-    /// active image triggers a re-seed (silx `_activeImageChanged`).
+    /// The active image last seen, so a change of active image is detected
+    /// (silx `_activeImageChanged`).
     bound: Option<ItemHandle>,
+    /// Whether the constructor-time seeding (first `show`) has happened.
+    seeded: bool,
 }
 
 impl ActiveImageAlphaSlider {
@@ -174,13 +175,20 @@ impl ActiveImageAlphaSlider {
 
     /// Show the slider bound to `plot`'s active image; returns its [`Response`].
     ///
-    /// Seeds from the bound image's alpha on (re)binding, disables when there is
-    /// no scalar active image, and on a value change applies the new opacity to
+    /// Seeds from the active image's alpha on the first call, disables when
+    /// there is no scalar active image, applies the slider's value to a newly
+    /// activated image, and on a value change applies the new opacity to
     /// the active image (silx `_updateItem` → `item.setAlpha`).
     pub fn show(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> Response {
         let item = plot.active_image_handle();
         if item != self.bound {
             self.bound = item;
+            if item.is_some() && self.seeded {
+                plot.set_active_image_alpha(self.slider.alpha());
+            }
+        }
+        if !self.seeded {
+            self.seeded = true;
             if let Some(alpha) = plot.active_image_alpha() {
                 self.slider.set_alpha(alpha);
             }
