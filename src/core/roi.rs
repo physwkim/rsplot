@@ -1062,12 +1062,19 @@ impl Roi {
                 v(*end),
                 translate(((start.0 + end.0) * 0.5, (start.1 + end.1) * 0.5)),
             ],
-            // PolygonROI: N vertices + a translate center handle (silx places
-            // the translate handle at the first vertex; empty polygon has none).
+            // PolygonROI: N vertices + a translate handle at the centre of the
+            // vertices' bounding box (silx `PolygonROI.setPoints`); an empty
+            // polygon has none.
             Roi::Polygon { vertices } => {
                 let mut hs: Vec<RoiHandle> = vertices.iter().map(|&p| v(p)).collect();
                 if let Some(&first) = vertices.first() {
-                    hs.push(translate(first));
+                    let (lo, hi) = vertices.iter().fold((first, first), |(lo, hi), p| {
+                        (
+                            (lo.0.min(p.0), lo.1.min(p.1)),
+                            (hi.0.max(p.0), hi.1.max(p.1)),
+                        )
+                    });
+                    hs.push(translate(((lo.0 + hi.0) * 0.5, (lo.1 + hi.1) * 0.5)));
                 }
                 hs
             }
@@ -3470,5 +3477,16 @@ mod tests {
             Some((0.0, -1.0))
         );
         assert_eq!(p(Roi::HLine { y: 1.0 }), None);
+    }
+
+    #[test]
+    fn polygon_translate_handle_sits_at_the_bounding_box_centre() {
+        // silx `PolygonROI.setPoints`: the "+" handle is at (min + max) / 2.
+        let poly = Roi::Polygon {
+            vertices: vec![(0.0, 0.0), (4.0, 0.0), (4.0, 2.0)],
+        };
+        let handle = poly.handles().pop().unwrap();
+        assert_eq!(handle.kind, HandleKind::Translate);
+        assert_eq!(handle.pos, [2.0, 1.0]);
     }
 }
