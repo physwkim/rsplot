@@ -810,6 +810,7 @@ pub struct ProfileManager {
     single_profile: bool,
     stored: StoredParams,
     colormap: Option<crate::core::colormap::ColormapName>,
+    color_from_cursor: bool,
 }
 
 impl Default for ProfileManager {
@@ -826,6 +827,7 @@ impl Default for ProfileManager {
             single_profile: true,
             stored: StoredParams::default(),
             colormap: None,
+            color_from_cursor: true,
         }
     }
 }
@@ -890,13 +892,30 @@ impl ProfileManager {
 
     /// The colormap of the profiled item, which picks new ROIs' colour (silx
     /// `colors.cursorColorForColormap`).
+    /// With the cursor colour enabled, every existing ROI is recoloured (silx
+    /// `_updateRoiColors`).
     pub fn set_colormap(&mut self, colormap: Option<crate::core::colormap::ColormapName>) {
         self.colormap = colormap;
+        if self.color_from_cursor {
+            let color = self.default_color();
+            for (_, entry) in &mut self.entries {
+                entry.color = color;
+            }
+        }
+    }
+
+    /// Enable or disable colouring ROIs from the item's colormap cursor colour
+    /// (silx `setDefaultColorFromCursorColor`, on by default).
+    pub fn set_default_color_from_cursor_color(&mut self, enabled: bool) {
+        self.color_from_cursor = enabled;
     }
 
     fn default_color(&self) -> [u8; 4] {
-        self.colormap
-            .map_or([255, 192, 203, 255], |c| c.cursor_color())
+        const PINK: [u8; 4] = [255, 192, 203, 255];
+        if !self.color_from_cursor {
+            return PINK;
+        }
+        self.colormap.map_or(PINK, |c| c.cursor_color())
     }
 
     /// Add a ROI (silx `__addProfile`): in single-profile mode this first
@@ -2213,6 +2232,23 @@ mod tests {
             ManagedGeometry::Position(29.0),
         );
         assert_eq!(m.rois(), vec![b, c]);
+    }
+
+    #[test]
+    fn a_colormap_change_recolors_the_existing_rois() {
+        use crate::core::colormap::ColormapName;
+        let mut m = image_manager();
+        let cross = m.add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
+        assert_eq!(m.color(cross), Some([255, 192, 203, 255]));
+        m.set_colormap(Some(ColormapName::Viridis));
+        let want = Some(ColormapName::Viridis.cursor_color());
+        assert_eq!(m.color(cross), want);
+        for line in m.children(cross) {
+            assert_eq!(m.color(line), want);
+        }
+        m.set_default_color_from_cursor_color(false);
+        m.set_colormap(Some(ColormapName::Magma));
+        assert_eq!(m.color(cross), want);
     }
 
     #[test]
