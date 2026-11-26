@@ -286,3 +286,122 @@ fn scalar_field_add_isosurface_button_adds_one_at_the_data_mean() {
     assert_eq!(isos[0].level(), 3.5);
     assert_eq!(isos[0].color(), rsplot::egui::Color32::from_rgb(0, 0, 255));
 }
+
+fn scatter2d() -> rsplot::Scatter2D {
+    rsplot::Scatter2D::new().with_data(&[0.0, 1.0, 0.0], &[0.0, 0.0, 1.0], &[0.0, 1.0, 2.0])
+}
+
+/// silx `initScatter2DNode`: a "Mode" combo picks the visualization.
+#[test]
+fn scatter2d_mode_combo_sets_the_visualization() {
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(scatter2d());
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+    h.run();
+    h.get_by_label("lines").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::Scatter2D>(id)
+            .unwrap()
+            .visualization(),
+        rsplot::Scatter2DVisualization::Lines
+    );
+}
+
+/// silx `HeightMapRow`: a "Height map" checkbox.
+#[test]
+fn scatter2d_height_map_checkbox_toggles_the_height_map() {
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(scatter2d());
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Height map").click();
+    h.run();
+    assert!(
+        tree.borrow()
+            .item::<rsplot::Scatter2D>(id)
+            .unwrap()
+            .is_height_map()
+    );
+}
+
+/// silx `isPropertyEnabled`: the Line width row is live only in lines mode, the
+/// Symbol size row only in points mode.
+#[test]
+fn scatter2d_rows_are_enabled_by_the_visualization_mode() {
+    use rsplot::egui::Key;
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(scatter2d());
+    let (tree, mut h) = harness(t);
+    h.run();
+    // Points mode: Line width disabled, so a key press leaves it unchanged.
+    let w0 = tree
+        .borrow()
+        .item::<rsplot::Scatter2D>(id)
+        .unwrap()
+        .line_width();
+    let slider = h.get_by_role_and_label(Role::Slider, "Line width");
+    slider.focus();
+    h.run();
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::Scatter2D>(id)
+            .unwrap()
+            .line_width(),
+        w0
+    );
+    tree.borrow_mut()
+        .item_mut::<rsplot::Scatter2D>(id)
+        .unwrap()
+        .set_visualization(rsplot::Scatter2DVisualization::Lines);
+    h.run();
+    let slider = h.get_by_role_and_label(Role::Slider, "Line width");
+    slider.focus();
+    h.run();
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::Scatter2D>(id)
+            .unwrap()
+            .line_width(),
+        w0 + 1.0
+    );
+}
+
+/// silx `InterpolationRow`: image and cut-plane nodes get an "Interpolation"
+/// combo.
+#[test]
+fn image_node_interpolation_combo_sets_the_mode() {
+    use rsplot::ImageInterpolation;
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(rsplot::ImageData3D::new());
+    let cut = t.add_to_root(CutPlane::new());
+    let (tree, mut h) = harness(t);
+    h.run();
+    let combos = h.get_all_by_role_and_label(Role::ComboBox, "Interpolation");
+    assert_eq!(combos.count(), 2);
+    h.get_all_by_role_and_label(Role::ComboBox, "Interpolation")
+        .next()
+        .unwrap()
+        .click();
+    h.run();
+    h.get_by_label("linear").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::ImageData3D>(id)
+            .unwrap()
+            .interpolation(),
+        ImageInterpolation::Linear
+    );
+    assert_eq!(
+        tree.borrow().item::<CutPlane>(cut).unwrap().interpolation(),
+        ImageInterpolation::Nearest
+    );
+}

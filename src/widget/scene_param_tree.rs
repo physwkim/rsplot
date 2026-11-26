@@ -14,9 +14,10 @@ use egui::{Color32, ComboBox, DragValue, Ui};
 use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
-use crate::render::gpu_scene3d::PointMarker;
+use crate::render::gpu_scene3d::{ImageInterpolation, PointMarker};
 use crate::render::scene3d_items::{
-    ClipPlane, ComplexCutPlane, ComplexIsosurface, CutPlane, Isosurface, ScalarField3D,
+    ClipPlane, ComplexCutPlane, ComplexIsosurface, CutPlane, ImageData3D, ImageRgba3D, Isosurface,
+    ScalarField3D, Scatter2D, Scatter2DVisualization,
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 
@@ -200,6 +201,8 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             }
             add_isosurface_row(ui, tree, id);
             cut_plane_rows(ui, tree, id);
+            interpolation_row(ui, tree, id);
+            scatter2d_rows(ui, tree, id);
             complex_isosurface_rows(ui, tree, id);
             for child in tree.children(id) {
                 node_ui(ui, tree, child);
@@ -481,6 +484,113 @@ fn cut_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         if normal != normal_before {
             cut.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
         }
+    }
+}
+
+/// silx `InterpolationRow`: the sampling mode of the `InterpolationMixIn`
+/// items (images and cut planes).
+fn interpolation_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let current = if let Some(i) = tree.item::<ImageData3D>(id) {
+        i.interpolation()
+    } else if let Some(i) = tree.item::<ImageRgba3D>(id) {
+        i.interpolation()
+    } else if let Some(i) = tree.item::<CutPlane>(id) {
+        i.interpolation()
+    } else if let Some(i) = tree.item::<ComplexCutPlane>(id) {
+        i.cut_plane().interpolation()
+    } else {
+        return;
+    };
+    let mut picked = current;
+    ComboBox::from_label("Interpolation")
+        .selected_text(match current {
+            ImageInterpolation::Nearest => "nearest",
+            ImageInterpolation::Linear => "linear",
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut picked, ImageInterpolation::Nearest, "nearest");
+            ui.selectable_value(&mut picked, ImageInterpolation::Linear, "linear");
+        });
+    if picked == current {
+        return;
+    }
+    if let Some(i) = tree.item_mut::<ImageData3D>(id) {
+        i.set_interpolation(picked);
+    } else if let Some(i) = tree.item_mut::<ImageRgba3D>(id) {
+        i.set_interpolation(picked);
+    } else if let Some(i) = tree.item_mut::<CutPlane>(id) {
+        i.set_interpolation(picked);
+    } else if let Some(i) = tree.item_mut::<ComplexCutPlane>(id) {
+        i.cut_plane_mut().set_interpolation(picked);
+    }
+}
+
+/// silx `initScatter2DNode`: Mode, Height map, Symbol, Symbol size and Line
+/// width; the last three follow `isPropertyEnabled` for the current mode.
+fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(sc) = tree.item::<Scatter2D>(id) else {
+        return;
+    };
+    let mode = sc.visualization();
+    let (mut new_mode, mut height) = (mode, sc.is_height_map());
+    let (mut marker, mut size, mut width) = (sc.marker(), sc.size(), sc.line_width());
+    let before = (new_mode, height, marker, size, width);
+    ComboBox::from_label("Mode")
+        .selected_text(match mode {
+            Scatter2DVisualization::Points => "points",
+            Scatter2DVisualization::Lines => "lines",
+            Scatter2DVisualization::Solid => "solid",
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Points, "points");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Lines, "lines");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Solid, "solid");
+        });
+    ui.checkbox(&mut height, "Height map");
+    let points = mode == Scatter2DVisualization::Points;
+    ui.add_enabled_ui(points, |ui| {
+        let shown = MARKER_NAMES
+            .iter()
+            .find(|(m, _)| *m == marker)
+            .map_or("", |(_, n)| n);
+        ComboBox::from_label("Symbol")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for (m, n) in MARKER_NAMES {
+                    ui.selectable_value(&mut marker, m, n);
+                }
+            });
+        ui.add(
+            egui::Slider::new(&mut size, 1.0..=MAX_MARKER_SIZE as f32)
+                .step_by(1.0)
+                .text("Symbol size"),
+        );
+    });
+    ui.add_enabled_ui(mode == Scatter2DVisualization::Lines, |ui| {
+        ui.add(
+            egui::Slider::new(&mut width, 1.0..=MAX_LINE_WIDTH as f32)
+                .step_by(1.0)
+                .text("Line width"),
+        );
+    });
+    if (new_mode, height, marker, size, width) == before {
+        return;
+    }
+    let sc = tree.item_mut::<Scatter2D>(id).expect("scatter2d");
+    if new_mode != before.0 {
+        sc.set_visualization(new_mode);
+    }
+    if height != before.1 {
+        sc.set_height_map(height);
+    }
+    if marker != before.2 {
+        sc.set_marker(marker);
+    }
+    if size != before.3 {
+        sc.set_size(size);
+    }
+    if width != before.4 {
+        sc.set_line_width(width);
     }
 }
 

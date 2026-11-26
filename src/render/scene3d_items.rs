@@ -1971,6 +1971,11 @@ impl ImageRgba3D {
         self
     }
 
+    /// The texture filtering (silx `getInterpolation`).
+    pub fn interpolation(&self) -> ImageInterpolation {
+        self.interpolation
+    }
+
     /// Set the texture filtering.
     pub fn set_interpolation(&mut self, interpolation: ImageInterpolation) {
         self.interpolation = interpolation;
