@@ -118,3 +118,35 @@ fn setting_an_interactive_mode_emits_interactive_mode_changed() {
         ]
     );
 }
+
+#[test]
+fn setting_the_grid_emits_graph_grid_changed_every_time() {
+    use rsplot::GraphGrid;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.drain_events();
+    plot.set_graph_grid(true);
+    plot.set_graph_grid_mode(GraphGrid::MajorAndMinor);
+    plot.set_graph_grid_mode(GraphGrid::MajorAndMinor);
+    plot.set_graph_grid(false);
+    plot.set_graph_minor_grid(true);
+    let modes: Vec<_> = plot
+        .drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            PlotEvent::GraphGridChanged { mode } => Some(mode),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            GraphGrid::Major,
+            GraphGrid::MajorAndMinor,
+            GraphGrid::MajorAndMinor,
+            GraphGrid::None,
+            GraphGrid::MajorAndMinor
+        ]
+    );
+}

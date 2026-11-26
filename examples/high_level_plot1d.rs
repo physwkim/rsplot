@@ -206,6 +206,7 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::InteractiveModeChanged { mode, select_draw } => {
             format!("interactive mode {mode:?} select-draw {select_draw:?}")
         }
+        PlotEvent::GraphGridChanged { mode } => format!("grid {mode:?}"),
         PlotEvent::MarkerMoved { handle } => format!("marker moved #{handle}"),
         PlotEvent::MarkerDragStarted { handle } => format!("marker drag start #{handle}"),
         PlotEvent::MarkerDragFinished { handle } => format!("marker drag finish #{handle}"),

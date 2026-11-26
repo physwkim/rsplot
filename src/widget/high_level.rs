@@ -490,6 +490,10 @@ pub enum PlotEvent {
         mode: PlotInteractionMode,
         select_draw: Option<DrawMode>,
     },
+    /// The grid was set via [`PlotWidget::set_graph_grid`] or
+    /// [`PlotWidget::set_graph_grid_mode`] (silx `sigSetGraphGrid`, emitted on
+    /// every `setGraphGrid`, changed or not).
+    GraphGridChanged { mode: GraphGrid },
     /// A draggable marker was moved, either by an on-screen drag or by
     /// [`PlotWidget::set_marker_position`] (silx `markerMoving` /
     /// `markerMoved`). `handle` identifies the moved marker; read its new
@@ -8060,11 +8064,11 @@ impl PlotWidget {
     }
 
     pub fn set_graph_grid(&mut self, on: bool) {
-        self.backend.plot_mut().grid = if on {
+        self.set_graph_grid_mode(if on {
             GraphGrid::Major
         } else {
             GraphGrid::None
-        };
+        });
     }
 
     pub fn graph_grid(&self) -> bool {
@@ -8073,6 +8077,7 @@ impl PlotWidget {
 
     pub fn set_graph_grid_mode(&mut self, mode: GraphGrid) {
         self.backend.plot_mut().grid = mode;
+        self.events.push(PlotEvent::GraphGridChanged { mode });
     }
 
     pub fn graph_grid_mode(&self) -> GraphGrid {
@@ -8125,13 +8130,13 @@ impl PlotWidget {
     }
 
     pub fn set_graph_minor_grid(&mut self, on: bool) {
-        self.backend.plot_mut().grid = if on {
+        self.set_graph_grid_mode(if on {
             GraphGrid::MajorAndMinor
         } else if self.graph_grid() {
             GraphGrid::Major
         } else {
             GraphGrid::None
-        };
+        });
     }
 
     pub fn graph_minor_grid(&self) -> bool {
