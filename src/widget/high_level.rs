@@ -413,6 +413,7 @@ pub enum ItemChangedType {
     ComplexMode,
     BackgroundColor,
     Name,
+    Selectable,
 }
 
 /// High-level events queued by [`PlotWidget`] for application code to drain.
@@ -3860,6 +3861,10 @@ impl PlotWidget {
             // mirroring silx's `sigRoiAdded` → `sigInteractiveRoiFinalized` order.
             self.events.push(PlotEvent::RoiAdded { index });
             self.events.push(PlotEvent::RoiCreated { index });
+            // silx `createRoi`: a selectable new ROI becomes current.
+            if self.backend.plot().rois[index].selectable {
+                self.set_current_roi(Some(index));
+            }
         }
         // A finished draw past the maximum displaces the oldest ROIs (silx
         // `__added` "redo last one"); `roi_redo_removals` is newest first, so the
@@ -9647,6 +9652,42 @@ impl PlotWidget {
         self.update_roi(index, ItemChangedType::Fill, |r| {
             std::mem::replace(&mut r.fill, fill) != fill
         });
+    }
+
+    /// Whether a click on the ROI at `index` makes it current (silx
+    /// `isSelectable`); `false` for an out-of-range index.
+    pub fn roi_selectable(&self, index: usize) -> bool {
+        self.backend
+            .plot()
+            .rois
+            .get(index)
+            .is_some_and(|r| r.selectable)
+    }
+
+    /// Set whether a click or grab on the ROI at `index` makes it current (silx
+    /// `setSelectable`, default off). Emits [`PlotEvent::RoiItemChanged`] on a
+    /// change; an out-of-range index is ignored.
+    pub fn set_roi_selectable(&mut self, index: usize, selectable: bool) {
+        self.update_roi(index, ItemChangedType::Selectable, |r| {
+            std::mem::replace(&mut r.selectable, selectable) != selectable
+        });
+    }
+
+    /// The ROI selected in place of the one at `index` (silx `getFocusProxy`).
+    pub fn roi_focus_proxy(&self, index: usize) -> Option<usize> {
+        self.backend
+            .plot()
+            .rois
+            .get(index)
+            .and_then(ManagedRoi::focus_proxy)
+    }
+
+    /// Select `proxy` whenever the ROI at `index` is made current (silx
+    /// `setFocusProxy`); `None` removes the proxy. Returns `false`, changing
+    /// nothing, for an out-of-range index or proxy or a proxy that would form
+    /// a cycle.
+    pub fn set_roi_focus_proxy(&mut self, index: usize, proxy: Option<usize>) -> bool {
+        self.backend.plot_mut().set_roi_focus_proxy(index, proxy)
     }
 
     /// Show or hide the ROI at `index` (silx

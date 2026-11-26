@@ -2009,7 +2009,19 @@ fn apply_interaction(
         }
         _ => None,
     };
-    let mut roi_make_current = None;
+    // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
+    // current; a click that hits no ROI changes nothing.
+    let mut roi_make_current = (mode_grabs_roi_edge(mode) && !marker_dragging)
+        .then(|| {
+            roi_editing_started.or_else(|| {
+                gesture
+                    .clicked_by(Btn::Left)
+                    .and_then(|p| interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX))
+                    .map(|(i, _)| i)
+            })
+        })
+        .flatten()
+        .filter(|&i| plot.rois[i].selectable);
     let mut roi_set_interaction_mode = None;
     let roi_menu_id = response.id.with("roi_context_target");
     if response.secondary_clicked()
