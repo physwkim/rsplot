@@ -17,7 +17,8 @@ fn fnv(g: &Scene3dGeometry) -> u64 {
     // solid dash are not content.
     let text = format!("{g:?}")
         .replace(" wide_lines: [],", "")
-        .replace(", dash: [0.0, 0.0], dash_t0: 0.0", "");
+        .replace(", dash: [0.0, 0.0], dash_t0: 0.0", "")
+        .replace(" labels: [],", "");
     for b in text.bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
     }

@@ -21,7 +21,7 @@
 //! [`SceneWidget::tree`] is merged in beneath the chrome (every channel,
 //! via [`Scene3dGeometry::extend_from`]).
 
-use egui::{Align2, Color32, FontId, PointerButton, Pos2, Response, Sense, Ui};
+use egui::{Color32, PointerButton, Pos2, Response, Sense, Ui};
 use egui_wgpu::RenderState;
 
 use crate::core::scene3d::axes::labelled_axes_chrome;
@@ -48,9 +48,6 @@ const DEFAULT_BACKGROUND: Color32 = Color32::from_gray(51);
 /// Default text colour (axis/tick labels): white, as silx `SceneWidget`
 /// (`SceneWidget.py:373` `_textColor = 1., 1., 1., 1.`).
 const DEFAULT_TEXT_COLOR: Color32 = Color32::WHITE;
-/// Font size of the axes labels: silx `LabelledAxes` uses `Font(size=10)`
-/// (`scene/axes.py:48`).
-const AXES_FONT_SIZE: f32 = 10.0;
 /// XOR salt deriving the orientation indicator's companion [`Scene3dId`] from
 /// the widget's id (per-scene uniform buffers force the overview's slaved
 /// camera into a scene of its own). Collides with a user scene only if two
@@ -406,6 +403,7 @@ impl SceneWidget {
                 *slot = label.to_string();
             }
         }
+        self.upload(&self.render_state);
     }
 
     /// The current axis labels `(x, y, z)` (silx `getAxesLabels`).
@@ -883,6 +881,7 @@ impl SceneWidget {
         if self.box_visible {
             geometry.add_bounding_box_with_axes(self.bounds, self.box_color);
             self.add_tick_lines(&mut geometry);
+            self.add_axes_labels(&mut geometry);
         }
         // Append every data-item channel beneath the chrome (points, meshes,
         // images, and textured meshes too — not only lines/triangles), so the
@@ -923,14 +922,10 @@ impl SceneWidget {
         }
     }
 
-    /// Draw the LabelledAxes text — axis names and tick values — as egui
-    /// overlay text at the projected anchors: the port of silx's GL-rendered
-    /// `Text2D` billboards (`scene/axes.py:57-67` names, `:216-245` tick
-    /// values; align/valign center, `Font(size=10)`, foreground = tickColor).
-    /// Because the labels are egui text rather than scene geometry, they
-    /// appear in [`SceneWidget::show`] but not in [`SceneWidget::snapshot`]
-    /// (documented deviation).
-    fn draw_axes_labels(&self, ui: &Ui, rect: egui::Rect) {
+    /// The LabelledAxes text — axis names and tick values — as depth-tested
+    /// `Text2D` billboards in the foreground colour (silx `scene/axes.py:57-67`
+    /// names, `:216-245` tick values; align/valign center, `Font(size=10)`).
+    fn add_axes_labels(&self, geometry: &mut Scene3dGeometry) {
         let chrome = labelled_axes_chrome(
             self.bounds,
             [
@@ -939,32 +934,7 @@ impl SceneWidget {
                 self.axes_labels[2].as_str(),
             ],
         );
-        let mvp = self.camera.matrix();
-        let painter = ui.painter_at(rect);
-        let font = FontId::proportional(AXES_FONT_SIZE);
-        for label in chrome.axis_labels.iter().chain(&chrome.tick_labels) {
-            let ndc = mvp.transform_point(label.position, true);
-            // Skip labels outside the frustum (clipped or behind the camera).
-            if !(ndc.x.is_finite()
-                && ndc.y.is_finite()
-                && ndc.x.abs() <= 1.2
-                && ndc.y.abs() <= 1.2
-                && (-1.0..=1.0).contains(&ndc.z))
-            {
-                continue;
-            }
-            let pos = Pos2::new(
-                rect.min.x + (ndc.x + 1.0) * 0.5 * rect.width(),
-                rect.min.y + (1.0 - ndc.y) * 0.5 * rect.height(),
-            );
-            painter.text(
-                pos,
-                Align2::CENTER_CENTER,
-                &label.text,
-                font.clone(),
-                self.text_color,
-            );
-        }
+        geometry.add_axes_text(&chrome, self.text_color);
     }
 
     /// The left click on the scene during the last [`Self::show`], as
@@ -1146,9 +1116,6 @@ impl SceneWidget {
             self.shading(),
             self.orientation_indicator.then(|| self.overview_id()),
         );
-        if self.box_visible {
-            self.draw_axes_labels(ui, rect);
-        }
         response
     }
 

@@ -361,7 +361,7 @@ impl SceneTree {
     /// group's own frame, drawn in the foreground colour (silx
     /// `LabelledAxes`).
     fn axes_geometry(&self, id: ItemId) -> Option<Scene3dGeometry> {
-        self.nodes.get(&id)?.axes.as_ref()?;
+        let names = self.nodes.get(&id)?.axes.as_ref()?.clone();
         let bounds = self.raw_group_bounds(id)?;
         let mut g = Scene3dGeometry::new();
         g.add_bounding_box_with_axes(bounds, self.foreground);
@@ -371,9 +371,11 @@ impl SceneTree {
             self.foreground.b(),
             (self.foreground.a() as f32 * 0.6).round() as u8,
         );
-        for &(a, b) in &labelled_axes_chrome(bounds, ["", "", ""]).tick_segments {
+        let chrome = labelled_axes_chrome(bounds, [&names[0], &names[1], &names[2]]);
+        for &(a, b) in &chrome.tick_segments {
             g.add_dashed_line(a.to_array(), b.to_array(), tick, 1.0, 5.0, 10.0);
         }
+        g.add_axes_text(&chrome, self.foreground);
         Some(g)
     }
 
