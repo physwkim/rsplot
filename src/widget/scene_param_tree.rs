@@ -384,10 +384,16 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         ui.add(DragValue::new(&mut level).speed(0.01));
         ui.color_edit_button_srgba(&mut color);
     });
+    // Each property is written on its own, as silx's rows do: `set_level`
+    // drops an auto-level function, which a colour edit must not.
     if (level, color) != before {
         let iso = tree.item_mut::<Isosurface>(id).expect("iso-surface");
-        iso.set_level(level);
-        iso.set_color(color);
+        if level != before.0 {
+            iso.set_level(level);
+        }
+        if color != before.1 {
+            iso.set_color(color);
+        }
     }
 }
 

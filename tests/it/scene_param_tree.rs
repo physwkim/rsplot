@@ -147,3 +147,30 @@ fn a_scalar_field_shows_its_cut_plane_and_isosurfaces_as_child_nodes() {
     assert_eq!(tree.parent(iso), Some(id));
     assert!(tree.is_visible(iso), "an iso-surface is shown by default");
 }
+
+/// silx `IsosurfaceRow` writes only the edited property: `setColor` leaves the
+/// level (and an auto-level function) alone.
+#[test]
+fn editing_an_isosurface_colour_keeps_its_auto_level() {
+    use rsplot::egui::Key;
+    let mut t = SceneTree::new();
+    let field = ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
+    let id = t.add_to_root(field);
+    let mut iso = Isosurface::new(3.0, rsplot::egui::Color32::RED);
+    iso.set_auto_level(|d| d[0]);
+    let iso = t.add(id, iso).unwrap();
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role(Role::ColorWell).click();
+    h.run();
+    let spins: Vec<_> = h.query_all(By::new().role(Role::SpinButton)).collect();
+    let red = &spins[spins.len() - 4];
+    red.focus();
+    h.run();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    let tree = tree.borrow();
+    let iso = tree.item::<Isosurface>(iso).unwrap();
+    assert_eq!(iso.color().r(), 254, "the colour edit did not land");
+    assert!(iso.is_auto_level(), "a colour edit dropped the auto-level");
+}
