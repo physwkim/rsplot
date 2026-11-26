@@ -17,8 +17,8 @@
 //! [`Disabled`](SceneInteractiveMode::Disabled) which takes no pointer
 //! interaction. The right button is unbound, as in silx's string modes.
 //! The scene chrome (bounding box + RGB axes) is generated from the bounds via
-//! [`Scene3dGeometry::add_bounding_box_with_axes`]; data-item geometry set with
-//! [`SceneWidget::set_geometry`] is merged in beneath the chrome (every channel,
+//! [`Scene3dGeometry::add_bounding_box_with_axes`]; the geometry of the items in
+//! [`SceneWidget::tree`] is merged in beneath the chrome (every channel,
 //! via [`Scene3dGeometry::extend_from`]).
 
 use egui::{Align2, Color32, FontId, PointerButton, Pos2, Response, Sense, Ui};
@@ -180,7 +180,7 @@ pub struct SceneWidget {
     /// on by default, as silx (`Plot3DWidget.py:165`).
     orientation_indicator: bool,
     /// Data-item geometry (excludes the box/axes chrome, which is regenerated
-    /// from `bounds` on every upload). Empty until [`SceneWidget::set_geometry`].
+    /// from `bounds` on every upload). Rebuilt from `tree`.
     content: Scene3dGeometry,
     /// The item tree (silx `SceneWidget.getSceneGroup`). `content` is rebuilt
     /// from it whenever its revision moves past `synced_revision`.
@@ -424,12 +424,6 @@ impl SceneWidget {
         self.upload(render_state);
     }
 
-    /// Replace the data-item geometry (the box/axes chrome is kept) and re-upload.
-    pub fn set_geometry(&mut self, render_state: &RenderState, geometry: Scene3dGeometry) {
-        self.content = geometry;
-        self.upload(render_state);
-    }
-
     /// The data-item geometry handed to the GPU (without the box/axes chrome).
     /// Call [`Self::sync_tree`] first to include pending tree changes.
     pub fn content(&self) -> &Scene3dGeometry {
@@ -453,8 +447,7 @@ impl SceneWidget {
     }
 
     /// Rebuild `content` from the tree and re-upload if the tree changed since
-    /// the last sync. An untouched empty tree never overwrites geometry set
-    /// with [`Self::set_geometry`].
+    /// the last sync.
     pub fn sync_tree(&mut self) {
         if self.tree.revision() == self.synced_revision {
             return;
