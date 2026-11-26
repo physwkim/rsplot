@@ -129,10 +129,7 @@ fn a_curve_is_saved_as_nxdata_with_its_errors() {
     p.set_graph_title("T");
     let mut c = CurveSpec::new(&X, &Y, Color32::RED);
     c.y_error = Some(ErrorBars::Symmetric(0.5));
-    c.x_error = Some(ErrorBars::Asymmetric {
-        lower: vec![0.1, 0.2, 0.3],
-        upper: vec![0.4, 0.5, 0.6],
-    });
+    c.x_error = Some(ErrorBars::PerPoint(vec![0.1, 0.2, 0.3]));
     p.add_curve_spec(c);
     let dir = std::env::temp_dir().join(format!("rsplot-nxc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -166,9 +163,26 @@ fn a_curve_is_saved_as_nxdata_with_its_errors() {
         [0.5; 3]
     );
     let xe = f.dataset("entry/data0/x_errors").unwrap();
-    assert_eq!(xe.shape(), vec![2, 3]);
-    assert_eq!(
-        xe.read_raw::<f64>().unwrap(),
-        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
-    );
+    assert_eq!(xe.shape(), vec![3]);
+    assert_eq!(xe.read_raw::<f64>().unwrap(), [0.1, 0.2, 0.3]);
+}
+
+#[test]
+fn a_second_nxdata_save_appends_a_group_and_keeps_the_first() {
+    use rust_hdf5::H5File;
+    let p = plot(true, false);
+    let dir = std::env::temp_dir().join(format!("rsplot-nx2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("c.h5");
+    let _ = std::fs::remove_file(&path);
+    assert!(p.save_to_path(&path, (64, 64)).unwrap());
+    assert!(p.save_to_path(&path, (64, 64)).unwrap());
+    let f = H5File::open(&path).unwrap();
+    let entry = f.root_group().group("entry").unwrap();
+    assert_eq!(entry.attr_string("default").unwrap(), "data0");
+    for g in ["data0", "data1"] {
+        let g = entry.group(g).unwrap();
+        assert_eq!(g.attr_string("NX_class").unwrap(), "NXdata");
+        assert_eq!(g.attr_string("signal").unwrap(), "y");
+    }
 }

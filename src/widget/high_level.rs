@@ -9233,7 +9233,7 @@ impl PlotWidget {
     /// `IMAGE_FILTER_NXDATA` writes it (actions/io.py:485-501): signal
     /// `image`, axes `y` then `x` built from the image origin and scale.
     fn save_image_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
-        use crate::render::nxdata::{NxArray, NxAxis, NxData, NxSignal, save_nxdata};
+        use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
 
         let Some(handle) = self.active_image().or_else(|| {
             self.item_records
@@ -9246,14 +9246,14 @@ impl PlotWidget {
         let rgba = self.item_record(handle).and_then(|r| r.rgba.as_ref());
         let scalar: Vec<f32>;
         let bytes: Vec<u8>;
-        let (rgba_shape, scalar_shape);
+        let shape: Vec<usize>;
         let (signal, width, height, origin, scale, interpretation);
         if let Some(rgba) = rgba {
             bytes = rgba.data.iter().flatten().copied().collect();
             (width, height) = (rgba.width as usize, rgba.height as usize);
             (origin, scale) = (rgba.attrs.origin, rgba.attrs.scale);
-            rgba_shape = [height, width, 4];
-            signal = NxSignal::U8(&bytes, &rgba_shape);
+            shape = vec![height, width, 4];
+            signal = NxArray::U8(&bytes);
             interpretation = "rgba-image";
         } else if let Some(RetainedItemData::Image {
             data,
@@ -9266,15 +9266,14 @@ impl PlotWidget {
         {
             scalar = data.iter().map(|&v| v as f32).collect();
             (width, height, origin, scale) = (*w, *h, *o, *sc);
-            scalar_shape = [height, width];
-            signal = NxSignal::F32(&scalar, &scalar_shape);
+            shape = vec![height, width];
+            signal = NxArray::F32(&scalar);
             interpretation = "image";
         } else {
             return Ok(false);
         }
         let xs: Vec<f64> = (0..width).map(|i| origin.0 + scale.0 * i as f64).collect();
         let ys: Vec<f64> = (0..height).map(|i| origin.1 + scale.1 * i as f64).collect();
-        let (yshape, xshape) = ([height], [width]);
         let plot = self.backend.plot();
         let record = self.item_record(handle);
         let xlabel = record
@@ -9285,31 +9284,27 @@ impl PlotWidget {
             .and_then(|r| r.y_label.clone())
             .or_else(|| plot.displayed_y_label())
             .unwrap_or_default();
+        let axes = [
+            NxAxis {
+                name: "y",
+                data: &ys,
+                long_name: Some(&ylabel),
+                errors: None,
+            },
+            NxAxis {
+                name: "x",
+                data: &xs,
+                long_name: Some(&xlabel),
+                errors: None,
+            },
+        ];
         let data = NxData {
-            signal,
             signal_name: "image",
+            signal,
+            shape: &shape,
             signal_long_name: None,
             signal_errors: None,
-            axes: vec![
-                NxAxis {
-                    name: "y",
-                    values: NxArray {
-                        data: &ys,
-                        shape: &yshape,
-                    },
-                    long_name: Some(&ylabel),
-                    errors: None,
-                },
-                NxAxis {
-                    name: "x",
-                    values: NxArray {
-                        data: &xs,
-                        shape: &xshape,
-                    },
-                    long_name: Some(&xlabel),
-                    errors: None,
-                },
-            ],
+            axes: &axes,
             title: self.graph_title(),
             interpretation: Some(interpretation),
         };
@@ -9332,7 +9327,7 @@ impl PlotWidget {
     /// axis `x`, the Y errors as `errors` and the X errors as `x_errors`.
     fn save_curve_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
         use crate::core::items::ErrorBars;
-        use crate::render::nxdata::{NxArray, NxAxis, NxData, NxSignal, save_nxdata};
+        use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
 
         let Some(handle) = self.curve_to_save() else {
             return Ok(false);
@@ -9350,35 +9345,31 @@ impl PlotWidget {
             .and_then(|r| r.y_label.clone())
             .or_else(|| plot.displayed_y_label())
             .unwrap_or_default();
-        // A per-point error is written as (N,) and an asymmetric one as (2, N)
-        // with the lower row first. silx writes a scalar error as a scalar,
-        // which its own NXdata parser rejects (errors must match the signal's
-        // shape), so it is broadcast to (N,) here.
-        let flat = |e: &ErrorBars| -> (Vec<f64>, Vec<usize>) {
+        // `save_nxdata` takes 1-D errors: a scalar error is broadcast to (N,)
+        // (silx writes the scalar, which its own NXdata parser rejects).
+        let errors = |e: &ErrorBars| -> Option<Vec<f64>> {
             match e {
-                ErrorBars::Symmetric(v) => (vec![*v; y.len()], vec![y.len()]),
-                ErrorBars::PerPoint(v) => (v.clone(), vec![v.len()]),
-                ErrorBars::Asymmetric { lower, upper } => (
-                    lower.iter().chain(upper).copied().collect(),
-                    vec![2, lower.len()],
-                ),
+                ErrorBars::Symmetric(v) => Some(vec![*v; y.len()]),
+                ErrorBars::PerPoint(v) => Some(v.clone()),
+                ErrorBars::Asymmetric { .. } => None,
             }
         };
         let curve_data = record.and_then(|r| r.curve_data.as_ref());
-        let yerr = curve_data.and_then(|c| c.y_error.as_ref()).map(flat);
-        let xerr = curve_data.and_then(|c| c.x_error.as_ref()).map(flat);
-        let n = [y.len()];
+        let yerr = curve_data.and_then(|c| c.y_error.as_ref()).and_then(errors);
+        let xerr = curve_data.and_then(|c| c.x_error.as_ref()).and_then(errors);
+        let axes = [NxAxis {
+            name: "x",
+            data: x,
+            long_name: Some(&xlabel),
+            errors: xerr.as_deref(),
+        }];
         let data = NxData {
-            signal: NxSignal::F64(y, &n),
             signal_name: "y",
+            signal: NxArray::F64(y),
+            shape: &[y.len()],
             signal_long_name: Some(&ylabel),
-            signal_errors: yerr.as_ref().map(|(d, s)| NxArray { data: d, shape: s }),
-            axes: vec![NxAxis {
-                name: "x",
-                values: NxArray { data: x, shape: &n },
-                long_name: Some(&xlabel),
-                errors: xerr.as_ref().map(|(d, s)| NxArray { data: d, shape: s }),
-            }],
+            signal_errors: yerr.as_deref(),
+            axes: &axes,
             title: self.graph_title(),
             interpretation: None,
         };
