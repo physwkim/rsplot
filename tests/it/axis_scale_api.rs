@@ -1,6 +1,6 @@
 //! `set_x_scale` / `set_y_scale` carry the full `Scale` (silx `Axis.setScale`)
 //! through the widget and the backend, and the legacy log toggles stay wrappers.
-//! Needs a GPU (real or software); mirrors `tests/log_aspect_toggle.rs`.
+//! Needs a GPU (real or software); mirrors `tests/it/log_aspect_toggle.rs`.
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::Plot1D;
