@@ -16,7 +16,7 @@ use egui::Color32;
 
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskEvent, MaskHistory, MaskTool, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
+    MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
     pencil_preview_circle, pencil_steps,
 };
 use crate::widget::plot_widget::{
@@ -170,6 +170,7 @@ pub struct ScatterMaskWidget {
     status: Option<String>,
     /// Pending `sigMaskChanged` / `sigMaskSaved` / `sigMaskLoaded`.
     events: Vec<MaskEvent>,
+    multiple_masks: MultipleMasks,
 }
 
 /// `numpy.savetxt`'s default `%.18e` for a mask value (exponent signed and at
@@ -215,6 +216,7 @@ impl ScatterMaskWidget {
             stroke_do_mask: None,
             status: None,
             events: Vec::new(),
+            multiple_masks: MultipleMasks::Exclusive,
         }
     }
 
@@ -232,6 +234,17 @@ impl ScatterMaskWidget {
     /// Set that directory (silx `setMaskFileDirectory`).
     pub fn set_mask_file_directory(&mut self, dir: Option<std::path::PathBuf>) {
         self.mask_file_dir = dir;
+    }
+
+    /// The current multiple-mask mode (silx `multipleMasks`).
+    pub fn multiple_masks(&self) -> MultipleMasks {
+        self.multiple_masks
+    }
+
+    /// Set the multiple-mask mode (silx `setMultipleMasks`): `Single` hides
+    /// the level slider and Clear All, `Exclusive` shows them.
+    pub fn set_multiple_masks(&mut self, mode: MultipleMasks) {
+        self.multiple_masks = mode;
     }
 
     /// Number of points covered by the mask.
@@ -596,7 +609,9 @@ impl ScatterMaskWidget {
                 ui.selectable_value(&mut self.mask_state, false, "Unmask")
                     .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
                 ui.end_row();
-                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+                if self.multiple_masks == MultipleMasks::Exclusive {
+                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+                }
                 let mut c = self.current_mask_color();
                 if ui
                     .color_edit_button_srgba(&mut c)
@@ -649,7 +664,9 @@ impl ScatterMaskWidget {
                     self.clear();
                     self.commit();
                 }
-                if ui.button("Clear All").clicked() {
+                if self.multiple_masks == MultipleMasks::Exclusive
+                    && ui.button("Clear All").clicked()
+                {
                     self.clear_all();
                     self.commit();
                 }
@@ -1653,11 +1670,14 @@ mod tests {
     }
 
     #[test]
-    fn mask_file_directory_round_trips() {
+    fn mask_file_directory_and_multiple_masks_round_trip() {
         let mut m = ScatterMaskWidget::new(0);
         assert_eq!(m.mask_file_directory(), None);
         m.set_mask_file_directory(Some("/data".into()));
         assert_eq!(m.mask_file_directory(), Some(std::path::Path::new("/data")));
+        assert_eq!(m.multiple_masks(), MultipleMasks::Exclusive);
+        m.set_multiple_masks(MultipleMasks::Single);
+        assert_eq!(m.multiple_masks(), MultipleMasks::Single);
     }
 
     #[test]
