@@ -28,7 +28,9 @@ use crate::widget::actions::io::rgba_to_clipboard_image;
 use crate::widget::print_dialog::{PrintDialog, PrintDialogAction};
 use crate::widget::scalar_field_properties::ScalarFieldProperties;
 use crate::widget::scalar_field_view::ScalarFieldView;
-use crate::widget::scene_param_tree::scene_param_tree;
+use crate::widget::scene_param_tree::{
+    GroupPropertiesState, scene_group_properties, scene_param_tree,
+};
 use crate::widget::scene_position_info::ScenePositionInfo;
 use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
 use crate::widget::scene_widget::{interactive_mode_buttons, viewpoint_menu};
@@ -44,6 +46,8 @@ const PROPERTIES_WIDTH: f32 = 200.0;
 pub struct SceneWindow {
     view: ScalarFieldView,
     properties: ScalarFieldProperties,
+    /// Values the group properties panel applies (silx `GroupPropertiesWidget`).
+    group_properties: GroupPropertiesState,
     /// Whether the properties side panel is shown (silx tabs the GroupProperties
     /// dock; here it is a toggle).
     show_properties: bool,
@@ -119,6 +123,7 @@ impl SceneWindow {
         Self {
             view: ScalarFieldView::new(render_state, id),
             properties: ScalarFieldProperties::new(),
+            group_properties: GroupPropertiesState::default(),
             show_properties: true,
             position_info: ScenePositionInfo::new(),
             rotating: false,
@@ -428,6 +433,13 @@ impl SceneWindow {
                 .show(ui, |ui| {
                     self.properties.ui(ui, &mut self.view);
                     ui.separator();
+                    egui::CollapsingHeader::new("Group properties")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let tree = self.view.scene_mut().tree_mut();
+                            let root = tree.root();
+                            scene_group_properties(ui, tree, root, &mut self.group_properties);
+                        });
                     egui::CollapsingHeader::new("Object parameters")
                         .default_open(false)
                         .show(ui, |ui| {
