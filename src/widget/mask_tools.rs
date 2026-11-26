@@ -1321,8 +1321,16 @@ impl MaskToolsWidget {
                 height,
             } => {
                 let (cx, cy) = self.to_cell_space(*x, *y);
-                let (row, col, h, w) =
+                let (mut row, mut col, h, w) =
                     rect_params_to_cells(cx, cy, *width / self.scale.0, *height / self.scale.1);
+                // A flipped axis puts the rectangle's min corner on its
+                // highest cell (silx `if sy < 0: row -= height`).
+                if self.scale.1 < 0.0 {
+                    row -= h;
+                }
+                if self.scale.0 < 0.0 {
+                    col -= w;
+                }
                 self.update_rectangle(level, row, col, h, w, do_mask);
             }
             DrawParams::Ellipse { center, semi_axes } => {
@@ -2658,6 +2666,31 @@ mod tests {
             (2..=4).flat_map(|r| (1..=3).map(move |c| (r, c))).collect();
         assert_eq!(cells, want);
         assert_eq!(w.placement(), ((10.0, 20.0), (2.0, 4.0)));
+    }
+
+    #[test]
+    fn rectangle_draw_with_negative_scale_extends_toward_lower_cells() {
+        // silx `_plotDrawEvent` rectangle: height = int(|2 / -2|) = 1,
+        // width = int(|4 / -2|) = 2, row = int((6 - 10) / -2) - height = 1,
+        // col = int((4 - 10) / -2) - width = 1; masks rows 1..=2, cols 1..=3.
+        let mut w = MaskToolsWidget::new(8, 8);
+        w.set_placement((10.0, 10.0), (-2.0, -2.0));
+        w.fill_from_draw(
+            &DrawParams::Rectangle {
+                x: 4.0,
+                y: 6.0,
+                width: 4.0,
+                height: 2.0,
+            },
+            true,
+        );
+        let cells: Vec<(usize, usize)> = (0..64)
+            .filter(|&k| w.mask[k] != 0)
+            .map(|k| (k / 8, k % 8))
+            .collect();
+        let want: Vec<(usize, usize)> =
+            (1..=2).flat_map(|r| (1..=3).map(move |c| (r, c))).collect();
+        assert_eq!(cells, want);
     }
 
     #[test]
