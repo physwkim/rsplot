@@ -31,6 +31,32 @@ use crate::render::scene3d_items::{ScalarField3D, SelectedRegion};
 use crate::render::scene3d_tree::ItemId;
 use crate::widget::scene_widget::{SceneInteractiveMode, ScenePickKind, SceneWidget};
 
+/// The data sliced by the cut plane (silx `_CutPlaneImage`,
+/// `ScalarFieldView.py:711-840`): an un-interpolated slice with the plane
+/// normal towards the point of view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutPlaneImage {
+    /// Whether a slice is defined: data present, plane normal along an axis
+    /// and plane inside the data.
+    pub is_valid: bool,
+    /// Row-major slice, `rows * columns` samples.
+    pub data: Vec<f32>,
+    /// `(rows, columns)` of `data`.
+    pub shape: (usize, usize),
+    /// Array index of the slice along the normal axis.
+    pub index: usize,
+    pub x_label: String,
+    pub y_label: String,
+    pub normal_label: String,
+    /// `(sx, sy)` of the image axes; NaN when a transform matrix is set.
+    pub scale: (f32, f32),
+    /// `(ox, oy)` of the image axes; NaN when a transform matrix is set.
+    pub translation: (f32, f32),
+    /// Position along the normal axis in data coordinates; NaN when a
+    /// transform matrix is set.
+    pub position: f32,
+}
+
 /// The result of picking a [`ScalarFieldView`] at a screen position: the nearest
 /// hit's world-space position and the field value sampled there (`None` when the
 /// hit lies outside the volume box). Port of the data silx
@@ -238,6 +264,81 @@ impl ScalarFieldView {
     /// The selected region, if any (silx `getSelectedRegion`).
     pub fn selected_region(&self) -> Option<SelectedRegion> {
         self.field().selected_region()
+    }
+
+    /// The data slice under the cut plane (silx `CutPlane.getImageData`).
+    pub fn cut_plane_image(&self) -> CutPlaneImage {
+        let mut image = CutPlaneImage {
+            is_valid: false,
+            data: Vec::new(),
+            shape: (0, 0),
+            index: 0,
+            x_label: String::new(),
+            y_label: String::new(),
+            normal_label: String::new(),
+            scale: (f32::NAN, f32::NAN),
+            translation: (f32::NAN, f32::NAN),
+            position: f32::NAN,
+        };
+        let field = self.field();
+        if field.is_empty() {
+            return image;
+        }
+        let (depth, height, width) = field.dimensions();
+        let data = field.data();
+        let plane = field.cut_plane().plane();
+        let (normal, point) = (plane.normal(), plane.point());
+        let along = |axis: Vec3| {
+            let c = normal.cross(axis);
+            c.length() < 0.0017
+        };
+        // (axis of the normal, image x axis, image y axis) as 0=x, 1=y, 2=z.
+        let (n_axis, x_axis, y_axis) = if along(Vec3::new(1.0, 0.0, 0.0)) {
+            (0, 1, 2)
+        } else if along(Vec3::new(0.0, 1.0, 0.0)) {
+            (1, 2, 0)
+        } else if along(Vec3::new(0.0, 0.0, 1.0)) {
+            (2, 0, 1)
+        } else {
+            return image;
+        };
+        let extent = [width, height, depth];
+        let p = point.to_array()[n_axis];
+        if !(0.0..=extent[n_axis] as f32).contains(&p) {
+            return image;
+        }
+        let index = (p as usize).min(extent[n_axis] - 1);
+        let at = |x: usize, y: usize, z: usize| data[(z * height + y) * width + x];
+        let (rows, cols) = (extent[y_axis], extent[x_axis]);
+        let mut slice = Vec::with_capacity(rows * cols);
+        for r in 0..rows {
+            for c in 0..cols {
+                let mut xyz = [0usize; 3];
+                xyz[n_axis] = index;
+                xyz[x_axis] = c;
+                xyz[y_axis] = r;
+                slice.push(at(xyz[0], xyz[1], xyz[2]));
+            }
+        }
+        image.is_valid = true;
+        image.data = slice;
+        image.shape = (rows, cols);
+        image.index = index;
+        // Extra information only without a transform matrix (it would be
+        // meaningless otherwise).
+        if self.transform_matrix() == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+            let (lx, ly, lz) = self.scene.axes_labels();
+            let labels = [lx, ly, lz];
+            image.x_label = labels[x_axis].to_owned();
+            image.y_label = labels[y_axis].to_owned();
+            image.normal_label = labels[n_axis].to_owned();
+            let scale = self.scale().to_array();
+            let translation = self.translation().to_array();
+            image.scale = (scale[x_axis], scale[y_axis]);
+            image.translation = (translation[x_axis], translation[y_axis]);
+            image.position = index as f32 * scale[n_axis] + translation[n_axis];
+        }
+        image
     }
 
     /// Read-only access to the underlying field.
@@ -608,5 +709,59 @@ mod tests {
         assert_eq!(r.data_range, [[3.0, 5.0], [0.0, 5.0], [1.0, 3.0]]);
         assert_eq!(r.scale, Vec3::new(2.0, 1.0, 1.0));
         assert_eq!(r.translation, Vec3::new(1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn cut_plane_image_slices_by_normal_axis_like_silx() {
+        let (rs, mut view) = view_with_ramp(87);
+        view.set_axes_labels(Some("X"), Some("Y"), Some("Z"));
+        view.set_scale(&rs, 2.0, 3.0, 4.0);
+        view.set_translation(&rs, 10.0, 20.0, 30.0);
+        // data[z][y][x] = z*25 + y*5 + x.
+        view.field_mut()
+            .cut_plane_mut()
+            .set_normal(Vec3::new(0.0, 0.0, 1.0));
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(2.5, 2.5, 3.5));
+        let img = view.cut_plane_image();
+        assert!(img.is_valid);
+        assert_eq!((img.index, img.shape), (3, (5, 5)));
+        assert_eq!(img.data[0], 75.0);
+        assert_eq!(img.data[7], 75.0 + 5.0 + 2.0);
+        assert_eq!(
+            (
+                img.x_label.as_str(),
+                img.y_label.as_str(),
+                img.normal_label.as_str()
+            ),
+            ("X", "Y", "Z")
+        );
+        assert_eq!(img.scale, (2.0, 3.0));
+        assert_eq!(img.translation, (10.0, 20.0));
+        assert_eq!(img.position, 3.0 * 4.0 + 30.0);
+
+        // Normal along y: transposed slice, image axes (z, x) = rows x, cols z.
+        view.field_mut()
+            .cut_plane_mut()
+            .set_normal(Vec3::new(0.0, 1.0, 0.0));
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(2.5, 1.5, 2.5));
+        let img = view.cut_plane_image();
+        assert_eq!((img.index, img.shape), (1, (5, 5)));
+        // image[row=x][col=z] = z*25 + 1*5 + x
+        assert_eq!(img.data[2 * 5 + 3], 3.0 * 25.0 + 5.0 + 2.0);
+        assert_eq!(img.x_label, "Z");
+
+        // Plane outside the data, or an oblique normal: invalid.
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(2.5, 9.0, 2.5));
+        assert!(!view.cut_plane_image().is_valid);
+        view.field_mut()
+            .cut_plane_mut()
+            .set_normal(Vec3::new(1.0, 1.0, 0.0));
+        assert!(!view.cut_plane_image().is_valid);
     }
 }
