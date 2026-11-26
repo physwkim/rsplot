@@ -45,6 +45,40 @@ fn clip_reaches_later_groups_and_a_flipped_normal_keeps_the_other_side() {
 }
 
 #[test]
+fn an_inner_clip_plane_replaces_the_outer_one() {
+    // silx allows one clip plane at once: inside the group only z >= 0.1 holds.
+    let mut t = SceneTree::new();
+    t.add_to_root(plane_z(0.5, 1.0));
+    let g = t.add_group(t.root()).unwrap();
+    t.add(g, plane_z(0.1, 1.0)).unwrap();
+    t.add(g, two_points()).unwrap();
+    assert_eq!(drawn_points(&t), vec![0.2, 0.8]);
+}
+
+#[test]
+fn a_group_holding_a_clip_plane_resets_clipping_when_it_ends() {
+    // silx `ClipPlane.postRender` disables the plane, outer one included.
+    let mut t = SceneTree::new();
+    t.add_to_root(plane_z(0.5, 1.0));
+    let g = t.add_group(t.root()).unwrap();
+    t.add(g, plane_z(0.1, 1.0)).unwrap();
+    t.add_to_root(two_points());
+    assert_eq!(drawn_points(&t), vec![0.2, 0.8]);
+}
+
+#[test]
+fn clip_plane_follows_group_transforms() {
+    // The plane lives in its group's frame: translating the group by +1 in z
+    // moves the plane (and the clipped points) with it.
+    let mut t = SceneTree::new();
+    let g = t.add_group(t.root()).unwrap();
+    t.transform_mut(g).unwrap().set_translation(0.0, 0.0, 1.0);
+    t.add(g, plane_z(0.5, 1.0)).unwrap();
+    t.add(g, two_points()).unwrap();
+    assert_eq!(drawn_points(&t), vec![1.8]);
+}
+
+#[test]
 fn hidden_or_undefined_plane_clips_nothing() {
     let mut t = SceneTree::new();
     let hidden = t.add_to_root(plane_z(0.5, 1.0));

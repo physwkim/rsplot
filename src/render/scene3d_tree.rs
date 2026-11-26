@@ -100,6 +100,32 @@ pub enum TreeHit<R> {
     ClipPlane { position: Vec3, ndc_depth: f32 },
 }
 
+/// A clip plane in the world frame: parts on the side `normal` points to
+/// stay (silx discards `normal·(p − point) < 1e-4`).
+#[derive(Clone, Copy, Debug)]
+struct WorldPlane {
+    point: Vec3,
+    normal: Vec3,
+}
+
+impl WorldPlane {
+    /// `plane` (defined in the frame `to_world` maps from) in the world frame;
+    /// `None` when it defines no plane.
+    fn new(plane: &Plane, to_world: &Mat4) -> Option<Self> {
+        if !plane.is_plane() {
+            return None;
+        }
+        let inv = to_world.inverse()?;
+        let n = plane.normal();
+        // Normals move by the inverse transpose.
+        let col = |i: usize| inv.rows[0][i] * n.x + inv.rows[1][i] * n.y + inv.rows[2][i] * n.z;
+        Some(Self {
+            point: to_world.transform_point(plane.point(), false),
+            normal: Vec3::new(col(0), col(1), col(2)),
+        })
+    }
+}
+
 /// silx `PickContext`: what a clip plane changes for the following siblings.
 #[derive(Clone, Copy, Debug)]
 struct PickContext {
@@ -586,12 +612,31 @@ impl SceneTree {
     }
 
     /// Geometry of every drawn leaf, in drawing order, each baked through its
-    /// own and all its ancestors' transforms.
+    /// own and all its ancestors' transforms, then clipped by the plane that
+    /// was active when it was drawn.
     pub fn visit_geometry(&self) -> Vec<(ItemId, Scene3dGeometry)> {
-        self.leaf_geometry(self.root)
+        let mut clip = None;
+        self.leaf_geometry(self.root, Mat4::IDENTITY, &mut clip)
+            .into_iter()
+            .map(|(id, mut g, plane)| {
+                if let Some(plane) = plane {
+                    g.clip_to_half_space(plane.point, plane.normal);
+                }
+                (id, g)
+            })
+            .collect()
     }
 
-    fn leaf_geometry(&self, id: ItemId) -> Vec<(ItemId, Scene3dGeometry)> {
+    /// Walk the node: its geometry baked into the world frame, each part with
+    /// the clip plane (world frame) active when it is drawn. `parent_world`
+    /// maps the node's parent frame to the world; `clip` is the context's
+    /// single clip plane, as silx `RenderContext.setClipPlane`.
+    fn leaf_geometry(
+        &self,
+        id: ItemId,
+        parent_world: Mat4,
+        clip: &mut Option<WorldPlane>,
+    ) -> Vec<(ItemId, Scene3dGeometry, Option<WorldPlane>)> {
         let Some(node) = self.nodes.get(&id) else {
             return Vec::new();
         };
@@ -609,41 +654,45 @@ impl SceneTree {
                     }
                     g.extend_from(&bbox);
                 }
-                vec![(id, g)]
+                vec![(id, g, *clip)]
             }
             NodeContent::Group {
                 children,
                 transform,
             } => {
-                let mut out: Vec<(ItemId, Scene3dGeometry)> = Vec::new();
-                // silx `ClipPlane.renderGL2`: the plane set by a clip child stays
-                // active for the siblings after it, and their descendants.
-                let mut clip: Option<Plane> = None;
+                let local = self.group_matrix(id);
+                let world = parent_world * local;
+                let mut out = Vec::new();
+                let mut had_clip_plane = false;
                 for &child in children {
                     if let Some(cp) = self.visible_clip_plane(child) {
+                        // silx `PlaneInGroup` draws before the plane takes effect.
                         if let Some(outline) = self.clip_outline(id, cp) {
-                            out.push((child, outline));
+                            out.push((child, outline, *clip));
                         }
-                        clip = cp.plane().is_plane().then_some(*cp.plane());
+                        // `setClipPlane` replaces whatever plane was set.
+                        *clip = WorldPlane::new(cp.plane(), &world);
+                        had_clip_plane = true;
                         continue;
                     }
-                    let mut part = self.leaf_geometry(child);
-                    if let Some(plane) = clip {
-                        for (_, g) in &mut part {
-                            g.clip_to_half_space(plane.point(), plane.normal());
-                        }
-                    }
-                    out.extend(part);
+                    out.extend(self.leaf_geometry(child, world, clip));
                 }
                 if let Some(bbox) = self.bbox_geometry(id) {
-                    out.push((id, bbox));
+                    out.push((id, bbox, *clip));
+                }
+                // `ClipPlane.postRender`: leaving the group disables clipping.
+                if had_clip_plane {
+                    *clip = None;
                 }
                 if !transform.is_identity() {
-                    let m = transform.composed_matrix(self.raw_group_bounds(id));
-                    for (_, g) in &mut out {
-                        g.apply_transform(&m);
+                    for (_, g, _) in &mut out {
+                        g.apply_transform(&local);
                     }
                 }
+                // Parts are baked to this group's parent frame so far; the
+                // ancestors bake the rest. Clip planes are already world-frame,
+                // so they are applied once all baking is done (see
+                // `visit_geometry`).
                 out
             }
         }
