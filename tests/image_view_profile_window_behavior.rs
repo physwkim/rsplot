@@ -71,7 +71,13 @@ fn popup_is_the_default_and_opens_the_profile_window() {
     );
     app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
     drag_row(&app, &mut h);
-    assert!(app.borrow().image_plot().profile_window().is_open());
+    assert!(
+        !app.borrow()
+            .image_plot()
+            .profile_windows()
+            .rois()
+            .is_empty()
+    );
     assert_eq!(curves(&app, ImageHistogramAxis::X), 1, "sum histogram only");
 }
 
@@ -82,7 +88,13 @@ fn embedded_shows_horizontal_profiles_in_the_side_plot() {
         .set_profile_window_behavior(ProfileWindowBehavior::Embedded);
     app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
     drag_row(&app, &mut h);
-    assert!(!app.borrow().image_plot().profile_window().is_open());
+    assert!(
+        app.borrow()
+            .image_plot()
+            .profile_windows()
+            .rois()
+            .is_empty()
+    );
     assert_eq!(
         curves(&app, ImageHistogramAxis::X),
         2,
@@ -98,7 +110,13 @@ fn embedded_keeps_line_profiles_in_a_popup() {
         .set_profile_window_behavior(ProfileWindowBehavior::Embedded);
     app.borrow_mut().set_profile_mode(ProfileMode::Line);
     drag_row(&app, &mut h);
-    assert!(app.borrow().image_plot().profile_window().is_open());
+    assert!(
+        !app.borrow()
+            .image_plot()
+            .profile_windows()
+            .rois()
+            .is_empty()
+    );
     assert_eq!(curves(&app, ImageHistogramAxis::X), 1);
 }
 

@@ -6,6 +6,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
+use rsplot::widget::profile_manager::{ManagedGeometry, ManagedKind, ProfileData, ProfileRoiKind};
 use rsplot::{Plot2D, ProfileMethod, ProfileMode};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -107,18 +108,12 @@ fn plot2d_profile_editor_sets_the_profile_method() {
         .unwrap();
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
     h.run();
-    assert_eq!(p.borrow().profile_window().method(), ProfileMethod::Mean);
+    assert_eq!(p.borrow().profile_params().method, ProfileMethod::Mean);
     h.get_by_label("Compute profile mean").click();
     h.run();
     h.get_by_label("Compute profile sum").click();
     h.run();
-    assert_eq!(p.borrow().profile_window().method(), ProfileMethod::Sum);
-}
-
-#[test]
-fn plot2d_profile_window_leaves_its_options_to_the_toolbar() {
-    let (p, _h) = plot2d_harness();
-    assert!(!p.borrow().profile_window().options_shown());
+    assert_eq!(p.borrow().profile_params().method, ProfileMethod::Sum);
 }
 
 #[test]
@@ -146,35 +141,30 @@ fn plot2d_directed_line_profile_keeps_the_drawn_direction() {
     h.get_by_label("Directed line profile").click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::DirectedLine);
-    let line = rsplot::Roi::Line {
-        start: (3.0, 3.0),
-        end: (0.0, 0.0),
+    let first_profile = |h: &mut Harness<'static>, kind: ProfileRoiKind| -> Vec<f64> {
+        let id = p.borrow_mut().profile_manager_mut().add_roi(
+            ManagedKind::Roi(kind),
+            ManagedGeometry::Segment {
+                start: (3.0, 3.0),
+                end: (0.0, 0.0),
+            },
+        );
+        h.run();
+        match p.borrow().profile_manager().profile(id) {
+            Some(ProfileData::Curve(c)) => c
+                .profile
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .collect(),
+            other => panic!("no curve profile: {other:?}"),
+        }
     };
-    p.borrow_mut()
-        .profile_window_mut()
-        .update_profile(4, 4, &ramp, &line, "Columns", "Rows");
-    let y: Vec<f64> = p
-        .borrow()
-        .profile_window()
-        .active_profile_values()
-        .remove(0)
-        .into_iter()
-        .filter(|v| v.is_finite())
-        .collect();
+    let y = first_profile(&mut h, ProfileRoiKind::ImageDirectedLine);
     assert!(y.first() > y.last(), "{y:?}");
     // The plain line orders its endpoints left to right.
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
-    p.borrow_mut()
-        .profile_window_mut()
-        .update_profile(4, 4, &ramp, &line, "Columns", "Rows");
-    let y: Vec<f64> = p
-        .borrow()
-        .profile_window()
-        .active_profile_values()
-        .remove(0)
-        .into_iter()
-        .filter(|v| v.is_finite())
-        .collect();
+    let y = first_profile(&mut h, ProfileRoiKind::ImageLine);
     assert!(y.first() < y.last(), "{y:?}");
 }
 
@@ -188,24 +178,20 @@ fn plot2d_clear_profile_button_drops_the_profile_and_the_mode() {
     // kittest exposes the disabled flag only through its Debug output.
     assert!(format!("{:?}", h.get_by_label("Clear the profiles")).contains("disabled: true"));
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
-    let line = rsplot::Roi::Line {
-        start: (0.0, 0.0),
-        end: (3.0, 3.0),
-    };
-    p.borrow_mut()
-        .profile_window_mut()
-        .update_profile(4, 4, &ramp, &line, "Columns", "Rows");
+    p.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageLine),
+        ManagedGeometry::Segment {
+            start: (0.0, 0.0),
+            end: (3.0, 3.0),
+        },
+    );
     h.run();
+    assert_eq!(p.borrow().profile_windows().rois().len(), 1);
     h.get_by_label("Clear the profiles").click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
-    assert!(
-        p.borrow()
-            .profile_window()
-            .active_profile_values()
-            .is_empty()
-    );
-    assert!(!p.borrow().profile_window().is_open());
+    assert!(p.borrow().profile_manager().rois().is_empty());
+    assert!(p.borrow().profile_windows().rois().is_empty());
 }
 
 fn plot1d_harness() -> (Rc<RefCell<rsplot::Plot1D>>, Harness<'static>) {
@@ -387,4 +373,43 @@ fn plot1d_fit_ignores_hidden_curves_when_choosing_the_item() {
     assert!(!p.borrow().fit_picker_open());
     assert!(p.borrow().fit_open());
     assert_eq!(p.borrow().fit_target(), Some(visible));
+}
+
+#[test]
+fn plot2d_profile_drag_adds_one_roi_and_moves_it_on_the_next_drag() {
+    use rsplot::YAxis;
+    let (p, mut h) = plot2d_harness();
+    let ramp: Vec<f32> = (0..16).map(|i| (i % 4) as f32).collect();
+    p.borrow_mut().try_add_default_image(4, 4, &ramp).unwrap();
+    p.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    h.run();
+    h.run();
+    let drag = |h: &mut Harness<'static>, x: f64, y: f64| {
+        let a = p.borrow().data_to_pixel(x, y, YAxis::Left).unwrap();
+        let b = p.borrow().data_to_pixel(x + 0.5, y, YAxis::Left).unwrap();
+        h.hover_at(a);
+        h.step();
+        h.drag_at(a);
+        h.step();
+        for t in [0.2f32, 0.5, 0.8, 1.0] {
+            h.hover_at(a + (b - a) * t);
+            h.step();
+        }
+        h.drop_at(b);
+        h.step();
+        h.step();
+    };
+    drag(&mut h, 0.2, 1.5);
+    let rois = p.borrow().profile_manager().rois();
+    assert_eq!(rois.len(), 1);
+    assert_eq!(p.borrow().profile_windows().rois(), rois);
+    // The popup window opened by the first drag covers the left of the plot.
+    drag(&mut h, 3.0, 2.5);
+    assert_eq!(p.borrow().profile_manager().rois(), rois);
+    let Some(rsplot::widget::profile_manager::ManagedGeometry::Position(y)) =
+        p.borrow().profile_manager().geometry(rois[0])
+    else {
+        panic!("a horizontal profile sits at a position");
+    };
+    assert!((2.0..3.0).contains(&y), "{y}");
 }

@@ -43,6 +43,10 @@ use crate::widget::position_info::{
     PICK_OFFSET, SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode,
     pick_filled_histogram, pick_polyline_indices, snapping_candidates,
 };
+use crate::widget::profile_manager::{
+    AxisLabels, ImageItem, ManagedGeometry, ManagedKind, PlotLimits, ProfileData, ProfileItem,
+    ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows,
+};
 use crate::widget::tool_buttons::AxisScaleToolButton;
 
 /// Live profile extraction mode (silx profile toolbar).
@@ -10308,105 +10312,326 @@ pub enum ProfileWindowBehavior {
     Embedded,
 }
 
+/// Plot id of the first profile window of a host that owns plot id `id`. The
+/// windows of one host take consecutive ids above `1 << 48`, clear of the ids
+/// callers choose for their plots.
+fn profile_window_plot_id(id: PlotId) -> PlotId {
+    (1 << 48) + (id << 8)
+}
+
+/// What the profile mode `mode` creates for a drag from `start` to `end` in
+/// data space (silx `ProfileToolBar` ROI class per mode). `None` for the
+/// disabled mode and for [`ProfileMode::Rectangle`], which silx has no profile
+/// ROI for.
+fn image_roi_from_drag(
+    mode: ProfileMode,
+    start: (f64, f64),
+    end: (f64, f64),
+) -> Option<(ManagedKind, ManagedGeometry)> {
+    use ProfileRoiKind as K;
+    let segment = ManagedGeometry::Segment { start, end };
+    match mode {
+        ProfileMode::None | ProfileMode::Rectangle => None,
+        ProfileMode::Line => Some((ManagedKind::Roi(K::ImageLine), segment)),
+        ProfileMode::DirectedLine => Some((ManagedKind::Roi(K::ImageDirectedLine), segment)),
+        ProfileMode::Cross => Some((
+            ManagedKind::ImageCross,
+            ManagedGeometry::Cross(end.0, end.1),
+        )),
+        ProfileMode::Horizontal => Some((
+            ManagedKind::Roi(K::ImageHLine),
+            ManagedGeometry::Position(end.1),
+        )),
+        ProfileMode::Vertical => Some((
+            ManagedKind::Roi(K::ImageVLine),
+            ManagedGeometry::Position(end.0),
+        )),
+    }
+}
+
+/// A host's profile machinery (silx `ProfileManager` + its profile windows):
+/// the ROI the last drag positioned, the item and plot state the manager was
+/// last told, and the windows that follow the manager.
+struct ProfileHost {
+    render_state: RenderState,
+    manager: ProfileManager,
+    windows: ProfileWindows,
+    /// The root ROI the drag positions, with its kind.
+    roi: Option<(ProfileRoiId, ManagedKind)>,
+    /// Data-space point where the current drag began.
+    drag_start: Option<(f64, f64)>,
+    /// The parameters new ROIs get and the toolbar edits (silx
+    /// `_StoreLastParamBehavior`).
+    params: ProfileParams,
+    /// Horizontal, vertical and cross image profiles go to the host's side
+    /// plots instead of windows ([`ProfileWindowBehavior::Embedded`]).
+    embedded: bool,
+    item: Option<ProfileItem>,
+    plot: Option<(AxisLabels, PlotLimits)>,
+}
+
+impl ProfileHost {
+    fn new(render_state: &RenderState, id: PlotId) -> Self {
+        Self {
+            render_state: render_state.clone(),
+            manager: ProfileManager::new(),
+            windows: ProfileWindows::new(profile_window_plot_id(id)),
+            roi: None,
+            drag_start: None,
+            params: ProfileParams::default(),
+            embedded: false,
+            item: None,
+            plot: None,
+        }
+    }
+
+    /// Tell the manager the profiled item, when it differs from the last one.
+    fn set_item(&mut self, item: Option<ProfileItem>) {
+        if self.item != item {
+            self.manager.set_item(item.clone());
+            self.item = item;
+        }
+    }
+
+    /// Tell the manager the plot's axis labels and limits, when they changed.
+    fn set_plot(&mut self, labels: AxisLabels, limits: PlotLimits) {
+        let plot = Some((labels, limits));
+        if self.plot != plot {
+            let (labels, limits) = plot.clone().expect("just built");
+            self.manager.set_plot(labels, limits);
+            self.plot = plot;
+        }
+    }
+
+    /// The `(start, end)` data-space points of the primary drag in progress.
+    fn drag(&mut self, response: &PlotResponse) -> Option<((f64, f64), (f64, f64))> {
+        let r = &response.response;
+        let t = &response.transform;
+        if r.drag_started()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            self.drag_start = Some(t.pixel_to_data(p));
+        }
+        let drag = if r.dragged()
+            && let (Some(start), Some(p)) = (self.drag_start, r.interact_pointer_pos())
+        {
+            Some((start, t.pixel_to_data(p)))
+        } else {
+            None
+        };
+        if r.drag_stopped() {
+            self.drag_start = None;
+        }
+        drag
+    }
+
+    /// Put the profile ROI at `geometry`: move the current one when it is of
+    /// `kind`, else replace it with a new one carrying [`Self::params`].
+    fn place(&mut self, kind: ManagedKind, geometry: ManagedGeometry) {
+        if let Some((id, k)) = self.roi
+            && k == kind
+        {
+            self.manager.set_geometry(id, geometry);
+            return;
+        }
+        let id = self.manager.add_roi(kind, geometry);
+        let p = self.params;
+        self.manager.set_method(id, p.method);
+        self.manager.set_line_width(id, p.line_width);
+        if self.manager.set_n_points(id, p.n_points as i64).is_err() {
+            unreachable!("the parameter is at least one");
+        }
+        self.manager.set_profile_type(id, p.profile_type);
+        self.roi = Some((id, kind));
+    }
+
+    /// Edit the parameters of the ROI and of the ROIs to come.
+    fn edit_params(&mut self, f: impl FnOnce(&mut ProfileParams)) {
+        f(&mut self.params);
+        self.params.line_width = self.params.line_width.max(1);
+        let p = self.params;
+        if let Some((id, _)) = self.roi {
+            self.manager.set_method(id, p.method);
+            self.manager.set_line_width(id, p.line_width);
+            if self.manager.set_n_points(id, p.n_points as i64).is_err() {
+                unreachable!("the parameter is at least one");
+            }
+            self.manager.set_profile_type(id, p.profile_type);
+        }
+    }
+
+    /// Remove every profile and close its windows (silx `clearProfile`).
+    fn clear(&mut self) {
+        self.manager.clear_profile();
+        self.roi = None;
+        self.drag_start = None;
+        self.windows.sync(&self.manager, &self.render_state);
+    }
+
+    /// Whether any profile ROI exists.
+    fn has_profile(&self) -> bool {
+        !self.manager.rois().is_empty()
+    }
+
+    /// The curve values of each profile line, in ROI order: the lines of a
+    /// cross, else the ROI itself (what the embedded side plots show).
+    fn curve_values(&self) -> Vec<Vec<f64>> {
+        let Some((root, _)) = self.roi else {
+            return Vec::new();
+        };
+        let lines = match self.manager.children(root) {
+            c if c.is_empty() => vec![root],
+            c => c,
+        };
+        lines
+            .into_iter()
+            .filter_map(|id| match self.manager.profile(id)? {
+                ProfileData::Curve(c) => Some(c.profile.clone()),
+                ProfileData::Rgba(r) => Some(r.curve.profile.clone()),
+                ProfileData::Image(_) => None,
+            })
+            .collect()
+    }
+
+    /// The ROI as the overlay draws it, in pixel-index space of an image with
+    /// the given `origin` and `scale` (identity for a scatter).
+    fn overlay_roi(&self, origin: (f64, f64), scale: (f64, f64)) -> Option<Roi> {
+        use ProfileRoiKind as K;
+        let (id, kind) = self.roi?;
+        let geometry = self.manager.geometry(id)?;
+        let col = |x: f64| (x - origin.0) / scale.0;
+        let row = |y: f64| (y - origin.1) / scale.1;
+        match (kind, geometry) {
+            (ManagedKind::Roi(K::ImageHLine | K::StackHLine), ManagedGeometry::Position(p)) => {
+                let r = row(p).floor();
+                Some(Roi::HRange { y: (r, r) })
+            }
+            (ManagedKind::Roi(K::ImageVLine | K::StackVLine), ManagedGeometry::Position(p)) => {
+                let c = col(p).floor();
+                Some(Roi::VRange { x: (c, c) })
+            }
+            (
+                ManagedKind::Roi(
+                    K::ImageLine | K::ImageDirectedLine | K::StackLine | K::ScatterLine,
+                ),
+                ManagedGeometry::Segment { start, end },
+            ) => Some(Roi::Line {
+                start: (col(start.0), row(start.1)),
+                end: (col(end.0), row(end.1)),
+            }),
+            (ManagedKind::ImageCross | ManagedKind::StackCross, ManagedGeometry::Cross(x, y)) => {
+                Some(Roi::Cross {
+                    center: (col(x).floor(), row(y).floor()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Follow the windows the user closed, open and update those the manager's
+    /// profiles call for, and draw them.
+    fn show_windows(&mut self, ctx: &egui::Context) {
+        for id in self.windows.take_closed() {
+            self.manager.remove_roi(id);
+        }
+        if let Some((id, _)) = self.roi
+            && !self.manager.rois().contains(&id)
+        {
+            self.roi = None;
+        }
+        let embedded_root = self.roi.filter(|&(_, kind)| {
+            self.embedded
+                && matches!(
+                    kind,
+                    ManagedKind::ImageCross
+                        | ManagedKind::Roi(ProfileRoiKind::ImageHLine | ProfileRoiKind::ImageVLine)
+                )
+        });
+        if let Some((root, _)) = embedded_root {
+            // The side plots show this one; leave it no window.
+            let mut windowed = self.manager.clone();
+            windowed.remove_roi(root);
+            self.windows.sync(&windowed, &self.render_state);
+        } else {
+            self.windows.sync(&self.manager, &self.render_state);
+        }
+        self.windows.show(ctx);
+    }
+}
+
 /// The profile tool of [`Plot2D`] (silx `ProfileToolBar`): the drag that
-/// positions the profile ROI, its overlay and the window showing the result.
+/// positions the profile ROI and its overlay; the manager and windows are the
+/// [`ProfileHost`]'s.
 struct ProfileTool {
     mode: ProfileMode,
     /// The mode the toolbar button toggles back to (silx multi-mode action).
     chosen: ProfileMode,
-    window: crate::widget::profile_window::ProfileWindow,
-    /// Data-space `(col, row)` where the current drag began.
-    drag_start: Option<(f64, f64)>,
-    /// The ROI drawn on the plot: the last one a drag positioned.
-    current_roi: Option<Roi>,
-    /// Horizontal, vertical and cross profiles go to the host's side plots
-    /// instead of the window ([`ProfileWindowBehavior::Embedded`]).
-    embedded: bool,
+    host: ProfileHost,
 }
 
 impl ProfileTool {
-    fn new(render_state: &RenderState, window_id: PlotId) -> Self {
+    fn new(render_state: &RenderState, id: PlotId) -> Self {
         Self {
             mode: ProfileMode::None,
             chosen: ProfileMode::Horizontal,
-            window: crate::widget::profile_window::ProfileWindow::new(render_state, window_id),
-            drag_start: None,
-            current_roi: None,
-            embedded: false,
+            host: ProfileHost::new(render_state, id),
         }
     }
 
     fn set_mode(&mut self, mode: ProfileMode) {
         self.mode = mode;
-        self.window
-            .set_line_directed(mode == ProfileMode::DirectedLine);
         if mode == ProfileMode::None {
-            self.drag_start = None;
-            self.current_roi = None;
-            self.window.set_open(false);
+            self.host.clear();
         } else {
             self.chosen = mode;
         }
     }
 
     /// A drag positions the profile ROI (silx moves the profile ROI by
-    /// dragging it); the last ROI stays drawn between drags. `image` is the
-    /// active image, or `None` while the tool is off or there is none.
+    /// dragging it); the ROI stays drawn between drags. `image` is the active
+    /// image, or `None` while there is none.
     fn show(
         &mut self,
         ui: &egui::Ui,
         plot_response: &PlotResponse,
-        image: Option<(&[f32], u32, u32)>,
+        image: Option<ImageItem>,
         labels: (&str, &str),
     ) {
-        if let Some((pixels, width, height)) = image {
-            let response = &plot_response.response;
-            let transform = &plot_response.transform;
-            if response.drag_started()
-                && let Some(p) = response.interact_pointer_pos()
+        if let Some(image) = image {
+            let t = &plot_response.transform;
+            self.host.set_plot(
+                AxisLabels {
+                    x: labels.0.into(),
+                    y: labels.1.into(),
+                },
+                PlotLimits {
+                    x: (t.x.min, t.x.max),
+                    y: (t.y.min, t.y.max),
+                },
+            );
+            let (origin, scale, dims) = (image.origin, image.scale, (image.width, image.height));
+            self.host.set_item(Some(ProfileItem::Image(image)));
+            if let Some((start, end)) = self.host.drag(plot_response)
+                && let Some((kind, geometry)) = image_roi_from_drag(self.mode, start, end)
             {
-                self.drag_start = Some(transform.pixel_to_data(p));
+                self.host.place(kind, geometry);
             }
-            let roi = if response.dragged()
-                && let (Some(start), Some(p)) = (self.drag_start, response.interact_pointer_pos())
-            {
-                profile_roi_from_drag(self.mode, start, transform.pixel_to_data(p))
-            } else {
-                None
-            };
-            if response.drag_stopped() {
-                self.drag_start = None;
-            }
-            if let Some(roi) = roi {
-                self.window
-                    .update_profile(width, height, pixels, &roi, labels.0, labels.1);
-                if !(self.embedded
-                    && matches!(
-                        self.mode,
-                        ProfileMode::Horizontal | ProfileMode::Vertical | ProfileMode::Cross
-                    ))
-                {
-                    self.window.set_open(true);
-                }
-                self.current_roi = Some(roi);
-            }
-            if let Some(roi) = self.current_roi.as_ref() {
-                let t = &plot_response.transform;
+            if let Some(roi) = self.host.overlay_roi(origin, scale) {
                 draw_profile_roi_overlay(
                     &ui.painter_at(t.area),
                     t,
-                    roi,
-                    (width, height),
-                    self.window.line_width(),
+                    &roi,
+                    dims,
+                    self.host.params.line_width,
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                     self.mode,
                 );
             }
         } else {
-            self.drag_start = None;
-            self.current_roi = None;
+            self.host.drag_start = None;
+            self.host.set_item(None);
         }
-        self.window.show(ui.ctx());
+        self.host.show_windows(ui.ctx());
     }
 }
 
@@ -10440,11 +10665,7 @@ impl Plot2D {
             mask_tools: crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
             mask_open: false,
             mask_changed: false,
-            profile: {
-                let mut tool = ProfileTool::new(render_state, id + 1);
-                tool.window.set_options_shown(false);
-                tool
-            },
+            profile: ProfileTool::new(render_state, id),
             selection_prev_mode: None,
         }
     }
@@ -10452,7 +10673,7 @@ impl Plot2D {
     /// Route horizontal, vertical and cross profiles away from the window
     /// (silx `ProfileManager.setSpecializedProfileWindow`).
     pub(crate) fn set_profile_embedded(&mut self, embedded: bool) {
-        self.profile.embedded = embedded;
+        self.profile.host.embedded = embedded;
     }
 
     /// Whether the mask tools window the toolbar's mask button opens is shown.
@@ -10587,43 +10808,64 @@ impl Plot2D {
     /// `ProfileManager.clearProfile`).
     pub fn clear_profile(&mut self) {
         self.set_profile_mode(ProfileMode::None);
-        self.profile.window.clear();
+        self.profile.host.clear();
     }
 
-    /// The window showing the extracted profile.
-    pub fn profile_window(&self) -> &crate::widget::profile_window::ProfileWindow {
-        &self.profile.window
+    /// The profile ROIs and what they compute (silx `ProfileManager`).
+    pub fn profile_manager(&self) -> &ProfileManager {
+        &self.profile.host.manager
     }
 
-    /// Mutable access to the profile window.
-    pub fn profile_window_mut(&mut self) -> &mut crate::widget::profile_window::ProfileWindow {
-        &mut self.profile.window
+    /// Mutable access to the profile manager. The windows follow it on the
+    /// next [`Self::show`].
+    pub fn profile_manager_mut(&mut self) -> &mut ProfileManager {
+        &mut self.profile.host.manager
     }
 
-    /// The active image as `(pixels, width, height)`, or `None` without one.
-    fn active_image_pixels(&self) -> Option<(Vec<f32>, u32, u32)> {
+    /// The windows showing the profiles, one per profile ROI.
+    pub fn profile_windows(&self) -> &ProfileWindows {
+        &self.profile.host.windows
+    }
+
+    /// Mutable access to the profile windows.
+    pub fn profile_windows_mut(&mut self) -> &mut ProfileWindows {
+        &mut self.profile.host.windows
+    }
+
+    /// The band width and method the toolbar edits and new profile ROIs get.
+    pub fn profile_params(&self) -> ProfileParams {
+        self.profile.host.params
+    }
+
+    /// The active scalar image as the manager profiles it, or `None` without one.
+    fn active_profile_image(&self) -> Option<ImageItem> {
         let handle = self.inner.active_image_handle()?;
         match self.inner.retained_data(handle)? {
             RetainedItemData::Image {
                 data,
                 width,
                 height,
+                origin,
+                scale,
                 ..
-            } => Some((
-                data.iter().map(|&v| v as f32).collect(),
-                *width as u32,
-                *height as u32,
-            )),
+            } => Some(ImageItem {
+                width: *width as u32,
+                height: *height as u32,
+                data: data.iter().map(|&v| v as f32).collect(),
+                origin: *origin,
+                scale: *scale,
+                rgba: None,
+            }),
             _ => None,
         }
     }
 
     /// Track the profile drag over the plot, draw its overlay and window.
     fn show_profile(&mut self, ui: &egui::Ui, response: &PlotResponse) {
-        let image = if self.profile.mode == ProfileMode::None {
+        let image = if self.profile.mode == ProfileMode::None && !self.profile.host.has_profile() {
             None
         } else {
-            self.active_image_pixels()
+            self.active_profile_image()
         };
         let x_label = self.inner.graph_x_label().unwrap_or("Columns").to_string();
         let y_label = self
@@ -10631,12 +10873,7 @@ impl Plot2D {
             .graph_y_label(YAxis::Left)
             .unwrap_or("Rows")
             .to_string();
-        self.profile.show(
-            ui,
-            response,
-            image.as_ref().map(|(p, w, h)| (p.as_slice(), *w, *h)),
-            (&x_label, &y_label),
-        );
+        self.profile.show(ui, response, image, (&x_label, &y_label));
     }
 
     /// Whether the colormap dialog the toolbar's colormap button opens is shown
@@ -10709,9 +10946,9 @@ impl Plot2D {
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
             profile_clearable: self.profile.mode != ProfileMode::None
-                || !self.profile.window.active_profile_values().is_empty(),
-            profile_width: self.profile.window.line_width(),
-            profile_method: self.profile.window.method(),
+                || self.profile.host.has_profile(),
+            profile_width: self.profile.host.params.line_width,
+            profile_method: self.profile.host.params.method,
         }
     }
 
@@ -10730,10 +10967,10 @@ impl Plot2D {
             self.set_profile_mode(mode);
         }
         if let Some(width) = out.profile_width {
-            self.profile.window.set_line_width(width);
+            self.profile.host.edit_params(|p| p.line_width = width);
         }
         if let Some(method) = out.profile_method {
-            self.profile.window.set_method(method);
+            self.profile.host.edit_params(|p| p.method = method);
         }
         if self.mask_open {
             let open_id = egui::Id::new(self.inner.plot().id).with("mask_tools_window");
@@ -13057,11 +13294,6 @@ impl ImageView {
 
         self.upload_image();
         self.rebuild_histograms();
-        // If a profile is open, re-derive it from the new image (silx recompute
-        // on item DATA change). No-op when no profile ROI has been drawn.
-        self.image_plot
-            .profile_window_mut()
-            .refresh_image(self.width, self.height, &self.pixels);
         Ok(())
     }
 
@@ -13573,7 +13805,7 @@ impl ImageView {
         let mut h = None;
         let mut v = None;
         if self.profile_behavior == ProfileWindowBehavior::Embedded {
-            let mut values = self.image_plot.profile.window.active_profile_values();
+            let mut values = self.image_plot.profile.host.curve_values();
             let index = |y: &[f64]| (0..y.len()).map(|i| i as f64).collect::<Vec<f64>>();
             match (self.image_plot.profile_mode(), values.len()) {
                 (ProfileMode::Horizontal, 1) | (ProfileMode::Cross, 2) => {
