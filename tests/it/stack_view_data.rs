@@ -270,3 +270,24 @@ fn clear_drops_the_stack_the_name_the_perspective_and_the_plot_items() {
         "the plot is cleared too"
     );
 }
+
+#[test]
+fn first_stack_dimension_shifts_the_default_labels_and_the_browser_label() {
+    use rsplot::StackPerspective;
+    let mut v = view();
+    assert_eq!(v.first_stack_dimension(), 0);
+    assert_eq!(v.browser_label(), "Image index (Dim0):");
+    v.set_first_stack_dimension(4);
+    assert_eq!(v.first_stack_dimension(), 4);
+    assert_eq!(v.browser_label(), "Image index (Dim4):");
+    v.set_dimension_labels(["", "named", ""]);
+    assert_eq!(
+        v.dimension_labels(),
+        &["Dimension 4", "named", "Dimension 6"]
+    );
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.set_perspective(StackPerspective::Axis1);
+    assert_eq!(v.browser_label(), "Image index (Dim5):");
+}

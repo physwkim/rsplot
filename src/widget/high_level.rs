@@ -16120,6 +16120,10 @@ pub struct StackView {
     /// Per-dimension labels (silx `setLabels`); the plot axis labels are chosen
     /// from these as the perspective rotates. Defaults to `"Dimension 0/1/2"`.
     dim_labels: [String; 3],
+    /// First dimension of the n-D array a 3-D stack was cut from (silx
+    /// `setFirstStackDimension`); numbers the default labels and the frame
+    /// browser label.
+    first_stack_dimension: usize,
     /// Per-dimension axis calibrations (silx `calibrations3D`, array order
     /// `[d0, d1, d2]`). Default identity. They place the displayed image
     /// (origin + scale) and compute the per-frame Z value.
@@ -16177,6 +16181,7 @@ impl StackView {
                 default_dimension_label(1),
                 default_dimension_label(2),
             ],
+            first_stack_dimension: 0,
             calibrations: [Calibration::None; 3],
             aggregation: AggregationMode::None,
             aggregation_block: (1, 1),
@@ -16384,12 +16389,35 @@ impl StackView {
     pub fn set_dimension_labels(&mut self, labels: [&str; 3]) {
         for (i, label) in labels.iter().enumerate() {
             self.dim_labels[i] = if label.is_empty() {
-                default_dimension_label(i)
+                default_dimension_label(self.first_stack_dimension + i)
             } else {
                 (*label).to_string()
             };
         }
         self.apply_axis_labels();
+    }
+
+    /// The first dimension of the n-D array the stack was cut from (silx
+    /// `setFirstStackDimension`).
+    pub fn first_stack_dimension(&self) -> usize {
+        self.first_stack_dimension
+    }
+
+    /// Number the dimensions from `first` when viewing the last three
+    /// dimensions of an n-D array (silx `setFirstStackDimension`): the default
+    /// labels given by [`Self::set_dimension_labels`] and the
+    /// [`Self::browser_label`] shift by it.
+    pub fn set_first_stack_dimension(&mut self, first: usize) {
+        self.first_stack_dimension = first;
+    }
+
+    /// The label of the frame browser, `"Image index (Dim<n>):"` for the
+    /// browsed dimension `n` (silx `_browser_label`).
+    pub fn browser_label(&self) -> String {
+        format!(
+            "Image index (Dim{}):",
+            self.first_stack_dimension + self.perspective.axis()
+        )
     }
 
     /// Set the plot axis labels for the current perspective from the resolved
@@ -16883,7 +16911,9 @@ impl StackView {
             }
             let mut idx = self.current_frame;
             if ui
-                .add(egui::Slider::new(&mut idx, 0..=n.saturating_sub(1)).text("frame"))
+                .add(
+                    egui::Slider::new(&mut idx, 0..=n.saturating_sub(1)).text(self.browser_label()),
+                )
                 .changed()
             {
                 self.goto_frame(idx);
