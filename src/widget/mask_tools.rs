@@ -492,7 +492,7 @@ impl MaskToolsWidget {
         if data == self.mask && (height, width) == (self.height, self.width) {
             return Some((height, width));
         }
-        self.apply_loaded_mask(height, width, data);
+        self.store_selection_mask(height, width, data);
         Some((self.height, self.width))
     }
 
@@ -1603,18 +1603,27 @@ impl MaskToolsWidget {
         Ok(self.apply_loaded_mask(height, width, data))
     }
 
-    /// Apply a freshly-loaded 2D `uint8` mask, cropping or padding it to the
-    /// current image geometry and committing it to the undo history.
+    /// Apply a freshly-loaded 2D `uint8` mask through
+    /// [`set_selection_mask`](Self::set_selection_mask), as silx `load` does
+    /// (so `Single` mode and the "unchanged, do nothing" rule apply).
     ///
-    /// Single owner of silx's crop/pad rule (`resizedMask[:h, :w] =
-    /// mask[:h, :w]`, gui/plot/MaskToolsWidget.py:350-368) shared by every
-    /// file-format loader ([`read_npy`](Self::read_npy),
+    /// Shared by every file-format loader ([`read_npy`](Self::read_npy),
     /// [`read_edf`](Self::read_edf), [`read_tiff`](Self::read_tiff)). Returns
     /// `true` when the loaded shape differed from the current image (silx raises
     /// `RuntimeWarning`).
     fn apply_loaded_mask(&mut self, height: u32, width: u32, data: Vec<u8>) -> bool {
         let resized = height != self.height || width != self.width;
-        if resized {
+        self.set_selection_mask(Some(&data), height, width);
+        resized
+    }
+
+    /// Store `data` (`height` x `width`) as the mask, cropping or padding it
+    /// to the current image geometry, and commit it to the undo history.
+    ///
+    /// Single owner of silx's crop/pad rule (`resizedMask[:h, :w] =
+    /// mask[:h, :w]`, gui/plot/MaskToolsWidget.py:350-368).
+    fn store_selection_mask(&mut self, height: u32, width: u32, data: Vec<u8>) {
+        if height != self.height || width != self.width {
             // silx crop/pad: zero buffer of current shape, copy the overlap.
             let mut buf = vec![0u8; (self.width as usize) * (self.height as usize)];
             let copy_h = self.height.min(height) as usize;
@@ -1630,7 +1639,6 @@ impl MaskToolsWidget {
         }
         self.commit();
         self.mask_changed();
-        resized
     }
 
     /// Write the current mask as an ESRF Data Format (EDF) stream.
@@ -4115,6 +4123,33 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert!(events.contains(&MaskEvent::Saved(path.clone())));
         assert!(events.contains(&MaskEvent::Loaded(path)));
+    }
+
+    fn npy_bytes(height: u32, width: u32, data: &[u8]) -> Vec<u8> {
+        crate::render::save::encode_mask_npy(height, width, data)
+    }
+
+    #[test]
+    fn loading_in_single_mode_keeps_only_masked_or_not() {
+        // silx `load` goes through `setSelectionMask`, which turns the mask
+        // into `mask != 0` in 'single' mode.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.set_multiple_masks(MultipleMasks::Single);
+        w.read_npy(&npy_bytes(2, 2, &[0, 5, 255, 0])[..]).unwrap();
+        assert_eq!(w.selection_mask(), &[0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn loading_the_current_mask_changes_nothing() {
+        // silx `setSelectionMask`: "if mask has not changed, do nothing".
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.update_points(1, &[0], &[0], true);
+        w.commit();
+        w.drain_events();
+        w.read_npy(&npy_bytes(2, 2, &[1, 0, 0, 0])[..]).unwrap();
+        assert!(w.drain_events().is_empty());
+        w.undo();
+        assert_eq!(w.selection_mask(), &[0, 0, 0, 0]);
     }
 
     #[test]
