@@ -231,6 +231,24 @@ impl Stats {
         acc.finish(count)
     }
 
+    /// Compute scatter statistics restricted to an x-range ROI `[from, to]`.
+    ///
+    /// Mirrors silx `_ScatterContext` ROI masking (stats.py:480-485): the mask
+    /// is `(x < from) | (x > to)`, so a NaN x is **kept**, unlike the curve
+    /// mask (`~((from <= x) & (x <= to))`) which drops it.
+    pub fn for_scatter_roi(xs: &[f64], ys: &[f64], values: &[f64], from: f64, to: f64) -> Self {
+        let count = xs.len().min(ys.len()).min(values.len());
+        let mut acc = Accumulator::default();
+        for i in 0..count {
+            let x = xs[i];
+            if x < from || x > to {
+                continue;
+            }
+            acc.push(values[i], x, Some(ys[i]));
+        }
+        acc.finish(count)
+    }
+
     /// Compute the full statistic set for a 2D scalar image in row-major
     /// order (`data[row * width + col]`), with pixel `(col, row)` mapped to
     /// data coords by `origin + scale * index`.
@@ -466,6 +484,21 @@ fn order(a: f64, b: f64) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
+    /// silx `_ScatterContext` ROI mask is `(x < from) | (x > to)`, so a NaN x
+    /// stays included (unlike the curve mask). Values from numpy.
+    #[test]
+    fn scatter_roi_keeps_nan_x_like_silx() {
+        let xs = [0.0, 1.0, f64::NAN, 5.0];
+        let ys = [0.0, 1.0, 2.0, 3.0];
+        let v = [1.0, 2.0, 3.0, 4.0];
+        let s = Stats::for_scatter_roi(&xs, &ys, &v, 0.0, 2.0);
+        assert_eq!(s.included_count, 3);
+        assert_eq!(s.sum, Some(6.0));
+        assert_eq!(s.mean, Some(2.0));
+        assert_eq!((s.min, s.max), (Some(1.0), Some(3.0)));
+        assert!(s.com.x.unwrap().is_nan());
+    }
+
     use super::*;
 
     fn approx(a: f64, b: f64) {
