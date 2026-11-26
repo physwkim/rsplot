@@ -145,6 +145,9 @@ type CustomCompute = dyn Fn(&StatsInput<'_>, StatScope) -> Option<f64> + Send + 
 pub struct CustomStat {
     name: String,
     description: Option<String>,
+    /// `StatFormatter("{0:.<n>f}")` decimals; `None` is silx's no-formatter
+    /// `str(val)`.
+    decimals: Option<usize>,
     compute: Arc<CustomCompute>,
 }
 
@@ -157,6 +160,7 @@ impl CustomStat {
         Self {
             name: name.into(),
             description: None,
+            decimals: None,
             compute: Arc::new(compute),
         }
     }
@@ -165,6 +169,24 @@ impl CustomStat {
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
+    }
+
+    /// Format with silx `StatFormatter("{0:.<decimals>f}")`: fixed decimals
+    /// and `--` for `None`. Without it the value prints as Python `str(val)`
+    /// (`None` for an undefined value).
+    pub fn with_fixed_decimals(mut self, decimals: usize) -> Self {
+        self.decimals = Some(decimals);
+        self
+    }
+
+    fn format(&self, value: Option<f64>) -> String {
+        match (self.decimals, value) {
+            (Some(d), Some(v)) if !v.is_nan() => format!("{v:.d$}"),
+            (Some(_), Some(_)) => "nan".to_owned(),
+            (Some(_), None) => "--".to_owned(),
+            (None, Some(v)) => python_repr_float(v),
+            (None, None) => "None".to_owned(),
+        }
     }
 
     /// The column header text.
@@ -330,7 +352,12 @@ impl StatsWidget {
         let (label, stats) = &self.rows[i];
         let mut cells = vec![label.clone(), self.kinds[i].to_owned()];
         cells.extend(row_cells(stats));
-        cells.extend(self.custom_values[i].iter().map(|v| format_stat(*v)));
+        cells.extend(
+            self.custom_stats
+                .iter()
+                .zip(&self.custom_values[i])
+                .map(|(stat, v)| stat.format(*v)),
+        );
         cells
     }
 
@@ -1152,7 +1179,7 @@ mod table_tests {
     }
 
     #[test]
-    fn custom_stat_adds_a_column_with_dashes_for_none() {
+    fn custom_stat_without_formatter_prints_python_str() {
         let mut w = StatsWidget::new();
         w.add_custom_stat(CustomStat::new("twice max", |input, scope| match input {
             StatsInput::Curve { xs, ys } => Stats::for_curve(xs, ys, scope).max.map(|m| 2.0 * m),
@@ -1160,6 +1187,26 @@ mod table_tests {
         }));
         w.recompute(&items(), None);
         assert_eq!(w.columns().last().unwrap(), "Twice max");
+        // No formatter: silx `StatsHandler.format` returns `str(val)`.
+        assert_eq!(w.row_texts(0).last().unwrap(), "6.0");
+        assert_eq!(w.row_texts(1).last().unwrap(), "None");
+    }
+
+    #[test]
+    fn custom_stat_with_a_formatter_uses_fixed_decimals_and_dashes() {
+        // `StatFormatter()` is "{0:.3f}" and renders None as "--"
+        // (statshandler.py:71-84).
+        let mut w = StatsWidget::new();
+        w.add_custom_stat(
+            CustomStat::new("twice max", |input, scope| match input {
+                StatsInput::Curve { xs, ys } => {
+                    Stats::for_curve(xs, ys, scope).max.map(|m| 2.0 * m)
+                }
+                _ => None,
+            })
+            .with_fixed_decimals(3),
+        );
+        w.recompute(&items(), None);
         assert_eq!(w.row_texts(0).last().unwrap(), "6.000");
         assert_eq!(w.row_texts(1).last().unwrap(), "--");
     }
