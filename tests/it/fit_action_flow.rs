@@ -144,3 +144,24 @@ fn weight_flag_weights_the_fit_like_silx() {
     let p = &fit.iterative_result().unwrap().fit.parameters;
     assert!((p[0] - 3.787920249184972).abs() <= 1e-5 * 3.79);
 }
+
+#[test]
+fn weight_flag_weights_the_linear_choice_like_silx_leastsq() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (xs, ys) = silx_reference_curve();
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&xs, &ys);
+    fit.set_selected_choice(rsplot::FitModelChoice::Linear);
+    fit.set_weight_flag(true);
+    fit.perform_fit_choice();
+    // silx `leastsq(lambda x, m, c: m * x + c, ..., sigma=sqrt(y))`.
+    let (m, c) = (0.4471723940803459, 3.3253431691506417);
+    let (xf, yf) = fit.fit_curve().unwrap();
+    for (x, y) in xf.iter().zip(yf) {
+        assert!(
+            (y - (m * x + c)).abs() <= 1e-5 * y.abs().max(1.0),
+            "{y} at {x}"
+        );
+    }
+}

@@ -823,11 +823,11 @@ impl FitWidget {
         let result: Option<FitResult> = match self.selected_choice {
             FitModelChoice::Linear => {
                 self.iterative_result = None;
-                LinearFit.fit(&xs, &ys)
+                LinearFit.fit_weighted(&xs, &ys, sigma)
             }
             FitModelChoice::GaussianEstimate => {
                 self.iterative_result = None;
-                GaussianEstimateFit.fit(&xs, &ys)
+                GaussianEstimateFit.fit_weighted(&xs, &ys, sigma)
             }
             FitModelChoice::MultiGaussian => {
                 // Auto peak-search multi-Gaussian (silx `sum_gauss` theory):
@@ -998,7 +998,15 @@ impl FitWidget {
         // range-restricted data, and the range may have been seeded from the
         // plot's visible window by `set_fit_target`).
         let (xs, ys) = self.ranged_data();
-        if let Some(result) = func.fit(&xs, &ys) {
+        let Ok(sigma) = self.ranged_sigma() else {
+            self.fit_result = None;
+            self.fit_points = None;
+            if let Some(handle) = self.fit_handle.take() {
+                self.plot.remove(handle);
+            }
+            return;
+        };
+        if let Some(result) = func.fit_weighted(&xs, &ys, sigma.as_deref()) {
             let (cx, cy) =
                 fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
             let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);

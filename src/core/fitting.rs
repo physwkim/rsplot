@@ -25,7 +25,31 @@ pub trait FitFunction {
     fn name(&self) -> &str;
 
     /// Fit the function to the given data.
-    fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult>;
+    fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult> {
+        self.fit_weighted(x, y, None)
+    }
+
+    /// Fit with per-sample uncertainties `sigma` (silx `leastsq(sigma=)`: the
+    /// weights are `1/sigma²`, a zero sigma weighs as 1); `None` weighs every
+    /// sample as 1. `sigma` must have one entry per sample.
+    fn fit_weighted(&self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) -> Option<FitResult>;
+}
+
+/// The least-squares weights `1/sigma²` of silx `leastsq` (`sigma == 0` → 1),
+/// or `None` when `sigma` does not have `n` entries.
+fn leastsq_weights(sigma: Option<&[f64]>, n: usize) -> Option<Vec<f64>> {
+    match sigma {
+        None => Some(vec![1.0; n]),
+        Some(s) if s.len() == n => Some(
+            s.iter()
+                .map(|&v| {
+                    let w = 1.0 / (v + f64::from(u8::from(v == 0.0)));
+                    w * w
+                })
+                .collect(),
+        ),
+        Some(_) => None,
+    }
 }
 
 /// Simple linear fit: y = m*x + c
@@ -36,15 +60,18 @@ impl FitFunction for LinearFit {
         "Linear"
     }
 
-    fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult> {
+    fn fit_weighted(&self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) -> Option<FitResult> {
         if x.len() != y.len() || x.len() < 2 {
             return None;
         }
-        let n = x.len() as f64;
-        let sum_x: f64 = x.iter().sum();
-        let sum_y: f64 = y.iter().sum();
-        let sum_xy: f64 = x.iter().zip(y.iter()).map(|(&xi, &yi)| xi * yi).sum();
-        let sum_xx: f64 = x.iter().map(|&xi| xi * xi).sum();
+        // Weighted normal equations: the minimum silx's `leastsq` reaches for
+        // a linear model, in closed form.
+        let w = leastsq_weights(sigma, x.len())?;
+        let n: f64 = w.iter().sum();
+        let sum_x: f64 = x.iter().zip(&w).map(|(&xi, &wi)| wi * xi).sum();
+        let sum_y: f64 = y.iter().zip(&w).map(|(&yi, &wi)| wi * yi).sum();
+        let sum_xy: f64 = (0..x.len()).map(|i| w[i] * x[i] * y[i]).sum();
+        let sum_xx: f64 = x.iter().zip(&w).map(|(&xi, &wi)| wi * xi * xi).sum();
 
         let denominator = n * sum_xx - sum_x * sum_x;
         if denominator.abs() < 1e-12 {
@@ -73,8 +100,11 @@ impl FitFunction for GaussianEstimateFit {
         "Gaussian (Estimate)"
     }
 
-    fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult> {
+    fn fit_weighted(&self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) -> Option<FitResult> {
         if x.len() != y.len() || x.len() < 3 {
+            return None;
+        }
+        if sigma.is_some_and(|s| s.len() != x.len()) {
             return None;
         }
 
@@ -103,23 +133,42 @@ impl FitFunction for GaussianEstimateFit {
         }
 
         let fwhm = x[right_idx] - x[left_idx];
-        let sigma = if fwhm > 0.0 {
+        let sigma_est = if fwhm > 0.0 {
             fwhm / 2.355
         } else {
             (x.last().unwrap() - x.first().unwrap()) / 4.0
         };
 
-        let y_fit = x
-            .iter()
-            .map(|&xi| {
-                let z = (xi - mu) / sigma;
-                a * (-0.5 * z * z).exp() + bg
-            })
-            .collect();
+        let model = |xs: &[f64], p: &[f64]| -> Vec<f64> {
+            xs.iter()
+                .map(|&xi| {
+                    let z = (xi - p[1]) / p[2];
+                    p[0] * (-0.5 * z * z).exp() + p[3]
+                })
+                .collect()
+        };
+        let mut params = vec![a, mu, sigma_est, bg];
+        if sigma.is_some() {
+            // Weighted: the moment estimate seeds the weighted `leastsq`
+            // refinement silx's Gaussian fit performs (FitManager.runfit).
+            params = leastsq(
+                model,
+                x,
+                y,
+                &params,
+                sigma,
+                DEFAULT_MAX_ITER,
+                DEFAULT_DELTACHI,
+                true,
+            )
+            .ok()?
+            .parameters;
+        }
+        let y_fit = model(x, &params);
 
         Some(FitResult {
             y_fit,
-            parameters: vec![a, mu, sigma, bg],
+            parameters: params,
             param_names: vec![
                 "Amplitude (A)".to_string(),
                 "Center (mu)".to_string(),
@@ -2580,8 +2629,13 @@ impl FitFunction for IterativeFit {
         self.model.name()
     }
 
+    /// Fits with the model's own [`IterativeFit::sigma`], if any.
     fn fit(&self, x: &[f64], y: &[f64]) -> Option<FitResult> {
         self.fit_full(x, y).map(|r| r.fit)
+    }
+
+    fn fit_weighted(&self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) -> Option<FitResult> {
+        self.fit_full_weighted(x, y, sigma).map(|r| r.fit)
     }
 }
 
@@ -5254,6 +5308,68 @@ mod tests {
         assert!(
             (rc - chisq).abs() <= 1e-5 * chisq,
             "chisq {rc}, silx {chisq}"
+        );
+    }
+
+    #[test]
+    fn weighted_linear_and_gaussian_estimate_match_silx_leastsq() {
+        // silx `leastsq(model, x, y, p0, sigma=...)` on the same data; the Gaussian
+        // runs from this estimator's own seed (ref6.py), since silx stops at
+        // deltachi from wherever it starts.
+        let (xs, ys) = silx_reference_data();
+        let sqrt_y: Vec<f64> = ys.iter().map(|y| y.sqrt()).collect();
+        let mut explicit: Vec<f64> = (0..xs.len())
+            .map(|i| 0.1 + 0.05 * i as f64 / xs.len() as f64 * 10.0)
+            .collect();
+        explicit[10] = 0.0;
+        let close = |got: &[f64], want: &[f64]| {
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() <= 1e-5 * w.abs().max(1.0), "{g} vs silx {w}");
+            }
+        };
+        let lin = |s: &[f64]| {
+            LinearFit
+                .fit_weighted(&xs, &ys, Some(s))
+                .unwrap()
+                .parameters
+        };
+        close(&lin(&sqrt_y), &[0.4471723940803459, 3.3253431691506417]);
+        close(&lin(&explicit), &[0.8060121302931904, 2.9031943725819422]);
+        let gau = |s: &[f64]| {
+            GaussianEstimateFit
+                .fit_weighted(&xs, &ys, Some(s))
+                .unwrap()
+                .parameters
+        };
+        close(
+            &gau(&sqrt_y),
+            &[
+                20.11474475690026,
+                5.0090684933534755,
+                0.3511744638019683,
+                4.647414162950466,
+            ],
+        );
+        close(
+            &gau(&explicit),
+            &[
+                20.791627249095995,
+                5.006569001632782,
+                0.37061991558872176,
+                3.804866697398955,
+            ],
+        );
+        // Unweighted results are unchanged by the weighted path.
+        assert_eq!(
+            LinearFit.fit(&xs, &ys).unwrap().parameters,
+            LinearFit.fit_weighted(&xs, &ys, None).unwrap().parameters
+        );
+        // A sigma of the wrong length is rejected.
+        assert!(LinearFit.fit_weighted(&xs, &ys, Some(&[1.0])).is_none());
+        assert!(
+            GaussianEstimateFit
+                .fit_weighted(&xs, &ys, Some(&[1.0]))
+                .is_none()
         );
     }
 
