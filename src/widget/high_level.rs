@@ -4070,6 +4070,46 @@ impl PlotWidget {
         }
     }
 
+    /// Data bounds `(xmin, xmax, ymin, ymax)` of an item (silx `Item.getBounds`);
+    /// `None` for an unknown handle or an item with no data extent.
+    pub fn item_bounds(&self, handle: ItemHandle) -> Option<(f64, f64, f64, f64)> {
+        self.item_bounds_with_axis(handle).map(|(b, _)| b)
+    }
+
+    fn item_bounds_with_axis(&self, handle: ItemHandle) -> Option<((f64, f64, f64, f64), YAxis)> {
+        let b = &self.item_record(handle)?.bounds;
+        let x = b.x?;
+        let (y, axis) = if let Some(y) = b.y_left {
+            (y, YAxis::Left)
+        } else if let Some(y) = b.y_right {
+            (y, YAxis::Right)
+        } else {
+            let (n, y) = b
+                .extra
+                .iter()
+                .enumerate()
+                .find_map(|(n, y)| y.map(|y| (n, y)))?;
+            (y, YAxis::Extra(n))
+        };
+        Some(((x.min, x.max, y.min, y.max), axis))
+    }
+
+    /// The part of an item's bounds inside the current axis limits (silx
+    /// `Item.getVisibleBounds`); `None` when the item is hidden or lies
+    /// outside the plot area.
+    pub fn item_visible_bounds(&self, handle: ItemHandle) -> Option<(f64, f64, f64, f64)> {
+        if !self.is_item_visible(handle) {
+            return None;
+        }
+        let ((bx0, bx1, by0, by1), axis) = self.item_bounds_with_axis(handle)?;
+        let (lx0, lx1) = self.x_limits();
+        let (ly0, ly1) = self.y_limits(axis)?;
+        let clip = |v: f64, lo: f64, hi: f64| v.clamp(lo.min(hi), lo.max(hi));
+        let (x0, x1) = (clip(bx0, lx0, lx1), clip(bx1, lx0, lx1));
+        let (y0, y1) = (clip(by0, ly0, ly1), clip(by1, ly0, ly1));
+        (x0 != x1 && y0 != y1).then_some((x0, x1, y0, y1))
+    }
+
     /// The note attached to an item (silx `Item.getInfo`), `None` when unset or
     /// the handle is unknown.
     pub fn item_info(&self, handle: ItemHandle) -> Option<&str> {
