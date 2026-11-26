@@ -161,3 +161,66 @@ fn selection_highlights_box_and_reverts_when_cleared() {
     assert_eq!(t.selection().current(), None);
     assert!(!t.set_current_item(Some(a)));
 }
+
+fn close(a: rsplot::Vec3, b: [f32; 3]) -> bool {
+    (a.x - b[0]).abs() < 1e-5 && (a.y - b[1]).abs() < 1e-5 && (a.z - b[2]).abs() < 1e-5
+}
+
+#[test]
+fn a_quarter_turn_maps_the_bounding_box_onto_the_rotated_axes() {
+    let mut t = SceneTree::new();
+    let a = t.add_to_root(scatter(0.0)); // box (0,0,0)-(1,1,1)
+    t.transform_mut(a)
+        .unwrap()
+        .set_rotation(90.0, rsplot::Vec3::new(0.0, 0.0, 1.0));
+    let (lo, hi) = t.bounds(a).unwrap();
+    // (x, y) -> (-y, x)
+    assert!(close(lo, [-1.0, 0.0, 0.0]), "{lo:?}");
+    assert!(close(hi, [0.0, 1.0, 1.0]), "{hi:?}");
+}
+
+#[test]
+fn an_eighth_turn_grows_the_bounding_box_to_enclose_the_rotated_one() {
+    let mut t = SceneTree::new();
+    let a = t.add_to_root(scatter(0.0));
+    t.transform_mut(a)
+        .unwrap()
+        .set_rotation(45.0, rsplot::Vec3::new(0.0, 0.0, 1.0));
+    let (lo, hi) = t.bounds(a).unwrap();
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    assert!(close(lo, [-h, 0.0, 0.0]), "{lo:?}");
+    assert!(close(hi, [h, 2.0 * h, 1.0]), "{hi:?}");
+}
+
+#[test]
+fn a_rotated_group_bounds_its_translated_child_through_both_transforms() {
+    let mut t = SceneTree::new();
+    let g = t.add_group(t.root()).unwrap();
+    let c = t.add(g, scatter(0.0)).unwrap();
+    t.transform_mut(c).unwrap().set_translation(2.0, 0.0, 0.0);
+    t.transform_mut(g)
+        .unwrap()
+        .set_rotation(90.0, rsplot::Vec3::new(0.0, 0.0, 1.0));
+    // child box (2,0,0)-(3,1,1) turned a quarter about z: (-1,2,0)-(0,3,1)
+    let (lo, hi) = t.bounds(g).unwrap();
+    assert!(close(lo, [-1.0, 2.0, 0.0]), "{lo:?}");
+    assert!(close(hi, [0.0, 3.0, 1.0]), "{hi:?}");
+}
+
+#[test]
+fn the_drawn_item_box_of_a_rotated_item_is_the_rotated_box() {
+    let mut t = SceneTree::new();
+    let a = t.add_to_root(scatter(0.0));
+    t.set_bbox_visible(a, true);
+    t.transform_mut(a)
+        .unwrap()
+        .set_rotation(45.0, rsplot::Vec3::new(0.0, 0.0, 1.0));
+    // The box edges are rotated with the item: the far corner (1,1) lands on
+    // the y axis at sqrt(2), beyond what an axis-aligned box of the original
+    // size reaches.
+    let h = t.geometry().bounds().unwrap().1;
+    assert!(
+        (h.y - 2.0 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5,
+        "{h:?}"
+    );
+}
