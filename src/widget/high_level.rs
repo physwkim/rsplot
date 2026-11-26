@@ -6452,6 +6452,112 @@ impl PlotWidget {
         out
     }
 
+    /// One [`LegendRow`](crate::widget::legend_selector::LegendRow) per curve
+    /// (silx `LegendsDockWidget.updateLegends`).
+    pub fn legend_selector_rows(&self) -> Vec<crate::widget::legend_selector::LegendRow> {
+        self.item_records
+            .iter()
+            .filter(|record| record.kind == PlotItemKind::Curve)
+            .filter_map(|record| {
+                let data = record.curve_data.as_ref()?;
+                Some(crate::widget::legend_selector::LegendRow {
+                    legend: self.legend_label(record),
+                    color: record.visual.color,
+                    line_style: data.line_style.clone(),
+                    symbol: data.symbol,
+                    visible: self.backend.is_item_visible(record.handle),
+                    active: self.active.contains(record.handle),
+                })
+            })
+            .collect()
+    }
+
+    /// Apply one [`LegendSelectorAction`](crate::widget::legend_selector::LegendSelectorAction)
+    /// to the plot; `false` when its curve is unknown. Rename removes the curve
+    /// and adds it back under the new legend, restoring its active state (silx
+    /// `_legendSignalHandler` "renameCurve").
+    pub fn apply_legend_action(
+        &mut self,
+        action: &crate::widget::legend_selector::LegendSelectorAction,
+    ) -> bool {
+        use crate::widget::legend_selector::LegendSelectorAction as A;
+        let legend = match action {
+            A::SetActive(l)
+            | A::SetVisible(l, _)
+            | A::SetYAxis(l, _)
+            | A::SetLineStyle(l, _)
+            | A::SetSymbol(l, _)
+            | A::Remove(l) => l,
+            A::Rename { old, .. } => old,
+        };
+        let Some(handle) = self.curve_by_legend(legend) else {
+            return false;
+        };
+        match action {
+            A::SetActive(_) => self.set_active_curve(Some(handle)),
+            A::SetVisible(_, visible) => self.set_item_visible(handle, *visible),
+            A::SetYAxis(_, axis) => self.set_curve_y_axis(handle, *axis),
+            A::SetLineStyle(_, style) => self.set_curve_data_with(handle, |d| {
+                d.line_style = style.clone();
+            }),
+            A::SetSymbol(_, symbol) => self.set_curve_data_with(handle, |d| d.symbol = *symbol),
+            A::Remove(_) => self.remove(handle),
+            A::Rename { new, .. } => {
+                let Some(data) = self.record_curve_data(handle).cloned() else {
+                    return false;
+                };
+                let (x_label, y_label) = self
+                    .item_record(handle)
+                    .map(|r| (r.x_label.clone(), r.y_label.clone()))
+                    .unwrap_or_default();
+                let was_active = self.active.contains(handle);
+                let visible = self.backend.is_item_visible(handle);
+                self.remove(handle);
+                let added = self.add_curve_data_with_legend(&data, new.clone());
+                if let Some(label) = x_label {
+                    self.set_curve_x_label(added, label);
+                }
+                if let Some(label) = y_label {
+                    self.set_curve_y_label(added, label);
+                }
+                if !visible {
+                    self.set_item_visible(added, false);
+                }
+                if was_active {
+                    self.set_active_curve(Some(added));
+                }
+                true
+            }
+        }
+    }
+
+    fn set_curve_data_with(
+        &mut self,
+        handle: ItemHandle,
+        edit: impl FnOnce(&mut CurveData),
+    ) -> bool {
+        let Some(mut data) = self.record_curve_data(handle).cloned() else {
+            return false;
+        };
+        edit(&mut data);
+        self.update_curve_data(handle, &data)
+    }
+
+    /// Draw the curve legend list and apply what the user did (silx
+    /// `LegendsDockWidget`). Returns the applied actions.
+    pub fn show_legend_selector(
+        &mut self,
+        ui: &mut egui::Ui,
+        selector: &mut crate::widget::legend_selector::LegendSelector,
+    ) -> Vec<crate::widget::legend_selector::LegendSelectorAction> {
+        let rows = self.legend_selector_rows();
+        let actions = selector.show(ui, &rows);
+        for action in &actions {
+            self.apply_legend_action(action);
+        }
+        actions
+    }
+
     /// Draw the curves as a wrapping row of legends and make a clicked curve
     /// the active one (silx `CurveLegendsWidget` fed from the plot's curves).
     /// Returns the clicked curve.
