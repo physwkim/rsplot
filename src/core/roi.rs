@@ -1258,6 +1258,9 @@ pub struct ManagedRoi {
     pub color: Option<Color32>,
     /// Display name (may be empty).
     pub name: String,
+    /// Label override (silx `setText`); `None` shows the name. Read through
+    /// [`Self::text`].
+    text: Option<String>,
     /// Whether this ROI is the highlighted/current one.
     pub selected: bool,
     /// Outline line width in logical points (silx `setLineWidth`, default 1.0).
@@ -1308,6 +1311,7 @@ impl ManagedRoi {
             roi,
             color: None,
             name: String::new(),
+            text: None,
             selected: false,
             line_width: DEFAULT_ROI_LINE_WIDTH,
             line_style: RoiLineStyle::default(),
@@ -1319,6 +1323,19 @@ impl ManagedRoi {
             available_modes: None,
             seq: DrawSeq::default(),
         }
+    }
+
+    /// The displayed label (silx `getText`): the override set by
+    /// [`Self::set_text`], else the name.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        self.text.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Override the displayed label (silx `setText`); `None` goes back to the
+    /// name.
+    pub fn set_text(&mut self, text: Option<String>) {
+        self.text = text;
     }
 
     /// The current handle-editing mode (silx
@@ -3331,5 +3348,18 @@ mod tests {
             })
             .editable
         );
+    }
+
+    #[test]
+    fn text_overrides_the_name_until_cleared() {
+        let mut m = ManagedRoi::new(Roi::Point { x: 0.0, y: 0.0 });
+        m.name = "a".into();
+        assert_eq!(m.text(), "a");
+        m.set_text(Some("b".into()));
+        assert_eq!(m.text(), "b");
+        m.name = "c".into();
+        assert_eq!(m.text(), "b");
+        m.set_text(None);
+        assert_eq!(m.text(), "c");
     }
 }

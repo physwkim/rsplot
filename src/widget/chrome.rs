@@ -1315,7 +1315,7 @@ fn displayed_handles(
 fn roi_appearance(managed: &ManagedRoi, default_color: Color32) -> RoiAppearance<'_> {
     RoiAppearance {
         color: Some(managed.color.unwrap_or(default_color)),
-        name: (!managed.name.is_empty()).then_some(managed.name.as_str()),
+        name: (!managed.text().is_empty()).then_some(managed.text()),
         selected: managed.selected,
         line_width: Some(managed.line_width),
         line_style: Some(managed.line_style.to_line_style()),
