@@ -150,3 +150,35 @@ fn setting_the_grid_emits_graph_grid_changed_every_time() {
         ]
     );
 }
+
+#[test]
+fn the_cursor_and_aspect_setters_emit_their_silx_signals() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.drain_events();
+    plot.set_graph_cursor(true);
+    plot.set_graph_cursor(false);
+    plot.set_keep_data_aspect_ratio(true);
+    plot.set_keep_data_aspect_ratio(true);
+    plot.set_keep_data_aspect_ratio(false);
+    let events: Vec<_> = plot
+        .drain_events()
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                PlotEvent::GraphCursorChanged { .. } | PlotEvent::KeepDataAspectRatioChanged { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            PlotEvent::GraphCursorChanged { enabled: true },
+            PlotEvent::GraphCursorChanged { enabled: false },
+            PlotEvent::KeepDataAspectRatioChanged { enabled: true },
+            PlotEvent::KeepDataAspectRatioChanged { enabled: false },
+        ]
+    );
+}

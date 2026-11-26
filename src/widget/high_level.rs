@@ -494,6 +494,13 @@ pub enum PlotEvent {
     /// [`PlotWidget::set_graph_grid_mode`] (silx `sigSetGraphGrid`, emitted on
     /// every `setGraphGrid`, changed or not).
     GraphGridChanged { mode: GraphGrid },
+    /// The crosshair cursor was set via [`PlotWidget::set_graph_cursor`] or
+    /// [`PlotWidget::set_graph_cursor_with`] (silx `sigSetGraphCursor`, emitted
+    /// on every `setGraphCursor`).
+    GraphCursorChanged { enabled: bool },
+    /// The keep-data-aspect-ratio flag changed, after the refit (silx
+    /// `sigSetKeepDataAspectRatio`).
+    KeepDataAspectRatioChanged { enabled: bool },
     /// A draggable marker was moved, either by an on-screen drag or by
     /// [`PlotWidget::set_marker_position`] (silx `markerMoving` /
     /// `markerMoved`). `handle` identifies the moved marker; read its new
@@ -7973,14 +7980,17 @@ impl PlotWidget {
     /// no-op when the flag is unchanged, otherwise the view is immediately
     /// refit to the full data via a forced reset zoom (silx
     /// `_forceResetZoom`), ignoring the autoscale flags. silx's
-    /// `notify("setKeepDataAspectRatio")` event has no [`PlotEvent`]
-    /// counterpart; the refit's `LimitsChanged` is emitted.
+    /// `notify("setKeepDataAspectRatio")` is
+    /// [`PlotEvent::KeepDataAspectRatioChanged`], after the refit's
+    /// `LimitsChanged`.
     pub fn set_keep_data_aspect_ratio(&mut self, on: bool) {
         if self.is_keep_data_aspect_ratio() == on {
             return;
         }
         self.backend.set_keep_data_aspect_ratio(on);
         self.force_reset_zoom();
+        self.events
+            .push(PlotEvent::KeepDataAspectRatioChanged { enabled: on });
     }
 
     pub fn is_keep_data_aspect_ratio(&self) -> bool {
@@ -8559,6 +8569,8 @@ impl PlotWidget {
         let plot = self.backend.plot_mut();
         plot.crosshair = on;
         plot.crosshair_style = cursor;
+        self.events
+            .push(PlotEvent::GraphCursorChanged { enabled: on });
     }
 
     /// silx `getGraphCursor`: the crosshair look, or `None` when it is off.
