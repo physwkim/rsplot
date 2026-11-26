@@ -33,6 +33,9 @@ use crate::widget::scalar_field_view::ScalarFieldView;
 /// adds it as `"#0000FF"`.
 const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
 
+/// silx `IsoSurfaceLevelSlider.nTicks`.
+const LEVEL_TICKS: i32 = 1000;
+
 /// silx `NORMALIZATIONS` order, as listed by the Normalization combo.
 const NORMALIZATIONS: [(Normalization, &str); 5] = [
     (Normalization::Linear, "linear"),
@@ -353,6 +356,7 @@ impl ScalarFieldProperties {
             })
             .collect();
 
+        let data_range = view.field().data_range();
         let mut level_edits: Vec<(usize, f32)> = Vec::new();
         let mut color_edits: Vec<(usize, Color32)> = Vec::new();
         let mut visible_edits: Vec<(usize, bool)> = Vec::new();
@@ -398,6 +402,19 @@ impl ScalarFieldProperties {
                 }
                 if ui.button("Remove").clicked() {
                     self.confirm_remove = Some(i);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Level");
+                // silx `IsoSurfaceLevelSlider`: `LEVEL_TICKS` steps across the
+                // data range, the level set when the slider is released.
+                if let Some((min, _, max)) = data_range.filter(|(min, _, max)| max > min) {
+                    let mut tick = (LEVEL_TICKS as f32 * (*level - min) / (max - min)) as i32;
+                    let slider =
+                        ui.add(egui::Slider::new(&mut tick, 0..=LEVEL_TICKS).show_value(false));
+                    if (slider.changed() && !slider.dragged()) || slider.drag_stopped() {
+                        level_edits.push((i, min + (max - min) * tick as f32 / LEVEL_TICKS as f32));
+                    }
                 }
             });
         }

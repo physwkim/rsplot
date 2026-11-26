@@ -418,3 +418,38 @@ fn plane_buttons_name_the_axis_they_are_perpendicular_to() {
         harness.get_by_label(tip);
     }
 }
+
+/// silx `IsoSurfaceLevelSlider`: 1000 ticks across the data range, applied
+/// when the slider is released.
+#[test]
+fn the_isosurface_level_slider_spans_the_data_range() {
+    use egui::accesskit::Role;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    app.borrow_mut()
+        .view
+        .add_isosurface(0.1, egui::Color32::BLUE);
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, 1200.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    // The blob's data range is [0, 1]; the opacity slider comes first, the
+    // level slider on its own row after it.
+    let sliders = harness.get_all_by_role(Role::Slider).count();
+    assert_eq!(sliders, 2, "level and opacity");
+    harness
+        .get_all_by_role(Role::Slider)
+        .last()
+        .unwrap()
+        .click();
+    harness.run();
+    let level = app.borrow().view.isosurfaces()[0].level();
+    assert!(
+        (level - 0.5).abs() < 0.05,
+        "slider centre is mid-range, got {level}"
+    );
+}
