@@ -10188,6 +10188,20 @@ impl DerefMut for Plot1D {
     }
 }
 
+/// What the pixel histogram plots: the per-bin pixel counts under the Y label
+/// `Count`, or with "Use weights" the per-bin value sums under `Count * Value`
+/// (silx `PixelIntensitiesHistoAction._updateHisto`).
+fn pixel_histogram_series(
+    histo: &crate::widget::actions::analysis::PixelHistogram,
+    use_weights: bool,
+) -> (&'static str, Vec<f64>) {
+    if use_weights {
+        ("Count * Value", histo.weighted.clone())
+    } else {
+        ("Count", histo.counts.iter().map(|&c| c as f64).collect())
+    }
+}
+
 /// The pixel-intensity histogram body shared by every host (silx
 /// `HistogramWidget`): a bin-count control, the stats line and the bars of
 /// `compute(n_bins)`. `n_bins == None` is the silx default, resolved and written
@@ -10240,22 +10254,36 @@ fn show_pixel_histogram_ui(
         format_g_python(histo.sum, 5),
     ));
 
-    // Bar chart drawn with the egui painter.
-    let max_count = histo.counts.iter().copied().max().unwrap_or(0).max(1) as f32;
+    // "Use weights" (silx `HistogramWidget` checkbox), kept per window.
+    let weights_id = ui.id().with("pixel_histogram_use_weights");
+    let mut use_weights = ui.data(|d| d.get_temp::<bool>(weights_id)).unwrap_or(false);
+    if ui.checkbox(&mut use_weights, "Use weights").changed() {
+        ui.data_mut(|d| d.insert_temp(weights_id, use_weights));
+    }
+    let (y_label, values) = pixel_histogram_series(&histo, use_weights);
+    ui.label(y_label);
+
+    // Bar chart drawn with the egui painter, zero line included for negative
+    // sums.
+    let top = values.iter().copied().fold(0.0_f64, f64::max);
+    let bottom = values.iter().copied().fold(0.0_f64, f64::min);
+    let span = (top - bottom).max(f64::MIN_POSITIVE);
     let desired = egui::vec2(ui.available_width().max(120.0), 120.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-        let n = histo.counts.len().max(1);
+        let n = values.len().max(1);
         let bar_w = rect.width() / n as f32;
         let fill = Color32::from_rgb(0x66, 0xaa, 0xd7); // silx histogram color.
-        for (i, &count) in histo.counts.iter().enumerate() {
-            let h = (count as f32 / max_count) * rect.height();
+        let y_of = |v: f64| rect.bottom() - ((v - bottom) / span) as f32 * rect.height();
+        let zero = y_of(0.0);
+        for (i, &v) in values.iter().enumerate() {
             let x0 = rect.left() + i as f32 * bar_w;
+            let y = y_of(v);
             let bar = egui::Rect::from_min_max(
-                egui::pos2(x0, rect.bottom() - h),
-                egui::pos2(x0 + bar_w, rect.bottom()),
+                egui::pos2(x0, y.min(zero)),
+                egui::pos2(x0 + bar_w, y.max(zero)),
             );
             painter.rect_filled(bar.shrink(0.5), 0.0, fill);
         }
@@ -18686,6 +18714,22 @@ mod tests {
             stack_roi_from_drag(ProfileMode::None, (0.0, 0.0), (1.0, 1.0)),
             None
         );
+    }
+
+    #[test]
+    fn pixel_histogram_series_switches_between_counts_and_weights() {
+        let histo = crate::widget::actions::analysis::pixel_intensity_histogram(
+            &[0.0, 1.0, 1.0, 3.0],
+            Some(2),
+        )
+        .expect("finite pixels");
+        let (label, counts) = pixel_histogram_series(&histo, false);
+        assert_eq!(label, "Count");
+        assert_eq!(counts, vec![3.0, 1.0]);
+        let (label, weighted) = pixel_histogram_series(&histo, true);
+        assert_eq!(label, "Count * Value");
+        assert_eq!(weighted, histo.weighted);
+        assert_eq!(weighted, vec![2.0, 3.0]);
     }
 
     #[test]
