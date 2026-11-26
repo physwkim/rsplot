@@ -174,7 +174,19 @@ impl SyncAxes {
     ///   from the previously seen value is used as the source.
     /// - A no-op for empty slices or when nothing is enabled.
     pub fn sync(&mut self, plots: &mut [&mut Plot]) {
-        if !self.synchronizing || plots.is_empty() {
+        if self.synchronizing {
+            self.run(plots, None);
+        }
+    }
+
+    /// Push plot `main`'s state to all the others now, whatever was seen
+    /// before (silx `synchronize(mainAxis)`). Works while stopped too.
+    pub fn synchronize(&mut self, plots: &mut [&mut Plot], main: usize) {
+        self.run(plots, Some(main));
+    }
+
+    fn run(&mut self, plots: &mut [&mut Plot], main: Option<usize>) {
+        if plots.is_empty() {
             return;
         }
 
@@ -182,6 +194,7 @@ impl SyncAxes {
             if self.sync_limits {
                 sync_aspect(
                     plots,
+                    main,
                     &mut self.prev_x,
                     |p| (p.limits.0, p.limits.1),
                     |p, (x0, x1)| p.limits = (x0, x1, p.limits.2, p.limits.3),
@@ -190,6 +203,7 @@ impl SyncAxes {
             if self.sync_scale {
                 sync_aspect(
                     plots,
+                    main,
                     &mut self.prev_x_scale,
                     |p| p.x_scale,
                     |p, s| {
@@ -200,6 +214,7 @@ impl SyncAxes {
             if self.sync_direction {
                 sync_aspect(
                     plots,
+                    main,
                     &mut self.prev_x_inverted,
                     |p| p.x_inverted,
                     |p, v| p.x_inverted = v,
@@ -211,6 +226,7 @@ impl SyncAxes {
             if self.sync_limits {
                 sync_aspect(
                     plots,
+                    main,
                     &mut self.prev_y,
                     |p| (p.limits.2, p.limits.3),
                     |p, (y0, y1)| p.limits = (p.limits.0, p.limits.1, y0, y1),
@@ -219,6 +235,7 @@ impl SyncAxes {
             if self.sync_scale {
                 sync_aspect(
                     plots,
+                    main,
                     &mut self.prev_y_scale,
                     |p| p.y_scale,
                     |p, s| {
@@ -229,6 +246,7 @@ impl SyncAxes {
             if self.sync_direction {
                 sync_aspect(
                     plots,
+                    main,
                     &mut self.prev_y_inverted,
                     |p| p.y_inverted,
                     |p, v| p.y_inverted = v,
@@ -243,13 +261,15 @@ impl SyncAxes {
 /// every plot, and remember it.
 fn sync_aspect<T: Copy + PartialEq>(
     plots: &mut [&mut Plot],
+    main: Option<usize>,
     prev: &mut Option<T>,
     get: impl Fn(&Plot) -> T,
     mut set: impl FnMut(&mut Plot, T),
 ) {
-    let source = match *prev {
-        None => Some(get(plots[0])),
-        Some(p) => plots.iter().map(|plot| get(plot)).find(|&v| v != p),
+    let source = match (main, *prev) {
+        (Some(m), _) => Some(get(plots[m])),
+        (None, None) => Some(get(plots[0])),
+        (None, Some(p)) => plots.iter().map(|plot| get(plot)).find(|&v| v != p),
     };
     if let Some(value) = source {
         for plot in plots.iter_mut() {
@@ -451,5 +471,18 @@ mod tests {
         assert!(sync.start(&mut []).is_err());
         sync.stop().unwrap();
         assert!(sync.stop().is_err());
+    }
+
+    // silx SyncAxes.synchronize(mainAxis): push the given axis' state to all
+    // the others, whichever plot it is (axis.py:224-241).
+    #[test]
+    fn synchronize_takes_the_given_main_plot_as_reference() {
+        let mut sync = SyncAxes::new();
+        let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
+        let mut b = plot_with_limits(10.0, 20.0, 3.0, 4.0);
+        b.x_scale = Scale::Log10;
+        sync.synchronize(&mut [&mut a, &mut b], 1);
+        assert_eq!(a.limits, (10.0, 20.0, 3.0, 4.0));
+        assert_eq!(a.x_scale, Scale::Log10);
     }
 }
