@@ -50,7 +50,7 @@ pub fn legend_icon_shapes(entry: &CurveLegendEntry, rect: Rect) -> Vec<Shape> {
 /// [`Self::curve_at`] can answer silx `curveAt`.
 #[derive(Default)]
 pub struct CurveLegendsWidget {
-    rects: Vec<(String, Rect)>,
+    rects: Vec<Rect>,
 }
 
 impl CurveLegendsWidget {
@@ -58,22 +58,20 @@ impl CurveLegendsWidget {
         Self::default()
     }
 
-    /// Legend of the curve drawn under `pos` in the last frame (silx `curveAt`).
-    pub fn curve_at(&self, pos: Pos2) -> Option<&str> {
-        self.rects
-            .iter()
-            .find(|(_, r)| r.contains(pos))
-            .map(|(name, _)| name.as_str())
+    /// Index into the last frame's entries of the curve drawn under `pos`
+    /// (silx `curveAt`). An index, not a legend: two curves may share one.
+    pub fn curve_at(&self, pos: Pos2) -> Option<usize> {
+        self.rects.iter().position(|r| r.contains(pos))
     }
 
-    /// Draw the legends; returns the legend of a curve that was clicked
+    /// Draw the legends; returns the index of the entry that was clicked
     /// (silx `sigCurveClicked`).
-    pub fn show(&mut self, ui: &mut egui::Ui, entries: &[CurveLegendEntry]) -> Option<String> {
+    pub fn show(&mut self, ui: &mut egui::Ui, entries: &[CurveLegendEntry]) -> Option<usize> {
         self.rects.clear();
         let mut clicked = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for e in entries {
+            for (index, e) in entries.iter().enumerate() {
                 let resp = ui
                     .scope(|ui| {
                         ui.add_enabled_ui(e.visible, |ui| {
@@ -97,9 +95,9 @@ impl CurveLegendsWidget {
                     })
                     .response
                     .interact(egui::Sense::click());
-                self.rects.push((e.legend.clone(), resp.rect));
+                self.rects.push(resp.rect);
                 if resp.clicked() {
-                    clicked = Some(e.legend.clone());
+                    clicked = Some(index);
                 }
             }
         });
@@ -172,11 +170,9 @@ mod tests {
             assert!(w.show(ui, &entries).is_none());
         });
         assert_eq!(w.rects.len(), 2);
-        let (n0, r0) = w.rects[0].clone();
-        let (n1, r1) = w.rects[1].clone();
-        assert_eq!((n0.as_str(), n1.as_str()), ("first", "second"));
-        assert_eq!(w.curve_at(r0.center()), Some("first"));
-        assert_eq!(w.curve_at(r1.center()), Some("second"));
+        let (r0, r1) = (w.rects[0], w.rects[1]);
+        assert_eq!(w.curve_at(r0.center()), Some(0));
+        assert_eq!(w.curve_at(r1.center()), Some(1));
         assert_eq!(w.curve_at(pos2(-5.0, -5.0)), None);
     }
 }

@@ -7041,11 +7041,7 @@ impl PlotWidget {
             })
             .collect();
         let shown: Vec<_> = entries.iter().map(|(_, e)| e.clone()).collect();
-        let clicked = legends.show(ui, &shown)?;
-        let handle = entries
-            .iter()
-            .find(|(_, e)| e.legend == clicked)
-            .map(|(h, _)| *h)?;
+        let handle = entries[legends.show(ui, &shown)?].0;
         self.set_active_curve(Some(handle));
         Some(handle)
     }
