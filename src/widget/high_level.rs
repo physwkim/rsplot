@@ -2236,7 +2236,7 @@ fn roi_stats_rows(
     rois: &[ManagedRoi],
     data: &RetainedItemData,
 ) -> Vec<crate::widget::roi_stats_widget::RoiStatsRow> {
-    use crate::widget::roi_stats::{curve_roi_stats, image_roi_stats};
+    use crate::widget::roi_stats::{curve_roi_stats, image_roi_stats, scatter_roi_stats};
     use crate::widget::roi_stats_widget::RoiStatsRow;
 
     rois.iter()
@@ -2273,8 +2273,8 @@ fn roi_stats_rows(
                 }
                 // silx _ScatterContext under an ROI masks the value array on
                 // the points' x positions (stats.py:477-483).
-                RetainedItemData::Scatter { x, values, .. } => {
-                    curve_roi_stats(&managed.roi, x, values)
+                RetainedItemData::Scatter { x, y, values } => {
+                    scatter_roi_stats(&managed.roi, x, y, values)
                 }
             };
             let label = if managed.name.is_empty() {
@@ -19808,6 +19808,20 @@ mod tests {
         for (row, managed) in rows.iter().zip(rois.iter()) {
             assert_eq!(row.stats, curve_roi_stats(&managed.roi, &x, &y));
         }
+    }
+
+    #[test]
+    fn roi_stats_rows_scatter_keep_a_nan_x_like_silx() {
+        // silx _ScatterContext masks `(x < from) | (x > to)`, so a NaN x stays.
+        let data = RetainedItemData::Scatter {
+            x: vec![0.0, 1.0, f64::NAN, 3.0].into(),
+            y: vec![0.0; 4].into(),
+            values: vec![1.0, 2.0, 4.0, 8.0].into(),
+        };
+        let rois = vec![ManagedRoi::new(Roi::VRange { x: (0.5, 2.0) })];
+        let rows = roi_stats_rows(&rois, &data);
+        assert_eq!(rows[0].stats.count, 2);
+        assert_eq!(rows[0].stats.sum, 6.0);
     }
 
     #[test]
