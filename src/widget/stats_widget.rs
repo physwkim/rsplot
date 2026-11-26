@@ -303,6 +303,28 @@ impl StatsWidget {
             .collect()
     }
 
+    /// Tooltip of column `col`'s header (silx `StatBase.description`).
+    pub fn header_tooltip(&self, col: usize) -> Option<&str> {
+        match col.checked_sub(2)? {
+            n if n < STAT_COLUMNS.len() => (STAT_COLUMNS[n] == "COM").then_some("Center of mass"),
+            n => self
+                .custom_stats
+                .get(n - STAT_COLUMNS.len())?
+                .description
+                .as_deref(),
+        }
+    }
+
+    /// Tooltip of the body cells of column `col` (silx `StatBase.getToolTip`).
+    pub fn cell_tooltip(&self, col: usize) -> Option<&'static str> {
+        match *STAT_COLUMNS.get(col.checked_sub(2)?)? {
+            "coords min" => Some("Coordinates of the first minimum value of the data"),
+            "coords max" => Some("Coordinates of the first maximum value of the data"),
+            "COM" => Some("Compute the center of mass of the dataset"),
+            _ => None,
+        }
+    }
+
     /// The cell texts of row `i` in [`Self::columns`] order.
     pub fn row_texts(&self, i: usize) -> Vec<String> {
         let (label, stats) = &self.rows[i];
@@ -440,11 +462,7 @@ impl StatsWidget {
                     .show(ui, |ui| {
                         for (n, title) in columns.iter().enumerate() {
                             let response = ui.strong(title);
-                            if let Some(d) = n
-                                .checked_sub(2 + STAT_COLUMNS.len())
-                                .and_then(|k| self.custom_stats.get(k))
-                                .and_then(|s| s.description.as_deref())
-                            {
+                            if let Some(d) = self.header_tooltip(n) {
                                 response.on_hover_text(d);
                             }
                         }
@@ -456,12 +474,14 @@ impl StatsWidget {
                             let selected = self.selected.as_deref() == Some(legend.as_str());
                             let mut clicked = false;
                             for (n, cell) in cells.iter().enumerate() {
-                                if n == 0 {
-                                    clicked |= ui.selectable_label(selected, cell).clicked();
+                                let response = if n == 0 {
+                                    ui.selectable_label(selected, cell)
                                 } else {
-                                    clicked |= ui
-                                        .add(egui::Label::new(cell).sense(egui::Sense::click()))
-                                        .clicked();
+                                    ui.add(egui::Label::new(cell).sense(egui::Sense::click()))
+                                };
+                                clicked |= response.clicked();
+                                if let Some(tip) = self.cell_tooltip(n) {
+                                    response.on_hover_text(tip);
                                 }
                             }
                             if clicked {
@@ -1084,6 +1104,49 @@ mod table_tests {
                 "Mean",
                 "Std",
                 "Peak width"
+            ]
+        );
+    }
+
+    #[test]
+    fn tooltips_follow_stat_description_and_get_tool_tip() {
+        // Header: `StatBase.description` (only COM has one, stats.py:987);
+        // cells: `StatBase.getToolTip` (stats.py:958, 979, 1011).
+        let mut w = StatsWidget::new();
+        w.add_custom_stat(CustomStat::new("k", |_, _| None).with_description("d"));
+        w.recompute(&items(), None);
+        let headers: Vec<_> = (0..w.columns().len())
+            .map(|c| w.header_tooltip(c))
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("Center of mass"),
+                None,
+                None,
+                Some("d")
+            ]
+        );
+        let cells: Vec<_> = (0..w.columns().len()).map(|c| w.cell_tooltip(c)).collect();
+        assert_eq!(
+            cells,
+            [
+                None,
+                None,
+                None,
+                Some("Coordinates of the first minimum value of the data"),
+                None,
+                Some("Coordinates of the first maximum value of the data"),
+                Some("Compute the center of mass of the dataset"),
+                None,
+                None,
+                None
             ]
         );
     }
