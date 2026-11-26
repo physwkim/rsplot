@@ -113,6 +113,36 @@ impl Default for Scatter3D {
 }
 
 impl Scatter3D {
+    /// Point x coordinates (silx `Scatter3D.getXData`).
+    pub fn x_data(&self) -> &[f32] {
+        &self.x
+    }
+
+    /// Point y coordinates (silx `getYData`).
+    pub fn y_data(&self) -> &[f32] {
+        &self.y
+    }
+
+    /// Point z coordinates (silx `getZData`).
+    pub fn z_data(&self) -> &[f32] {
+        &self.z
+    }
+
+    /// Point values (silx `getValueData`).
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// The marker shape (silx `getSymbol`).
+    pub fn marker(&self) -> PointMarker {
+        self.marker
+    }
+
+    /// The single marker size in pixels (silx `getSymbolSize`).
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
     /// An empty scatter with silx defaults: the gray colormap over `[0, 1]`,
     /// circle markers at [`DEFAULT_SCATTER3D_SIZE`].
     pub fn new() -> Self {
@@ -367,6 +397,31 @@ impl Default for Scatter2D {
 }
 
 impl Scatter2D {
+    /// Point x coordinates (silx `Scatter2D.getXData`).
+    pub fn x_data(&self) -> &[f64] {
+        &self.x
+    }
+
+    /// Point y coordinates (silx `getYData`).
+    pub fn y_data(&self) -> &[f64] {
+        &self.y
+    }
+
+    /// Point values (silx `getValueData`).
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// The marker shape (silx `getSymbol`).
+    pub fn marker(&self) -> PointMarker {
+        self.marker
+    }
+
+    /// The single marker size in pixels (silx `getSymbolSize`).
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
     /// An empty scatter with silx defaults: the gray colormap over `[0, 1]`,
     /// circle markers at [`DEFAULT_SCATTER3D_SIZE`], POINTS visualization, flat
     /// (not height-map).
@@ -799,6 +854,26 @@ impl Default for Mesh3D {
 }
 
 impl Mesh3D {
+    /// Vertex positions (silx `Mesh.getPositionData`).
+    pub fn position_data(&self) -> &[[f32; 3]] {
+        &self.positions
+    }
+
+    /// Vertex colours (silx `getColorData`).
+    pub fn color_data(&self) -> &MeshColor {
+        &self.colors
+    }
+
+    /// Vertex normals, if any (silx `getNormalData`).
+    pub fn normal_data(&self) -> Option<&[[f32; 3]]> {
+        self.normals.as_deref()
+    }
+
+    /// Vertex indices, if any (silx `getIndices`).
+    pub fn indices(&self) -> Option<&[u32]> {
+        self.indices.as_deref()
+    }
+
     /// An empty mesh (white, `Triangles` mode).
     pub fn new() -> Self {
         Self {
@@ -938,6 +1013,26 @@ impl Default for ColormapMesh3D {
 }
 
 impl ColormapMesh3D {
+    /// Vertex positions (silx `ColormapMesh.getPositionData`).
+    pub fn position_data(&self) -> &[[f32; 3]] {
+        &self.positions
+    }
+
+    /// Vertex values (silx `getValueData`).
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// Vertex normals, if any (silx `getNormalData`).
+    pub fn normal_data(&self) -> Option<&[[f32; 3]]> {
+        self.normals.as_deref()
+    }
+
+    /// Vertex indices, if any (silx `getIndices`).
+    pub fn indices(&self) -> Option<&[u32]> {
+        self.indices.as_deref()
+    }
+
     /// An empty colormap mesh with silx defaults: the gray colormap over
     /// `[0, 1]`, `Triangles` mode.
     pub fn new() -> Self {
@@ -1638,6 +1733,26 @@ impl Default for ImageData3D {
 }
 
 impl ImageData3D {
+    /// The pixel values, row-major (silx `ImageData.getData`).
+    pub fn data(&self) -> &[f64] {
+        &self.data
+    }
+
+    /// World position of the image's first pixel corner.
+    pub fn origin(&self) -> [f32; 3] {
+        self.origin
+    }
+
+    /// World size of one pixel along x and y.
+    pub fn scale(&self) -> [f32; 2] {
+        self.scale
+    }
+
+    /// The sampling mode (silx `getInterpolation`).
+    pub fn interpolation(&self) -> ImageInterpolation {
+        self.interpolation
+    }
+
     /// An empty image with silx defaults: gray over `[0, 1]`, origin `(0,0,0)`,
     /// unit pixel scale, nearest sampling.
     pub fn new() -> Self {
@@ -1981,6 +2096,16 @@ impl Default for HeightMapData {
 }
 
 impl HeightMapData {
+    /// The height grid, row-major (silx `HeightMapData.getData`).
+    pub fn height_data(&self) -> &[f32] {
+        &self.heights
+    }
+
+    /// The value grid driving the colormap, row-major.
+    pub fn value_data(&self) -> &[f64] {
+        &self.values
+    }
+
     /// An empty height map with gray over `[0, 1]`.
     pub fn new() -> Self {
         Self {
@@ -4269,6 +4394,53 @@ impl SceneItem for ComplexField3D {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_getters_return_what_was_set() {
+        let pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let s3 = Scatter3D::new()
+            .with_data(&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0], &[7.0, 8.0])
+            .with_marker(PointMarker::Plus)
+            .with_size(9.0);
+        assert_eq!(s3.x_data(), &[1.0, 2.0]);
+        assert_eq!(s3.y_data(), &[3.0, 4.0]);
+        assert_eq!(s3.z_data(), &[5.0, 6.0]);
+        assert_eq!(s3.value_data(), &[7.0, 8.0]);
+        assert_eq!((s3.marker(), s3.size()), (PointMarker::Plus, 9.0));
+
+        let s2 = Scatter2D::new().with_data(&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0]);
+        assert_eq!(
+            (s2.x_data(), s2.y_data(), s2.value_data()),
+            (&[1.0, 2.0][..], &[3.0, 4.0][..], &[5.0, 6.0][..])
+        );
+
+        let mesh = Mesh3D::new().with_data(
+            &pos,
+            MeshColor::Uniform(Color32::RED),
+            None,
+            MeshDrawMode::Triangles,
+            Some(&[0, 1, 2]),
+        );
+        assert_eq!(mesh.position_data(), &pos);
+        assert!(matches!(mesh.color_data(), MeshColor::Uniform(c) if *c == Color32::RED));
+        assert_eq!(
+            (mesh.normal_data(), mesh.indices()),
+            (None, Some(&[0u32, 1, 2][..]))
+        );
+
+        let cm =
+            ColormapMesh3D::new().with_data(&pos, &[1.0, 2.0, 3.0], None, MeshDrawMode::Fan, None);
+        assert_eq!(cm.position_data(), &pos);
+        assert_eq!(cm.value_data(), &[1.0, 2.0, 3.0]);
+        assert!(cm.indices().is_none());
+
+        let img = ImageData3D::new().with_data(&[1.0, 2.0, 3.0, 4.0], 2, 2);
+        assert_eq!(img.data(), &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!((img.origin(), img.scale()), ([0.0; 3], [1.0; 2]));
+
+        let hm = HeightMapData::new().with_data(&[1.0, 2.0, 3.0, 4.0], 2, 2);
+        assert_eq!(hm.height_data(), &[1.0, 2.0, 3.0, 4.0]);
+    }
 
     #[test]
     fn scatter_sizes_array_and_scale_factor_set_each_drawn_marker_size() {
