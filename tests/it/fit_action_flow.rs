@@ -146,6 +146,33 @@ fn weight_flag_weights_the_fit_like_silx() {
 }
 
 #[test]
+fn fit_manager_estimator_runs_without_smoothing_like_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (xs, mut ys) = silx_reference_curve();
+    ys[10] = 0.0;
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&xs, &ys);
+    fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
+    fit.set_fit_background(rsplot::Background::Constant);
+    fit.perform_fit_choice();
+    // silx FitManager "Gaussians" + "Constant" on this curve: its estimator
+    // runs with the manager's SmoothingFlag=False (ref9.py).
+    let silx = [
+        4.98182573437383,
+        19.990647611014094,
+        5.005608838849851,
+        0.8018382059909899,
+    ];
+    let r = fit.iterative_result().unwrap();
+    for (got, want) in r.fit.parameters.iter().zip(silx) {
+        assert!((got - want).abs() <= 1e-5 * want, "{got} vs silx {want}");
+    }
+    let rc = r.reduced_chisq().unwrap();
+    assert!((rc - 1.507814834082093).abs() <= 1e-5 * 1.51, "chisq {rc}");
+}
+
+#[test]
 fn weight_flag_weights_the_linear_choice_like_silx_leastsq() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);

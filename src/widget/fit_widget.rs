@@ -9,7 +9,7 @@ use crate::core::fitting::{
     fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_constrained,
     fit_peak_from, fit_peak_with_background,
 };
-use crate::core::peaks::guess_fwhm;
+use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
 use crate::render::gpu_curve::CurveData;
 use crate::widget::high_level::PlotWidget;
@@ -696,6 +696,21 @@ impl FitWidget {
         self.peak_search
     }
 
+    /// The flags a fit runs with: [`Self::constraint_flags`] with the
+    /// estimation strip's smoothing/width/iterations/threshold taken from the
+    /// background settings — silx shares those `fitconfig` keys between the
+    /// theory estimators and the background theories.
+    fn estimator_flags(&self) -> FitConstraintFlags {
+        let bg = &self.background_config;
+        let mut flags = self.fit_flags;
+        flags.strip.smoothing = bg.smoothing;
+        flags.strip.smoothing_width = bg.smoothing_width;
+        flags.strip.width = bg.strip_width;
+        flags.strip.iterations = bg.strip_iterations;
+        flags.strip.threshold_factor = bg.strip_threshold_factor;
+        flags
+    }
+
     /// The multi-gaussian constraint switches (silx `FitConfig` constraints).
     pub fn constraint_flags(&self) -> FitConstraintFlags {
         self.fit_flags
@@ -905,7 +920,7 @@ impl FitWidget {
                         &ys,
                         search_fwhm,
                         sensitivity,
-                        &self.fit_flags,
+                        &self.estimator_flags(),
                         SolverOptions::weighted(sigma),
                     ),
                     bg => fit_multi_gaussian_with_background(
@@ -914,7 +929,7 @@ impl FitWidget {
                         &ys,
                         search_fwhm,
                         sensitivity,
-                        &self.fit_flags,
+                        &self.estimator_flags(),
                         SolverOptions::weighted(sigma),
                     )
                     .map(|bp| {
@@ -1135,6 +1150,23 @@ impl FitWidget {
                                 .speed(0.1)
                                 .prefix("Sensitivity "),
                         );
+                        let y = &mut self.fit_flags.yscaling;
+                        let mut auto = matches!(y, YScaling::Auto);
+                        if ui.checkbox(&mut auto, "Automatic Y scaling").changed() {
+                            *y = if auto {
+                                YScaling::Auto
+                            } else {
+                                YScaling::default()
+                            };
+                        }
+                        if let YScaling::Fixed(f) = y {
+                            ui.add(egui::DragValue::new(f).speed(0.1).prefix("Y scaling "));
+                        }
+                        ui.checkbox(
+                            &mut self.fit_flags.strip.enabled,
+                            "Subtract strip background before seeding",
+                        )
+                        .on_hover_text("Strip/smoothing widths are the Background settings below");
                     });
                     ui.collapsing("Constraints", |ui| {
                         let c = &mut self.fit_flags;

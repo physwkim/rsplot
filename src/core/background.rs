@@ -154,22 +154,56 @@ pub fn savitsky_golay(y: &[f64], npoints: usize) -> Vec<f64> {
     output
 }
 
-/// The estimation-time strip background with silx defaults
-/// (`FitTheories.strip_bg`, fittheories.py:236-251):
-/// `strip(savitsky_golay(y, SmoothingWidth), w=StripWidth,
-/// niterations=StripIterations, factor=StripThresholdFactor)`, no anchors.
-/// `DEFAULT_CONFIG` has `StripBackgroundFlag: True` and `SmoothingFlag: True`
-/// (fittheories.py:142-147), so every silx theory estimation subtracts this
-/// background before seeding peak heights.
-pub fn estimation_strip_bg(y: &[f64]) -> Vec<f64> {
-    let smoothed = savitsky_golay(y, DEFAULT_SMOOTHING_WIDTH);
-    strip_background(
-        &smoothed,
-        DEFAULT_STRIP_WIDTH,
-        DEFAULT_STRIP_ITERATIONS,
-        DEFAULT_STRIP_THRESHOLD_FACTOR,
-        &[],
-    )
+/// Strip-background settings of a theory estimation (silx
+/// `FitTheories.strip_bg`, fittheories.py:236-251): `StripBackgroundFlag`,
+/// `SmoothingFlag`/`SmoothingWidth`, `StripWidth`, `StripIterations`,
+/// `StripThresholdFactor`. `Default` is silx `fittheories.DEFAULT_CONFIG`
+/// (smoothing on); a `FitManager` pushes its own `SmoothingFlag = False`
+/// into it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EstimationStrip {
+    /// `StripBackgroundFlag`: subtract a strip background before seeding.
+    pub enabled: bool,
+    /// `SmoothingFlag`: Savitzky-Golay smoothing before the strip.
+    pub smoothing: bool,
+    /// `SmoothingWidth`.
+    pub smoothing_width: usize,
+    /// `StripWidth`.
+    pub width: usize,
+    /// `StripIterations`.
+    pub iterations: usize,
+    /// `StripThresholdFactor`.
+    pub threshold_factor: f64,
+}
+
+impl Default for EstimationStrip {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            smoothing: true,
+            smoothing_width: DEFAULT_SMOOTHING_WIDTH,
+            width: DEFAULT_STRIP_WIDTH,
+            iterations: DEFAULT_STRIP_ITERATIONS,
+            threshold_factor: DEFAULT_STRIP_THRESHOLD_FACTOR,
+        }
+    }
+}
+
+/// The estimation-time strip background (`FitTheories.strip_bg`):
+/// `strip(savitsky_golay(y, SmoothingWidth), w, niterations, factor)` with no
+/// anchors, or zeros when `StripBackgroundFlag` is off.
+pub fn estimation_strip_bg(y: &[f64], cfg: &EstimationStrip) -> Vec<f64> {
+    if !cfg.enabled {
+        return vec![0.0; y.len()];
+    }
+    let smoothed;
+    let y = if cfg.smoothing {
+        smoothed = savitsky_golay(y, cfg.smoothing_width);
+        &smoothed[..]
+    } else {
+        y
+    };
+    strip_background(y, cfg.width, cfg.iterations, cfg.threshold_factor, &[])
 }
 
 /// The SNIP background filter in 1D (silx `filters.snip1d`, C `snip1d.c`).
@@ -757,7 +791,7 @@ mod tests {
             .iter()
             .map(|&xi| 100.0 + 10.0 * (-((xi - 20.0) / 2.0).powi(2)).exp())
             .collect();
-        let bg = estimation_strip_bg(&y);
+        let bg = estimation_strip_bg(&y, &EstimationStrip::default());
         // At the peak centre the background is the baseline, not the peak.
         assert!((bg[40] - 100.0).abs() < 1.0, "bg at peak {}", bg[40]);
         // Away from the peak the background tracks the data.

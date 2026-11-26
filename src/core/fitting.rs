@@ -2721,7 +2721,7 @@ pub fn multi_gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
 
 /// Constraint switches of silx's fit configuration (`FitTheories.config`,
 /// fittheories.py:95-108) that shape the multi-peak Gaussian estimate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FitConstraintFlags {
     /// `NoConstraintsFlag`: every parameter is left free.
     pub no_constraints: bool,
@@ -2735,6 +2735,11 @@ pub struct FitConstraintFlags {
     pub quoted_position: bool,
     /// `ForcePeakPresence`: seed the global maximum when the search finds none.
     pub force_peak_presence: bool,
+    /// Strip background subtracted before seeding (`StripBackgroundFlag`,
+    /// `SmoothingFlag`, `StripWidth`, ...).
+    pub strip: crate::core::background::EstimationStrip,
+    /// `AutoScaling` / `Yscaling` applied to the array before the peak search.
+    pub yscaling: crate::core::peaks::YScaling,
 }
 
 impl Default for FitConstraintFlags {
@@ -2746,6 +2751,8 @@ impl Default for FitConstraintFlags {
             same_fwhm: false,
             quoted_position: false,
             force_peak_presence: true,
+            strip: Default::default(),
+            yscaling: Default::default(),
         }
     }
 }
@@ -2793,9 +2800,9 @@ pub fn estimate_multi_gaussian(
     // Default strip background (fittheories.py:332): seeds, the forced-peak
     // pick, and the quick refine are all baseline-corrected; the peak search
     // and the caller's final fit see raw `y`.
-    let bg = crate::core::background::estimation_strip_bg(y);
+    let bg = crate::core::background::estimation_strip_bg(y, &flags.strip);
 
-    let found = crate::core::peaks::padded_peak_search(y, search_fwhm, search_sens);
+    let found = crate::core::peaks::padded_peak_search(y, search_fwhm, search_sens, flags.yscaling);
     let peaks: Vec<usize> = if found.is_empty() {
         if !flags.force_peak_presence {
             return None;
@@ -5370,6 +5377,59 @@ mod tests {
             GaussianEstimateFit
                 .fit_weighted(&xs, &ys, Some(&[1.0]))
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn estimate_strip_config_matches_silx_estimate() {
+        use crate::core::background::EstimationStrip;
+        // silx FitTheories.estimate_height_position_fwhm (ref11.py) on the
+        // reference curve with y[10] = 0. FitManager pushes SmoothingFlag=False
+        // into the estimator, hence the first case.
+        let (xs, mut ys) = silx_reference_data();
+        ys[10] = 0.0;
+        let seed = |strip: EstimationStrip| {
+            let flags = FitConstraintFlags {
+                strip,
+                ..Default::default()
+            };
+            let fwhm = crate::core::peaks::guess_fwhm(&ys);
+            estimate_multi_gaussian(&xs, &ys, fwhm, DEFAULT_FIT_SENSITIVITY, &flags)
+                .unwrap()
+                .0
+        };
+        let check = |got: Vec<f64>, want: [f64; 3]| {
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g - w).abs() <= 1e-6 * w.abs().max(1.0),
+                    "{got:?} vs {want:?}"
+                );
+            }
+        };
+        let base = EstimationStrip::default();
+        check(
+            seed(EstimationStrip {
+                smoothing: false,
+                ..base
+            }),
+            [20.60318658749619, 4.996105391651199, 0.8575372347448054],
+        );
+        check(
+            seed(EstimationStrip {
+                enabled: false,
+                ..base
+            }),
+            [22.560290925000217, 5.011127822888073, 1.2130210945658468],
+        );
+        check(
+            seed(EstimationStrip {
+                smoothing: false,
+                width: 5,
+                iterations: 100,
+                threshold_factor: 0.5,
+                ..base
+            }),
+            [17.789705469176884, 4.998393384825537, 0.6816550729149944],
         );
     }
 
