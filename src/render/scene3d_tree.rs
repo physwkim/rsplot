@@ -38,6 +38,13 @@ pub struct ItemId(u64);
 pub trait SceneItem: Any + Debug {
     /// Append the item's geometry, already through its own transform stack.
     fn append_to(&self, geometry: &mut Scene3dGeometry);
+    /// Append the geometry of this item as a child of `parent`, in the
+    /// parent's raw (pre-transform) frame: the tree bakes the parent's
+    /// transform stack afterwards. Defaults to [`append_to`](Self::append_to)
+    /// for a child that needs nothing from its parent.
+    fn append_to_parent(&self, _parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
+        self.append_to(geometry);
+    }
     /// Data bounds in the item's own frame, before its transform stack;
     /// `None` when empty.
     fn raw_bounds(&self) -> Option<(Vec3, Vec3)>;
@@ -152,7 +159,6 @@ enum NodeContent {
     Item(Box<dyn SceneItem>),
     /// Children sharing one transform (silx `GroupItem`).
     Group {
-        children: Vec<ItemId>,
         transform: Item3DTransform,
     },
 }
@@ -166,6 +172,10 @@ struct Node {
     /// Axis names of a group drawn with labelled axes (silx
     /// `GroupWithAxesItem`); `None` for a plain group or an item.
     axes: Option<[String; 3]>,
+    /// Drawing order. A group's children share its transform; an item's
+    /// children are items that read their data from it (silx `ScalarField3D`
+    /// owning its `CutPlane` and `Isosurface`) and are drawn in its frame.
+    children: Vec<ItemId>,
     content: NodeContent,
 }
 
@@ -203,8 +213,8 @@ impl SceneTree {
                 visible: true,
                 bbox_visible: false,
                 axes: None,
+                children: Vec::new(),
                 content: NodeContent::Group {
-                    children: Vec::new(),
                     transform: Item3DTransform::default(),
                 },
             },
@@ -255,9 +265,18 @@ impl SceneTree {
         label: String,
         content: NodeContent,
     ) -> Option<ItemId> {
-        let NodeContent::Group { .. } = self.nodes.get(&parent)?.content else {
+        let parent_node = self.nodes.get(&parent)?;
+        // An item holds children only one level deep: they are drawn in its
+        // frame, which its own group's matrix already completes.
+        if matches!(parent_node.content, NodeContent::Item(_))
+            && (!matches!(content, NodeContent::Item(_))
+                || self
+                    .nodes
+                    .get(&parent_node.parent?)
+                    .is_none_or(|g| !matches!(g.content, NodeContent::Group { .. })))
+        {
             return None;
-        };
+        }
         let id = ItemId(self.next_id);
         self.next_id += 1;
         self.nodes.insert(
@@ -268,14 +287,11 @@ impl SceneTree {
                 visible: true,
                 bbox_visible: false,
                 axes: None,
+                children: Vec::new(),
                 content,
             },
         );
-        if let Some(Node {
-            content: NodeContent::Group { children, .. },
-            ..
-        }) = self.nodes.get_mut(&parent)
-        {
+        if let Some(Node { children, .. }) = self.nodes.get_mut(&parent) {
             match index {
                 Some(i) if i <= children.len() => children.insert(i, id),
                 _ => children.push(id),
@@ -321,7 +337,6 @@ impl SceneTree {
             None,
             label,
             NodeContent::Group {
-                children: Vec::new(),
                 transform: Item3DTransform::default(),
             },
         )
@@ -386,11 +401,7 @@ impl SceneTree {
             return false;
         }
         let parent = self.nodes[&id].parent;
-        if let Some(Node {
-            content: NodeContent::Group { children, .. },
-            ..
-        }) = parent.and_then(|p| self.nodes.get_mut(&p))
-        {
+        if let Some(Node { children, .. }) = parent.and_then(|p| self.nodes.get_mut(&p)) {
             children.retain(|&c| c != id);
         }
         let mut stack = vec![id];
@@ -398,10 +409,8 @@ impl SceneTree {
             if self.selection.current == Some(n) {
                 self.selection.current = None;
             }
-            if let Some(node) = self.nodes.remove(&n)
-                && let NodeContent::Group { children, .. } = node.content
-            {
-                stack.extend(children);
+            if let Some(node) = self.nodes.remove(&n) {
+                stack.extend(node.children);
             }
         }
         self.touch();
@@ -486,12 +495,12 @@ impl SceneTree {
         self.nodes.get(&id)?.parent
     }
 
-    /// The children of group `id` in drawing order (empty for items).
+    /// The children of `id` in drawing order: a group's items and groups, or
+    /// the items an item owns.
     pub fn children(&self, id: ItemId) -> Vec<ItemId> {
-        match self.nodes.get(&id).map(|n| &n.content) {
-            Some(NodeContent::Group { children, .. }) => children.clone(),
-            _ => Vec::new(),
-        }
+        self.nodes
+            .get(&id)
+            .map_or_else(Vec::new, |n| n.children.clone())
     }
 
     /// Whether `id` is a group.
@@ -811,17 +820,20 @@ impl SceneTree {
                     }
                     g.extend_from(&bbox);
                 }
-                vec![(id, g, *clip)]
+                let mut out = vec![(id, g, *clip)];
+                for &child in &node.children {
+                    if let Some(g) = self.child_geometry(child, item.as_ref()) {
+                        out.push((child, g, *clip));
+                    }
+                }
+                out
             }
-            NodeContent::Group {
-                children,
-                transform,
-            } => {
+            NodeContent::Group { transform } => {
                 let local = self.group_matrix(id);
                 let world = parent_world * local;
                 let mut out = Vec::new();
                 let mut had_clip_plane = false;
-                for &child in children {
+                for &child in &node.children {
                     if let Some(cp) = self.visible_clip_plane(child) {
                         // silx `PlaneInGroup` draws before the plane takes effect.
                         if let Some(outline) = self.clip_outline(id, child, cp) {
@@ -856,6 +868,25 @@ impl SceneTree {
                 out
             }
         }
+    }
+
+    /// An item child's geometry in its parent's parent frame: built in the
+    /// parent's raw frame, then through the parent's transform stack.
+    fn child_geometry(&self, id: ItemId, parent: &dyn SceneItem) -> Option<Scene3dGeometry> {
+        let node = self.nodes.get(&id)?;
+        let NodeContent::Item(item) = &node.content else {
+            return None;
+        };
+        if !node.visible {
+            return None;
+        }
+        let mut g = Scene3dGeometry::new();
+        item.append_to_parent(parent, &mut g);
+        let t = parent.transform();
+        if !t.is_identity() {
+            g.apply_transform(&t.composed_matrix(parent.raw_bounds()));
+        }
+        Some(g)
     }
 
     /// The node's item when it is a visible [`ClipPlane`].
@@ -993,9 +1024,9 @@ impl SceneTree {
         let Some(node) = self.nodes.get(&id) else {
             return;
         };
-        let NodeContent::Group { children, .. } = &node.content else {
+        if !matches!(node.content, NodeContent::Group { .. }) {
             return;
-        };
+        }
         if !node.visible || !ctx.enabled {
             return;
         }
@@ -1004,7 +1035,7 @@ impl SceneTree {
             frames.pop();
             return;
         }
-        for &child in children {
+        for &child in &node.children {
             let Some(c) = self.nodes.get(&child) else {
                 continue;
             };
@@ -1026,6 +1057,22 @@ impl SceneTree {
                         }
                         if let Some(hit) = (env.pick_geometry)(&g, ctx.z_range) {
                             env.out.push((child, TreeHit::Geometry(hit)));
+                        }
+                        // The item's own children sit in its frame and are
+                        // hit by the click when the item's box is.
+                        for &sub in &c.children {
+                            if !(env.pickable)(sub) {
+                                continue;
+                            }
+                            let Some(mut g) = self.child_geometry(sub, item.as_ref()) else {
+                                continue;
+                            };
+                            for m in frames.iter().rev() {
+                                g.apply_transform(m);
+                            }
+                            if let Some(hit) = (env.pick_geometry)(&g, ctx.z_range) {
+                                env.out.push((sub, TreeHit::Geometry(hit)));
+                            }
                         }
                     }
                 }
@@ -1121,6 +1168,80 @@ impl SceneTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A unit-box parent that scales by its transform, and a child that draws
+    /// a line to the parent's far corner — it must read the parent.
+    #[derive(Debug, Default)]
+    struct Box3 {
+        transform: Item3DTransform,
+        far: f32,
+    }
+    #[derive(Debug, Default)]
+    struct Reader {
+        transform: Item3DTransform,
+    }
+    macro_rules! item_impl {
+        ($ty:ty, $name:expr) => {
+            fn transform(&self) -> &Item3DTransform {
+                &self.transform
+            }
+            fn transform_mut(&mut self) -> &mut Item3DTransform {
+                &mut self.transform
+            }
+            fn type_name(&self) -> &'static str {
+                $name
+            }
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+        };
+    }
+    impl SceneItem for Box3 {
+        fn append_to(&self, _: &mut Scene3dGeometry) {}
+        fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+            Some((Vec3::ZERO, Vec3::new(self.far, self.far, self.far)))
+        }
+        item_impl!(Box3, "Box3");
+    }
+    impl SceneItem for Reader {
+        fn append_to(&self, _: &mut Scene3dGeometry) {}
+        fn append_to_parent(&self, parent: &dyn SceneItem, g: &mut Scene3dGeometry) {
+            let (_, hi) = parent.raw_bounds().expect("parent bounds");
+            g.add_line([0.0; 3], hi.to_array(), Color32::WHITE);
+        }
+        fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+            None
+        }
+        item_impl!(Reader, "Reader");
+    }
+
+    #[test]
+    fn an_item_child_reads_its_parent_and_is_drawn_in_the_parents_frame() {
+        let mut tree = SceneTree::new();
+        let mut parent = Box3 {
+            far: 2.0,
+            ..Default::default()
+        };
+        parent.transform.set_scale(3.0, 1.0, 1.0);
+        let parent = tree.add_to_root(parent);
+        let child = tree.add(parent, Reader::default()).expect("item child");
+        assert_eq!(tree.children(parent), vec![child]);
+        assert_eq!(tree.parent(child), Some(parent));
+        assert!(!tree.is_group(parent));
+        let geometry = tree.visit_geometry();
+        let (_, g) = geometry.iter().find(|(id, _)| *id == child).expect("child");
+        assert_eq!(g.lines.len(), 2);
+        // (2, 2, 2) through the parent's x scale of 3.
+        assert_eq!(g.lines[1].pos, [6.0, 2.0, 2.0]);
+        // Removing the parent removes its child; a child cannot hold children,
+        // and a group is not a child's parent type.
+        assert!(tree.add(child, Reader::default()).is_none());
+        assert!(tree.remove(parent));
+        assert!(!tree.contains(child));
+    }
 
     #[test]
     fn root_group_is_labelled_data_like_silx_scene_widget() {
