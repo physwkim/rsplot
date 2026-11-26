@@ -23,6 +23,7 @@
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::widget::detached::{DetachedWindow, show_detached};
+use crate::widget::print_dialog::{PrintGeometry, print_view_box};
 
 /// Comment-text alignment under a page item (silx `commentPosition`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -102,27 +103,16 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
 }
 
 /// Place a freshly added image of pixel size `img` onto a `page` at silx's
-/// default print geometry (xOffset/yOffset 0.1, width/height 0.9, keep-aspect):
-/// the item fills 90% of the page width, its height follows the aspect ratio,
-/// clamped to 90% of the page height (silx
-/// `PrintPreviewToolButton._getViewBox`).
+/// default print geometry ([`PrintGeometry::default`]).
 fn default_placement(page: Vec2, img: Vec2) -> Rect {
-    let x = 0.1 * page.x;
-    let y = 0.1 * page.y;
-    let avail_w = 0.9 * page.x;
-    let avail_h = 0.9 * page.y;
     let aspect = if img.x > 0.0 { img.y / img.x } else { 1.0 };
-    let mut body_w = avail_w;
-    let mut body_h = body_w * aspect;
-    if body_h > avail_h {
-        body_h = avail_h;
-        body_w = if aspect > 0.0 {
-            body_h / aspect
-        } else {
-            avail_w
-        };
-    }
-    Rect::from_min_size(pos2(x, y), vec2(body_w, body_h))
+    print_view_box(
+        &PrintGeometry::default(),
+        (96.0, 96.0),
+        (page.x, page.y),
+        aspect,
+    )
+    .expect("the default geometry always fits its page")
 }
 
 /// One item to composite onto the page: its destination rectangle in page
@@ -237,6 +227,9 @@ pub struct PrintPreview {
     win: DetachedWindow,
     /// Pointer drag in progress.
     drag: Option<Drag>,
+    /// Set once the page was printed: the items are cleared the next time the
+    /// preview is opened or an item is added (silx `_toBeCleared`).
+    to_be_cleared: bool,
 }
 
 impl Default for PrintPreview {
@@ -256,6 +249,7 @@ impl PrintPreview {
             open: false,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(480.0, 640.0)),
             drag: None,
+            to_be_cleared: false,
         }
     }
 
@@ -278,6 +272,9 @@ impl PrintPreview {
 
     /// Open or close the window.
     pub fn set_open(&mut self, open: bool) {
+        if open && self.to_be_cleared {
+            self.clear_all();
+        }
         self.open = open;
     }
 
@@ -292,7 +289,7 @@ impl PrintPreview {
     }
 
     /// Add an RGBA8 snapshot (`width × height`, tightly packed `width*height*4`)
-    /// to the page at silx's default print geometry, selecting it. `title` is
+    /// to the page at silx's default print geometry, unselected. `title` is
     /// drawn above and `comment` (aligned per `comment_pos`) below. A
     /// zero-sized or length-mismatched buffer is ignored.
     pub fn add_image(
@@ -307,6 +304,9 @@ impl PrintPreview {
         if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
             return;
         }
+        if self.to_be_cleared {
+            self.clear_all();
+        }
         let orig = vec2(width as f32, height as f32);
         let rect = default_placement(self.page_size, orig);
         self.items.push(PageItem {
@@ -319,11 +319,11 @@ impl PrintPreview {
             rgba,
             texture: None,
         });
-        self.selected = Some(self.items.len() - 1);
     }
 
     /// Remove every item, keeping the page (silx `_clearAll`).
     pub fn clear_all(&mut self) {
+        self.to_be_cleared = false;
         self.items.clear();
         self.selected = None;
         self.drag = None;
@@ -369,18 +369,28 @@ impl PrintPreview {
 
     /// Open a native save dialog and write the composed page PNG (the Save Page
     /// button). Returns `Ok(false)` if the dialog was cancelled.
-    fn save_page_dialog(&self) -> std::io::Result<bool> {
+    fn save_page_dialog(&mut self) -> std::io::Result<bool> {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("PNG page", &["png"])
             .save_file()
         else {
             return Ok(false);
         };
+        self.save_page_to(&path)?;
+        Ok(true)
+    }
+
+    /// Write the composed page PNG to `path`, then hide the preview and mark it
+    /// to be cleared on next use, as silx `_print` does after rendering to the
+    /// printer.
+    pub fn save_page_to(&mut self, path: &std::path::Path) -> std::io::Result<()> {
         let png = self
             .take_page_png()
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         std::fs::write(path, png)?;
-        Ok(true)
+        self.open = false;
+        self.to_be_cleared = true;
+        Ok(())
     }
 
     /// The bottom-right resize handle of `rect`, never larger than the item.
@@ -580,7 +590,8 @@ impl PrintPreview {
         for i in (0..self.items.len()).rev() {
             let rect = self.items[i].rect;
             if Self::handle_rect(rect).contains(p) {
-                self.selected = Some(i);
+                // silx's handle press clears the scene selection.
+                self.selected = None;
                 self.drag = Some(Drag {
                     item: i,
                     kind: DragKind::Resize,
@@ -734,7 +745,64 @@ mod tests {
         assert_eq!(pv.item_count(), 0);
         pv.add_image(vec![1, 2, 3, 4], 1, 1, "t", "c", CommentPosition::Center);
         assert_eq!(pv.item_count(), 1);
-        assert_eq!(pv.selected, Some(0));
+    }
+
+    #[test]
+    fn add_image_leaves_the_new_item_unselected() {
+        // silx addPixmap never selects the rect item, so Remove right after an
+        // add removes nothing.
+        let mut pv = PrintPreview::new();
+        pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        pv.remove_selected();
+        assert_eq!(pv.item_count(), 1);
+    }
+
+    #[test]
+    fn pressing_the_resize_handle_deselects_the_item() {
+        // silx _GraphicsResizeRectItem.mousePressEvent calls
+        // scene.clearSelection(), so a resized item ends up unselected.
+        let mut pv = PrintPreview::new();
+        pv.add_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        let rect = pv.items[0].rect;
+        pv.begin_drag(rect.center()); // select by pressing the body
+        let handle = pv.items[0].rect.max - vec2(5.0, 5.0);
+        pv.begin_drag(handle);
+        pv.apply_drag(vec2(20.0, 20.0));
+        pv.drag = None;
+        assert!(pv.items[0].rect.width() > rect.width(), "item was resized");
+        pv.remove_selected();
+        assert_eq!(pv.item_count(), 1);
+    }
+
+    #[test]
+    fn a_printed_page_is_hidden_and_cleared_on_the_next_add() {
+        // silx _print hides the dialog and sets _toBeCleared; the next addPixmap
+        // (or show) clears the scene first.
+        let dir = std::env::temp_dir().join(format!("rsplot_pp_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("page.png");
+        let mut pv = PrintPreview::new().with_page_size(8, 8);
+        pv.set_open(true);
+        pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        pv.save_page_to(&path).unwrap();
+        assert!(path.exists());
+        assert!(!pv.is_open(), "printing hides the dialog");
+        assert_eq!(pv.item_count(), 1, "items stay until the next use");
+        pv.add_image(vec![5, 6, 7, 8], 1, 1, "", "", CommentPosition::Center);
+        assert_eq!(pv.item_count(), 1, "the printed item was cleared first");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopening_a_printed_page_shows_it_empty() {
+        let dir = std::env::temp_dir().join(format!("rsplot_pp2_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pv = PrintPreview::new().with_page_size(8, 8);
+        pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        pv.save_page_to(&dir.join("p.png")).unwrap();
+        pv.set_open(true);
+        assert_eq!(pv.item_count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -743,7 +811,10 @@ mod tests {
         pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
         pv.add_image(vec![5, 6, 7, 8], 1, 1, "", "", CommentPosition::Center);
         assert_eq!(pv.item_count(), 2);
-        assert_eq!(pv.selected, Some(1));
+        // Click the second item (it sits on top of the first) to select it.
+        let p = pv.items[1].rect.center();
+        pv.begin_drag(p);
+        pv.drag = None;
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
         assert_eq!(pv.selected, None);
