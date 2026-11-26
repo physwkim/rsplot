@@ -46,6 +46,9 @@ impl Default for ProfileToolButton {
 }
 
 impl ProfileToolButton {
+    /// silx `menu.setTitle("Select profile dimension")`.
+    pub const MENU_TITLE: &'static str = "Select profile dimension";
+
     /// A 1D-profile button (the silx default).
     pub fn new() -> Self {
         Self::default()
@@ -88,24 +91,48 @@ impl ProfileToolButton {
     /// Returns `Some(new_dimension)` if the user changed it this frame (silx
     /// `sigDimensionChanged`), else `None`. GPU/UI — not covered by the tests.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<u8> {
+        let face = icons::icon_button(
+            ui,
+            Self::icon_name(self.dimension),
+            false,
+            true,
+            Self::state_tooltip(self.dimension),
+        );
         let mut changed = None;
-        let title = if self.dimension == 2 { "2D" } else { "1D" };
-        ui.menu_button(title, |ui| {
-            for dim in [1u8, 2u8] {
-                let selected = self.dimension == dim;
-                let resp = ui
-                    .selectable_label(selected, Self::action_label(dim))
-                    .on_hover_text(Self::state_tooltip(dim));
-                if resp.clicked() {
-                    if self.set_dimension(dim) {
-                        changed = Some(dim);
-                    }
-                    ui.close();
+        egui::Popup::menu(&face).show(|ui| changed = self.menu_ui(ui));
+        changed
+    }
+
+    /// silx `STATE[(dim, "icon")]`.
+    pub fn icon_name(dimension: u8) -> &'static str {
+        match dimension {
+            2 => "profile2D",
+            _ => "profile1D",
+        }
+    }
+
+    /// silx's menu: a titled, checkable action per dimension, each with its icon.
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<u8> {
+        let mut changed = None;
+        ui.label(Self::MENU_TITLE);
+        for dim in [1u8, 2u8] {
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, Self::icon_name(dim), icons::IconMode::Normal);
+                    ui.selectable_label(self.dimension == dim, Self::action_label(dim))
+                        .on_hover_text(Self::state_tooltip(dim))
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                if self.set_dimension(dim) {
+                    changed = Some(dim);
                 }
+                ui.close();
             }
-        })
-        .response
-        .on_hover_text(Self::state_tooltip(self.dimension));
+        }
         changed
     }
 }
@@ -150,6 +177,9 @@ impl SymbolToolButton {
     /// Default symbol size, the slider's initial value (silx PlotToolButtons.py:567).
     pub const DEFAULT_SIZE: f32 = DEFAULT_PLOT_SYMBOL_SIZE;
 
+    /// silx `setToolTip`.
+    pub const TOOLTIP: &'static str = "Set symbol size and marker";
+
     /// A button defaulting to a circle at the silx default size.
     pub fn new() -> Self {
         Self::default()
@@ -180,8 +210,9 @@ impl SymbolToolButton {
     /// Returns the [`SymbolToolChange`] the user made this frame, else `None`.
     /// GPU/UI — not covered by the tests.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
+        let face = icons::icon_button(ui, "plot-symbols", false, true, Self::TOOLTIP);
         let mut change = None;
-        ui.menu_button(self.symbol.name(), |ui| {
+        egui::Popup::menu(&face).show(|ui| {
             // Size slider (silx `_addSizeSliderToMenu`, range 1..=20).
             let mut size = self.size;
             if ui
@@ -925,6 +956,34 @@ mod tests {
         assert_eq!(
             icons::textured_meshes(|ui| {
                 b.ui(ui);
+            }),
+            1
+        );
+    }
+
+    #[test]
+    fn profile_and_symbol_faces_paint_silx_icons() {
+        assert_eq!(ProfileToolButton::icon_name(1), "profile1D");
+        assert_eq!(ProfileToolButton::icon_name(2), "profile2D");
+        assert_eq!(ProfileToolButton::MENU_TITLE, "Select profile dimension");
+        assert_eq!(SymbolToolButton::TOOLTIP, "Set symbol size and marker");
+        let mut p = ProfileToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                p.ui(ui);
+            }),
+            1
+        );
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                p.menu_ui(ui);
+            }),
+            2
+        );
+        let mut s = SymbolToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                s.ui(ui);
             }),
             1
         );

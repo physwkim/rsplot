@@ -62,6 +62,7 @@ icon_table!(
     "plot-ydown",
     "plot-toggle-points",
     "eye",
+    "plot-symbols",
     "zoom-in",
     "zoom-out",
     "zoom-back",
