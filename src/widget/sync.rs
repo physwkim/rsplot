@@ -7,6 +7,15 @@
 use crate::core::plot::Plot;
 use crate::core::transform::Scale;
 
+/// `start`/`stop` called in the wrong state (silx raises `RuntimeError`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncAxesError {
+    /// [`SyncAxes::start`] while already synchronizing.
+    AlreadySynchronizing,
+    /// [`SyncAxes::stop`] while not synchronizing.
+    NotSynchronizing,
+}
+
 /// Synchronize one or more axes (X and/or Y) across a set of [`Plot`]
 /// instances every frame. Mirrors silx `SyncAxes` from
 /// `silx.gui.plot.utils.axis`: by default limits, scale, AND direction are
@@ -53,6 +62,7 @@ pub struct SyncAxes {
     /// Synchronize the axis direction along the linked axes (silx
     /// `syncDirection`). Default `true`.
     pub sync_direction: bool,
+    synchronizing: bool,
     prev_x: Option<(f64, f64)>,
     prev_y: Option<(f64, f64)>,
     prev_x_scale: Option<Scale>,
@@ -69,6 +79,7 @@ impl Default for SyncAxes {
             sync_limits: true,
             sync_scale: true,
             sync_direction: true,
+            synchronizing: true,
             prev_x: None,
             prev_y: None,
             prev_x_scale: None,
@@ -116,6 +127,33 @@ impl SyncAxes {
         self
     }
 
+    /// Whether the axes are being synchronized (silx `isSynchronizing`);
+    /// `true` from creation until [`stop`](Self::stop).
+    pub fn is_synchronizing(&self) -> bool {
+        self.synchronizing
+    }
+
+    /// Stop synchronizing; [`sync`](Self::sync) becomes a no-op (silx `stop`).
+    pub fn stop(&mut self) -> Result<(), SyncAxesError> {
+        if !self.synchronizing {
+            return Err(SyncAxesError::NotSynchronizing);
+        }
+        self.synchronizing = false;
+        Ok(())
+    }
+
+    /// Resume synchronizing and synchronize `plots` at once, the first plot
+    /// being the reference (silx `start`).
+    pub fn start(&mut self, plots: &mut [&mut Plot]) -> Result<(), SyncAxesError> {
+        if self.synchronizing {
+            return Err(SyncAxesError::AlreadySynchronizing);
+        }
+        self.synchronizing = true;
+        self.reset();
+        self.sync(plots);
+        Ok(())
+    }
+
     /// Reset the remembered state so the next [`sync`](Self::sync) call
     /// re-initializes from the first plot. Call this when replacing all plots.
     pub fn reset(&mut self) {
@@ -136,7 +174,7 @@ impl SyncAxes {
     ///   from the previously seen value is used as the source.
     /// - A no-op for empty slices or when nothing is enabled.
     pub fn sync(&mut self, plots: &mut [&mut Plot]) {
-        if plots.is_empty() {
+        if !self.synchronizing || plots.is_empty() {
             return;
         }
 
@@ -383,5 +421,35 @@ mod tests {
         assert_eq!(b.x_scale, Scale::Linear);
         assert!(!b.x_inverted);
         assert_eq!(b.y_scale, Scale::Log10);
+    }
+
+    // silx stop()/start()/isSynchronizing() (axis.py:107-123, 213-221).
+    #[test]
+    fn stopped_sync_leaves_plots_independent_until_started() {
+        let mut sync = SyncAxes::new();
+        assert!(sync.is_synchronizing());
+        let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
+        let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b]);
+
+        sync.stop().unwrap();
+        assert!(!sync.is_synchronizing());
+        a.limits = (1.0, 6.0, -1.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b]);
+        assert_eq!(b.limits, (0.0, 5.0, -1.0, 1.0), "stopped: no propagation");
+
+        // start() synchronizes at once, with the first plot as reference.
+        sync.start(&mut [&mut a, &mut b]).unwrap();
+        assert!(sync.is_synchronizing());
+        assert_eq!(b.limits, (1.0, 6.0, -1.0, 1.0));
+    }
+
+    // silx raises RuntimeError on start() while running / stop() while stopped.
+    #[test]
+    fn start_and_stop_refuse_a_repeated_transition() {
+        let mut sync = SyncAxes::new();
+        assert!(sync.start(&mut []).is_err());
+        sync.stop().unwrap();
+        assert!(sync.stop().is_err());
     }
 }
