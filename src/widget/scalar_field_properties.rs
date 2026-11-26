@@ -48,10 +48,10 @@ impl Default for ScalarFieldProperties {
 }
 
 impl ScalarFieldProperties {
-    /// A panel defaulting to the viridis colormap name and min/max autoscale.
+    /// A panel defaulting to the gray colormap name (silx cut-plane default) and min/max autoscale.
     pub fn new() -> Self {
         Self {
-            colormap_name: ColormapName::Viridis,
+            colormap_name: ColormapName::Gray,
         }
     }
 
@@ -207,6 +207,22 @@ impl ScalarFieldProperties {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_defaults_to_the_cut_plane_colormap_name() {
+        // silx ScalarFieldView builds its cut-plane colormap as "gray".
+        let view_default = crate::render::scene3d_items::ScalarField3D::new()
+            .cut_plane()
+            .colormap()
+            .lut
+            .clone();
+        let gray = crate::core::colormap::Colormap::new(ColormapName::Gray, 0.0, 1.0).lut;
+        assert_eq!(view_default, gray);
+        assert_eq!(
+            ScalarFieldProperties::new().colormap_name(),
+            ColormapName::Gray
+        );
+    }
 
     #[test]
     fn new_iso_surface_colour_is_silx_blue() {
