@@ -19433,21 +19433,21 @@ mod tests {
     }
 
     #[test]
-    fn histogram_edges_left_treats_positions_as_left_edges() {
-        // Row 108: silx `_computeEdges(x, "right")` — append x[-1] + last gap.
+    fn histogram_edges_right_treats_positions_as_left_edges() {
+        // silx `_computeEdges(x, "right")` — append x[-1] + last gap.
         // Positions [0,1,2] (gap 1) -> edges [0,1,2,3].
         assert_eq!(
-            histogram_edges(&[0.0, 1.0, 2.0], HistogramAlign::Left),
+            histogram_edges(&[0.0, 1.0, 2.0], HistogramAlign::Right),
             vec![0.0, 1.0, 2.0, 3.0]
         );
     }
 
     #[test]
-    fn histogram_edges_right_treats_positions_as_right_edges() {
-        // Row 108: silx `_computeEdges(x, "left")` — prepend x[0] - first gap.
+    fn histogram_edges_left_treats_positions_as_right_edges() {
+        // silx `_computeEdges(x, "left")` — prepend x[0] - first gap.
         // Positions [1,2,3] (gap 1) -> edges [0,1,2,3].
         assert_eq!(
-            histogram_edges(&[1.0, 2.0, 3.0], HistogramAlign::Right),
+            histogram_edges(&[1.0, 2.0, 3.0], HistogramAlign::Left),
             vec![0.0, 1.0, 2.0, 3.0]
         );
     }
@@ -19466,11 +19466,11 @@ mod tests {
     fn histogram_edges_single_position_uses_unit_gap() {
         // Row 108: a lone position uses silx's width = 1 fallback.
         assert_eq!(
-            histogram_edges(&[5.0], HistogramAlign::Left),
+            histogram_edges(&[5.0], HistogramAlign::Right),
             vec![5.0, 6.0]
         );
         assert_eq!(
-            histogram_edges(&[5.0], HistogramAlign::Right),
+            histogram_edges(&[5.0], HistogramAlign::Left),
             vec![4.0, 5.0]
         );
         assert_eq!(
@@ -20660,8 +20660,7 @@ mod tests {
     fn revert_compute_edges_recovers_positions_per_alignment() {
         // Round trip: revert_compute_edges(histogram_edges(pos, align), align)
         // == pos for every alignment (silx items/histogram.py:53-85 compute vs
-        // :386-408 revert), including the naming inversion documented on
-        // histogram_edges. Uniform spacing: silx's Center revert assumes it
+        // :449-470 revert). Uniform spacing: silx's Center revert assumes it
         // ("for now we consider that the spaces between xs are constant",
         // histogram.py:400) and is approximate otherwise — a deviation we
         // reproduce for parity.
@@ -20679,16 +20678,16 @@ mod tests {
             }
         }
         // Explicit edge forms (silx _revertComputeEdges, histogram.py:386-408):
-        // positions at left edges -> drop the trailing edge; at right edges ->
-        // drop the leading edge; centres -> midpoints.
+        // "left" drops the prepended leading edge; "right" the appended trailing
+        // edge; centres -> midpoints.
         let edges = [0.0, 1.0, 3.0];
         assert_eq!(
             revert_compute_edges(&edges, HistogramAlign::Left),
-            [0.0, 1.0]
+            [1.0, 3.0]
         );
         assert_eq!(
             revert_compute_edges(&edges, HistogramAlign::Right),
-            [1.0, 3.0]
+            [0.0, 1.0]
         );
         assert_eq!(
             revert_compute_edges(&edges, HistogramAlign::Center),
@@ -20706,7 +20705,7 @@ mod tests {
         // actions/fit.py:379-381).
         let edges = [0.0, 2.0, 6.0];
         let counts = [10.0, 20.0];
-        let data = histogram_retained_data(&edges, &counts, HistogramAlign::Left);
+        let data = histogram_retained_data(&edges, &counts, HistogramAlign::Right);
         let RetainedItemData::Histogram {
             edges: e,
             counts: c,
@@ -20719,7 +20718,7 @@ mod tests {
         };
         assert_eq!(e.as_slice(), &edges);
         assert_eq!(c.as_slice(), &counts);
-        // Left alignment: positions are the left edges.
+        // Right alignment: positions are the left edges (trailing edge appended).
         assert_eq!(x.as_slice(), &[0.0, 2.0]);
         // Centres are alignment-independent midpoints.
         assert_eq!(centers.as_slice(), &[1.0, 4.0]);
