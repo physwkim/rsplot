@@ -1,0 +1,274 @@
+//! Every widget's `show_toolbar` is built from the silx toolbars of
+//! `tools/toolbars.py`: the button order follows the silx widget, and each
+//! button triggers its silx action.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui;
+use rsplot::egui_wgpu::{RenderState, RendererOptions};
+use rsplot::{ImageView, Plot1D, Plot2D, PlotInteractionMode, PlotWidget, ScatterView, StackView};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn harness<W: 'static>(
+    make: impl FnOnce(&RenderState) -> W,
+    draw: impl Fn(&mut egui::Ui, &mut W) + 'static,
+) -> (Harness<'static>, Rc<RefCell<W>>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let w = Rc::new(RefCell::new(make(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let wc = w.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1600.0, 100.0))
+        .renderer(renderer)
+        .build_ui(move |ui| draw(ui, &mut wc.borrow_mut()));
+    h.run();
+    (h, w)
+}
+
+/// Button labels left to right.
+fn labels(h: &Harness<'_>) -> Vec<String> {
+    let mut b: Vec<(String, f32)> = h
+        .get_all_by_role(egui::accesskit::Role::Button)
+        .map(|n| {
+            (
+                n.accesskit_node().label().unwrap_or_default(),
+                n.rect().min.x,
+            )
+        })
+        .collect();
+    b.sort_by(|a, c| a.1.total_cmp(&c.1));
+    b.into_iter().map(|(l, _)| l).collect()
+}
+
+fn click<W>(h: &mut Harness<'_>, _w: &Rc<RefCell<W>>, label: &str) {
+    h.get_by_label(label).click();
+    h.run();
+}
+
+const ZOOM_PAN: [&str; 2] = ["Box zoom", "Pan"];
+const OUTPUT: [&str; 3] = [
+    "Copy figure to clipboard",
+    "Save figure or curve data",
+    "Print figure",
+];
+const CURVE: [&str; 7] = [
+    "Auto-scale the graph",
+    "Auto-scale X axis on reset zoom",
+    "Auto-scale Y axis on reset zoom",
+    "X-axis scale is linear",
+    "Y-axis scale is linear",
+    "Toggle grid",
+    "Cycle active curve line style",
+];
+const ASPECT_ORIGINS: [&str; 3] = [
+    "Aspect ratio is not kept",
+    "X-axis origin is on the left",
+    "Y-axis origin is at the bottom",
+];
+
+fn expect(parts: &[&[&str]]) -> Vec<String> {
+    parts
+        .iter()
+        .flat_map(|p| p.iter().map(|s| s.to_string()))
+        .collect()
+}
+
+/// The labels of the main row: silx toolbars only, without the overflow menu.
+fn main_row(h: &Harness<'_>) -> Vec<String> {
+    labels(h).into_iter().filter(|l| l != "…").collect()
+}
+
+#[test]
+fn plot_window_order_is_interactive_curve_aspect_origins_output() {
+    let (h, _) = harness(
+        |rs| PlotWidget::new(rs, 0),
+        |ui, p| {
+            p.show_toolbar(ui);
+        },
+    );
+    let mut curve = CURVE;
+    curve[3] = "Toggle X log scale";
+    curve[4] = "Toggle Y log scale";
+    assert_eq!(
+        main_row(&h),
+        expect(&[&ZOOM_PAN, &curve, &ASPECT_ORIGINS, &OUTPUT])
+    );
+}
+
+#[test]
+fn plot1d_order_is_interactive_with_axes_curve_origin_roi_fit_output() {
+    let (h, _) = harness(
+        |rs| Plot1D::new(rs, 0),
+        |ui, p| {
+            p.show_toolbar(ui);
+        },
+    );
+    assert_eq!(
+        main_row(&h),
+        expect(&[
+            &["Box zoom", "Zoom axes", "Pan"],
+            &CURVE,
+            &["X-axis origin is on the left"],
+            &["Regions Of Interest", "Open a fit dialog"],
+            &OUTPUT,
+        ])
+    );
+}
+
+const IMAGE: [&str; 5] = [
+    "Auto-scale the graph",
+    "Change colormap",
+    "Aspect ratio is not kept",
+    "X-axis origin is on the left",
+    "Y-axis origin is at the bottom",
+];
+
+#[test]
+fn plot2d_order_is_interactive_image_tools_output_profile() {
+    let (h, _) = harness(
+        |rs| Plot2D::new(rs, 0),
+        |ui, p| {
+            p.show_toolbar(ui);
+        },
+    );
+    assert_eq!(
+        main_row(&h),
+        expect(&[
+            &ZOOM_PAN,
+            &IMAGE,
+            &[
+                "Show/hide axes",
+                "Show/hide colorbar",
+                "Display/hide mask tools"
+            ],
+            &OUTPUT,
+            &["Profile tool", "Profile modes", "Clear the profiles"],
+            &["Compute profile mean"],
+        ])
+    );
+}
+
+#[test]
+fn stack_view_toolbar_is_the_plot2d_toolbar() {
+    let (h, _) = harness(
+        |rs| StackView::new(rs, 0),
+        |ui, s| {
+            s.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    let mut image = IMAGE.map(String::from);
+    image[2] = "Aspect ratio is kept".into();
+    assert_eq!(&l[..2], &ZOOM_PAN);
+    assert_eq!(&l[2..7], &image);
+}
+
+#[test]
+fn image_view_toolbar_starts_with_the_plot2d_toolbar() {
+    let (h, _) = harness(
+        |rs| ImageView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    let mut image = IMAGE.map(String::from);
+    image[2] = "Aspect ratio is kept".into();
+    assert_eq!(&l[..2], &ZOOM_PAN);
+    assert_eq!(&l[2..7], &image);
+}
+
+#[test]
+fn scatter_view_order_is_interactive_scatter_extras_output() {
+    let (h, _) = harness(
+        |rs| ScatterView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    assert_eq!(&l[..2], &ZOOM_PAN, "{l:?}");
+    // silx ScatterToolBar: reset, X/Y log, aspect, grid, colormap, visualization.
+    assert_eq!(l[2], "Auto-scale the graph", "{l:?}");
+    assert_eq!(
+        &l[3..5],
+        &["Toggle X log scale", "Toggle Y log scale"],
+        "{l:?}"
+    );
+    assert_eq!(l[5], "Aspect ratio is not kept", "{l:?}");
+    assert_eq!(&l[6..8], &["Toggle grid", "Change colormap"], "{l:?}");
+    assert!(l[8].starts_with("Set scatter visualization"), "{l:?}");
+    assert_eq!(&l[l.len() - 3..], &OUTPUT, "{l:?}");
+}
+
+#[test]
+fn plot_window_buttons_trigger_their_actions() {
+    let (mut h, w) = harness(
+        |rs| PlotWidget::new(rs, 0),
+        |ui, p| {
+            p.show_toolbar(ui);
+        },
+    );
+    click(&mut h, &w, "Pan");
+    assert_eq!(w.borrow().interaction_mode(), PlotInteractionMode::Pan);
+    click(&mut h, &w, "Box zoom");
+    assert_eq!(w.borrow().interaction_mode(), PlotInteractionMode::Zoom);
+    click(&mut h, &w, "Toggle X log scale");
+    assert!(w.borrow().is_x_logarithmic());
+    click(&mut h, &w, "Toggle Y log scale");
+    assert!(w.borrow().is_y_logarithmic());
+    click(&mut h, &w, "Toggle grid");
+    assert!(w.borrow().graph_grid());
+}
+
+#[test]
+fn plot2d_origin_button_inverts_the_axis_through_its_menu() {
+    let (mut h, w) = harness(
+        |rs| Plot2D::new(rs, 0),
+        |ui, p| {
+            p.show_toolbar(ui);
+        },
+    );
+    assert!(!w.borrow().is_x_inverted());
+    click(&mut h, &w, "X-axis origin is on the left");
+    click(&mut h, &w, "Set X-axis origin on the right");
+    assert!(w.borrow().is_x_inverted());
+}
+
+#[test]
+fn scatter_view_toolbar_opens_the_visualization_menu() {
+    let (mut h, _w) = harness(
+        |rs| ScatterView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let viz = labels(&h)
+        .into_iter()
+        .find(|l| l.starts_with("Set scatter visualization"))
+        .expect("visualization button");
+    click(&mut h, &_w, &viz);
+    assert!(h.query_by_label("Solid").is_some());
+}
+
+#[test]
+fn plot1d_zoom_axes_is_the_zoom_buttons_dropdown() {
+    // silx `ZoomModeAction` (MenuButtonPopup): a 32px face and a 12px arrow
+    // part side by side, then the next toolbar button 1px later.
+    let (h, _) = harness(
+        |rs| Plot1D::new(rs, 0),
+        |ui, p| {
+            p.show_toolbar(ui);
+        },
+    );
+    let rect = |label: &str| h.get_by_label(label).rect();
+    let (zoom, arrow, pan) = (rect("Box zoom"), rect("Zoom axes"), rect("Pan"));
+    assert_eq!(zoom.size(), egui::vec2(32.0, 31.0));
+    assert_eq!(arrow.size(), egui::vec2(12.0, 31.0));
+    assert_eq!(arrow.min.x - zoom.max.x, 0.0);
+    assert_eq!(arrow.min.y, zoom.min.y);
+    assert_eq!(pan.min.x - arrow.max.x, 1.0);
+}

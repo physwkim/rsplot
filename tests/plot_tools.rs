@@ -22,7 +22,6 @@ fn plot2d_harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
         .renderer(renderer)
         .build_ui(move |ui| {
             let mut p = pc.borrow_mut();
-            p.set_toolbar_compact(false);
             p.show_with_toolbar(ui);
         });
     (p, h)
@@ -205,7 +204,6 @@ fn plot1d_harness() -> (Rc<RefCell<rsplot::Plot1D>>, Harness<'static>) {
         .renderer(renderer)
         .build_ui(move |ui| {
             let mut p = pc.borrow_mut();
-            p.set_toolbar_compact(false);
             p.show_with_toolbar(ui);
         });
     (p, h)

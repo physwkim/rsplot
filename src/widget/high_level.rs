@@ -693,9 +693,6 @@ pub(crate) enum ToolbarItem {
     LogY,
     Grid,
     CurveStyle,
-    Aspect,
-    InvertX,
-    InvertY,
     ShowAxis,
     Colorbar,
     Colormap,
@@ -730,17 +727,6 @@ impl Default for ToolChecks {
             profile_width: 1,
             profile_method: ProfileMethod::Mean,
         }
-    }
-}
-
-impl ToolbarItem {
-    /// The buttons the compact toolbar keeps in the row; the rest fold into
-    /// the "…" menu.
-    fn is_essential(self) -> bool {
-        matches!(
-            self,
-            Self::Reset | Self::Zoom | Self::Pan | Self::InvertY | Self::Aspect
-        )
     }
 }
 
@@ -781,71 +767,22 @@ impl ToolbarKind {
         }
     }
 
-    /// The buttons silx shows in this window's "Plot" toolbar, in silx order
-    /// (`PlotWindow._createToolBar`, with the `Plot1D`/`Plot2D` flags).
-    fn silx_plot_group(self) -> &'static [ToolbarItem] {
+    /// The rsplot buttons silx does not show in this window's toolbars; they
+    /// sit in the trailing "…" menu.
+    fn extras(self) -> &'static [ToolbarItem] {
         use ToolbarItem::*;
         match self {
             Self::Window => &[
-                Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, Aspect, InvertX,
-                InvertY,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, MinorGrid, Cursor, ShowAxis, Colorbar,
             ],
-            // silx `Plot1D` shows its X/Y scale buttons here; Log X/Y are rsplot's.
             Self::Curves => &[
-                Reset, AutoscaleX, AutoscaleY, LogX, LogY, Grid, CurveStyle, InvertX, Roi, Fit,
+                ZoomIn, ZoomOut, ZoomBack, Select, MinorGrid, Cursor, ShowAxis, Colorbar,
             ],
             Self::Image => &[
-                Reset, Colormap, Aspect, InvertX, InvertY, ShowAxis, Colorbar, Mask,
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
+                Grid, CurveStyle, MinorGrid, Cursor,
             ],
         }
-    }
-
-    /// The silx interaction toolbar; `Plot1D`'s zoom button has the
-    /// zoom-axes dropdown.
-    fn silx_interaction_group(self) -> &'static [ToolbarItem] {
-        use ToolbarItem::*;
-        match self {
-            Self::Curves => &[Zoom, ZoomAxes, Pan],
-            Self::Window | Self::Image => &[Zoom, Pan],
-        }
-    }
-
-    /// silx `Plot2D`'s trailing `ProfileToolBar`.
-    fn silx_profile_group(self) -> &'static [ToolbarItem] {
-        match self {
-            Self::Image => &[
-                ToolbarItem::Profile,
-                ToolbarItem::ProfileClear,
-                ToolbarItem::ProfileEditor,
-            ],
-            Self::Window | Self::Curves => &[],
-        }
-    }
-
-    /// Toolbar groups: silx's interaction, plot and output toolbars, then one
-    /// group with every rsplot button silx does not show for this window.
-    fn groups(self) -> Vec<Vec<ToolbarItem>> {
-        use ToolbarItem::*;
-        let silx: [&[ToolbarItem]; 4] = [
-            self.silx_interaction_group(),
-            self.silx_plot_group(),
-            &[Copy, Save, Print],
-            self.silx_profile_group(),
-        ];
-        let extras = [
-            ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY, Grid,
-            CurveStyle, Aspect, InvertX, InvertY, MinorGrid, Cursor, ShowAxis, Colorbar,
-        ]
-        .into_iter()
-        .filter(|i| !silx.iter().any(|g| g.contains(i)))
-        .collect();
-        let mut groups: Vec<Vec<ToolbarItem>> = silx
-            .iter()
-            .filter(|g| !g.is_empty())
-            .map(|g| g.to_vec())
-            .collect();
-        groups.push(extras);
-        groups
     }
 }
 
@@ -858,13 +795,10 @@ enum ToolbarIcon {
     Cursor,
     Grid,
     MinorGrid,
-    Aspect,
     LogX,
     LogY,
     ScaleX,
     ScaleY,
-    InvertX,
-    InvertY,
     ShowAxis,
     Colorbar,
     Colormap,
@@ -886,14 +820,10 @@ enum ToolbarIcon {
 
 impl ToolbarIcon {
     /// Whether the silx action is checkable, so `selected` draws the
-    /// checked background. Aspect and the axis inversions swap their icon
-    /// instead (`KeepAspectRatioAction`, `YAxisInvertedAction`), as do the
-    /// scale buttons (`XAxisScaleToolButton`).
+    /// checked background. The scale buttons swap their icon instead
+    /// (`XAxisScaleToolButton`).
     fn is_checkable(self) -> bool {
-        !matches!(
-            self,
-            Self::Aspect | Self::InvertX | Self::InvertY | Self::ScaleX | Self::ScaleY
-        )
+        !matches!(self, Self::ScaleX | Self::ScaleY)
     }
 
     /// The icon of an X/Y scale button for the axis scale (silx
@@ -908,10 +838,9 @@ impl ToolbarIcon {
         Some(button.icon_name(scale))
     }
 
-    /// The silx icon the matching silx action uses; `state` is the action's
-    /// state for the variants whose icon follows it (aspect kept, axis
-    /// inverted). `None` for the variant silx has no icon for (`MinorGrid`).
-    fn silx_icon(self, state: bool) -> Option<&'static str> {
+    /// The silx icon the matching silx action uses. `None` for the variant
+    /// silx has no icon for (`MinorGrid`).
+    fn silx_icon(self) -> Option<&'static str> {
         Some(match self {
             Self::Home => "zoom-original",
             Self::Select => "normal",
@@ -920,16 +849,10 @@ impl ToolbarIcon {
             Self::Cursor => "crosshair",
             Self::Grid => "plot-grid",
             Self::MinorGrid => return None,
-            Self::Aspect if state => "shape-ellipse-solid",
-            Self::Aspect => "shape-circle-solid",
             Self::LogX => "plot-xlog",
             Self::LogY => "plot-ylog",
             // Scale buttons follow a three-state scale: see `scale_icon`.
             Self::ScaleX | Self::ScaleY => return None,
-            Self::InvertX if state => "plot-xleft",
-            Self::InvertX => "plot-xright",
-            Self::InvertY if state => "plot-ydown",
-            Self::InvertY => "plot-yup",
             Self::ShowAxis => "axis",
             Self::Colorbar => "colorbar",
             Self::Colormap => "colormap",
@@ -1093,7 +1016,7 @@ fn toolbar_icon_button(
     // Aspect and the axis-invert buttons are not checkable in silx: their
     // state is shown by swapping the icon, not by a checked background.
     let checked = selected && icon.is_checkable();
-    match icon.silx_icon(selected) {
+    match icon.silx_icon() {
         Some(name) => icons::icon_button(ui, name, checked, true, tooltip),
         // MinorGrid: silx has no minor-grid action, so no silx icon.
         None => icons::icon_button_with(
@@ -3686,11 +3609,9 @@ pub struct PlotWidget {
     /// like silx does; `1.0` before the first frame (where snapping already
     /// returns `None` for lack of a cached transform).
     last_pixels_per_point: f32,
-    /// Whether the control toolbar renders compact — the essential buttons
-    /// plus a "…" overflow menu holding the rest — or the full flat row.
-    /// Compact by default so the toolbar stays a single line and the plot
-    /// keeps its height.
-    toolbar_compact: bool,
+    /// The silx tool buttons that keep a state of their own (aspect ratio,
+    /// X/Y origin), drawn by [`Self::show_toolbar`].
+    image_toolbar: crate::widget::toolbars::ImageToolBar,
     /// Which silx window's toolbar layout [`Self::show_toolbar`] follows.
     toolbar_kind: ToolbarKind,
     /// Checked state of the toolbar buttons that open a tool owned by the
@@ -3739,7 +3660,7 @@ impl PlotWidget {
             ruler_prev_mode: None,
             median_filter_original: None,
             last_pixels_per_point: 1.0,
-            toolbar_compact: true,
+            image_toolbar: crate::widget::toolbars::ImageToolBar::new(),
             toolbar_kind: ToolbarKind::default(),
             tool_checked: ToolChecks::default(),
         }
@@ -7182,31 +7103,64 @@ impl PlotWidget {
         (PlotWithToolbarResponse { toolbar, plot }, extra)
     }
 
+    /// The window's silx toolbars in one row, `toolbars.rs` being the only
+    /// place the buttons are drawn: interactive mode, then the plot toolbar
+    /// of this kind (`PlotWindow` / `Plot1D` / `Plot2D`), output, profile.
     fn show_toolbar_controls(&mut self, ui: &mut egui::Ui, out: &mut ToolbarResponse) {
-        let groups = self.toolbar_kind.groups();
-        if self.toolbar_compact {
-            // The essential buttons stay in one row; everything else folds
-            // into one overflow menu so the plot keeps its height.
-            for item in groups
-                .iter()
-                .flatten()
-                .copied()
-                .filter(|i| i.is_essential())
-            {
+        use crate::widget::toolbars::{CurveToolBar, InteractiveModeToolBar, OutputToolBar};
+        let kind = self.toolbar_kind;
+        let mut image = self.image_toolbar;
+        icons::toolbar_leading_grip(ui);
+        InteractiveModeToolBar::new()
+            .with_axes_menu(kind == ToolbarKind::Curves)
+            .draw(ui, self, out);
+        icons::toolbar_separator(ui);
+        match kind {
+            ToolbarKind::Window => {
+                CurveToolBar::new().draw(ui, self, out);
+                image.draw_axes(ui, self, out);
+            }
+            ToolbarKind::Curves => {
+                CurveToolBar::new().draw(ui, self, out);
+                image.draw_x_origin(ui, self, out);
+                self.show_toolbar_item(ui, ToolbarItem::Roi, out);
+                self.show_toolbar_item(ui, ToolbarItem::Fit, out);
+            }
+            ToolbarKind::Image => {
+                image.draw(ui, self, out);
+                for item in [
+                    ToolbarItem::ShowAxis,
+                    ToolbarItem::Colorbar,
+                    ToolbarItem::Mask,
+                ] {
+                    self.show_toolbar_item(ui, item, out);
+                }
+            }
+        }
+        self.image_toolbar = image;
+        icons::toolbar_separator(ui);
+        OutputToolBar::new().draw(ui, self, out);
+        if kind == ToolbarKind::Image {
+            icons::toolbar_separator(ui);
+            for item in [
+                ToolbarItem::Profile,
+                ToolbarItem::ProfileClear,
+                ToolbarItem::ProfileEditor,
+            ] {
                 self.show_toolbar_item(ui, item, out);
             }
-            ui.menu_button("…", |ui| {
-                ui.set_max_width(240.0);
-                ui.horizontal_wrapped(|ui| {
-                    self.show_toolbar_groups(ui, out, &groups, |i| !i.is_essential());
-                });
-            })
-            .response
-            .on_hover_text("More plot controls");
-        } else {
-            self.show_toolbar_groups(ui, out, &groups, |_| true);
         }
-
+        icons::toolbar_separator(ui);
+        ui.menu_button("…", |ui| {
+            ui.set_max_width(240.0);
+            ui.horizontal_wrapped(|ui| {
+                for &item in kind.extras() {
+                    self.show_toolbar_item(ui, item, out);
+                }
+            });
+        })
+        .response
+        .on_hover_text("More plot controls");
         self.pump_print_dialog(ui);
     }
 
@@ -7228,30 +7182,35 @@ impl PlotWidget {
         }
     }
 
-    /// Draw the toolbar groups that `keep` accepts, a group handle between
-    /// two non-empty groups.
-    fn show_toolbar_groups(
+    /// Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which axes a box
+    /// zoom affects. rsplot's box zoom is left-axis only, so there is no y2
+    /// entry (unlike silx's three). `dropdown` is silx's arrow part of the
+    /// Zoom button (`setAxesMenuEnabled`); otherwise a plain menu button.
+    pub(crate) fn show_zoom_axes(
         &mut self,
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
-        groups: &[Vec<ToolbarItem>],
-        keep: fn(ToolbarItem) -> bool,
+        dropdown: bool,
     ) {
-        let mut first = true;
-        for group in groups {
-            let items: Vec<ToolbarItem> = group.iter().copied().filter(|i| keep(*i)).collect();
-            if items.is_empty() {
-                continue;
+        let mut zoom_x = self.plot().zoom_x_enabled();
+        let mut zoom_y = self.plot().zoom_y_enabled();
+        let tooltip = "Choose which axes a box zoom affects";
+        let zoom = self.interaction_mode() == PlotInteractionMode::Zoom;
+        let mut menu = |ui: &mut egui::Ui| {
+            let cx = ui.checkbox(&mut zoom_x, "X axis").changed();
+            let cy = ui.checkbox(&mut zoom_y, "Y axis").changed();
+            if cx || cy {
+                self.plot_mut().set_zoom_enabled_axes(zoom_x, zoom_y);
+                out.zoom_axes_changed = true;
             }
-            if first {
-                icons::toolbar_leading_grip(ui);
-            } else {
-                icons::toolbar_separator(ui);
-            }
-            first = false;
-            for item in items {
-                self.show_toolbar_item(ui, item, out);
-            }
+        };
+        if dropdown {
+            let arrow = icons::dropdown_arrow_button(ui, zoom, "Zoom axes", tooltip);
+            egui::Popup::menu(&arrow).show(|ui| menu(ui));
+        } else {
+            ui.menu_button("Zoom axes", menu)
+                .response
+                .on_hover_text(tooltip);
         }
     }
 
@@ -7304,24 +7263,6 @@ impl PlotWidget {
                     out.interaction_mode_changed = true;
                 }
             }
-            ToolbarItem::InvertY => {
-                let mut y_inv = self.is_y_inverted();
-                if toolbar_icon_button(ui, ToolbarIcon::InvertY, y_inv, "Invert Y axis").clicked() {
-                    y_inv = !y_inv;
-                    self.set_y_inverted(y_inv);
-                    out.y_inverted_changed = true;
-                }
-            }
-            ToolbarItem::Aspect => {
-                let mut aspect = self.is_keep_data_aspect_ratio();
-                if toolbar_icon_button(ui, ToolbarIcon::Aspect, aspect, "Keep data aspect ratio")
-                    .clicked()
-                {
-                    aspect = !aspect;
-                    self.set_keep_data_aspect_ratio(aspect);
-                    out.aspect_changed = true;
-                }
-            }
             ToolbarItem::ZoomIn => {
                 if toolbar_icon_button(ui, ToolbarIcon::ZoomIn, false, "Zoom in").clicked() {
                     crate::widget::actions::control::zoom_in(self);
@@ -7354,47 +7295,7 @@ impl PlotWidget {
                     out.interaction_mode_changed = true;
                 }
             }
-            ToolbarItem::ZoomAxes => {
-                // Zoom-axes menu (silx `ZoomEnabledAxesMenu`): choose which axes a box
-                // zoom affects. Both checked by default; unchecking one keeps that
-                // axis's range when a box zoom is applied. rsplot's box zoom is left-axis
-                // only, so there is no y2 entry (unlike silx's three).
-                let mut zoom_x = self.plot().zoom_x_enabled();
-                let mut zoom_y = self.plot().zoom_y_enabled();
-                let tooltip = "Choose which axes a box zoom affects";
-                // Plot1D: silx's dropdown on the Zoom button (only in the full
-                // row, where the Zoom button is drawn right before this one).
-                let dropdown = !self.toolbar_compact
-                    && self
-                        .toolbar_kind
-                        .silx_interaction_group()
-                        .contains(&ToolbarItem::ZoomAxes);
-                let zoom = self.interaction_mode() == PlotInteractionMode::Zoom;
-                let mut menu = |ui: &mut egui::Ui| {
-                    let cx = ui.checkbox(&mut zoom_x, "X axis").changed();
-                    let cy = ui.checkbox(&mut zoom_y, "Y axis").changed();
-                    if cx || cy {
-                        self.plot_mut().set_zoom_enabled_axes(zoom_x, zoom_y);
-                        out.zoom_axes_changed = true;
-                    }
-                };
-                if dropdown {
-                    let arrow = icons::dropdown_arrow_button(ui, zoom, "Zoom axes", tooltip);
-                    egui::Popup::menu(&arrow).show(|ui| menu(ui));
-                } else {
-                    ui.menu_button("Zoom axes", menu)
-                        .response
-                        .on_hover_text(tooltip);
-                }
-            }
-            ToolbarItem::InvertX => {
-                let mut x_inv = self.is_x_inverted();
-                if toolbar_icon_button(ui, ToolbarIcon::InvertX, x_inv, "Invert X axis").clicked() {
-                    x_inv = !x_inv;
-                    self.set_x_inverted(x_inv);
-                    out.x_inverted_changed = true;
-                }
-            }
+            ToolbarItem::ZoomAxes => self.show_zoom_axes(ui, out, false),
             ToolbarItem::LogX => {
                 let icon = self.toolbar_kind.log_icons().0;
                 if icon == ToolbarIcon::ScaleX {
@@ -7673,18 +7574,6 @@ impl PlotWidget {
                 }
             }
         }
-    }
-
-    /// Whether the control toolbar is compact — the essential buttons plus a
-    /// "…" overflow menu (the default) — or the full flat row.
-    pub fn toolbar_compact(&self) -> bool {
-        self.toolbar_compact
-    }
-
-    /// Choose between the compact control toolbar (essential buttons + "…"
-    /// overflow menu, the default) and the full flat row.
-    pub fn set_toolbar_compact(&mut self, compact: bool) {
-        self.toolbar_compact = compact;
     }
 
     /// Set graph limits.
@@ -14487,7 +14376,7 @@ pub struct ScatterView {
     /// scatter.py:476).
     binned: crate::core::scatter_viz::BinnedStatisticParams,
     /// The toolbar's silx `ScatterVisualizationToolButton`.
-    viz_button: crate::widget::tool_buttons::ScatterVisualizationToolButton,
+    scatter_toolbar: crate::widget::toolbars::ScatterToolBar,
     /// Per-point scatter mask, sized to the point count on [`Self::set_data`]
     /// (silx `ScatterView` `ScatterMaskToolsWidget`, ScatterView.py:116-122).
     /// Its non-zero levels flag the masked-point selection.
@@ -14537,7 +14426,7 @@ impl ScatterView {
             yerror: None,
             visualization: ScatterVisualization::Points,
             binned: Default::default(),
-            viz_button: Default::default(),
+            scatter_toolbar: crate::widget::toolbars::ScatterToolBar::new(),
             mask: crate::widget::scatter_mask::ScatterMaskWidget::new(0),
             show_colorbar: true,
             alpha: None,
@@ -15468,18 +15357,25 @@ impl ScatterView {
         changed
     }
 
-    /// Show the standard toolbar plus a colorbar show/hide toggle.
-    ///
-    /// The colorbar toggle mirrors silx `ColorBarAction`; clicking it flips
-    /// whether [`Self::show`] reserves the side colorbar column.
+    /// Draw silx `ScatterView`'s toolbars in one row: interactive mode, the
+    /// `ScatterToolBar`, the colorbar toggle (silx `ColorBarAction`, which
+    /// flips whether [`Self::show`] reserves the side colorbar column) and
+    /// the pixel-intensity histogram (`PixelIntensitiesHistoAction`,
+    /// ScatterView.py:128), then output.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
+        use crate::widget::toolbars::{InteractiveModeToolBar, OutputToolBar};
         let show_colorbar = self.show_colorbar;
         let mut toggle = false;
-        let mut tool_change = None;
-        let viz_button = &mut self.viz_button;
+        let mut change = None;
+        let mut out = ToolbarResponse::default();
+        let mut scatter_toolbar = self.scatter_toolbar;
         let points = &self.points;
-        let (out, ()) = self.inner.show_toolbar_with(ui, |ui, plot| {
-            ui.separator();
+        let plot: &mut PlotWidget = &mut self.inner;
+        toolbar_row(ui, |ui| {
+            icons::toolbar_leading_grip(ui);
+            InteractiveModeToolBar::new().draw(ui, plot, &mut out);
+            icons::toolbar_separator(ui);
+            change = scatter_toolbar.draw(ui, plot, &mut out);
             if icons::icon_button(
                 ui,
                 "colorbar",
@@ -15491,11 +15387,6 @@ impl ScatterView {
             {
                 toggle = true;
             }
-            // silx `ScatterVisualizationToolButton` (PlotToolButtons.py:636-759).
-            ui.separator();
-            tool_change = viz_button.ui(ui);
-            // Pixel-intensity histogram of the values (silx
-            // `PixelIntensitiesHistoAction`, ScatterView.py:128).
             let plot_id = plot.backend().plot().id;
             pixel_histogram_toolbar_button(ui, plot_id, points.is_some(), |ui, n_bins| {
                 show_pixel_histogram_ui(ui, n_bins, |bins| {
@@ -15503,11 +15394,15 @@ impl ScatterView {
                     crate::widget::actions::analysis::pixel_intensity_histogram(values, bins)
                 });
             });
+            icons::toolbar_separator(ui);
+            OutputToolBar::new().draw(ui, plot, &mut out);
         });
+        plot.pump_print_dialog(ui);
+        self.scatter_toolbar = scatter_toolbar;
         if toggle {
             crate::widget::actions::control::scatter_colorbar_toggle(self);
         }
-        if let Some(change) = tool_change {
+        if let Some(change) = change {
             self.apply_tool_change(change);
         }
         out
@@ -16808,23 +16703,6 @@ mod tests {
             ToolbarKind::Window.log_icons(),
             (ToolbarIcon::LogX, ToolbarIcon::LogY)
         );
-    }
-
-    #[test]
-    fn every_toolbar_kind_keeps_every_button_once() {
-        for kind in [ToolbarKind::Window, ToolbarKind::Curves, ToolbarKind::Image] {
-            let mut items: Vec<_> = kind.groups().into_iter().flatten().collect();
-            // Colormap, Mask and Profile exist only in Plot2D, the ROI table and Fit only in Plot1D.
-            let want = match kind {
-                ToolbarKind::Window => 24,
-                ToolbarKind::Curves => 26,
-                ToolbarKind::Image => 29,
-            };
-            assert_eq!(items.len(), want, "{kind:?}");
-            items.sort_by_key(|i| *i as u8);
-            items.dedup();
-            assert_eq!(items.len(), want, "{kind:?} repeats a button");
-        }
     }
 
     #[test]

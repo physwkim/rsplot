@@ -9,7 +9,7 @@ use crate::widget::high_level::{
     PlotWidget, ScatterView, ToolbarItem, ToolbarResponse, toolbar_row,
 };
 use crate::widget::tool_buttons::{
-    AspectToolButton, AxisOriginToolButton, ScatterVisualizationToolButton,
+    AspectToolButton, AxisOriginToolButton, ScatterToolChange, ScatterVisualizationToolButton,
 };
 
 /// silx `AspectToolButton` against `plot`: show the plot's state, apply a pick.
@@ -50,32 +50,63 @@ fn origin_button(
     }
 }
 
-/// Draw `items` in one row against `plot`.
-fn items_row(ui: &mut egui::Ui, plot: &mut PlotWidget, items: &[ToolbarItem]) -> ToolbarResponse {
+/// Draw `items` against `plot`.
+fn draw_items(
+    ui: &mut egui::Ui,
+    plot: &mut PlotWidget,
+    items: &[ToolbarItem],
+    out: &mut ToolbarResponse,
+) {
+    for &item in items {
+        plot.show_toolbar_item(ui, item, out);
+    }
+}
+
+/// Draw one toolbar on its own row, and the print dialog its buttons open.
+fn standalone(
+    ui: &mut egui::Ui,
+    plot: &mut PlotWidget,
+    draw: impl FnOnce(&mut egui::Ui, &mut PlotWidget, &mut ToolbarResponse),
+) -> ToolbarResponse {
     let mut out = ToolbarResponse::default();
-    toolbar_row(ui, |ui| {
-        for &item in items {
-            plot.show_toolbar_item(ui, item, &mut out);
-        }
-    });
+    toolbar_row(ui, |ui| draw(ui, plot, &mut out));
     plot.pump_print_dialog(ui);
     out
 }
 
 /// silx `InteractiveModeToolBar`: zoom mode and pan mode.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct InteractiveModeToolBar;
+pub struct InteractiveModeToolBar {
+    axes_menu: bool,
+}
 
 impl InteractiveModeToolBar {
-    /// The silx items, in order.
-    const ITEMS: [ToolbarItem; 2] = [ToolbarItem::Zoom, ToolbarItem::Pan];
-
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// silx `ZoomModeAction.setAxesMenuEnabled` (`Plot1D`): the zoom button
+    /// gets the zoom-axes dropdown.
+    pub fn with_axes_menu(mut self, enabled: bool) -> Self {
+        self.axes_menu = enabled;
+        self
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        out: &mut ToolbarResponse,
+    ) {
+        plot.show_toolbar_item(ui, ToolbarItem::Zoom, out);
+        if self.axes_menu {
+            plot.show_zoom_axes(ui, out, true);
+        }
+        plot.show_toolbar_item(ui, ToolbarItem::Pan, out);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> ToolbarResponse {
-        items_row(ui, plot, &Self::ITEMS)
+        standalone(ui, plot, |ui, plot, out| self.draw(ui, plot, out))
     }
 }
 
@@ -91,8 +122,17 @@ impl OutputToolBar {
         Self
     }
 
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        out: &mut ToolbarResponse,
+    ) {
+        draw_items(ui, plot, &Self::ITEMS, out);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> ToolbarResponse {
-        items_row(ui, plot, &Self::ITEMS)
+        standalone(ui, plot, |ui, plot, out| self.draw(ui, plot, out))
     }
 }
 
@@ -134,16 +174,40 @@ impl ImageToolBar {
         &self.y_axis_inverted
     }
 
+    pub(crate) fn draw_x_origin(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        out: &mut ToolbarResponse,
+    ) {
+        origin_button(ui, &mut self.x_axis_inverted, plot, true, out);
+    }
+
+    /// The aspect-ratio and X/Y origin buttons.
+    pub(crate) fn draw_axes(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        out: &mut ToolbarResponse,
+    ) {
+        aspect_button(ui, &mut self.keep_data_aspect_ratio, plot, out);
+        self.draw_x_origin(ui, plot, out);
+        origin_button(ui, &mut self.y_axis_inverted, plot, false, out);
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        out: &mut ToolbarResponse,
+    ) {
+        plot.show_toolbar_item(ui, ToolbarItem::Reset, out);
+        plot.show_toolbar_item(ui, ToolbarItem::Colormap, out);
+        self.draw_axes(ui, plot, out);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> ToolbarResponse {
-        let mut out = ToolbarResponse::default();
-        toolbar_row(ui, |ui| {
-            plot.show_toolbar_item(ui, ToolbarItem::Reset, &mut out);
-            plot.show_toolbar_item(ui, ToolbarItem::Colormap, &mut out);
-            aspect_button(ui, &mut self.keep_data_aspect_ratio, plot, &mut out);
-            origin_button(ui, &mut self.x_axis_inverted, plot, true, &mut out);
-            origin_button(ui, &mut self.y_axis_inverted, plot, false, &mut out);
-        });
-        out
+        standalone(ui, plot, |ui, plot, out| self.draw(ui, plot, out))
     }
 }
 
@@ -167,8 +231,17 @@ impl CurveToolBar {
         Self
     }
 
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        out: &mut ToolbarResponse,
+    ) {
+        draw_items(ui, plot, &Self::ITEMS, out);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> ToolbarResponse {
-        items_row(ui, plot, &Self::ITEMS)
+        standalone(ui, plot, |ui, plot, out| self.draw(ui, plot, out))
     }
 }
 
@@ -195,19 +268,27 @@ impl ScatterToolBar {
         &self.visualization
     }
 
+    /// Draw the buttons; the visualization pick is returned for the caller
+    /// to apply once the plot borrow is released.
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        out: &mut ToolbarResponse,
+    ) -> Option<ScatterToolChange> {
+        plot.show_toolbar_item(ui, ToolbarItem::Reset, out);
+        plot.show_toolbar_item(ui, ToolbarItem::LogX, out);
+        plot.show_toolbar_item(ui, ToolbarItem::LogY, out);
+        aspect_button(ui, &mut self.keep_data_aspect_ratio, plot, out);
+        plot.show_toolbar_item(ui, ToolbarItem::Grid, out);
+        plot.show_toolbar_item(ui, ToolbarItem::Colormap, out);
+        self.visualization.ui(ui)
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut ScatterView) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         let mut change = None;
-        toolbar_row(ui, |ui| {
-            let plot: &mut PlotWidget = view;
-            plot.show_toolbar_item(ui, ToolbarItem::Reset, &mut out);
-            plot.show_toolbar_item(ui, ToolbarItem::LogX, &mut out);
-            plot.show_toolbar_item(ui, ToolbarItem::LogY, &mut out);
-            aspect_button(ui, &mut self.keep_data_aspect_ratio, plot, &mut out);
-            plot.show_toolbar_item(ui, ToolbarItem::Grid, &mut out);
-            plot.show_toolbar_item(ui, ToolbarItem::Colormap, &mut out);
-            change = self.visualization.ui(ui);
-        });
+        toolbar_row(ui, |ui| change = self.draw(ui, view, &mut out));
         if let Some(change) = change {
             view.apply_tool_change(change);
         }
