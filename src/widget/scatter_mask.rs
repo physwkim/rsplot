@@ -54,8 +54,9 @@ impl Default for ThresholdState {
     fn default() -> Self {
         Self {
             mode: ThresholdMode::Below,
-            min: String::new(),
-            max: String::new(),
+            // FloatEdit(value=0): the fields start as "0", not empty.
+            min: "0".into(),
+            max: "0".into(),
         }
     }
 }
@@ -1686,6 +1687,7 @@ mod tests {
         let mut m = ScatterMaskWidget::new(4);
         // Below needs Min; empty text -> nothing.
         m.threshold.mode = ThresholdMode::Below;
+        m.threshold.min.clear();
         m.threshold.max = "3".into();
         assert!(!m.apply_threshold(&values));
         m.threshold.min = "3".into();
@@ -1701,10 +1703,20 @@ mod tests {
         let mut m = ScatterMaskWidget::new(4);
         m.threshold.mode = ThresholdMode::Between;
         m.threshold.min = "2".into();
+        m.threshold.max.clear();
         assert!(!m.apply_threshold(&values));
         m.threshold.max = "3".into();
         assert!(m.apply_threshold(&values));
         assert_eq!(m.mask, vec![0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn threshold_fields_start_at_zero_like_float_edit() {
+        // silx minLineEdit / maxLineEdit are FloatEdit(value=0): Apply mask on
+        // a fresh widget masks the values below 0.
+        let mut m = ScatterMaskWidget::new(3);
+        assert!(m.apply_threshold(&[-1.0, 0.0, 1.0]));
+        assert_eq!(m.mask, vec![1, 0, 0]);
     }
 
     #[test]
