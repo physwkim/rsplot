@@ -5934,13 +5934,13 @@ mod tests {
 
 /// A clipping plane (silx `items/clipplane.py`): the items that follow it in
 /// its group, and their descendants, are cut away on the negative side of the
-/// plane; the plane's outline with the group's bounds is drawn. The plane is
+/// plane; the plane's outline with the group's bounds is drawn, in the tree's
+/// foreground colour (its highlight colour while selected). The plane is
 /// in the frame of the group holding it, moved by the item's own transform
 /// (silx's `ClipPlane` is an `Item3D` with none, so this goes beyond silx).
 #[derive(Clone, Debug)]
 pub struct ClipPlane {
     plane: Plane,
-    color: Color32,
     stroke_visible: bool,
     transform: Item3DTransform,
 }
@@ -5951,7 +5951,6 @@ impl ClipPlane {
     pub fn new(point: Vec3, normal: Vec3) -> Self {
         ClipPlane {
             plane: Plane::new(point, normal),
-            color: Color32::WHITE,
             stroke_visible: true,
             transform: Item3DTransform::default(),
         }
@@ -5999,16 +5998,6 @@ impl ClipPlane {
     /// Whether the plane outline is drawn.
     pub fn stroke_visible(&self) -> bool {
         self.stroke_visible
-    }
-
-    /// Set the outline colour (silx `setColor`).
-    pub fn set_color(&mut self, color: Color32) {
-        self.color = color;
-    }
-
-    /// The outline colour.
-    pub fn color(&self) -> Color32 {
-        self.color
     }
 }
 

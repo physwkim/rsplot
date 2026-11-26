@@ -664,7 +664,7 @@ impl SceneTree {
                 for &child in children {
                     if let Some(cp) = self.visible_clip_plane(child) {
                         // silx `PlaneInGroup` draws before the plane takes effect.
-                        if let Some(outline) = self.clip_outline(id, cp) {
+                        if let Some(outline) = self.clip_outline(id, child, cp) {
                             out.push((child, outline, *clip));
                         }
                         // `setClipPlane` replaces whatever plane was set.
@@ -705,8 +705,9 @@ impl SceneTree {
     }
 
     /// silx `PlaneInGroup`: the contour of the plane with the group's bounds,
-    /// as a closed loop in the group's frame.
-    fn clip_outline(&self, group: ItemId, cp: &ClipPlane) -> Option<Scene3dGeometry> {
+    /// as a closed loop in the group's frame, in the foreground colour or, for
+    /// the selected plane, the highlight colour (silx `_setForegroundColor`).
+    fn clip_outline(&self, group: ItemId, id: ItemId, cp: &ClipPlane) -> Option<Scene3dGeometry> {
         let plane = cp.effective_plane();
         if !cp.stroke_visible() || !plane.is_plane() {
             return None;
@@ -722,7 +723,11 @@ impl SceneTree {
             g.add_wide_line(
                 a.to_array(),
                 b.to_array(),
-                cp.color(),
+                if self.selection.current == Some(id) {
+                    self.highlight
+                } else {
+                    self.foreground
+                },
                 PLANE_OUTLINE_WIDTH_PX,
             );
         }
@@ -959,5 +964,44 @@ mod tests {
         // silx SceneWidget `_SceneGroup` root: `setLabel("Data")`.
         let tree = SceneTree::new();
         assert_eq!(tree.label(tree.root()), Some("Data"));
+    }
+
+    /// The colour of the first outline segment of the tree's geometry.
+    fn outline_color(tree: &SceneTree) -> [f32; 4] {
+        let g = tree.geometry();
+        g.wide_lines.first().expect("the plane outline").a.color
+    }
+
+    fn as_drawn(color: Color32) -> [f32; 4] {
+        let mut g = Scene3dGeometry::new();
+        g.add_wide_line([0.0; 3], [1.0; 3], color, 2.0);
+        g.wide_lines[0].a.color
+    }
+
+    #[test]
+    fn a_plane_outline_takes_the_foreground_and_the_highlight_when_selected() {
+        // silx `SceneWidget.setForegroundColor` / `setHighlightColor` reach every
+        // plane's `_setForegroundColor`; the selected one gets the highlight.
+        let mut tree = SceneTree::new();
+        tree.add_to_root(crate::render::scene3d_items::Scatter3D::new().with_data(
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+            &[0.0, 1.0],
+        ));
+        let plane = tree.add_to_root(ClipPlane::new(
+            Vec3::new(0.5, 0.5, 0.5),
+            Vec3::new(0.0, 0.0, 1.0),
+        ));
+        assert_eq!(outline_color(&tree), as_drawn(DEFAULT_FOREGROUND));
+
+        let fg = Color32::from_rgb(10, 200, 30);
+        let hl = Color32::from_rgb(200, 10, 30);
+        tree.set_foreground_color(fg);
+        tree.set_highlight_color(hl);
+        assert_eq!(outline_color(&tree), as_drawn(fg));
+
+        tree.set_current_item(Some(plane));
+        assert_eq!(outline_color(&tree), as_drawn(hl));
     }
 }
