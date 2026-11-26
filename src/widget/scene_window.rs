@@ -458,6 +458,12 @@ impl SceneWindow {
             (response.rect.height() * ppp).round().max(1.0) as u32,
         );
 
+        // Copy shortcut over the scene (silx `Plot3DWidget` adds `CopyAction`,
+        // whose shortcut context is the widget).
+        if response.contains_pointer() && ui.input(|i| copy_shortcut_pressed(&i.events)) {
+            log_failure("copy", self.copy_snapshot(render_state, self.scene_size_px));
+        }
+
         // Update the readout from a left click on the scene while the
         // "Selection" toggle is on (silx `PickingModeAction.sigSceneClicked`).
         let rect = response.rect;
@@ -475,9 +481,60 @@ impl SceneWindow {
     }
 }
 
+/// Whether `events` hold the platform Copy shortcut (silx `CopyAction`'s
+/// `QKeySequence.Copy`): egui turns Ctrl/Cmd+C into [`egui::Event::Copy`], and
+/// a backend that does not still delivers the key press.
+fn copy_shortcut_pressed(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| {
+        matches!(e, egui::Event::Copy)
+            || matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::C,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command && !modifiers.shift && !modifiers.alt
+            )
+    })
+}
+
 /// Report a failed output action on stderr (silx logs it with `_logger.error`).
 fn log_failure(action: &str, result: Result<(), SaveError>) {
     if let Err(e) = result {
         eprintln!("SceneWindow {action}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn the_copy_shortcut_is_ctrl_c_or_the_copy_event() {
+        assert!(copy_shortcut_pressed(&[egui::Event::Copy]));
+        assert!(copy_shortcut_pressed(&[key(
+            egui::Key::C,
+            egui::Modifiers::COMMAND
+        )]));
+        assert!(!copy_shortcut_pressed(&[key(
+            egui::Key::C,
+            egui::Modifiers::NONE
+        )]));
+        assert!(!copy_shortcut_pressed(&[key(
+            egui::Key::V,
+            egui::Modifiers::COMMAND
+        )]));
+        assert!(!copy_shortcut_pressed(&[egui::Event::Cut]));
     }
 }
