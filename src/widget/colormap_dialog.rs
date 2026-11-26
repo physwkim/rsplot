@@ -313,6 +313,25 @@ impl ColormapDialog {
 
     /// Initialize the dialog from an existing Colormap.
     pub fn with_colormap(mut self, cmap: &Colormap) -> Self {
+        self.set_colormap(cmap);
+        self
+    }
+
+    /// The colormap the dialog currently describes (silx `getColormap`).
+    pub fn colormap(&self) -> Colormap {
+        self.build_colormap(self.vmin, self.vmax)
+    }
+
+    /// Edit `cmap` (silx `setColormap`): the dialog takes its settings and
+    /// remembers them as what Reset/Cancel go back to. A lookup table that is
+    /// not one of the built-in names keeps the current name.
+    pub fn set_colormap(&mut self, cmap: &Colormap) {
+        if let Some(name) = ColormapName::ALL
+            .into_iter()
+            .find(|n| Colormap::new(*n, 0.0, 1.0).lut == cmap.lut)
+        {
+            self.name = name;
+        }
         self.vmin = cmap.vmin;
         self.vmax = cmap.vmax;
         self.vmin_auto = cmap.vmin_auto;
@@ -321,7 +340,7 @@ impl ColormapDialog {
         self.gamma = cmap.gamma;
         self.nan_color = cmap.nan_color;
         self.colormap = cmap.clone();
-        self
+        self.store_state();
     }
 
     /// Show the Colormap dialog. If it's open and modified, updates the plot in real-time.
@@ -1243,6 +1262,24 @@ mod tests {
         dialog.clear_histogram();
         assert!(dialog.histogram().is_none());
         assert!(!dialog.histogram_user_set);
+    }
+
+    #[test]
+    fn set_colormap_round_trips_through_colormap_and_resets_to_it() {
+        let mut cmap =
+            Colormap::new(ColormapName::Magma, 2.0, 8.0).with_normalization(Normalization::Log);
+        cmap.vmax_auto = true;
+        let mut dialog = ColormapDialog::new();
+        dialog.set_colormap(&cmap);
+        let got = dialog.colormap();
+        assert_eq!(got.lut, cmap.lut);
+        assert_eq!((got.vmin, got.vmax), (2.0, 8.0));
+        assert_eq!(got.normalization, Normalization::Log);
+        assert!(got.vmax_auto && !got.vmin_auto);
+
+        dialog.vmin = 5.0;
+        assert!(dialog.reset());
+        assert_eq!(dialog.vmin, 2.0);
     }
 
     // ── R2-24: normalization-dependent histogram range & validity ────────────
