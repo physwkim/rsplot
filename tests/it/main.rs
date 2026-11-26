@@ -83,6 +83,7 @@ mod profile_item_revision;
 mod profile_windows;
 mod reset_zoom_defaults;
 mod roi_band_unbounded_render;
+mod roi_color_stamp;
 mod roi_events;
 mod roi_limits;
 mod roi_line_width_render;

@@ -534,10 +534,9 @@ pub struct Plot {
     /// updates that ROI's geometry in place and the widget reports the changed
     /// index (`doc/design.md` §13 C3).
     pub rois: StackList<ManagedRoi>,
-    /// Default ROI outline color applied to ROIs without an explicit color
-    /// override (silx `RegionOfInterestManager.getColor`/`setColor`, default
-    /// red). The render resolves each ROI's color as
-    /// `managed.color.unwrap_or(roi_color)`.
+    /// Colour stamped onto an ROI without its own when it is added (silx
+    /// `RegionOfInterestManager.getColor`/`setColor`, default red). Changing
+    /// it does not recolour ROIs already added.
     pub roi_color: Color32,
     /// Index of the current/highlighted ROI, or `None` (silx
     /// `RegionOfInterestManager.getCurrentRoi`). Private so
@@ -1160,9 +1159,12 @@ impl Plot {
     }
 
     /// Append a region of interest, stacked above every item added before it.
-    /// Returns its index in [`Self::rois`].
+    /// Returns its index in [`Self::rois`]. An ROI without its own colour takes
+    /// the current [`Self::roi_color`] now (silx `addRoi`), so a later change
+    /// of the manager colour leaves it alone.
     pub fn add_roi(&mut self, mut roi: ManagedRoi) -> usize {
         roi.seq = self.next_draw_seq();
+        roi.color.get_or_insert(self.roi_color);
         self.rois.push(roi);
         self.rois.len() - 1
     }
