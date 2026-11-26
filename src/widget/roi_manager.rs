@@ -94,7 +94,7 @@ impl RoiManagerWidget {
 
     /// Show the ROI Manager floating window: a row per plot ROI (current-ROI
     /// radio, color swatch, name field, line width/style, fill toggle, remove
-    /// button), buttons to add each ROI kind centered on the plot view, and a
+    /// button), the silx creation actions and mode selector, and a
     /// clear-all button (silx `RegionOfInterestTableWidget` /
     /// `RegionOfInterestManager`). Every control edits `plot`'s ROIs directly.
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
@@ -111,8 +111,7 @@ impl RoiManagerWidget {
         self.win.apply_signals(&signals, &mut self.open);
     }
 
-    /// Render the manager controls into `ui`, editing `plot`'s ROIs. Seeds new
-    /// ROIs at the center of the plot's current view.
+    /// Render the manager controls into `ui`, editing `plot`'s ROIs.
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &mut Plot2D) {
         let mut remove_idx: Option<usize> = None;
         let mut make_current: Option<usize> = None;
@@ -218,158 +217,6 @@ impl RoiManagerWidget {
             }
         });
         RoiModeSelectorAction::ui(ui, plot);
-
-        // Seed new ROIs at the center of the current view.
-        let (x0, x1) = plot.x_limits();
-        let (y0, y1) = plot
-            .y_limits(crate::core::transform::YAxis::Left)
-            .unwrap_or((0.0, 1.0));
-        let cx = (x0 + x1) * 0.5;
-        let cy = (y0 + y1) * 0.5;
-        let dx = (x1 - x0) * 0.2;
-        let dy = (y1 - y0) * 0.2;
-
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-rectangle"),
-                "+ Rect",
-                false,
-                "Add rectangle ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Rect {
-                    x: (cx - dx, cx + dx),
-                    y: (cy - dy, cy + dy),
-                });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-range-horizontal"),
-                "+ HRange",
-                false,
-                "Add horizontal range ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::HRange {
-                    y: (cy - dy, cy + dy),
-                });
-            }
-            if icons::icon_or_text_button(ui, None, "+ HLine", false, "Add horizontal line ROI")
-                .clicked()
-            {
-                plot.add_roi(Roi::HLine { y: cy });
-            }
-            if icons::icon_or_text_button(ui, None, "+ VLine", false, "Add vertical line ROI")
-                .clicked()
-            {
-                plot.add_roi(Roi::VLine { x: cx });
-            }
-            if icons::icon_or_text_button(ui, None, "+ VRange", false, "Add vertical range ROI")
-                .clicked()
-            {
-                plot.add_roi(Roi::VRange {
-                    x: (cx - dx, cx + dx),
-                });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-point"),
-                "+ Point",
-                false,
-                "Add point ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Point { x: cx, y: cy });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-cross"),
-                "+ Cross",
-                false,
-                "Add cross ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Cross { center: (cx, cy) });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-diagonal"),
-                "+ Line",
-                false,
-                "Add line ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Line {
-                    start: (cx - dx, cy),
-                    end: (cx + dx, cy),
-                });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-circle"),
-                "+ Circle",
-                false,
-                "Add circle ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Circle {
-                    center: (cx, cy),
-                    radius: dx.abs().max(dy.abs()),
-                });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-ellipse"),
-                "+ Ellipse",
-                false,
-                "Add ellipse ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Ellipse {
-                    center: (cx, cy),
-                    radii: (dx.abs(), dy.abs()),
-                    orientation: 0.0,
-                });
-            }
-            if icons::icon_or_text_button(ui, Some("add-shape-arc"), "+ Arc", false, "Add arc ROI")
-                .clicked()
-            {
-                // A quarter-ring centered on the view (silx ArcROI).
-                let r = dx.abs().max(dy.abs()).max(f64::EPSILON);
-                plot.add_roi(Roi::Arc {
-                    center: (cx, cy),
-                    // ring from 0.5r to r: radius (mean) 0.75r, weight (thickness) 0.5r.
-                    radius: r * 0.75,
-                    weight: r * 0.5,
-                    start_angle: 0.0,
-                    end_angle: std::f64::consts::FRAC_PI_2,
-                });
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-rotated-rectangle"),
-                "+ Band",
-                false,
-                "Add band ROI",
-            )
-            .clicked()
-            {
-                plot.add_roi(Roi::Band {
-                    begin: (cx - dx, cy),
-                    end: (cx + dx, cy),
-                    width: dy.abs(),
-                });
-            }
-        });
 
         if !plot.rois().is_empty() && ui.button("Clear all").clicked() {
             plot.clear_rois();
