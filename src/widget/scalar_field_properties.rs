@@ -27,9 +27,9 @@ use crate::core::colormap::{AutoscaleMode, ColormapName};
 use crate::widget::colorbar::ColorBarWidget;
 use crate::widget::scalar_field_view::ScalarFieldView;
 
-/// A default colour for newly-added iso-surfaces (gold), matching the
-/// distinct-from-chrome convention used elsewhere.
-const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(255, 215, 0);
+/// Colour of a newly-added iso-surface: silx `SFViewParamTree` `__addClicked`
+/// adds it as `"#0000FF"`.
+const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
 
 /// Stateful properties panel for a [`ScalarFieldView`]. Construct with
 /// [`ScalarFieldProperties::new`], then call [`ui`](ScalarFieldProperties::ui)
@@ -201,5 +201,16 @@ impl ScalarFieldProperties {
         }
 
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_iso_surface_colour_is_silx_blue() {
+        // silx SFViewParamTree `__addClicked`: addIsosurface(mean, "#0000FF").
+        assert_eq!(DEFAULT_NEW_ISO_COLOR, Color32::from_rgb(0, 0, 255));
     }
 }
