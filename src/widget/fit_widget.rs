@@ -6,8 +6,8 @@ use crate::core::background::{Background, BackgroundConfig};
 use crate::core::fitting::{
     Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction, FitResult,
     GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
-    fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_constrained,
-    fit_peak_from, fit_peak_with_background,
+    fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_from,
+    fit_peak_with_background,
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
@@ -596,9 +596,10 @@ pub struct FitWidget {
     /// `FitWidget` parameter table). Resynced (cleared to all-`Free`) whenever
     /// the selected model's parameter count changes; empty until first synced.
     constraints: Vec<Constraint>,
-    /// What `constraints` was last filled for; any change refills it from the
-    /// switches, as silx's estimate step does.
-    constraints_source: Option<(FitModelChoice, FitConstraintFlags)>,
+    /// What the estimate last produced for `constraints`; when a fresh estimate
+    /// differs (model, switches or data changed) the table is refilled from it,
+    /// as silx's estimate step does, and edits survive until then.
+    estimated_constraints: Vec<Constraint>,
     /// Editable initial parameters for the current single-peak model (silx
     /// `FitWidget` parameter table value column). `None` until the first fit
     /// populates it; the next fit then starts from these (possibly edited)
@@ -643,7 +644,7 @@ impl FitWidget {
             fit_range: None,
             background: Background::None,
             constraints: Vec::new(),
-            constraints_source: None,
+            estimated_constraints: Vec::new(),
             initial_params: None,
             background_config: BackgroundConfig::default(),
             peak_search: PeakSearchConfig::default(),
@@ -801,10 +802,17 @@ impl FitWidget {
     /// (the unconstrained default, so the fit can take the byte-identical path).
     fn ensure_constraints_len(&mut self, model: PeakModel) -> bool {
         let n = model.param_names().len();
-        let source = (self.selected_choice, self.fit_flags);
-        if self.constraints.len() != n || self.constraints_source != Some(source) {
-            self.constraints = model.estimate_constraints(&self.fit_flags, &self.x_data);
-            self.constraints_source = Some(source);
+        let ranged;
+        let (xs, ys) = if model == PeakModel::Hypermet || self.fit_range.is_some() {
+            ranged = self.ranged_data();
+            (&ranged.0[..], &ranged.1[..])
+        } else {
+            (&self.x_data[..], &self.y_data[..])
+        };
+        let fresh = model.estimate_constraints(&self.estimator_flags(), xs, ys);
+        if self.constraints.len() != n || fresh != self.estimated_constraints {
+            self.constraints = fresh.clone();
+            self.estimated_constraints = fresh;
         }
         if self.initial_params.as_ref().is_some_and(|p| p.len() != n) {
             self.initial_params = None;
@@ -861,7 +869,7 @@ impl FitWidget {
         self.fit_points = None;
         self.iterative_result = None;
         self.initial_params = None;
-        self.constraints_source = None;
+        self.estimated_constraints.clear();
         self.plot.reset_zoom_to_data();
     }
 
@@ -991,13 +999,18 @@ impl FitWidget {
                                 SolverOptions::weighted(sigma),
                             ),
                             // Constraints only → estimate then constrained fit.
-                            (None, false) => fit_peak_constrained(
-                                peak_model,
-                                &xs,
-                                &ys,
-                                &self.constraints,
-                                SolverOptions::weighted(sigma),
-                            ),
+                            (None, false) => peak_model
+                                .estimate_with(&xs, &ys, &self.estimator_flags())
+                                .and_then(|p0| {
+                                    fit_peak_from(
+                                        peak_model,
+                                        &xs,
+                                        &ys,
+                                        &p0,
+                                        &self.constraints,
+                                        SolverOptions::weighted(sigma),
+                                    )
+                                }),
                         };
                         match fitted {
                             Some(ir) => {
@@ -1024,7 +1037,7 @@ impl FitWidget {
                         bg.with(&self.background_config),
                         &xs,
                         &ys,
-                        &self.fit_flags,
+                        &self.estimator_flags(),
                         SolverOptions::weighted(sigma),
                     ) {
                         Some(bp) => {

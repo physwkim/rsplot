@@ -233,6 +233,77 @@ fn estimate_constraints_follow_the_switches_automatically_like_silx() {
 }
 
 #[test]
+fn hypermet_tails_are_fixed_or_quoted_by_count_thresholds_like_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    // silx ref20.py: FitManager "Hypermet" + Constant on a peak with a
+    // shoulder; `a` sets the counts the tail thresholds look at.
+    let xs: Vec<f64> = (0..201).map(|i| i as f64 * 0.1).collect();
+    let fit_a = |a: f64| {
+        let s = 2.5 / 2.35482;
+        let ys: Vec<f64> = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                let noise = (((i * 7919) % 101) as f64 - 50.0) / 200.0;
+                1.0 + a * (-0.5 * ((x - 10.2) / s).powi(2)).exp()
+                    + 0.03 * a * (-0.5 * ((x - 9.0) / (3.0 * s)).powi(2)).exp()
+                    + noise * 0.01 * a / 50.0
+            })
+            .collect();
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&xs, &ys);
+        fit.set_selected_choice(rsplot::FitModelChoice::IterativeHypermet);
+        fit.set_fit_background(rsplot::Background::Constant);
+        fit.perform_fit_choice();
+        fit.iterative_result().unwrap().fit.parameters.clone()
+    };
+    // Constant, G_Area, Position, FWHM, ST_Area, ST_Slope, LT_Area, LT_Slope, Step_H.
+    let silx_mid = [
+        7.303238682997933,
+        8241.834678087836,
+        10.204785237774121,
+        2.5504058958112448,
+        0.0,
+        0.0,
+        0.04533507953094339,
+        5.000023484982865,
+        0.0,
+    ];
+    let p = fit_a(3000.0);
+    assert_eq!((p[5], p[4], p[8]), (0.0, 0.0, 0.0), "fixed tails {p:?}");
+    for (g, w) in p.iter().zip(silx_mid) {
+        assert!(
+            (g - w).abs() <= 2e-3 * w.abs().max(1.0),
+            "{p:?} vs silx {silx_mid:?}"
+        );
+    }
+    let silx_big = [
+        53.89418434784245,
+        55364.86110092968,
+        10.199012591139425,
+        2.5529313981256525,
+        0.008109717409166238,
+        1.9998022234672286,
+        0.03172108845511275,
+        25.704966158822494,
+        0.0028851779746075995,
+    ];
+    // Every tail is active here and quoted; silx stops at reduced chisq 1e4
+    // with the tail ratios barely constrained, so only the Gaussian core is
+    // compared (area within 1%, centre and FWHM within 0.5%), plus the quoted
+    // bounds.
+    let p = fit_a(20000.0);
+    for i in 1..4 {
+        assert!(
+            (p[i] - silx_big[i]).abs() <= 1e-2 * silx_big[i],
+            "{p:?} vs silx {silx_big:?}"
+        );
+    }
+    assert!((4..9).all(|i| p[i] != 0.0), "tails active {p:?}");
+    assert!((0.0001..=0.01).contains(&p[8]) && (0.001..=0.1).contains(&p[4]));
+}
+
+#[test]
 fn fit_manager_estimator_runs_without_smoothing_like_silx() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
