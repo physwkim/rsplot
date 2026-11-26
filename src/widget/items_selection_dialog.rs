@@ -66,17 +66,18 @@ pub enum SelectionMode {
 }
 
 /// All item kinds, in the order silx lists them in `PlotWidget.ITEM_KINDS`
-/// (curve, image, scatter, histogram, marker, …). Used to render the kind
-/// filter and to group rows deterministically.
+/// (curve, image, scatter, item, marker, histogram); the silx "item" kind
+/// (shapes and other plain items) is where `Mask`, `Triangles` and `Shape`
+/// sit. Used to render the kind filter and to group rows deterministically.
 const KIND_ORDER: [PlotItemKind; 8] = [
     PlotItemKind::Curve,
     PlotItemKind::Image,
     PlotItemKind::Scatter,
-    PlotItemKind::Histogram,
-    PlotItemKind::Marker,
     PlotItemKind::Mask,
     PlotItemKind::Triangles,
     PlotItemKind::Shape,
+    PlotItemKind::Marker,
+    PlotItemKind::Histogram,
 ];
 
 /// The distinct kinds present in `items`, in [`KIND_ORDER`] order (the initial
@@ -363,6 +364,29 @@ mod tests {
         assert!(d.is_kind_shown(PlotItemKind::Scatter));
         // A kind absent from the entries is not shown (nothing to show).
         assert!(!d.is_kind_shown(PlotItemKind::Marker));
+    }
+
+    #[test]
+    fn kinds_are_listed_in_plot_widget_item_kinds_order() {
+        // silx PlotWidget.ITEM_KINDS = curve, image, scatter, item, marker,
+        // histogram: markers precede histograms, shapes ("item") precede both.
+        let d = ItemsSelectionDialog::new(vec![
+            SelectableItem::new("h", PlotItemKind::Histogram, false),
+            SelectableItem::new("m", PlotItemKind::Marker, false),
+            SelectableItem::new("s", PlotItemKind::Shape, false),
+            SelectableItem::new("c", PlotItemKind::Curve, false),
+        ]);
+        assert_eq!(
+            d.available_kinds(),
+            vec![
+                PlotItemKind::Curve,
+                PlotItemKind::Shape,
+                PlotItemKind::Marker,
+                PlotItemKind::Histogram
+            ]
+        );
+        let order: Vec<PlotItemKind> = d.visible_groups().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(order, d.available_kinds());
     }
 
     #[test]
