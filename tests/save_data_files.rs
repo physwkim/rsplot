@@ -1,0 +1,79 @@
+//! `PlotWidget::save_to_path` writes curve data in every silx curve format and
+//! the active image as npy / ascii / csv (silx `SaveAction._saveCurve` /
+//! `_saveImage`, actions/io.py:342-540).
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui::Color32;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{
+    Colormap, CurveFormat, ImageTextFormat, PlotWidget, YAxis, encode_curve, encode_image_npy,
+    encode_image_text,
+};
+
+const X: [f64; 3] = [1.0, 2.0, 3.0];
+const Y: [f64; 3] = [10.0, 20.0, 30.0];
+const IMG: [f32; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+
+fn plot(curve: bool, image: bool) -> PlotWidget {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut p = PlotWidget::new(&rs, 0);
+    p.set_graph_x_label("xs");
+    p.set_graph_y_label("ys", YAxis::Left);
+    if curve {
+        p.add_curve(&X, &Y, Color32::RED);
+    }
+    if image {
+        p.add_image(3, 2, &IMG, Colormap::viridis(0.0, 6.0));
+    }
+    p
+}
+
+fn saved(p: &PlotWidget, name: &str) -> Vec<u8> {
+    let dir = std::env::temp_dir().join(format!("rsplot-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    assert!(p.save_to_path(&path, (64, 64)).unwrap(), "{name} not saved");
+    std::fs::read(&path).unwrap()
+}
+
+fn curve(format: CurveFormat) -> Vec<u8> {
+    encode_curve(format, &X, &Y, "xs", "ys", None, None)
+}
+
+#[test]
+fn curves_are_saved_in_every_silx_curve_format() {
+    let p = plot(true, false);
+    assert_eq!(saved(&p, "c.txt"), curve(CurveFormat::Txt));
+    assert_eq!(saved(&p, "c.csv"), curve(CurveFormat::Csv(',')));
+    assert_eq!(saved(&p, "c.dat"), curve(CurveFormat::Spec));
+    assert_eq!(saved(&p, "c.npy"), curve(CurveFormat::Npy));
+}
+
+#[test]
+fn an_image_is_saved_as_npy_ascii_and_csv() {
+    let p = plot(false, true);
+    assert_eq!(saved(&p, "i.npy"), encode_image_npy(&IMG, 3, 2));
+    assert_eq!(
+        saved(&p, "i.dat"),
+        encode_image_text(ImageTextFormat::Ascii, &IMG, 3, 2).into_bytes()
+    );
+    assert_eq!(
+        saved(&p, "i.csv"),
+        encode_image_text(ImageTextFormat::CsvComma, &IMG, 3, 2).into_bytes()
+    );
+}
+
+#[test]
+fn a_curve_wins_over_an_image_for_a_shared_extension() {
+    let p = plot(true, true);
+    assert_eq!(saved(&p, "both.npy"), curve(CurveFormat::Npy));
+}
+
+#[test]
+fn nothing_is_written_without_data() {
+    let p = plot(false, false);
+    let path = std::env::temp_dir().join("rsplot-save-none.npy");
+    assert!(!p.save_to_path(&path, (64, 64)).unwrap());
+    assert!(!path.exists());
+}

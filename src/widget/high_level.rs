@@ -9293,53 +9293,94 @@ impl PlotWidget {
     /// [`crate::render::save::encode_png`]). The extension-to-target decision is
     /// the pure, unit-tested [`SaveTarget::from_path`](crate::SaveTarget::from_path).
     pub fn save_to_path(&self, path: &Path, size: (u32, u32)) -> Result<bool, SaveError> {
-        use crate::widget::actions::io::{SaveTarget, curve_to_csv};
+        use crate::widget::actions::io::{CurveFormat, SaveTarget};
 
-        match SaveTarget::from_path(path) {
-            Some(SaveTarget::Figure(format)) => {
-                self.save_graph_with_format(path, size, format, DEFAULT_SAVE_DPI)?;
-                Ok(true)
-            }
-            Some(SaveTarget::CurveCsv) => {
-                // silx _saveCurve: the active curve, else the first curve on
-                // the plot (actions/io.py:342-351, `getAllCurves()[0]`).
-                let handle = self.active_curve().or_else(|| {
-                    self.item_records
-                        .iter()
-                        .find(|r| r.kind == PlotItemKind::Curve && r.data.is_some())
-                        .map(|r| r.handle)
-                });
-                let Some(handle) = handle else {
-                    return Ok(false);
-                };
-                let Some((x, y)) = self.retained_data(handle).and_then(retained_curve_xy) else {
-                    return Ok(false);
-                };
-                // silx _getAxesLabels: the curve's own label, else the axis'
-                // currently displayed label (actions/io.py:248-252).
-                let record = self.item_record(handle);
-                let plot = self.backend.plot();
-                let xlabel = record
-                    .and_then(|r| r.x_label.clone())
-                    .or_else(|| plot.displayed_x_label())
-                    .unwrap_or_default();
-                let ylabel = record
-                    .and_then(|r| r.y_label.clone())
-                    .or_else(|| plot.displayed_y_label())
-                    .unwrap_or_default();
-                let curve_data = record.and_then(|r| r.curve_data.as_ref());
-                let csv = curve_to_csv(
-                    x,
-                    y,
-                    &xlabel,
-                    &ylabel,
-                    curve_data.and_then(|c| c.x_error.as_ref()),
-                    curve_data.and_then(|c| c.y_error.as_ref()),
-                );
-                std::fs::write(path, csv)?;
-                Ok(true)
-            }
-            None => Ok(false),
+        if let Some(SaveTarget::Figure(format)) = SaveTarget::from_path(path) {
+            self.save_graph_with_format(path, size, format, DEFAULT_SAVE_DPI)?;
+            return Ok(true);
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return Ok(false);
+        };
+        // silx picks curve or image by the chosen name filter; a bare path has
+        // none, so a curve wins when there is one and the image otherwise.
+        if let Some(format) = CurveFormat::from_extension(ext)
+            && let Some(bytes) = self.curve_file_bytes(format)
+        {
+            std::fs::write(path, bytes)?;
+            return Ok(true);
+        }
+        if let Some(bytes) = self.image_file_bytes(ext) {
+            std::fs::write(path, bytes)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// The active curve (else the first one) in a silx curve file format
+    /// (`_saveCurve`, actions/io.py:342-351).
+    fn curve_file_bytes(&self, format: crate::widget::actions::io::CurveFormat) -> Option<Vec<u8>> {
+        let handle = self.active_curve().or_else(|| {
+            self.item_records
+                .iter()
+                .find(|r| r.kind == PlotItemKind::Curve && r.data.is_some())
+                .map(|r| r.handle)
+        })?;
+        let (x, y) = self.retained_data(handle).and_then(retained_curve_xy)?;
+        // silx _getAxesLabels: the curve's own label, else the axis' currently
+        // displayed label (actions/io.py:248-252).
+        let record = self.item_record(handle);
+        let plot = self.backend.plot();
+        let xlabel = record
+            .and_then(|r| r.x_label.clone())
+            .or_else(|| plot.displayed_x_label())
+            .unwrap_or_default();
+        let ylabel = record
+            .and_then(|r| r.y_label.clone())
+            .or_else(|| plot.displayed_y_label())
+            .unwrap_or_default();
+        let curve_data = record.and_then(|r| r.curve_data.as_ref());
+        Some(crate::widget::actions::io::encode_curve(
+            format,
+            x,
+            y,
+            &xlabel,
+            &ylabel,
+            curve_data.and_then(|c| c.x_error.as_ref()),
+            curve_data.and_then(|c| c.y_error.as_ref()),
+        ))
+    }
+
+    /// The active image (else the first one) as npy (`.npy`), ASCII (`.dat`) or
+    /// CSV (`.csv`) (`_saveImage`, actions/io.py:443-540).
+    fn image_file_bytes(&self, ext: &str) -> Option<Vec<u8>> {
+        use crate::widget::actions::io::{ImageTextFormat, encode_image_npy, encode_image_text};
+
+        let handle = self.active_image().or_else(|| {
+            self.item_records
+                .iter()
+                .find(|r| r.kind == PlotItemKind::Image && r.data.is_some())
+                .map(|r| r.handle)
+        })?;
+        let Some(RetainedItemData::Image {
+            data,
+            width,
+            height,
+            ..
+        }) = self.retained_data(handle)
+        else {
+            return None;
+        };
+        let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
+        match ext.to_ascii_lowercase().as_str() {
+            "npy" => Some(encode_image_npy(&pixels, *width, *height)),
+            "dat" => Some(
+                encode_image_text(ImageTextFormat::Ascii, &pixels, *width, *height).into_bytes(),
+            ),
+            "csv" => Some(
+                encode_image_text(ImageTextFormat::CsvComma, &pixels, *width, *height).into_bytes(),
+            ),
+            _ => None,
         }
     }
 
@@ -9358,7 +9399,7 @@ impl PlotWidget {
             .add_filter("JPEG figure", &["jpg", "jpeg"])
             .add_filter("EPS figure", &["eps"])
             .add_filter("PDF figure", &["pdf"])
-            .add_filter("Curve CSV", &["csv"])
+            .add_filter("Curve or image data", &["csv", "txt", "dat", "npy"])
             .save_file()
         else {
             return Ok(false);
