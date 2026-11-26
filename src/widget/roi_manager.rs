@@ -15,7 +15,7 @@ use crate::widget::icons;
 // `Plot::rois` can own them; re-exported here to keep the
 // `widget::roi_manager::{ManagedRoi, RoiLineStyle}` import path valid.
 pub use crate::core::roi::{ManagedRoi, RoiLineStyle};
-use crate::widget::high_level::Plot2D;
+use crate::widget::high_level::{Plot2D, PlotWidget};
 use crate::widget::interaction::RoiDrawKind;
 use crate::widget::plot_widget::PlotInteractionMode;
 
@@ -90,6 +90,20 @@ impl RoiManagerWidget {
             .iter()
             .map(|&k| CreateRoiModeAction::new(k).with_single_shot(self.single_shot))
             .collect()
+    }
+
+    /// silx toolbar: one checkable "Add <ROI>" action per kind, then the
+    /// interaction-mode selector of the current ROI. Shared by [`Self::ui`] and
+    /// `PlotWidget::show_roi_manager`.
+    pub fn creation_toolbar(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) {
+        let roi_created = std::mem::take(&mut self.roi_created);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for action in self.create_actions() {
+                action.ui(ui, plot, roi_created);
+            }
+        });
+        RoiModeSelectorAction::ui(ui, plot);
     }
 
     /// Show the ROI Manager floating window: a row per plot ROI (current-ROI
@@ -207,16 +221,7 @@ impl RoiManagerWidget {
             plot.remove_roi(idx);
         }
 
-        // silx toolbar: one checkable "Add <ROI>" action per kind, then the
-        // interaction-mode selector of the current ROI.
-        let roi_created = std::mem::take(&mut self.roi_created);
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            for action in self.create_actions() {
-                action.ui(ui, plot, roi_created);
-            }
-        });
-        RoiModeSelectorAction::ui(ui, plot);
+        self.creation_toolbar(ui, plot);
 
         if !plot.rois().is_empty() && ui.button("Clear all").clicked() {
             plot.clear_rois();
@@ -278,7 +283,7 @@ impl RoiModeSelectorAction {
     /// Show the selector for `plot`'s current ROI and apply a pick through
     /// [`Plot2D::set_roi_interaction_mode`]. Shows nothing without a current
     /// ROI.
-    pub fn ui(ui: &mut egui::Ui, plot: &mut Plot2D) {
+    pub fn ui(ui: &mut egui::Ui, plot: &mut PlotWidget) {
         let Some(index) = plot.current_roi() else {
             return;
         };
@@ -415,7 +420,12 @@ impl CreateRoiModeAction {
     /// [`PlotResponse::roi_created`](crate::PlotResponse) of the frame, which
     /// drives the single-shot stop. Falls back to the text button when the icon
     /// is not bundled.
-    pub fn ui(&self, ui: &mut egui::Ui, plot: &mut Plot2D, roi_created: bool) -> egui::Response {
+    pub fn ui(
+        &self,
+        ui: &mut egui::Ui,
+        plot: &mut PlotWidget,
+        roi_created: bool,
+    ) -> egui::Response {
         let mut mode = plot.interaction_mode();
         if roi_created {
             mode = self.mode_after_roi_created(mode);

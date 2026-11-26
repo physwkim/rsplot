@@ -106,3 +106,40 @@ fn roi_manager_table_renders_rows_and_click_makes_current() {
         "clicking a row's geometry selector must make that ROI current"
     );
 }
+
+#[test]
+fn roi_manager_offers_the_silx_creation_actions_not_seed_buttons() {
+    use rsplot::widget::roi_manager::{CREATE_ROI_KINDS, CreateRoiModeAction};
+    use rsplot::{PlotInteractionMode, RoiDrawKind};
+
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let app = Rc::new(RefCell::new(PlotWidget::new(&rs, 0)));
+    let app_ui = app.clone();
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W, H))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show_roi_manager(ui);
+        });
+    harness.step();
+
+    for old in ["+ Rect", "+ HRange", "+ VRange", "+ Point", "+ Line"] {
+        assert!(harness.query_by_label(old).is_none(), "{old} seed button");
+    }
+    // One action per silx ROI class, in ROI_CLASSES order.
+    for kind in CREATE_ROI_KINDS {
+        let tip = CreateRoiModeAction::new(kind).tooltip();
+        assert!(harness.query_by_label(&tip).is_some(), "missing {tip}");
+    }
+    harness
+        .get_by_label(&CreateRoiModeAction::new(RoiDrawKind::Rect).tooltip())
+        .click();
+    harness.run();
+    assert_eq!(
+        app.borrow().interaction_mode(),
+        PlotInteractionMode::RoiCreate(RoiDrawKind::Rect)
+    );
+}

@@ -3475,6 +3475,9 @@ pub struct PlotWidget {
     data_bounds: DataBounds,
     default_colormap: Colormap,
     auto_reset_zoom: bool,
+    /// Owns the creation actions `show_roi_manager` draws (and their single-shot
+    /// state).
+    roi_manager: crate::widget::roi_manager::RoiManagerWidget,
     interaction_mode: PlotInteractionMode,
     /// Limits of the on-plot ROI creation session (silx `setMaxRois` /
     /// `setValidationMode`).
@@ -3596,6 +3599,7 @@ impl PlotWidget {
             events: Vec::new(),
             rename_state: None,
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
+            roi_manager: Default::default(),
             ruler_active: false,
             select_draw: None,
             graph_cursor_shape: None,
@@ -8990,18 +8994,18 @@ impl PlotWidget {
     /// Show a compact ROI manager panel: a table listing all current ROIs — each
     /// row carries an editable name (silx label column), the geometry shown as a
     /// make-current selector (silx row selection → `sigCurrentRoiChanged`,
-    /// highlighted when current), and a remove button — followed by buttons to add
-    /// each ROI kind and a clear-all button. Mirrors silx
+    /// highlighted when current), and a remove button — followed by the silx
+    /// `CreateRoiModeAction` buttons, a `RoiModeSelectorAction` for the current
+    /// ROI and a clear-all button. Mirrors silx
     /// `RegionOfInterestTableWidget` / `RegionOfInterestManager`.
     ///
     /// Per-row edits are routed through the owner APIs ([`Self::set_roi_name`],
     /// [`Self::set_current_roi`], [`Self::remove_roi`]) so events fire and the
     /// current-ROI index stays consistent.
     ///
-    /// New ROIs are centered on the current plot view. Returns the index of any
-    /// newly added ROI, or `None` when none was added this frame.
-    pub fn show_roi_manager(&mut self, ui: &mut egui::Ui) -> Option<usize> {
-        let mut added: Option<usize> = None;
+    /// ROIs are created by the silx creation actions below the table, which arm
+    /// a draw on the plot; the table shows each one as it is finalized.
+    pub fn show_roi_manager(&mut self, ui: &mut egui::Ui) {
         let mut remove_idx: Option<usize> = None;
         let mut make_current: Option<usize> = None;
         let mut rename: Option<(usize, String)> = None;
@@ -9074,86 +9078,15 @@ impl PlotWidget {
             self.remove_roi(idx);
         }
 
-        // --- add buttons ---
-        let (x0, x1, y0, y1) = self.backend.plot().limits;
-        let cx = (x0 + x1) * 0.5;
-        let cy = (y0 + y1) * 0.5;
-        let dx = (x1 - x0) * 0.2;
-        let dy = (y1 - y0) * 0.2;
-
-        ui.horizontal_wrapped(|ui| {
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-rectangle"),
-                "+ Rect",
-                false,
-                "Add rectangle ROI",
-            )
-            .clicked()
-            {
-                let idx = self.add_roi(Roi::Rect {
-                    x: (cx - dx, cx + dx),
-                    y: (cy - dy, cy + dy),
-                });
-                added = Some(idx);
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-range-horizontal"),
-                "+ HRange",
-                false,
-                "Add horizontal range ROI",
-            )
-            .clicked()
-            {
-                let idx = self.add_roi(Roi::HRange {
-                    y: (cy - dy, cy + dy),
-                });
-                added = Some(idx);
-            }
-            if icons::icon_or_text_button(ui, None, "+ VRange", false, "Add vertical range ROI")
-                .clicked()
-            {
-                let idx = self.add_roi(Roi::VRange {
-                    x: (cx - dx, cx + dx),
-                });
-                added = Some(idx);
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-point"),
-                "+ Point",
-                false,
-                "Add point ROI",
-            )
-            .clicked()
-            {
-                let idx = self.add_roi(Roi::Point { x: cx, y: cy });
-                added = Some(idx);
-            }
-            if icons::icon_or_text_button(
-                ui,
-                Some("add-shape-diagonal"),
-                "+ Line",
-                false,
-                "Add line ROI",
-            )
-            .clicked()
-            {
-                let idx = self.add_roi(Roi::Line {
-                    start: (cx - dx, cy),
-                    end: (cx + dx, cy),
-                });
-                added = Some(idx);
-            }
-        });
+        // --- silx creation actions + current-ROI mode selector ---
+        let mut manager = std::mem::take(&mut self.roi_manager);
+        manager.creation_toolbar(ui, self);
+        self.roi_manager = manager;
 
         // --- clear all ---
         if !self.backend.plot().rois.is_empty() && ui.button("Clear all").clicked() {
             self.clear_rois();
         }
-
-        added
     }
 
     pub fn pick_item(&self, p: egui::Pos2, item: ItemHandle) -> Option<PickResult> {
