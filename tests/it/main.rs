@@ -30,6 +30,7 @@ mod compare_images_setters;
 mod compare_separator;
 mod complex_amplitude_controls;
 mod complex_field3d_modes;
+mod complex_one_implementation;
 mod current_item;
 mod curve_color_cycle;
 mod curve_draw_order_render;

@@ -52,21 +52,21 @@ fn scalar_mode_colormap(base: &Colormap, scalar: &[f32]) -> Colormap {
 /// items/complex.py:135-143): the phase modes default to the fixed hsv phase
 /// map, the scalar modes to gray autoscale; each can be replaced on its own.
 #[derive(Clone, Debug)]
-struct ModeColormaps([Colormap; 8]);
+pub(crate) struct ModeColormaps([Colormap; 8]);
 
 impl ModeColormaps {
-    fn index(mode: ComplexMode) -> usize {
+    pub(crate) fn index(mode: ComplexMode) -> usize {
         ComplexMode::ALL
             .iter()
             .position(|&m| m == mode)
             .expect("ComplexMode::ALL lists every mode")
     }
 
-    fn get(&self, mode: ComplexMode) -> &Colormap {
+    pub(crate) fn get(&self, mode: ComplexMode) -> &Colormap {
         &self.0[Self::index(mode)]
     }
 
-    fn set(&mut self, mode: ComplexMode, colormap: Colormap) {
+    pub(crate) fn set(&mut self, mode: ComplexMode, colormap: Colormap) {
         self.0[Self::index(mode)] = colormap;
     }
 }
@@ -79,6 +79,88 @@ impl Default for ModeColormaps {
             }
             _ => Colormap::autoscale(ColormapName::Gray),
         }))
+    }
+}
+
+/// The image a complex item uploads: a scalar map with its resolved colormap,
+/// or an RGBA composite.
+pub(crate) enum ComplexRender {
+    Scalar(Vec<f32>, Colormap),
+    Rgba(Vec<[u8; 4]>),
+}
+
+/// The state of a complex image (silx `ImageComplexData`): the data, the mode,
+/// one colormap per mode and the log-amplitude range. The displayed image is
+/// derived from it here only — by [`ComplexImageView`] and by the complex items
+/// of a [`PlotWidget`](crate::widget::high_level::PlotWidget) alike.
+#[derive(Clone, Debug)]
+pub(crate) struct ComplexImageState {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) data: Vec<(f32, f32)>,
+    pub(crate) mode: ComplexMode,
+    /// One colormap per mode; settings persist across mode and data changes.
+    /// A range follows silx `getColormapRange` per bound: an *auto* bound
+    /// (`Colormap::autoscale`, silx `vmin`/`vmax = None`) re-derives from each
+    /// scalar image, a bound the user pinned is kept. The RGBA composite modes
+    /// do not use theirs.
+    pub(crate) colormaps: ModeColormaps,
+    /// Displayed max amplitude for [`ComplexMode::Log10AmplitudePhase`] (silx
+    /// `smax`): `None` autoscales to the data max.
+    pub(crate) max_amplitude: Option<f32>,
+    /// Displayed range in log10 units for [`ComplexMode::Log10AmplitudePhase`]
+    /// (silx `dlogs`/`delta`, default [`DEFAULT_AMPLITUDE_DELTA`]).
+    pub(crate) delta: f32,
+}
+
+impl ComplexImageState {
+    /// Absolute mode, silx's default colormaps and amplitude range.
+    pub(crate) fn new(width: u32, height: u32, data: &[(f32, f32)]) -> Self {
+        Self {
+            width,
+            height,
+            data: data.to_vec(),
+            mode: ComplexMode::Absolute,
+            colormaps: ModeColormaps::default(),
+            max_amplitude: None,
+            delta: DEFAULT_AMPLITUDE_DELTA,
+        }
+    }
+
+    /// silx `getDisplayedData` for the current mode.
+    pub(crate) fn displayed(&self) -> ComplexDisplayedData {
+        if self.mode.is_rgba() {
+            let cm = self.colormaps.get(self.mode);
+            ComplexDisplayedData::Rgba(match self.mode {
+                ComplexMode::Log10AmplitudePhase => complex_to_rgba_log(
+                    cm,
+                    &self.data,
+                    0.0,
+                    f64::from(self.delta),
+                    self.max_amplitude.map(f64::from),
+                ),
+                _ => complex_to_rgba_lin(cm, &self.data, 1.0, None),
+            })
+        } else {
+            ComplexDisplayedData::Scalar(
+                self.data
+                    .iter()
+                    .map(|&(re, im)| self.mode.to_scalar(re, im))
+                    .collect(),
+            )
+        }
+    }
+
+    /// What is uploaded to draw the image: the displayed data, a scalar map
+    /// with its colormap resolved against it.
+    pub(crate) fn render(&self) -> ComplexRender {
+        match self.displayed() {
+            ComplexDisplayedData::Rgba(rgba) => ComplexRender::Rgba(rgba),
+            ComplexDisplayedData::Scalar(pixels) => {
+                let colormap = scalar_mode_colormap(self.colormaps.get(self.mode), &pixels);
+                ComplexRender::Scalar(pixels, colormap)
+            }
+        }
     }
 }
 
@@ -229,27 +311,12 @@ pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> Option<Comple
 /// ```
 pub struct ComplexImageView {
     plot: Plot2D,
-    width: u32,
-    height: u32,
-    data: Vec<(f32, f32)>,
-    mode: ComplexMode,
-    /// One colormap per mode; settings persist across mode and data changes.
-    /// A range follows silx `getColormapRange` per bound: an *auto* bound
-    /// (`Colormap::autoscale`, silx `vmin`/`vmax = None`) re-derives from each
-    /// scalar image, a bound the user pinned is kept. The RGBA composite modes
-    /// do not use theirs.
-    colormaps: ModeColormaps,
+    state: ComplexImageState,
     /// Offset of the image (silx `setOrigin`), default `(0, 0)`.
     origin: (f64, f64),
     /// Pixel size (silx `setScale`), default `(1, 1)`.
     scale: (f64, f64),
     events: Vec<ComplexViewEvent>,
-    /// Displayed max amplitude for [`ComplexMode::Log10AmplitudePhase`] (silx
-    /// `smax`): `None` autoscales to the data max.
-    max_amplitude: Option<f32>,
-    /// Displayed range in log10 units for [`ComplexMode::Log10AmplitudePhase`]
-    /// (silx `dlogs`/`delta`, default [`DEFAULT_AMPLITUDE_DELTA`]).
-    delta: f32,
     image_handle: Option<ItemHandle>,
     dirty: bool,
 }
@@ -262,17 +329,10 @@ impl ComplexImageView {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         Self {
             plot: Plot2D::new(render_state, id),
-            width: 0,
-            height: 0,
-            data: Vec::new(),
-            mode: ComplexMode::Absolute,
-            colormaps: ModeColormaps::default(),
+            state: ComplexImageState::new(0, 0, &[]),
             origin: (0.0, 0.0),
             scale: (1.0, 1.0),
             events: Vec::new(),
-            // silx default amplitude range: autoscale max, 2 log10 decades.
-            max_amplitude: None,
-            delta: DEFAULT_AMPLITUDE_DELTA,
             image_handle: None,
             dirty: false,
         }
@@ -295,9 +355,9 @@ impl ComplexImageView {
                 actual: data.len(),
             });
         }
-        self.width = width;
-        self.height = height;
-        self.data = data.to_vec();
+        self.state.width = width;
+        self.state.height = height;
+        self.state.data = data.to_vec();
         self.dirty = true;
         self.events.push(ComplexViewEvent::DataChanged);
         Ok(())
@@ -305,14 +365,14 @@ impl ComplexImageView {
 
     /// The current visualization mode.
     pub fn mode(&self) -> ComplexMode {
-        self.mode
+        self.state.mode
     }
 
     /// Set the visualization mode, recomputing the displayed image on the next
     /// [`Self::show`] without resetting the zoom.
     pub fn set_mode(&mut self, mode: ComplexMode) {
-        if mode != self.mode {
-            self.mode = mode;
+        if mode != self.state.mode {
+            self.state.mode = mode;
             self.dirty = true;
             self.events
                 .push(ComplexViewEvent::VisualizationModeChanged(mode));
@@ -359,9 +419,9 @@ impl ComplexImageView {
     /// dialog's "Displayed delta (log10 unit)", `>= 1`). Recomputes the image on
     /// the next [`Self::show`] when in the log composite mode.
     pub fn set_amplitude_range_info(&mut self, max_amplitude: Option<f32>, delta: f32) {
-        if self.max_amplitude != max_amplitude || self.delta != delta {
-            self.max_amplitude = max_amplitude;
-            self.delta = delta;
+        if self.state.max_amplitude != max_amplitude || self.state.delta != delta {
+            self.state.max_amplitude = max_amplitude;
+            self.state.delta = delta;
             // Only the log composite uses this range; flagging dirty is harmless
             // for other modes (the recomputed image is identical) but avoids a
             // mode check here.
@@ -374,7 +434,7 @@ impl ComplexImageView {
     /// `ImageComplexData._getAmplitudeRangeInfo`); `max` is `None` when
     /// autoscaling to the data max.
     pub fn amplitude_range_info(&self) -> (Option<f32>, f32) {
-        (self.max_amplitude, self.delta)
+        (self.state.max_amplitude, self.state.delta)
     }
 
     /// Access the underlying [`Plot2D`].
@@ -390,7 +450,7 @@ impl ComplexImageView {
     /// Render the complex image in `ui`, rebuilding the displayed image first
     /// if the data or mode changed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
-        if self.dirty && !self.data.is_empty() {
+        if self.dirty && !self.state.data.is_empty() {
             self.rebuild_image();
             self.dirty = false;
         }
@@ -402,19 +462,19 @@ impl ComplexImageView {
     /// Call before [`Self::show`].
     pub fn show_mode_controls(&mut self, ui: &mut egui::Ui) -> ComplexMode {
         egui::ComboBox::from_label("Complex mode")
-            .selected_text(self.mode.label())
+            .selected_text(self.state.mode.label())
             .show_ui(ui, |ui| {
                 for mode in ComplexMode::ALL {
                     if ui
-                        .selectable_label(self.mode == mode, mode.label())
+                        .selectable_label(self.state.mode == mode, mode.label())
                         .clicked()
-                        && self.mode != mode
+                        && self.state.mode != mode
                     {
                         self.set_mode(mode);
                     }
                 }
             });
-        self.mode
+        self.state.mode
     }
 
     /// A horizontal toolbar of selectable mode buttons (one per
@@ -425,10 +485,10 @@ impl ComplexImageView {
     ///
     /// Call before [`Self::show`].
     pub fn show_mode_toolbar(&mut self, ui: &mut egui::Ui) -> ComplexMode {
-        if let Some(picked) = mode_toolbar_ui(ui, self.mode) {
+        if let Some(picked) = mode_toolbar_ui(ui, self.state.mode) {
             self.set_mode(picked);
         }
-        self.mode
+        self.state.mode
     }
 
     /// Inline controls for the displayed amplitude range used by
@@ -444,7 +504,7 @@ impl ComplexImageView {
     /// Call before [`Self::show`].
     pub fn show_amplitude_range_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let mut autoscale = self.max_amplitude.is_none();
+            let mut autoscale = self.state.max_amplitude.is_none();
             if ui
                 .checkbox(&mut autoscale, "autoscale")
                 .on_hover_text("Autoscale the displayed max to the data's max amplitude")
@@ -452,29 +512,30 @@ impl ComplexImageView {
             {
                 // Leaving autoscale seeds the max from the data; entering it
                 // clears the max to None (silx `_autoscaleCheckBoxToggled`).
-                let max = (!autoscale).then(|| data_max_amplitude(&self.data));
-                self.set_amplitude_range_info(max, self.delta);
+                let max = (!autoscale).then(|| data_max_amplitude(&self.state.data));
+                self.set_amplitude_range_info(max, self.state.delta);
             }
 
             ui.label("Displayed Max.:");
             let mut max_val = self
+                .state
                 .max_amplitude
-                .unwrap_or_else(|| data_max_amplitude(&self.data));
+                .unwrap_or_else(|| data_max_amplitude(&self.state.data));
             if ui
                 .add_enabled(!autoscale, egui::DragValue::new(&mut max_val).speed(0.1))
                 .changed()
                 && !autoscale
             {
-                self.set_amplitude_range_info(Some(max_val.max(0.0)), self.delta);
+                self.set_amplitude_range_info(Some(max_val.max(0.0)), self.state.delta);
             }
 
             ui.label("Displayed delta (log10 unit):");
-            let mut delta = self.delta;
+            let mut delta = self.state.delta;
             if ui
                 .add(egui::DragValue::new(&mut delta).speed(0.1))
                 .changed()
             {
-                self.set_amplitude_range_info(self.max_amplitude, delta.max(1.0));
+                self.set_amplitude_range_info(self.state.max_amplitude, delta.max(1.0));
             }
         });
     }
@@ -482,60 +543,31 @@ impl ComplexImageView {
     /// Recompute the displayed image for the current mode and update the plot
     /// in place (reusing the existing item handle so the zoom is preserved).
     fn rebuild_image(&mut self) {
-        match self.displayed_data() {
-            ComplexDisplayedData::Rgba(rgba) => self.set_rgba_image(&rgba),
-            ComplexDisplayedData::Scalar(scalar) => {
-                let colormap = self.scalar_colormap(&scalar);
-                self.set_scalar_image(&scalar, colormap);
-            }
+        match self.state.render() {
+            ComplexRender::Rgba(rgba) => self.set_rgba_image(&rgba),
+            ComplexRender::Scalar(scalar, colormap) => self.set_scalar_image(&scalar, colormap),
         }
     }
 
     /// The displayed data for the current mode (silx `getDisplayedData`).
     pub fn displayed_data(&self) -> ComplexDisplayedData {
-        if self.mode.is_rgba() {
-            let cm = self.colormaps.get(self.mode);
-            ComplexDisplayedData::Rgba(match self.mode {
-                ComplexMode::Log10AmplitudePhase => complex_to_rgba_log(
-                    cm,
-                    &self.data,
-                    0.0,
-                    f64::from(self.delta),
-                    self.max_amplitude.map(f64::from),
-                ),
-                _ => complex_to_rgba_lin(cm, &self.data, 1.0, None),
-            })
-        } else {
-            ComplexDisplayedData::Scalar(
-                self.data
-                    .iter()
-                    .map(|&(re, im)| self.mode.to_scalar(re, im))
-                    .collect(),
-            )
-        }
+        self.state.displayed()
     }
 
     /// The complex data as `((width, height), row-major (re, im))` (silx
     /// `getData`).
     pub fn data(&self) -> ((u32, u32), &[(f32, f32)]) {
-        ((self.width, self.height), &self.data)
-    }
-
-    /// The colormap for the current scalar mode against `scalar` — delegates to
-    /// the pure [`scalar_mode_colormap`] with this view's mode and persistent
-    /// base colormap.
-    fn scalar_colormap(&self, scalar: &[f32]) -> Colormap {
-        scalar_mode_colormap(self.colormaps.get(self.mode), scalar)
+        ((self.state.width, self.state.height), &self.state.data)
     }
 
     /// The colormap of the current mode (silx `getColormap()`).
     pub fn colormap(&self) -> &Colormap {
-        self.colormaps.get(self.mode)
+        self.state.colormaps.get(self.state.mode)
     }
 
     /// The colormap of `mode` (silx `getColormap(mode)`).
     pub fn colormap_for_mode(&self, mode: ComplexMode) -> &Colormap {
-        self.colormaps.get(mode)
+        self.state.colormaps.get(mode)
     }
 
     /// Set the colormap of the current mode (silx `setColormap`); each mode
@@ -543,13 +575,13 @@ impl ComplexImageView {
     /// each *auto* bound re-derives from each scalar image, a pinned one is
     /// kept (silx `getColormapRange`). Unused by the RGBA composite modes.
     pub fn set_colormap(&mut self, colormap: Colormap) {
-        self.set_colormap_for_mode(self.mode, colormap);
+        self.set_colormap_for_mode(self.state.mode, colormap);
     }
 
     /// Set the colormap of a specific mode (silx `setColormap(cm, mode)`).
     pub fn set_colormap_for_mode(&mut self, mode: ComplexMode, colormap: Colormap) {
-        self.colormaps.set(mode, colormap);
-        if mode == self.mode {
+        self.state.colormaps.set(mode, colormap);
+        if mode == self.state.mode {
             self.dirty = true;
         }
     }
@@ -580,14 +612,14 @@ impl ComplexImageView {
     }
 
     fn scalar_spec<'a>(&self, scalar: &'a [f32], colormap: Colormap) -> ImageSpec<'a> {
-        let mut spec = ImageSpec::scalar(self.width, self.height, scalar, colormap);
+        let mut spec = ImageSpec::scalar(self.state.width, self.state.height, scalar, colormap);
         spec.origin = self.origin;
         spec.scale = self.scale;
         spec
     }
 
     fn rgba_spec<'a>(&self, rgba: &'a [[u8; 4]]) -> ImageSpec<'a> {
-        let mut spec = ImageSpec::rgba(self.width, self.height, rgba);
+        let mut spec = ImageSpec::rgba(self.state.width, self.state.height, rgba);
         spec.origin = self.origin;
         spec.scale = self.scale;
         spec
