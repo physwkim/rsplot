@@ -13,7 +13,9 @@ use rsplot::egui;
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Colormap, ImageSpec, PlotWidget, SaveError, SceneWindow, SnapshotFormat};
+use rsplot::{
+    Colormap, ImageSpec, PlotWidget, SaveError, SceneWindow, SnapshotFormat, VideoFormat,
+};
 
 #[test]
 fn snapshot_format_forces_the_filter_extension_like_silx() {
@@ -148,4 +150,127 @@ fn drawn_plot(id: u64) -> (Rc<RefCell<PlotWidget>>, Harness<'static>) {
     harness.step();
     harness.step();
     (plot, harness)
+}
+
+#[test]
+fn video_format_forces_the_filter_extension_and_numbers_png_frames_like_silx() {
+    use rsplot::widget::scene_video::png_series_path;
+    assert_eq!(
+        VideoFormat::Mng.apply_extension(Path::new("/tmp/v")),
+        Path::new("/tmp/v.mng")
+    );
+    assert_eq!(
+        VideoFormat::PngSeries.apply_extension(Path::new("v.PNG")),
+        Path::new("v.PNG")
+    );
+    // silx: nbDigits = int(log10(nbFrames)) + 1, counter before the extension.
+    assert_eq!(
+        png_series_path(Path::new("v.png"), 7, 100),
+        Path::new("v007.png")
+    );
+    assert_eq!(
+        png_series_path(Path::new("v.png"), 3, 9),
+        Path::new("v3.png")
+    );
+    assert_eq!(
+        png_series_path(Path::new("v.png"), 12, 10),
+        Path::new("v12.png")
+    );
+}
+
+fn video_window(id: u64) -> (rsplot::egui_wgpu::RenderState, SceneWindow) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut window = SceneWindow::new(&rs, id);
+    assert!(window.view_mut().set_data(&rs, &[1.0; 4 * 4 * 4], 4, 4, 4));
+    (rs, window)
+}
+
+#[test]
+fn save_video_writes_a_png_series_and_turns_the_scene_a_full_circle() {
+    let (rs, mut window) = video_window(70);
+    let before = window.view().scene().camera().extrinsic.position();
+    let dir = std::env::temp_dir().join(format!("rsplot-video-png-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v.png");
+    window
+        .save_video(&rs, &path, VideoFormat::PngSeries, (16, 12), 4)
+        .unwrap();
+    assert!(!window.is_recording_video());
+    let mut frames = Vec::new();
+    for i in 0..4 {
+        let file = dir.join(format!("v{i}.png"));
+        let (w, h, rgba) =
+            rsplot::widget::actions::io::decode_png_to_rgba(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!((w, h), (16, 12));
+        frames.push(rgba);
+    }
+    assert_ne!(frames[0], frames[1], "the scene turns between frames");
+    let after = window.view().scene().camera().extrinsic.position();
+    assert!((after - before).length() < 1e-3, "{before:?} -> {after:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn save_video_writes_a_well_formed_mng_and_abort_deletes_it() {
+    let (rs, mut window) = video_window(71);
+    let dir = std::env::temp_dir().join(format!("rsplot-video-mng-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v.mng");
+    window
+        .save_video(&rs, &path, VideoFormat::Mng, (16, 12), 3)
+        .unwrap();
+
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[..8], b"\x8aMNG\r\n\x1a\n");
+    let mut kinds = Vec::new();
+    let mut at = 8;
+    while at < bytes.len() {
+        let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let kind = std::str::from_utf8(&bytes[at + 4..at + 8])
+            .unwrap()
+            .to_owned();
+        let body = &bytes[at + 8..at + 8 + len];
+        if kind == "MHDR" {
+            let f = |i: usize| u32::from_be_bytes(body[4 * i..4 * i + 4].try_into().unwrap());
+            // width, height, ticks, layers, frames, play time, profile (silx mng.convert).
+            assert_eq!(
+                [f(0), f(1), f(2), f(3), f(4), f(5), f(6)],
+                [16, 12, 25, 4, 3, 3, 1]
+            );
+        }
+        kinds.push(kind);
+        at += 12 + len;
+    }
+    assert_eq!(at, bytes.len());
+    let mut want = vec!["MHDR"];
+    want.extend(["IHDR", "IDAT", "IEND"].repeat(3));
+    want.push("MEND");
+    assert_eq!(kinds, want);
+
+    // Each embedded image is a decodable 16x12 RGB PNG.
+    let first_ihdr = 8 + 12 + 28;
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let end = bytes[first_ihdr..]
+        .windows(4)
+        .position(|w| w == b"IEND")
+        .unwrap()
+        + first_ihdr
+        + 8;
+    png.extend_from_slice(&bytes[first_ihdr..end]);
+    let decoder = png::Decoder::new(std::io::Cursor::new(png));
+    let mut reader = decoder.read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(
+        (info.width, info.height, info.color_type),
+        (16, 12, png::ColorType::Rgb)
+    );
+
+    window
+        .start_video(&path, VideoFormat::Mng, (16, 12), 3)
+        .unwrap();
+    assert!(window.step_video(&rs).unwrap());
+    window.abort_video();
+    assert!(!path.exists(), "an aborted MNG is deleted");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

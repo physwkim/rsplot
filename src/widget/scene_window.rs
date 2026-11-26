@@ -30,6 +30,7 @@ use crate::widget::scalar_field_properties::ScalarFieldProperties;
 use crate::widget::scalar_field_view::ScalarFieldView;
 use crate::widget::scene_param_tree::scene_param_tree;
 use crate::widget::scene_position_info::ScenePositionInfo;
+use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
 use crate::widget::scene_widget::{interactive_mode_buttons, viewpoint_menu};
 
 /// Default width (points) of the properties side column.
@@ -56,6 +57,9 @@ pub struct SceneWindow {
     scene_size_px: (u32, u32),
     /// Printer chooser opened by the Print button (silx `QPrintDialog`).
     print_dialog: PrintDialog,
+    /// The video being recorded, one frame per [`Self::show`] (silx
+    /// `VideoAction._video360` with its progress dialog).
+    video: Option<VideoRecorder>,
 }
 
 /// Snapshot file format of the save dialog's two filters (silx
@@ -81,13 +85,7 @@ impl SnapshotFormat {
     /// with it, case-insensitively (silx `SaveAction` forces the extension of
     /// the selected filter; a name no longer than the extension always gets it).
     pub fn apply_extension(self, path: &Path) -> PathBuf {
-        let suffix = format!(".{}", self.extension());
-        let name = path.as_os_str().to_string_lossy();
-        if name.len() > suffix.len() && name.to_lowercase().ends_with(&suffix) {
-            path.to_path_buf()
-        } else {
-            PathBuf::from(format!("{name}{suffix}"))
-        }
+        force_extension(path, self.extension())
     }
 
     fn encode(self, rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, SaveError> {
@@ -95,6 +93,19 @@ impl SnapshotFormat {
             Self::Png => Ok(encode_png(rgba, w, h)?),
             Self::Jpeg => Ok(crate::render::jpeg::encode_jpeg(rgba, w, h, 72)),
         }
+    }
+}
+
+/// `path` with `.ext` appended unless it already ends with it, case-insensitively
+/// (silx forces the extension of the selected filter; a name no longer than the
+/// extension always gets it).
+pub(crate) fn force_extension(path: &Path, ext: &str) -> PathBuf {
+    let suffix = format!(".{ext}");
+    let name = path.as_os_str().to_string_lossy();
+    if name.len() > suffix.len() && name.to_lowercase().ends_with(&suffix) {
+        path.to_path_buf()
+    } else {
+        PathBuf::from(format!("{name}{suffix}"))
     }
 }
 
@@ -113,6 +124,7 @@ impl SceneWindow {
             rotating: false,
             scene_size_px: (1024, 768),
             print_dialog: PrintDialog::new(),
+            video: None,
         }
     }
 
@@ -201,6 +213,94 @@ impl SceneWindow {
         Ok(true)
     }
 
+    /// Start recording a 360° rotation of `nb_frames` frames at `size_px` into
+    /// `path` (silx `VideoAction`). Frames are then taken by
+    /// [`Self::step_video`], which [`Self::show`] calls once per frame while
+    /// the progress window is up.
+    pub fn start_video(
+        &mut self,
+        path: &Path,
+        format: VideoFormat,
+        size_px: (u32, u32),
+        nb_frames: usize,
+    ) -> Result<(), SaveError> {
+        self.video = Some(VideoRecorder::new(path, format, size_px, nb_frames)?);
+        Ok(())
+    }
+
+    /// Grab one frame of the running recording, then orbit by `360 / nb_frames`
+    /// degrees (silx `_video360`). Returns `Ok(true)` while more frames are due
+    /// and `Ok(false)` once the recording is complete or none is running.
+    pub fn step_video(&mut self, render_state: &RenderState) -> Result<bool, SaveError> {
+        let Some(mut video) = self.video.take() else {
+            return Ok(false);
+        };
+        let size = video.size();
+        let step = self
+            .snapshot_rgba(render_state, size)
+            .and_then(|rgba| video.push(&rgba));
+        if let Err(e) = step {
+            video.abort();
+            return Err(e);
+        }
+        self.view
+            .scene_mut()
+            .rotate_scene(360.0 / video.nb_frames() as f32);
+        if video.written() < video.nb_frames() {
+            self.video = Some(video);
+            Ok(true)
+        } else {
+            video.finish()?;
+            Ok(false)
+        }
+    }
+
+    /// Stop the running recording (silx Abort button): an MNG file is deleted,
+    /// the frames of a PNG series stay.
+    pub fn abort_video(&mut self) {
+        if let Some(video) = self.video.take() {
+            video.abort();
+        }
+    }
+
+    /// Whether a recording is running.
+    pub fn is_recording_video(&self) -> bool {
+        self.video.is_some()
+    }
+
+    /// Record a whole video now, without the progress window.
+    pub fn save_video(
+        &mut self,
+        render_state: &RenderState,
+        path: &Path,
+        format: VideoFormat,
+        size_px: (u32, u32),
+        nb_frames: usize,
+    ) -> Result<(), SaveError> {
+        self.start_video(path, format, size_px, nb_frames)?;
+        while self.step_video(render_state)? {}
+        Ok(())
+    }
+
+    /// Ask for a file name and format, then record the video at the scene's
+    /// current size (silx `VideoAction._triggered`). `Ok(false)` when cancelled.
+    pub fn record_video_dialog(&mut self) -> Result<bool, SaveError> {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Save video as...")
+            .add_filter("Serie of PNG files (*.png)", &["png"])
+            .add_filter("Multiple-image Network Graphics file (*.mng)", &["mng"]);
+        let Some(path) = dialog.save_file() else {
+            return Ok(false);
+        };
+        let format = match path.extension().and_then(|e| e.to_str()) {
+            Some(e) if e.eq_ignore_ascii_case("mng") => VideoFormat::Mng,
+            _ => VideoFormat::PngSeries,
+        };
+        let path = format.apply_extension(&path);
+        self.start_video(&path, format, self.scene_size_px, VIDEO_FRAMES)?;
+        Ok(true)
+    }
+
     /// Ask for a file name and format, then save a snapshot of the scene at its
     /// current size (silx `SaveAction`). `Ok(false)` when cancelled.
     pub fn save_snapshot_dialog(&mut self, render_state: &RenderState) -> Result<bool, SaveError> {
@@ -220,6 +320,29 @@ impl SceneWindow {
         let path = format.apply_extension(&path);
         self.save_snapshot(render_state, &path, format, self.scene_size_px)?;
         Ok(true)
+    }
+
+    /// The "Record Video" progress window with its Abort button (silx
+    /// `_video360` dialog); takes the next frame while it is up.
+    fn video_progress(&mut self, ui: &mut Ui, render_state: &RenderState) {
+        let Some((written, total)) = self.video.as_ref().map(|v| (v.written(), v.nb_frames()))
+        else {
+            return;
+        };
+        let mut abort = false;
+        egui::Window::new("Record Video")
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.add(egui::ProgressBar::new(written as f32 / total as f32));
+                abort = ui.button("Abort").clicked();
+            });
+        if abort {
+            self.abort_video();
+        } else {
+            log_failure("video", self.step_video(render_state).map(|_| ()));
+            ui.request_repaint();
+        }
     }
 
     fn snapshot_rgba(
@@ -268,8 +391,16 @@ impl SceneWindow {
                 {
                     self.print_dialog.open_with_system_printers();
                 }
+                if ui
+                    .button("Record video..")
+                    .on_hover_text("Record a video of a 360 degrees rotation of the 3D scene.")
+                    .clicked()
+                {
+                    log_failure("video", self.record_video_dialog().map(|_| ()));
+                }
             });
         });
+        self.video_progress(ui, render_state);
         match self.print_dialog.show(ui.ctx()) {
             Some(PrintDialogAction::Print { printer }) => log_failure(
                 "print",
