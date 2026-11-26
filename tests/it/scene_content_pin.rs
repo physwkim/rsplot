@@ -13,8 +13,12 @@ use rsplot::{
 
 fn fnv(g: &Scene3dGeometry) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
-    // `wide_lines` postdates the pins; an empty channel is not content.
-    for b in format!("{g:?}").replace(" wide_lines: [],", "").bytes() {
+    // `wide_lines` and their `dash` postdate the pins; an empty channel and a
+    // solid dash are not content.
+    let text = format!("{g:?}")
+        .replace(" wide_lines: [],", "")
+        .replace(", dash: [0.0, 0.0]", "");
+    for b in text.bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
     }
     h
