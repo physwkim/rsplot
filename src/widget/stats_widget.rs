@@ -238,9 +238,10 @@ pub struct StatsWidget {
     /// Custom stat values per row (one entry per custom stat), parallel to `rows`.
     custom_values: Vec<Vec<Option<f64>>>,
     custom_stats: Vec<CustomStat>,
-    /// Only the active item is listed (silx `setDisplayOnlyActiveItem`).
+    /// Only the active items are listed (silx `setDisplayOnlyActiveItem`).
     display_only_active: bool,
-    active: Option<String>,
+    /// Legends of the active items, one per kind.
+    active: Vec<String>,
     /// The row (by legend) the user clicked or [`Self::set_selected`] set.
     selected: Option<String>,
     /// A click not yet read through [`Self::take_selection_change`].
@@ -261,7 +262,7 @@ impl StatsWidget {
             custom_values: Vec::new(),
             custom_stats: Vec::new(),
             display_only_active: false,
-            active: None,
+            active: Vec::new(),
             selected: None,
             selection_changed: false,
         }
@@ -285,11 +286,11 @@ impl StatsWidget {
         self.display_only_active
     }
 
-    /// Tell the table which item (by legend) is the plot's active one.
-    pub fn set_active_item(&mut self, legend: Option<&str>) {
-        let legend = legend.map(str::to_owned);
-        if self.active != legend {
-            self.active = legend;
+    /// Tell the table which items (by legend) are the plot's active ones: one
+    /// per kind (silx `getSelectedItems`, StatsWidget.py:185-193).
+    pub fn set_active_items(&mut self, legends: &[&str]) {
+        if self.active != legends {
+            self.active = legends.iter().map(|l| (*l).to_owned()).collect();
             self.needs_update = true;
         }
     }
@@ -439,7 +440,7 @@ impl StatsWidget {
         let listed: Vec<&(&str, StatsInput<'_>)> = inputs
             .iter()
             .filter(|(label, _)| {
-                !self.display_only_active || self.active.as_deref() == Some(*label)
+                !self.display_only_active || self.active.iter().any(|a| a == label)
             })
             .collect();
         self.rows = listed
@@ -1102,16 +1103,28 @@ mod table_tests {
     fn active_item_only_lists_just_the_active_row() {
         let mut w = StatsWidget::new();
         w.set_display_only_active_item(true);
-        w.set_active_item(Some("i"));
+        w.set_active_items(&["i"]);
         w.recompute(&items(), None);
         assert_eq!(w.rows().len(), 1);
         assert_eq!(w.rows()[0].0, "i");
-        w.set_active_item(None);
+        w.set_active_items(&[]);
         w.recompute(&items(), None);
         assert!(w.rows().is_empty());
         w.set_display_only_active_item(false);
         w.recompute(&items(), None);
         assert_eq!(w.rows().len(), 2);
+    }
+
+    #[test]
+    fn active_item_only_lists_one_active_item_per_kind() {
+        // `_PlotWidgetWrapper.getSelectedItems` returns the active curve,
+        // image and scatter together (StatsWidget.py:185-193).
+        let mut w = StatsWidget::new();
+        w.set_display_only_active_item(true);
+        w.set_active_items(&["c", "i"]);
+        w.recompute(&items(), None);
+        let legends: Vec<_> = w.rows().iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(legends, ["c", "i"]);
     }
 
     #[test]
