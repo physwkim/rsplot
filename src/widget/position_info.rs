@@ -44,6 +44,7 @@ pub type Converter = Box<dyn Fn(f64, f64) -> String>;
 /// constructors.
 pub struct PositionInfo {
     converters: Vec<(String, Field)>,
+    snapping_mode: SnappingMode,
 }
 
 /// A converter that can fail; the `Err` text is only for the caller's log,
@@ -84,7 +85,21 @@ impl PositionInfo {
                 .into_iter()
                 .map(|(name, f)| (name, Field::Plain(f)))
                 .collect(),
+            snapping_mode: SnappingMode::DISABLED,
         }
+    }
+
+    /// The snapping mode mask (silx `getSnappingMode`); pass it to
+    /// `PlotWidget::snap_cursor`.
+    pub fn snapping_mode(&self) -> SnappingMode {
+        self.snapping_mode
+    }
+
+    /// Set the snapping mode (silx `setSnappingMode`); `true` when it changed.
+    pub fn set_snapping_mode(&mut self, mode: SnappingMode) -> bool {
+        let changed = mode != self.snapping_mode;
+        self.snapping_mode = mode;
+        changed
     }
 
     /// The silx default converters: `X -> x`, `Y -> y` (PositionInfo.py:117),

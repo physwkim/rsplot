@@ -339,3 +339,14 @@ fn uncached_transform_yields_no_snap() {
         "snapping before any frame is rendered must return None"
     );
 }
+
+#[test]
+fn position_info_stores_its_snapping_mode() {
+    use rsplot::{PositionInfo, SnappingMode};
+    let mut info = PositionInfo::default();
+    assert_eq!(info.snapping_mode(), SnappingMode::DISABLED);
+    let mode = SnappingMode::CURVE | SnappingMode::SYMBOLS_ONLY;
+    assert!(info.set_snapping_mode(mode));
+    assert!(!info.set_snapping_mode(mode));
+    assert_eq!(info.snapping_mode(), mode);
+}
