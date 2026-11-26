@@ -22,7 +22,7 @@ use std::num::NonZeroU64;
 
 use egui_wgpu::wgpu;
 
-use crate::core::colormap::{AutoscaleMode, Colormap};
+use crate::core::colormap::Colormap;
 use crate::core::transform::{DataOffset, OrthoMatrix, Scale, scale_codes};
 
 /// How an image's data is resampled to screen pixels (silx image
@@ -303,7 +303,7 @@ pub(crate) fn colormap_for_rendering(colormap: Colormap, data: &[f32]) -> Colorm
         return colormap;
     }
     let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
-    let mut cm = colormap.resolved(AutoscaleMode::default(), &values);
+    let mut cm = colormap.resolve(&values);
     cm.set_vrange(cm.vmin, cm.vmax);
     cm
 }
