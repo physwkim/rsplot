@@ -89,6 +89,7 @@ mod roi_insert_at;
 mod roi_limits;
 mod roi_line_width_render;
 mod roi_manager_render;
+mod roi_signals;
 mod ruler;
 mod save_data_files;
 mod save_dialog_filters;

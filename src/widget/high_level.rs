@@ -412,6 +412,7 @@ pub enum ItemChangedType {
     VisualizationMode,
     ComplexMode,
     BackgroundColor,
+    Name,
 }
 
 /// High-level events queued by [`PlotWidget`] for application code to drain.
@@ -476,6 +477,22 @@ pub enum PlotEvent {
     /// (silx `sigRoiChanged`). A pure geometry change — adds emit
     /// [`Self::RoiAdded`] instead.
     RoiChanged { index: usize },
+    /// The shape or position of the ROI at `index` changed (silx
+    /// `RegionOfInterest.sigRegionChanged`); emitted with every
+    /// [`Self::RoiChanged`].
+    RoiRegionChanged { index: usize },
+    /// The user started editing the ROI at `index` by grabbing a handle or its
+    /// body (silx `sigEditingStarted`).
+    RoiEditingStarted { index: usize },
+    /// The user finished editing the ROI at `index` (silx
+    /// `sigEditingFinished`); one per [`Self::RoiEditingStarted`].
+    RoiEditingFinished { index: usize },
+    /// A property of the ROI at `index` changed (silx `sigItemChanged`), only
+    /// when the new value differs from the old one.
+    RoiItemChanged {
+        index: usize,
+        change: ItemChangedType,
+    },
     /// A new ROI was created at `index` by an on-plot draw in
     /// [`PlotInteractionMode::RoiCreate`] (silx `sigInteractiveRoiFinalized`:
     /// the interactive draw gesture finished). Read its geometry with
@@ -3827,8 +3844,15 @@ impl PlotWidget {
         self.select_item_from_plot_response(&response);
         self.emit_item_pointer_events(&response);
         self.push_limits_changed_if(before);
+        if let Some(index) = response.roi_editing_started {
+            self.events.push(PlotEvent::RoiEditingStarted { index });
+        }
         if let Some(index) = response.roi_changed {
             self.events.push(PlotEvent::RoiChanged { index });
+            self.events.push(PlotEvent::RoiRegionChanged { index });
+        }
+        if let Some(index) = response.roi_editing_finished {
+            self.events.push(PlotEvent::RoiEditingFinished { index });
         }
         self.roi_manager.set_roi_created(response.roi_created);
         if let Some(index) = response.roi_created {
@@ -9561,50 +9585,68 @@ impl PlotWidget {
     /// Set the per-ROI color override at `index` (silx `RegionOfInterest.setColor`).
     /// An out-of-range index is ignored.
     pub fn set_roi_color(&mut self, index: usize, color: Color32) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.color = Some(color);
+        self.update_roi(index, ItemChangedType::Color, |r| {
+            r.color.replace(color) != Some(color)
+        });
+    }
+
+    /// Apply `set` to the ROI at `index`; when it reports a change, emit
+    /// [`PlotEvent::RoiItemChanged`] (silx `_updated` → `sigItemChanged`). The
+    /// one path every ROI property setter goes through.
+    fn update_roi(
+        &mut self,
+        index: usize,
+        change: ItemChangedType,
+        set: impl FnOnce(&mut ManagedRoi) -> bool,
+    ) {
+        if let Some(r) = self.backend.plot_mut().rois.get_mut(index)
+            && set(r)
+        {
+            self.events
+                .push(PlotEvent::RoiItemChanged { index, change });
         }
     }
 
     /// Set the display name of the ROI at `index` (silx `RegionOfInterest.setName`).
     /// An out-of-range index is ignored.
     pub fn set_roi_name(&mut self, index: usize, name: impl Into<String>) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.name = name.into();
-        }
+        let name = name.into();
+        self.update_roi(index, ItemChangedType::Name, |r| {
+            std::mem::replace(&mut r.name, name.clone()) != name
+        });
     }
 
     /// Set the outline line width of the ROI at `index` (silx
     /// `RegionOfInterest.setLineWidth`). An out-of-range index is ignored.
     pub fn set_roi_line_width(&mut self, index: usize, width: f32) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.line_width = width;
-        }
+        self.update_roi(index, ItemChangedType::LineWidth, |r| {
+            std::mem::replace(&mut r.line_width, width) != width
+        });
     }
 
     /// Set the outline stroke style of the ROI at `index` (silx
     /// `RegionOfInterest.setLineStyle`). An out-of-range index is ignored.
     pub fn set_roi_line_style(&mut self, index: usize, style: RoiLineStyle) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.line_style = style;
-        }
+        self.update_roi(index, ItemChangedType::LineStyle, |r| {
+            std::mem::replace(&mut r.line_style, style) != style
+        });
     }
 
     /// Set the gap fill color of a dashed/dotted ROI outline at `index` (silx
     /// `LineMixIn.setLineGapColor`); `None` leaves the gaps transparent. Only
     /// visible on a dashed/dotted line style. An out-of-range index is ignored.
     pub fn set_roi_line_gap_color(&mut self, index: usize, gap_color: Option<Color32>) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.gap_color = gap_color;
-        }
+        self.update_roi(index, ItemChangedType::LineGapColor, |r| {
+            std::mem::replace(&mut r.gap_color, gap_color) != gap_color
+        });
     }
 
     /// Set whether the ROI at `index` fills its interior (silx
     /// `RegionOfInterest.setFill`). An out-of-range index is ignored.
     pub fn set_roi_fill(&mut self, index: usize, fill: bool) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.fill = fill;
-        }
+        self.update_roi(index, ItemChangedType::Fill, |r| {
+            std::mem::replace(&mut r.fill, fill) != fill
+        });
     }
 
     /// Show or hide the ROI at `index` (silx
@@ -9612,9 +9654,9 @@ impl PlotWidget {
     /// hidden ROI stays in [`rois`](Self::rois) but is neither drawn nor
     /// pickable/editable. An out-of-range index is ignored.
     pub fn set_roi_visible(&mut self, index: usize, visible: bool) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.visible = visible;
-        }
+        self.update_roi(index, ItemChangedType::Visible, |r| {
+            std::mem::replace(&mut r.visible, visible) != visible
+        });
     }
 
     /// The index of the current/highlighted ROI, or `None` (silx
