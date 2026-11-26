@@ -18,11 +18,16 @@
 //! Like the other plot3d widgets, geometry is uploaded eagerly when the data
 //! layer changes; `ui` only lays the parts out and paints.
 
+use std::path::{Path, PathBuf};
+
 use egui::{Response, Ui};
 use egui_wgpu::RenderState;
 
 use crate::core::scene3d::interaction::window_to_ndc;
 use crate::render::gpu_scene3d::Scene3dId;
+use crate::render::save::{SaveError, encode_png};
+use crate::widget::actions::io::rgba_to_clipboard_image;
+use crate::widget::print_dialog::{PrintDialog, PrintDialogAction};
 use crate::widget::scalar_field_properties::ScalarFieldProperties;
 use crate::widget::scalar_field_view::ScalarFieldView;
 use crate::widget::scene_position_info::ScenePositionInfo;
@@ -47,6 +52,51 @@ pub struct SceneWindow {
     position_info: ScenePositionInfo,
     /// The "Rotate scene" animation is running (silx `RotateViewpoint`).
     rotating: bool,
+    /// Size in physical pixels of the scene as last laid out — what silx
+    /// `grabGL` captures for copy, save and print.
+    scene_size_px: (u32, u32),
+    /// Printer chooser opened by the Print button (silx `QPrintDialog`).
+    print_dialog: PrintDialog,
+}
+
+/// Snapshot file format of the save dialog's two filters (silx
+/// `SaveAction`: "Plot3D Snapshot PNG (*.png)" / "… JPEG (*.jpg)").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotFormat {
+    /// `*.png`.
+    Png,
+    /// `*.jpg`.
+    Jpeg,
+}
+
+impl SnapshotFormat {
+    /// The filter's extension, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+        }
+    }
+
+    /// `path` with this format's extension appended unless it already ends
+    /// with it, case-insensitively (silx `SaveAction` forces the extension of
+    /// the selected filter; a name no longer than the extension always gets it).
+    pub fn apply_extension(self, path: &Path) -> PathBuf {
+        let suffix = format!(".{}", self.extension());
+        let name = path.as_os_str().to_string_lossy();
+        if name.len() > suffix.len() && name.to_lowercase().ends_with(&suffix) {
+            path.to_path_buf()
+        } else {
+            PathBuf::from(format!("{name}{suffix}"))
+        }
+    }
+
+    fn encode(self, rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, SaveError> {
+        match self {
+            Self::Png => Ok(encode_png(rgba, w, h)?),
+            Self::Jpeg => Ok(crate::render::jpeg::encode_jpeg(rgba, w, h, 72)),
+        }
+    }
 }
 
 /// Speed of the "Rotate scene" animation, silx `RotateViewpoint._DEGREE_PER_SECONDS`.
@@ -62,6 +112,8 @@ impl SceneWindow {
             show_properties: true,
             position_info: ScenePositionInfo::new(),
             rotating: false,
+            scene_size_px: (1024, 768),
+            print_dialog: PrintDialog::new(),
         }
     }
 
@@ -97,6 +149,91 @@ impl SceneWindow {
         self.show_properties = visible;
     }
 
+    /// Render the scene at `size_px` and encode it as `format` (silx
+    /// `grabGL` + `QImage.save`), writing it to `path` as given.
+    pub fn save_snapshot(
+        &self,
+        render_state: &RenderState,
+        path: &Path,
+        format: SnapshotFormat,
+        size_px: (u32, u32),
+    ) -> Result<(), SaveError> {
+        let rgba = self.snapshot_rgba(render_state, size_px)?;
+        std::fs::write(path, format.encode(&rgba, size_px.0, size_px.1)?)?;
+        Ok(())
+    }
+
+    /// Put a `size_px` snapshot of the scene on the system clipboard (silx
+    /// `CopyAction`).
+    pub fn copy_snapshot(
+        &self,
+        render_state: &RenderState,
+        size_px: (u32, u32),
+    ) -> Result<(), SaveError> {
+        let rgba = self.snapshot_rgba(render_state, size_px)?;
+        let image = rgba_to_clipboard_image(&rgba, size_px.0, size_px.1)
+            .ok_or_else(|| SaveError::Readback("clipboard image shaping failed".into()))?;
+        arboard::Clipboard::new()
+            .and_then(|mut c| c.set_image(image))
+            .map_err(|e| SaveError::Readback(format!("clipboard: {e}")))
+    }
+
+    /// Print a `size_px` snapshot of the scene on the named system printer
+    /// (silx `PrintAction`), through a temporary PNG. `Ok(false)` when no
+    /// printer of that name exists.
+    pub fn print_snapshot(
+        &self,
+        render_state: &RenderState,
+        printer: &str,
+        size_px: (u32, u32),
+    ) -> Result<bool, SaveError> {
+        if !crate::print_cli::system_printers()
+            .iter()
+            .any(|p| p == printer)
+        {
+            return Ok(false);
+        }
+        let path =
+            std::env::temp_dir().join(format!("rsplot-scene-print-{}.png", std::process::id()));
+        let saved = self.save_snapshot(render_state, &path, SnapshotFormat::Png, size_px);
+        let submit = saved.map(|()| crate::print_cli::spool_file(&path, printer));
+        let _ = std::fs::remove_file(&path);
+        submit?.map_err(|e| SaveError::Readback(format!("print submit: {e}")))?;
+        Ok(true)
+    }
+
+    /// Ask for a file name and format, then save a snapshot of the scene at its
+    /// current size (silx `SaveAction`). `Ok(false)` when cancelled.
+    pub fn save_snapshot_dialog(&self, render_state: &RenderState) -> Result<bool, SaveError> {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Save snapshot as")
+            .add_filter("Plot3D Snapshot PNG (*.png)", &["png"])
+            .add_filter("Plot3D Snapshot JPEG (*.jpg)", &["jpg"]);
+        let Some(path) = dialog.save_file() else {
+            return Ok(false);
+        };
+        let format = match path.extension().and_then(|e| e.to_str()) {
+            Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => {
+                SnapshotFormat::Jpeg
+            }
+            _ => SnapshotFormat::Png,
+        };
+        let path = format.apply_extension(&path);
+        self.save_snapshot(render_state, &path, format, self.scene_size_px)?;
+        Ok(true)
+    }
+
+    fn snapshot_rgba(
+        &self,
+        render_state: &RenderState,
+        size_px: (u32, u32),
+    ) -> Result<Vec<u8>, SaveError> {
+        self.view
+            .scene()
+            .snapshot(render_state, size_px)
+            .ok_or_else(|| SaveError::Readback("scene snapshot failed".into()))
+    }
+
     /// Lay out the toolbar, optional properties column, and scene, handling
     /// interaction and painting. Returns the egui [`Response`] of the scene rect.
     pub fn show(&mut self, ui: &mut Ui, render_state: &RenderState) -> Response {
@@ -108,8 +245,43 @@ impl SceneWindow {
                 ui.toggle_value(&mut self.rotating, "Rotate scene")
                     .on_hover_text("Rotate the 3D scene around the vertical axis");
                 ui.checkbox(&mut self.show_properties, "Properties");
+                ui.separator();
+                // silx `OutputToolBar`: copy, save, print the `grabGL` snapshot.
+                // Failures are only logged, like silx's `_logger.error`.
+                if ui
+                    .button("Copy")
+                    .on_hover_text("Copy a snapshot of the 3D scene to the clipboard")
+                    .clicked()
+                {
+                    log_failure("copy", self.copy_snapshot(render_state, self.scene_size_px));
+                }
+                if ui
+                    .button("Save...")
+                    .on_hover_text("Save a snapshot of the 3D scene")
+                    .clicked()
+                {
+                    log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
+                }
+                if ui
+                    .button("Print...")
+                    .on_hover_text("Print a snapshot of the 3D scene")
+                    .clicked()
+                {
+                    self.print_dialog.open_with_system_printers();
+                }
             });
         });
+        match self.print_dialog.show(ui.ctx()) {
+            Some(PrintDialogAction::Print { printer }) => log_failure(
+                "print",
+                self.print_snapshot(render_state, &printer, self.scene_size_px)
+                    .map(|_| ()),
+            ),
+            Some(PrintDialogAction::SaveToFile) => {
+                log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
+            }
+            None => {}
+        }
 
         if self.rotating {
             let dt = ui.input(|i| i.stable_dt);
@@ -140,12 +312,16 @@ impl SceneWindow {
         let response = egui::CentralPanel::default()
             .show(ui, |ui| self.view.show(ui))
             .inner;
+        let ppp = ui.ctx().pixels_per_point();
+        self.scene_size_px = (
+            (response.rect.width() * ppp).round().max(1.0) as u32,
+            (response.rect.height() * ppp).round().max(1.0) as u32,
+        );
 
         // Update the readout from the cursor over the scene (silx
         // `PositionInfoWidget.updateInfo` picks at the cursor position).
         if let Some(pos) = response.hover_pos() {
             let rect = response.rect;
-            let ppp = ui.ctx().pixels_per_point();
             let local = ((pos.x - rect.min.x) * ppp, (pos.y - rect.min.y) * ppp);
             let size_px = (
                 (rect.width() * ppp).max(1.0),
@@ -158,5 +334,12 @@ impl SceneWindow {
         }
 
         response
+    }
+}
+
+/// Report a failed output action on stderr (silx logs it with `_logger.error`).
+fn log_failure(action: &str, result: Result<(), SaveError>) {
+    if let Err(e) = result {
+        eprintln!("SceneWindow {action}: {e}");
     }
 }

@@ -191,7 +191,7 @@ pub use crate::widget::scene_widget::{
     FogMode, PICK_LINE_TOLERANCE_PX, PICK_POINT_MIN_PX, SceneInteractiveMode, ScenePick,
     ScenePickKind, SceneWidget, interactive_mode_buttons, viewpoint_menu,
 };
-pub use crate::widget::scene_window::SceneWindow;
+pub use crate::widget::scene_window::{SceneWindow, SnapshotFormat};
 pub use crate::widget::stack_profile_window::StackProfileWindow;
 pub use crate::widget::stats_widget::{
     StatsInput, StatsWidget, UpdateMode, format_significant, format_stat,
