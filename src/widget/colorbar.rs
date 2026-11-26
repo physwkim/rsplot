@@ -551,7 +551,7 @@ impl ColorBarWidget {
 
 /// silx `_TickBar._getOptimalNbTicks`: `max(2, round(density * length))`.
 fn optimal_nb_ticks(length: f64, density: f64) -> usize {
-    (2.0_f64).max((density * length).round()) as usize
+    2.0_f64.max((density * length).round_ties_even()) as usize
 }
 
 /// The UNCLAMPED bar fraction for a tick value — silx
@@ -1030,6 +1030,14 @@ mod tests {
     }
 
     // --- optimal_nb_ticks ------------------------------------------------
+
+    #[test]
+    fn optimal_nb_ticks_rounds_half_to_even_like_python() {
+        // `int(round(0.5 * 5))` = round(2.5) = 2; round(3.5) = 4.
+        assert_eq!(optimal_nb_ticks(5.0, 0.5), 2);
+        assert_eq!(optimal_nb_ticks(7.0, 0.5), 4);
+        assert_eq!(optimal_nb_ticks(11.0, 0.5), 6); // round(5.5) = 6
+    }
 
     #[test]
     fn optimal_nb_ticks_floors_at_two() {
