@@ -2,8 +2,7 @@
 //!
 //! Port of silx `plot3d.tools.GroupPropertiesWidget` adapted to the
 //! `ScalarField3D` item set: a form that sets the presentation properties of the
-//! field's colormapped item (the cut plane) and its iso-surfaces, then rebuilds
-//! the view. silx's `GroupPropertiesWidget` applies one property (colormap /
+//! field's colormapped item (the cut plane) and its iso-surfaces. silx's `GroupPropertiesWidget` applies one property (colormap /
 //! marker / marker size / line width) to *all* `ColormapMixIn` / `SymbolMixIn`
 //! items in a group; a `ScalarFieldView` owns one colormapped item (the cut
 //! plane) plus solid-colour iso-surfaces, so the panel exposes exactly those:
@@ -23,7 +22,6 @@
 //! `ScalarFieldView`.
 
 use egui::Color32;
-use egui_wgpu::RenderState;
 
 use crate::core::colormap::{AutoscaleMode, ColormapName};
 use crate::widget::colorbar::ColorBarWidget;
@@ -65,14 +63,8 @@ impl ScalarFieldProperties {
         self.colormap_name
     }
 
-    /// Draw the panel, mutating `view` and rebuilding its geometry when any
-    /// property changes. Returns `true` if a change was applied this frame.
-    pub fn ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        view: &mut ScalarFieldView,
-        render_state: &RenderState,
-    ) -> bool {
+    /// Draw the panel, mutating `view` when any property changes. Returns `true` if a change was applied this frame.
+    pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
         let mut changed = false;
 
         ui.label("Cut plane");
@@ -206,9 +198,6 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
-        if changed {
-            view.rebuild(render_state);
-        }
         changed
     }
 }

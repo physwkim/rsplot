@@ -47,7 +47,6 @@ fn front_field_view(id: u64, cut_z: f32, visible: bool) -> ScalarFieldView {
         plane.set_point(Vec3::new(0.0, 0.0, cut_z));
         plane.set_visible(visible);
     }
-    view.rebuild(&rs);
 
     view.scene_mut().set_viewpoint(CameraFace::Front); // look along -Z through the box centre
     view.scene_mut().camera_mut().set_size((200.0, 200.0));
@@ -58,7 +57,7 @@ fn front_field_view(id: u64, cut_z: f32, visible: bool) -> ScalarFieldView {
 fn pick_hits_the_visible_cut_plane_and_samples_its_value() {
     // Cut plane at z = 2.5 — a voxel-centre slice (world z = 2.5 ⇒ z-index 2),
     // so the sampled value is exactly the ramp value 2.0.
-    let view = front_field_view(31, 2.5, true);
+    let mut view = front_field_view(31, 2.5, true);
 
     let pick = view
         .pick((0.0, 0.0))
@@ -98,7 +97,7 @@ fn pick_on_an_isosurface_reports_the_isosurface_item() {
         "5³ ramp is valid data"
     );
     view.field_mut().cut_plane_mut().set_visible(false);
-    view.add_isosurface(&rs, 2.0, Color32::from_rgb(255, 215, 0));
+    view.add_isosurface(2.0, Color32::from_rgb(255, 215, 0));
     view.scene_mut().set_viewpoint(CameraFace::Front);
     view.scene_mut().camera_mut().set_size((200.0, 200.0));
 
@@ -113,7 +112,7 @@ fn pick_on_an_isosurface_reports_the_isosurface_item() {
 fn pick_returns_none_when_nothing_is_pickable() {
     // Same geometry, but the cut plane is hidden and no iso-surface is added, so
     // the ray has nothing to hit — pick must not fabricate a result.
-    let view = front_field_view(32, 2.5, false);
+    let mut view = front_field_view(32, 2.5, false);
     assert!(
         view.pick((0.0, 0.0)).is_none(),
         "a hidden cut plane with no iso-surface leaves nothing to pick"

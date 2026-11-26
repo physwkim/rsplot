@@ -291,7 +291,7 @@ fn main() {
         let data = build_sinc_volume_cube(n);
         let mut view = ScalarFieldView::new(rs, 0);
         assert!(view.set_data(rs, &data, n, n, n), "cubic volume is valid");
-        view.add_auto_isosurface(rs, mean_plus_std, egui::Color32::from_rgb(255, 70, 90));
+        view.add_auto_isosurface(mean_plus_std, egui::Color32::from_rgb(255, 70, 90));
         Box::new(move |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 view.show(ui);

@@ -15,14 +15,10 @@
 //!   `set_data` calls update the data and bounds but keep the user's viewpoint.
 //! - **`addIsosurface` / `removeIsosurface` / `clearIsosurfaces`** manage the
 //!   field's iso-surfaces; **`getCutPlanes()`** exposes the single cut plane
-//!   (here via [`ScalarFieldView::field_mut`] + [`ScalarFieldView::rebuild`]).
+//!   (here via [`ScalarFieldView::field_mut`]).
 //!
-//! Like [`SceneWidget`], geometry is uploaded eagerly when the data layer
-//! changes (not rebuilt per frame): the mutating methods take a [`RenderState`]
-//! and re-extract the field's geometry into the inner widget. After editing the
-//! field through [`field_mut`](ScalarFieldView::field_mut) (e.g. configuring the
-//! cut plane or an iso-surface level), call
-//! [`rebuild`](ScalarFieldView::rebuild) to push the change to the GPU.
+//! Edits made through [`field_mut`](ScalarFieldView::field_mut) reach the GPU,
+//! picks and snapshots on their next use; nothing needs to be rebuilt by hand.
 
 use egui::{Color32, Response, Ui};
 use egui_wgpu::RenderState;
@@ -148,7 +144,6 @@ impl ScalarFieldView {
                 self.scene.set_bounds_keep_view(render_state, bounds);
             }
         }
-        self.rebuild(render_state);
         true
     }
 
@@ -161,8 +156,7 @@ impl ScalarFieldView {
     }
 
     /// Mutable access to the underlying field — configure the cut plane, change
-    /// an iso-surface level, etc. Call [`rebuild`](ScalarFieldView::rebuild)
-    /// afterwards to push the change to the GPU.
+    /// an iso-surface level, etc.
     pub fn field_mut(&mut self) -> &mut ScalarField3D {
         self.scene
             .tree_mut()
@@ -236,58 +230,29 @@ impl ScalarFieldView {
         if let Some(bounds) = self.field().bounds() {
             self.scene.set_bounds(render_state, bounds);
         }
-        self.rebuild(render_state);
     }
 
-    /// Add a fixed-level iso-surface and rebuild (silx `addIsosurface`). Returns
+    /// Add a fixed-level iso-surface (silx `addIsosurface`). Returns
     /// the iso-surface index.
-    pub fn add_isosurface(
-        &mut self,
-        render_state: &RenderState,
-        level: f32,
-        color: Color32,
-    ) -> usize {
-        let index = self.field_mut().add_isosurface(level, color);
-        self.rebuild(render_state);
-        index
+    pub fn add_isosurface(&mut self, level: f32, color: Color32) -> usize {
+        self.field_mut().add_isosurface(level, color)
     }
 
-    /// Add an auto-level iso-surface (silx `addIsosurface` with a callable) and
-    /// rebuild. Returns the iso-surface index.
-    pub fn add_auto_isosurface(
-        &mut self,
-        render_state: &RenderState,
-        auto: fn(&[f32]) -> f32,
-        color: Color32,
-    ) -> usize {
-        let index = self.field_mut().add_auto_isosurface(auto, color);
-        self.rebuild(render_state);
-        index
+    /// Add an auto-level iso-surface (silx `addIsosurface` with a callable).
+    /// Returns the iso-surface index.
+    pub fn add_auto_isosurface(&mut self, auto: fn(&[f32]) -> f32, color: Color32) -> usize {
+        self.field_mut().add_auto_isosurface(auto, color)
     }
 
-    /// Remove the iso-surface at `index` and rebuild (silx `removeIsosurface`);
-    /// out-of-range is a no-op returning `false` (no rebuild).
-    pub fn remove_isosurface(&mut self, render_state: &RenderState, index: usize) -> bool {
-        if self.field_mut().remove_isosurface(index) {
-            self.rebuild(render_state);
-            true
-        } else {
-            false
-        }
+    /// Remove the iso-surface at `index` (silx `removeIsosurface`);
+    /// out-of-range is a no-op returning `false`.
+    pub fn remove_isosurface(&mut self, index: usize) -> bool {
+        self.field_mut().remove_isosurface(index)
     }
 
-    /// Remove all iso-surfaces and rebuild (silx `clearIsosurfaces`).
-    pub fn clear_isosurfaces(&mut self, render_state: &RenderState) {
+    /// Remove all iso-surfaces (silx `clearIsosurfaces`).
+    pub fn clear_isosurfaces(&mut self) {
         self.field_mut().clear_isosurfaces();
-        self.rebuild(render_state);
-    }
-
-    /// Upload the field's geometry (iso-surfaces + cut plane) now. Changes made
-    /// through [`field_mut`](ScalarFieldView::field_mut) are also uploaded by the
-    /// next [`show`](ScalarFieldView::show); call this to see them in
-    /// [`SceneWidget::content`] or [`pick`](ScalarFieldView::pick) earlier.
-    pub fn rebuild(&mut self, _render_state: &RenderState) {
-        self.scene.sync_tree();
     }
 
     /// Pick the field under a click at normalized device coordinates `ndc`
@@ -300,7 +265,8 @@ impl ScalarFieldView {
     /// ([`ScalarField3D::pick_cut_plane`]). The nearest by NDC depth wins; the
     /// value is sampled with [`ScalarField3D::value_at`] at the chosen position.
     /// Call after [`show`](ScalarFieldView::show) so the camera aspect is current.
-    pub fn pick(&self, ndc: (f32, f32)) -> Option<FieldPick> {
+    pub fn pick(&mut self, ndc: (f32, f32)) -> Option<FieldPick> {
+        let scene_hit = self.scene.pick(ndc);
         let camera = self.scene.camera();
         let mvp = camera.matrix();
 
@@ -310,7 +276,7 @@ impl ScalarFieldView {
         // plane's colormapped slice (`TexturedSurface`); everything else that
         // could appear is an iso-surface for a scalar field.
         let mut best: Option<(f32, Vec3, FieldPickItem)> = None;
-        if let Some(hit) = self.scene.pick(ndc) {
+        if let Some(hit) = scene_hit {
             let item = match hit.kind {
                 ScenePickKind::TexturedSurface { .. } => FieldPickItem::CutPlane,
                 _ => FieldPickItem::Isosurface,
@@ -385,7 +351,7 @@ impl ScalarFieldView {
     /// Move the cut plane to follow the pan-plane drag the scene reports
     /// (silx `PlanePan`). Returns `true` when the plane moved and the geometry
     /// was re-uploaded.
-    pub fn apply_plane_pan(&mut self, render_state: &RenderState) -> bool {
+    pub fn apply_plane_pan(&mut self) -> bool {
         let Some(drag) = self.scene.plane_pan() else {
             self.plane_pan_origin = None;
             return false;
@@ -400,7 +366,6 @@ impl ScalarFieldView {
             return false;
         }
         self.field_mut().cut_plane_mut().set_point(point);
-        self.rebuild(render_state);
         true
     }
 }

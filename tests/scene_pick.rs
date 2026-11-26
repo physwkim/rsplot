@@ -49,10 +49,29 @@ fn front_view_widget(id: u64, geometry: Scene3dGeometry) -> SceneWidget {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, id);
     w.add_item(GeometryItem::new(geometry));
-    w.sync_tree();
     w.set_viewpoint(CameraFace::Front); // look along -Z through the box centre
     w.camera_mut().set_size((200.0, 200.0));
     w
+}
+
+#[test]
+fn pick_sees_tree_edits_without_an_explicit_sync() {
+    let mut geo = Scene3dGeometry::new();
+    geo.add_triangle(
+        [0.0, 0.0, 0.5],
+        [1.0, 0.0, 0.5],
+        [0.5, 1.0, 0.5],
+        Color32::WHITE,
+    );
+    let mut w = front_view_widget(20, geo);
+    assert!(w.pick((0.0, 0.0)).is_some());
+    let id = w.tree().children(w.tree().root())[0];
+    w.tree_mut().set_visible(id, false);
+    assert!(
+        w.pick((0.0, 0.0)).is_none(),
+        "hidden item must not be picked"
+    );
+    assert!(w.content().is_empty());
 }
 
 #[test]
@@ -65,7 +84,7 @@ fn pick_hits_surface_under_screen_centre() {
         [0.5, 1.0, 0.5],
         Color32::WHITE,
     );
-    let w = front_view_widget(21, geo);
+    let mut w = front_view_widget(21, geo);
 
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits the triangle");
     assert_eq!(pick.kind, ScenePickKind::Surface);
@@ -98,7 +117,7 @@ fn pick_misses_when_ray_clears_the_geometry() {
         [0.0, 0.1, 0.5],
         Color32::WHITE,
     );
-    let w = front_view_widget(22, geo);
+    let mut w = front_view_widget(22, geo);
     assert!(
         w.pick((0.0, 0.0)).is_none(),
         "centre ray must miss the corner triangle"
@@ -110,7 +129,7 @@ fn pick_selects_scatter_point_under_the_cursor() {
     // A single scatter point at the box centre; the centre ray hits it.
     let mut geo = Scene3dGeometry::new();
     geo.add_point([0.5, 0.5, 0.5], Color32::WHITE, 12.0, PointMarker::Circle);
-    let w = front_view_widget(23, geo);
+    let mut w = front_view_widget(23, geo);
 
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits the point");
     assert_eq!(pick.kind, ScenePickKind::Point { index: 0 });
@@ -127,7 +146,7 @@ fn pick_point_tolerance_is_silx_square_of_half_marker_size() {
     let pick_at = |size: f32, px: f32, py: f32| {
         let mut geo = Scene3dGeometry::new();
         geo.add_point([0.5, 0.5, 0.5], Color32::WHITE, size, PointMarker::Circle);
-        let w = front_view_widget(24, geo);
+        let mut w = front_view_widget(24, geo);
         w.pick((px * 0.01, py * 0.01)).is_some()
     };
     // size 6 → 3 px: the square corner (2.9, 2.9) hits, 3.1 on one axis misses.
@@ -160,7 +179,7 @@ fn pick_prefers_the_nearer_surface() {
         [0.5, 1.0, 0.8],
         Color32::WHITE,
     );
-    let w = front_view_widget(24, geo);
+    let mut w = front_view_widget(24, geo);
 
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits a triangle");
     assert_eq!(pick.kind, ScenePickKind::Surface);
@@ -179,7 +198,7 @@ fn pick_hits_the_cut_plane_textured_mesh() {
     // than the far plane.
     let mut geo = Scene3dGeometry::new();
     geo.add_textured_mesh(cut_plane_quad(0.5));
-    let w = front_view_widget(28, geo);
+    let mut w = front_view_widget(28, geo);
 
     let pick = w
         .pick((0.0, 0.0))
@@ -216,7 +235,7 @@ fn pick_orders_cut_plane_against_data_surface_by_depth() {
         Color32::WHITE,
     );
     geo.add_textured_mesh(cut_plane_quad(0.8));
-    let w = front_view_widget(29, geo);
+    let mut w = front_view_widget(29, geo);
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits geometry");
     assert_eq!(pick.kind, ScenePickKind::TexturedSurface { mesh: 0 });
     assert!(
@@ -234,7 +253,7 @@ fn pick_orders_cut_plane_against_data_surface_by_depth() {
         Color32::WHITE,
     );
     geo.add_textured_mesh(cut_plane_quad(0.2));
-    let w = front_view_widget(30, geo);
+    let mut w = front_view_widget(30, geo);
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits geometry");
     assert_eq!(pick.kind, ScenePickKind::Surface);
     assert!(
@@ -265,7 +284,7 @@ fn pick_scatter2d_lines_mode_hits_data_points_not_segments() {
         3,
         "one anchor per data point"
     );
-    let w = front_view_widget(25, geo);
+    let mut w = front_view_widget(25, geo);
 
     // Aim exactly at data point 1 → LinePoint with that index.
     let target = Vec3::new(0.75, 0.25, 0.0);
@@ -296,7 +315,7 @@ fn pick_image_quad_returns_row_and_column() {
         scale: [0.25, 0.25],
         interpolation: ImageInterpolation::Nearest,
     });
-    let w = front_view_widget(26, geo);
+    let mut w = front_view_widget(26, geo);
 
     // Aim inside pixel (row 1, col 2): world (0.6, 0.3) → col 0.6/0.25 = 2.4,
     // row 0.3/0.25 = 1.2 (silx _pickFull floors to ints, image.py:72-77).
@@ -334,7 +353,7 @@ fn pick_follows_the_item_transform() {
     scatter.transform_mut().set_translation(0.4, 0.2, 0.0);
     let mut geo = Scene3dGeometry::new();
     scatter.append_to(&mut geo);
-    let w = front_view_widget(27, geo);
+    let mut w = front_view_widget(27, geo);
 
     let target = Vec3::new(0.6, 0.4, 0.5);
     let pick = w.pick(ndc_of(&w, target)).expect("transformed point picks");
@@ -393,7 +412,6 @@ fn pick_image_matches_silx_grid_of_clicks() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, 27);
     w.add_item(GeometryItem::new(geo));
-    w.sync_tree();
     w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)));
     w.camera_mut().set_size((200.0, 200.0));
     w.set_viewpoint(CameraFace::Front);
@@ -443,7 +461,6 @@ fn pick_height_map_vertex_within_one_pixel_like_silx() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, 28);
     w.add_item(item);
-    w.sync_tree();
     w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 2.0, 5.0)));
     w.camera_mut().set_size((200.0, 200.0));
     w.set_viewpoint(CameraFace::Front);
@@ -555,7 +572,6 @@ fn pick_scatter2d_solid_returns_nearest_vertex_like_silx() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, 28);
     w.add_item(scatter);
-    w.sync_tree();
     w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)));
     w.camera_mut().set_size((200.0, 200.0));
     w.set_viewpoint(CameraFace::Front);

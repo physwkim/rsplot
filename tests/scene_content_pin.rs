@@ -161,7 +161,6 @@ fn scene_content_digests_are_unchanged() {
     for (name, build, want) in SCENES {
         let mut w = SceneWidget::new(&rs, 7);
         build(&mut w);
-        w.sync_tree();
         assert!(!w.content().is_empty(), "{name}");
         assert_eq!(fnv(w.content()), want, "{name}: {:#018x}", fnv(w.content()));
     }

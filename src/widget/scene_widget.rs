@@ -421,9 +421,10 @@ impl SceneWidget {
         self.upload(render_state);
     }
 
-    /// The data-item geometry handed to the GPU (without the box/axes chrome).
-    /// Call [`Self::sync_tree`] first to include pending tree changes.
-    pub fn content(&self) -> &Scene3dGeometry {
+    /// The data-item geometry handed to the GPU (without the box/axes chrome),
+    /// rebuilt first when the tree changed.
+    pub fn content(&mut self) -> &Scene3dGeometry {
+        self.sync_tree();
         &self.content
     }
 
@@ -432,8 +433,8 @@ impl SceneWidget {
         &self.tree
     }
 
-    /// Mutable item tree; changes are uploaded by the next [`Self::sync_tree`]
-    /// (done at the start of every [`Self::show`]).
+    /// Mutable item tree; changes reach `content`, picks and the GPU on the
+    /// next read of any of them.
     pub fn tree_mut(&mut self) -> &mut SceneTree {
         &mut self.tree
     }
@@ -444,8 +445,8 @@ impl SceneWidget {
     }
 
     /// Rebuild `content` from the tree and re-upload if the tree changed since
-    /// the last sync.
-    pub fn sync_tree(&mut self) {
+    /// the last sync. Every reader of `content` calls this first.
+    fn sync_tree(&mut self) {
         if self.tree.revision() == self.synced_revision {
             return;
         }
@@ -758,7 +759,8 @@ impl SceneWidget {
     /// row first), or `None` if the GPU readback fails. Off-screen and
     /// synchronous — independent of the egui frame loop — so it suits saving a
     /// scene to an image file (pair with [`crate::encode_png`]).
-    pub fn snapshot(&self, render_state: &RenderState, size_px: (u32, u32)) -> Option<Vec<u8>> {
+    pub fn snapshot(&mut self, render_state: &RenderState, size_px: (u32, u32)) -> Option<Vec<u8>> {
+        self.sync_tree();
         snapshot_scene3d_with(
             render_state,
             self.id,
@@ -792,14 +794,15 @@ impl SceneWidget {
     ///
     /// Uses the camera's current viewport size, so call after [`SceneWidget::show`]
     /// has run this frame (it syncs the camera aspect to the rendered rect).
-    pub fn pick(&self, ndc: (f32, f32)) -> Option<ScenePick> {
+    pub fn pick(&mut self, ndc: (f32, f32)) -> Option<ScenePick> {
+        self.sync_tree();
         pick_content(&self.camera, &self.content, ndc, (-1.0, 1.0))
     }
 
     /// Every item hit under `ndc`, in tree order (silx
     /// `SceneWidget.pickItems`: top-down, left to right), each with its own
     /// nearest hit. Hidden nodes and nodes under a hidden group are skipped.
-    /// Reads the tree directly, so it needs no [`Self::sync_tree`].
+    /// Reads the tree directly.
     pub fn pick_items(&self, ndc: (f32, f32)) -> Vec<ItemPick> {
         self.pick_items_where(ndc, &|_| true)
     }

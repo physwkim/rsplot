@@ -35,7 +35,7 @@ fn snapshot_format_forces_the_filter_extension_like_silx() {
 #[test]
 fn save_snapshot_writes_png_and_jpeg_of_the_requested_size() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
-    let window = SceneWindow::new(&rs, 61);
+    let mut window = SceneWindow::new(&rs, 61);
     let dir = std::env::temp_dir().join(format!("rsplot-scene-out-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 

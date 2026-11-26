@@ -32,7 +32,6 @@ fn blob() -> Vec<f32> {
 struct PanelApp {
     view: ScalarFieldView,
     panel: ScalarFieldProperties,
-    rs: RenderState,
 }
 
 impl PanelApp {
@@ -48,12 +47,11 @@ impl PanelApp {
         Self {
             view,
             panel: ScalarFieldProperties::new(),
-            rs: rs.clone(),
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        self.panel.ui(ui, &mut self.view, &self.rs);
+        self.panel.ui(ui, &mut self.view);
     }
 }
 

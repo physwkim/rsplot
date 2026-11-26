@@ -151,7 +151,7 @@ impl SceneWindow {
     /// Render the scene at `size_px` and encode it as `format` (silx
     /// `grabGL` + `QImage.save`), writing it to `path` as given.
     pub fn save_snapshot(
-        &self,
+        &mut self,
         render_state: &RenderState,
         path: &Path,
         format: SnapshotFormat,
@@ -165,7 +165,7 @@ impl SceneWindow {
     /// Put a `size_px` snapshot of the scene on the system clipboard (silx
     /// `CopyAction`).
     pub fn copy_snapshot(
-        &self,
+        &mut self,
         render_state: &RenderState,
         size_px: (u32, u32),
     ) -> Result<(), SaveError> {
@@ -181,7 +181,7 @@ impl SceneWindow {
     /// (silx `PrintAction`), through a temporary PNG. `Ok(false)` when no
     /// printer of that name exists.
     pub fn print_snapshot(
-        &self,
+        &mut self,
         render_state: &RenderState,
         printer: &str,
         size_px: (u32, u32),
@@ -203,7 +203,7 @@ impl SceneWindow {
 
     /// Ask for a file name and format, then save a snapshot of the scene at its
     /// current size (silx `SaveAction`). `Ok(false)` when cancelled.
-    pub fn save_snapshot_dialog(&self, render_state: &RenderState) -> Result<bool, SaveError> {
+    pub fn save_snapshot_dialog(&mut self, render_state: &RenderState) -> Result<bool, SaveError> {
         let dialog = rfd::FileDialog::new()
             .set_title("Save snapshot as")
             .add_filter("Plot3D Snapshot PNG (*.png)", &["png"])
@@ -223,12 +223,12 @@ impl SceneWindow {
     }
 
     fn snapshot_rgba(
-        &self,
+        &mut self,
         render_state: &RenderState,
         size_px: (u32, u32),
     ) -> Result<Vec<u8>, SaveError> {
         self.view
-            .scene()
+            .scene_mut()
             .snapshot(render_state, size_px)
             .ok_or_else(|| SaveError::Readback("scene snapshot failed".into()))
     }
@@ -295,7 +295,7 @@ impl SceneWindow {
             egui::Panel::left(ui.id().with("scene_window_properties"))
                 .default_size(PROPERTIES_WIDTH)
                 .show(ui, |ui| {
-                    self.properties.ui(ui, &mut self.view, render_state);
+                    self.properties.ui(ui, &mut self.view);
                     ui.separator();
                     egui::CollapsingHeader::new("Object parameters")
                         .default_open(false)
@@ -317,7 +317,7 @@ impl SceneWindow {
         let response = egui::CentralPanel::default()
             .show(ui, |ui| {
                 let response = self.view.show(ui);
-                self.view.apply_plane_pan(render_state);
+                self.view.apply_plane_pan();
                 response
             })
             .inner;
