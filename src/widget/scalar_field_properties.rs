@@ -25,13 +25,47 @@ use crate::core::scene3d::mat4::Vec3;
 use crate::render::gpu_scene3d::ImageInterpolation;
 use egui::Color32;
 
-use crate::core::colormap::{AutoscaleMode, ColormapName};
+use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::widget::colorbar::ColorBarWidget;
 use crate::widget::scalar_field_view::ScalarFieldView;
 
 /// Colour of a newly-added iso-surface: silx `SFViewParamTree` `__addClicked`
 /// adds it as `"#0000FF"`.
 const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
+
+/// silx `NORMALIZATIONS` order, as listed by the Normalization combo.
+const NORMALIZATIONS: [(Normalization, &str); 5] = [
+    (Normalization::Linear, "linear"),
+    (Normalization::Log, "log"),
+    (Normalization::Sqrt, "sqrt"),
+    (Normalization::Gamma, "gamma"),
+    (Normalization::Arcsinh, "arcsinh"),
+];
+
+/// silx `PlaneAutoScaleItem._setAutoScale`: "Auto" releases both bounds; "User"
+/// pins them to the current data range (or releases them without data).
+fn set_range_auto(cm: &mut Colormap, auto: bool, data_range: Option<(f32, f32, f32)>) {
+    if auto == cm.is_autoscale() {
+        return;
+    }
+    let bounds = match (auto, data_range) {
+        (false, Some((min, _, max))) => (Some(f64::from(min)), Some(f64::from(max))),
+        _ => (None, None),
+    };
+    let _ = cm.try_set_vrange(bounds.0, bounds.1);
+}
+
+/// silx `PlaneMinRangeItem._setVMin` / `PlaneMaxRangeItem._setVMax`: a bound
+/// that crosses the other one swaps the two.
+fn set_range_bound(cm: &mut Colormap, value: f64, lower: bool) {
+    let (lo, hi) = if lower {
+        (value, cm.vmax)
+    } else {
+        (cm.vmin, value)
+    };
+    let (lo, hi) = if lo > hi { (hi, lo) } else { (lo, hi) };
+    cm.set_vrange(lo, hi);
+}
 
 /// Stateful properties panel for a [`ScalarFieldView`]. Construct with
 /// [`ScalarFieldProperties::new`], then call [`ui`](ScalarFieldProperties::ui)
@@ -133,20 +167,59 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
-        // Value range.
+        // Normalization (silx NormalizationNode: keeps the name and the range).
+        let norm = view.field().cut_plane().colormap().normalization;
+        let mut chosen = norm;
+        egui::ComboBox::from_id_salt("scalar_field_norm")
+            .selected_text(
+                NORMALIZATIONS
+                    .iter()
+                    .find(|(n, _)| *n == norm)
+                    .map_or("", |(_, l)| *l),
+            )
+            .show_ui(ui, |ui| {
+                for (n, label) in NORMALIZATIONS {
+                    ui.selectable_value(&mut chosen, n, label);
+                }
+            });
+        if chosen != norm
+            && view
+                .field_mut()
+                .cut_plane_mut()
+                .colormap_mut()
+                .set_normalization(chosen)
+                .is_ok()
+        {
+            changed = true;
+        }
+
+        // Auto / User range (silx PlaneAutoScaleItem).
+        let mut auto = view.field().cut_plane().colormap().is_autoscale();
+        if ui.checkbox(&mut auto, "Auto range").changed() {
+            let range = view.field().data_range();
+            set_range_auto(view.field_mut().cut_plane_mut().colormap_mut(), auto, range);
+            changed = true;
+        }
+
+        // Value range, editable only in User mode (silx disables the rows in Auto).
         let (mut vmin, mut vmax) = {
             let cm = view.field().cut_plane().colormap();
             (cm.vmin, cm.vmax)
         };
-        ui.horizontal(|ui| {
-            ui.label("Range");
-            let r_min = ui.add(egui::DragValue::new(&mut vmin).speed(0.01));
-            let r_max = ui.add(egui::DragValue::new(&mut vmax).speed(0.01));
-            if r_min.changed() || r_max.changed() {
+        ui.add_enabled_ui(!auto, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Range");
+                let r_min = ui.add(egui::DragValue::new(&mut vmin).speed(0.01));
+                let r_max = ui.add(egui::DragValue::new(&mut vmax).speed(0.01));
                 let cm = view.field_mut().cut_plane_mut().colormap_mut();
-                cm.set_vrange(vmin, vmax);
-                changed = true;
-            }
+                if r_min.changed() {
+                    set_range_bound(cm, vmin, true);
+                    changed = true;
+                } else if r_max.changed() {
+                    set_range_bound(cm, vmax, false);
+                    changed = true;
+                }
+            });
         });
 
         // Autoscale the colormap over the volume data.
@@ -272,3 +345,26 @@ mod tests {
         assert_eq!(DEFAULT_NEW_ISO_COLOR, Color32::from_rgb(0, 0, 255));
     }
 }
+
+    #[test]
+    fn auto_pins_to_the_data_range_in_user_mode_and_releases_in_auto() {
+        let mut cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        cm.try_set_vrange(None, None).unwrap();
+        assert!(cm.is_autoscale());
+        set_range_auto(&mut cm, false, Some((2.0, 3.0, 9.0)));
+        assert!(!cm.is_autoscale());
+        assert_eq!((cm.vmin, cm.vmax), (2.0, 9.0));
+        set_range_auto(&mut cm, true, Some((2.0, 3.0, 9.0)));
+        assert!(cm.vmin_auto && cm.vmax_auto);
+        set_range_auto(&mut cm, false, None);
+        assert!(cm.is_autoscale(), "no data: stays auto, as silx");
+    }
+
+    #[test]
+    fn a_crossing_range_bound_swaps_the_pair() {
+        let mut cm = Colormap::new(ColormapName::Gray, 1.0, 5.0);
+        set_range_bound(&mut cm, 8.0, true);
+        assert_eq!((cm.vmin, cm.vmax), (5.0, 8.0));
+        set_range_bound(&mut cm, 2.0, false);
+        assert_eq!((cm.vmin, cm.vmax), (2.0, 5.0));
+    }
