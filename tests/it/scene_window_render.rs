@@ -53,7 +53,7 @@ impl WindowApp {
         );
         window
             .view_mut()
-            .add_isosurface(rs, 0.5, Color32::from_rgb(255, 0, 255));
+            .add_isosurface(0.5, Color32::from_rgb(255, 0, 255));
         Self {
             window,
             rs: rs.clone(),
@@ -118,4 +118,44 @@ fn scene_window_composes_toolbar_scene_and_properties() {
         harness.query_by_label("View").is_some(),
         "the viewpoint toolbar stays after hiding the properties panel"
     );
+}
+
+#[test]
+fn scene_window_toolbar_switches_mode_and_rotates_the_scene() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(WindowApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+
+    let mode = |a: &Rc<RefCell<WindowApp>>| a.borrow().window.view().scene().interactive_mode();
+    assert_eq!(mode(&app), rsplot::SceneInteractiveMode::Rotate);
+    harness.get_by_label("Pan").click();
+    harness.run();
+    assert_eq!(mode(&app), rsplot::SceneInteractiveMode::Pan);
+    harness.get_by_label("Rotate").click();
+    harness.run();
+    assert_eq!(mode(&app), rsplot::SceneInteractiveMode::Rotate);
+
+    // "Rotate scene" turns the camera while it is on.
+    let dir = |a: &Rc<RefCell<WindowApp>>| {
+        a.borrow()
+            .window
+            .view()
+            .scene()
+            .camera()
+            .extrinsic
+            .direction()
+    };
+    let before = dir(&app);
+    harness.get_by_label("Rotate scene").click();
+    for _ in 0..5 {
+        harness.step();
+    }
+    assert_ne!(dir(&app), before, "the camera must turn while rotating");
 }

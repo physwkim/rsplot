@@ -1,0 +1,147 @@
+//! The property panel over the item tree (silx `ParamTreeView` on the
+//! `SceneModel`): one row per node with its visibility and selection, and the
+//! node's bounding-box, transform and clip-plane parameters beneath it.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, NodeT, Queryable};
+use rsplot::egui::accesskit::Role;
+use rsplot::{ClipPlane, ItemId, ScalarField3D, Scatter3D, SceneTree, Vec3, scene_param_tree};
+
+fn scatter() -> Scatter3D {
+    Scatter3D::new().with_data(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0])
+}
+
+fn harness(tree: SceneTree) -> (Rc<RefCell<SceneTree>>, Harness<'static>) {
+    let tree = Rc::new(RefCell::new(tree));
+    let t = tree.clone();
+    let h = Harness::builder()
+        .with_size(rsplot::egui::vec2(400.0, 600.0))
+        .build_ui(move |ui| {
+            scene_param_tree(ui, &mut t.borrow_mut());
+        });
+    (tree, h)
+}
+
+fn two_items() -> (SceneTree, ItemId, ItemId) {
+    let mut t = SceneTree::new();
+    let a = t.add_to_root(scatter());
+    let b = t.add_to_root(scatter());
+    (t, a, b)
+}
+
+#[test]
+fn an_untouched_panel_leaves_the_tree_alone() {
+    let (t, _, _) = two_items();
+    let (tree, mut h) = harness(t);
+    let before = tree.borrow().revision();
+    h.run();
+    h.run();
+    assert_eq!(tree.borrow().revision(), before);
+}
+
+#[test]
+fn row_checkbox_toggles_visibility() {
+    let (t, a, b) = two_items();
+    let (tree, mut h) = harness(t);
+    h.run();
+    // Per node: visibility, then its bounding-box toggle; nodes root, a, b.
+    let boxes: Vec<_> = h.query_all(By::new().role(Role::CheckBox)).collect();
+    boxes[2].click();
+    h.run();
+    assert!(!tree.borrow().is_visible(a));
+    assert!(tree.borrow().is_visible(b));
+}
+
+#[test]
+fn clicking_a_label_selects_the_item() {
+    let (t, a, b) = two_items();
+    let (tree, mut h) = harness(t);
+    h.run();
+    let label = tree.borrow().label(b).unwrap().to_owned();
+    h.get_by_label(&label).click();
+    h.run();
+    assert_eq!(tree.borrow().selection().current(), Some(b));
+    assert_ne!(tree.borrow().selection().current(), Some(a));
+}
+
+#[test]
+fn bounding_box_row_toggles_the_box() {
+    let mut t = SceneTree::new();
+    let a = t.add_to_root(scatter());
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_all_by_label("Bounding box").nth(1).unwrap().click();
+    h.run();
+    assert!(tree.borrow().is_bbox_visible(a));
+}
+
+#[test]
+fn clip_plane_rows_edit_the_plane() {
+    let mut t = SceneTree::new();
+    let c = t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Outline").click();
+    h.run();
+    assert!(!tree.borrow().item::<ClipPlane>(c).unwrap().stroke_visible());
+}
+
+#[test]
+fn clip_plane_shows_silx_plane_and_equation_rows() {
+    let mut t = SceneTree::new();
+    t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (_tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Equation");
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Plane");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("Plane 2"));
+    h.get_by_label("0x +0y +1z -0.5 = 0");
+}
+
+#[test]
+fn choosing_a_named_plane_sets_the_normal() {
+    let mut t = SceneTree::new();
+    let c = t.add_to_root(ClipPlane::new(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    ));
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Plane").click();
+    h.run();
+    h.get_by_label("Plane 0").click();
+    h.run();
+    let n = tree.borrow().item::<ClipPlane>(c).unwrap().plane().normal();
+    assert_eq!(n, Vec3::new(1.0, 0.0, 0.0));
+}
+
+#[test]
+fn a_scalar_field_shows_its_cut_plane_and_isosurfaces_as_rows() {
+    let mut t = SceneTree::new();
+    let mut field =
+        ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
+    field.add_isosurface(3.0, rsplot::egui::Color32::RED);
+    let id = t.add_to_root(field);
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Cut plane").click();
+    h.run();
+    h.get_by_label("Isosurfaces").click();
+    h.run();
+    h.get_by_label("Cut plane visible").click();
+    h.get_by_label("Isosurface 1").click();
+    h.run();
+    let tree = tree.borrow();
+    let field = tree.item::<ScalarField3D>(id).unwrap();
+    assert!(field.cut_plane().is_visible());
+    assert!(!field.isosurfaces()[0].is_visible());
+}

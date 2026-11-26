@@ -9,8 +9,9 @@ use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    CameraFace, ImageInterpolation, PointMarker, Scatter2D, Scatter2DVisualization, Scatter3D,
-    Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh, ScenePickKind, SceneWidget, Vec3,
+    CameraFace, GeometryItem, HeightMapData, ImageInterpolation, PointMarker, Scatter2D,
+    Scatter2DVisualization, Scatter3D, Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh,
+    ScenePickKind, SceneWidget, Vec3,
 };
 
 /// A textured-mesh quad (two triangles) spanning `(0,0)..(1,1)` in the `z` plane,
@@ -47,10 +48,30 @@ fn cut_plane_quad(z: f32) -> Scene3dTexturedMesh {
 fn front_view_widget(id: u64, geometry: Scene3dGeometry) -> SceneWidget {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, id);
-    w.set_geometry(&rs, geometry);
+    w.add_item(GeometryItem::new(geometry));
     w.set_viewpoint(CameraFace::Front); // look along -Z through the box centre
     w.camera_mut().set_size((200.0, 200.0));
     w
+}
+
+#[test]
+fn pick_sees_tree_edits_without_an_explicit_sync() {
+    let mut geo = Scene3dGeometry::new();
+    geo.add_triangle(
+        [0.0, 0.0, 0.5],
+        [1.0, 0.0, 0.5],
+        [0.5, 1.0, 0.5],
+        Color32::WHITE,
+    );
+    let mut w = front_view_widget(20, geo);
+    assert!(w.pick((0.0, 0.0)).is_some());
+    let id = w.tree().children(w.tree().root())[0];
+    w.tree_mut().set_visible(id, false);
+    assert!(
+        w.pick((0.0, 0.0)).is_none(),
+        "hidden item must not be picked"
+    );
+    assert!(w.content().is_empty());
 }
 
 #[test]
@@ -63,7 +84,7 @@ fn pick_hits_surface_under_screen_centre() {
         [0.5, 1.0, 0.5],
         Color32::WHITE,
     );
-    let w = front_view_widget(21, geo);
+    let mut w = front_view_widget(21, geo);
 
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits the triangle");
     assert_eq!(pick.kind, ScenePickKind::Surface);
@@ -96,7 +117,7 @@ fn pick_misses_when_ray_clears_the_geometry() {
         [0.0, 0.1, 0.5],
         Color32::WHITE,
     );
-    let w = front_view_widget(22, geo);
+    let mut w = front_view_widget(22, geo);
     assert!(
         w.pick((0.0, 0.0)).is_none(),
         "centre ray must miss the corner triangle"
@@ -108,13 +129,42 @@ fn pick_selects_scatter_point_under_the_cursor() {
     // A single scatter point at the box centre; the centre ray hits it.
     let mut geo = Scene3dGeometry::new();
     geo.add_point([0.5, 0.5, 0.5], Color32::WHITE, 12.0, PointMarker::Circle);
-    let w = front_view_widget(23, geo);
+    let mut w = front_view_widget(23, geo);
 
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits the point");
     assert_eq!(pick.kind, ScenePickKind::Point { index: 0 });
     assert!((pick.position.x - 0.5).abs() < 1e-6);
     assert!((pick.position.y - 0.5).abs() < 1e-6);
     assert!((pick.position.z - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn pick_point_tolerance_is_silx_square_of_half_marker_size() {
+    // silx `_getPickingDistances` = max(size / 2, 3) px, tested as a square
+    // (`|Δ| < threshold` per axis). Viewport 200 px: 1 px = 0.01 NDC. Click
+    // offsets are in NDC; silx hits/misses were measured on the same scene.
+    let pick_at = |size: f32, px: f32, py: f32| {
+        let mut geo = Scene3dGeometry::new();
+        geo.add_point([0.5, 0.5, 0.5], Color32::WHITE, size, PointMarker::Circle);
+        // Two far points give the item bounds around the click: silx tests
+        // an item only inside the screen box of its vertex bounds, which a
+        // lone point does not have.
+        for corner in [[0.3, 0.3, 0.5], [0.7, 0.7, 0.5]] {
+            geo.add_point(corner, Color32::WHITE, 1.0, PointMarker::Circle);
+        }
+        let mut w = front_view_widget(24, geo);
+        w.pick((px * 0.01, py * 0.01)).is_some()
+    };
+    // size 6 → 3 px: the square corner (2.9, 2.9) hits, 3.1 on one axis misses.
+    assert!(pick_at(6.0, 2.9, 2.9));
+    assert!(!pick_at(6.0, 3.1, 0.0));
+    assert!(!pick_at(6.0, 0.0, 3.1));
+    // size 2 → floor of 3 px.
+    assert!(pick_at(2.0, 2.9, 0.0));
+    assert!(!pick_at(2.0, 3.1, 0.0));
+    // size 15 → 7.5 px.
+    assert!(pick_at(15.0, 7.4, 7.4));
+    assert!(!pick_at(15.0, 7.6, 0.0));
 }
 
 #[test]
@@ -135,7 +185,7 @@ fn pick_prefers_the_nearer_surface() {
         [0.5, 1.0, 0.8],
         Color32::WHITE,
     );
-    let w = front_view_widget(24, geo);
+    let mut w = front_view_widget(24, geo);
 
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits a triangle");
     assert_eq!(pick.kind, ScenePickKind::Surface);
@@ -154,7 +204,7 @@ fn pick_hits_the_cut_plane_textured_mesh() {
     // than the far plane.
     let mut geo = Scene3dGeometry::new();
     geo.add_textured_mesh(cut_plane_quad(0.5));
-    let w = front_view_widget(28, geo);
+    let mut w = front_view_widget(28, geo);
 
     let pick = w
         .pick((0.0, 0.0))
@@ -191,7 +241,7 @@ fn pick_orders_cut_plane_against_data_surface_by_depth() {
         Color32::WHITE,
     );
     geo.add_textured_mesh(cut_plane_quad(0.8));
-    let w = front_view_widget(29, geo);
+    let mut w = front_view_widget(29, geo);
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits geometry");
     assert_eq!(pick.kind, ScenePickKind::TexturedSurface { mesh: 0 });
     assert!(
@@ -209,7 +259,7 @@ fn pick_orders_cut_plane_against_data_surface_by_depth() {
         Color32::WHITE,
     );
     geo.add_textured_mesh(cut_plane_quad(0.2));
-    let w = front_view_widget(30, geo);
+    let mut w = front_view_widget(30, geo);
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits geometry");
     assert_eq!(pick.kind, ScenePickKind::Surface);
     assert!(
@@ -240,7 +290,7 @@ fn pick_scatter2d_lines_mode_hits_data_points_not_segments() {
         3,
         "one anchor per data point"
     );
-    let w = front_view_widget(25, geo);
+    let mut w = front_view_widget(25, geo);
 
     // Aim exactly at data point 1 → LinePoint with that index.
     let target = Vec3::new(0.75, 0.25, 0.0);
@@ -271,7 +321,7 @@ fn pick_image_quad_returns_row_and_column() {
         scale: [0.25, 0.25],
         interpolation: ImageInterpolation::Nearest,
     });
-    let w = front_view_widget(26, geo);
+    let mut w = front_view_widget(26, geo);
 
     // Aim inside pixel (row 1, col 2): world (0.6, 0.3) → col 0.6/0.25 = 2.4,
     // row 0.3/0.25 = 1.2 (silx _pickFull floors to ints, image.py:72-77).
@@ -309,7 +359,7 @@ fn pick_follows_the_item_transform() {
     scatter.transform_mut().set_translation(0.4, 0.2, 0.0);
     let mut geo = Scene3dGeometry::new();
     scatter.append_to(&mut geo);
-    let w = front_view_widget(27, geo);
+    let mut w = front_view_widget(27, geo);
 
     let target = Vec3::new(0.6, 0.4, 0.5);
     let pick = w.pick(ndc_of(&w, target)).expect("transformed point picks");
@@ -325,4 +375,312 @@ fn pick_follows_the_item_transform() {
     let (lo, hi) = scatter.bounds().expect("has data");
     assert!((lo.x - 0.6).abs() < 1e-6 && (lo.y - 0.4).abs() < 1e-6);
     assert!((hi.x - 0.6).abs() < 1e-6 && (hi.z - 0.5).abs() < 1e-6);
+}
+
+/// `(px, py, row, col, x, y)` for each 15 px grid click (5..200) over a 200×200
+/// viewport that silx `SceneWidget` resolves on `addImage` of a 3×4 array
+/// (`Group.pickItems`); every other grid click misses.
+#[rustfmt::skip]
+const SILX_IMAGE_PICKS: [(u32, u32, usize, usize, f32, f32); 80] = [
+    (35, 50, 2, 0, 0.331, 2.781), (50, 50, 2, 0, 0.719, 2.781), (65, 50, 2, 1, 1.107, 2.781), (80, 50, 2, 1, 1.495, 2.781),
+    (95, 50, 2, 1, 1.884, 2.781), (110, 50, 2, 2, 2.272, 2.781), (125, 50, 2, 2, 2.66, 2.781), (140, 50, 2, 3, 3.048, 2.781),
+    (155, 50, 2, 3, 3.436, 2.781), (170, 50, 2, 3, 3.825, 2.781), (35, 65, 2, 0, 0.331, 2.393), (50, 65, 2, 0, 0.719, 2.393),
+    (65, 65, 2, 1, 1.107, 2.393), (80, 65, 2, 1, 1.495, 2.393), (95, 65, 2, 1, 1.884, 2.393), (110, 65, 2, 2, 2.272, 2.393),
+    (125, 65, 2, 2, 2.66, 2.393), (140, 65, 2, 3, 3.048, 2.393), (155, 65, 2, 3, 3.436, 2.393), (170, 65, 2, 3, 3.825, 2.393),
+    (35, 80, 2, 0, 0.331, 2.005), (50, 80, 2, 0, 0.719, 2.005), (65, 80, 2, 1, 1.107, 2.005), (80, 80, 2, 1, 1.495, 2.005),
+    (95, 80, 2, 1, 1.884, 2.005), (110, 80, 2, 2, 2.272, 2.005), (125, 80, 2, 2, 2.66, 2.005), (140, 80, 2, 3, 3.048, 2.005),
+    (155, 80, 2, 3, 3.436, 2.005), (170, 80, 2, 3, 3.825, 2.005), (35, 95, 1, 0, 0.331, 1.616), (50, 95, 1, 0, 0.719, 1.616),
+    (65, 95, 1, 1, 1.107, 1.616), (80, 95, 1, 1, 1.495, 1.616), (95, 95, 1, 1, 1.884, 1.616), (110, 95, 1, 2, 2.272, 1.616),
+    (125, 95, 1, 2, 2.66, 1.616), (140, 95, 1, 3, 3.048, 1.616), (155, 95, 1, 3, 3.436, 1.616), (170, 95, 1, 3, 3.825, 1.616),
+    (35, 110, 1, 0, 0.331, 1.228), (50, 110, 1, 0, 0.719, 1.228), (65, 110, 1, 1, 1.107, 1.228), (80, 110, 1, 1, 1.495, 1.228),
+    (95, 110, 1, 1, 1.884, 1.228), (110, 110, 1, 2, 2.272, 1.228), (125, 110, 1, 2, 2.66, 1.228), (140, 110, 1, 3, 3.048, 1.228),
+    (155, 110, 1, 3, 3.436, 1.228), (170, 110, 1, 3, 3.825, 1.228), (35, 125, 0, 0, 0.331, 0.84), (50, 125, 0, 0, 0.719, 0.84),
+    (65, 125, 0, 1, 1.107, 0.84), (80, 125, 0, 1, 1.495, 0.84), (95, 125, 0, 1, 1.884, 0.84), (110, 125, 0, 2, 2.272, 0.84),
+    (125, 125, 0, 2, 2.66, 0.84), (140, 125, 0, 3, 3.048, 0.84), (155, 125, 0, 3, 3.436, 0.84), (170, 125, 0, 3, 3.825, 0.84),
+    (35, 140, 0, 0, 0.331, 0.452), (50, 140, 0, 0, 0.719, 0.452), (65, 140, 0, 1, 1.107, 0.452), (80, 140, 0, 1, 1.495, 0.452),
+    (95, 140, 0, 1, 1.884, 0.452), (110, 140, 0, 2, 2.272, 0.452), (125, 140, 0, 2, 2.66, 0.452), (140, 140, 0, 3, 3.048, 0.452),
+    (155, 140, 0, 3, 3.436, 0.452), (170, 140, 0, 3, 3.825, 0.452), (35, 155, 0, 0, 0.331, 0.064), (50, 155, 0, 0, 0.719, 0.064),
+    (65, 155, 0, 1, 1.107, 0.064), (80, 155, 0, 1, 1.495, 0.064), (95, 155, 0, 1, 1.884, 0.064), (110, 155, 0, 2, 2.272, 0.064),
+    (125, 155, 0, 2, 2.66, 0.064), (140, 155, 0, 3, 3.048, 0.064), (155, 155, 0, 3, 3.436, 0.064), (170, 155, 0, 3, 3.825, 0.064),
+];
+
+#[test]
+fn pick_image_matches_silx_grid_of_clicks() {
+    let mut geo = Scene3dGeometry::new();
+    geo.add_image_layer(Scene3dImageLayer {
+        pixels: vec![255; 4 * 3 * 4],
+        width: 4,
+        height: 3,
+        origin: [0.0, 0.0, 0.0],
+        scale: [1.0, 1.0],
+        interpolation: ImageInterpolation::Nearest,
+    });
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 27);
+    w.add_item(GeometryItem::new(geo));
+    w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)));
+    w.camera_mut().set_size((200.0, 200.0));
+    w.set_viewpoint(CameraFace::Front);
+    for py in (5..200).step_by(15) {
+        for px in (5..200).step_by(15) {
+            // silx `windowToNdc` puts integer clicks at the pixel centre.
+            let ndc = (
+                (px as f32 + 0.5) / 100.0 - 1.0,
+                1.0 - (py as f32 + 0.5) / 100.0,
+            );
+            let want = SILX_IMAGE_PICKS.iter().find(|h| h.0 == px && h.1 == py);
+            match (w.pick(ndc), want) {
+                (None, None) => {}
+                (Some(p), Some(&(_, _, row, col, x, y))) => {
+                    assert_eq!(
+                        p.kind,
+                        ScenePickKind::Image { image: 0, row, col },
+                        "({px},{py})"
+                    );
+                    assert!(
+                        (p.position.x - x).abs() < 2e-3,
+                        "({px},{py}) x {}",
+                        p.position.x
+                    );
+                    assert!(
+                        (p.position.y - y).abs() < 2e-3,
+                        "({px},{py}) y {}",
+                        p.position.y
+                    );
+                }
+                (got, want) => panic!("({px},{py}): rsplot {got:?} vs silx {want:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn pick_height_map_vertex_within_one_pixel_like_silx() {
+    // silx `_HeightMap._pickFull` tests the grid vertices in a 1 px square
+    // (threshold 0 + 1); measured on a 3×4 height map at 200×200: hits for
+    // offsets below 1 px, none beyond.
+    let h: Vec<f32> = vec![0., 1., 2., 3., 1., 2., 3., 4., 2., 3., 4., 5.];
+    let values: Vec<f64> = h.iter().map(|&v| f64::from(v)).collect();
+    let mut item = HeightMapData::new();
+    item.set_data(&h, 4, 3);
+    item.set_colormapped_data(&values, 4, 3);
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 28);
+    w.add_item(item);
+    w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 2.0, 5.0)));
+    w.camera_mut().set_size((200.0, 200.0));
+    w.set_viewpoint(CameraFace::Front);
+
+    // Vertex (col 1, row 1, z 2) is data index 5.
+    let (x, y) = ndc_of(&w, Vec3::new(1.0, 1.0, 2.0));
+    let px = 0.01; // one pixel in NDC
+    let pick = w.pick((x + 0.75 * px, y)).expect("0.75 px off picks");
+    assert_eq!(pick.kind, ScenePickKind::Point { index: 5 });
+    assert!(w.pick((x, y + 0.75 * px)).is_some());
+    assert!(w.pick((x + 1.25 * px, y)).is_none(), "1.25 px off misses");
+    assert!(w.pick((x, y + 1.25 * px)).is_none());
+}
+
+/// silx `pickItems` on a SOLID Scatter2D (5 points, 200×200): (px, py, picked
+/// data index, x, y).
+const SILX_SOLID_PICKS: &[(u32, u32, usize, f32, f32)] = &[
+    (35, 50, 2, 0.331, 2.781),
+    (50, 50, 2, 0.719, 2.781),
+    (65, 50, 2, 1.107, 2.781),
+    (80, 50, 2, 1.495, 2.781),
+    (95, 50, 2, 1.884, 2.781),
+    (110, 50, 3, 2.272, 2.781),
+    (125, 50, 3, 2.660, 2.781),
+    (140, 50, 3, 3.048, 2.781),
+    (155, 50, 3, 3.436, 2.781),
+    (170, 50, 3, 3.825, 2.781),
+    (35, 65, 2, 0.331, 2.393),
+    (50, 65, 2, 0.719, 2.393),
+    (65, 65, 2, 1.107, 2.393),
+    (80, 65, 2, 1.495, 2.393),
+    (95, 65, 4, 1.884, 2.393),
+    (110, 65, 4, 2.272, 2.393),
+    (125, 65, 3, 2.660, 2.393),
+    (140, 65, 3, 3.048, 2.393),
+    (155, 65, 3, 3.436, 2.393),
+    (170, 65, 3, 3.825, 2.393),
+    (35, 80, 2, 0.331, 2.005),
+    (50, 80, 2, 0.719, 2.005),
+    (65, 80, 4, 1.107, 2.005),
+    (80, 80, 4, 1.495, 2.005),
+    (95, 80, 4, 1.884, 2.005),
+    (110, 80, 4, 2.272, 2.005),
+    (125, 80, 4, 2.660, 2.005),
+    (140, 80, 4, 3.048, 2.005),
+    (155, 80, 3, 3.436, 2.005),
+    (170, 80, 3, 3.825, 2.005),
+    (35, 95, 2, 0.331, 1.616),
+    (50, 95, 4, 0.719, 1.616),
+    (65, 95, 4, 1.107, 1.616),
+    (80, 95, 4, 1.495, 1.616),
+    (95, 95, 4, 1.884, 1.616),
+    (110, 95, 4, 2.272, 1.616),
+    (125, 95, 4, 2.660, 1.616),
+    (140, 95, 4, 3.048, 1.616),
+    (155, 95, 3, 3.436, 1.616),
+    (170, 95, 3, 3.825, 1.616),
+    (35, 110, 0, 0.331, 1.228),
+    (50, 110, 0, 0.719, 1.228),
+    (65, 110, 4, 1.107, 1.228),
+    (80, 110, 4, 1.495, 1.228),
+    (95, 110, 4, 1.884, 1.228),
+    (110, 110, 4, 2.272, 1.228),
+    (125, 110, 4, 2.660, 1.228),
+    (140, 110, 4, 3.048, 1.228),
+    (155, 110, 1, 3.436, 1.228),
+    (170, 110, 1, 3.825, 1.228),
+    (35, 125, 0, 0.331, 0.840),
+    (50, 125, 0, 0.719, 0.840),
+    (65, 125, 4, 1.107, 0.840),
+    (80, 125, 4, 1.495, 0.840),
+    (95, 125, 4, 1.884, 0.840),
+    (110, 125, 4, 2.272, 0.840),
+    (125, 125, 4, 2.660, 0.840),
+    (140, 125, 1, 3.048, 0.840),
+    (155, 125, 1, 3.436, 0.840),
+    (170, 125, 1, 3.825, 0.840),
+    (35, 140, 0, 0.331, 0.452),
+    (50, 140, 0, 0.719, 0.452),
+    (65, 140, 0, 1.107, 0.452),
+    (80, 140, 0, 1.495, 0.452),
+    (95, 140, 0, 1.884, 0.452),
+    (110, 140, 1, 2.272, 0.452),
+    (125, 140, 1, 2.660, 0.452),
+    (140, 140, 1, 3.048, 0.452),
+    (155, 140, 1, 3.436, 0.452),
+    (170, 140, 1, 3.825, 0.452),
+    (35, 155, 0, 0.331, 0.064),
+    (50, 155, 0, 0.719, 0.064),
+    (65, 155, 0, 1.107, 0.064),
+    (80, 155, 0, 1.495, 0.064),
+    (95, 155, 0, 1.884, 0.064),
+    (110, 155, 1, 2.272, 0.064),
+    (125, 155, 1, 2.660, 0.064),
+    (140, 155, 1, 3.048, 0.064),
+    (155, 155, 1, 3.436, 0.064),
+    (170, 155, 1, 3.825, 0.064),
+];
+
+#[test]
+fn pick_scatter2d_solid_returns_nearest_vertex_like_silx() {
+    let scatter = Scatter2D::new()
+        .with_data(
+            &[0.0, 4.0, 0.0, 4.0, 2.0],
+            &[0.0, 0.0, 3.0, 3.0, 1.5],
+            &[1.0, 2.0, 3.0, 4.0, 5.0],
+        )
+        .with_visualization(Scatter2DVisualization::Solid);
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 28);
+    w.add_item(scatter);
+    w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)));
+    w.camera_mut().set_size((200.0, 200.0));
+    w.set_viewpoint(CameraFace::Front);
+    for py in (5..200).step_by(15) {
+        for px in (5..200).step_by(15) {
+            let ndc = (
+                (px as f32 + 0.5) / 100.0 - 1.0,
+                1.0 - (py as f32 + 0.5) / 100.0,
+            );
+            let want = SILX_SOLID_PICKS.iter().find(|h| h.0 == px && h.1 == py);
+            match (w.pick(ndc), want) {
+                (None, None) => {}
+                (Some(p), Some(&(_, _, index, x, y))) => {
+                    assert_eq!(p.kind, ScenePickKind::SolidVertex { index }, "({px},{py})");
+                    assert!(
+                        (p.position.x - x).abs() < 2e-3,
+                        "({px},{py}) x {}",
+                        p.position.x
+                    );
+                    assert!(
+                        (p.position.y - y).abs() < 2e-3,
+                        "({px},{py}) y {}",
+                        p.position.y
+                    );
+                }
+                (got, want) => panic!("({px},{py}): rsplot {got:?} vs silx {want:?}"),
+            }
+        }
+    }
+}
+
+/// A triangle covering the box centre in the plane `z`.
+fn tri_at(z: f32) -> GeometryItem {
+    let mut geo = Scene3dGeometry::new();
+    geo.add_triangle([0.0, 0.0, z], [1.0, 0.0, z], [0.5, 1.0, z], Color32::WHITE);
+    GeometryItem::new(geo)
+}
+
+#[test]
+fn pick_items_reports_each_hit_item_in_tree_order() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 40);
+    let far = w.add_item(tri_at(0.2));
+    let near = w.add_item(tri_at(0.8));
+    let hidden = w.add_item(tri_at(0.5));
+    w.tree_mut().set_visible(hidden, false);
+    w.set_viewpoint(CameraFace::Front);
+    w.camera_mut().set_size((200.0, 200.0));
+
+    let hits = w.pick_items((0.0, 0.0));
+    let ids: Vec<_> = hits.iter().map(|h| h.item).collect();
+    // Tree order (silx `pickItems` traversal), hidden item absent, no sync needed.
+    assert_eq!(ids, vec![far, near]);
+    assert!((hits[0].pick.position.z - 0.2).abs() < 1e-3);
+    assert!((hits[1].pick.position.z - 0.8).abs() < 1e-3);
+}
+
+#[test]
+fn pick_items_applies_group_transform() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 41);
+    let root = w.tree().root();
+    let g = w.tree_mut().add_group(root).unwrap();
+    let id = w.tree_mut().add(g, tri_at(0.5)).unwrap();
+    w.tree_mut()
+        .transform_mut(g)
+        .unwrap()
+        .set_translation(0.0, 0.0, 0.3);
+    w.set_viewpoint(CameraFace::Front);
+    w.camera_mut().set_size((200.0, 200.0));
+    let hits = w.pick_items((0.0, 0.0));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].item, id);
+    assert!((hits[0].pick.position.z - 0.8).abs() < 1e-3);
+}
+
+#[test]
+fn pick_is_gated_by_the_item_bounds_in_screen_space_like_silx() {
+    // silx `Item3D._pickFastCheck`: an item is only tested when the click lies
+    // inside the NDC box of its vertex bounds, so a point's own pick tolerance
+    // does not reach outside the item's bounds.
+    let mut geo = Scene3dGeometry::new();
+    geo.add_point([0.2, 0.5, 0.5], Color32::WHITE, 15.0, PointMarker::Circle);
+    geo.add_point([0.8, 0.5, 0.5], Color32::WHITE, 15.0, PointMarker::Circle);
+    let mut w = front_view_widget(60, geo);
+    let (x, y) = ndc_of(&w, Vec3::new(0.2, 0.5, 0.5));
+    assert!(w.pick((x + 0.04, y)).is_some(), "inside the bounds");
+    assert!(
+        w.pick((x - 0.04, y)).is_none(),
+        "4 px outside the bounds is within the tolerance but not the box"
+    );
+}
+
+#[test]
+fn pick_is_gated_by_the_group_bounds_too() {
+    let mut w = front_view_widget(61, Scene3dGeometry::new());
+    let root = w.tree().root();
+    let g = w.tree_mut().add_group(root).unwrap();
+    let mut geo = Scene3dGeometry::new();
+    geo.add_point([0.2, 0.5, 0.5], Color32::WHITE, 15.0, PointMarker::Circle);
+    geo.add_point([0.8, 0.5, 0.5], Color32::WHITE, 15.0, PointMarker::Circle);
+    w.tree_mut().add(g, GeometryItem::new(geo)).unwrap();
+    let (x, y) = ndc_of(&w, Vec3::new(0.2, 0.5, 0.5));
+    assert!(w.pick((x + 0.04, y)).is_some());
+    assert!(w.pick((x - 0.04, y)).is_none());
 }

@@ -2,8 +2,7 @@
 //!
 //! Port of silx `plot3d.tools.GroupPropertiesWidget` adapted to the
 //! `ScalarField3D` item set: a form that sets the presentation properties of the
-//! field's colormapped item (the cut plane) and its iso-surfaces, then rebuilds
-//! the view. silx's `GroupPropertiesWidget` applies one property (colormap /
+//! field's colormapped item (the cut plane) and its iso-surfaces. silx's `GroupPropertiesWidget` applies one property (colormap /
 //! marker / marker size / line width) to *all* `ColormapMixIn` / `SymbolMixIn`
 //! items in a group; a `ScalarFieldView` owns one colormapped item (the cut
 //! plane) plus solid-colour iso-surfaces, so the panel exposes exactly those:
@@ -22,16 +21,51 @@
 //! item set. This concrete per-field form covers the editable properties of a
 //! `ScalarFieldView`.
 
+use crate::core::scene3d::mat4::Vec3;
+use crate::render::gpu_scene3d::ImageInterpolation;
 use egui::Color32;
-use egui_wgpu::RenderState;
 
-use crate::core::colormap::{AutoscaleMode, ColormapName};
+use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::widget::colorbar::ColorBarWidget;
 use crate::widget::scalar_field_view::ScalarFieldView;
 
-/// A default colour for newly-added iso-surfaces (gold), matching the
-/// distinct-from-chrome convention used elsewhere.
-const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(255, 215, 0);
+/// Colour of a newly-added iso-surface: silx `SFViewParamTree` `__addClicked`
+/// adds it as `"#0000FF"`.
+const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
+
+/// silx `NORMALIZATIONS` order, as listed by the Normalization combo.
+const NORMALIZATIONS: [(Normalization, &str); 5] = [
+    (Normalization::Linear, "linear"),
+    (Normalization::Log, "log"),
+    (Normalization::Sqrt, "sqrt"),
+    (Normalization::Gamma, "gamma"),
+    (Normalization::Arcsinh, "arcsinh"),
+];
+
+/// silx `PlaneAutoScaleItem._setAutoScale`: "Auto" releases both bounds; "User"
+/// pins them to the current data range (or releases them without data).
+fn set_range_auto(cm: &mut Colormap, auto: bool, data_range: Option<(f32, f32, f32)>) {
+    if auto == cm.is_autoscale() {
+        return;
+    }
+    let bounds = match (auto, data_range) {
+        (false, Some((min, _, max))) => (Some(f64::from(min)), Some(f64::from(max))),
+        _ => (None, None),
+    };
+    let _ = cm.try_set_vrange(bounds.0, bounds.1);
+}
+
+/// silx `PlaneMinRangeItem._setVMin` / `PlaneMaxRangeItem._setVMax`: a bound
+/// that crosses the other one swaps the two.
+fn set_range_bound(cm: &mut Colormap, value: f64, lower: bool) {
+    let (lo, hi) = if lower {
+        (value, cm.vmax)
+    } else {
+        (cm.vmin, value)
+    };
+    let (lo, hi) = if lo > hi { (hi, lo) } else { (lo, hi) };
+    cm.set_vrange(lo, hi);
+}
 
 /// Stateful properties panel for a [`ScalarFieldView`]. Construct with
 /// [`ScalarFieldProperties::new`], then call [`ui`](ScalarFieldProperties::ui)
@@ -50,10 +84,10 @@ impl Default for ScalarFieldProperties {
 }
 
 impl ScalarFieldProperties {
-    /// A panel defaulting to the viridis colormap name and min/max autoscale.
+    /// A panel defaulting to the gray colormap name (silx cut-plane default) and min/max autoscale.
     pub fn new() -> Self {
         Self {
-            colormap_name: ColormapName::Viridis,
+            colormap_name: ColormapName::Gray,
         }
     }
 
@@ -62,14 +96,8 @@ impl ScalarFieldProperties {
         self.colormap_name
     }
 
-    /// Draw the panel, mutating `view` and rebuilding its geometry when any
-    /// property changes. Returns `true` if a change was applied this frame.
-    pub fn ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        view: &mut ScalarFieldView,
-        render_state: &RenderState,
-    ) -> bool {
+    /// Draw the panel, mutating `view` when any property changes. Returns `true` if a change was applied this frame.
+    pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
         let mut changed = false;
 
         ui.label("Cut plane");
@@ -78,6 +106,46 @@ impl ScalarFieldProperties {
         let mut visible = view.field().cut_plane().is_visible();
         if ui.checkbox(&mut visible, "Visible").changed() {
             view.field_mut().cut_plane_mut().set_visible(visible);
+            changed = true;
+        }
+
+        // Orientation (silx PlaneOrientationItem: "Plane 0/1/2" along the data axes).
+        ui.horizontal(|ui| {
+            let normal = view.field().cut_plane().plane().normal();
+            for (i, axis) in [
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let current = (normal - axis).length() < 1e-6;
+                if ui.selectable_label(current, format!("Plane {i}")).clicked() && !current {
+                    view.field_mut().set_cut_plane_orientation(axis);
+                    changed = true;
+                }
+            }
+        });
+
+        // Interpolation: linear when checked, nearest otherwise (silx PlaneInterpolationItem).
+        let mut linear = view.field().cut_plane().interpolation() == ImageInterpolation::Linear;
+        if ui.checkbox(&mut linear, "Linear interpolation").changed() {
+            let mode = if linear {
+                ImageInterpolation::Linear
+            } else {
+                ImageInterpolation::Nearest
+            };
+            view.field_mut().cut_plane_mut().set_interpolation(mode);
+            changed = true;
+        }
+
+        // silx PlaneDisplayBelowMinItem.
+        let mut below = view.field().cut_plane().display_values_below_min();
+        if ui.checkbox(&mut below, "Display values <= min").changed() {
+            view.field_mut()
+                .cut_plane_mut()
+                .set_display_values_below_min(below);
             changed = true;
         }
 
@@ -99,20 +167,59 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
-        // Value range.
+        // Normalization (silx NormalizationNode: keeps the name and the range).
+        let norm = view.field().cut_plane().colormap().normalization;
+        let mut chosen = norm;
+        egui::ComboBox::from_id_salt("scalar_field_norm")
+            .selected_text(
+                NORMALIZATIONS
+                    .iter()
+                    .find(|(n, _)| *n == norm)
+                    .map_or("", |(_, l)| *l),
+            )
+            .show_ui(ui, |ui| {
+                for (n, label) in NORMALIZATIONS {
+                    ui.selectable_value(&mut chosen, n, label);
+                }
+            });
+        if chosen != norm
+            && view
+                .field_mut()
+                .cut_plane_mut()
+                .colormap_mut()
+                .set_normalization(chosen)
+                .is_ok()
+        {
+            changed = true;
+        }
+
+        // Auto / User range (silx PlaneAutoScaleItem).
+        let mut auto = view.field().cut_plane().colormap().is_autoscale();
+        if ui.checkbox(&mut auto, "Auto range").changed() {
+            let range = view.field().data_range();
+            set_range_auto(view.field_mut().cut_plane_mut().colormap_mut(), auto, range);
+            changed = true;
+        }
+
+        // Value range, editable only in User mode (silx disables the rows in Auto).
         let (mut vmin, mut vmax) = {
             let cm = view.field().cut_plane().colormap();
             (cm.vmin, cm.vmax)
         };
-        ui.horizontal(|ui| {
-            ui.label("Range");
-            let r_min = ui.add(egui::DragValue::new(&mut vmin).speed(0.01));
-            let r_max = ui.add(egui::DragValue::new(&mut vmax).speed(0.01));
-            if r_min.changed() || r_max.changed() {
+        ui.add_enabled_ui(!auto, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Range");
+                let r_min = ui.add(egui::DragValue::new(&mut vmin).speed(0.01));
+                let r_max = ui.add(egui::DragValue::new(&mut vmax).speed(0.01));
                 let cm = view.field_mut().cut_plane_mut().colormap_mut();
-                cm.set_vrange(vmin, vmax);
-                changed = true;
-            }
+                if r_min.changed() {
+                    set_range_bound(cm, vmin, true);
+                    changed = true;
+                } else if r_max.changed() {
+                    set_range_bound(cm, vmax, false);
+                    changed = true;
+                }
+            });
         });
 
         // Autoscale the colormap over the volume data.
@@ -130,8 +237,7 @@ impl ScalarFieldProperties {
                 cm.set_autoscale_mode(mode);
             }
             if ui.button("Autoscale").clicked() {
-                let own = view.field().cut_plane().colormap().autoscale_mode();
-                view.field_mut().autoscale_cut_plane_colormap(own);
+                view.field_mut().autoscale_cut_plane_colormap();
                 changed = true;
             }
         });
@@ -146,19 +252,31 @@ impl ScalarFieldProperties {
 
         // Snapshot the iso-surfaces, render editable rows, then apply the edits
         // (the rows borrow the field immutably; the edits need it mutably).
-        let isos: Vec<(f32, Color32)> = view
+        let isos: Vec<(f32, Color32, bool, bool)> = view
             .field()
             .isosurfaces()
             .iter()
-            .map(|iso| (iso.level(), iso.color()))
+            .map(|iso| {
+                (
+                    iso.level(),
+                    iso.color(),
+                    iso.is_visible(),
+                    iso.is_auto_level(),
+                )
+            })
             .collect();
 
         let mut level_edits: Vec<(usize, f32)> = Vec::new();
         let mut color_edits: Vec<(usize, Color32)> = Vec::new();
+        let mut visible_edits: Vec<(usize, bool)> = Vec::new();
         let mut remove: Option<usize> = None;
-        for (i, (level, color)) in isos.iter().enumerate() {
+        for (i, (level, color, visible, auto_level)) in isos.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(format!("#{i}"));
+                let mut vis = *visible;
+                if ui.checkbox(&mut vis, "").on_hover_text("Visible").changed() {
+                    visible_edits.push((i, vis));
+                }
                 let mut lvl = *level;
                 if ui
                     .add(egui::DragValue::new(&mut lvl).speed(0.01))
@@ -167,9 +285,22 @@ impl ScalarFieldProperties {
                 {
                     level_edits.push((i, lvl));
                 }
+                if *auto_level {
+                    ui.label("auto");
+                }
                 let mut col = *color;
                 if ui.color_edit_button_srgba(&mut col).changed() {
                     color_edits.push((i, col));
+                }
+                // silx IsoSurfaceAlphaItem: a 0-255 slider on the colour's alpha.
+                let [r, g, b, a] = color.to_srgba_unmultiplied();
+                let mut alpha = a;
+                if ui
+                    .add(egui::Slider::new(&mut alpha, 0..=255).show_value(false))
+                    .on_hover_text("Opacity")
+                    .changed()
+                {
+                    color_edits.push((i, Color32::from_rgba_unmultiplied(r, g, b, alpha)));
                 }
                 if ui.button("Remove").clicked() {
                     remove = Some(i);
@@ -180,6 +311,12 @@ impl ScalarFieldProperties {
         for (i, lvl) in level_edits {
             if let Some(iso) = view.field_mut().isosurface_mut(i) {
                 iso.set_level(lvl);
+                changed = true;
+            }
+        }
+        for (i, vis) in visible_edits {
+            if let Some(iso) = view.field_mut().isosurface_mut(i) {
+                iso.set_visible(vis);
                 changed = true;
             }
         }
@@ -208,9 +345,122 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
-        if changed {
-            view.rebuild(render_state);
-        }
+        ui.separator();
+        changed |= Self::style_rows(ui, view);
+
         changed
+    }
+
+    /// silx `ViewSettingsItem` ("Style"): background, foreground and highlight
+    /// colours, bounding box and axes-indicator visibility.
+    fn style_rows(ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
+        let mut changed = false;
+        ui.label("Style");
+        let mut background = view.scene().background();
+        ui.horizontal(|ui| {
+            ui.label("Background");
+            if ui.color_edit_button_srgba(&mut background).changed() {
+                view.scene_mut().set_background(background);
+                changed = true;
+            }
+        });
+        let mut foreground = view.foreground_color();
+        ui.horizontal(|ui| {
+            ui.label("Foreground");
+            if ui.color_edit_button_srgba(&mut foreground).changed() {
+                view.set_foreground_color(foreground);
+                changed = true;
+            }
+        });
+        let mut highlight = view.highlight_color();
+        ui.horizontal(|ui| {
+            ui.label("Highlight");
+            if ui.color_edit_button_srgba(&mut highlight).changed() {
+                view.set_highlight_color(highlight);
+                changed = true;
+            }
+        });
+        let mut bbox = view.is_bounding_box_visible();
+        if ui.checkbox(&mut bbox, "Bounding Box").changed() {
+            let rs = view.render_state();
+            view.set_bounding_box_visible(&rs, bbox);
+            changed = true;
+        }
+        let mut indicator = view.scene().is_orientation_indicator_visible();
+        if ui.checkbox(&mut indicator, "Axes indicator").changed() {
+            view.scene_mut()
+                .set_orientation_indicator_visible(indicator);
+            changed = true;
+        }
+        // Light direction (silx DirectionalLightGroup: Azimuth / Altitude).
+        let (mut azimuth, mut altitude) = view.scene().light_angles();
+        ui.horizontal(|ui| {
+            ui.label("Light azimuth");
+            changed |= ui
+                .add(egui::DragValue::new(&mut azimuth).suffix("°"))
+                .changed();
+        });
+        ui.horizontal(|ui| {
+            ui.label("Light altitude");
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut altitude)
+                        .range(-90.0..=90.0)
+                        .suffix("°"),
+                )
+                .changed();
+        });
+        view.scene_mut().set_light_angles(azimuth, altitude);
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_defaults_to_the_cut_plane_colormap_name() {
+        // silx ScalarFieldView builds its cut-plane colormap as "gray".
+        let view_default = crate::render::scene3d_items::ScalarField3D::new()
+            .cut_plane()
+            .colormap()
+            .lut
+            .clone();
+        let gray = crate::core::colormap::Colormap::new(ColormapName::Gray, 0.0, 1.0).lut;
+        assert_eq!(view_default, gray);
+        assert_eq!(
+            ScalarFieldProperties::new().colormap_name(),
+            ColormapName::Gray
+        );
+    }
+
+    #[test]
+    fn new_iso_surface_colour_is_silx_blue() {
+        // silx SFViewParamTree `__addClicked`: addIsosurface(mean, "#0000FF").
+        assert_eq!(DEFAULT_NEW_ISO_COLOR, Color32::from_rgb(0, 0, 255));
+    }
+
+    #[test]
+    fn auto_pins_to_the_data_range_in_user_mode_and_releases_in_auto() {
+        let mut cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+        cm.try_set_vrange(None, None).unwrap();
+        assert!(cm.is_autoscale());
+        set_range_auto(&mut cm, false, Some((2.0, 3.0, 9.0)));
+        assert!(!cm.is_autoscale());
+        assert_eq!((cm.vmin, cm.vmax), (2.0, 9.0));
+        set_range_auto(&mut cm, true, Some((2.0, 3.0, 9.0)));
+        assert!(cm.vmin_auto && cm.vmax_auto);
+        set_range_auto(&mut cm, false, None);
+        assert!(cm.is_autoscale(), "no data: stays auto, as silx");
+    }
+
+    #[test]
+    fn a_crossing_range_bound_swaps_the_pair() {
+        let mut cm = Colormap::new(ColormapName::Gray, 1.0, 5.0);
+        set_range_bound(&mut cm, 8.0, true);
+        assert_eq!((cm.vmin, cm.vmax), (5.0, 8.0));
+        set_range_bound(&mut cm, 2.0, false);
+        assert_eq!((cm.vmin, cm.vmax), (2.0, 5.0));
     }
 }

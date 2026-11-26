@@ -44,10 +44,10 @@ impl SceneWindowApp {
         // Two iso-surfaces, matching silx: 0.2 → #FF000080, 0.5 → #0000FFFF.
         window
             .view_mut()
-            .add_isosurface(rs, 0.2, Color32::from_rgba_unmultiplied(255, 0, 0, 128));
+            .add_isosurface(0.2, Color32::from_rgba_unmultiplied(255, 0, 0, 128));
         window
             .view_mut()
-            .add_isosurface(rs, 0.5, Color32::from_rgb(0, 0, 255));
+            .add_isosurface(0.5, Color32::from_rgb(0, 0, 255));
 
         // A visible cutting plane through the volume centre, jet colormap.
         {
@@ -57,7 +57,6 @@ impl SceneWindowApp {
             plane.set_colormap(Colormap::new(ColormapName::Jet, -0.25, 1.0));
             plane.set_visible(true);
         }
-        window.view_mut().rebuild(rs);
 
         Self {
             window,

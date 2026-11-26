@@ -27,7 +27,6 @@ fn every_group_starts_with_silx_grip_dots() {
             ui.painter()
                 .rect_filled(ui.ctx().content_rect(), 0.0, panel);
             let mut p = pc.borrow_mut();
-            p.set_toolbar_compact(false);
             p.show_toolbar(ui);
         });
     h.ctx.set_visuals(egui::Visuals::light());
@@ -79,10 +78,12 @@ fn minor_grid_icon_is_green_like_plot_grid() {
             ui.painter()
                 .rect_filled(ui.ctx().content_rect(), 0.0, panel);
             let mut p = pc.borrow_mut();
-            p.set_toolbar_compact(false);
             p.show_toolbar(ui);
         });
     h.ctx.set_visuals(egui::Visuals::light());
+    h.run();
+    // Minor grid is not a silx toolbar button: it sits in the "…" menu.
+    h.get_by_label("…").click();
     h.run();
     let rect = h
         .get_all_by_role(egui::accesskit::Role::Button)

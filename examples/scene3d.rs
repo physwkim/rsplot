@@ -4,7 +4,7 @@
 //!
 //! This is the plot3d analogue of the 2D low-level examples (`markers`,
 //! `triangles`): it drives the scene-graph API directly (`Scene3dGeometry` +
-//! `append_to` + `set_geometry`) rather than a high-level wrapper. Left-drag to
+//! `add_item`) rather than a high-level wrapper. Left-drag to
 //! orbit, right-drag to pan, wheel to zoom.
 //!
 //! Run with: `cargo run --example scene3d`
@@ -12,8 +12,7 @@
 use eframe::egui;
 use rsplot::egui::Color32;
 use rsplot::{
-    Colormap, Mesh3D, MeshColor, MeshDrawMode, PointMarker, Scatter3D, Scene3dGeometry,
-    SceneWidget, Vec3,
+    Colormap, Mesh3D, MeshColor, MeshDrawMode, PointMarker, Scatter3D, SceneWidget, Vec3,
 };
 
 struct Scene3dApp {
@@ -27,16 +26,13 @@ impl Scene3dApp {
             .as_ref()
             .expect("eframe must use the wgpu renderer");
 
-        // One geometry buffer collects every item; the widget appends the chrome
+        // The items live in the widget's scene tree; it appends the chrome
         // (box + axes) on top at upload time.
-        let mut geometry = Scene3dGeometry::new();
-        helix().append_to(&mut geometry);
-        saddle().append_to(&mut geometry);
-
         let mut scene = SceneWidget::new(rs, 0);
+        scene.add_item(helix());
+        scene.add_item(saddle());
         // Frame the camera to the box that encloses both items.
         scene.set_bounds(rs, (Vec3::new(-1.2, -1.2, -1.2), Vec3::new(1.2, 1.2, 1.2)));
-        scene.set_geometry(rs, geometry);
         Self { scene }
     }
 }

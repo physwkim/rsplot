@@ -153,3 +153,27 @@ fn dragging_the_delta_changes_the_log_decades() {
          above the 2.0 default, got {delta}"
     );
 }
+
+#[test]
+fn data_and_displayed_data_follow_the_mode() {
+    use rsplot::ComplexDisplayedData;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = ComplexImageView::new(&rs, 0);
+    v.set_data(2, 1, &[(3.0, 4.0), (0.0, 2.0)]).unwrap();
+    assert_eq!(v.data(), ((2, 1), &[(3.0, 4.0), (0.0, 2.0)][..]));
+    assert_eq!(
+        v.displayed_data(),
+        ComplexDisplayedData::Scalar(vec![5.0, 2.0])
+    );
+    v.set_mode(ComplexMode::Imaginary);
+    assert_eq!(
+        v.displayed_data(),
+        ComplexDisplayedData::Scalar(vec![4.0, 2.0])
+    );
+    v.set_mode(ComplexMode::AmplitudePhase);
+    let ComplexDisplayedData::Rgba(rgba) = v.displayed_data() else {
+        panic!("amplitude_phase displays an RGBA image");
+    };
+    assert_eq!(rgba.len(), 2);
+}

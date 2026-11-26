@@ -14,27 +14,24 @@
 
 use eframe::egui;
 use rsplot::egui::Color32;
-use rsplot::egui_wgpu::RenderState;
-use rsplot::{ComplexField3D, ComplexMode, Scene3dGeometry, SceneWidget, mean_plus_std};
+use rsplot::{ComplexField3D, ComplexMode, ItemId, SceneWidget, mean_plus_std};
 
 const N: usize = 40;
 const ISO_COLOR: Color32 = Color32::from_rgb(255, 0, 255);
 
 /// The scalar projection modes meaningful for an iso-surface (the two HSV
 /// amplitude-phase composites are 2D-image modes with no 3D scalar).
-const MODES: [(ComplexMode, &str); 6] = [
+const MODES: [(ComplexMode, &str); 5] = [
     (ComplexMode::Absolute, "Absolute |z|"),
     (ComplexMode::Phase, "Phase ∠z"),
     (ComplexMode::Real, "Real"),
     (ComplexMode::Imaginary, "Imaginary"),
     (ComplexMode::SquareAmplitude, "Square amplitude |z|²"),
-    (ComplexMode::Log10Amplitude, "log₁₀|z|"),
 ];
 
 struct ComplexApp {
-    field: ComplexField3D,
+    field: ItemId,
     scene: SceneWidget,
-    rs: RenderState,
     mode: ComplexMode,
 }
 
@@ -52,11 +49,11 @@ impl ComplexApp {
         if let Some(bounds) = field.bounds() {
             scene.set_bounds(rs, bounds);
         }
+        let field = scene.add_item(field);
 
         let mut app = Self {
             field,
             scene,
-            rs: rs.clone(),
             mode: ComplexMode::Absolute,
         };
         app.apply_mode(ComplexMode::Absolute);
@@ -67,13 +64,15 @@ impl ComplexApp {
     /// iso-surfaces on `setComplexMode`), and re-upload.
     fn apply_mode(&mut self, mode: ComplexMode) {
         self.mode = mode;
-        self.field.set_complex_mode(mode);
-        self.field
+        let field = self
+            .scene
+            .tree_mut()
+            .item_mut::<ComplexField3D>(self.field)
+            .expect("the field node lives as long as the app");
+        field.set_complex_mode(mode);
+        field
             .field_mut()
             .add_auto_isosurface(mean_plus_std, ISO_COLOR);
-        let mut geometry = Scene3dGeometry::new();
-        self.field.append_to(&mut geometry);
-        self.scene.set_geometry(&self.rs, geometry);
     }
 }
 

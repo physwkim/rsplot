@@ -2,7 +2,9 @@ use egui::Color32;
 use egui_wgpu::RenderState;
 
 use crate::core::backend::ItemHandle;
-use crate::core::background::{Background, BackgroundConfig};
+use crate::core::background::{
+    Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
+};
 use crate::core::fitting::{
     Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction, FitResult,
     GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
@@ -229,6 +231,56 @@ fn background_label(background: Background) -> &'static str {
         .find(|(bg, _)| *bg == background)
         .map(|(_, label)| *label)
         .unwrap_or_else(|| background.name())
+}
+
+/// Adopt the strip/snip configuration dialog's output (silx `FitWidget` takes
+/// the `BackgroundDialog` output for its Strip / Snip theory and the shared
+/// `fitconfig` keys): the filter settings go into `config`, the algorithm picks
+/// the returned theory.
+fn adopt_background_params(p: BackgroundParams, config: &mut BackgroundConfig) -> Background {
+    config.strip_width = p.strip_width;
+    config.strip_iterations = p.strip_iterations;
+    config.strip_threshold_factor = p.strip_threshold;
+    config.snip_width = p.snip_width;
+    config.smoothing = p.smoothing;
+    config.smoothing_width = p.smoothing_width;
+    config.anchors = p.anchors_enabled.then(|| {
+        p.anchors
+            .iter()
+            .filter(|&&a| a != 0)
+            .map(|&a| f64::from(a))
+            .collect()
+    });
+    match p.algorithm {
+        BackgroundAlgorithm::Strip => Background::Strip,
+        BackgroundAlgorithm::Snip => Background::Snip,
+    }
+}
+
+/// The dialog parameters that reproduce `background` under `config`.
+fn params_for_background(background: Background, config: &BackgroundConfig) -> BackgroundParams {
+    let mut anchors = [0u32; 4];
+    for (slot, a) in anchors
+        .iter_mut()
+        .zip(config.anchors.iter().flatten().copied())
+    {
+        *slot = a.round().max(0.0) as u32;
+    }
+    BackgroundParams {
+        algorithm: if background == Background::Snip {
+            BackgroundAlgorithm::Snip
+        } else {
+            BackgroundAlgorithm::Strip
+        },
+        strip_width: config.strip_width,
+        strip_iterations: config.strip_iterations,
+        strip_threshold: config.strip_threshold_factor,
+        snip_width: config.snip_width,
+        smoothing: config.smoothing,
+        smoothing_width: config.smoothing_width,
+        anchors_enabled: config.anchors.is_some(),
+        anchors,
+    }
 }
 
 /// A constraint "code" the user picks in the parameter table, without its
@@ -592,6 +644,8 @@ pub struct FitWidget {
     /// Background theory subtracted before an iterative peak fit (silx
     /// `FitWidget` background combo). `None` fits the raw data unchanged.
     background: Background,
+    /// Strip/Snip parameter dialog opened by the Background "Configure" button.
+    background_dialog: crate::widget::background_widget::BackgroundDialog,
     /// Per-parameter constraints for the current single-peak model (silx
     /// `FitWidget` parameter table). Resynced (cleared to all-`Free`) whenever
     /// the selected model's parameter count changes; empty until first synced.
@@ -643,6 +697,7 @@ impl FitWidget {
             iterative_result: None,
             fit_range: None,
             background: Background::None,
+            background_dialog: Default::default(),
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
             initial_params: None,
@@ -1144,6 +1199,32 @@ impl FitWidget {
         }
     }
 
+    /// Open the strip/snip parameter dialog on the current background theory
+    /// and the fit data (silx `FitWidget` Configure button).
+    pub fn open_background_dialog(&mut self) {
+        let dialog = &mut self.background_dialog;
+        let widget = dialog.widget_mut();
+        widget.set_parameters(params_for_background(
+            self.background,
+            &self.background_config,
+        ));
+        widget.set_data(self.x_data.clone(), self.y_data.clone(), None);
+        dialog.open();
+    }
+
+    /// Whether the strip/snip parameter dialog is open.
+    pub fn background_dialog_is_open(&self) -> bool {
+        self.background_dialog.is_open()
+    }
+
+    /// Draw the dialog and adopt its parameters when accepted.
+    fn show_background_dialog(&mut self, ctx: &egui::Context) {
+        use crate::widget::background_widget::BackgroundDialogResult;
+        if let Some(BackgroundDialogResult::Accepted(p)) = self.background_dialog.show(ctx) {
+            self.background = adopt_background_params(p, &mut self.background_config);
+        }
+    }
+
     /// Show the fit widget using the given egui context.
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.open {
@@ -1233,6 +1314,14 @@ impl FitWidget {
                                 ui.selectable_value(&mut self.background, bg, label);
                             }
                         });
+                    let configurable =
+                        matches!(self.background, Background::Strip | Background::Snip);
+                    if ui
+                        .add_enabled(configurable, egui::Button::new("Configure…"))
+                        .clicked()
+                    {
+                        self.open_background_dialog();
+                    }
                 });
 
                 // silx `bgtheories.CONFIG` (`FitConfig` background group).
@@ -1420,6 +1509,7 @@ impl FitWidget {
                 self.plot.show(ui);
             });
         self.win.apply_signals(&signals, &mut self.open);
+        self.show_background_dialog(ctx);
     }
 }
 
@@ -1661,6 +1751,52 @@ mod tests {
         );
         // The first entry is the no-background default.
         assert_eq!(BACKGROUND_CHOICES[0].0, Background::None);
+    }
+
+    #[test]
+    fn background_dialog_params_map_to_the_strip_and_snip_theories() {
+        let mut config = BackgroundConfig::default();
+        let strip = BackgroundParams {
+            algorithm: BackgroundAlgorithm::Strip,
+            strip_width: 4,
+            strip_iterations: 7,
+            strip_threshold: 1.0,
+            smoothing: true,
+            smoothing_width: 5,
+            anchors_enabled: true,
+            anchors: [3, 0, 8, 0],
+            ..Default::default()
+        };
+        assert_eq!(
+            adopt_background_params(strip, &mut config),
+            Background::Strip
+        );
+        assert_eq!(
+            (
+                config.strip_width,
+                config.strip_iterations,
+                config.smoothing_width
+            ),
+            (4, 7, 5)
+        );
+        assert!(config.smoothing);
+        assert_eq!(config.anchors, Some(vec![3.0, 8.0]));
+        let snip = BackgroundParams {
+            algorithm: BackgroundAlgorithm::Snip,
+            snip_width: 9,
+            ..Default::default()
+        };
+        assert_eq!(adopt_background_params(snip, &mut config), Background::Snip);
+        assert_eq!(config.snip_width, 9);
+        assert_eq!(config.anchors, None);
+        // The dialog opens on the current theory and configuration.
+        let seeded = params_for_background(Background::Snip, &config);
+        assert_eq!(seeded.algorithm, BackgroundAlgorithm::Snip);
+        assert_eq!(seeded.snip_width, 9);
+        config.strip_width = 4;
+        config.strip_iterations = 7;
+        let seeded = params_for_background(Background::Strip, &config);
+        assert_eq!((seeded.strip_width, seeded.strip_iterations), (4, 7));
     }
 
     #[test]

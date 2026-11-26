@@ -93,6 +93,14 @@ pub enum ComplexViewEvent {
     VisualizationModeChanged(ComplexMode),
 }
 
+/// The image a [`ComplexImageView`] displays (silx `getDisplayedData`): the
+/// mode's scalar map, or the RGBA composite of the two amplitude-phase modes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ComplexDisplayedData {
+    Scalar(Vec<f32>),
+    Rgba(Vec<[u8; 4]>),
+}
+
 /// `_phase2rgb`: the phase of each sample through `colormap` (silx
 /// `colormap.applyToData(numpy.angle(data))`, so an autoscale colormap fits the
 /// phases).
@@ -474,9 +482,20 @@ impl ComplexImageView {
     /// Recompute the displayed image for the current mode and update the plot
     /// in place (reusing the existing item handle so the zoom is preserved).
     fn rebuild_image(&mut self) {
+        match self.displayed_data() {
+            ComplexDisplayedData::Rgba(rgba) => self.set_rgba_image(&rgba),
+            ComplexDisplayedData::Scalar(scalar) => {
+                let colormap = self.scalar_colormap(&scalar);
+                self.set_scalar_image(&scalar, colormap);
+            }
+        }
+    }
+
+    /// The displayed data for the current mode (silx `getDisplayedData`).
+    pub fn displayed_data(&self) -> ComplexDisplayedData {
         if self.mode.is_rgba() {
             let cm = self.colormaps.get(self.mode);
-            let rgba = match self.mode {
+            ComplexDisplayedData::Rgba(match self.mode {
                 ComplexMode::Log10AmplitudePhase => complex_to_rgba_log(
                     cm,
                     &self.data,
@@ -485,17 +504,21 @@ impl ComplexImageView {
                     self.max_amplitude.map(f64::from),
                 ),
                 _ => complex_to_rgba_lin(cm, &self.data, 1.0, None),
-            };
-            self.set_rgba_image(&rgba);
+            })
         } else {
-            let scalar: Vec<f32> = self
-                .data
-                .iter()
-                .map(|&(re, im)| self.mode.to_scalar(re, im))
-                .collect();
-            let colormap = self.scalar_colormap(&scalar);
-            self.set_scalar_image(&scalar, colormap);
+            ComplexDisplayedData::Scalar(
+                self.data
+                    .iter()
+                    .map(|&(re, im)| self.mode.to_scalar(re, im))
+                    .collect(),
+            )
         }
+    }
+
+    /// The complex data as `((width, height), row-major (re, im))` (silx
+    /// `getData`).
+    pub fn data(&self) -> ((u32, u32), &[(f32, f32)]) {
+        ((self.width, self.height), &self.data)
     }
 
     /// The colormap for the current scalar mode against `scalar` — delegates to

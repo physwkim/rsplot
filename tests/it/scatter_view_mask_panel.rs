@@ -1,0 +1,112 @@
+//! ScatterView drives the scatter mask panel (silx ScatterView mask dock): the
+//! pencil marks points under the cursor, and the mask scatter is drawn 2.0
+//! larger than the data scatter (ScatterMaskToolsWidget._updatePlotMask).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Colormap, ScatterView, YAxis};
+
+fn harness() -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = ScatterView::new(&rs, 0);
+    v.set_data(
+        &[0.0, 5.0, 10.0],
+        &[0.0, 5.0, 10.0],
+        &[0.0, 0.5, 1.0],
+        Colormap::viridis(0.0, 1.0),
+    )
+    .unwrap();
+    let app = Rc::new(RefCell::new(v));
+    let app_ui = app.clone();
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 500.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            let mut v = app_ui.borrow_mut();
+            let response = v.show(ui);
+            v.show_mask_panel(ui, &response);
+        });
+    h.step();
+    h.step();
+    (app, h)
+}
+
+fn mask_overlay_size(v: &ScatterView) -> Option<f32> {
+    v.get_all_curves()
+        .into_iter()
+        .find(|&h| v.item_legend(h) == Some("scatter mask"))
+        .and_then(|h| v.curve_data(h))
+        .map(|d| d.marker_size)
+}
+
+#[test]
+fn the_mask_scatter_is_two_larger_than_the_data_scatter() {
+    let (app, mut h) = harness();
+    app.borrow_mut()
+        .set_selection_mask(&[1, 0, 0])
+        .expect("mask length matches");
+    h.step();
+    h.step();
+    assert_eq!(mask_overlay_size(&app.borrow()), Some(8.0));
+}
+
+#[test]
+fn the_mask_scatter_is_drawn_one_above_the_data_scatter() {
+    let (app, mut h) = harness();
+    app.borrow_mut()
+        .set_selection_mask(&[1, 0, 0])
+        .expect("mask length matches");
+    h.step();
+    h.step();
+    let v = app.borrow();
+    let curves = v.get_all_curves();
+    let z_of = |legend: &str| {
+        curves
+            .iter()
+            .copied()
+            .find(|&c| v.item_legend(c) == Some(legend))
+            .map(|c| v.item_z_value(c))
+    };
+    let mask = z_of("scatter mask").expect("mask scatter");
+    let data = curves
+        .iter()
+        .copied()
+        .filter(|&c| v.item_legend(c) != Some("scatter mask"))
+        .map(|c| v.item_z_value(c))
+        .fold(f32::MIN, f32::max);
+    assert_eq!(mask, data + 1.0);
+}
+
+#[test]
+fn the_pencil_masks_the_points_it_is_dragged_over() {
+    let (app, mut h) = harness();
+    h.get_by_label("Pencil").click();
+    h.step();
+    h.step();
+    let p0 = app
+        .borrow()
+        .data_to_pixel(4.0, 4.0, YAxis::Left)
+        .expect("transform cached");
+    let p1 = app.borrow().data_to_pixel(6.0, 6.0, YAxis::Left).unwrap();
+    h.drag_at(p0);
+    h.step();
+    for t in [0.25f32, 0.5, 0.75, 1.0] {
+        h.hover_at(p0 + (p1 - p0) * t);
+        h.step();
+    }
+    h.drop_at(p1);
+    h.step();
+    h.step();
+    let mask = app.borrow().selection_mask().to_vec();
+    assert_eq!(mask[1], 1, "the middle point lies on the stroke: {mask:?}");
+    assert_eq!(mask[0], 0);
+}

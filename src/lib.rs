@@ -26,9 +26,10 @@ pub use crate::core::backend::{
     ShapeSpec, TriangleSpec,
 };
 pub use crate::core::background::{
-    Background, BackgroundAlgorithm, BackgroundCurves, BackgroundParams, DEFAULT_SNIP_WIDTH,
-    DEFAULT_STRIP_ITERATIONS, DEFAULT_STRIP_THRESHOLD_FACTOR, DEFAULT_STRIP_WIDTH,
-    compute_backgrounds, poly_eval, polyfit, snip_background, strip_background,
+    Background, BackgroundAlgorithm, BackgroundConfig, BackgroundCurves, BackgroundParams,
+    DEFAULT_SNIP_WIDTH, DEFAULT_STRIP_ITERATIONS, DEFAULT_STRIP_THRESHOLD_FACTOR,
+    DEFAULT_STRIP_WIDTH, EstimationStrip, compute_backgrounds, poly_eval, polyfit, snip_background,
+    strip_background,
 };
 pub use crate::core::calibration::{
     ArrayCalibration, Calibration, CalibrationError, FunctionCalibration,
@@ -48,22 +49,24 @@ pub use crate::core::dtime_ticks::{
 };
 pub use crate::core::fitting::{
     BackgroundPeakFit, Constraint, DEFAULT_DELTACHI, DEFAULT_FIT_SENSITIVITY, DEFAULT_MAX_ITER,
-    FitConstraintFlags, FitError, FitFunction, FitResult, GaussianEstimateFit, IterativeFit,
-    IterativeFitResult, LOG2, LeastSqResult, LinearFit, PeakModel, atan_stepup_model,
-    estimate_atan_stepup, estimate_gaussian, estimate_gaussian_area, estimate_height_position_fwhm,
-    estimate_lorentzian, estimate_multi_gaussian, estimate_pseudo_voigt, estimate_slit,
-    estimate_stepdown, estimate_stepup, fit_in_range, fit_multi_gaussian, fit_multi_gaussian_full,
-    fit_peak_constrained, fit_peak_from, fit_peak_with_background, fwhm_to_sigma_factor,
-    gaussian_area_model, gaussian_model, invert_matrix, leastsq, leastsq_constrained,
-    lorentzian_model, multi_gaussian_model, pseudo_voigt_model, slit_model, stepdown_model,
-    stepup_model,
+    FitConstraintFlags, FitError, FitFunction, FitResult, GaussianEstimateFit, HypermetConfig,
+    HypermetTail, IterativeFit, IterativeFitResult, LOG2, LeastSqResult, LinearFit, PeakModel,
+    SolverOptions, atan_stepup_model, estimate_atan_stepup, estimate_gaussian,
+    estimate_gaussian_area, estimate_height_position_fwhm, estimate_height_position_fwhm_with,
+    estimate_hypermet, estimate_lorentzian, estimate_multi_gaussian, estimate_pseudo_voigt,
+    estimate_slit, estimate_stepdown, estimate_stepup, fit_in_range, fit_multi_gaussian,
+    fit_multi_gaussian_full, fit_peak_constrained, fit_peak_from, fit_peak_with_background,
+    fwhm_to_sigma_factor, gaussian_area_model, gaussian_model, invert_matrix, leastsq,
+    leastsq_constrained, lorentzian_model, multi_gaussian_model, pseudo_voigt_model, slit_model,
+    stepdown_model, stepup_model,
 };
 pub use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
 pub use crate::core::marker::{
     DEFAULT_MARKER_SIZE, Marker, MarkerConstraint, MarkerKind, TextAnchor, apply_constraint,
 };
 pub use crate::core::peaks::{
-    DEFAULT_PEAK_SENSITIVITY, Peak, guess_fwhm, padded_peak_search, peak_search, peak_search_range,
+    DEFAULT_PEAK_SENSITIVITY, Peak, YScaling, guess_fwhm, guess_yscaling, padded_peak_search,
+    peak_search, peak_search_range,
 };
 pub use crate::core::plot::{
     AxisConstraints, DataMargins, DataRange, DirtyState, ExtraAxis, GraphCursor, GraphGrid, Plot,
@@ -89,7 +92,8 @@ pub use crate::core::scene3d::mat4::{
     mat4_translate,
 };
 pub use crate::core::scene3d::pick::{
-    TriangleHit, picking_segment, segment_triangles_intersection,
+    TriangleHit, clip_segment_to_bounds, picking_segment, picking_segment_in,
+    segment_triangles_intersection,
 };
 pub use crate::core::scene3d::plane::{
     Plane, angle_between_vectors, box_plane_intersect, segment_plane_intersect,
@@ -122,16 +126,20 @@ pub use crate::render::save::{
     rgba_to_rgb, save_graph, save_graph_with_format,
 };
 pub use crate::render::scene3d_items::{
-    Box3D, ColormapMesh3D, ComplexField3D, ComplexIsosurface, CutPlane, Cylinder3D,
+    Box3D, ClipPlane, ColormapMesh3D, ComplexField3D, ComplexIsosurface, CutPlane, Cylinder3D,
     DEFAULT_CUT_PLANE_RESOLUTION, DEFAULT_ISOSURFACE_COLOR, DEFAULT_SCATTER2D_LINE_WIDTH,
-    DEFAULT_SCATTER3D_SIZE, HeightMapData, HeightMapRGBA, Hexagon3D, ImageData3D, ImageRgba3D,
-    Isosurface, Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D, Scatter2DVisualization,
-    Scatter3D, mean_plus_std,
+    DEFAULT_SCATTER3D_SIZE, GeometryItem, HeightMapData, HeightMapRGBA, Hexagon3D, ImageData3D,
+    ImageRgba3D, Isosurface, Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D,
+    Scatter2DVisualization, Scatter3D, SelectedRegion, mean_plus_std,
+};
+pub use crate::render::scene3d_tree::{
+    HighlightMode, ItemId, SceneItem, SceneSelection, SceneTree, TreeHit,
 };
 pub use crate::widget::actions;
 pub use crate::widget::actions::io::{
-    CurveFormat, ImageTextFormat, SaveTarget, curve_to_csv, encode_curve, encode_image_npy,
-    encode_image_text,
+    CurveFormat, ImageTextFormat, NxArray, NxAxis, NxData, NxErrors, SaveTarget, curve_to_csv,
+    encode_curve, encode_image_edf, encode_image_npy, encode_image_png, encode_image_text,
+    encode_image_tiff, save_nxdata,
 };
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{
@@ -142,7 +150,9 @@ pub use crate::widget::background_widget::{
 };
 pub use crate::widget::colorbar::{ColorBarOrientation, ColorBarWidget, TickDisplay};
 pub use crate::widget::colormap_dialog::ColormapDialog;
-pub use crate::widget::complex_image_view::{ComplexImageView, ComplexMode, ComplexViewEvent};
+pub use crate::widget::complex_image_view::{
+    ComplexDisplayedData, ComplexImageView, ComplexMode, ComplexViewEvent,
+};
 pub use crate::widget::curve_legends_widget::{
     CurveLegendEntry, CurveLegendsWidget, legend_icon_shapes,
 };
@@ -153,17 +163,18 @@ pub use crate::widget::fit_widget::{
     FitModelChoice, FitWidget, PeakSearchConfig, format_param_value_error, format_reduced_chisq,
 };
 pub use crate::widget::high_level::{
-    CompareAlignment, CompareImages, CompareMode, CurveStats, CurveStyle, HistogramAlign,
-    ImageGeometry, ImageHistogramAxis, ImageProfileHistogram, ImageStats, ImageView, ItemStats,
-    LegendAction, LegendResponse, Plot1D, Plot2D, PlotDataError, PlotEvent, PlotItemKind,
-    PlotWidget, PlotWindow, PlotWithToolbarResponse, ProfileMethod, ProfileMode, ScatterPick,
-    ScatterView, ScatterVisualization, StackPerspective, StackProfile, StackProfileDimension,
-    StackView, ToolbarResponse, ValueStats, aligned_profile_values, compare_pixel_at,
-    default_dimension_label, dimension_axis_labels, histogram_edges, histogram_step_values,
-    horizontal_profile_values, line_profile_band, line_profile_values, pick_histogram,
-    rect_profile_values, revert_compute_edges, scatter_pick_pixels, scatter_position_info,
-    stack_aligned_profile, stack_frame, stack_frame_count, stack_line_profile,
-    vertical_profile_values,
+    ActiveCurveSelectionMode, CompareAlignment, CompareImages, CompareImagesEvent, CompareMode,
+    CurveStats, CurveStyle, HistogramAlign, ImageGeometry, ImageHistogramAxis,
+    ImageProfileHistogram, ImageStats, ImageView, ItemStats, LegendAction, LegendResponse, Plot1D,
+    Plot2D, PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow,
+    PlotWithToolbarResponse, ProfileMethod, ProfileMode, ProfileWindowBehavior, ScatterData,
+    ScatterPick, ScatterView, ScatterVisualization, StackPerspective, StackProfile,
+    StackProfileDimension, StackView, StackViewEvent, ToolbarResponse, ValueStats,
+    aligned_profile_values, compare_pixel_at, default_dimension_label, dimension_axis_labels,
+    histogram_edges, histogram_step_values, horizontal_profile_values, line_profile_band,
+    line_profile_values, pick_histogram, rect_profile_values, revert_compute_edges,
+    scatter_pick_pixels, scatter_position_info, stack_aligned_profile, stack_frame,
+    stack_frame_count, stack_line_profile, vertical_profile_values,
 };
 pub use crate::widget::histogram_colorbar::{
     Handle as HistogramColorBarHandle, HistogramColorBar, HistogramColorBarResponse,
@@ -200,23 +211,32 @@ pub use crate::widget::profile_window::{ProfileLabels, ProfileWindow};
 pub use crate::widget::radar_view::{
     DataRect, RadarMapping, RadarResponse, RadarView, clamp_viewport, point_in_rect,
 };
-pub use crate::widget::roi_manager::RoiManagerWidget;
+pub use crate::widget::roi_manager::{
+    CreateRoiModeAction, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
+};
 pub use crate::widget::roi_stats::{
     CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_stats, image_roi_stats, roi_x_span,
 };
 pub use crate::widget::roi_stats_widget::{RoiStatsRow, RoiStatsWidget};
 pub use crate::widget::scalar_field_properties::ScalarFieldProperties;
-pub use crate::widget::scalar_field_view::{FieldPick, FieldPickItem, ScalarFieldView};
+pub use crate::widget::scalar_field_view::{
+    CutPlaneImage, FieldPick, FieldPickItem, ScalarFieldView,
+};
 pub use crate::widget::scatter_mask::{
     ScatterMaskFormat, ScatterMaskWidget, ScatterPoints, decode_scatter_mask, mask_symbol_size,
     point_in_polygon,
 };
-pub use crate::widget::scene_position_info::ScenePositionInfo;
-pub use crate::widget::scene_widget::{
-    FogMode, PICK_LINE_TOLERANCE_PX, PICK_POINT_TOLERANCE_PX, SceneInteractiveMode, ScenePick,
-    ScenePickKind, SceneWidget, viewpoint_menu,
+pub use crate::widget::scene_param_tree::{
+    GroupPropertiesState, MAX_LINE_WIDTH, MAX_MARKER_SIZE, scene_group_properties, scene_param_tree,
 };
-pub use crate::widget::scene_window::SceneWindow;
+pub use crate::widget::scene_position_info::ScenePositionInfo;
+pub use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
+pub use crate::widget::scene_widget::{
+    FogMode, ItemPick, PICK_LINE_TOLERANCE_PX, PICK_POINT_MIN_PX, PlanePanDrag,
+    SceneInteractiveMode, ScenePick, ScenePickKind, SceneProjection, SceneWidget,
+    interactive_mode_buttons, viewpoint_menu,
+};
+pub use crate::widget::scene_window::{SceneWindow, SnapshotFormat};
 pub use crate::widget::stack_profile_window::StackProfileWindow;
 pub use crate::widget::stats_widget::{
     CustomStat, StatsInput, StatsWidget, UpdateMode, format_significant, format_stat,

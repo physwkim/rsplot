@@ -106,3 +106,99 @@ fn roi_manager_table_renders_rows_and_click_makes_current() {
         "clicking a row's geometry selector must make that ROI current"
     );
 }
+
+#[test]
+fn roi_manager_offers_the_silx_creation_actions_not_seed_buttons() {
+    use rsplot::widget::roi_manager::CREATE_ROI_KINDS;
+    use rsplot::{CreateRoiModeAction, PlotInteractionMode, RoiDrawKind};
+
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let app = Rc::new(RefCell::new(PlotWidget::new(&rs, 0)));
+    let app_ui = app.clone();
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W, H))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show_roi_manager(ui);
+        });
+    harness.step();
+
+    for old in ["+ Rect", "+ HRange", "+ VRange", "+ Point", "+ Line"] {
+        assert!(harness.query_by_label(old).is_none(), "{old} seed button");
+    }
+    // One action per silx ROI class, in ROI_CLASSES order.
+    for kind in CREATE_ROI_KINDS {
+        let tip = CreateRoiModeAction::new(kind).tooltip();
+        assert!(harness.query_by_label(&tip).is_some(), "missing {tip}");
+    }
+    harness
+        .get_by_label(&CreateRoiModeAction::new(RoiDrawKind::Rect).tooltip())
+        .click();
+    harness.run();
+    assert_eq!(
+        app.borrow().interaction_mode(),
+        PlotInteractionMode::RoiCreate(RoiDrawKind::Rect)
+    );
+}
+
+#[test]
+fn a_single_shot_creation_action_stops_after_the_roi_is_drawn() {
+    use rsplot::{PlotInteractionMode, RoiDrawKind, YAxis};
+
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    plot.add_curve(&x, &x, egui::Color32::WHITE);
+    plot.set_limits(0.0, 10.0, 0.0, 10.0, None);
+    plot.set_roi_single_shot(true);
+    plot.set_interaction_mode(PlotInteractionMode::RoiCreate(RoiDrawKind::Rect));
+    let app = Rc::new(RefCell::new(plot));
+    let app_ui = app.clone();
+    let renderer = WgpuTestRenderer::from_render_state(rs);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(500.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            let mut plot = app_ui.borrow_mut();
+            plot.show_roi_manager(ui);
+            plot.show(ui);
+        });
+    harness.step();
+    harness.step();
+
+    let px = |x: f64, y: f64| {
+        app.borrow()
+            .data_to_pixel(x, y, YAxis::Left)
+            .expect("transform cached after a frame")
+    };
+    let (p0, p1) = (px(2.0, 2.0), px(6.0, 6.0));
+    harness.drag_at(p0);
+    harness.step();
+    for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        harness.hover_at(p0 + (p1 - p0) * t);
+        harness.step();
+    }
+    harness.drop_at(p1);
+    harness.step();
+    harness.step();
+    harness.step();
+
+    assert_eq!(app.borrow().rois().len(), 1, "the rectangle was drawn");
+    assert_eq!(
+        app.borrow().interaction_mode(),
+        PlotInteractionMode::Zoom,
+        "a single-shot action must stop once its ROI is finalized"
+    );
+}
+
+#[test]
+fn the_roi_mode_widgets_are_exported_from_the_crate_root() {
+    let _ = rsplot::RoiModeSelector::is_visible;
+    let _ = rsplot::RoiModeSelectorAction::ui;
+    let _ = rsplot::CreateRoiModeAction::new;
+}

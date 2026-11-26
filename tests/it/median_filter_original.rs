@@ -10,7 +10,7 @@
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::actions::analysis::median_filter_2d;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{AutoscaleMode, Colormap, ImageSpec, ItemHandle, PlotWidget};
+use rsplot::{Colormap, ImageSpec, ItemHandle, PlotWidget};
 
 const W: usize = 5;
 const H: usize = 5;
@@ -78,7 +78,7 @@ fn colormap_only_reupload_keeps_the_capture() {
     let (mut plot, _handle) = plot_with_image(&original);
 
     assert!(plot.apply_median_filter(3, false));
-    plot.autoscale_active_image(AutoscaleMode::MinMax)
+    plot.autoscale_active_image()
         .expect("autoscale re-uploads with the same pixels");
     assert!(plot.apply_median_filter(5, false));
     assert_eq!(

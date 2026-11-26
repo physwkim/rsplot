@@ -3,6 +3,7 @@
 use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use crate::core::items::{LineStyle, Symbol};
+use crate::widget::legend_symbol::legend_symbol_shapes;
 
 /// One curve as the legends row shows it (silx `_LegendWidget`).
 #[derive(Clone, Debug)]
@@ -40,45 +41,9 @@ pub fn legend_icon_shapes(entry: &CurveLegendEntry, rect: Rect) -> Vec<Shape> {
         }
     }
     if let Some(symbol) = entry.symbol {
-        shapes.extend(symbol_shapes(symbol, c, 4.0, color));
+        shapes.extend(legend_symbol_shapes(symbol, c, 4.0, color));
     }
     shapes
-}
-
-fn symbol_shapes(symbol: Symbol, c: Pos2, half: f32, color: Color32) -> Vec<Shape> {
-    let stroke = Stroke::new(1.5, color);
-    let seg = |a: Pos2, b: Pos2| Shape::line_segment([a, b], stroke);
-    let poly = |pts: Vec<Pos2>| Shape::convex_polygon(pts, color, Stroke::NONE);
-    match symbol {
-        Symbol::Square | Symbol::Pixel => vec![Shape::rect_filled(
-            Rect::from_center_size(c, vec2(half * 2.0, half * 2.0)),
-            0.0,
-            color,
-        )],
-        Symbol::Diamond => vec![poly(vec![
-            pos2(c.x, c.y - half),
-            pos2(c.x + half, c.y),
-            pos2(c.x, c.y + half),
-            pos2(c.x - half, c.y),
-        ])],
-        Symbol::Triangle => vec![poly(vec![
-            pos2(c.x, c.y - half),
-            pos2(c.x + half, c.y + half),
-            pos2(c.x - half, c.y + half),
-        ])],
-        Symbol::Cross => vec![
-            seg(pos2(c.x - half, c.y - half), pos2(c.x + half, c.y + half)),
-            seg(pos2(c.x - half, c.y + half), pos2(c.x + half, c.y - half)),
-        ],
-        Symbol::Plus => vec![
-            seg(pos2(c.x, c.y - half), pos2(c.x, c.y + half)),
-            seg(pos2(c.x - half, c.y), pos2(c.x + half, c.y)),
-        ],
-        Symbol::VerticalLine => vec![seg(pos2(c.x, c.y - half), pos2(c.x, c.y + half))],
-        Symbol::HorizontalLine => vec![seg(pos2(c.x - half, c.y), pos2(c.x + half, c.y))],
-        // Circle, Point and the tick/caret glyphs: a dot.
-        _ => vec![Shape::circle_filled(c, half, color)],
-    }
 }
 
 /// Legends laid out in a wrapping row; remembers where each was drawn so
@@ -116,7 +81,9 @@ impl CurveLegendsWidget {
                             let (rect, _) =
                                 ui.allocate_exact_size(vec2(30.0, 16.0), egui::Sense::hover());
                             ui.painter().extend(legend_icon_shapes(e, rect));
-                            let label = ui.label(&e.legend);
+                            // Not selectable: a selectable label would take the click that
+                            // makes the curve active.
+                            let label = ui.add(egui::Label::new(&e.legend).selectable(false));
                             if e.highlighted {
                                 ui.painter().rect_stroke(
                                     label.rect.expand(1.0),
@@ -154,6 +121,20 @@ mod tests {
             visible: true,
             highlighted: false,
         }
+    }
+
+    #[test]
+    fn a_tick_symbol_is_drawn_as_a_stroke_in_the_icon() {
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(30.0, 16.0));
+        let tick = CurveLegendEntry {
+            line_style: LineStyle::None,
+            symbol: Some(Symbol::TickLeft),
+            ..entry("a")
+        };
+        assert!(matches!(
+            legend_icon_shapes(&tick, r)[..],
+            [Shape::LineSegment { .. }]
+        ));
     }
 
     #[test]
