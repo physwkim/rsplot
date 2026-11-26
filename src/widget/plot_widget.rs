@@ -1428,24 +1428,22 @@ fn feed_draw_state_yielding(
 
 /// Whether `mode` may grab an ROI edge/body on a primary drag (and show the
 /// matching resize cursor on hover). Every mode except
-/// [`PlotInteractionMode::Pan`], [`PlotInteractionMode::MaskDraw`], and
-/// [`PlotInteractionMode::RoiCreate`] does: Pan binds the primary drag to
-/// panning, MaskDraw reserves it for mask painting, and RoiCreate reserves it for
-/// drawing a new ROI, so none preempts its own gesture by grabbing an ROI
+/// [`PlotInteractionMode::MaskDraw`], [`PlotInteractionMode::RoiCreate`] and
+/// [`PlotInteractionMode::Draw`] does (silx `PanAndSelect` grabs a handle before
+/// it pans): MaskDraw reserves the primary drag for mask painting and RoiCreate
+/// for drawing a new ROI, so neither preempts its own gesture by grabbing an ROI
 /// edge/body. Pure, so the gating is unit-testable without a `Ui`.
 fn mode_grabs_roi_edge(mode: PlotInteractionMode) -> bool {
     !matches!(
         mode,
-        PlotInteractionMode::Pan
-            | PlotInteractionMode::MaskDraw
+        PlotInteractionMode::MaskDraw
             | PlotInteractionMode::RoiCreate(_)
             | PlotInteractionMode::Draw
     )
 }
 
 /// Whether a click in `mode` reaches the ROIs (silx `ItemsInteraction`, part of
-/// the zoom, pan and select interactions; the draw modes have none). Pan does
-/// not grab an ROI edge on a drag but still selects on a click.
+/// the zoom, pan and select interactions; the draw modes have none).
 fn mode_clicks_roi(mode: PlotInteractionMode) -> bool {
     !matches!(
         mode,
@@ -1635,43 +1633,6 @@ fn apply_interaction(
         }
     }
     let item_dragging = ui.data_mut(|d| d.get_temp::<ItemDrag>(item_id)).is_some();
-
-    // Pan: middle-drag always pans, in every interaction mode — silx's
-    // `ItemsInteraction` sets `dragButtons=(LEFT_BTN, MIDDLE_BTN)` and routes
-    // MIDDLE to `Pan.beginDrag` (`PlotInteraction.py:1190-1192,1365-1367`), and
-    // `ZoomAndSelect`/`PanAndSelect`/`DrawSelectMode` all inherit it. Pan mode
-    // also binds primary-drag to pan.
-    //
-    // Secondary-drag pans too. That is a recorded rsplot deviation — silx
-    // reserves the right button for click/context (`clickButtons=(LEFT_BTN,
-    // RIGHT_BTN)`) — kept because the ROI gating contract depends on it
-    // (`doc/parity-roadmap.md:1175`) and the context menu opens on release
-    // regardless (see the `context_menu` registration below).
-    //
-    // A marker drag pre-empts the primary-drag pan only; middle and secondary
-    // pans are unaffected, matching silx — only the item-drag branch competes
-    // with the primary pan.
-    let primary_pan = mode == PlotInteractionMode::Pan
-        && !marker_dragging
-        && !item_dragging
-        && gesture.dragged_by(Btn::Left);
-    if gesture.dragged_by(Btn::Middle) || gesture.dragged_by(Btn::Right) || primary_pan {
-        // Push the pre-pan view once, at the start of the pan gesture, so
-        // zoom-back can restore it (silx pushes on box-zoom; here the limits
-        // history also captures pan gestures — push on drag-start, not every
-        // frame).
-        if gesture.drag_started() {
-            plot.push_limits();
-        }
-        let delta = gesture.drag_delta;
-        if delta != egui::Vec2::ZERO {
-            // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND y2 in
-            // the same gesture (`PlotInteraction.py:260-335`).
-            let (next, next_y2) =
-                interaction::pan_view((base, plot.y2), area, delta, plot.x_scale, plot.y_scale);
-            commit(plot, next, next_y2);
-        }
-    }
 
     // Zoom: wheel over the data area scales about the data point under the cursor.
     // Skipped in full when wheel zoom is disabled for this plot — no scroll read,
@@ -1869,6 +1830,46 @@ fn apply_interaction(
                     commit(plot, next, plot.y2);
                 }
             }
+        }
+    }
+
+    // Pan: middle-drag always pans, in every interaction mode — silx's
+    // `ItemsInteraction` sets `dragButtons=(LEFT_BTN, MIDDLE_BTN)` and routes
+    // MIDDLE to `Pan.beginDrag` (`PlotInteraction.py:1190-1192,1365-1367`), and
+    // `ZoomAndSelect`/`PanAndSelect`/`DrawSelectMode` all inherit it. Pan mode
+    // also binds primary-drag to pan.
+    //
+    // Secondary-drag pans too. That is a recorded rsplot deviation — silx
+    // reserves the right button for click/context (`clickButtons=(LEFT_BTN,
+    // RIGHT_BTN)`) — kept because the ROI gating contract depends on it
+    // (`doc/parity-roadmap.md:1175`) and the context menu opens on release
+    // regardless (see the `context_menu` registration below).
+    //
+    // A marker drag pre-empts the primary-drag pan only; middle and secondary
+    // pans are unaffected, matching silx — only the item-drag branch competes
+    // with the primary pan.
+    let roi_dragging =
+        roi_editing_started.is_some() || roi_changed.is_some() || roi_editing_finished.is_some();
+    let primary_pan = mode == PlotInteractionMode::Pan
+        && !marker_dragging
+        && !item_dragging
+        && !roi_dragging
+        && gesture.dragged_by(Btn::Left);
+    if gesture.dragged_by(Btn::Middle) || gesture.dragged_by(Btn::Right) || primary_pan {
+        // Push the pre-pan view once, at the start of the pan gesture, so
+        // zoom-back can restore it (silx pushes on box-zoom; here the limits
+        // history also captures pan gestures — push on drag-start, not every
+        // frame).
+        if gesture.drag_started() {
+            plot.push_limits();
+        }
+        let delta = gesture.drag_delta;
+        if delta != egui::Vec2::ZERO {
+            // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND y2 in
+            // the same gesture (`PlotInteraction.py:260-335`).
+            let (next, next_y2) =
+                interaction::pan_view((base, plot.y2), area, delta, plot.x_scale, plot.y_scale);
+            commit(plot, next, next_y2);
         }
     }
 
@@ -3636,7 +3637,7 @@ mod tests {
         );
         assert_eq!(
             primary_drag_gestures(PlotInteractionMode::Pan),
-            (true, false, false),
+            (true, false, true),
         );
         assert_eq!(
             primary_drag_gestures(PlotInteractionMode::Zoom),
@@ -3648,9 +3649,9 @@ mod tests {
         );
 
         // The ROI-edge-grab gate (also used for the hover resize cursor) skips
-        // Pan and MaskDraw, and only those.
+        // the modes that reserve the primary drag: MaskDraw, RoiCreate, Draw.
         assert!(!mode_grabs_roi_edge(PlotInteractionMode::MaskDraw));
-        assert!(!mode_grabs_roi_edge(PlotInteractionMode::Pan));
+        assert!(mode_grabs_roi_edge(PlotInteractionMode::Pan));
         assert!(mode_grabs_roi_edge(PlotInteractionMode::Zoom));
         assert!(mode_grabs_roi_edge(PlotInteractionMode::Select));
     }
@@ -4473,6 +4474,66 @@ mod tests {
             r3.marker_moved, None,
             "the release frame carries no markerMoving"
         );
+    }
+
+    #[test]
+    fn pan_mode_grabs_a_roi_edge_and_pans_elsewhere() {
+        // silx PanAndSelect: a drag that starts on an ROI handle edits the ROI
+        // (ItemsInteraction.beginDrag), any other drag pans.
+        let mode = PlotInteractionMode::Pan;
+        let screen = egui::vec2(200.0, 200.0);
+        let setup = || {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.add_roi(ManagedRoi::new(crate::core::roi::Roi::Rect {
+                x: (2.0, 8.0),
+                y: (2.0, 8.0),
+            }));
+            let _ = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+            let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+            (ctx, plot, resp.transform)
+        };
+        let drag = |ctx: &egui::Context, plot: &mut Plot, from: Pos2| {
+            let _ = run_mode_frame(ctx, plot, mode, press_at(screen, from));
+            let _ = run_mode_frame(
+                ctx,
+                plot,
+                mode,
+                move_to(screen, from + egui::vec2(6.0, 0.0)),
+            );
+            let _ = run_mode_frame(
+                ctx,
+                plot,
+                mode,
+                move_to(screen, from + egui::vec2(12.0, 0.0)),
+            );
+            run_mode_frame(
+                ctx,
+                plot,
+                mode,
+                release_at(screen, from + egui::vec2(12.0, 0.0)),
+            )
+            .0
+        };
+
+        let (ctx, mut plot, t) = setup();
+        let limits = plot.limits;
+        let on_edge = t.data_to_pixel(2.0, 5.0);
+        let _ = drag(&ctx, &mut plot, on_edge);
+        assert_eq!(plot.limits, limits, "an edge grab must not pan");
+        match &plot.rois[0].roi {
+            crate::core::roi::Roi::Rect { x, .. } => {
+                assert_ne!(x.0, 2.0, "the grabbed left edge moved")
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let (ctx, mut plot, t) = setup();
+        let limits = plot.limits;
+        let outside = t.data_to_pixel(9.5, 9.5);
+        let _ = drag(&ctx, &mut plot, outside);
+        assert_ne!(plot.limits, limits, "a drag off the ROI still pans");
     }
 
     #[test]
