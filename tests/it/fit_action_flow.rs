@@ -167,31 +167,68 @@ fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
 }
 
 #[test]
-fn constraint_switches_fill_the_parameter_table_like_silx_estimate_pvoigt() {
-    use rsplot::Constraint::{Free, Positive, Quoted};
+fn estimate_constraints_follow_the_switches_automatically_like_silx() {
+    use rsplot::Constraint::{Free, Positive};
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
-    let mut fit = FitWidget::new(&rs, 1);
-    fit.set_data(&[0.0, 5.0, 10.0], &[1.0, 3.0, 1.0]);
-    fit.set_selected_choice(rsplot::FitModelChoice::IterativePseudoVoigt);
-    fit.set_constraint_flags(rsplot::FitConstraintFlags {
-        quoted_eta: true,
-        quoted_position: true,
-        ..Default::default()
-    });
-    fit.apply_constraint_flags_to_parameters();
-    // silx estimate_pvoigt cons (ref17.py): Height, Center, FWHM, Eta, Background.
-    assert_eq!(
-        fit.parameter_constraints(),
+    // silx ref18.py: "Pseudo-Voigt Line" + Constant, heavy-tailed peak.
+    let xs: Vec<f64> = (0..201).map(|i| i as f64 * 0.05).collect();
+    let ys: Vec<f64> = xs
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let noise = (((i * 7919) % 101) as f64 - 50.0) / 200.0;
+            2.0 + 12.0 / (1.0 + ((x - 5.0) / 0.4).powi(2)).powf(0.8) + noise
+        })
+        .collect();
+    let fit_with = |quoted_eta: bool, bg: Option<rsplot::Background>| {
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&xs, &ys);
+        fit.set_selected_choice(rsplot::FitModelChoice::IterativePseudoVoigt);
+        if let Some(bg) = bg {
+            fit.set_fit_background(bg);
+        }
+        fit.set_constraint_flags(rsplot::FitConstraintFlags {
+            quoted_eta,
+            ..Default::default()
+        });
+        fit.perform_fit_choice();
+        let table = fit.parameter_constraints().to_vec();
+        (
+            table,
+            fit.iterative_result().unwrap().fit.parameters.clone(),
+        )
+    };
+    let close = |p: &[f64], silx: [f64; 5]| {
+        for (g, w) in p.iter().zip(silx) {
+            assert!((g - w).abs() <= 5e-3 * w.abs(), "{p:?} vs silx {silx:?}");
+        }
+    };
+    // No background: the table is filled with silx's Positive height / FWHM.
+    let (table, _) = fit_with(false, None);
+    assert_eq!(table, [Positive, Free, Positive, Free, Free]);
+    // Constant background, silx order: Constant, Height, Position, FWHM, Eta.
+    let (_, p) = fit_with(false, Some(rsplot::Background::Constant));
+    close(
+        &p,
         [
-            Positive,
-            Quoted {
-                min: 0.0,
-                max: 10.0
-            },
-            Positive,
-            Quoted { min: 0.0, max: 1.0 },
-            Free
-        ]
+            2.1363601301606305,
+            11.81477728223125,
+            4.9981437910549396,
+            0.9300005108618213,
+            1.163090053958098,
+        ],
+    );
+    // QuotedEtaFlag holds eta at its bound, as silx does.
+    let (_, p) = fit_with(true, Some(rsplot::Background::Constant));
+    close(
+        &p,
+        [
+            2.033420467381691,
+            11.60675671777634,
+            4.998569580814467,
+            0.980656247854708,
+            0.9999991392359244,
+        ],
     );
 }
 

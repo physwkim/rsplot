@@ -596,6 +596,9 @@ pub struct FitWidget {
     /// `FitWidget` parameter table). Resynced (cleared to all-`Free`) whenever
     /// the selected model's parameter count changes; empty until first synced.
     constraints: Vec<Constraint>,
+    /// What `constraints` was last filled for; any change refills it from the
+    /// switches, as silx's estimate step does.
+    constraints_source: Option<(FitModelChoice, FitConstraintFlags)>,
     /// Editable initial parameters for the current single-peak model (silx
     /// `FitWidget` parameter table value column). `None` until the first fit
     /// populates it; the next fit then starts from these (possibly edited)
@@ -640,6 +643,7 @@ impl FitWidget {
             fit_range: None,
             background: Background::None,
             constraints: Vec::new(),
+            constraints_source: None,
             initial_params: None,
             background_config: BackgroundConfig::default(),
             peak_search: PeakSearchConfig::default(),
@@ -721,15 +725,6 @@ impl FitWidget {
         &self.constraints
     }
 
-    /// Fill the per-parameter constraint table of the selected single-peak
-    /// model from the constraint switches, as silx's estimators return them
-    /// ([`PeakModel::estimate_constraints`]). Does nothing for other choices.
-    pub fn apply_constraint_flags_to_parameters(&mut self) {
-        if let Some(model) = self.selected_choice.peak_model() {
-            self.constraints = model.estimate_constraints(&self.fit_flags, &self.x_data);
-        }
-    }
-
     /// Replace the multi-gaussian constraint switches.
     pub fn set_constraint_flags(&mut self, flags: FitConstraintFlags) {
         self.fit_flags = flags;
@@ -804,9 +799,12 @@ impl FitWidget {
     /// `initial_params` (wrong length) is dropped (silx clears the parameter
     /// table on theory change). Returns `true` when every constraint is `Free`
     /// (the unconstrained default, so the fit can take the byte-identical path).
-    fn ensure_constraints_len(&mut self, n: usize) -> bool {
-        if self.constraints.len() != n {
-            self.constraints = vec![Constraint::Free; n];
+    fn ensure_constraints_len(&mut self, model: PeakModel) -> bool {
+        let n = model.param_names().len();
+        let source = (self.selected_choice, self.fit_flags);
+        if self.constraints.len() != n || self.constraints_source != Some(source) {
+            self.constraints = model.estimate_constraints(&self.fit_flags, &self.x_data);
+            self.constraints_source = Some(source);
         }
         if self.initial_params.as_ref().is_some_and(|p| p.len() != n) {
             self.initial_params = None;
@@ -863,6 +861,7 @@ impl FitWidget {
         self.fit_points = None;
         self.iterative_result = None;
         self.initial_params = None;
+        self.constraints_source = None;
         self.plot.reset_zoom_to_data();
     }
 
@@ -974,7 +973,7 @@ impl FitWidget {
                     // apply per-parameter constraints when set, else the original
                     // unconstrained estimate→fit path (byte-identical).
                     Background::None => {
-                        let all_free = self.ensure_constraints_len(peak_model.param_names().len());
+                        let all_free = self.ensure_constraints_len(peak_model);
                         let fitted = match (&self.initial_params, all_free) {
                             // Default: no edited start, no constraints.
                             (None, true) => {
@@ -1025,6 +1024,7 @@ impl FitWidget {
                         bg.with(&self.background_config),
                         &xs,
                         &ys,
+                        &self.fit_flags,
                         SolverOptions::weighted(sigma),
                     ) {
                         Some(bp) => {
@@ -1252,18 +1252,8 @@ impl FitWidget {
                 // Constraints column + cons1/cons2).
                 if let Some(peak_model) = self.selected_choice.peak_model() {
                     let names = peak_model.param_names();
-                    self.ensure_constraints_len(names.len());
+                    self.ensure_constraints_len(peak_model);
                     ui.collapsing("Parameters", |ui| {
-                        if ui
-                            .button("Constraints from switches")
-                            .on_hover_text(
-                                "Fill the table like silx's estimators: positive height/area \
-                                 and FWHM, centre within the data range, eta in [0, 1]",
-                            )
-                            .clicked()
-                        {
-                            self.apply_constraint_flags_to_parameters();
-                        }
                         egui::Grid::new("fit_params_input_grid")
                             .num_columns(3)
                             .show(ui, |ui| {

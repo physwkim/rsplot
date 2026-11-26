@@ -3238,6 +3238,8 @@ where
 /// [`Background::param_names`] followed by the model's remaining names.
 /// [`Background::None`] fits the model unchanged, constant included.
 ///
+/// `flags` choose the peak's estimate constraints ([`PeakModel::estimate_constraints`]).
+///
 /// Returns `None` on length mismatch, empty input, or when the fit fails.
 ///
 /// [`Background`]: crate::core::background::Background
@@ -3246,6 +3248,7 @@ pub fn fit_peak_with_background(
     background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
     y: &[f64],
+    flags: &FitConstraintFlags,
     opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit> {
     use crate::core::background::Background;
@@ -3257,11 +3260,14 @@ pub fn fit_peak_with_background(
     let residual: Vec<f64> = y.iter().zip(&seed_bg).map(|(&yi, &bi)| yi - bi).collect();
     let mut p0 = model.estimate(x, &residual)?;
     let mut names = model.param_names();
+    // The peak's estimate constraints (silx applies the `FitConfig` switches
+    // with a background theory too); the background parameters stay free.
+    let mut constraints = model.estimate_constraints(flags, x);
     if drop_constant {
         p0.pop();
         names.pop();
+        constraints.pop();
     }
-    let constraints = vec![Constraint::Free; p0.len()];
     fit_over_background(
         background,
         x,
@@ -5240,6 +5246,7 @@ mod tests {
             Background::None.with(&BackgroundConfig::default()),
             &xs,
             &ys,
+            &FitConstraintFlags::default(),
             SolverOptions::default(),
         )
         .unwrap();
@@ -5266,6 +5273,7 @@ mod tests {
             Background::Constant.with(&BackgroundConfig::default()),
             &xs,
             &ys,
+            &FitConstraintFlags::default(),
             SolverOptions::default(),
         )
         .unwrap();
@@ -5302,6 +5310,7 @@ mod tests {
             Background::Linear.with(&BackgroundConfig::default()),
             &xs,
             &ys,
+            &FitConstraintFlags::default(),
             SolverOptions::default(),
         )
         .unwrap();
@@ -5833,6 +5842,7 @@ mod tests {
             Background::Linear.with(&BackgroundConfig::default()),
             &xs,
             &ys,
+            &FitConstraintFlags::default(),
             SolverOptions::default(),
         )
         .unwrap();
@@ -5865,6 +5875,7 @@ mod tests {
                 Background::None.with(&BackgroundConfig::default()),
                 &xs,
                 &ys[..5],
+                &FitConstraintFlags::default(),
                 SolverOptions::default()
             )
             .is_none()
@@ -5876,6 +5887,7 @@ mod tests {
                 Background::None.with(&BackgroundConfig::default()),
                 &[],
                 &[],
+                &FitConstraintFlags::default(),
                 SolverOptions::default()
             )
             .is_none()
