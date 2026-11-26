@@ -91,6 +91,11 @@ struct Interaction {
     /// Index of the ROI whose bounds an edge drag or whole-ROI translate changed
     /// this frame.
     roi_changed: Option<usize>,
+    /// Index of the ROI whose edit drag started this frame.
+    roi_editing_started: Option<usize>,
+    /// Index of the ROI whose edit drag ended this frame (release, or a mode
+    /// switch that cancels it).
+    roi_editing_finished: Option<usize>,
     /// Index in `plot.rois` of an ROI just created this frame by a finished
     /// on-plot draw (silx `RegionOfInterestManager` shape-finished), or `None`.
     roi_created: Option<usize>,
@@ -317,6 +322,12 @@ pub struct PlotResponse {
     /// from an edge drag or whole-ROI translate, or `None` (`doc/design.md`
     /// §13 C3).
     pub roi_changed: Option<usize>,
+    /// Index into `Plot::rois` of the ROI whose edit drag started this frame
+    /// (silx `sigEditingStarted`), or `None`.
+    pub roi_editing_started: Option<usize>,
+    /// Index into `Plot::rois` of the ROI whose edit drag ended this frame
+    /// (silx `sigEditingFinished`), or `None`.
+    pub roi_editing_finished: Option<usize>,
     /// Index into `Plot::rois` of an ROI created this frame by a finished
     /// on-plot draw in [`PlotInteractionMode::RoiCreate`] (silx
     /// `RegionOfInterestManager` shape-finished), or `None`.
@@ -580,6 +591,8 @@ impl<'a> PlotView<'a> {
             item_drag,
             selection,
             roi_changed,
+            roi_editing_started,
+            roi_editing_finished,
             roi_created,
             roi_session_finished,
             roi_redo_removals,
@@ -913,6 +926,8 @@ impl<'a> PlotView<'a> {
             response,
             transform,
             roi_changed,
+            roi_editing_started,
+            roi_editing_finished,
             roi_created,
             roi_session_finished,
             roi_redo_removals,
@@ -1699,6 +1714,8 @@ fn apply_interaction(
     // both, so neither runs while it is active.
     let roi_id = id.with("roi-drag");
     let mut roi_changed = None;
+    let mut roi_editing_started = None;
+    let mut roi_editing_finished = None;
     if mode_grabs_roi_edge(mode)
         && !marker_dragging
         && gesture.drag_started_by(Btn::Left).is_some()
@@ -1719,9 +1736,12 @@ fn apply_interaction(
                 last_data: view.pixel_to_data(p),
             });
         match grabbed {
-            Some(rd) => ui.data_mut(|d| {
-                d.insert_temp(roi_id, rd);
-            }),
+            Some(rd) => {
+                roi_editing_started = Some(rd.roi);
+                ui.data_mut(|d| {
+                    d.insert_temp(roi_id, rd);
+                })
+            }
             None if mode == PlotInteractionMode::Zoom => ui.data_mut(|d| {
                 d.insert_temp(id, p);
             }),
@@ -1743,6 +1763,7 @@ fn apply_interaction(
         // for the normal end-of-gesture path.
         if !mode_grabs_roi_edge(mode) {
             ui.data_mut(|d| d.remove::<RoiDrag>(roi_id));
+            roi_editing_finished = Some(rd.roi);
         } else {
             if gesture.dragged_by(Btn::Left)
                 && let Some(cur) = response.interact_pointer_pos()
@@ -1771,6 +1792,7 @@ fn apply_interaction(
             }
             if gesture.drag_stopped_by(Btn::Left) {
                 ui.data_mut(|d| d.remove::<RoiDrag>(roi_id));
+                roi_editing_finished = Some(rd.roi);
             }
         }
     } else if !marker_dragging {
@@ -1987,7 +2009,19 @@ fn apply_interaction(
         }
         _ => None,
     };
-    let mut roi_make_current = None;
+    // silx `_plotSignals`: grabbing or clicking a selectable ROI makes it
+    // current; a click that hits no ROI changes nothing.
+    let mut roi_make_current = (mode_grabs_roi_edge(mode) && !marker_dragging)
+        .then(|| {
+            roi_editing_started.or_else(|| {
+                gesture
+                    .clicked_by(Btn::Left)
+                    .and_then(|p| interaction::roi_grab_at(&plot.rois, view, p, ROI_GRAB_PX))
+                    .map(|(i, _)| i)
+            })
+        })
+        .flatten()
+        .filter(|&i| plot.rois[i].selectable);
     let mut roi_set_interaction_mode = None;
     let roi_menu_id = response.id.with("roi_context_target");
     if response.secondary_clicked()
@@ -2101,6 +2135,8 @@ fn apply_interaction(
         item_drag: item_drag_step,
         selection,
         roi_changed,
+        roi_editing_started,
+        roi_editing_finished,
         roi_created,
         roi_session_finished,
         roi_redo_removals,

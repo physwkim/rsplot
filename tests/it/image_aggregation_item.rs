@@ -15,21 +15,12 @@ fn aggregation_is_set_and_kept_per_image() {
         &pixels,
         Colormap::new(ColormapName::Gray, 0.0, 1.0),
     ));
-    assert_eq!(
-        plot.image_aggregation(h),
-        Some((AggregationMode::None, (1, 1)))
-    );
-    assert!(plot.set_image_aggregation(h, AggregationMode::Max, (2, 2)));
-    assert_eq!(
-        plot.image_aggregation(h),
-        Some((AggregationMode::Max, (2, 2)))
-    );
+    assert_eq!(plot.image_aggregation(h), Some(AggregationMode::None));
+    assert!(plot.set_image_aggregation(h, AggregationMode::Max));
+    assert_eq!(plot.image_aggregation(h), Some(AggregationMode::Max));
     assert!(plot.set_image_alpha(h, 0.5));
-    assert_eq!(
-        plot.image_aggregation(h),
-        Some((AggregationMode::Max, (2, 2)))
-    );
+    assert_eq!(plot.image_aggregation(h), Some(AggregationMode::Max));
     plot.remove(h);
-    assert!(!plot.set_image_aggregation(h, AggregationMode::Min, (1, 1)));
+    assert!(!plot.set_image_aggregation(h, AggregationMode::Min));
     assert_eq!(plot.image_aggregation(h), None);
 }

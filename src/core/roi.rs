@@ -1428,6 +1428,14 @@ pub struct ManagedRoi {
     /// turning it on to the application; rsplot defaults to `true` because every
     /// ROI its tools create has always been editable.
     pub editable: bool,
+    /// Whether a click or grab on the ROI makes it the current one (silx
+    /// `setSelectable`, default `false`; `_roi_base.py:425-441`).
+    pub selectable: bool,
+    /// The ROI that becomes current when this one is selected (silx
+    /// `setFocusProxy`), as an index into the plot's ROI list. Written only by
+    /// `Plot::set_roi_focus_proxy`, which keeps it acyclic, and re-indexed by
+    /// `Plot::insert_roi` / `Plot::remove_roi`.
+    pub(crate) focus_proxy: Option<usize>,
     /// Current handle-editing mode (silx `InteractionModeMixIn.__modeId`).
     /// Private so the invariant `interaction_mode ∈ roi.available_interaction_modes()`
     /// (or `None` for kinds without modes) holds by construction — read it with
@@ -1462,10 +1470,19 @@ impl ManagedRoi {
             fill: false,
             visible: true,
             editable: true,
+            selectable: false,
+            focus_proxy: None,
             interaction_mode,
             available_modes: None,
             seq: DrawSeq::default(),
         }
+    }
+
+    /// The ROI selected in place of this one (silx `getFocusProxy`), or
+    /// `None`.
+    #[must_use]
+    pub fn focus_proxy(&self) -> Option<usize> {
+        self.focus_proxy
     }
 
     /// The displayed label (silx `getText`): the override set by

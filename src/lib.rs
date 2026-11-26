@@ -77,10 +77,10 @@ pub use crate::core::roi::{BandLines, ManagedRoi, Roi, RoiEdge, RoiInteractionMo
 pub use crate::core::roi_io::{RoiIoError, decode_rois, encode_rois, load_rois, save_rois};
 pub use crate::core::scatter_viz::{
     BinnedStatistic, BinnedStatisticFunction, BinnedStatisticParams, DataBoundsHint, GridImage,
-    GridMajorOrder, PointsViz, ProfileAxis, RegularGrid, ScatterLineProfile, Triangulation,
-    binned_statistic, delaunay, detect_regular_grid, interpolate, irregular_grid_image,
-    irregular_grid_pick, irregular_grid_triangles, regular_grid_pick, scatter_line_profile,
-    solid_triangles,
+    GridMajorOrder, GridParameters, PointsViz, ProfileAxis, RegularGrid, RegularGridInfo,
+    ScatterLineProfile, Triangulation, binned_statistic, delaunay, detect_regular_grid,
+    interpolate, irregular_grid_image, irregular_grid_pick, irregular_grid_triangles,
+    regular_grid_info, regular_grid_pick, scatter_line_profile, solid_triangles,
 };
 pub use crate::core::scene3d::camera::{
     Camera, CameraDirection, CameraExtrinsic, CameraFace, CameraMove, Orthographic, Perspective,
@@ -188,7 +188,7 @@ pub use crate::widget::interaction::{
     RoiGrab, RoiKeyAction, SelectionStyle, arc_control_points, arc_from_three_points,
     arc_from_two_points, arc_three_point_drag, constrain_zoom_axes, cursor_for_edge,
     cursor_for_grab, ellipse_semi_axes, hatch_lines, image_index, nearest_point, roi_draw_mode,
-    roi_from_draw, roi_grab_at, roi_key_action,
+    roi_from_draw, roi_grab_at, roi_key_action, set_first_shape_points,
 };
 pub use crate::widget::items_selection_dialog::{
     ItemsSelectionDialog, SelectableItem, SelectionMode,

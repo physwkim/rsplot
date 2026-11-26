@@ -36,8 +36,7 @@ use crate::render::gpu_curve::CurveData;
 use crate::render::gpu_image::{AggregationMode, ImageData, ImagePixels, InterpolationMode};
 use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::complex_image_view::{
-    ComplexDisplayedData, ComplexMode, DEFAULT_AMPLITUDE_DELTA, complex_to_rgba_lin,
-    complex_to_rgba_log, phase_colormap,
+    ComplexDisplayedData, ComplexImageState, ComplexMode, ComplexRender,
 };
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
@@ -377,6 +376,19 @@ impl PlotItemKind {
     pub fn is_image_like(self) -> bool {
         matches!(self, Self::Image | Self::Mask)
     }
+
+    /// The kinds that share one legend namespace: a legend names at most one
+    /// item among them (silx `_getItem(kind, legend)` over its `ITEM_KINDS`,
+    /// with the curve-like kinds one namespace, as the legend list shows them).
+    fn legend_namespace(self) -> u8 {
+        match self {
+            Self::Curve | Self::Histogram | Self::Scatter => 0,
+            Self::Image | Self::Mask => 1,
+            Self::Triangles => 2,
+            Self::Shape | Self::XAxisExtent | Self::YAxisExtent | Self::BoundingRect => 3,
+            Self::Marker => 4,
+        }
+    }
 }
 
 /// Map a [`PlotItemKind`] to the [`SnapItemKind`] used by the `PositionInfo`
@@ -412,6 +424,8 @@ pub enum ItemChangedType {
     VisualizationMode,
     ComplexMode,
     BackgroundColor,
+    Name,
+    Selectable,
 }
 
 /// High-level events queued by [`PlotWidget`] for application code to drain.
@@ -476,6 +490,22 @@ pub enum PlotEvent {
     /// (silx `sigRoiChanged`). A pure geometry change — adds emit
     /// [`Self::RoiAdded`] instead.
     RoiChanged { index: usize },
+    /// The shape or position of the ROI at `index` changed (silx
+    /// `RegionOfInterest.sigRegionChanged`); emitted with every
+    /// [`Self::RoiChanged`].
+    RoiRegionChanged { index: usize },
+    /// The user started editing the ROI at `index` by grabbing a handle or its
+    /// body (silx `sigEditingStarted`).
+    RoiEditingStarted { index: usize },
+    /// The user finished editing the ROI at `index` (silx
+    /// `sigEditingFinished`); one per [`Self::RoiEditingStarted`].
+    RoiEditingFinished { index: usize },
+    /// A property of the ROI at `index` changed (silx `sigItemChanged`), only
+    /// when the new value differs from the old one.
+    RoiItemChanged {
+        index: usize,
+        change: ItemChangedType,
+    },
     /// A new ROI was created at `index` by an on-plot draw in
     /// [`PlotInteractionMode::RoiCreate`] (silx `sigInteractiveRoiFinalized`:
     /// the interactive draw gesture finished). Read its geometry with
@@ -943,6 +973,56 @@ fn expected_image_len(width: u32, height: u32) -> usize {
 /// Used by `set_retained_data` to tell a colormap/alpha-only re-upload (same
 /// pixels — keeps the median-filter original capture) from an actual data
 /// replacement (R2-7).
+/// What differs between an image's previous and new state, as silx's item
+/// setters would report it: `Data` (pixels or size), `Colormap`, `Alpha`,
+/// `Scale`, `Position` (origin) and `VisualizationMode` (aggregation). Empty
+/// when nothing differs.
+fn image_changes(
+    old_data: Option<&RetainedItemData>,
+    old_rgba: Option<&RgbaImageState>,
+    new_data: Option<&RetainedItemData>,
+    new_rgba: Option<&RgbaImageState>,
+) -> Vec<ItemChangedType> {
+    let attrs = |d: Option<&RetainedItemData>, r: Option<&RgbaImageState>| {
+        d.and_then(RetainedItemData::image_display_attrs)
+            .or_else(|| r.map(|r| r.attrs.clone()))
+    };
+    let (old_attrs, new_attrs) = (attrs(old_data, old_rgba), attrs(new_data, new_rgba));
+    let pixels_same = match (old_rgba, new_rgba) {
+        (Some(a), Some(b)) => a.width == b.width && a.height == b.height && a.data == b.data,
+        (None, None) => image_pixels_bit_equal(old_data, new_data),
+        _ => false,
+    };
+    let mut out = Vec::new();
+    let Some((old, new)) = old_attrs.zip(new_attrs) else {
+        return vec![ItemChangedType::Data];
+    };
+    if !pixels_same {
+        out.push(ItemChangedType::Data);
+    }
+    if let (
+        Some(RetainedItemData::Image { colormap: a, .. }),
+        Some(RetainedItemData::Image { colormap: b, .. }),
+    ) = (old_data, new_data)
+        && a != b
+    {
+        out.push(ItemChangedType::Colormap);
+    }
+    if old.alpha != new.alpha || old.alpha_map != new.alpha_map {
+        out.push(ItemChangedType::Alpha);
+    }
+    if old.scale != new.scale {
+        out.push(ItemChangedType::Scale);
+    }
+    if old.origin != new.origin {
+        out.push(ItemChangedType::Position);
+    }
+    if old.aggregation != new.aggregation {
+        out.push(ItemChangedType::VisualizationMode);
+    }
+    out
+}
+
 fn image_pixels_bit_equal(a: Option<&RetainedItemData>, b: Option<&RetainedItemData>) -> bool {
     match (a, b) {
         (
@@ -2390,7 +2470,6 @@ fn image_spec_retained_data(spec: &ImageSpec<'_>) -> Option<RetainedItemData> {
             alpha: spec.alpha,
             interpolation: spec.interpolation,
             aggregation: spec.aggregation,
-            aggregation_block: spec.aggregation_block,
             alpha_map: spec.alpha_map.map(|a| a.to_vec()),
         }),
         ImagePixelsSpec::Rgba { .. } => None,
@@ -2572,7 +2651,6 @@ fn image_spec_from_data(image: &ImageData) -> ImageSpec<'_> {
             // `image` already holds the (possibly aggregated) data, so the
             // round-tripped spec must not re-aggregate.
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             // The alpha map (if any) is already at the displayed resolution on
             // the `ImageData`, so it carries through 1:1 with the data.
             alpha_map: image.alpha_map.as_deref(),
@@ -2588,7 +2666,6 @@ fn image_spec_from_data(image: &ImageData) -> ImageSpec<'_> {
             alpha: image.alpha,
             interpolation: image.interpolation,
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             // Per-pixel alpha is scalar-only (silx `ImageData.setAlphaData`).
             alpha_map: None,
         },
@@ -2644,7 +2721,7 @@ fn shape_spec_from_data(shape: &Shape) -> ShapeSpec<'_> {
         kind: shape.kind,
         color: shape.color,
         fill: shape.fill,
-        overlay: false,
+        overlay: shape.is_overlay,
         line_style: shape.line_style.clone(),
         line_width: shape.line_width,
         gap_color: shape.gap_color,
@@ -2739,12 +2816,9 @@ enum RetainedItemData {
         /// [`ImageSpec::scalar`], which would otherwise reset this to the
         /// [`Nearest`](InterpolationMode::Nearest) default.
         interpolation: InterpolationMode,
-        /// Block aggregation mode (silx `ImageDataAggregated`), retained across
-        /// re-uploads alongside `aggregation_block`.
+        /// Aggregation mode (silx `ImageDataAggregated`), retained across
+        /// re-uploads.
         aggregation: AggregationMode,
-        /// Per-axis aggregation block factors `(block_x, block_y)`, retained so a
-        /// re-upload preserves the level-of-detail reduction.
-        aggregation_block: (u32, u32),
         /// Per-pixel alpha map (silx `ImageData.getAlphaData`), row-major at the
         /// displayed resolution, retained for the same reason as `alpha`: a
         /// re-upload rebuilds the spec via [`ImageSpec::scalar`], whose builder
@@ -2775,7 +2849,6 @@ struct ImageDisplayAttrs {
     alpha: f32,
     interpolation: InterpolationMode,
     aggregation: AggregationMode,
-    aggregation_block: (u32, u32),
     alpha_map: Option<Vec<f32>>,
 }
 
@@ -2790,7 +2863,6 @@ impl ImageDisplayAttrs {
         spec.alpha = self.alpha;
         spec.interpolation = self.interpolation;
         spec.aggregation = self.aggregation;
-        spec.aggregation_block = self.aggregation_block;
         spec.alpha_map = self.alpha_map.as_deref();
     }
 }
@@ -2807,7 +2879,6 @@ impl RetainedItemData {
                 alpha,
                 interpolation,
                 aggregation,
-                aggregation_block,
                 alpha_map,
                 ..
             } => Some(ImageDisplayAttrs {
@@ -2816,7 +2887,6 @@ impl RetainedItemData {
                 alpha: *alpha,
                 interpolation: *interpolation,
                 aggregation: *aggregation,
-                aggregation_block: *aggregation_block,
                 alpha_map: alpha_map.clone(),
             }),
             RetainedItemData::Curve { .. }
@@ -2855,7 +2925,6 @@ impl RgbaImageState {
                 alpha: spec.alpha,
                 interpolation: spec.interpolation,
                 aggregation: spec.aggregation,
-                aggregation_block: spec.aggregation_block,
                 alpha_map: spec.alpha_map.map(|a| a.to_vec()),
             },
         })
@@ -2923,75 +2992,11 @@ struct ItemRecord {
     info: Option<String>,
     /// Complex data, mode and colormaps of a complex image item (silx
     /// `ImageComplexData`); the displayed image is derived from it.
-    complex: Option<ComplexItemState>,
-}
-
-/// The image a complex item uploads: a scalar map with its resolved colormap,
-/// or an RGBA composite.
-enum ComplexRender {
-    Scalar(Vec<f32>, Colormap),
-    Rgba(Vec<[u8; 4]>),
+    complex: Option<ComplexImageState>,
 }
 
 /// `((width, height), row-major (re, im))`.
 pub type ComplexDataRef<'a> = ((u32, u32), &'a [(f32, f32)]);
-
-/// State of a complex image item (silx `ImageComplexData`).
-#[derive(Clone, Debug)]
-struct ComplexItemState {
-    width: u32,
-    height: u32,
-    data: Vec<(f32, f32)>,
-    mode: ComplexMode,
-    /// One colormap per [`ComplexMode::ALL`] entry (silx `_colormaps`).
-    colormaps: [Colormap; 8],
-}
-
-impl ComplexItemState {
-    fn new(width: u32, height: u32, data: &[(f32, f32)]) -> Self {
-        Self {
-            width,
-            height,
-            data: data.to_vec(),
-            mode: ComplexMode::Absolute,
-            colormaps: ComplexMode::ALL.map(|m| match m {
-                ComplexMode::Phase
-                | ComplexMode::AmplitudePhase
-                | ComplexMode::Log10AmplitudePhase => phase_colormap(),
-                _ => Colormap::autoscale(ColormapName::Gray),
-            }),
-        }
-    }
-
-    fn colormap(&self, mode: ComplexMode) -> &Colormap {
-        let i = ComplexMode::ALL.iter().position(|&m| m == mode);
-        &self.colormaps[i.expect("ComplexMode::ALL lists every mode")]
-    }
-
-    /// silx `getDisplayedData` for the current mode.
-    fn displayed(&self) -> ComplexDisplayedData {
-        let cm = self.colormap(self.mode);
-        if self.mode.is_rgba() {
-            ComplexDisplayedData::Rgba(match self.mode {
-                ComplexMode::Log10AmplitudePhase => complex_to_rgba_log(
-                    cm,
-                    &self.data,
-                    0.0,
-                    f64::from(DEFAULT_AMPLITUDE_DELTA),
-                    None,
-                ),
-                _ => complex_to_rgba_lin(cm, &self.data, 1.0, None),
-            })
-        } else {
-            ComplexDisplayedData::Scalar(
-                self.data
-                    .iter()
-                    .map(|&(re, im)| self.mode.to_scalar(re, im))
-                    .collect(),
-            )
-        }
-    }
-}
 
 /// What an invisible item asks the autoscale to include (silx
 /// `items/shape.py:160-325`).
@@ -3630,6 +3635,10 @@ pub struct PlotWidget {
     /// `silx.config.DEFAULT_PLOT_CURVE_SYMBOL_MODE` (`False`).
     default_plot_points: bool,
     events: Vec<PlotEvent>,
+    /// The item a host listens to, and the changes it got since the host last
+    /// took them. Unlike `events` the application does not drain this.
+    watched: Option<ItemHandle>,
+    watched_changes: Vec<ItemChangedType>,
     /// Marker between `MarkerDragStarted` and `MarkerDragFinished` (silx
     /// `MarkerBase.isBeingDragged`).
     dragged_marker: Option<ItemHandle>,
@@ -3730,6 +3739,8 @@ impl PlotWidget {
             default_plot_lines: true,
             default_plot_points: false,
             events: Vec::new(),
+            watched: None,
+            watched_changes: Vec::new(),
             dragged_marker: None,
             rename_state: None,
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
@@ -3827,8 +3838,15 @@ impl PlotWidget {
         self.select_item_from_plot_response(&response);
         self.emit_item_pointer_events(&response);
         self.push_limits_changed_if(before);
+        if let Some(index) = response.roi_editing_started {
+            self.events.push(PlotEvent::RoiEditingStarted { index });
+        }
         if let Some(index) = response.roi_changed {
             self.events.push(PlotEvent::RoiChanged { index });
+            self.events.push(PlotEvent::RoiRegionChanged { index });
+        }
+        if let Some(index) = response.roi_editing_finished {
+            self.events.push(PlotEvent::RoiEditingFinished { index });
         }
         self.roi_manager.set_roi_created(response.roi_created);
         if let Some(index) = response.roi_created {
@@ -3836,6 +3854,10 @@ impl PlotWidget {
             // mirroring silx's `sigRoiAdded` → `sigInteractiveRoiFinalized` order.
             self.events.push(PlotEvent::RoiAdded { index });
             self.events.push(PlotEvent::RoiCreated { index });
+            // silx `createRoi`: a selectable new ROI becomes current.
+            if self.backend.plot().rois[index].selectable {
+                self.set_current_roi(Some(index));
+            }
         }
         // A finished draw past the maximum displaces the oldest ROIs (silx
         // `__added` "redo last one"); `roi_redo_removals` is newest first, so the
@@ -4242,8 +4264,8 @@ impl PlotWidget {
         data: &[(f32, f32)],
     ) -> Result<ItemHandle, PlotDataError> {
         validate_image_len(width, height, data.len())?;
-        let state = ComplexItemState::new(width, height, data);
-        let handle = match self.complex_image_spec_parts(&state) {
+        let state = ComplexImageState::new(width, height, data);
+        let handle = match state.render() {
             ComplexRender::Scalar(pixels, cm) => {
                 self.add_image_spec(ImageSpec::scalar(width, height, &pixels, cm))
             }
@@ -4255,23 +4277,10 @@ impl PlotWidget {
         Ok(handle)
     }
 
-    fn complex_image_spec_parts(&self, state: &ComplexItemState) -> ComplexRender {
-        match state.displayed() {
-            ComplexDisplayedData::Rgba(rgba) => ComplexRender::Rgba(rgba),
-            ComplexDisplayedData::Scalar(pixels) => {
-                let values: Vec<f64> = pixels.iter().map(|&v| f64::from(v)).collect();
-                let cm = state.colormap(state.mode).resolve(&values);
-                ComplexRender::Scalar(pixels, cm)
-            }
-        }
-    }
-
     /// Re-upload a complex item's displayed image after its state changed,
     /// keeping its origin, scale and the other display attributes.
-    fn refresh_complex_image(&mut self, handle: ItemHandle) -> bool {
-        let Some(state) = self.item_record(handle).and_then(|r| r.complex.clone()) else {
-            return false;
-        };
+    fn refresh_complex_image(&mut self, handle: ItemHandle) -> Option<Vec<ItemChangedType>> {
+        let state = self.item_record(handle).and_then(|r| r.complex.clone())?;
         let attrs = self
             .item_record(handle)
             .and_then(|r| r.rgba.as_ref().map(|s| s.attrs.clone()))
@@ -4279,7 +4288,7 @@ impl PlotWidget {
                 self.retained_data(handle)
                     .and_then(RetainedItemData::image_display_attrs)
             });
-        let render = self.complex_image_spec_parts(&state);
+        let render = state.render();
         let (w, h) = (state.width, state.height);
         let mut spec = match &render {
             ComplexRender::Scalar(pixels, cm) => ImageSpec::scalar(w, h, pixels, cm.clone()),
@@ -4288,7 +4297,7 @@ impl PlotWidget {
         if let Some(attrs) = &attrs {
             attrs.apply(&mut spec);
         }
-        self.update_image_spec_silent(handle, spec)
+        self.update_image_spec_diff(handle, spec)
     }
 
     /// Visualization mode of a complex image (silx `getComplexMode`); `None`
@@ -4307,14 +4316,20 @@ impl PlotWidget {
             Some(state) => state.mode = mode,
             None => return false,
         }
-        let refreshed = self.refresh_complex_image(handle);
-        if refreshed {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::ComplexMode,
-            });
-        }
-        refreshed
+        let Some(changes) = self.refresh_complex_image(handle) else {
+            return false;
+        };
+        // silx `setComplexMode`: COMPLEX_MODE, the backward-compatible
+        // VISUALIZATION_MODE, then what the new mode changed (DATA, COLORMAP).
+        self.emit_item_changes(
+            handle,
+            [
+                ItemChangedType::ComplexMode,
+                ItemChangedType::VisualizationMode,
+            ],
+        );
+        self.emit_item_changes(handle, changes);
+        true
     }
 
     /// The complex data as `((width, height), row-major (re, im))` (silx
@@ -4344,7 +4359,14 @@ impl PlotWidget {
             }
             None => return Ok(false),
         }
-        Ok(self.refresh_complex_image(handle))
+        let Some(mut changes) = self.refresh_complex_image(handle) else {
+            return Ok(false);
+        };
+        if changes.is_empty() {
+            changes.push(ItemChangedType::Data);
+        }
+        self.emit_item_changes(handle, changes);
+        Ok(true)
     }
 
     /// The image a complex item currently displays (silx `getDisplayedData`).
@@ -4354,7 +4376,13 @@ impl PlotWidget {
 
     /// The colormap a complex image uses for `mode` (silx `getColormap(mode)`).
     pub fn complex_colormap(&self, handle: ItemHandle, mode: ComplexMode) -> Option<&Colormap> {
-        Some(self.item_record(handle)?.complex.as_ref()?.colormap(mode))
+        Some(
+            self.item_record(handle)?
+                .complex
+                .as_ref()?
+                .colormaps
+                .get(mode),
+        )
     }
 
     /// Set the colormap a complex image uses for `mode` (silx
@@ -4369,13 +4397,18 @@ impl PlotWidget {
             .item_record_mut(handle)
             .and_then(|r| r.complex.as_mut())
         {
-            Some(state) => {
-                let i = ComplexMode::ALL.iter().position(|&m| m == mode);
-                state.colormaps[i.expect("ComplexMode::ALL lists every mode")] = colormap;
-            }
+            Some(state) => state.colormaps.set(mode, colormap),
             None => return false,
         }
-        self.refresh_complex_image(handle)
+        let Some(changes) = self.refresh_complex_image(handle) else {
+            return false;
+        };
+        // silx reports COLORMAP for any mode's colormap, displayed or not.
+        if !changes.contains(&ItemChangedType::Colormap) {
+            self.emit_item_changes(handle, [ItemChangedType::Colormap]);
+        }
+        self.emit_item_changes(handle, changes);
+        true
     }
 
     /// The note attached to an item (silx `Item.getInfo`), `None` when unset or
@@ -4669,6 +4702,43 @@ impl PlotWidget {
         let before = self.limits_snapshot();
         self.backend.set_limits(xmin, xmax, ymin, ymax, y2);
         self.push_limits_changed_if(before);
+    }
+
+    /// The only place an [`PlotEvent::ItemChanged`] is queued: every setter
+    /// reports what it changed through here (silx `Item._updated`).
+    fn emit_item_changes(
+        &mut self,
+        handle: ItemHandle,
+        changes: impl IntoIterator<Item = ItemChangedType>,
+    ) {
+        for change in changes {
+            if self.watched == Some(handle) {
+                self.watched_changes.push(change);
+            }
+            self.events.push(PlotEvent::ItemChanged { handle, change });
+        }
+    }
+
+    /// Listen to `handle`'s changes (silx connecting `sigItemChanged`); the
+    /// queue of the previous item is dropped.
+    fn watch_item(&mut self, handle: Option<ItemHandle>) {
+        if self.watched != handle {
+            self.watched = handle;
+            self.watched_changes.clear();
+        }
+    }
+
+    /// The watched item's changes since the last call.
+    fn take_watched_changes(&mut self) -> Vec<ItemChangedType> {
+        mem::take(&mut self.watched_changes)
+    }
+
+    /// The colormap of the image `handle`.
+    fn image_colormap(&self, handle: ItemHandle) -> Option<&Colormap> {
+        match self.retained_data(handle)? {
+            RetainedItemData::Image { colormap, .. } => Some(colormap),
+            _ => None,
+        }
     }
 
     fn record_item(
@@ -5197,9 +5267,7 @@ impl PlotWidget {
             |old| curve_changes(old, &curve_data),
         );
         if self.backend.update_curve(handle, spec) {
-            for change in changes {
-                self.events.push(PlotEvent::ItemChanged { handle, change });
-            }
+            self.emit_item_changes(handle, changes);
             self.update_item_record(handle, kind, bounds, stats, visual);
             self.set_retained_data(handle, Some(data));
             self.set_record_curve_data(handle, Some(curve_data));
@@ -5486,21 +5554,30 @@ impl PlotWidget {
         handle
     }
 
-    /// Replace an existing image by handle.
+    /// Replace an existing image by handle. Queues one `ItemChanged` per
+    /// property that differs from the item's previous state (silx
+    /// `setData` / `setColormap` / `setAlpha` / `setScale` ...), or `Data` when
+    /// the update changes nothing.
     pub fn update_image_spec(&mut self, handle: ItemHandle, spec: ImageSpec<'_>) -> bool {
-        let updated = self.update_image_spec_silent(handle, spec);
-        if updated {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::Data,
-            });
+        match self.update_image_spec_diff(handle, spec) {
+            Some(mut changes) => {
+                if changes.is_empty() {
+                    changes.push(ItemChangedType::Data);
+                }
+                self.emit_item_changes(handle, changes);
+                true
+            }
+            None => false,
         }
-        updated
     }
 
-    /// [`Self::update_image_spec`] without the `ItemChanged` event, for callers
-    /// that report a more specific change themselves.
-    fn update_image_spec_silent(&mut self, handle: ItemHandle, spec: ImageSpec<'_>) -> bool {
+    /// Replace the image and return the properties that changed, or `None`
+    /// when the backend has no such image. The caller reports them.
+    fn update_image_spec_diff(
+        &mut self,
+        handle: ItemHandle,
+        spec: ImageSpec<'_>,
+    ) -> Option<Vec<ItemChangedType>> {
         let bounds = image_spec_bounds(&spec);
         let stats = Some(image_spec_stats(&spec));
         let kind = self
@@ -5510,16 +5587,21 @@ impl PlotWidget {
         let visual = image_spec_legend_visual(&spec, kind);
         let data = image_spec_retained_data(&spec);
         let rgba = RgbaImageState::from_spec(&spec);
-        if self.backend.update_image(handle, spec) {
-            self.update_item_record(handle, kind, bounds, stats, visual);
-            self.set_retained_data(handle, data);
-            if let Some(record) = self.item_record_mut(handle) {
-                record.rgba = rgba;
-            }
-            true
-        } else {
-            false
+        let changes = image_changes(
+            self.retained_data(handle),
+            self.item_record(handle).and_then(|r| r.rgba.as_ref()),
+            data.as_ref(),
+            rgba.as_ref(),
+        );
+        if !self.backend.update_image(handle, spec) {
+            return None;
         }
+        self.update_item_record(handle, kind, bounds, stats, visual);
+        self.set_retained_data(handle, data);
+        if let Some(record) = self.item_record_mut(handle) {
+            record.rgba = rgba;
+        }
+        Some(changes)
     }
 
     /// Replace an existing scalar image, returning an error instead of panicking
@@ -5967,9 +6049,7 @@ impl PlotWidget {
         edit(&mut marker);
         let changes = marker_changes(&before, &marker);
         self.backend.update_marker(handle, marker);
-        for change in changes {
-            self.events.push(PlotEvent::ItemChanged { handle, change });
-        }
+        self.emit_item_changes(handle, changes);
         true
     }
 
@@ -6015,10 +6095,7 @@ impl PlotWidget {
         let moved = marker.position() != before;
         self.backend.update_marker(handle, marker);
         if moved {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::Position,
-            });
+            self.emit_item_changes(handle, [ItemChangedType::Position]);
         }
         self.events.push(PlotEvent::MarkerMoved { handle });
         true
@@ -6247,12 +6324,39 @@ impl PlotWidget {
     }
 
     /// Attach or replace the legend label for an item.
+    ///
+    /// A legend names one item per namespace (see
+    /// [`PlotItemKind::legend_namespace`]): another item of the same namespace
+    /// already carrying `legend` is removed first, and its active state passes
+    /// to `handle` (silx `addCurve` / `addImage` / `addShape` / `addMarker`
+    /// replace the item of that legend).
     pub fn set_item_legend(&mut self, handle: ItemHandle, legend: impl Into<String>) -> bool {
+        let legend = legend.into();
+        let Some(namespace) = self.item_kind(handle).map(PlotItemKind::legend_namespace) else {
+            return false;
+        };
+        let replaced: Vec<ItemHandle> = self
+            .item_records
+            .iter()
+            .filter(|r| {
+                r.handle != handle
+                    && r.kind.legend_namespace() == namespace
+                    && r.legend.as_deref() == Some(legend.as_str())
+            })
+            .map(|r| r.handle)
+            .collect();
+        let was_active = replaced.iter().any(|h| self.active.contains(*h));
+        for old in replaced {
+            self.remove(old);
+        }
         let Some(record) = self.item_record_mut(handle) else {
             return false;
         };
-        record.legend = Some(legend.into());
+        record.legend = Some(legend);
         let kind = record.kind;
+        if was_active && let Some(active) = kind.active_kind() {
+            self.set_active_slot(active, Some(handle));
+        }
         self.events.push(PlotEvent::ItemUpdated { handle, kind });
         true
     }
@@ -6775,10 +6879,7 @@ impl PlotWidget {
         let was_visible = self.backend.is_item_visible(handle);
         let changed = self.backend.set_item_visible(handle, visible);
         if changed && was_visible != visible {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::Visible,
-            });
+            self.emit_item_changes(handle, [ItemChangedType::Visible]);
         }
         // Hiding an invisible bounds item changes the autoscale range.
         if changed
@@ -6804,10 +6905,7 @@ impl PlotWidget {
         let before = self.backend.item_z(handle);
         let changed = self.backend.set_item_z(handle, z);
         if changed && self.backend.item_z(handle) != before {
-            self.events.push(PlotEvent::ItemChanged {
-                handle,
-                change: ItemChangedType::ZValue,
-            });
+            self.emit_item_changes(handle, [ItemChangedType::ZValue]);
         }
         changed
     }
@@ -8959,28 +9057,18 @@ impl PlotWidget {
     }
 
     /// Block aggregation of a scalar image (silx
-    /// `ImageDataAggregated.getAggregationMode`) with its `(block_x, block_y)`
-    /// factors; `None` for any other item.
-    pub fn image_aggregation(&self, handle: ItemHandle) -> Option<(AggregationMode, (u32, u32))> {
+    /// `ImageDataAggregated.getAggregationMode`); `None` for any other item.
+    pub fn image_aggregation(&self, handle: ItemHandle) -> Option<AggregationMode> {
         match self.retained_data(handle)? {
-            RetainedItemData::Image {
-                aggregation,
-                aggregation_block,
-                ..
-            } => Some((*aggregation, *aggregation_block)),
+            RetainedItemData::Image { aggregation, .. } => Some(*aggregation),
             _ => None,
         }
     }
 
-    /// Set a scalar image's block aggregation (silx `setAggregationMode`) and
+    /// Set a scalar image's aggregation (silx `setAggregationMode`) and
     /// re-upload it; every other display attribute is kept. `false` for an
     /// unknown handle or an item that is not a scalar image.
-    pub fn set_image_aggregation(
-        &mut self,
-        handle: ItemHandle,
-        mode: AggregationMode,
-        block: (u32, u32),
-    ) -> bool {
+    pub fn set_image_aggregation(&mut self, handle: ItemHandle, mode: AggregationMode) -> bool {
         let (data, width, height, cm, mut attrs) = match self.retained_data(handle) {
             Some(
                 retained @ RetainedItemData::Image {
@@ -9000,7 +9088,6 @@ impl PlotWidget {
             _ => return false,
         };
         attrs.aggregation = mode;
-        attrs.aggregation_block = (block.0.max(1), block.1.max(1));
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
         let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
         attrs.apply(&mut spec);
@@ -9561,50 +9648,104 @@ impl PlotWidget {
     /// Set the per-ROI color override at `index` (silx `RegionOfInterest.setColor`).
     /// An out-of-range index is ignored.
     pub fn set_roi_color(&mut self, index: usize, color: Color32) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.color = Some(color);
+        self.update_roi(index, ItemChangedType::Color, |r| {
+            r.color.replace(color) != Some(color)
+        });
+    }
+
+    /// Apply `set` to the ROI at `index`; when it reports a change, emit
+    /// [`PlotEvent::RoiItemChanged`] (silx `_updated` → `sigItemChanged`). The
+    /// one path every ROI property setter goes through.
+    fn update_roi(
+        &mut self,
+        index: usize,
+        change: ItemChangedType,
+        set: impl FnOnce(&mut ManagedRoi) -> bool,
+    ) {
+        if let Some(r) = self.backend.plot_mut().rois.get_mut(index)
+            && set(r)
+        {
+            self.events
+                .push(PlotEvent::RoiItemChanged { index, change });
         }
     }
 
     /// Set the display name of the ROI at `index` (silx `RegionOfInterest.setName`).
     /// An out-of-range index is ignored.
     pub fn set_roi_name(&mut self, index: usize, name: impl Into<String>) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.name = name.into();
-        }
+        let name = name.into();
+        self.update_roi(index, ItemChangedType::Name, |r| {
+            std::mem::replace(&mut r.name, name.clone()) != name
+        });
     }
 
     /// Set the outline line width of the ROI at `index` (silx
     /// `RegionOfInterest.setLineWidth`). An out-of-range index is ignored.
     pub fn set_roi_line_width(&mut self, index: usize, width: f32) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.line_width = width;
-        }
+        self.update_roi(index, ItemChangedType::LineWidth, |r| {
+            std::mem::replace(&mut r.line_width, width) != width
+        });
     }
 
     /// Set the outline stroke style of the ROI at `index` (silx
     /// `RegionOfInterest.setLineStyle`). An out-of-range index is ignored.
     pub fn set_roi_line_style(&mut self, index: usize, style: RoiLineStyle) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.line_style = style;
-        }
+        self.update_roi(index, ItemChangedType::LineStyle, |r| {
+            std::mem::replace(&mut r.line_style, style) != style
+        });
     }
 
     /// Set the gap fill color of a dashed/dotted ROI outline at `index` (silx
     /// `LineMixIn.setLineGapColor`); `None` leaves the gaps transparent. Only
     /// visible on a dashed/dotted line style. An out-of-range index is ignored.
     pub fn set_roi_line_gap_color(&mut self, index: usize, gap_color: Option<Color32>) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.gap_color = gap_color;
-        }
+        self.update_roi(index, ItemChangedType::LineGapColor, |r| {
+            std::mem::replace(&mut r.gap_color, gap_color) != gap_color
+        });
     }
 
     /// Set whether the ROI at `index` fills its interior (silx
     /// `RegionOfInterest.setFill`). An out-of-range index is ignored.
     pub fn set_roi_fill(&mut self, index: usize, fill: bool) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.fill = fill;
-        }
+        self.update_roi(index, ItemChangedType::Fill, |r| {
+            std::mem::replace(&mut r.fill, fill) != fill
+        });
+    }
+
+    /// Whether a click on the ROI at `index` makes it current (silx
+    /// `isSelectable`); `false` for an out-of-range index.
+    pub fn roi_selectable(&self, index: usize) -> bool {
+        self.backend
+            .plot()
+            .rois
+            .get(index)
+            .is_some_and(|r| r.selectable)
+    }
+
+    /// Set whether a click or grab on the ROI at `index` makes it current (silx
+    /// `setSelectable`, default off). Emits [`PlotEvent::RoiItemChanged`] on a
+    /// change; an out-of-range index is ignored.
+    pub fn set_roi_selectable(&mut self, index: usize, selectable: bool) {
+        self.update_roi(index, ItemChangedType::Selectable, |r| {
+            std::mem::replace(&mut r.selectable, selectable) != selectable
+        });
+    }
+
+    /// The ROI selected in place of the one at `index` (silx `getFocusProxy`).
+    pub fn roi_focus_proxy(&self, index: usize) -> Option<usize> {
+        self.backend
+            .plot()
+            .rois
+            .get(index)
+            .and_then(ManagedRoi::focus_proxy)
+    }
+
+    /// Select `proxy` whenever the ROI at `index` is made current (silx
+    /// `setFocusProxy`); `None` removes the proxy. Returns `false`, changing
+    /// nothing, for an out-of-range index or proxy or a proxy that would form
+    /// a cycle.
+    pub fn set_roi_focus_proxy(&mut self, index: usize, proxy: Option<usize>) -> bool {
+        self.backend.plot_mut().set_roi_focus_proxy(index, proxy)
     }
 
     /// Show or hide the ROI at `index` (silx
@@ -9612,9 +9753,9 @@ impl PlotWidget {
     /// hidden ROI stays in [`rois`](Self::rois) but is neither drawn nor
     /// pickable/editable. An out-of-range index is ignored.
     pub fn set_roi_visible(&mut self, index: usize, visible: bool) {
-        if let Some(r) = self.backend.plot_mut().rois.get_mut(index) {
-            r.visible = visible;
-        }
+        self.update_roi(index, ItemChangedType::Visible, |r| {
+            std::mem::replace(&mut r.visible, visible) != visible
+        });
     }
 
     /// The index of the current/highlighted ROI, or `None` (silx
@@ -11361,9 +11502,11 @@ struct ProfileHost {
 
 impl ProfileHost {
     fn new(render_state: &RenderState, id: PlotId) -> Self {
+        let mut manager = ProfileManager::new();
+        manager.set_active_item_tracking(true);
         Self {
             render_state: render_state.clone(),
-            manager: ProfileManager::new(),
+            manager,
             windows: ProfileWindows::new(profile_window_plot_id(id)),
             roi: None,
             drag_start: None,
@@ -11385,11 +11528,27 @@ impl ProfileHost {
     fn follow_item(
         &mut self,
         key: Option<(ItemHandle, u64)>,
+        colormap: Option<&Colormap>,
         build: impl FnOnce() -> Option<ProfileItem>,
     ) {
-        if self.item_key != key {
+        if self.manager.is_active_item_tracking() && self.item_key != key {
+            self.manager.set_colormap(colormap);
             self.manager.set_item(build());
             self.item_key = key;
+        }
+    }
+
+    /// The item the manager profiles, for the plot to report its changes
+    /// (silx `setPlotItem` connecting `sigItemChanged`).
+    fn watched_item(&self) -> Option<ItemHandle> {
+        self.item_key.map(|(handle, _)| handle)
+    }
+
+    /// Apply the changes of the profiled item (silx `__itemChanged`): a
+    /// colormap change recolours the ROIs.
+    fn apply_item_changes(&mut self, changes: &[ItemChangedType], colormap: Option<&Colormap>) {
+        if changes.contains(&ItemChangedType::Colormap) {
+            self.manager.set_colormap(colormap);
         }
     }
 
@@ -11593,6 +11752,7 @@ impl ProfileTool {
         ui: &egui::Ui,
         plot_response: &PlotResponse,
         image: Option<(ItemHandle, u64)>,
+        colormap: Option<&Colormap>,
         build_image: impl FnOnce() -> Option<ImageItem>,
         labels: (&str, &str),
     ) {
@@ -11609,7 +11769,7 @@ impl ProfileTool {
                 },
             );
             self.host
-                .follow_item(image, || build_image().map(ProfileItem::Image));
+                .follow_item(image, colormap, || build_image().map(ProfileItem::Image));
             let Some(ProfileItem::Image(item)) = self.host.manager.item() else {
                 return;
             };
@@ -11636,7 +11796,7 @@ impl ProfileTool {
             }
         } else {
             self.host.drag_start = None;
-            self.host.follow_item(None, || None);
+            self.host.follow_item(None, None, || None);
         }
         self.host.show_windows(ui.ctx());
     }
@@ -11885,13 +12045,21 @@ impl Plot2D {
             .graph_y_label(YAxis::Left)
             .unwrap_or("Rows")
             .to_string();
+        let changes = self.inner.take_watched_changes();
+        let watched = self.profile.host.watched_item();
+        self.profile
+            .host
+            .apply_item_changes(&changes, watched.and_then(|h| self.inner.image_colormap(h)));
+        let active = self.inner.active_image_handle();
         self.profile.show(
             ui,
             response,
             image,
+            active.and_then(|h| self.inner.image_colormap(h)),
             || Self::active_profile_image(&self.inner),
             (&x_label, &y_label),
         );
+        self.inner.watch_item(self.profile.host.watched_item());
     }
 
     /// Whether the colormap dialog the toolbar's colormap button opens is shown
@@ -14058,13 +14226,11 @@ fn image_view_image_spec<'a>(
     alpha: f32,
     interpolation: InterpolationMode,
     aggregation: AggregationMode,
-    aggregation_block: (u32, u32),
 ) -> ImageSpec<'a> {
     let mut spec = ImageSpec::scalar(width, height, pixels, colormap.clone());
     spec.alpha = alpha;
     spec.interpolation = interpolation;
     spec.aggregation = aggregation;
-    spec.aggregation_block = aggregation_block;
     spec
 }
 
@@ -14098,11 +14264,6 @@ pub struct ImageView {
     /// Block aggregation of the active image (silx `ImageDataAggregated`,
     /// items/image.py: max / mean / min).
     aggregation: AggregationMode,
-    /// Per-axis block factors `(block_x, block_y)` for [`aggregation`]
-    /// (silx level-of-detail `(lodx, lody)`).
-    ///
-    /// [`aggregation`]: ImageView::aggregation
-    aggregation_block: (u32, u32),
     events: Vec<ImageViewEvent>,
     /// Cursor-coordinate readout fed by the live pointer (silx
     /// `tools/PositionInfo.PositionInfo`, bound to the plot `sigMouseMoved`).
@@ -14333,7 +14494,6 @@ impl ImageView {
             alpha: crate::widget::alpha_slider::AlphaSlider::default(),
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
-            aggregation_block: (1, 1),
             events: Vec::new(),
             position_info: crate::widget::position_info::PositionInfo::with_xy(),
             cursor: None,
@@ -14477,7 +14637,6 @@ impl ImageView {
             self.alpha.alpha(),
             self.interpolation,
             self.aggregation,
-            self.aggregation_block,
         );
         if let Some(handle) = self.image_handle {
             self.image_plot.update_image_spec(handle, spec);
@@ -14538,20 +14697,12 @@ impl ImageView {
         self.aggregation
     }
 
-    /// The active image's per-axis aggregation block factors `(block_x,
-    /// block_y)` (silx level-of-detail `(lodx, lody)`).
-    pub fn aggregation_block(&self) -> (u32, u32) {
-        self.aggregation_block
-    }
-
-    /// Set the active image's block aggregation `mode` and per-axis block
-    /// factors, then re-upload it (silx `ImageDataAggregated.setAggregationMode`,
-    /// items/image_aggregated.py). Each block factor is clamped to `>= 1`.
-    pub fn set_aggregation(&mut self, mode: AggregationMode, block: (u32, u32)) {
-        let block = (block.0.max(1), block.1.max(1));
-        if mode != self.aggregation || block != self.aggregation_block {
+    /// Set the active image's aggregation `mode`, then re-upload it (silx
+    /// `ImageDataAggregated.setAggregationMode`, items/image_aggregated.py); the
+    /// level of detail follows the zoom.
+    pub fn set_aggregation(&mut self, mode: AggregationMode) {
+        if mode != self.aggregation {
             self.aggregation = mode;
-            self.aggregation_block = block;
             self.events.push(ImageViewEvent::AggregationModeChanged);
             self.upload_image();
         }
@@ -14676,16 +14827,14 @@ impl ImageView {
     }
 
     /// The detached "Aggregation" window, opened from the toolbar's `agg`
-    /// button: the level-of-detail reduction (none / max / mean / min) and its
-    /// block factors (silx `AggregationModeAction` toolbutton menu +
-    /// `ImageDataAggregated` `lodx`/`lody`).
+    /// button: the level-of-detail reduction (none / max / mean / min) (silx
+    /// `AggregationModeAction` toolbutton menu).
     fn show_aggregation_window(&mut self, ui: &mut egui::Ui) {
         let open_id = egui::Id::new(self.image_plot.plot().id).with("agg_open");
         if !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false) {
             return;
         }
         let mut aggregation = self.aggregation;
-        let mut block = self.aggregation_block;
         let signals = crate::widget::detached::show_detached(
             ui.ctx(),
             open_id.with("win"),
@@ -14697,24 +14846,10 @@ impl ImageView {
                 ui.radio_value(&mut aggregation, AggregationMode::Max, "max");
                 ui.radio_value(&mut aggregation, AggregationMode::Mean, "mean");
                 ui.radio_value(&mut aggregation, AggregationMode::Min, "min");
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("block");
-                    ui.add(
-                        egui::DragValue::new(&mut block.0)
-                            .range(1..=64)
-                            .prefix("bx "),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut block.1)
-                            .range(1..=64)
-                            .prefix("by "),
-                    );
-                });
             },
         );
-        if aggregation != self.aggregation || block != self.aggregation_block {
-            self.set_aggregation(aggregation, block);
+        if aggregation != self.aggregation {
+            self.set_aggregation(aggregation);
         }
         if signals.close_requested {
             ui.data_mut(|d| d.insert_temp(open_id, false));
@@ -15237,6 +15372,26 @@ impl ScatterVisualization {
     }
 }
 
+/// Reshape per-point `items` into the row-major `(rows, cols)` image of `grid`:
+/// row order fills rows directly, column order fills down columns (silx
+/// scatter.py:637-663). Cells beyond the point count hold `fill`.
+fn place_on_grid<T: Copy>(
+    grid: &crate::core::scatter_viz::RegularGridInfo,
+    items: &[T],
+    fill: T,
+) -> Vec<T> {
+    let (rows, cols) = grid.shape;
+    let mut data = vec![fill; rows * cols];
+    for (i, &v) in items.iter().enumerate().take(rows * cols) {
+        let (r, c) = match grid.order {
+            crate::core::scatter_viz::GridMajorOrder::Row => (i / cols, i % cols),
+            crate::core::scatter_viz::GridMajorOrder::Column => (i % rows, i / rows),
+        };
+        data[r * cols + c] = v;
+    }
+    data
+}
+
 /// Reshape `values` onto the auto-detected regular grid for
 /// [`ScatterVisualization::RegularGrid`], faithful to silx
 /// `__getRegularGridInfo` + the REGULAR_GRID render branch
@@ -15252,102 +15407,62 @@ impl ScatterVisualization {
 /// `origin = begin - 0.5 * scale`, with silx's zero-scale fallbacks.
 ///
 /// Returns `None` when no grid can be guessed (silx logs and skips the image).
-fn regular_grid_image(x: &[f64], y: &[f64], values: &[f64]) -> Option<GridImage> {
-    let grid = crate::core::scatter_viz::detect_regular_grid(x, y)?;
-    let (mut rows, mut cols) = grid.shape;
-
-    // silx enlarges the grid when there are more points than cells
-    // (scatter.py:426-436), keeping the slow dimension and growing the other.
-    let n = values.len();
-    if n > rows * cols {
-        match grid.order {
-            crate::core::scatter_viz::GridMajorOrder::Row => {
-                rows = n.div_ceil(cols.max(1));
-            }
-            crate::core::scatter_viz::GridMajorOrder::Column => {
-                cols = n.div_ceil(rows.max(1));
-            }
-        }
-    }
+fn regular_grid_image(
+    x: &[f64],
+    y: &[f64],
+    values: &[f64],
+    params: &crate::core::scatter_viz::GridParameters,
+) -> Option<GridImage> {
+    let grid = crate::core::scatter_viz::regular_grid_info(x, y, params)?;
+    let (rows, cols) = grid.shape;
     if rows == 0 || cols == 0 {
         return None;
     }
+    let (origin, scale) = (grid.origin, grid.scale);
 
-    // silx bounds: per axis, the (min, max) ordered so the first point is
-    // nearest `begin` (scatter.py:441-447).
-    let (xb, xe) = grid_axis_bounds(x);
-    let (yb, ye) = grid_axis_bounds(y);
-    let mut sx = if cols > 1 {
-        (xe - xb) / (cols - 1) as f64
-    } else {
-        0.0
-    };
-    let mut sy = if rows > 1 {
-        (ye - yb) / (rows - 1) as f64
-    } else {
-        0.0
-    };
-    // silx zero-scale fallbacks (scatter.py:454-459).
-    match (sx == 0.0, sy == 0.0) {
-        (true, true) => {
-            sx = 1.0;
-            sy = 1.0;
-        }
-        (true, false) => sx = sy,
-        (false, true) => sy = sx,
-        (false, false) => {}
-    }
-    let origin = (xb - 0.5 * sx, yb - 0.5 * sy);
-
-    // Reshape the values into the row-major (rows, cols) grid. Row-major order
-    // fills rows directly; column-major fills down columns (silx transpose,
-    // scatter.py:637-663). Trailing cells beyond the point count stay NaN.
-    let mut data = vec![f64::NAN; rows * cols];
-    match grid.order {
-        crate::core::scatter_viz::GridMajorOrder::Row => {
-            for (i, &v) in values.iter().enumerate().take(rows * cols) {
-                data[i] = v;
-            }
-        }
-        crate::core::scatter_viz::GridMajorOrder::Column => {
-            // Points fill column-major: point i goes to (row i % rows, col i / rows).
-            for (i, &v) in values.iter().enumerate().take(rows * cols) {
-                let r = i % rows;
-                let c = i / rows;
-                data[r * cols + c] = v;
-            }
-        }
-    }
+    let data = place_on_grid(&grid, values, f64::NAN);
 
     Some(GridImage {
         data,
         shape: (rows, cols),
         origin,
-        scale: (sx, sy),
+        scale,
     })
 }
 
-/// Per-axis grid bounds `(begin, end)` for [`regular_grid_image`], ordered so the
-/// first sample is nearest `begin` (silx scatter.py:443-446). Falls back to
-/// `(0, 0)` for an empty/all-non-finite axis.
-fn grid_axis_bounds(coord: &[f64]) -> (f64, f64) {
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for &v in coord {
-        if v.is_finite() {
-            min = min.min(v);
-            max = max.max(v);
-        }
+/// The RGBA counterpart of [`GridImage`]: silx renders REGULAR_GRID as an RGBA
+/// image when the points carry a per-point alpha.
+#[derive(Clone, Debug, PartialEq)]
+struct GridRgba {
+    /// Row-major `(rows, cols)` straight-alpha pixels; unfilled cells are
+    /// `(0, 0, 0, 0)`.
+    data: Vec<[u8; 4]>,
+    shape: (usize, usize),
+    origin: (f64, f64),
+    scale: (f64, f64),
+}
+
+/// Place per-point `colors` on the regular grid like [`regular_grid_image`] does
+/// the values (silx scatter.py REGULAR_GRID, per-point-alpha branch).
+fn regular_grid_rgba(
+    x: &[f64],
+    y: &[f64],
+    colors: &[Color32],
+    params: &crate::core::scatter_viz::GridParameters,
+) -> Option<GridRgba> {
+    let grid = crate::core::scatter_viz::regular_grid_info(x, y, params)?;
+    let (rows, cols) = grid.shape;
+    if rows == 0 || cols == 0 {
+        return None;
     }
-    if min > max {
-        return (0.0, 0.0);
-    }
-    let first = coord.first().copied().unwrap_or(min);
-    if (first - min) <= (max - first) {
-        (min, max)
-    } else {
-        (max, min)
-    }
+    let pixels: Vec<[u8; 4]> = colors.iter().map(|c| c.to_srgba_unmultiplied()).collect();
+    let data = place_on_grid(&grid, &pixels, [0, 0, 0, 0]);
+    Some(GridRgba {
+        data,
+        shape: grid.shape,
+        origin: grid.origin,
+        scale: grid.scale,
+    })
 }
 
 /// Convert a [`BinnedStatistic`]'s chosen reduction into a [`GridImage`] for
@@ -15385,6 +15500,7 @@ fn scatter_grid_image(
     y: &[f64],
     values: &[f64],
     binned: &crate::core::scatter_viz::BinnedStatisticParams,
+    grid: &crate::core::scatter_viz::GridParameters,
 ) -> Option<GridImage> {
     match mode {
         // Points, SOLID, and IRREGULAR_GRID render through the CPU triangle path
@@ -15393,7 +15509,7 @@ fn scatter_grid_image(
         ScatterVisualization::Points
         | ScatterVisualization::Solid
         | ScatterVisualization::IrregularGrid => None,
-        ScatterVisualization::RegularGrid => regular_grid_image(x, y, values),
+        ScatterVisualization::RegularGrid => regular_grid_image(x, y, values, grid),
         ScatterVisualization::BinnedStatistic => binned
             .compute(x, y, values)
             .as_ref()
@@ -15578,6 +15694,9 @@ pub struct ScatterView {
     /// modes (silx `GRID_SHAPE` / `BINNED_STATISTIC_SHAPE`, default 100×100,
     /// scatter.py:476).
     binned: crate::core::scatter_viz::BinnedStatisticParams,
+    /// Explicit regular-grid settings (silx `GRID_SHAPE` / `GRID_MAJOR_ORDER` /
+    /// `GRID_BOUNDS`); unset fields are guessed from the points.
+    grid: crate::core::scatter_viz::GridParameters,
     /// The toolbar's silx `ScatterVisualizationToolButton`.
     scatter_toolbar: crate::widget::toolbars::ScatterToolBar,
     /// Per-point scatter mask, sized to the point count on [`Self::set_data`]
@@ -15634,6 +15753,7 @@ impl ScatterView {
             yerror: None,
             visualization: ScatterVisualization::Points,
             binned: Default::default(),
+            grid: Default::default(),
             scatter_toolbar: crate::widget::toolbars::ScatterToolBar::new(),
             mask: crate::widget::scatter_mask::ScatterMaskWidget::new(0),
             show_colorbar: true,
@@ -15699,6 +15819,8 @@ impl ScatterView {
     pub fn set_alpha(&mut self, alpha: Vec<f64>) {
         self.alpha = Some(clamp_alpha(alpha));
         self.rebuild_visualization();
+        self.inner
+            .emit_item_changes(self.scatter_handle, [ItemChangedType::Alpha]);
     }
 
     /// Clear any per-point alpha (silx `Scatter.setData(alpha=None)`) and
@@ -15706,6 +15828,8 @@ impl ScatterView {
     pub fn clear_alpha(&mut self) {
         self.alpha = None;
         self.rebuild_visualization();
+        self.inner
+            .emit_item_changes(self.scatter_handle, [ItemChangedType::Alpha]);
     }
 
     /// Upload data.  `values` drives point colours through `colormap`.
@@ -15831,6 +15955,8 @@ impl ScatterView {
     pub fn set_colormap(&mut self, colormap: Colormap) {
         self.colormap = Some(colormap);
         self.rebuild_visualization();
+        self.inner
+            .emit_item_changes(self.scatter_handle, [ItemChangedType::Colormap]);
     }
 
     /// The active scatter visualization mode (silx `Scatter.getVisualization`).
@@ -15959,6 +16085,8 @@ impl ScatterView {
         }
         self.visualization = mode;
         self.rebuild_visualization();
+        self.inner
+            .emit_item_changes(self.scatter_handle, [ItemChangedType::VisualizationMode]);
     }
 
     /// The target grid resolution `(rows, cols)` used by the resolution-driven
@@ -15978,6 +16106,19 @@ impl ScatterView {
         function: crate::core::scatter_viz::BinnedStatisticFunction,
     ) {
         self.binned.function = function;
+        self.rebuild_visualization();
+    }
+
+    /// The explicit regular-grid settings (silx `GRID_SHAPE`,
+    /// `GRID_MAJOR_ORDER` and `GRID_BOUNDS`).
+    pub fn grid_parameters(&self) -> crate::core::scatter_viz::GridParameters {
+        self.grid
+    }
+
+    /// Set the explicit regular-grid settings and re-render; `None` fields are
+    /// guessed from the points.
+    pub fn set_grid_parameters(&mut self, params: crate::core::scatter_viz::GridParameters) {
+        self.grid = params;
         self.rebuild_visualization();
     }
 
@@ -16013,7 +16154,7 @@ impl ScatterView {
     /// [`Self::show`] renders through the image path.
     pub fn grid_image(&self) -> Option<GridImage> {
         let (x, y, values) = self.points.as_ref()?;
-        scatter_grid_image(self.visualization, x, y, values, &self.binned)
+        scatter_grid_image(self.visualization, x, y, values, &self.binned, &self.grid)
     }
 
     /// Render the retained points under the current visualization mode through
@@ -16041,7 +16182,14 @@ impl ScatterView {
 
         let grid = match self.visualization {
             ScatterVisualization::RegularGrid | ScatterVisualization::BinnedStatistic => {
-                scatter_grid_image(self.visualization, &x, &y, &values, &self.binned)
+                scatter_grid_image(
+                    self.visualization,
+                    &x,
+                    &y,
+                    &values,
+                    &self.binned,
+                    &self.grid,
+                )
             }
             _ => None,
         };
@@ -16152,7 +16300,8 @@ impl ScatterView {
                 // `_quadrilateral_grid_as_triangles`). `None` when the points do
                 // not form a guessable grid (or fewer than two): nothing is
                 // drawn, matching silx returning no item.
-                let Some(tri) = crate::core::scatter_viz::irregular_grid_triangles(&x, &y, &colors)
+                let Some(tri) =
+                    crate::core::scatter_viz::irregular_grid_triangles(&x, &y, &colors, &self.grid)
                 else {
                     if let Some(h) = self.triangles_handle.take() {
                         self.inner.remove(h);
@@ -16189,14 +16338,30 @@ impl ScatterView {
                     }
                     return;
                 };
+                // silx REGULAR_GRID with a per-point alpha renders an RGBA image of
+                // the colormapped points instead of the scalar one.
+                let rgba = match (self.visualization, self.alpha.as_deref()) {
+                    (ScatterVisualization::RegularGrid, Some(alpha)) => {
+                        let colors = point_colors(&values, &colormap, Some(alpha));
+                        regular_grid_rgba(&x, &y, &colors, &self.grid)
+                    }
+                    _ => None,
+                };
                 let pixels: Vec<f32> = grid.data.iter().map(|&v| v as f32).collect();
                 let geometry = ImageGeometry {
                     origin: grid.origin,
                     scale: grid.scale,
                     alpha: 1.0,
                 };
-                let mut spec =
-                    ImageSpec::scalar(grid.shape.1 as u32, grid.shape.0 as u32, &pixels, colormap);
+                let mut spec = match &rgba {
+                    Some(img) => ImageSpec::rgba(img.shape.1 as u32, img.shape.0 as u32, &img.data),
+                    None => ImageSpec::scalar(
+                        grid.shape.1 as u32,
+                        grid.shape.0 as u32,
+                        &pixels,
+                        colormap,
+                    ),
+                };
                 spec.origin = geometry.origin;
                 spec.scale = geometry.scale;
                 spec.alpha = geometry.alpha;
@@ -16325,8 +16490,8 @@ impl ScatterView {
                 // maps straight to a source index by the grid major order
                 // (scatter.py:815-835). No pixel radius — like an image pick.
                 ScatterVisualization::RegularGrid => {
-                    let image = regular_grid_image(xs, ys, vs)?;
-                    let order = scatter_viz::detect_regular_grid(xs, ys)?.order;
+                    let image = regular_grid_image(xs, ys, vs, &self.grid)?;
+                    let order = scatter_viz::regular_grid_info(xs, ys, &self.grid)?.order;
                     scatter_viz::regular_grid_pick(&image, order, xs.len(), cx, cy)?
                 }
                 // BINNED_STATISTIC: every point in the cursor's bin is a
@@ -16918,7 +17083,7 @@ pub enum StackViewEvent {
     /// `sigPlaneSelectionChanged`), reported before the re-sliced stack's
     /// [`Self::StackChanged`].
     PlaneSelectionChanged(StackPerspective),
-    /// The frame aggregation mode or block changed (silx
+    /// The frame aggregation mode changed (silx
     /// `AggregationModeAction.sigAggregationModeChanged`).
     AggregationModeChanged,
 }
@@ -16926,7 +17091,7 @@ pub enum StackViewEvent {
 /// A change reported by [`ImageView::drain_image_events`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageViewEvent {
-    /// The aggregation mode or block changed (silx
+    /// The aggregation mode changed (silx
     /// `AggregationModeAction.sigAggregationModeChanged`).
     AggregationModeChanged,
 }
@@ -16976,9 +17141,6 @@ pub struct StackView {
     /// `ImageDataAggregated` max/mean/min as [`ImageView`]). Default
     /// [`AggregationMode::None`].
     aggregation: AggregationMode,
-    /// Per-axis block factors `(block_x, block_y)` for [`aggregation`] (silx
-    /// level-of-detail `(lodx, lody)`); each `>= 1`, `(1, 1)` is a no-op.
-    aggregation_block: (u32, u32),
     /// Armed profile-ROI tool of the Profile3D toolbar (silx
     /// `Profile3DToolBar`'s `ProfileImageStack*ROI` actions); [`ProfileMode::None`]
     /// when no profile tool is active.
@@ -17027,7 +17189,6 @@ impl StackView {
             first_stack_dimension: 0,
             calibrations: [Calibration::None; 3],
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             profile_mode: ProfileMode::None,
             stack_events: Vec::new(),
             keep_view_on_add: false,
@@ -17739,21 +17900,12 @@ impl StackView {
         self.aggregation
     }
 
-    /// The current per-axis aggregation block factors `(block_x, block_y)`.
-    pub fn aggregation_block(&self) -> (u32, u32) {
-        self.aggregation_block
-    }
-
-    /// Set the per-frame block aggregation `mode` and per-axis block factors,
-    /// then re-upload the current frame (silx StackView `AggregationModeAction`
-    /// -> `_stackItem.setAggregationMode`). Each block factor is clamped to
-    /// `>= 1`; the aggregated frame's scale grows with the block so it covers
-    /// the same calibrated data extent (silx `ImageDataAggregated`).
-    pub fn set_aggregation(&mut self, mode: AggregationMode, block: (u32, u32)) {
-        let block = (block.0.max(1), block.1.max(1));
-        if mode != self.aggregation || block != self.aggregation_block {
+    /// Set the per-frame aggregation `mode`, then re-upload the current frame
+    /// (silx StackView `AggregationModeAction` ->
+    /// `_stackItem.setAggregationMode`); the level of detail follows the zoom.
+    pub fn set_aggregation(&mut self, mode: AggregationMode) {
+        if mode != self.aggregation {
             self.aggregation = mode;
-            self.aggregation_block = block;
             self.stack_events
                 .push(StackViewEvent::AggregationModeChanged);
             self.mark_dirty();
@@ -17816,20 +17968,8 @@ impl StackView {
                     ui.selectable_value(&mut aggregation, AggregationMode::Min, "min");
                 });
 
-            // Per-axis block factors (silx level-of-detail (lodx, lody)).
-            let mut block = self.aggregation_block;
-            let bx = ui.add(
-                egui::DragValue::new(&mut block.0)
-                    .range(1..=64)
-                    .prefix("bx "),
-            );
-            let by = ui.add(
-                egui::DragValue::new(&mut block.1)
-                    .range(1..=64)
-                    .prefix("by "),
-            );
-            if aggregation != self.aggregation || bx.changed() || by.changed() {
-                self.set_aggregation(aggregation, block);
+            if aggregation != self.aggregation {
+                self.set_aggregation(aggregation);
             }
         });
     }
@@ -17847,7 +17987,6 @@ impl StackView {
             spec.origin = origin;
             spec.scale = scale;
             spec.aggregation = self.aggregation;
-            spec.aggregation_block = self.aggregation_block;
             if let Some(handle) = self.image_handle {
                 self.inner.update_image_spec(handle, spec);
             } else {
@@ -19307,21 +19446,21 @@ mod tests {
     }
 
     #[test]
-    fn histogram_edges_left_treats_positions_as_left_edges() {
-        // Row 108: silx `_computeEdges(x, "right")` — append x[-1] + last gap.
+    fn histogram_edges_right_treats_positions_as_left_edges() {
+        // silx `_computeEdges(x, "right")` — append x[-1] + last gap.
         // Positions [0,1,2] (gap 1) -> edges [0,1,2,3].
         assert_eq!(
-            histogram_edges(&[0.0, 1.0, 2.0], HistogramAlign::Left),
+            histogram_edges(&[0.0, 1.0, 2.0], HistogramAlign::Right),
             vec![0.0, 1.0, 2.0, 3.0]
         );
     }
 
     #[test]
-    fn histogram_edges_right_treats_positions_as_right_edges() {
-        // Row 108: silx `_computeEdges(x, "left")` — prepend x[0] - first gap.
+    fn histogram_edges_left_treats_positions_as_right_edges() {
+        // silx `_computeEdges(x, "left")` — prepend x[0] - first gap.
         // Positions [1,2,3] (gap 1) -> edges [0,1,2,3].
         assert_eq!(
-            histogram_edges(&[1.0, 2.0, 3.0], HistogramAlign::Right),
+            histogram_edges(&[1.0, 2.0, 3.0], HistogramAlign::Left),
             vec![0.0, 1.0, 2.0, 3.0]
         );
     }
@@ -19340,11 +19479,11 @@ mod tests {
     fn histogram_edges_single_position_uses_unit_gap() {
         // Row 108: a lone position uses silx's width = 1 fallback.
         assert_eq!(
-            histogram_edges(&[5.0], HistogramAlign::Left),
+            histogram_edges(&[5.0], HistogramAlign::Right),
             vec![5.0, 6.0]
         );
         assert_eq!(
-            histogram_edges(&[5.0], HistogramAlign::Right),
+            histogram_edges(&[5.0], HistogramAlign::Left),
             vec![4.0, 5.0]
         );
         assert_eq!(
@@ -19817,7 +19956,6 @@ mod tests {
             slider.alpha(),
             InterpolationMode::default(),
             AggregationMode::default(),
-            (1, 1),
         );
         // 0.25 -> round(255*0.25)=64 -> 64/255 == slider.alpha().
         assert_eq!(spec.alpha, slider.alpha());
@@ -19827,7 +19965,7 @@ mod tests {
     #[test]
     fn image_view_interpolation_aggregation_update_spec() {
         // Item 5: selecting interpolation / aggregation modes updates the image
-        // spec's interpolation/aggregation/block (silx image interpolation +
+        // spec's interpolation/aggregation (silx image interpolation +
         // ImageDataAggregated).
         let pixels = [1.0_f32, 2.0, 3.0, 4.0];
         let cmap = Colormap::viridis(0.0, 4.0);
@@ -19839,11 +19977,9 @@ mod tests {
             1.0,
             InterpolationMode::Linear,
             AggregationMode::Mean,
-            (2, 3),
         );
         assert_eq!(spec.interpolation, InterpolationMode::Linear);
         assert_eq!(spec.aggregation, AggregationMode::Mean);
-        assert_eq!(spec.aggregation_block, (2, 3));
     }
 
     #[test]
@@ -20120,7 +20256,8 @@ mod tests {
                 &x,
                 &y,
                 &v,
-                &BinnedStatisticParams::with_shape(4, 4)
+                &BinnedStatisticParams::with_shape(4, 4),
+                &Default::default()
             )
             .is_none()
         );
@@ -20143,7 +20280,8 @@ mod tests {
                 &x,
                 &y,
                 &v,
-                &BinnedStatisticParams::with_shape(4, 4)
+                &BinnedStatisticParams::with_shape(4, 4),
+                &Default::default()
             )
             .is_none()
         );
@@ -20163,6 +20301,7 @@ mod tests {
             &y,
             &v,
             &BinnedStatisticParams::with_shape(2, 2),
+            &Default::default(),
         )
         .expect("binned");
         assert_eq!(img.shape, (2, 2));
@@ -20190,7 +20329,15 @@ mod tests {
         let mut p = BinnedStatisticParams::with_shape(2, 3);
         p.bounds_hint = Some(hint);
         let image = |p: &BinnedStatisticParams| {
-            scatter_grid_image(ScatterVisualization::BinnedStatistic, &x, &y, &v, p).unwrap()
+            scatter_grid_image(
+                ScatterVisualization::BinnedStatistic,
+                &x,
+                &y,
+                &v,
+                p,
+                &Default::default(),
+            )
+            .unwrap()
         };
         p.function = F::Count;
         let img = image(&p);
@@ -20202,6 +20349,78 @@ mod tests {
         let mean = image(&p).data;
         assert!(mean[3].is_nan());
         assert_eq!(mean[4], 2.0);
+    }
+
+    #[test]
+    fn grid_axis_bounds_tie_keeps_silx_order() {
+        // silx `__getRegularGridInfo`: (min, max) only when the first sample is
+        // strictly nearer the minimum; at the midpoint it is (max, min).
+        use crate::core::scatter_viz::grid_axis_bounds;
+        assert_eq!(grid_axis_bounds(&[1.0, 0.0, 2.0]), (2.0, 0.0));
+        assert_eq!(grid_axis_bounds(&[0.5, 0.0, 2.0]), (0.0, 2.0));
+    }
+
+    #[test]
+    fn regular_grid_single_column_scale_spans_its_x_extent() {
+        // silx: scale = (end - begin) / max(1, n - 1), so a one-column grid whose
+        // x still varies gets scale_x = the x span, not the y scale.
+        let x = [0.0, 0.0, 1.0];
+        let y = [0.0, 2.0, 4.0];
+        let v = [1.0, 2.0, 3.0];
+        let img = regular_grid_image(&x, &y, &v, &Default::default()).expect("line along y");
+        assert_eq!(img.shape, (3, 1));
+        assert_eq!(img.scale, (1.0, 2.0));
+        assert_eq!(img.origin, (-0.5, -1.0));
+    }
+
+    #[test]
+    fn regular_grid_per_point_alpha_builds_a_padded_rgba_image() {
+        // silx REGULAR_GRID with per-point alpha: an RGBA image of the colormapped
+        // points, transparent (0, 0, 0, 0) where the points do not fill the grid.
+        let cmap = ramp_colormap();
+        let (x, y) = ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let v = [0.0, 4.0, 2.0];
+        let colors = point_colors(&v, &cmap, Some(&[1.0, 0.5, 0.0]));
+        let img = regular_grid_rgba(&x, &y, &colors, &Default::default()).expect("grid");
+        assert_eq!(img.shape, (2, 2));
+        let [r, g, b, a] = cmap.lut[cmap.lut_index(4.0)];
+        assert_eq!(img.data[1], [r, g, b, ((f32::from(a)) * 0.5).round() as u8]);
+        assert_eq!(img.data[2][3], 0, "alpha 0 point");
+        assert_eq!(img.data[3], [0, 0, 0, 0], "padding");
+    }
+
+    #[test]
+    fn regular_grid_explicit_parameters_override_the_guess() {
+        use crate::core::scatter_viz::{GridMajorOrder, GridParameters};
+        // silx GRID_BOUNDS: the image is placed on the given (begin, end).
+        let (x, y) = ([0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+        let v = [1.0, 2.0, 3.0, 4.0];
+        let params = GridParameters {
+            bounds: Some(((10.0, 20.0), (12.0, 24.0))),
+            ..GridParameters::default()
+        };
+        let img = regular_grid_image(&x, &y, &v, &params).expect("grid");
+        assert_eq!(img.scale, (2.0, 4.0));
+        assert_eq!(img.origin, (9.0, 18.0));
+        // silx GRID_MAJOR_ORDER: "row" reads the points row-major even though the
+        // guess is column-major.
+        let (x, y) = ([0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+        let auto = regular_grid_image(&x, &y, &v, &GridParameters::default()).expect("grid");
+        assert_eq!(auto.data, [1.0, 3.0, 2.0, 4.0]);
+        let params = GridParameters {
+            order: Some(GridMajorOrder::Row),
+            ..GridParameters::default()
+        };
+        let img = regular_grid_image(&x, &y, &v, &params).expect("grid");
+        assert_eq!(img.data, [1.0, 2.0, 3.0, 4.0]);
+        // silx GRID_SHAPE: too small a shape is enlarged along the slow dimension.
+        let (x, y) = ([0.0, 1.0, 2.0, 3.0, 4.0], [0.0; 5]);
+        let params = GridParameters {
+            shape: Some((1, 2)),
+            ..GridParameters::default()
+        };
+        let img = regular_grid_image(&x, &y, &[1.0; 5], &params).expect("grid");
+        assert_eq!(img.shape, (3, 2));
     }
 
     #[test]
@@ -20217,6 +20436,7 @@ mod tests {
             &y,
             &v,
             &BinnedStatisticParams::with_shape(0, 0),
+            &Default::default(),
         )
         .expect("grid detected");
         assert_eq!(img.shape, (2, 3));
@@ -20251,6 +20471,7 @@ mod tests {
             &y,
             &v,
             &BinnedStatisticParams::with_shape(0, 0),
+            &Default::default(),
         )
         .expect("grid detected");
         assert_eq!(img.shape, (3, 2));
@@ -20276,6 +20497,7 @@ mod tests {
             &y,
             &v,
             &BinnedStatisticParams::with_shape(0, 0),
+            &Default::default(),
         )
         .expect("line detected");
         // A monotonic X line -> shape (1, 5), fully filled.
@@ -20485,7 +20707,6 @@ mod tests {
             alpha: 1.0,
             interpolation: InterpolationMode::Nearest,
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             alpha_map: None,
         };
         let input = retained_data_to_stats_input(&data);
@@ -20538,8 +20759,7 @@ mod tests {
     fn revert_compute_edges_recovers_positions_per_alignment() {
         // Round trip: revert_compute_edges(histogram_edges(pos, align), align)
         // == pos for every alignment (silx items/histogram.py:53-85 compute vs
-        // :386-408 revert), including the naming inversion documented on
-        // histogram_edges. Uniform spacing: silx's Center revert assumes it
+        // :449-470 revert). Uniform spacing: silx's Center revert assumes it
         // ("for now we consider that the spaces between xs are constant",
         // histogram.py:400) and is approximate otherwise — a deviation we
         // reproduce for parity.
@@ -20557,16 +20777,16 @@ mod tests {
             }
         }
         // Explicit edge forms (silx _revertComputeEdges, histogram.py:386-408):
-        // positions at left edges -> drop the trailing edge; at right edges ->
-        // drop the leading edge; centres -> midpoints.
+        // "left" drops the prepended leading edge; "right" the appended trailing
+        // edge; centres -> midpoints.
         let edges = [0.0, 1.0, 3.0];
         assert_eq!(
             revert_compute_edges(&edges, HistogramAlign::Left),
-            [0.0, 1.0]
+            [1.0, 3.0]
         );
         assert_eq!(
             revert_compute_edges(&edges, HistogramAlign::Right),
-            [1.0, 3.0]
+            [0.0, 1.0]
         );
         assert_eq!(
             revert_compute_edges(&edges, HistogramAlign::Center),
@@ -20584,7 +20804,7 @@ mod tests {
         // actions/fit.py:379-381).
         let edges = [0.0, 2.0, 6.0];
         let counts = [10.0, 20.0];
-        let data = histogram_retained_data(&edges, &counts, HistogramAlign::Left);
+        let data = histogram_retained_data(&edges, &counts, HistogramAlign::Right);
         let RetainedItemData::Histogram {
             edges: e,
             counts: c,
@@ -20597,7 +20817,7 @@ mod tests {
         };
         assert_eq!(e.as_slice(), &edges);
         assert_eq!(c.as_slice(), &counts);
-        // Left alignment: positions are the left edges.
+        // Right alignment: positions are the left edges (trailing edge appended).
         assert_eq!(x.as_slice(), &[0.0, 2.0]);
         // Centres are alignment-independent midpoints.
         assert_eq!(centers.as_slice(), &[1.0, 4.0]);
@@ -20657,7 +20877,6 @@ mod tests {
         spec.alpha = 0.4;
         spec.interpolation = InterpolationMode::Linear;
         spec.aggregation = AggregationMode::Max;
-        spec.aggregation_block = (2, 2);
         spec.alpha_map = Some(&am);
 
         let retained = image_spec_retained_data(&spec).expect("scalar image retains data");
@@ -20679,7 +20898,6 @@ mod tests {
         assert_eq!(rebuilt.alpha, 0.4);
         assert_eq!(rebuilt.interpolation, InterpolationMode::Linear);
         assert_eq!(rebuilt.aggregation, AggregationMode::Max);
-        assert_eq!(rebuilt.aggregation_block, (2, 2));
         assert_eq!(rebuilt.alpha_map, Some(am.as_slice()));
     }
 
@@ -20700,7 +20918,6 @@ mod tests {
             alpha: 1.0,
             interpolation: InterpolationMode::Nearest,
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             alpha_map: None,
         };
         let mut named = ManagedRoi::new(Roi::Rect {
@@ -20860,7 +21077,6 @@ mod tests {
             alpha: 1.0,
             interpolation: InterpolationMode::Nearest,
             aggregation: AggregationMode::None,
-            aggregation_block: (1, 1),
             alpha_map: None,
         };
         assert!(retained_curve_xy(&image).is_none());

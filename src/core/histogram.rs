@@ -30,19 +30,19 @@ pub(crate) fn bin_index(t: f64, xmin: f64, xmax: f64, span: f64, nbins: usize) -
 
 /// How bin positions relate to the bins they describe when deriving the `N + 1`
 /// bin edges from `N` positions, mirroring the silx histogram `align` parameter
-/// (`Histogram.setData(align=)`, values `"left"`/`"center"`/`"right"`).
+/// (`Histogram.setData(align=)`, values `"left"`/`"center"`/`"right"`), with
+/// silx's meaning: the name says where the extra edge goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum HistogramAlign {
-    /// Each position is its bin's **left** edge; the trailing edge extends by the
-    /// last spacing (silx `_computeEdges(x, "right")` — silx names it from where
-    /// the extra edge is appended, on the right).
+    /// An edge is prepended before `x[0]` (silx `_computeEdges(x, "left")`), so
+    /// each position is its bin's **right** edge.
     Left,
     /// Each position is its bin's **center** (silx default; `_computeEdges(x,
     /// "center")`).
     #[default]
     Center,
-    /// Each position is its bin's **right** edge; the leading edge extends back by
-    /// the first spacing (silx `_computeEdges(x, "left")`).
+    /// An edge is appended after `x[-1]` (silx `_computeEdges(x, "right")`), so
+    /// each position is its bin's **left** edge.
     Right,
 }
 
@@ -51,17 +51,11 @@ pub enum HistogramAlign {
 /// `Histogram.setData(align=)`).
 ///
 /// silx assumes uniform-ish spacing and extends the open end by one neighbour
-/// gap: for `Left` (positions are left edges) the trailing edge is
-/// `x[-1] + (x[-1] − x[-2])`; for `Right` (positions are right edges) the leading
-/// edge is `x[0] − (x[1] − x[0])`; for `Center` it right-aligns first, then
-/// shifts every edge left by half of its following gap (the last half-gap reused
-/// for the final edge), placing each position at its bin centre. A lone position
-/// uses a unit gap (silx `width = 1`). An empty input yields no edges.
-///
-/// Note the silx naming inversion this enum corrects: silx's `"right"` rule
-/// appends the extra edge on the right and so treats positions as **left** edges
-/// (and vice-versa); [`HistogramAlign`] names the variant after where the
-/// position sits in its bin.
+/// gap: `Left` prepends `x[0] − (x[1] − x[0])`; `Right` appends
+/// `x[-1] + (x[-1] − x[-2])`; `Center` right-aligns first, then shifts every
+/// edge left by half of its following gap (the last half-gap reused for the
+/// final edge), placing each position at its bin centre. A lone position uses a
+/// unit gap (silx `width = 1`). An empty input yields no edges.
 pub fn histogram_edges(positions: &[f64], align: HistogramAlign) -> Vec<f64> {
     if positions.is_empty() {
         return Vec::new();
@@ -69,20 +63,6 @@ pub fn histogram_edges(positions: &[f64], align: HistogramAlign) -> Vec<f64> {
     let n = positions.len();
     match align {
         HistogramAlign::Left => {
-            // silx `_computeEdges(x, "right")`: positions are left edges; append
-            // x[-1] + last_gap.
-            let width = if n > 1 {
-                positions[n - 1] - positions[n - 2]
-            } else {
-                1.0
-            };
-            let mut edges = positions.to_vec();
-            edges.push(positions[n - 1] + width);
-            edges
-        }
-        HistogramAlign::Right => {
-            // silx `_computeEdges(x, "left")`: positions are right edges; prepend
-            // x[0] - first_gap.
             let width = if n > 1 {
                 positions[1] - positions[0]
             } else {
@@ -93,10 +73,20 @@ pub fn histogram_edges(positions: &[f64], align: HistogramAlign) -> Vec<f64> {
             edges.extend_from_slice(positions);
             edges
         }
+        HistogramAlign::Right => {
+            let width = if n > 1 {
+                positions[n - 1] - positions[n - 2]
+            } else {
+                1.0
+            };
+            let mut edges = positions.to_vec();
+            edges.push(positions[n - 1] + width);
+            edges
+        }
         HistogramAlign::Center => {
-            // silx: right-align (positions as left edges), then shift each edge
-            // left by half its following gap so the positions land at bin centres.
-            let right = histogram_edges(positions, HistogramAlign::Left);
+            // silx: right-align, then shift each edge left by half its following
+            // gap so the positions land at bin centres.
+            let right = histogram_edges(positions, HistogramAlign::Right);
             let mut widths: Vec<f64> = right.windows(2).map(|w| (w[1] - w[0]) / 2.0).collect();
             if let Some(&last) = widths.last() {
                 widths.push(last);
@@ -112,32 +102,24 @@ pub fn histogram_edges(positions: &[f64], align: HistogramAlign) -> Vec<f64> {
 
 /// Recover the `N` bin-anchor x positions from `N + 1` bin edges and the
 /// histogram alignment, mirroring silx `Histogram._revertComputeEdges`
-/// (items/histogram.py:386-408) — the x axis the histogram stats context runs
+/// (items/histogram.py:449-470) — the x axis the histogram stats context runs
 /// over (`_HistogramContext`, stats.py:380-383).
 ///
-/// [`HistogramAlign`] names the variant after where the position sits in its
-/// bin (see [`histogram_edges`]'s note on silx's naming inversion), so:
-/// positions are **left** edges → `edges[:-1]` (silx `"right"`), **right**
-/// edges → `edges[1:]` (silx `"left"`), **centres** → the bin midpoints
-/// `(edges[1:] + edges[:-1]) / 2` (silx `"center"`). Fewer than 2 edges yield
-/// no anchors.
+/// `Left` drops the prepended leading edge (`edges[1:]`), `Right` the appended
+/// trailing edge (`edges[:-1]`), `Center` gives the bin midpoints
+/// `(edges[1:] + edges[:-1]) / 2`. Fewer than 2 edges yield no anchors.
 ///
 /// Like silx, the centre revert assumes uniform spacing ("for now we consider
-/// that the spaces between xs are constant", histogram.py:400): for
-/// non-uniform positions it returns the bin midpoints, not the original
-/// positions — reproduced as-is for parity.
+/// that the spaces between xs are constant"): for non-uniform positions it
+/// returns the bin midpoints, not the original positions — reproduced as-is for
+/// parity.
 pub fn revert_compute_edges(edges: &[f64], align: HistogramAlign) -> Vec<f64> {
     if edges.len() < 2 {
         return Vec::new();
     }
     match align {
-        // silx `_revertComputeEdges(x, "right")`: drop the appended trailing
-        // edge -> positions are the left edges.
-        HistogramAlign::Left => edges[..edges.len() - 1].to_vec(),
-        // silx `_revertComputeEdges(x, "left")`: drop the prepended leading
-        // edge -> positions are the right edges.
-        HistogramAlign::Right => edges[1..].to_vec(),
-        // silx `"center"`: bin midpoints.
+        HistogramAlign::Left => edges[1..].to_vec(),
+        HistogramAlign::Right => edges[..edges.len() - 1].to_vec(),
         HistogramAlign::Center => edges.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect(),
     }
 }
@@ -354,9 +336,22 @@ mod tests {
 mod edge_tests {
     use super::*;
 
+    /// silx `Histogram.setData(x, align="left")` prepends an edge before `x[0]`
+    /// (`_computeEdges(x, "left")`) and `"right"` appends one after `x[-1]`.
+    #[test]
+    fn align_names_follow_silx() {
+        assert_eq!(
+            histogram_edges(&[0.0, 1.0, 3.0], HistogramAlign::Left),
+            [-1.0, 0.0, 1.0, 3.0]
+        );
+        assert_eq!(
+            histogram_edges(&[0.0, 1.0, 3.0], HistogramAlign::Right),
+            [0.0, 1.0, 3.0, 5.0]
+        );
+    }
+
     /// Reference values from silx `items.histogram._computeEdges` and
-    /// `Histogram._revertComputeEdges`. silx names the rule after where the extra
-    /// edge goes, so silx "right" is `HistogramAlign::Left` and vice versa.
+    /// `Histogram._revertComputeEdges`.
     #[test]
     fn edges_and_revert_match_silx() {
         type Case = (
@@ -368,13 +363,13 @@ mod edge_tests {
         let cases: [Case; 9] = [
             (
                 &[0.0, 1.0, 3.0],
-                HistogramAlign::Right,
+                HistogramAlign::Left,
                 &[-1.0, 0.0, 1.0, 3.0],
                 &[0.0, 1.0, 3.0],
             ),
             (
                 &[0.0, 1.0, 3.0],
-                HistogramAlign::Left,
+                HistogramAlign::Right,
                 &[0.0, 1.0, 3.0, 5.0],
                 &[0.0, 1.0, 3.0],
             ),
@@ -384,18 +379,18 @@ mod edge_tests {
                 &[-0.5, 0.0, 2.0, 4.0],
                 &[-0.25, 1.0, 3.0],
             ),
-            (&[5.0], HistogramAlign::Right, &[4.0, 5.0], &[5.0]),
-            (&[5.0], HistogramAlign::Left, &[5.0, 6.0], &[5.0]),
+            (&[5.0], HistogramAlign::Left, &[4.0, 5.0], &[5.0]),
+            (&[5.0], HistogramAlign::Right, &[5.0, 6.0], &[5.0]),
             (&[5.0], HistogramAlign::Center, &[4.5, 5.5], &[5.0]),
             (
                 &[1.0, 2.0, 4.0, 7.0],
-                HistogramAlign::Right,
+                HistogramAlign::Left,
                 &[0.0, 1.0, 2.0, 4.0, 7.0],
                 &[1.0, 2.0, 4.0, 7.0],
             ),
             (
                 &[1.0, 2.0, 4.0, 7.0],
-                HistogramAlign::Left,
+                HistogramAlign::Right,
                 &[1.0, 2.0, 4.0, 7.0, 10.0],
                 &[1.0, 2.0, 4.0, 7.0],
             ),

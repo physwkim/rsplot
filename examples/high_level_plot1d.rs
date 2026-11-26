@@ -191,6 +191,12 @@ fn format_event(event: PlotEvent) -> String {
         }
         PlotEvent::RoiAdded { index } => format!("roi added #{index}"),
         PlotEvent::RoiChanged { index } => format!("roi changed #{index}"),
+        PlotEvent::RoiRegionChanged { index } => format!("roi region changed #{index}"),
+        PlotEvent::RoiEditingStarted { index } => format!("roi editing started #{index}"),
+        PlotEvent::RoiEditingFinished { index } => format!("roi editing finished #{index}"),
+        PlotEvent::RoiItemChanged { index, change } => {
+            format!("roi item changed #{index}: {change:?}")
+        }
         PlotEvent::RoiCreated { index } => format!("roi created #{index}"),
         PlotEvent::DrawingProgress { mode, points } => {
             format!("drawing {mode:?} ({} pts)", points.len())

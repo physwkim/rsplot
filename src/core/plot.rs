@@ -855,10 +855,47 @@ impl Plot {
     /// invariant "exactly the current ROI is highlighted" holds by construction.
     pub fn set_current_roi(&mut self, index: Option<usize>) {
         self.current_roi = match index {
-            Some(i) if i < self.rois.len() => Some(i),
+            Some(i) if i < self.rois.len() => Some(self.focus_target(i)),
             _ => None,
         };
         self.sync_roi_selection();
+    }
+
+    /// The ROI selected when `index` is: the end of its focus-proxy chain (silx
+    /// `setCurrentRoi`). Terminates because `set_roi_focus_proxy` keeps the
+    /// chains acyclic.
+    fn focus_target(&self, mut index: usize) -> usize {
+        while let Some(next) = self.rois[index].focus_proxy {
+            index = next;
+        }
+        index
+    }
+
+    /// Make `proxy` the ROI selected in place of the one at `index` (silx
+    /// `setFocusProxy`), or clear it with `None`. Rejected (`false`, nothing
+    /// changed) for an out-of-range index, or a proxy that is out of range or
+    /// would close a cycle; silx instead raises when selection follows a chain
+    /// deeper than 10.
+    pub fn set_roi_focus_proxy(&mut self, index: usize, proxy: Option<usize>) -> bool {
+        if index >= self.rois.len() {
+            return false;
+        }
+        if let Some(mut p) = proxy {
+            if p >= self.rois.len() {
+                return false;
+            }
+            loop {
+                if p == index {
+                    return false;
+                }
+                match self.rois[p].focus_proxy {
+                    Some(next) => p = next,
+                    None => break,
+                }
+            }
+        }
+        self.rois[index].focus_proxy = proxy;
+        true
     }
 
     /// Mirror [`Self::current_roi`] onto each ROI's `selected` flag so exactly
@@ -881,6 +918,15 @@ impl Plot {
             return;
         }
         self.rois.remove(index);
+        // A proxy whose target is gone is dropped (silx weakref); later targets
+        // shift down.
+        for r in self.rois.iter_mut() {
+            r.focus_proxy = match r.focus_proxy {
+                Some(p) if p == index => None,
+                Some(p) if p > index => Some(p - 1),
+                other => other,
+            };
+        }
         self.current_roi = match self.current_roi {
             Some(c) if c == index => None,
             Some(c) if c > index => Some(c - 1),
@@ -1177,7 +1223,15 @@ impl Plot {
         let index = index.min(self.rois.len());
         roi.seq = self.next_draw_seq();
         roi.color.get_or_insert(self.roi_color);
+        roi.focus_proxy = None;
         self.rois.insert(index, roi);
+        for r in self.rois.iter_mut() {
+            if let Some(p) = r.focus_proxy.as_mut()
+                && *p >= index
+            {
+                *p += 1;
+            }
+        }
         if let Some(c) = self.current_roi.as_mut()
             && *c >= index
         {
