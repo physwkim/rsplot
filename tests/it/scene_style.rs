@@ -105,3 +105,14 @@ fn scene_projection_is_exported_from_the_crate_root() {
     w.set_projection(rsplot::SceneProjection::Orthographic);
     assert_eq!(w.projection(), rsplot::SceneProjection::Orthographic);
 }
+
+#[test]
+fn light_angles_round_to_whole_degrees_like_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 45);
+    w.set_light_angles(10.6, -20.4);
+    assert_eq!(w.light_angles(), (11.0, -20.0));
+    // Python `round` ties to even.
+    w.set_light_angles(2.5, 3.5);
+    assert_eq!(w.light_angles(), (2.0, 4.0));
+}

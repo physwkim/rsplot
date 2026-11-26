@@ -451,10 +451,11 @@ impl SceneWidget {
 
     /// Set the light's azimuth (angle from the -z axis in the zx plane) and
     /// altitude (angle above the horizontal plane), in degrees (silx
-    /// `_DirectionalLightProxy.setAzimuthAngle` / `setAltitudeAngle`).
+    /// `_DirectionalLightProxy.setAzimuthAngle` / `setAltitudeAngle`, which
+    /// store `int(round(angle))`: whole degrees, ties to even).
     pub fn set_light_angles(&mut self, azimuth: f32, altitude: f32) {
-        self.light_azimuth = azimuth;
-        self.light_altitude = altitude;
+        self.light_azimuth = azimuth.round_ties_even();
+        self.light_altitude = altitude.round_ties_even();
     }
 
     /// The light's `(azimuth, altitude)` in degrees.
