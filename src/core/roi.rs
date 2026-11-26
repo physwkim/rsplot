@@ -1288,6 +1288,11 @@ pub struct ManagedRoi {
     /// [`Self::interaction_mode`] and change it through the validated
     /// [`Self::set_interaction_mode`].
     interaction_mode: Option<RoiInteractionMode>,
+    /// Band modes the application restricted the ROI to (silx
+    /// `BandROI.setAvailableInteractionModes`); `None` offers every mode of the
+    /// kind. Invariant: `interaction_mode` is always in
+    /// [`Self::available_interaction_modes`].
+    available_modes: Option<Vec<RoiInteractionMode>>,
     /// Stacking order among overlay items (see [`DrawSeq`]).
     pub(crate) seq: DrawSeq,
 }
@@ -1311,6 +1316,7 @@ impl ManagedRoi {
             visible: true,
             editable: true,
             interaction_mode,
+            available_modes: None,
             seq: DrawSeq::default(),
         }
     }
@@ -1323,13 +1329,44 @@ impl ManagedRoi {
         self.interaction_mode
     }
 
+    /// The modes the user may pick: the application's restriction
+    /// ([`Self::set_available_interaction_modes`]) or every mode of the kind.
+    #[must_use]
+    pub fn available_interaction_modes(&self) -> &[RoiInteractionMode] {
+        self.available_modes
+            .as_deref()
+            .unwrap_or_else(|| self.roi.available_interaction_modes())
+    }
+
+    /// Restrict a band ROI to `modes` (silx `BandROI.setAvailableInteractionModes`),
+    /// listed in the band's own order; when the current mode drops out the first
+    /// remaining one becomes current. Returns `false` and changes nothing for a
+    /// non-band ROI, an empty list or a mode foreign to the band — silx raises
+    /// `ValueError` for the foreign case and `IndexError` for the empty one.
+    pub fn set_available_interaction_modes(&mut self, modes: &[RoiInteractionMode]) -> bool {
+        if !matches!(self.roi, Roi::Band { .. }) || modes.is_empty() {
+            return false;
+        }
+        let all = self.roi.available_interaction_modes();
+        if !modes.iter().all(|m| all.contains(m)) {
+            return false;
+        }
+        let kept: Vec<RoiInteractionMode> =
+            all.iter().copied().filter(|m| modes.contains(m)).collect();
+        if !self.interaction_mode.is_some_and(|m| kept.contains(&m)) {
+            self.interaction_mode = kept.first().copied();
+        }
+        self.available_modes = Some(kept);
+        true
+    }
+
     /// Switch the handle-editing mode (silx
     /// `InteractionModeMixIn.setInteractionMode`). Returns `false` and leaves
     /// the mode unchanged if `mode` is not one of this ROI's
     /// [`Roi::available_interaction_modes`] — silx raises in that case, but a
     /// rejecting setter keeps the by-construction invariant without a panic.
     pub fn set_interaction_mode(&mut self, mode: RoiInteractionMode) -> bool {
-        if self.roi.available_interaction_modes().contains(&mode) {
+        if self.available_interaction_modes().contains(&mode) {
             self.interaction_mode = Some(mode);
             true
         } else {
@@ -3245,6 +3282,44 @@ mod tests {
         expected.move_edge(RoiEdge::Vertex(1), (4.0, 0.0));
         m.drag_edge(RoiEdge::Vertex(1), (4.0, 0.0));
         assert_eq!(m.roi, expected);
+    }
+
+    // --- BandROI.setAvailableInteractionModes ---
+
+    #[test]
+    fn band_available_modes_can_be_restricted_to_a_subset() {
+        let mut m = ManagedRoi::new(sample_band());
+        assert_eq!(m.available_interaction_modes().len(), 2);
+        // Restricting to a set without the current mode switches to its first.
+        assert!(m.set_available_interaction_modes(&[RoiInteractionMode::BandUnbounded]));
+        assert_eq!(
+            m.available_interaction_modes(),
+            &[RoiInteractionMode::BandUnbounded]
+        );
+        assert_eq!(
+            m.interaction_mode(),
+            Some(RoiInteractionMode::BandUnbounded)
+        );
+        // The mode outside the restriction is now rejected.
+        assert!(!m.set_interaction_mode(RoiInteractionMode::BandBounded));
+        // Restoring both modes re-allows it.
+        assert!(m.set_available_interaction_modes(&[
+            RoiInteractionMode::BandBounded,
+            RoiInteractionMode::BandUnbounded
+        ]));
+        assert!(m.set_interaction_mode(RoiInteractionMode::BandBounded));
+    }
+
+    #[test]
+    fn available_modes_reject_foreign_empty_and_non_band() {
+        let mut band = ManagedRoi::new(sample_band());
+        assert!(!band.set_available_interaction_modes(&[RoiInteractionMode::ArcPolar]));
+        assert!(!band.set_available_interaction_modes(&[]));
+        assert_eq!(band.available_interaction_modes().len(), 2);
+        // silx only offers the setter on BandROI.
+        let mut arc = ManagedRoi::new(sample_arc());
+        assert!(!arc.set_available_interaction_modes(&[RoiInteractionMode::ArcPolar]));
+        assert_eq!(arc.available_interaction_modes().len(), 3);
     }
 
     #[test]
