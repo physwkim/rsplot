@@ -188,6 +188,7 @@ impl ScalarFieldView {
             return false;
         }
         self.had_data = true;
+        self.field_mut().keep_cut_plane_in_bbox();
         if let Some(bounds) = self.field().bounds() {
             if first {
                 self.scene.set_bounds(render_state, bounds);
@@ -308,6 +309,7 @@ impl ScalarFieldView {
     /// transformed volume box with the viewpoint reset (silx `centerScene`),
     /// and the geometry is re-baked through the new transform.
     fn transform_changed(&mut self, render_state: &RenderState) {
+        self.field_mut().keep_cut_plane_in_bbox();
         if let Some(bounds) = self.field().bounds() {
             self.scene.set_bounds(render_state, bounds);
         }
@@ -493,5 +495,38 @@ mod tests {
         assert_eq!(view.transform_matrix(), m);
         let (lo, hi) = view.field().bounds().expect("bounds");
         assert_eq!((lo, hi), (Vec3::ZERO, Vec3::new(10.0, 5.0, 5.0)));
+    }
+
+    #[test]
+    fn plane_point_is_clipped_into_the_bounding_box_when_the_data_shrinks() {
+        let (rs, mut view) = view_with_ramp(82);
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(4.5, 4.5, 4.5));
+        let small = vec![0.0f32; 27];
+        assert!(view.set_data(&rs, &small, 3, 3, 3));
+        // silx CutPlane._keepPlaneInBBox clips the point to the data bounds.
+        assert_eq!(
+            view.field().cut_plane().plane().point(),
+            Vec3::new(3.0, 3.0, 3.0)
+        );
+    }
+
+    #[test]
+    fn plane_point_is_clipped_into_the_bounding_box_when_the_transform_changes() {
+        let (rs, mut view) = view_with_ramp(83);
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(2.5, 2.5, 2.5));
+        // Move the point outside the box on purpose, then a transform change
+        // must pull it back (silx `_sfViewTransformChanged`).
+        view.field_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(9.0, 2.5, 2.5));
+        view.set_scale(&rs, 2.0, 1.0, 1.0);
+        assert_eq!(
+            view.field().cut_plane().plane().point(),
+            Vec3::new(5.0, 2.5, 2.5)
+        );
     }
 }

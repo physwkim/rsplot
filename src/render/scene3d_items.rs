@@ -2883,6 +2883,29 @@ impl ScalarField3D {
         }
     }
 
+    /// Clip the cut-plane point into the volume's bounding box (silx
+    /// `CutPlane._keepPlaneInBBox`, run on data and transform changes). The
+    /// box is the transformed data bounds, so the clip happens in scene space.
+    pub fn keep_cut_plane_in_bbox(&mut self) {
+        let (Some((lo, hi)), Some(raw)) = (self.bounds(), self.raw_bounds()) else {
+            return;
+        };
+        let matrix = self.transform.composed_matrix(Some(raw));
+        let Some(inverse) = matrix.inverse() else {
+            return;
+        };
+        let p = matrix.transform_point(self.cut_plane.plane().point(), false);
+        let clipped = Vec3::new(
+            p.x.clamp(lo.x, hi.x),
+            p.y.clamp(lo.y, hi.y),
+            p.z.clamp(lo.z, hi.z),
+        );
+        if clipped != p {
+            self.cut_plane
+                .set_point(inverse.transform_point(clipped, false));
+        }
+    }
+
     /// The voxel value a cut-plane pick at scene position `world` reports: silx
     /// `CutPlane._pickFull` returns `int(point)` per axis as the data index (floor
     /// in the voxel frame, no interpolation) and rejects a negative coordinate or
