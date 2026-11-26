@@ -167,6 +167,35 @@ fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
 }
 
 #[test]
+fn constraint_switches_fill_the_parameter_table_like_silx_estimate_pvoigt() {
+    use rsplot::Constraint::{Free, Positive, Quoted};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&[0.0, 5.0, 10.0], &[1.0, 3.0, 1.0]);
+    fit.set_selected_choice(rsplot::FitModelChoice::IterativePseudoVoigt);
+    fit.set_constraint_flags(rsplot::FitConstraintFlags {
+        quoted_eta: true,
+        quoted_position: true,
+        ..Default::default()
+    });
+    fit.apply_constraint_flags_to_parameters();
+    // silx estimate_pvoigt cons (ref17.py): Height, Center, FWHM, Eta, Background.
+    assert_eq!(
+        fit.parameter_constraints(),
+        [
+            Positive,
+            Quoted {
+                min: 0.0,
+                max: 10.0
+            },
+            Positive,
+            Quoted { min: 0.0, max: 1.0 },
+            Free
+        ]
+    );
+}
+
+#[test]
 fn fit_manager_estimator_runs_without_smoothing_like_silx() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);

@@ -716,6 +716,20 @@ impl FitWidget {
         self.fit_flags
     }
 
+    /// The per-parameter constraint table of the selected single-peak model.
+    pub fn parameter_constraints(&self) -> &[Constraint] {
+        &self.constraints
+    }
+
+    /// Fill the per-parameter constraint table of the selected single-peak
+    /// model from the constraint switches, as silx's estimators return them
+    /// ([`PeakModel::estimate_constraints`]). Does nothing for other choices.
+    pub fn apply_constraint_flags_to_parameters(&mut self) {
+        if let Some(model) = self.selected_choice.peak_model() {
+            self.constraints = model.estimate_constraints(&self.fit_flags, &self.x_data);
+        }
+    }
+
     /// Replace the multi-gaussian constraint switches.
     pub fn set_constraint_flags(&mut self, flags: FitConstraintFlags) {
         self.fit_flags = flags;
@@ -1178,6 +1192,7 @@ impl FitWidget {
                             ui.checkbox(&mut c.quoted_position, "Force position within data range");
                         });
                         ui.checkbox(&mut c.force_peak_presence, "Force peak presence");
+                        ui.checkbox(&mut c.quoted_eta, "Quote pseudo-Voigt eta to [0, 1]");
                     });
                 }
 
@@ -1239,6 +1254,16 @@ impl FitWidget {
                     let names = peak_model.param_names();
                     self.ensure_constraints_len(names.len());
                     ui.collapsing("Parameters", |ui| {
+                        if ui
+                            .button("Constraints from switches")
+                            .on_hover_text(
+                                "Fill the table like silx's estimators: positive height/area \
+                                 and FWHM, centre within the data range, eta in [0, 1]",
+                            )
+                            .clicked()
+                        {
+                            self.apply_constraint_flags_to_parameters();
+                        }
                         egui::Grid::new("fit_params_input_grid")
                             .num_columns(3)
                             .show(ui, |ui| {
