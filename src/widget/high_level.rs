@@ -23,9 +23,7 @@ use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol, points_to_px};
 use crate::core::marker::{Marker, MarkerConstraint, MarkerKind};
 use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId};
-use crate::core::roi::{
-    ManagedRoi, Roi, RoiInteractionMode, RoiLineStyle, arc_inner_radius, arc_outer_radius,
-};
+use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode, RoiLineStyle};
 use crate::core::scatter_viz::GridImage;
 use crate::core::shape::{Shape, ShapeKind};
 use crate::core::sift_align::{
@@ -9630,92 +9628,16 @@ impl PlotWidget {
         self.roi_manager = std::mem::take(&mut self.roi_manager).with_single_shot(single_shot);
     }
 
-    /// Show a compact ROI manager panel: a table listing all current ROIs — each
-    /// row carries an editable name (silx label column), the geometry shown as a
-    /// make-current selector (silx row selection → `sigCurrentRoiChanged`,
-    /// highlighted when current), and a remove button — followed by the silx
-    /// `CreateRoiModeAction` buttons, a `RoiModeSelectorAction` for the current
-    /// ROI and a clear-all button. Mirrors silx
-    /// `RegionOfInterestTableWidget` / `RegionOfInterestManager`.
-    ///
-    /// Per-row edits are routed through the owner APIs ([`Self::set_roi_name`],
-    /// [`Self::set_current_roi`], [`Self::remove_roi`]) so events fire and the
-    /// current-ROI index stays consistent.
+    /// Show a compact ROI manager panel: the silx
+    /// [`RegionOfInterestTableWidget`](crate::widget::roi_manager::RegionOfInterestTableWidget),
+    /// followed by the silx `CreateRoiModeAction` buttons, a
+    /// `RoiModeSelectorAction` for the current ROI and a clear-all button.
+    /// Row edits go through the plot's owner APIs.
     ///
     /// ROIs are created by the silx creation actions below the table, which arm
     /// a draw on the plot; the table shows each one as it is finalized.
     pub fn show_roi_manager(&mut self, ui: &mut egui::Ui) {
-        let mut remove_idx: Option<usize> = None;
-        let mut make_current: Option<usize> = None;
-        let mut rename: Option<(usize, String)> = None;
-
-        let current = self.current_roi();
-
-        // --- ROI table (silx `RegionOfInterestTableWidget`): one row per ROI, with
-        // an editable name (silx label column), the geometry as a make-current
-        // selector (silx row selection → `sigCurrentRoiChanged`), and a remove
-        // button. Mutations are collected here under the immutable `rois` borrow
-        // and applied through the owner APIs once the borrow ends. ---
-        egui::ScrollArea::vertical()
-            .max_height(200.0)
-            .show(ui, |ui| {
-                egui::Grid::new("roi_manager_table")
-                    .num_columns(3)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.label("Name");
-                        ui.label("Region");
-                        ui.label("");
-                        ui.end_row();
-
-                        for (i, managed) in self.backend.plot().rois.iter().enumerate() {
-                            // Editable name (silx editable label column). Bound to a
-                            // per-row clone; a change is recorded and applied via the
-                            // owner after the borrow ends.
-                            let mut name = managed.name.clone();
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut name)
-                                        .desired_width(90.0)
-                                        .hint_text("(unnamed)"),
-                                )
-                                .changed()
-                            {
-                                rename = Some((i, name));
-                            }
-
-                            // Geometry, clickable to make this the current ROI
-                            // (highlighted when current).
-                            let desc = roi_description(&managed.roi);
-                            if ui
-                                .selectable_label(current == Some(i), desc)
-                                .on_hover_text("Make current")
-                                .clicked()
-                            {
-                                make_current = Some(i);
-                            }
-
-                            if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
-                                .clicked()
-                            {
-                                remove_idx = Some(i);
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
-
-        if let Some((idx, name)) = rename {
-            self.set_roi_name(idx, name);
-        }
-        if let Some(idx) = make_current {
-            // Route through the owner so `sigCurrentRoiChanged` fires.
-            self.set_current_roi(Some(idx));
-        }
-        if let Some(idx) = remove_idx {
-            // Route through the owner so the current-ROI index stays consistent.
-            self.remove_roi(idx);
-        }
+        crate::widget::roi_manager::RegionOfInterestTableWidget::ui(ui, self);
 
         // --- silx creation actions + current-ROI mode selector ---
         let mut manager = std::mem::take(&mut self.roi_manager);
@@ -17883,64 +17805,6 @@ impl DerefMut for StackView {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-
-/// Short human-readable description of a single ROI for the ROI manager table.
-fn roi_description(roi: &Roi) -> String {
-    match roi {
-        Roi::Rect { x, y } => format!(
-            "Rect  x=[{:.3}, {:.3}]  y=[{:.3}, {:.3}]",
-            x.0, x.1, y.0, y.1
-        ),
-        Roi::HRange { y } => format!("HRange  y=[{:.3}, {:.3}]", y.0, y.1),
-        Roi::VRange { x } => format!("VRange  x=[{:.3}, {:.3}]", x.0, x.1),
-        Roi::HLine { y } => format!("HLine  y={y:.3}"),
-        Roi::VLine { x } => format!("VLine  x={x:.3}"),
-        Roi::Point { x, y } => format!("Point  ({x:.3}, {y:.3})"),
-        Roi::Line { start, end } => format!(
-            "Line  ({:.3},{:.3}) → ({:.3},{:.3})",
-            start.0, start.1, end.0, end.1
-        ),
-        Roi::Polygon { vertices } => format!("Polygon  {} vertices", vertices.len()),
-        Roi::Cross { center } => format!("Cross  ({:.3}, {:.3})", center.0, center.1),
-        Roi::Circle { center, radius } => {
-            format!(
-                "Circle  c=({:.3}, {:.3})  r={radius:.3}",
-                center.0, center.1
-            )
-        }
-        Roi::Ellipse {
-            center,
-            radii,
-            orientation,
-        } => format!(
-            "Ellipse  c=({:.3}, {:.3})  r=({:.3}, {:.3})  θ={:.1}°",
-            center.0,
-            center.1,
-            radii.0,
-            radii.1,
-            orientation.to_degrees()
-        ),
-        Roi::Arc {
-            center,
-            radius,
-            weight,
-            start_angle,
-            end_angle,
-        } => format!(
-            "Arc  c=({:.3}, {:.3})  r=[{:.3}, {:.3}]  θ=[{:.3}, {:.3}]",
-            center.0,
-            center.1,
-            arc_inner_radius(*radius, *weight),
-            arc_outer_radius(*radius, *weight),
-            start_angle,
-            end_angle
-        ),
-        Roi::Band { begin, end, width } => format!(
-            "Band  ({:.3},{:.3}) → ({:.3},{:.3})  w={width:.3}",
-            begin.0, begin.1, end.0, end.1
-        ),
-    }
-}
 
 /// The properties that differ between two states of a curve-like item.
 fn curve_changes(old: &CurveData, new: &CurveData) -> Vec<ItemChangedType> {
