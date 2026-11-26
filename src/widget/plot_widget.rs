@@ -196,7 +196,7 @@ pub enum RoiValidationMode {
 /// `quit()` would have fired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoiLimits {
-    max_rois: Option<usize>,
+    max_rois: Option<std::num::NonZeroUsize>,
     validation: RoiValidationMode,
 }
 
@@ -211,11 +211,11 @@ impl Default for RoiLimits {
 }
 
 impl RoiLimits {
-    /// Maximum number of ROIs, `None` for no limit. A limit of `0` is treated as
-    /// no limit (silx raises `ValueError` for a non-positive maximum).
+    /// Maximum number of ROIs, `None` for no limit (silx raises `ValueError`
+    /// for a non-positive maximum, which `NonZeroUsize` rules out).
     #[must_use]
-    pub fn with_max_rois(mut self, max: Option<usize>) -> Self {
-        self.max_rois = max.filter(|&m| m > 0);
+    pub fn with_max_rois(mut self, max: Option<std::num::NonZeroUsize>) -> Self {
+        self.max_rois = max;
         self
     }
 
@@ -225,7 +225,7 @@ impl RoiLimits {
         self
     }
 
-    pub fn max_rois(&self) -> Option<usize> {
+    pub fn max_rois(&self) -> Option<std::num::NonZeroUsize> {
         self.max_rois
     }
 
@@ -235,7 +235,7 @@ impl RoiLimits {
 
     /// silx `isMaxRois`: the limit is set and `count` has reached it.
     pub fn is_max(&self, count: usize) -> bool {
-        self.max_rois.is_some_and(|m| count >= m)
+        self.max_rois.is_some_and(|m| count >= m.get())
     }
 
     fn enter_ends(&self) -> bool {
@@ -267,6 +267,7 @@ impl PlotInteractionMode {
         let Some(max) = limits.max_rois else {
             return self.roi_creation_message(roi_count);
         };
+        let max = max.get();
         let mut message = if max <= 1 {
             format!("Select a {name}")
         } else {
@@ -1878,7 +1879,10 @@ fn apply_interaction(
             if let Some(roi) = interaction::roi_from_draw(kind, params) {
                 plot.add_roi(ManagedRoi::new(roi));
                 // Beyond the maximum, redo the last ROI (silx `__added`).
-                while roi_limits.max_rois.is_some_and(|m| plot.rois.len() > m) {
+                while roi_limits
+                    .max_rois
+                    .is_some_and(|m| plot.rois.len() > m.get())
+                {
                     plot.remove_roi(plot.rois.len() - 2);
                 }
                 roi_created = Some(plot.rois.len() - 1);
@@ -3676,13 +3680,27 @@ mod tests {
     }
 
     #[test]
+    fn max_rois_zero_is_unrepresentable() {
+        assert_eq!(std::num::NonZeroUsize::new(0), None);
+        assert_eq!(RoiLimits::default().max_rois(), None);
+        assert_eq!(
+            RoiLimits::default().with_max_rois(Some(nz(3))).max_rois(),
+            Some(nz(3))
+        );
+    }
+
+    fn nz(n: usize) -> std::num::NonZeroUsize {
+        std::num::NonZeroUsize::new(n).expect("non-zero")
+    }
+
+    #[test]
     fn max_rois_replaces_the_previous_roi_instead_of_adding() {
         // silx `__added` (tools/roi.py:1107-1111): beyond max, the ROI before
         // the new one is removed ("redo last one").
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        let limits = RoiLimits::default().with_max_rois(Some(2));
+        let limits = RoiLimits::default().with_max_rois(Some(nz(2)));
         let _ = draw_line(&ctx, &mut plot, limits, -30.0);
         let _ = draw_line(&ctx, &mut plot, limits, 0.0);
         let first = plot.rois[0].roi.clone();
@@ -3700,7 +3718,7 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         let auto = RoiLimits::default()
-            .with_max_rois(Some(1))
+            .with_max_rois(Some(nz(1)))
             .with_validation_mode(RoiValidationMode::Auto);
         let resp = draw_line(&ctx, &mut plot, auto, 0.0);
         assert!(resp.roi_session_finished);
@@ -3754,19 +3772,19 @@ mod tests {
             format!("Select {}s (3 selected)", kind.short_name())
         );
         assert_eq!(
-            m(Some(1), RoiValidationMode::None, 0).unwrap(),
+            m(Some(nz(1)), RoiValidationMode::None, 0).unwrap(),
             format!("Select a {}", kind.short_name())
         );
         assert_eq!(
-            m(Some(3), RoiValidationMode::None, 1).unwrap(),
+            m(Some(nz(3)), RoiValidationMode::None, 1).unwrap(),
             format!("Select 1/3 {}s", kind.short_name())
         );
         assert_eq!(
-            m(Some(3), RoiValidationMode::Enter, 3).unwrap(),
+            m(Some(nz(3)), RoiValidationMode::Enter, 3).unwrap(),
             format!("Select 3/3 {}s - Press Enter to confirm", kind.short_name())
         );
         assert_eq!(
-            m(Some(3), RoiValidationMode::AutoEnter, 3).unwrap(),
+            m(Some(nz(3)), RoiValidationMode::AutoEnter, 3).unwrap(),
             format!("Select 3/3 {}s", kind.short_name())
         );
     }
