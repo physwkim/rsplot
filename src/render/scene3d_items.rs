@@ -2405,13 +2405,6 @@ pub struct Isosurface {
     level: f32,
     auto: Option<fn(&[f32]) -> f32>,
     color: Color32,
-    /// Whether the surface is emitted (silx `Item3D.setVisible`,
-    /// `items/core.py:183-231`; default `True`). Hiding a surface keeps its
-    /// level/colour while suppressing its geometry — the counterpart of the
-    /// sibling owned child [`CutPlane`]'s `visible` flag. Only
-    /// [`ComplexField3D`] reads it; a [`ScalarField3D`] child is shown or hidden
-    /// through its tree node.
-    visible: bool,
     transform: Item3DTransform,
 }
 
@@ -2422,7 +2415,6 @@ impl Isosurface {
             level,
             auto: None,
             color,
-            visible: true,
             transform: Item3DTransform::default(),
         }
     }
@@ -2434,7 +2426,6 @@ impl Isosurface {
             level: f32::NAN,
             auto: Some(auto),
             color,
-            visible: true,
             transform: Item3DTransform::default(),
         }
     }
@@ -2472,17 +2463,6 @@ impl Isosurface {
         self.color = color;
     }
 
-    /// Whether the surface is emitted (silx `Item3D.isVisible`, default `true`).
-    pub fn is_visible(&self) -> bool {
-        self.visible
-    }
-
-    /// Show or hide the surface (silx `Item3D.setVisible`): a hidden surface
-    /// keeps its level/colour but contributes no geometry.
-    pub fn set_visible(&mut self, visible: bool) {
-        self.visible = visible;
-    }
-
     /// Re-resolve an auto-level against `data` (called by the parent on data
     /// change). Fixed levels are left unchanged.
     fn resolve(&mut self, data: &[f32]) {
@@ -2495,22 +2475,14 @@ impl Isosurface {
 impl SceneItem for Isosurface {
     fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
     fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
-        let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() else {
+        let Some(volume) = parent_volume(parent) else {
             return;
         };
-        let volume = &field.volume;
-        append_solid_isosurfaces(
-            geometry,
-            &volume.data,
-            volume.depth,
-            volume.height,
-            volume.width,
-            std::slice::from_ref(self),
-        );
+        append_solid_isosurface(geometry, volume, self);
     }
     fn parent_changed(&mut self, parent: &dyn SceneItem) {
-        if let Some(field) = parent.as_any().downcast_ref::<ScalarField3D>() {
-            self.resolve(&field.volume.data);
+        if let Some(volume) = parent_volume(parent) {
+            self.resolve(&volume.data);
         }
     }
     /// silx draws iso-surfaces from the highest level to the lowest
@@ -3242,36 +3214,37 @@ fn iso_triangle_normals(normals: &[[f32; 3]], tri: &[u32]) -> [[f32; 3]; 3] {
     })
 }
 
-/// Emit solid iso-surfaces of a `(depth, height, width)` field to `geometry`,
-/// geometry sampled from `data`. Surfaces are drawn from highest level to lowest
-/// (silx `_updateIsosurfaces` sorts by `-level`); a non-finite level or an empty
-/// surface is skipped. Shared by [`ScalarField3D`] and [`ComplexField3D`] (silx
-/// extracts every surface from the parent-mode field).
-fn append_solid_isosurfaces(
-    geometry: &mut Scene3dGeometry,
-    data: &[f32],
-    depth: usize,
-    height: usize,
-    width: usize,
-    isosurfaces: &[Isosurface],
-) {
-    let mut order: Vec<usize> = (0..isosurfaces.len()).collect();
-    order.sort_by(|&a, &b| isosurfaces[b].level.total_cmp(&isosurfaces[a].level));
-    for i in order {
-        let iso = &isosurfaces[i];
-        if !iso.visible || !iso.level.is_finite() {
-            continue;
-        }
-        let Some((vertices, normals, indices)) =
-            marching_cubes_isosurface(data, depth, height, width, iso.level, true)
-        else {
-            continue;
-        };
-        for tri in indices.as_chunks::<3>().0 {
-            let p = iso_triangle_positions(&vertices, tri);
-            let n = iso_triangle_normals(&normals, tri);
-            geometry.add_mesh_triangle(p, iso.color, n);
-        }
+/// The scalar volume a [`ScalarField3D`] or [`ComplexField3D`] (its current
+/// mode's projection) hands to its iso-surface and cut-plane children.
+fn parent_volume(parent: &dyn SceneItem) -> Option<&Volume> {
+    let any = parent.as_any();
+    any.downcast_ref::<ScalarField3D>()
+        .map(|f| &f.volume)
+        .or_else(|| any.downcast_ref::<ComplexField3D>().map(|f| &f.volume))
+}
+
+/// Emit one solid iso-surface of `volume` (silx `Isosurface._updateScenePrimitive`):
+/// a lit mesh in the iso colour; a non-finite level or an empty surface emits
+/// nothing. The tree draws sibling surfaces from the highest level to the lowest
+/// (`SceneItem::draw_order`, silx `_updateIsosurfaces` sorts by `-level`).
+fn append_solid_isosurface(geometry: &mut Scene3dGeometry, volume: &Volume, iso: &Isosurface) {
+    if !iso.level.is_finite() {
+        return;
+    }
+    let Some((vertices, normals, indices)) = marching_cubes_isosurface(
+        &volume.data,
+        volume.depth,
+        volume.height,
+        volume.width,
+        iso.level,
+        true,
+    ) else {
+        return;
+    };
+    for tri in indices.as_chunks::<3>().0 {
+        let p = iso_triangle_positions(&vertices, tri);
+        let n = iso_triangle_normals(&normals, tri);
+        geometry.add_mesh_triangle(p, iso.color, n);
     }
 }
 
@@ -3289,7 +3262,7 @@ fn append_colormapped_isosurface(
     iso: &ComplexIsosurface,
 ) {
     let level = iso.level();
-    if !iso.is_visible() || !level.is_finite() {
+    if !level.is_finite() {
         return;
     }
     let (depth, height, width) = dims;
@@ -3607,16 +3580,6 @@ impl ComplexIsosurface {
         self.iso.is_auto_level()
     }
 
-    /// Whether the surface is emitted (silx `Item3D.isVisible`, default `true`).
-    pub fn is_visible(&self) -> bool {
-        self.iso.is_visible()
-    }
-
-    /// Show or hide the surface (silx `Item3D.setVisible`).
-    pub fn set_visible(&mut self, visible: bool) {
-        self.iso.set_visible(visible);
-    }
-
     /// The colour mode used to colour the surface.
     pub fn color_mode(&self) -> ComplexMode {
         self.color_mode
@@ -3668,6 +3631,150 @@ impl ComplexIsosurface {
     }
 }
 
+impl SceneItem for ComplexIsosurface {
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
+        let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() else {
+            return;
+        };
+        let Some(color_data) = field.projected_data(self.color_mode) else {
+            return;
+        };
+        append_colormapped_isosurface(
+            geometry,
+            &field.volume.data,
+            &color_data,
+            (field.depth, field.height, field.width),
+            self,
+        );
+    }
+    fn parent_changed(&mut self, parent: &dyn SceneItem) {
+        if let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() {
+            let color_data = field.projected_data(self.color_mode).unwrap_or_default();
+            self.resolve(&field.volume.data, &color_data);
+        }
+    }
+    fn draw_order(&self) -> f32 {
+        -self.level()
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.iso.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.iso.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "ComplexIsosurface"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// The cut plane of a [`ComplexField3D`] (silx `ComplexCutPlane`, a
+/// `ComplexMixIn`): a [`CutPlane`] that may slice a different complex mode than
+/// its field, e.g. PHASE through an ABSOLUTE iso-surface. Hidden by default.
+#[derive(Clone, Debug, Default)]
+pub struct ComplexCutPlane {
+    cut: CutPlane,
+    /// `None` follows the field's mode.
+    mode: Option<ComplexMode>,
+}
+
+impl ComplexCutPlane {
+    /// A cut plane following the field's mode.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The plane's geometry, colormap and interpolation.
+    pub fn cut_plane(&self) -> &CutPlane {
+        &self.cut
+    }
+
+    /// Mutable access to the plane.
+    pub fn cut_plane_mut(&mut self) -> &mut CutPlane {
+        &mut self.cut
+    }
+
+    /// The plane's own complex mode (silx `ComplexCutPlane.getComplexMode`):
+    /// `None` follows the field's mode.
+    pub fn complex_mode(&self) -> Option<ComplexMode> {
+        self.mode
+    }
+
+    /// Give the plane its own complex mode (silx `setComplexMode`), or `None` to
+    /// follow the field. Only [`ComplexField3D::SUPPORTED_MODES`] are accepted;
+    /// an unsupported mode is ignored and `false` returned.
+    pub fn set_complex_mode(&mut self, mode: Option<ComplexMode>) -> bool {
+        if mode.is_some_and(|m| !ComplexField3D::SUPPORTED_MODES.contains(&m)) {
+            return false;
+        }
+        self.mode = mode;
+        true
+    }
+
+    /// The samples this plane slices: its own mode's projection, or the field's
+    /// current one (silx `_syncDataWithParent`: `getData(mode)` and
+    /// `getDataRange(mode)`).
+    fn data_of<'a>(&self, field: &'a ComplexField3D) -> std::borrow::Cow<'a, [f32]> {
+        match self.mode {
+            Some(m) if m != field.mode => {
+                std::borrow::Cow::Owned(field.projected_data(m).unwrap_or_default())
+            }
+            _ => std::borrow::Cow::Borrowed(&field.volume.data),
+        }
+    }
+}
+
+impl SceneItem for ComplexCutPlane {
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    fn append_to_parent(&self, parent: &dyn SceneItem, geometry: &mut Scene3dGeometry) {
+        let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() else {
+            return;
+        };
+        append_cut_plane(
+            geometry,
+            &self.data_of(field),
+            field.depth,
+            field.height,
+            field.width,
+            &self.cut,
+            field.raw_bounds(),
+        );
+    }
+    fn parent_changed(&mut self, parent: &dyn SceneItem) {
+        if let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() {
+            let data = self.data_of(field).into_owned();
+            resolve_cut_plane_colormap(&mut self.cut, &data);
+        }
+    }
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        None
+    }
+    fn transform(&self) -> &Item3DTransform {
+        &self.cut.transform
+    }
+    fn transform_mut(&mut self) -> &mut Item3DTransform {
+        &mut self.cut.transform
+    }
+    fn type_name(&self) -> &'static str {
+        "ComplexCutPlane"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 /// A 3D complex field on a regular grid, visualised by projecting each sample to
 /// a real scalar (the [`ComplexMode`]) and then reusing the [`ScalarField3D`]
 /// machinery — marching-cubes iso-surfaces and the colormapped cut plane.
@@ -3675,20 +3782,13 @@ impl ComplexIsosurface {
 /// Port of silx `plot3d.items.volume.ComplexField3D` (+ `ComplexMixIn`). Holds
 /// the `(depth, height, width)` complex field as parallel real/imaginary arrays
 /// (`zyx`, `width` contiguous) and an inner `ScalarField3D` carrying the current
-/// projection. [`set_complex_mode`](Self::set_complex_mode) reprojects and, as in
-/// silx, clears every iso-surface (their levels were tied to the old mode's
-/// range); the cut plane persists across a mode change. Solid iso-surfaces and
-/// the cut plane's geometry/colormap are reached through
-/// [`field`](Self::field) / [`field_mut`](Self::field_mut).
-///
-/// Per-child complex modes (silx `ComplexCutPlane` / `ComplexIsosurface`, both
-/// `ComplexMixIn`s) let a child show a *different* mode than the field:
-/// [`set_cut_plane_mode`](Self::set_cut_plane_mode) slices e.g. PHASE through an
-/// ABSOLUTE volume, and [`add_colormapped_isosurface`](Self::add_colormapped_isosurface)
-/// extracts a surface from the field mode but colours it by another mode's values
-/// through a [`Colormap`] (the classic "iso-surface of amplitude coloured by
-/// phase"). Solid iso-surfaces (silx colour mode NONE) stay plain [`Isosurface`]s
-/// on the inner field; colormapped ones are [`ComplexIsosurface`]s owned here.
+/// projection. Its cut plane ([`ComplexCutPlane`], hidden) and iso-surfaces are
+/// child nodes: solid ones (silx colour mode NONE) are plain [`Isosurface`]s,
+/// colormapped ones [`ComplexIsosurface`]s, which extract the surface from the
+/// field mode but colour it by their own mode's values. Changing the mode goes
+/// through `SceneTree::set_complex_mode`, which, as silx's `setComplexMode`,
+/// removes every iso-surface (their levels were tied to the old mode's range)
+/// and keeps the cut plane.
 ///
 /// The mode is the shared silx `ComplexMode` ([`crate::core::complex`]); the six
 /// scalar modes (`Absolute`, `Phase`, `Real`, `Imaginary`, `SquareAmplitude`,
@@ -3705,19 +3805,8 @@ pub struct ComplexField3D {
     height: usize,
     width: usize,
     mode: ComplexMode,
-    /// The cut plane's own complex mode (silx `ComplexCutPlane`, a `ComplexMixIn`):
-    /// `None` follows the field's `mode`, `Some(m)` slices `m`'s projection so the
-    /// slice can show e.g. PHASE while the iso-surfaces sit on ABSOLUTE.
-    cut_plane_mode: Option<ComplexMode>,
-    /// Colormapped iso-surfaces (silx `ComplexIsosurface` with colour mode ≠
-    /// NONE): geometry from the field's `mode`, colour from each surface's own
-    /// mode. Solid iso-surfaces live on the inner `field` (colour mode NONE).
-    colormapped_isosurfaces: Vec<ComplexIsosurface>,
     /// The current mode's projection.
     volume: Volume,
-    isosurfaces: Vec<Isosurface>,
-    cut_plane: CutPlane,
-    cut_plane_visible: bool,
     transform: Item3DTransform,
 }
 
@@ -3748,12 +3837,7 @@ impl ComplexField3D {
             depth: 0,
             height: 0,
             width: 0,
-            cut_plane_mode: None,
-            colormapped_isosurfaces: Vec::new(),
             volume: Volume::default(),
-            isosurfaces: Vec::new(),
-            cut_plane: CutPlane::new(),
-            cut_plane_visible: false,
             transform: Item3DTransform::default(),
         }
     }
@@ -3807,21 +3891,18 @@ impl ComplexField3D {
         self.mode
     }
 
-    /// Set the complex visualisation mode (silx `setComplexMode`). Changing it
-    /// clears every iso-surface — solid and colormapped (their levels were tied
-    /// to the previous mode's value range) — and reprojects the field; the cut
-    /// plane is kept. A no-op when the mode is unchanged.
+    /// Reproject the field to `mode` (silx `setComplexMode`); the tree entry
+    /// point `SceneTree::set_complex_mode` also clears the iso-surface children.
+    /// A no-op when the mode is unchanged.
     ///
     /// Only [`SUPPORTED_MODES`](Self::SUPPORTED_MODES) are accepted (silx asserts
     /// the mode is in `supportedComplexModes()`); returns `true` when the mode
     /// changed, `false` when it was unchanged or unsupported.
-    pub fn set_complex_mode(&mut self, mode: ComplexMode) -> bool {
+    pub(crate) fn set_complex_mode(&mut self, mode: ComplexMode) -> bool {
         if mode == self.mode || !Self::SUPPORTED_MODES.contains(&mode) {
             return false;
         }
         self.mode = mode;
-        self.isosurfaces.clear();
-        self.colormapped_isosurfaces.clear();
         self.reproject();
         true
     }
@@ -3865,107 +3946,6 @@ impl ComplexField3D {
         &self.volume.data
     }
 
-    /// The solid iso-surfaces (silx colour mode NONE), in insertion order.
-    pub fn isosurfaces(&self) -> &[Isosurface] {
-        &self.isosurfaces
-    }
-
-    /// Add a fixed-level solid iso-surface, returning its index.
-    pub fn add_isosurface(&mut self, level: f32, color: Color32) -> usize {
-        self.isosurfaces.push(Isosurface::new(level, color));
-        self.isosurfaces.len() - 1
-    }
-
-    /// Add an auto-level solid iso-surface, resolved against the current
-    /// projection at once. Returns its index.
-    pub fn add_auto_isosurface(&mut self, auto: fn(&[f32]) -> f32, color: Color32) -> usize {
-        let mut iso = Isosurface::new_auto(auto, color);
-        iso.resolve(&self.volume.data);
-        self.isosurfaces.push(iso);
-        self.isosurfaces.len() - 1
-    }
-
-    /// Mutable access to one solid iso-surface.
-    pub fn isosurface_mut(&mut self, index: usize) -> Option<&mut Isosurface> {
-        self.isosurfaces.get_mut(index)
-    }
-
-    /// The cut plane's presentation state.
-    pub fn cut_plane(&self) -> &CutPlane {
-        &self.cut_plane
-    }
-
-    /// Mutable access to the cut plane.
-    pub fn cut_plane_mut(&mut self) -> &mut CutPlane {
-        &mut self.cut_plane
-    }
-
-    /// Whether the cut plane is drawn (hidden by default).
-    pub fn is_cut_plane_visible(&self) -> bool {
-        self.cut_plane_visible
-    }
-
-    /// Show or hide the cut plane.
-    pub fn set_cut_plane_visible(&mut self, visible: bool) {
-        self.cut_plane_visible = visible;
-    }
-
-    /// The cut plane's own complex mode (silx `ComplexCutPlane.getComplexMode`):
-    /// `None` follows the field's mode, `Some(m)` slices `m`'s projection.
-    pub fn cut_plane_mode(&self) -> Option<ComplexMode> {
-        self.cut_plane_mode
-    }
-
-    /// Give the cut plane its own complex mode (silx `ComplexCutPlane.setComplexMode`)
-    /// so it can show a different projection than the iso-surfaces — e.g. a PHASE
-    /// slice through an ABSOLUTE iso-surface. `None` (the default) makes the slice
-    /// follow the field's own mode. Like the field mode it must be one of
-    /// [`SUPPORTED_MODES`](Self::SUPPORTED_MODES); an unsupported mode is
-    /// ignored and `false` returned.
-    pub fn set_cut_plane_mode(&mut self, mode: Option<ComplexMode>) -> bool {
-        if mode.is_some_and(|m| !Self::SUPPORTED_MODES.contains(&m)) {
-            return false;
-        }
-        self.cut_plane_mode = mode;
-        true
-    }
-
-    /// Add a colormapped iso-surface (silx `ComplexIsosurface` with colour mode ≠
-    /// NONE); returns its index. The surface geometry is taken from the field's
-    /// own mode; the colour from `iso`'s mode. The auto-level and an autoscale
-    /// colormap are resolved immediately against the current data.
-    pub fn add_colormapped_isosurface(&mut self, mut iso: ComplexIsosurface) -> usize {
-        if !self.re.is_empty() {
-            let color_data = self.projected_data(iso.color_mode).unwrap_or_default();
-            iso.resolve(&self.volume.data, &color_data);
-        }
-        self.colormapped_isosurfaces.push(iso);
-        self.colormapped_isosurfaces.len() - 1
-    }
-
-    /// The colormapped iso-surfaces (silx colour mode ≠ NONE).
-    pub fn colormapped_isosurfaces(&self) -> &[ComplexIsosurface] {
-        &self.colormapped_isosurfaces
-    }
-
-    /// Mutable access to a colormapped iso-surface by index, or `None` when out of
-    /// range. Level/colormap edits take effect on the next data change or append.
-    pub fn colormapped_isosurface_mut(&mut self, index: usize) -> Option<&mut ComplexIsosurface> {
-        self.colormapped_isosurfaces.get_mut(index)
-    }
-
-    /// Remove a colormapped iso-surface by index (a no-op when out of range).
-    pub fn remove_colormapped_isosurface(&mut self, index: usize) {
-        if index < self.colormapped_isosurfaces.len() {
-            self.colormapped_isosurfaces.remove(index);
-        }
-    }
-
-    /// Remove every colormapped iso-surface.
-    pub fn clear_colormapped_isosurfaces(&mut self) {
-        self.colormapped_isosurfaces.clear();
-    }
-
     /// The volume bounding box through the item's transform, or `None` when no
     /// data is set.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -3974,88 +3954,6 @@ impl ComplexField3D {
 
     fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
         self.volume.raw_bounds()
-    }
-
-    /// Append the field's geometry to `geometry`: solid iso-surfaces (from the
-    /// field's own mode), colormapped iso-surfaces (geometry from the field mode,
-    /// colour from each surface's own mode), then the cut plane (sliced from its
-    /// own mode when set, otherwise the field mode). The iso-surface geometry and
-    /// cut-plane slice are built through the same free helpers as
-    /// [`ScalarField3D::append_to`], with the per-child mode projections silx's
-    /// `ComplexCutPlane`/`ComplexIsosurface` supply.
-    pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
-        if self.volume.data.is_empty() {
-            return;
-        }
-        append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
-            self.append_raw(g)
-        });
-    }
-
-    /// Build the raw (voxel-frame) geometry — see [`Self::append_to`].
-    fn append_raw(&self, geometry: &mut Scene3dGeometry) {
-        let (depth, height, width) = (self.depth, self.height, self.width);
-        // Solid iso-surfaces (silx colour mode NONE), geometry from the field's
-        // own-mode projection held by the inner field.
-        append_solid_isosurfaces(
-            geometry,
-            &self.volume.data,
-            depth,
-            height,
-            width,
-            &self.isosurfaces,
-        );
-        // Colormapped iso-surfaces: geometry from the field mode, colour from each
-        // surface's own mode (silx `ComplexIsosurface._updateScenePrimitive`).
-        for iso in &self.colormapped_isosurfaces {
-            let Some(color_data) = self.projected_data(iso.color_mode) else {
-                continue;
-            };
-            append_colormapped_isosurface(
-                geometry,
-                &self.volume.data,
-                &color_data,
-                (depth, height, width),
-                iso,
-            );
-        }
-        // The cut plane. With its own mode set (silx `ComplexCutPlane`), it slices
-        // that mode's projection AND takes that mode's data range
-        // (`_syncDataWithParent`: `getData(mode)` + `getDataRange(mode)`), so an
-        // autoscale slice colormap re-ranges to the override mode's data. When no
-        // own mode is set (or it equals the field mode) the inner field's slice
-        // and colormap are used directly.
-        match self.cut_plane_mode {
-            _ if !self.cut_plane_visible => {}
-            Some(mode) if mode != self.mode => {
-                if let Some(data) = self.projected_data(mode) {
-                    let mut cut_plane = self.cut_plane.clone();
-                    let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
-                    *cut_plane.colormap_mut() = self
-                        .cut_plane
-                        .colormap()
-                        .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &values);
-                    append_cut_plane(
-                        geometry,
-                        &data,
-                        depth,
-                        height,
-                        width,
-                        &cut_plane,
-                        self.raw_bounds(),
-                    );
-                }
-            }
-            _ => append_cut_plane(
-                geometry,
-                &self.volume.data,
-                depth,
-                height,
-                width,
-                &self.cut_plane,
-                self.raw_bounds(),
-            ),
-        }
     }
 
     /// The item's transform stack (silx `DataItem3D` transforms,
@@ -4071,10 +3969,8 @@ impl ComplexField3D {
         &mut self.transform
     }
 
-    /// Push the current mode's projection into the inner scalar field, then
-    /// re-resolve every colormapped iso-surface: its auto level against the
-    /// field-mode geometry and an autoscale colormap against its own colour
-    /// mode's projection (silx `ComplexIsosurface._syncDataWithParent`).
+    /// Store the current mode's projection; the children re-resolve against it
+    /// on the next `SceneTree::sync_children` (silx `_syncDataWithParent`).
     fn reproject(&mut self) {
         let data: Vec<f32> = self
             .re
@@ -4083,15 +3979,6 @@ impl ComplexField3D {
             .map(|(&r, &i)| self.mode.to_scalar(r, i))
             .collect();
         self.volume.set(&data, self.depth, self.height, self.width);
-        for iso in &mut self.isosurfaces {
-            iso.resolve(&self.volume.data);
-        }
-        resolve_cut_plane_colormap(&mut self.cut_plane, &self.volume.data);
-        for i in 0..self.colormapped_isosurfaces.len() {
-            let color_mode = self.colormapped_isosurfaces[i].color_mode;
-            let color_data = self.projected_data(color_mode).unwrap_or_default();
-            self.colormapped_isosurfaces[i].resolve(&data, &color_data);
-        }
     }
 }
 
@@ -4442,8 +4329,10 @@ impl SceneItem for ScalarField3D {
 }
 
 impl SceneItem for ComplexField3D {
-    fn append_to(&self, geometry: &mut Scene3dGeometry) {
-        ComplexField3D::append_to(self, geometry);
+    fn append_to(&self, _geometry: &mut Scene3dGeometry) {}
+    /// silx `ComplexField3D.__init__` creates its cut plane, hidden.
+    fn default_children(&self) -> Vec<(Box<dyn SceneItem>, bool)> {
+        vec![(Box::new(ComplexCutPlane::new()), false)]
     }
     fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
         ComplexField3D::raw_bounds(self)
@@ -6089,6 +5978,63 @@ mod tests {
         (re, im, d, h, w)
     }
 
+    /// A complex field in a tree with its hidden cut-plane child.
+    struct CRig {
+        tree: SceneTree,
+        field: ItemId,
+        cut: ItemId,
+    }
+
+    impl CRig {
+        fn new(field: ComplexField3D) -> Self {
+            let mut tree = SceneTree::new();
+            let field = tree.add_to_root(field);
+            let cut = tree.children(field)[0];
+            CRig { tree, field, cut }
+        }
+        fn field(&mut self) -> &ComplexField3D {
+            self.tree.sync_children();
+            self.tree.item(self.field).unwrap()
+        }
+        fn cut(&mut self) -> &ComplexCutPlane {
+            self.tree.sync_children();
+            self.tree.item(self.cut).unwrap()
+        }
+        fn cut_mut(&mut self) -> &mut ComplexCutPlane {
+            self.tree.item_mut(self.cut).unwrap()
+        }
+        fn add_iso(&mut self, level: f32) -> ItemId {
+            self.tree
+                .add(self.field, Isosurface::new(level, DEFAULT_ISOSURFACE_COLOR))
+                .unwrap()
+        }
+        fn add_colormapped(&mut self, iso: ComplexIsosurface) -> ItemId {
+            self.tree.add(self.field, iso).unwrap()
+        }
+        fn colormapped(&mut self) -> Vec<&ComplexIsosurface> {
+            self.tree.sync_children();
+            self.tree
+                .children(self.field)
+                .into_iter()
+                .filter_map(|id| self.tree.item::<ComplexIsosurface>(id))
+                .collect()
+        }
+        fn isos(&self) -> usize {
+            self.tree
+                .children(self.field)
+                .into_iter()
+                .filter(|&id| self.tree.item::<Isosurface>(id).is_some())
+                .count()
+        }
+        fn geometry(&mut self) -> Scene3dGeometry {
+            self.tree.sync_children();
+            self.tree.geometry()
+        }
+        fn set_mode(&mut self, mode: ComplexMode) -> bool {
+            self.tree.set_complex_mode(self.field, mode)
+        }
+    }
+
     #[test]
     fn complex_mode_projections() {
         // 3 + 4i: |z| = 5, |z|² = 25, phase = atan2(4,3), re = 3, im = 4.
@@ -6139,34 +6085,32 @@ mod tests {
     #[test]
     fn set_complex_mode_reprojects_and_clears_isosurfaces() {
         let (re, im, d, h, w) = complex_field();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, d, h, w);
-        cf.add_isosurface(2.0, DEFAULT_ISOSURFACE_COLOR);
-        assert_eq!(cf.isosurfaces().len(), 1);
-        assert_eq!(cf.data()[0], 5.0); // amplitude
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, d, h, w));
+        rig.add_iso(2.0);
+        assert_eq!(rig.isos(), 1);
+        assert_eq!(rig.field().data()[0], 5.0); // amplitude
 
-        // Switching mode reprojects the inner field and clears iso-surfaces.
-        cf.set_complex_mode(ComplexMode::SquareAmplitude);
-        assert_eq!(cf.complex_mode(), ComplexMode::SquareAmplitude);
-        assert_eq!(cf.data()[0], 25.0);
-        assert!(
-            cf.isosurfaces().is_empty(),
-            "mode change clears iso-surfaces (silx setComplexMode)"
-        );
+        // Switching mode reprojects the field and clears the iso-surfaces.
+        assert!(rig.set_mode(ComplexMode::SquareAmplitude));
+        assert_eq!(rig.field().complex_mode(), ComplexMode::SquareAmplitude);
+        assert_eq!(rig.field().data()[0], 25.0);
+        assert_eq!(rig.isos(), 0, "mode change clears iso-surfaces (silx)");
 
         // Same-mode set is a no-op (keeps any newly added iso-surfaces).
-        cf.add_isosurface(10.0, DEFAULT_ISOSURFACE_COLOR);
-        cf.set_complex_mode(ComplexMode::SquareAmplitude);
-        assert_eq!(cf.isosurfaces().len(), 1, "unchanged mode is a no-op");
+        rig.add_iso(10.0);
+        assert!(!rig.set_mode(ComplexMode::SquareAmplitude));
+        assert_eq!(rig.isos(), 1, "unchanged mode is a no-op");
     }
 
     #[test]
     fn complex_field_cut_plane_persists_across_mode_change() {
         let (re, im, d, h, w) = complex_field();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, d, h, w);
-        cf.set_cut_plane_visible(true);
-        cf.set_complex_mode(ComplexMode::Phase);
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, d, h, w));
+        rig.tree.set_visible(rig.cut, true);
+        rig.set_mode(ComplexMode::Phase);
+        assert!(rig.tree.contains(rig.cut));
         assert!(
-            cf.is_cut_plane_visible(),
+            rig.tree.is_visible(rig.cut),
             "the cut plane survives a mode change (only iso-surfaces are cleared)"
         );
     }
@@ -6189,47 +6133,48 @@ mod tests {
         (re, im)
     }
 
+    fn real_iso(colormap: Colormap) -> ComplexIsosurface {
+        ComplexIsosurface::new(
+            1.5,
+            ComplexMode::Real,
+            colormap,
+            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+        )
+    }
+
     #[test]
     fn colormapped_iso_colormap_tracks_its_own_colour_mode() {
         // R2-49: an iso-surface's geometry is the field mode (Absolute), but its
         // colour comes from its own mode. An autoscale colormap must range over
         // the COLOUR mode's data (Real, 0..2), not the field mode (Absolute).
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        let i = cf.add_colormapped_isosurface(ComplexIsosurface::new(
-            1.5,
-            ComplexMode::Real,
-            Colormap::autoscale(ColormapName::Viridis),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
-        ));
-        let cm = cf.colormapped_isosurfaces()[i].colormap();
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.add_colormapped(real_iso(Colormap::autoscale(ColormapName::Viridis)));
+        let cm = rig.colormapped()[0].colormap();
         assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0));
     }
 
     #[test]
     fn colormapped_iso_colormap_re_resolves_on_data_change() {
-        // Added before data (unresolved), then resolved by the first set_data and
-        // re-resolved when data changes (silx `_syncDataWithParent` on reproject).
-        let mut cf = ComplexField3D::new();
-        cf.add_colormapped_isosurface(ComplexIsosurface::new(
-            1.5,
-            ComplexMode::Real,
-            Colormap::autoscale(ColormapName::Viridis),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
-        ));
+        // Added before data (unresolved), then resolved once the field has data
+        // and re-resolved when it changes (silx `_syncDataWithParent`).
+        let mut rig = CRig::new(ComplexField3D::new());
+        rig.add_colormapped(real_iso(Colormap::autoscale(ColormapName::Viridis)));
         let (re, im) = ramp_complex_3();
-        cf.set_data(&re, &im, 3, 3, 3);
-        assert_eq!(
-            {
-                let cm = cf.colormapped_isosurfaces()[0].colormap();
-                (cm.vmin, cm.vmax)
-            },
-            (0.0, 2.0)
-        );
+        let field = rig.field;
+        rig.tree
+            .item_mut::<ComplexField3D>(field)
+            .unwrap()
+            .set_data(&re, &im, 3, 3, 3);
+        let cm = rig.colormapped()[0].colormap();
+        assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0));
         // Double every Real value (re *= 2) → Real range 0..4.
         let re2: Vec<f32> = re.iter().map(|&v| v * 2.0).collect();
-        cf.set_data(&re2, &im, 3, 3, 3);
-        let cm = cf.colormapped_isosurfaces()[0].colormap();
+        rig.tree
+            .item_mut::<ComplexField3D>(field)
+            .unwrap()
+            .set_data(&re2, &im, 3, 3, 3);
+        let cm = rig.colormapped()[0].colormap();
         assert_eq!((cm.vmin, cm.vmax), (0.0, 4.0));
     }
 
@@ -6237,14 +6182,9 @@ mod tests {
     fn colormapped_iso_pinned_colormap_survives_data() {
         // A pinned range is not touched by autoscale on set_data.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.add_colormapped_isosurface(ComplexIsosurface::new(
-            1.5,
-            ComplexMode::Real,
-            Colormap::new(ColormapName::Viridis, -10.0, 10.0),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
-        ));
-        let cm = cf.colormapped_isosurfaces()[0].colormap();
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.add_colormapped(real_iso(Colormap::new(ColormapName::Viridis, -10.0, 10.0)));
+        let cm = rig.colormapped()[0].colormap();
         assert_eq!((cm.vmin, cm.vmax), (-10.0, 10.0));
     }
 
@@ -6252,26 +6192,22 @@ mod tests {
     fn set_complex_mode_clears_colormapped_isosurfaces() {
         // silx clears every iso-surface on a mode change — colormapped included.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.add_colormapped_isosurface(ComplexIsosurface::new(
-            1.5,
-            ComplexMode::Real,
-            Colormap::autoscale(ColormapName::Viridis),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 128),
-        ));
-        assert_eq!(cf.colormapped_isosurfaces().len(), 1);
-        cf.set_complex_mode(ComplexMode::Real);
-        assert!(cf.colormapped_isosurfaces().is_empty());
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.add_colormapped(real_iso(Colormap::autoscale(ColormapName::Viridis)));
+        assert_eq!(rig.colormapped().len(), 1);
+        assert!(rig.set_mode(ComplexMode::Real));
+        assert!(rig.colormapped().is_empty());
     }
 
     #[test]
     fn cut_plane_mode_defaults_to_none_and_round_trips() {
-        let mut cf = ComplexField3D::new();
-        assert_eq!(cf.cut_plane_mode(), None);
-        cf.set_cut_plane_mode(Some(ComplexMode::Phase));
-        assert_eq!(cf.cut_plane_mode(), Some(ComplexMode::Phase));
-        cf.set_cut_plane_mode(None);
-        assert_eq!(cf.cut_plane_mode(), None);
+        let mut cp = ComplexCutPlane::new();
+        assert_eq!(cp.complex_mode(), None);
+        assert!(cp.set_complex_mode(Some(ComplexMode::Phase)));
+        assert!(!cp.set_complex_mode(Some(ComplexMode::AmplitudePhase)));
+        assert_eq!(cp.complex_mode(), Some(ComplexMode::Phase));
+        assert!(cp.set_complex_mode(None));
+        assert_eq!(cp.complex_mode(), None);
     }
 
     #[test]
@@ -6279,15 +6215,14 @@ mod tests {
         // The surface (Absolute crosses 1.5) is emitted as lit triangles whose
         // colours vary with the colour mode (Imaginary = x) along the surface.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.add_colormapped_isosurface(ComplexIsosurface::new(
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.add_colormapped(ComplexIsosurface::new(
             1.5,
             ComplexMode::Imaginary,
             Colormap::autoscale(ColormapName::Viridis),
             Color32::from_rgba_unmultiplied(0, 0, 0, 128),
         ));
-        let mut g = Scene3dGeometry::new();
-        cf.append_to(&mut g);
+        let g = rig.geometry();
         assert!(
             !g.meshes.is_empty(),
             "colormapped iso-surface emits lit mesh triangles"
@@ -6302,32 +6237,24 @@ mod tests {
 
     #[test]
     fn hidden_colormapped_isosurface_emits_no_geometry() {
-        // R3-8: the visibility flag reaches ComplexField3D's colormapped
-        // isosurfaces too (via the embedded Isosurface).
+        // The node's visibility reaches the colormapped iso-surfaces too.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        let idx = cf.add_colormapped_isosurface(ComplexIsosurface::new(
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        let id = rig.add_colormapped(ComplexIsosurface::new(
             1.5,
             ComplexMode::Imaginary,
             Colormap::autoscale(ColormapName::Viridis),
             Color32::from_rgba_unmultiplied(0, 0, 0, 128),
         ));
-
-        let mut visible = Scene3dGeometry::new();
-        cf.append_to(&mut visible);
         assert!(
-            !visible.meshes.is_empty(),
+            !rig.geometry().meshes.is_empty(),
             "visible surface emits triangles"
         );
-
-        cf.colormapped_isosurface_mut(idx)
-            .unwrap()
-            .set_visible(false);
-        assert!(!cf.colormapped_isosurfaces()[idx].is_visible());
-
-        let mut hidden = Scene3dGeometry::new();
-        cf.append_to(&mut hidden);
-        assert!(hidden.meshes.is_empty(), "hidden surface emits no geometry");
+        rig.tree.set_visible(id, false);
+        assert!(
+            rig.geometry().meshes.is_empty(),
+            "hidden surface emits no geometry"
+        );
     }
 
     #[test]
@@ -6336,17 +6263,17 @@ mod tests {
         // iso-surfaces. Overriding its mode changes the sliced texture; the same
         // mode as the field falls back to the field slice.
         let (re, im) = ramp_complex_3();
-        let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.set_cut_plane_visible(true);
-        cf.cut_plane_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.tree.set_visible(rig.cut, true);
+        rig.cut_mut()
+            .cut_plane_mut()
+            .set_point(Vec3::new(0.0, 1.5, 0.0));
 
-        let mut g_default = Scene3dGeometry::new();
-        cf.append_to(&mut g_default);
+        let g_default = rig.geometry();
         assert_eq!(g_default.textured_meshes.len(), 1, "field-mode slice");
 
-        cf.set_cut_plane_mode(Some(ComplexMode::Real));
-        let mut g_real = Scene3dGeometry::new();
-        cf.append_to(&mut g_real);
+        rig.cut_mut().set_complex_mode(Some(ComplexMode::Real));
+        let g_real = rig.geometry();
         assert_eq!(g_real.textured_meshes.len(), 1);
         assert_ne!(
             g_default.textured_meshes[0].pixels, g_real.textured_meshes[0].pixels,
@@ -6354,13 +6281,25 @@ mod tests {
         );
 
         // Own mode == field mode (Absolute) short-circuits to the field slice.
-        cf.set_cut_plane_mode(Some(ComplexMode::Absolute));
-        let mut g_same = Scene3dGeometry::new();
-        cf.append_to(&mut g_same);
+        rig.cut_mut().set_complex_mode(Some(ComplexMode::Absolute));
+        let g_same = rig.geometry();
         assert_eq!(
             g_same.textured_meshes[0].pixels, g_default.textured_meshes[0].pixels,
             "own mode equal to the field mode uses the field slice"
         );
+    }
+
+    #[test]
+    fn cut_plane_with_its_own_mode_ranges_over_that_modes_data() {
+        // silx `ComplexCutPlane._syncDataWithParent` takes `getDataRange(mode)`.
+        let (re, im) = ramp_complex_3();
+        let mut rig = CRig::new(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+        rig.cut_mut()
+            .cut_plane_mut()
+            .set_colormap(Colormap::autoscale(ColormapName::Viridis));
+        rig.cut_mut().set_complex_mode(Some(ComplexMode::Real));
+        let cm = rig.cut().cut_plane().colormap();
+        assert_eq!((cm.vmin, cm.vmax), (0.0, 2.0), "Real = z ∈ [0, 2]");
     }
 }
 

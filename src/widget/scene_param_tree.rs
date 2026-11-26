@@ -15,7 +15,9 @@ use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
 use crate::render::gpu_scene3d::PointMarker;
-use crate::render::scene3d_items::{ClipPlane, CutPlane, Isosurface};
+use crate::render::scene3d_items::{
+    ClipPlane, ComplexCutPlane, ComplexIsosurface, CutPlane, Isosurface,
+};
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
@@ -191,6 +193,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             clip_plane_rows(ui, tree, id);
             isosurface_rows(ui, tree, id);
             cut_plane_rows(ui, tree, id);
+            complex_isosurface_rows(ui, tree, id);
             for child in tree.children(id) {
                 node_ui(ui, tree, child);
             }
@@ -389,9 +392,20 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
 }
 
 /// A cut-plane node's point and normal (its visibility is the node's own
-/// checkbox).
+/// checkbox); the cut plane of a complex field is the same rows.
 fn cut_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
-    let Some(cut) = tree.item::<CutPlane>(id) else {
+    fn plane_of(tree: &mut SceneTree, id: ItemId) -> Option<&mut CutPlane> {
+        if tree.item::<CutPlane>(id).is_some() {
+            tree.item_mut::<CutPlane>(id)
+        } else {
+            tree.item_mut::<ComplexCutPlane>(id)
+                .map(ComplexCutPlane::cut_plane_mut)
+        }
+    }
+    let Some(cut) = tree.item::<CutPlane>(id).or_else(|| {
+        tree.item::<ComplexCutPlane>(id)
+            .map(ComplexCutPlane::cut_plane)
+    }) else {
         return;
     };
     let (p, n) = (cut.plane().point(), cut.plane().normal());
@@ -400,13 +414,30 @@ fn cut_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     vec3_row(ui, "Cut point", &mut point);
     vec3_row(ui, "Cut normal", &mut normal);
     if point != point_before || normal != normal_before {
-        let cut = tree.item_mut::<CutPlane>(id).expect("cut plane");
+        let cut = plane_of(tree, id).expect("cut plane");
         if point != point_before {
             cut.set_point(Vec3::new(point[0], point[1], point[2]));
         }
         if normal != normal_before {
             cut.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
         }
+    }
+}
+
+/// A colormapped complex iso-surface's level (colour comes from its colormap).
+fn complex_isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(iso) = tree.item::<ComplexIsosurface>(id) else {
+        return;
+    };
+    let mut level = iso.level();
+    let before = level;
+    ui.horizontal(|ui| {
+        ui.add(DragValue::new(&mut level).speed(0.01));
+    });
+    if level != before {
+        tree.item_mut::<ComplexIsosurface>(id)
+            .expect("iso-surface")
+            .set_level(level);
     }
 }
 

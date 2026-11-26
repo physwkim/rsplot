@@ -18,6 +18,7 @@ use std::fmt::Debug;
 use egui::Color32;
 
 use crate::core::colormap::Colormap;
+use crate::core::complex::ComplexMode;
 use crate::core::scene3d::axes::labelled_axes_chrome;
 use crate::core::scene3d::camera::Camera;
 use crate::core::scene3d::mat4::{Mat4, Vec3};
@@ -27,7 +28,8 @@ use crate::core::scene3d::transform::Item3DTransform;
 use crate::render::gpu_scene3d::PointMarker;
 use crate::render::gpu_scene3d::{PLANE_OUTLINE_WIDTH_PX, Scene3dGeometry};
 use crate::render::scene3d_items::{
-    ClipPlane, ColormapMesh3D, CutPlane, HeightMapData, ImageData3D, Scatter2D, Scatter3D,
+    ClipPlane, ColormapMesh3D, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane,
+    HeightMapData, ImageData3D, Isosurface, Scatter2D, Scatter3D,
 };
 
 /// Identifies a node of a [`SceneTree`]; never reused within a tree.
@@ -643,7 +645,11 @@ impl SceneTree {
                     .or_else(|| {
                         let set = self
                             .item_mut::<CutPlane>(id)
-                            .map(|i| i.set_colormap(colormap.clone()));
+                            .map(|i| i.set_colormap(colormap.clone()))
+                            .or_else(|| {
+                                self.item_mut::<ComplexCutPlane>(id)
+                                    .map(|i| i.cut_plane_mut().set_colormap(colormap.clone()))
+                            });
                         // The parent's volume re-ranges an autoscale colormap.
                         if set.is_some()
                             && let Some(parent) = self.parent(id)
@@ -659,6 +665,27 @@ impl SceneTree {
             self.touch();
         }
         n
+    }
+
+    /// Switch the complex mode of the [`ComplexField3D`] `field` (silx
+    /// `setComplexMode`). A change removes every iso-surface child, solid and
+    /// colormapped, whose levels were tied to the old mode's range; the cut
+    /// plane stays. `false` when the mode is unchanged or unsupported, or `field`
+    /// is not a complex field.
+    pub fn set_complex_mode(&mut self, field: ItemId, mode: ComplexMode) -> bool {
+        let changed = self
+            .item_mut::<ComplexField3D>(field)
+            .is_some_and(|f| f.set_complex_mode(mode));
+        if changed {
+            for id in self.children(field) {
+                if self.item::<Isosurface>(id).is_some()
+                    || self.item::<ComplexIsosurface>(id).is_some()
+                {
+                    self.remove(id);
+                }
+            }
+        }
+        changed
     }
 
     /// Set the marker of every scatter under `group` (silx

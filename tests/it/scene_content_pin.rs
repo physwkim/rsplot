@@ -154,9 +154,10 @@ fn volume(g: &mut SceneWidget) {
     let n = 3 * 3 * 3;
     let re: Vec<f32> = ramp(n);
     let im: Vec<f32> = ramp(n).iter().rev().copied().collect();
-    let mut c = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-    c.set_cut_plane_visible(true);
-    g.add_item(c);
+    let c = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
+    let id = g.add_item(c);
+    let cut = g.tree().children(id)[0];
+    g.tree_mut().set_visible(cut, true);
 }
 
 type Scene = (&'static str, fn(&mut SceneWidget), u64);

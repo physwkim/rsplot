@@ -14,7 +14,7 @@
 
 use eframe::egui;
 use rsplot::egui::Color32;
-use rsplot::{ComplexField3D, ComplexMode, ItemId, SceneWidget, mean_plus_std};
+use rsplot::{ComplexField3D, ComplexMode, Isosurface, ItemId, SceneWidget, mean_plus_std};
 
 const N: usize = 40;
 const ISO_COLOR: Color32 = Color32::from_rgb(255, 0, 255);
@@ -64,13 +64,10 @@ impl ComplexApp {
     /// iso-surfaces on `setComplexMode`), and re-upload.
     fn apply_mode(&mut self, mode: ComplexMode) {
         self.mode = mode;
-        let field = self
-            .scene
-            .tree_mut()
-            .item_mut::<ComplexField3D>(self.field)
-            .expect("the field node lives as long as the app");
-        field.set_complex_mode(mode);
-        field.add_auto_isosurface(mean_plus_std, ISO_COLOR);
+        let tree = self.scene.tree_mut();
+        tree.set_complex_mode(self.field, mode);
+        let iso = Isosurface::new_auto(mean_plus_std, ISO_COLOR);
+        tree.add(self.field, iso).expect("the field takes children");
     }
 }
 
