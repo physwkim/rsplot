@@ -3766,6 +3766,9 @@ pub struct PlotWidget {
     default_colormap: Colormap,
     auto_reset_zoom: bool,
     interaction_mode: PlotInteractionMode,
+    /// Limits of the on-plot ROI creation session (silx `setMaxRois` /
+    /// `setValidationMode`).
+    roi_limits: crate::widget::plot_widget::RoiLimits,
     /// The active item of each kind (silx `__activeItems`).
     active: ActiveItems,
     /// Active items, most recently activated first (silx `__history`).
@@ -3861,6 +3864,7 @@ impl PlotWidget {
             default_colormap: Colormap::new(ColormapName::Gray, 0.0, 1.0),
             auto_reset_zoom: true,
             interaction_mode: PlotInteractionMode::Zoom,
+            roi_limits: Default::default(),
             active: ActiveItems::default(),
             history: Vec::new(),
             current: None,
@@ -3937,7 +3941,8 @@ impl PlotWidget {
             .with_item_hit(&item_hit)
             .with_marker_selectable(&marker_selectable)
             .with_draggable_item(&draggable_item)
-            .with_graph_cursor(self.graph_cursor_shape);
+            .with_graph_cursor(self.graph_cursor_shape)
+            .with_roi_limits(self.roi_limits);
         if let Some(ext) = menu_ext {
             view = view.with_context_menu(ext);
         }
@@ -3974,6 +3979,16 @@ impl PlotWidget {
             // mirroring silx's `sigRoiAdded` → `sigInteractiveRoiFinalized` order.
             self.events.push(PlotEvent::RoiAdded { index });
             self.events.push(PlotEvent::RoiCreated { index });
+        }
+        // A finished draw past the maximum displaces the oldest ROIs (silx
+        // `__added` "redo last one"); `roi_redo_removals` is newest first, so the
+        // indices stay valid while each goes through the one removal path.
+        for index in response.roi_redo_removals.iter().copied() {
+            self.remove_roi(index);
+        }
+        // silx `quit()`: the limits end the creation session.
+        if response.roi_session_finished {
+            self.set_interaction_mode(PlotInteractionMode::Zoom);
         }
         // Ruler tool (silx `RulerToolButton` / `_RulerROI`): while armed, a
         // completed line draw becomes *the* ruler line, labeled with its measured
@@ -4181,7 +4196,20 @@ impl PlotWidget {
     /// [`PlotInteractionMode::roi_creation_message`].
     pub fn roi_creation_message(&self) -> Option<String> {
         self.interaction_mode
-            .roi_creation_message(self.backend.plot().rois.len())
+            .roi_creation_message_with(self.backend.plot().rois.len(), self.roi_limits)
+    }
+
+    /// The limits of the ROI creation session (silx `getMaxRois` /
+    /// `getValidationMode`).
+    pub fn roi_limits(&self) -> crate::widget::plot_widget::RoiLimits {
+        self.roi_limits
+    }
+
+    /// Limit the ROI creation session (silx `setMaxRois` /
+    /// `setValidationMode`): [`Self::show`] leaves the creation mode when the
+    /// limits end the session.
+    pub fn set_roi_limits(&mut self, limits: crate::widget::plot_widget::RoiLimits) {
+        self.roi_limits = limits;
     }
 
     /// Queued plot events since the last drain.

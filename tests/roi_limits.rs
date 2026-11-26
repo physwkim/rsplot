@@ -1,0 +1,121 @@
+//! `PlotWidget` honours ROI-creation limits (silx `setMaxRois` /
+//! `setValidationMode`): the session ends in `Auto` at the maximum, the
+//! oldest ROI is redone away through `RoiAboutToBeRemoved`, and the status
+//! message follows the limits.
+
+use std::num::NonZeroUsize;
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui::{self, Pos2};
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{
+    PlotEvent, PlotInteractionMode, PlotWidget, RoiDrawKind, RoiLimits, RoiValidationMode, YAxis,
+};
+
+fn frame(ctx: &egui::Context, plot: &mut PlotWidget, time: f64, events: Vec<egui::Event>) {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            Pos2::ZERO,
+            egui::vec2(300.0, 300.0),
+        )),
+        events,
+        time: Some(time),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw, |ui| {
+        plot.show(ui);
+    });
+    out.textures_delta.clear();
+}
+
+fn button(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    }
+}
+
+/// Draw one rectangle ROI by dragging from data `(x0, 1)` to `(x0 + 2, 3)`.
+fn draw(ctx: &egui::Context, plot: &mut PlotWidget, t: &mut f64, x0: f64) {
+    let from = plot.data_to_pixel(x0, 1.0, YAxis::Left).unwrap();
+    let to = plot.data_to_pixel(x0 + 2.0, 3.0, YAxis::Left).unwrap();
+    let mid = from + (to - from) * 0.5;
+    for ev in [
+        egui::Event::PointerMoved(from),
+        button(from, true),
+        egui::Event::PointerMoved(mid),
+        egui::Event::PointerMoved(to),
+        button(to, false),
+    ] {
+        *t += 0.02;
+        frame(ctx, plot, *t, vec![ev]);
+    }
+    *t += 0.02;
+    frame(ctx, plot, *t, vec![]);
+}
+
+fn setup(limits: RoiLimits) -> (egui::Context, PlotWidget, f64) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.set_roi_limits(limits);
+    plot.set_graph_x_limits(0.0, 20.0);
+    plot.set_graph_y_limits(0.0, 10.0, YAxis::Left);
+    plot.set_roi_create_mode(RoiDrawKind::Rect);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut plot, 0.0, vec![]);
+    frame(&ctx, &mut plot, 0.05, vec![]);
+    (ctx, plot, 0.1)
+}
+
+fn max(n: usize) -> RoiLimits {
+    RoiLimits::default().with_max_rois(NonZeroUsize::new(n))
+}
+
+#[test]
+fn an_auto_session_ends_at_the_maximum() {
+    let limits = max(1).with_validation_mode(RoiValidationMode::Auto);
+    let (ctx, mut plot, mut t) = setup(limits);
+    draw(&ctx, &mut plot, &mut t, 2.0);
+    assert_eq!(plot.rois().len(), 1);
+    assert_eq!(plot.interaction_mode(), PlotInteractionMode::Zoom);
+}
+
+#[test]
+fn an_enter_session_stays_armed_after_the_maximum() {
+    let limits = max(1).with_validation_mode(RoiValidationMode::None);
+    let (ctx, mut plot, mut t) = setup(limits);
+    draw(&ctx, &mut plot, &mut t, 2.0);
+    assert!(matches!(
+        plot.interaction_mode(),
+        PlotInteractionMode::RoiCreate(_)
+    ));
+}
+
+#[test]
+fn exceeding_the_maximum_removes_the_oldest_through_the_event_path() {
+    let limits = max(1).with_validation_mode(RoiValidationMode::None);
+    let (ctx, mut plot, mut t) = setup(limits);
+    draw(&ctx, &mut plot, &mut t, 2.0);
+    plot.drain_events();
+    draw(&ctx, &mut plot, &mut t, 10.0);
+    let events = plot.drain_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, PlotEvent::RoiAboutToBeRemoved { index: 0 })),
+        "{events:?}"
+    );
+    assert_eq!(plot.rois().len(), 1);
+}
+
+#[test]
+fn the_creation_message_follows_the_limits() {
+    let (_ctx, plot, _) = setup(max(2));
+    assert_eq!(
+        plot.roi_creation_message(),
+        PlotInteractionMode::RoiCreate(RoiDrawKind::Rect).roi_creation_message_with(0, max(2))
+    );
+}
