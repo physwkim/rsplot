@@ -67,6 +67,26 @@ impl ComplexMode {
         }
     }
 
+    /// The silx `ComplexMode` value string (`items/core.py:1221-1231`);
+    /// `Log10Amplitude` has no silx value, its id is `log10_amplitude`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ComplexMode::Absolute => "amplitude",
+            ComplexMode::Phase => "phase",
+            ComplexMode::Real => "real",
+            ComplexMode::Imaginary => "imaginary",
+            ComplexMode::SquareAmplitude => "square_amplitude",
+            ComplexMode::Log10Amplitude => "log10_amplitude",
+            ComplexMode::AmplitudePhase => "amplitude_phase",
+            ComplexMode::Log10AmplitudePhase => "log10_amplitude_phase",
+        }
+    }
+
+    /// silx `ComplexMode(value)` lookup by [`Self::name`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
     /// `true` for modes whose displayed image is an RGBA composite rather than a
     /// colormapped scalar ([`ComplexMode::AmplitudePhase`] and
     /// [`ComplexMode::Log10AmplitudePhase`]).
@@ -100,5 +120,29 @@ impl ComplexMode {
             ComplexMode::Log10Amplitude => re.hypot(im).log10(),
             ComplexMode::AmplitudePhase | ComplexMode::Log10AmplitudePhase => 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The value strings of silx `ComplexMixIn.ComplexMode`.
+    #[test]
+    fn mode_names_are_the_silx_values() {
+        let silx = [
+            (ComplexMode::Absolute, "amplitude"),
+            (ComplexMode::Phase, "phase"),
+            (ComplexMode::Real, "real"),
+            (ComplexMode::Imaginary, "imaginary"),
+            (ComplexMode::AmplitudePhase, "amplitude_phase"),
+            (ComplexMode::Log10AmplitudePhase, "log10_amplitude_phase"),
+            (ComplexMode::SquareAmplitude, "square_amplitude"),
+        ];
+        for (mode, name) in silx {
+            assert_eq!(mode.name(), name);
+            assert_eq!(ComplexMode::from_name(name), Some(mode));
+        }
+        assert_eq!(ComplexMode::from_name("none"), None);
     }
 }
