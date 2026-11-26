@@ -230,7 +230,8 @@ pub use crate::widget::scatter_mask::{
     point_in_polygon,
 };
 pub use crate::widget::scene_param_tree::{
-    GroupPropertiesState, MAX_LINE_WIDTH, MAX_MARKER_SIZE, scene_group_properties, scene_param_tree,
+    GroupPropertiesState, MAX_LINE_WIDTH, MAX_MARKER_SIZE, scene_group_properties,
+    scene_param_tree, scene_settings,
 };
 pub use crate::widget::scene_position_info::{PositionReading, ScenePositionInfo};
 pub use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
