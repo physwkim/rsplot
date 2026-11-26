@@ -35,6 +35,67 @@ impl FilterKind {
     }
 }
 
+/// silx `NEXUS_HDF5_EXT` (io/utils.py:54), without the dot.
+pub(crate) const NEXUS_HDF5_EXT: &[&str] = &["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"];
+
+/// What a built-in save filter writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinFilter {
+    /// The figure as a raster or vector image.
+    Figure(SaveFormat),
+    /// The active curve or image as a data file.
+    Data,
+    /// The active curve or image as an NXdata group.
+    NxData,
+}
+
+/// The built-in name filters, in dialog order: the single table of which
+/// extension saves what, read by the dialog ([`FileFilters::dialog_filters`])
+/// and by `PlotWidget::save_to_path` ([`FileFilters::builtin_for_extension`]).
+const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
+    (
+        "PNG figure",
+        &["png"],
+        BuiltinFilter::Figure(SaveFormat::Png),
+    ),
+    (
+        "PPM figure",
+        &["ppm"],
+        BuiltinFilter::Figure(SaveFormat::Ppm),
+    ),
+    (
+        "SVG figure",
+        &["svg"],
+        BuiltinFilter::Figure(SaveFormat::Svg),
+    ),
+    (
+        "TIFF figure",
+        &["tif", "tiff"],
+        BuiltinFilter::Figure(SaveFormat::Tiff),
+    ),
+    (
+        "JPEG figure",
+        &["jpg", "jpeg"],
+        BuiltinFilter::Figure(SaveFormat::Jpeg),
+    ),
+    (
+        "EPS figure",
+        &["eps"],
+        BuiltinFilter::Figure(SaveFormat::Eps),
+    ),
+    (
+        "PDF figure",
+        &["pdf"],
+        BuiltinFilter::Figure(SaveFormat::Pdf),
+    ),
+    (
+        "Curve or image data",
+        &["csv", "txt", "dat", "npy", "edf"],
+        BuiltinFilter::Data,
+    ),
+    ("NXdata (HDF5)", NEXUS_HDF5_EXT, BuiltinFilter::NxData),
+];
+
 /// Saves the plot to `path` for the chosen name filter; `true` on success
 /// (silx `func(plot, filename, nameFilter)`).
 pub type SaveFunc = std::rc::Rc<dyn Fn(&Path, &str) -> bool>;
@@ -98,6 +159,12 @@ impl FileFilters {
     /// `add_filter`.
     pub fn dialog_filters(&self, kinds: &[FilterKind]) -> Vec<(String, Vec<String>)> {
         let mut names: Vec<&str> = Vec::new();
+        let builtin = BUILTIN_FILTERS.iter().map(|(name, exts, _)| {
+            (
+                (*name).to_owned(),
+                exts.iter().map(|e| (*e).to_owned()).collect(),
+            )
+        });
         for kind in kinds {
             for (name, _) in self.file_filters(*kind) {
                 if !names.contains(&name.as_str()) {
@@ -105,10 +172,22 @@ impl FileFilters {
                 }
             }
         }
-        names
-            .into_iter()
-            .map(|n| (n.to_owned(), filter_extensions(n)))
+        builtin
+            .chain(
+                names
+                    .into_iter()
+                    .map(|n| (n.to_owned(), filter_extensions(n))),
+            )
             .collect()
+    }
+
+    /// The built-in filter that saves files with extension `ext`
+    /// (case-insensitive, no dot), `None` when no built-in claims it.
+    pub fn builtin_for_extension(ext: &str) -> Option<BuiltinFilter> {
+        BUILTIN_FILTERS
+            .iter()
+            .find(|(_, exts, _)| exts.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+            .map(|(_, _, filter)| *filter)
     }
 
     /// Save to `path` with the function registered for `name_filter` under
@@ -1408,6 +1487,23 @@ mod tests {
     }
 
     #[test]
+    fn built_in_figure_filters_agree_with_the_figure_formats() {
+        for (name, exts, filter) in BUILTIN_FILTERS {
+            if let BuiltinFilter::Figure(format) = filter {
+                for ext in *exts {
+                    assert_eq!(SaveFormat::from_extension(ext), Some(*format), "{name}");
+                    assert_eq!(FileFilters::builtin_for_extension(ext), Some(*filter));
+                }
+            }
+        }
+        assert_eq!(
+            FileFilters::builtin_for_extension("NPY"),
+            Some(BuiltinFilter::Data)
+        );
+        assert_eq!(FileFilters::builtin_for_extension("xyz"), None);
+    }
+
+    #[test]
     fn file_filters_follow_silx_set_file_filter_ordering() {
         let ok: SaveFunc = std::rc::Rc::new(|_, _| true);
         let mut f = FileFilters::default();
@@ -1454,8 +1550,11 @@ mod tests {
         f.set_file_filter(FilterKind::All, "Figure (*.png)", hit(true), None, false);
         f.set_file_filter(FilterKind::Image, "Image (*.npy)", hit(true), None, false);
         let kinds = [FilterKind::Curve, FilterKind::All];
+        let dialog = f.dialog_filters(&kinds);
+        let (builtin, registered) = dialog.split_at(BUILTIN_FILTERS.len());
+        assert_eq!(builtin[0].0, "PNG figure", "built-ins come first");
         assert_eq!(
-            f.dialog_filters(&kinds),
+            registered,
             [
                 (
                     "Curve CSV (*.csv *.txt)".to_owned(),

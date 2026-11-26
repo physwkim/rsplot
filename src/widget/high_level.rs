@@ -3689,11 +3689,10 @@ pub struct PlotWidget {
     tool_checked: ToolChecks,
 }
 
-/// silx `NEXUS_HDF5_EXT` (io/utils.py:54), without the dot.
-const NEXUS_HDF5_EXT: &[&str] = &["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"];
-
 fn is_nexus_hdf5_ext(ext: &str) -> bool {
-    NEXUS_HDF5_EXT.iter().any(|e| e.eq_ignore_ascii_case(ext))
+    crate::widget::actions::io::NEXUS_HDF5_EXT
+        .iter()
+        .any(|e| e.eq_ignore_ascii_case(ext))
 }
 
 impl PlotWidget {
@@ -9848,28 +9847,36 @@ impl PlotWidget {
     /// [`crate::render::save::encode_png`]). The extension-to-target decision is
     /// the pure, unit-tested [`SaveTarget::from_path`](crate::SaveTarget::from_path).
     pub fn save_to_path(&self, path: &Path, size: (u32, u32)) -> Result<bool, SaveError> {
-        use crate::widget::actions::io::{CurveFormat, SaveTarget};
+        use crate::widget::actions::io::{BuiltinFilter, CurveFormat, FileFilters};
 
-        if let Some(SaveTarget::Figure(format)) = SaveTarget::from_path(path) {
-            self.save_graph_with_format(path, size, format, DEFAULT_SAVE_DPI)?;
-            return Ok(true);
-        }
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
             return Ok(false);
         };
-        // silx picks curve or image by the chosen name filter; a bare path has
-        // none, so a curve wins when there is one and the image otherwise.
-        if let Some(format) = CurveFormat::from_extension(ext)
-            && let Some(bytes) = self.curve_file_bytes(format)
-        {
-            std::fs::write(path, bytes)?;
-            return Ok(true);
+        match FileFilters::builtin_for_extension(ext) {
+            Some(BuiltinFilter::Figure(format)) => {
+                self.save_graph_with_format(path, size, format, DEFAULT_SAVE_DPI)?;
+                Ok(true)
+            }
+            // silx picks curve or image by the chosen name filter; a bare path
+            // has none, so a curve wins when there is one and the image
+            // otherwise.
+            Some(BuiltinFilter::Data) => {
+                if let Some(format) = CurveFormat::from_extension(ext)
+                    && let Some(bytes) = self.curve_file_bytes(format)
+                {
+                    std::fs::write(path, bytes)?;
+                    return Ok(true);
+                }
+                self.save_image_to_path(path)
+            }
+            Some(BuiltinFilter::NxData) => {
+                if self.save_curve_nxdata(path)? {
+                    return Ok(true);
+                }
+                self.save_image_to_path(path)
+            }
+            None => Ok(false),
         }
-        // Curve first, like the other shared extensions.
-        if is_nexus_hdf5_ext(ext) && self.save_curve_nxdata(path)? {
-            return Ok(true);
-        }
-        self.save_image_to_path(path)
     }
 
     /// Save the active image (else the first one) to `path` by extension (silx
@@ -10187,30 +10194,10 @@ impl PlotWidget {
     }
 
     /// The name filters of [`Self::save_dialog`] with their extensions: the
-    /// built-in figure and data formats, then the registered filters.
+    /// built-in figure and data formats, then the registered filters (one
+    /// source, [`FileFilters`](crate::FileFilters)).
     pub fn save_dialog_filters(&self) -> Vec<(String, Vec<String>)> {
-        let own = |name: &str, exts: &[&str]| {
-            (
-                name.to_owned(),
-                exts.iter().map(|e| (*e).to_owned()).collect(),
-            )
-        };
-        let mut filters = vec![
-            own("PNG figure", &["png"]),
-            own("PPM figure", &["ppm"]),
-            own("SVG figure", &["svg"]),
-            own("TIFF figure", &["tif", "tiff"]),
-            own("JPEG figure", &["jpg", "jpeg"]),
-            own("EPS figure", &["eps"]),
-            own("PDF figure", &["pdf"]),
-            own("Curve or image data", &["csv", "txt", "dat", "npy", "edf"]),
-            (
-                "NXdata (HDF5)".to_owned(),
-                NEXUS_HDF5_EXT.iter().map(|e| (*e).to_owned()).collect(),
-            ),
-        ];
-        filters.extend(self.file_filters.dialog_filters(&self.save_filter_kinds()));
-        filters
+        self.file_filters.dialog_filters(&self.save_filter_kinds())
     }
 
     /// Save to the path the dialog returned: through the registered filter
@@ -10220,14 +10207,14 @@ impl PlotWidget {
     pub fn save_chosen(&self, path: &Path, size: (u32, u32)) -> Result<bool, SaveError> {
         let kinds = self.save_filter_kinds();
         let ext = path.extension().and_then(|e| e.to_str());
-        let claimed = self
+        // A registered filter claims its extension before the built-ins do.
+        let saved = self
             .file_filters
             .dialog_filters(&kinds)
             .into_iter()
-            .find(|(_, exts)| ext.is_some_and(|e| exts.iter().any(|x| x.eq_ignore_ascii_case(e))));
-        if let Some((name, _)) = claimed
-            && let Some(saved) = self.file_filters.save(&kinds, &name, path)
-        {
+            .filter(|(_, exts)| ext.is_some_and(|e| exts.iter().any(|x| x.eq_ignore_ascii_case(e))))
+            .find_map(|(name, _)| self.file_filters.save(&kinds, &name, path));
+        if let Some(saved) = saved {
             return Ok(saved);
         }
         self.save_to_path(path, size)

@@ -78,3 +78,33 @@ fn a_chosen_path_is_saved_by_the_registered_function() {
     assert!(!p.save_chosen(&PathBuf::from("a.unknown"), (8, 8)).unwrap());
     assert_eq!(calls.borrow().len(), 1);
 }
+
+#[test]
+fn the_built_in_formats_are_file_filters_and_the_dialog_lists_exactly_those() {
+    let p = plot();
+    let from_filters = rsplot::FileFilters::default().dialog_filters(&[FilterKind::All]);
+    assert!(
+        from_filters
+            .iter()
+            .any(|(n, e)| n == "PNG figure" && e == &["png".to_owned()]),
+        "{from_filters:?}"
+    );
+    assert!(from_filters.iter().any(|(n, _)| n == "NXdata (HDF5)"));
+    // One source: a plot with no extra data offers what FileFilters offers.
+    assert_eq!(p.save_dialog_filters(), from_filters);
+}
+
+#[test]
+fn a_registered_filter_claims_an_extension_before_the_built_in_one() {
+    let mut p = plot();
+    let calls: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let log = calls.clone();
+    let func: SaveFunc = Rc::new(move |path, _| {
+        log.borrow_mut().push(path.to_owned());
+        true
+    });
+    p.file_filters_mut()
+        .set_file_filter(FilterKind::All, "Mine (*.csv)", func, None, false);
+    assert!(p.save_chosen(&PathBuf::from("a.csv"), (8, 8)).unwrap());
+    assert_eq!(*calls.borrow(), [PathBuf::from("a.csv")]);
+}
