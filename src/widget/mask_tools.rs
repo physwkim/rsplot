@@ -566,10 +566,13 @@ impl MaskToolsWidget {
     }
 
     pub fn reset_geometry(&mut self, width: u32, height: u32) {
+        let shape_changed = (width, height) != (self.width, self.height);
         self.width = width;
         self.height = height;
         self.mask = vec![0; (width * height) as usize];
-        self.history.reset(&self.mask);
+        if shape_changed {
+            self.history.reset(&self.mask);
+        }
         self.mask_changed();
         // The previous stroke anchor refers to the old geometry; drop it so the
         // next stroke does not interpolate from a stale cell, and release the
@@ -3131,6 +3134,19 @@ mod tests {
         assert_eq!(colors[4], [0.0, 0.0, 0.0]);
         w.set_mask_colors([0, 255, 0], None);
         assert!(w.mask_colors().iter().all(|c| *c == [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn reset_geometry_resets_history_only_for_a_new_shape() {
+        // silx `BaseMask.reset`: `if shapeChanged: self.resetHistory()`.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.update_points(1, &[0], &[0], true);
+        w.commit();
+        w.reset_geometry(2, 2);
+        assert!(w.selection_mask().iter().all(|&c| c == 0));
+        assert!(w.can_undo());
+        w.reset_geometry(3, 2);
+        assert!(!w.can_undo());
     }
 
     #[test]
