@@ -30,14 +30,6 @@ fn wait_for(mut cond: impl FnMut() -> bool, timeout: Duration) -> bool {
     cond()
 }
 
-/// Reserve then release a free localhost TCP port for the `CaServer` to bind.
-fn free_port() -> u16 {
-    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve free CA server port");
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
-    port
-}
-
 /// Bring up an in-process IOC on a free loopback port (records configured by
 /// `setup`) plus an engine whose CA client searches exactly that server.
 ///
@@ -50,14 +42,16 @@ fn free_port() -> u16 {
 fn ioc_engine(
     setup: impl FnOnce(CaServerBuilder) -> CaServerBuilder,
 ) -> (Engine, Arc<PvDatabase>, tokio::runtime::Runtime) {
-    let port = free_port();
     let server_rt = tokio::runtime::Runtime::new().expect("server runtime");
+    // Port 0: a probed-then-released port can be taken before the server
+    // binds it, and its UDP number was never reserved at all.
     let server = server_rt.block_on(async {
-        setup(CaServer::builder().port(port))
+        setup(CaServer::builder().port(0))
             .build()
             .await
             .expect("build in-process CA server")
     });
+    let port = server.udp_port();
     let db = server.database().clone();
     server_rt.spawn(async move {
         let _ = server.run().await;

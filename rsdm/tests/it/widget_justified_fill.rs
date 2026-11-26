@@ -349,10 +349,6 @@ fn enum_ioc_engine() -> (Engine, tokio::runtime::Runtime) {
     use epics_base_rs::server::records::bi::BiRecord;
     use epics_ca_rs::server::CaServer;
 
-    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve free CA server port");
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
-
     let server_rt = tokio::runtime::Runtime::new().expect("server runtime");
     let server = server_rt.block_on(async {
         let mut rec = BiRecord::new(0);
@@ -365,13 +361,14 @@ fn enum_ioc_engine() -> (Engine, tokio::runtime::Runtime) {
         rec_on.znam = "Off".into();
         rec_on.onam = "On".into();
         CaServer::builder()
-            .port(port)
+            .port(0)
             .record("rsdm:jf:bi", rec)
             .record("rsdm:jf:bi_on", rec_on)
             .build()
             .await
             .expect("build in-process CA server")
     });
+    let port = server.udp_port();
     server_rt.spawn(async move {
         let _ = server.run().await;
     });
