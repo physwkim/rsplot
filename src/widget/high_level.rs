@@ -11001,7 +11001,8 @@ impl Plot2D {
             let want = if self.mask_tools.active_tool != crate::widget::mask_tools::MaskTool::None {
                 PlotInteractionMode::MaskDraw
             } else if self.inner.interaction_mode() == PlotInteractionMode::MaskDraw {
-                PlotInteractionMode::Zoom
+                // silx `MaskToolsWidget` ends with `resetInteractiveMode`.
+                self.inner.previous_default_mode
             } else {
                 self.inner.interaction_mode()
             };
