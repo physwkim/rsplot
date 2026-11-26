@@ -1813,14 +1813,24 @@ mod tests {
     }
 
     #[test]
-    fn apply_button_text_follows_the_threshold_mode() {
-        let mut m = ScatterMaskWidget::new(0);
-        assert_eq!(m.threshold_mode(), ThresholdMode::Below);
-        assert_eq!(m.apply_threshold_label(), "Mask below");
-        m.set_threshold_mode(ThresholdMode::Between);
-        assert_eq!(m.apply_threshold_label(), "Mask between");
-        m.set_threshold_mode(ThresholdMode::Above);
-        assert_eq!(m.apply_threshold_label(), "Mask above");
+    fn threshold_panel_shows_the_fields_and_button_of_the_selected_mode() {
+        // silx `_thresholdActionGroupTriggered`: the apply button reads
+        // "Mask below/between/above" and the unused Min/Max field is hidden.
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        for (mode, button, min, max) in [
+            (ThresholdMode::Below, "Mask below", true, false),
+            (ThresholdMode::Between, "Mask between", true, true),
+            (ThresholdMode::Above, "Mask above", false, true),
+        ] {
+            m.borrow_mut().set_threshold_mode(mode);
+            let mut h = panel_harness(&m);
+            h.get_by_label("Threshold").click(); // open the collapsing group
+            h.run();
+            assert!(h.query_by_label(button).is_some(), "{button}");
+            assert_eq!(h.query_by_label("Min:").is_some(), min, "{button}: Min");
+            assert_eq!(h.query_by_label("Max:").is_some(), max, "{button}: Max");
+        }
     }
 
     #[test]
