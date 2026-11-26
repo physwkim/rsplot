@@ -288,13 +288,18 @@ impl StatsWidget {
         }
     }
 
-    /// The column headers: `Legend`, `Kind`, the default stats, then custom stats.
+    /// The column headers: `Legend`, `Kind`, then every stat name through
+    /// Python `str.capitalize` (silx `StatsTable.setStats`, StatsWidget.py:627).
     pub fn columns(&self) -> Vec<String> {
         ["Legend", "Kind"]
             .into_iter()
-            .chain(STAT_COLUMNS)
             .map(str::to_owned)
-            .chain(self.custom_stats.iter().map(|s| s.name.clone()))
+            .chain(
+                STAT_COLUMNS
+                    .into_iter()
+                    .chain(self.custom_stats.iter().map(|s| s.name.as_str()))
+                    .map(py_capitalize),
+            )
             .collect()
     }
 
@@ -481,6 +486,17 @@ const STAT_COLUMNS: [&str; 7] = [
     "mean",
     "std",
 ];
+
+/// Python `str.capitalize`: first character upper case, the rest lower case.
+fn py_capitalize(name: &str) -> String {
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first
+            .to_uppercase()
+            .chain(chars.flat_map(char::to_lowercase))
+            .collect()
+    })
+}
 
 /// Format one table row's cells in [`STAT_COLUMNS`] order.
 fn row_cells(stats: &Stats) -> [String; 7] {
@@ -1014,7 +1030,7 @@ mod table_tests {
         let mut w = StatsWidget::new();
         w.recompute(&items(), None);
         let cols = w.columns();
-        assert_eq!(&cols[..3], ["Legend", "Kind", "min"]);
+        assert_eq!(&cols[..3], ["Legend", "Kind", "Min"]);
         assert_eq!(&w.row_texts(0)[..3], ["c", "curve", "1.000"]);
         assert_eq!(&w.row_texts(1)[..2], ["i", "image"]);
     }
@@ -1049,6 +1065,30 @@ mod table_tests {
     }
 
     #[test]
+    fn headers_are_python_capitalized_stat_names() {
+        // StatsTable.setStats: `QTableWidgetItem(stat.name.capitalize())`
+        // (StatsWidget.py:627); str.capitalize lowercases everything after the
+        // first character, so "COM" shows as "Com".
+        let mut w = StatsWidget::new();
+        w.add_custom_stat(CustomStat::new("Peak WIDTH", |_, _| None));
+        assert_eq!(
+            w.columns(),
+            [
+                "Legend",
+                "Kind",
+                "Min",
+                "Coords min",
+                "Max",
+                "Coords max",
+                "Com",
+                "Mean",
+                "Std",
+                "Peak width"
+            ]
+        );
+    }
+
+    #[test]
     fn custom_stat_adds_a_column_with_dashes_for_none() {
         let mut w = StatsWidget::new();
         w.add_custom_stat(CustomStat::new("twice max", |input, scope| match input {
@@ -1056,7 +1096,7 @@ mod table_tests {
             _ => None,
         }));
         w.recompute(&items(), None);
-        assert_eq!(w.columns().last().unwrap(), "twice max");
+        assert_eq!(w.columns().last().unwrap(), "Twice max");
         assert_eq!(w.row_texts(0).last().unwrap(), "6.000");
         assert_eq!(w.row_texts(1).last().unwrap(), "--");
     }
