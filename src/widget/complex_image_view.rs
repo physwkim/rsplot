@@ -14,7 +14,7 @@
 use egui_wgpu::RenderState;
 
 use crate::core::backend::{ImageSpec, ItemHandle};
-use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName};
+use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::high_level::{Plot2D, PlotDataError};
 use crate::widget::plot_widget::PlotResponse;
@@ -45,7 +45,7 @@ pub fn phase_colormap() -> Colormap {
 /// survives. Pure (no GPU), so the range derivation is unit-testable.
 fn scalar_mode_colormap(base: &Colormap, scalar: &[f32]) -> Colormap {
     let data: Vec<f64> = scalar.iter().map(|&v| f64::from(v)).collect();
-    base.resolved(AutoscaleMode::MinMax, &data)
+    base.resolve(&data)
 }
 
 /// One colormap per [`ComplexMode`] (silx `ImageComplexData._colormaps`,
@@ -101,7 +101,7 @@ fn phase_to_rgba(colormap: &Colormap, data: &[(f32, f32)]) -> Vec<[u8; 4]> {
         .iter()
         .map(|&(re, im)| f64::from(im).atan2(f64::from(re)))
         .collect();
-    let cm = colormap.resolved(AutoscaleMode::MinMax, &phase);
+    let cm = colormap.resolve(&phase);
     phase.iter().map(|&p| cm.color_at(p)).collect()
 }
 
