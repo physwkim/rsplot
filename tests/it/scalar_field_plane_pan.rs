@@ -39,3 +39,21 @@ fn plane_pan_moves_the_point_like_silx_plane_pan() {
         }
     }
 }
+
+/// silx `ScalarFieldView._updateColors`: plane mode strokes the plane with the
+/// highlight colour and the box with the foreground colour; other modes swap.
+#[test]
+fn pan_plane_mode_swaps_stroke_and_box_colours_like_silx() {
+    use rsplot::SceneInteractiveMode;
+    use rsplot::egui::Color32;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut view = ScalarFieldView::new(&rs, 63);
+    let fg = Color32::WHITE;
+    let hl = Color32::from_rgb(179, 179, 0);
+    view.set_interactive_mode(SceneInteractiveMode::Rotate);
+    assert_eq!(view.field().cut_plane().stroke_color(), fg);
+    assert_eq!(view.scene().foreground_color(), hl);
+    view.set_interactive_mode(SceneInteractiveMode::PanPlane);
+    assert_eq!(view.field().cut_plane().stroke_color(), hl);
+    assert_eq!(view.scene().foreground_color(), fg);
+}

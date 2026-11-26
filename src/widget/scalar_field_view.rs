@@ -93,6 +93,11 @@ pub struct ScalarFieldView {
     /// The cut plane was visible at the last [`Self::show`] (silx
     /// `_planeVisibilityChanged` acts on changes only).
     plane_was_visible: bool,
+    /// silx `_foregroundColor`: text, ticks and the plane stroke outside plane mode.
+    foreground: Color32,
+    /// silx `_highlightColor`: the plane stroke in plane mode, else the box.
+    highlight: Color32,
+    render_state: RenderState,
 }
 
 impl ScalarFieldView {
@@ -106,13 +111,53 @@ impl ScalarFieldView {
         // SceneWidget keeps the DirectionalLight default of 0 (off).
         scene.set_light_shininess(32.0);
         let field_id = scene.add_item(ScalarField3D::new());
-        ScalarFieldView {
+        let mut view = ScalarFieldView {
             scene,
             field_id,
             had_data: false,
             plane_pan_origin: None,
             plane_was_visible: false,
-        }
+            foreground: Color32::WHITE,
+            highlight: Color32::from_rgb(179, 179, 0),
+            render_state: render_state.clone(),
+        };
+        view.update_colors();
+        view
+    }
+
+    /// silx `ScalarFieldView._updateColors`: in plane mode the plane stroke is
+    /// the highlight colour and the box the foreground colour; otherwise the
+    /// two swap.
+    fn update_colors(&mut self) {
+        let (stroke, box_color) = if self.scene.interactive_mode() == SceneInteractiveMode::PanPlane
+        {
+            (self.highlight, self.foreground)
+        } else {
+            (self.foreground, self.highlight)
+        };
+        let rs = self.render_state.clone();
+        self.scene.set_text_color(&rs, self.foreground);
+        self.scene.set_foreground_color(&rs, box_color);
+        self.field_mut().cut_plane_mut().set_stroke_color(stroke);
+    }
+
+    /// Set the interactive mode (see [`SceneWidget::set_interactive_mode`]) and
+    /// recolour the box and plane stroke for it.
+    pub fn set_interactive_mode(&mut self, mode: SceneInteractiveMode) {
+        self.scene.set_interactive_mode(mode);
+        self.update_colors();
+    }
+
+    /// Set the foreground colour (silx `setForegroundColor`).
+    pub fn set_foreground_color(&mut self, color: Color32) {
+        self.foreground = color;
+        self.update_colors();
+    }
+
+    /// Set the highlight colour (silx `setHighlightColor`).
+    pub fn set_highlight_color(&mut self, color: Color32) {
+        self.highlight = color;
+        self.update_colors();
     }
 
     /// Set the 3D scalar field, `data` row-major as `(depth, height, width)` with
@@ -341,10 +386,10 @@ impl ScalarFieldView {
         let visible = self.field().cut_plane().is_visible();
         self.scene.set_plane_pan_available(visible);
         if visible && !self.plane_was_visible {
-            self.scene
-                .set_interactive_mode(SceneInteractiveMode::PanPlane);
+            self.set_interactive_mode(SceneInteractiveMode::PanPlane);
         }
         self.plane_was_visible = visible;
+        self.update_colors();
         self.scene.show(ui)
     }
 
