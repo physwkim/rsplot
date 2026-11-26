@@ -189,10 +189,14 @@ impl ScatterMaskWidget {
 
     /// Reset the mask to `npoints` points and clear it.
     ///
-    /// Mirrors silx `reset(shape)`: a length change resets the undo history.
+    /// Mirrors silx `reset(shape)`: only a length change resets the undo
+    /// history; a same-length reset leaves it for the caller's `commit`.
     pub fn reset_len(&mut self, npoints: usize) {
+        let changed = npoints != self.mask.len();
         self.mask = vec![0u8; npoints];
-        self.history.reset(&self.mask);
+        if changed {
+            self.history.reset(&self.mask);
+        }
     }
 
     // --- Whole-mask operations (silx BaseMask) ---
@@ -1492,6 +1496,20 @@ mod tests {
         // None resets.
         assert_eq!(m.set_selection_mask(None, 3), Ok(3));
         assert_eq!(m.mask, vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn resetting_the_selection_mask_is_undoable() {
+        // silx BaseMask.reset only calls resetHistory when the shape changed;
+        // resetSelectionMask then commits, so the reset is one undo step.
+        let mut m = ScatterMaskWidget::new(3);
+        m.update_points(1, &[0, 2], true);
+        m.commit();
+        assert_eq!(m.set_selection_mask(None, 3), Ok(3));
+        assert_eq!(m.mask, [0, 0, 0]);
+        assert!(m.can_undo());
+        assert!(m.undo());
+        assert_eq!(m.mask, [1, 0, 1]);
     }
 
     #[test]
