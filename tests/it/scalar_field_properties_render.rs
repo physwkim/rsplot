@@ -316,3 +316,44 @@ fn normalization_change_recomputes_an_autoscaled_range() {
         cm.vmin
     );
 }
+
+/// silx `IsoSurfaceRootItem.queryRemove`: "Remove the selected iso-surface?"
+/// with OK / Cancel; only OK removes.
+#[test]
+fn removing_an_isosurface_asks_first_and_only_ok_removes_it() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    app.borrow_mut()
+        .view
+        .add_isosurface(0.5, egui::Color32::BLUE);
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let count = || app.borrow().view.isosurfaces().len();
+    assert_eq!(count(), 1);
+
+    harness.get_by_label("Remove").click();
+    harness.run();
+    harness.get_by_label("Remove the selected iso-surface?");
+    assert_eq!(count(), 1, "asking removes nothing");
+
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(count(), 1, "Cancel keeps the iso-surface");
+    assert!(
+        harness
+            .query_by_label("Remove the selected iso-surface?")
+            .is_none()
+    );
+
+    harness.get_by_label("Remove").click();
+    harness.run();
+    harness.get_by_label("OK").click();
+    harness.run();
+    assert_eq!(count(), 0, "OK removes it");
+}

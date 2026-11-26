@@ -70,7 +70,10 @@ fn set_range_bound(cm: &mut Colormap, value: f64, lower: bool) {
 /// Stateful properties panel for a [`ScalarFieldView`]. Construct with
 /// [`ScalarFieldProperties::new`], then call [`ui`](ScalarFieldProperties::ui)
 /// each frame with the view to control.
-pub struct ScalarFieldProperties;
+pub struct ScalarFieldProperties {
+    /// The iso-surface a "Remove" click asked about, until OK or Cancel.
+    confirm_remove: Option<usize>,
+}
 
 impl Default for ScalarFieldProperties {
     fn default() -> Self {
@@ -79,9 +82,12 @@ impl Default for ScalarFieldProperties {
 }
 
 impl ScalarFieldProperties {
-    /// A properties panel; it holds no state of its own, every control reads the view.
+    /// A properties panel; every control reads the view, the panel only keeps
+    /// the pending remove confirmation.
     pub fn new() -> Self {
-        Self
+        Self {
+            confirm_remove: None,
+        }
     }
 
     /// Draw the panel, mutating `view` when any property changes. Returns `true` if a change was applied this frame.
@@ -267,7 +273,6 @@ impl ScalarFieldProperties {
         let mut level_edits: Vec<(usize, f32)> = Vec::new();
         let mut color_edits: Vec<(usize, Color32)> = Vec::new();
         let mut visible_edits: Vec<(usize, bool)> = Vec::new();
-        let mut remove: Option<usize> = None;
         for (i, (level, color, visible, auto_level)) in isos.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(format!("#{i}"));
@@ -301,7 +306,7 @@ impl ScalarFieldProperties {
                     color_edits.push((i, Color32::from_rgba_unmultiplied(r, g, b, alpha)));
                 }
                 if ui.button("Remove").clicked() {
-                    remove = Some(i);
+                    self.confirm_remove = Some(i);
                 }
             });
         }
@@ -322,9 +327,30 @@ impl ScalarFieldProperties {
                 changed = true;
             }
         }
-        if let Some(i) = remove {
-            view.remove_isosurface(i);
-            changed = true;
+        if let Some(i) = self.confirm_remove {
+            // silx `IsoSurfaceRootItem.queryRemove`: a modal Ok/Cancel question.
+            let mut answer = None;
+            egui::Window::new("Remove isosurface")
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Remove the selected iso-surface?");
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            if let Some(ok) = answer {
+                self.confirm_remove = None;
+                if ok {
+                    view.remove_isosurface(i);
+                    changed = true;
+                }
+            }
         }
 
         if ui.button("Add iso-surface").clicked() {
