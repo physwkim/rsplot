@@ -25,7 +25,9 @@ use egui::{Align2, Color32, FontId, PointerButton, Pos2, Response, Sense, Ui};
 use egui_wgpu::RenderState;
 
 use crate::core::scene3d::axes::{dash_segments, labelled_axes_chrome};
-use crate::core::scene3d::camera::{Camera, CameraDirection, CameraFace};
+use crate::core::scene3d::camera::{
+    Camera, CameraDirection, CameraFace, Orthographic, Perspective, Projection,
+};
 use crate::core::scene3d::interaction::{OrbitDrag, PanDrag, window_to_ndc};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::pick::{picking_segment_in, segment_triangles_intersection};
@@ -149,6 +151,16 @@ impl SceneInteractiveMode {
     fn wheel_zooms(self) -> bool {
         !matches!(self, SceneInteractiveMode::Disabled)
     }
+}
+
+/// Camera projection (silx `Plot3DWidget.setProjection`: `'perspective'` or
+/// `'orthographic'`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneProjection {
+    /// Perspective projection, field of view 30° (silx default).
+    Perspective,
+    /// Orthographic projection.
+    Orthographic,
 }
 
 /// An interactive 3D scene widget. Construct with [`SceneWidget::new`], optionally
@@ -461,6 +473,35 @@ impl SceneWidget {
         if let Some(b) = self.tree.scene_bounds() {
             let rs = self.render_state.clone();
             self.set_bounds(&rs, b);
+        }
+    }
+
+    /// Change the camera projection and re-frame the scene (silx
+    /// `Plot3DWidget.setProjection`: replaces `camera.intrinsic` with a fresh
+    /// `Perspective(fovy=30)` / `Orthographic` of the viewport size, then
+    /// `resetCamera`).
+    pub fn set_projection(&mut self, projection: SceneProjection) {
+        let size = self.camera.size();
+        self.camera.intrinsic = match projection {
+            SceneProjection::Perspective => {
+                Projection::Perspective(Perspective::new(30.0, 0.1, 1.0, size))
+            }
+            SceneProjection::Orthographic => Projection::Orthographic(Orthographic::new(
+                [0.0, 1.0, 1.0, 0.0],
+                -1.0,
+                1.0,
+                size,
+                true,
+            )),
+        };
+        self.reset_camera();
+    }
+
+    /// The camera projection in use (silx `Plot3DWidget.getProjection`).
+    pub fn projection(&self) -> SceneProjection {
+        match self.camera.intrinsic {
+            Projection::Perspective(_) => SceneProjection::Perspective,
+            Projection::Orthographic(_) => SceneProjection::Orthographic,
         }
     }
 
@@ -1149,6 +1190,29 @@ mod tests {
             phase: TouchPhase::Move,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn set_projection_switches_and_reframes_like_silx() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 90);
+        w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
+        w.camera_mut().set_size((200.0, 100.0));
+        assert_eq!(w.projection(), SceneProjection::Perspective);
+        w.set_projection(SceneProjection::Orthographic);
+        assert_eq!(w.projection(), SceneProjection::Orthographic);
+        assert_eq!(w.camera().size(), (200.0, 100.0));
+        // Reframed: the bounds centre projects to the NDC origin.
+        let c = w
+            .camera()
+            .matrix()
+            .transform_point(Vec3::new(2.0, 2.0, 2.0), true);
+        assert!(c.x.abs() < 1e-4 && c.y.abs() < 1e-4, "{c:?}");
+        w.set_projection(SceneProjection::Perspective);
+        assert_eq!(w.projection(), SceneProjection::Perspective);
     }
 
     #[test]
