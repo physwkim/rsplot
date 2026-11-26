@@ -793,143 +793,162 @@ impl SceneWidget {
     /// Uses the camera's current viewport size, so call after [`SceneWidget::show`]
     /// has run this frame (it syncs the camera aspect to the rendered rect).
     pub fn pick(&self, ndc: (f32, f32)) -> Option<ScenePick> {
-        let segment = picking_segment(&self.camera, ndc)?;
-        let mvp = self.camera.matrix();
+        pick_content(&self.camera, &self.content, ndc)
+    }
 
-        let mut best: Option<ScenePick> = None;
-        let mut consider = |cand: ScenePick| {
-            if best.is_none_or(|b| cand.ndc_depth < b.ndc_depth) {
-                best = Some(cand);
-            }
+    /// Every item hit under `ndc`, in tree order (silx
+    /// `SceneWidget.pickItems`: top-down, left to right), each with its own
+    /// nearest hit. Hidden nodes and nodes under a hidden group are skipped.
+    /// Reads the tree directly, so it needs no [`Self::sync_tree`].
+    pub fn pick_items(&self, ndc: (f32, f32)) -> Vec<ItemPick> {
+        self.tree
+            .visit_geometry()
+            .into_iter()
+            .filter_map(|(item, geometry)| {
+                pick_content(&self.camera, &geometry, ndc).map(|pick| ItemPick { item, pick })
+            })
+            .collect()
+    }
+}
+
+/// The nearest hit of `content` under `ndc` (the body of [`SceneWidget::pick`]).
+fn pick_content(camera: &Camera, content: &Scene3dGeometry, ndc: (f32, f32)) -> Option<ScenePick> {
+    let segment = picking_segment(camera, ndc)?;
+    let mvp = camera.matrix();
+
+    let mut best: Option<ScenePick> = None;
+    let mut consider = |cand: ScenePick| {
+        if best.is_none_or(|b| cand.ndc_depth < b.ndc_depth) {
+            best = Some(cand);
+        }
+    };
+
+    // Surfaces: the nearest triangle hit (the list is depth-sorted).
+    let triangles = content.pick_triangles();
+    if let Some(hit) = segment_triangles_intersection(segment, &triangles).first() {
+        let position = hit.position(segment.0, segment.1);
+        let ndc_depth = mvp.transform_point(position, true).z;
+        // silx `Scatter._pickSolid`: the data point with the largest
+        // barycentric weight of the hit triangle.
+        let nearest = (0..3)
+            .rev() // ties go to the lowest corner, like numpy argmax
+            .max_by(|&a, &b| hit.barycentric[a].total_cmp(&hit.barycentric[b]))
+            .and_then(|c| content.pick_triangle_data_index(hit.triangle, c));
+        consider(ScenePick {
+            position,
+            ndc_depth,
+            kind: nearest.map_or(ScenePickKind::Surface, |index| ScenePickKind::SolidVertex {
+                index,
+            }),
+        });
+    }
+
+    // Points: silx `_pickPoints` with the item's threshold (scatter
+    // `max(size / 2, 3)` px, height map 1 px), a per-axis square (`|Δndc| <
+    // 2·threshold/viewport`) over the picking segment's depth range.
+    let (vw, vh) = camera.size();
+    for (index, (world, pick_px)) in content.pick_points().into_iter().enumerate() {
+        let p = mvp.transform_point(world, true);
+        if !(-1.0..=1.0).contains(&p.z) {
+            continue; // outside the depth frustum (behind camera / clipped)
+        }
+        if (p.x - ndc.0).abs() < 2.0 * pick_px / vw.max(1.0)
+            && (p.y - ndc.1).abs() < 2.0 * pick_px / vh.max(1.0)
+        {
+            consider(ScenePick {
+                position: world,
+                ndc_depth: p.z,
+                kind: ScenePickKind::Point { index },
+            });
+        }
+    }
+
+    // Pick-only anchors (Scatter2D LINES mode): silx `_pickPoints` with a
+    // 5 px threshold (items/scatter.py:424-434, called with threshold=5.0
+    // from :511) — a per-axis square test `|Δndc| < threshold/viewport`
+    // plus the segment depth range `z ∈ [-1, 1]`, nearest by depth.
+    let square_ndc_x = PICK_LINE_TOLERANCE_PX / vw.max(1.0);
+    let square_ndc_y = PICK_LINE_TOLERANCE_PX / vh.max(1.0);
+    for (index, &pos) in content.line_pick_anchors().iter().enumerate() {
+        let world = Vec3::new(pos[0], pos[1], pos[2]);
+        let p = mvp.transform_point(world, true);
+        if !(-1.0..=1.0).contains(&p.z) {
+            continue;
+        }
+        if (p.x - ndc.0).abs() < square_ndc_x && (p.y - ndc.1).abs() < square_ndc_y {
+            consider(ScenePick {
+                position: world,
+                ndc_depth: p.z,
+                kind: ScenePickKind::LinePoint { index },
+            });
+        }
+    }
+
+    // Image quads: silx `_Image._pickFull` (items/image.py:55-84) —
+    // intersect the picking segment with the image plane; exactly one
+    // crossing (a coplanar segment picks nothing), reject in front of the
+    // origin edge, then floor to the pixel row/column and bounds-check.
+    // The layer is axis-aligned in its z = origin.z plane, pixel (col,row)
+    // spanning origin + (col..col+1, row..row+1)·scale.
+    for (image, layer) in content.images.iter().enumerate() {
+        let hits = segment_plane_intersect(
+            segment.0,
+            segment.1,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, layer.origin[2]),
+        );
+        let [hit] = hits.as_slice() else {
+            continue; // no crossing, or segment coplanar with the image
         };
+        // World → image-frame (column, row) continuous coordinates.
+        let col_f = (hit.x - layer.origin[0]) / layer.scale[0];
+        let row_f = (hit.y - layer.origin[1]) / layer.scale[1];
+        if col_f < 0.0 || row_f < 0.0 {
+            continue; // outside image (silx rejects negatives)
+        }
+        let (col, row) = (col_f as usize, row_f as usize);
+        if row >= layer.height as usize || col >= layer.width as usize {
+            continue; // outside image
+        }
+        consider(ScenePick {
+            position: *hit,
+            ndc_depth: mvp.transform_point(*hit, true).z,
+            kind: ScenePickKind::Image { image, row, col },
+        });
+    }
 
-        // Surfaces: the nearest triangle hit (the list is depth-sorted).
-        let triangles = self.content.pick_triangles();
-        if let Some(hit) = segment_triangles_intersection(segment, &triangles).first() {
+    // Textured meshes (the cut plane): silx's gesture anchors read the depth
+    // buffer, which contains every rendered fragment — the cut plane included
+    // (`interaction.py:153-156, 228-229, 331` via `viewport._pickNdcZGL`), so
+    // orbit/pan/zoom anchor on the slice, not the far plane. The
+    // `pick_triangles` channel deliberately excludes these (they are not raw
+    // data triangles); intersect them here as their own channel so the
+    // gesture depth read is geometry-complete like silx's buffer read.
+    for (mesh, tm) in content.textured_meshes.iter().enumerate() {
+        let tris: Vec<[Vec3; 3]> = tm
+            .vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                [
+                    Vec3::from_array(t[0]),
+                    Vec3::from_array(t[1]),
+                    Vec3::from_array(t[2]),
+                ]
+            })
+            .collect();
+        if let Some(hit) = segment_triangles_intersection(segment, &tris).first() {
             let position = hit.position(segment.0, segment.1);
-            let ndc_depth = mvp.transform_point(position, true).z;
-            // silx `Scatter._pickSolid`: the data point with the largest
-            // barycentric weight of the hit triangle.
-            let nearest = (0..3)
-                .rev() // ties go to the lowest corner, like numpy argmax
-                .max_by(|&a, &b| hit.barycentric[a].total_cmp(&hit.barycentric[b]))
-                .and_then(|c| self.content.pick_triangle_data_index(hit.triangle, c));
             consider(ScenePick {
                 position,
-                ndc_depth,
-                kind: nearest.map_or(ScenePickKind::Surface, |index| ScenePickKind::SolidVertex {
-                    index,
-                }),
+                ndc_depth: mvp.transform_point(position, true).z,
+                kind: ScenePickKind::TexturedSurface { mesh },
             });
         }
-
-        // Points: silx `_pickPoints` with the item's threshold (scatter
-        // `max(size / 2, 3)` px, height map 1 px), a per-axis square (`|Δndc| <
-        // 2·threshold/viewport`) over the picking segment's depth range.
-        let (vw, vh) = self.camera.size();
-        for (index, (world, pick_px)) in self.content.pick_points().into_iter().enumerate() {
-            let p = mvp.transform_point(world, true);
-            if !(-1.0..=1.0).contains(&p.z) {
-                continue; // outside the depth frustum (behind camera / clipped)
-            }
-            if (p.x - ndc.0).abs() < 2.0 * pick_px / vw.max(1.0)
-                && (p.y - ndc.1).abs() < 2.0 * pick_px / vh.max(1.0)
-            {
-                consider(ScenePick {
-                    position: world,
-                    ndc_depth: p.z,
-                    kind: ScenePickKind::Point { index },
-                });
-            }
-        }
-
-        // Pick-only anchors (Scatter2D LINES mode): silx `_pickPoints` with a
-        // 5 px threshold (items/scatter.py:424-434, called with threshold=5.0
-        // from :511) — a per-axis square test `|Δndc| < threshold/viewport`
-        // plus the segment depth range `z ∈ [-1, 1]`, nearest by depth.
-        let square_ndc_x = PICK_LINE_TOLERANCE_PX / vw.max(1.0);
-        let square_ndc_y = PICK_LINE_TOLERANCE_PX / vh.max(1.0);
-        for (index, &pos) in self.content.line_pick_anchors().iter().enumerate() {
-            let world = Vec3::new(pos[0], pos[1], pos[2]);
-            let p = mvp.transform_point(world, true);
-            if !(-1.0..=1.0).contains(&p.z) {
-                continue;
-            }
-            if (p.x - ndc.0).abs() < square_ndc_x && (p.y - ndc.1).abs() < square_ndc_y {
-                consider(ScenePick {
-                    position: world,
-                    ndc_depth: p.z,
-                    kind: ScenePickKind::LinePoint { index },
-                });
-            }
-        }
-
-        // Image quads: silx `_Image._pickFull` (items/image.py:55-84) —
-        // intersect the picking segment with the image plane; exactly one
-        // crossing (a coplanar segment picks nothing), reject in front of the
-        // origin edge, then floor to the pixel row/column and bounds-check.
-        // The layer is axis-aligned in its z = origin.z plane, pixel (col,row)
-        // spanning origin + (col..col+1, row..row+1)·scale.
-        for (image, layer) in self.content.images.iter().enumerate() {
-            let hits = segment_plane_intersect(
-                segment.0,
-                segment.1,
-                Vec3::new(0.0, 0.0, 1.0),
-                Vec3::new(0.0, 0.0, layer.origin[2]),
-            );
-            let [hit] = hits.as_slice() else {
-                continue; // no crossing, or segment coplanar with the image
-            };
-            // World → image-frame (column, row) continuous coordinates.
-            let col_f = (hit.x - layer.origin[0]) / layer.scale[0];
-            let row_f = (hit.y - layer.origin[1]) / layer.scale[1];
-            if col_f < 0.0 || row_f < 0.0 {
-                continue; // outside image (silx rejects negatives)
-            }
-            let (col, row) = (col_f as usize, row_f as usize);
-            if row >= layer.height as usize || col >= layer.width as usize {
-                continue; // outside image
-            }
-            consider(ScenePick {
-                position: *hit,
-                ndc_depth: mvp.transform_point(*hit, true).z,
-                kind: ScenePickKind::Image { image, row, col },
-            });
-        }
-
-        // Textured meshes (the cut plane): silx's gesture anchors read the depth
-        // buffer, which contains every rendered fragment — the cut plane included
-        // (`interaction.py:153-156, 228-229, 331` via `viewport._pickNdcZGL`), so
-        // orbit/pan/zoom anchor on the slice, not the far plane. The
-        // `pick_triangles` channel deliberately excludes these (they are not raw
-        // data triangles); intersect them here as their own channel so the
-        // gesture depth read is geometry-complete like silx's buffer read.
-        for (mesh, tm) in self.content.textured_meshes.iter().enumerate() {
-            let tris: Vec<[Vec3; 3]> = tm
-                .vertices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|t| {
-                    [
-                        Vec3::from_array(t[0]),
-                        Vec3::from_array(t[1]),
-                        Vec3::from_array(t[2]),
-                    ]
-                })
-                .collect();
-            if let Some(hit) = segment_triangles_intersection(segment, &tris).first() {
-                let position = hit.position(segment.0, segment.1);
-                consider(ScenePick {
-                    position,
-                    ndc_depth: mvp.transform_point(position, true).z,
-                    kind: ScenePickKind::TexturedSurface { mesh },
-                });
-            }
-        }
-
-        best
     }
+
+    best
 }
 
 /// Pixel threshold of the pick-anchor square test — silx picks `Scatter2D`
@@ -967,6 +986,15 @@ pub enum ScenePickKind {
     /// (`interaction.py:153-156, 228-229, 331` via `viewport._pickNdcZGL`), so
     /// this channel keeps orbit/pan/zoom anchored on the slice.
     TexturedSurface { mesh: usize },
+}
+
+/// One item's nearest hit from [`SceneWidget::pick_items`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemPick {
+    /// The picked tree node.
+    pub item: ItemId,
+    /// Its nearest hit; channel indices are local to the item's own geometry.
+    pub pick: ScenePick,
 }
 
 /// The nearest scene hit from [`SceneWidget::pick`].

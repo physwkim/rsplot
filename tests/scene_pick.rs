@@ -586,3 +586,48 @@ fn pick_scatter2d_solid_returns_nearest_vertex_like_silx() {
         }
     }
 }
+
+/// A triangle covering the box centre in the plane `z`.
+fn tri_at(z: f32) -> GeometryItem {
+    let mut geo = Scene3dGeometry::new();
+    geo.add_triangle([0.0, 0.0, z], [1.0, 0.0, z], [0.5, 1.0, z], Color32::WHITE);
+    GeometryItem::new(geo)
+}
+
+#[test]
+fn pick_items_reports_each_hit_item_in_tree_order() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 40);
+    let far = w.add_item(tri_at(0.2));
+    let near = w.add_item(tri_at(0.8));
+    let hidden = w.add_item(tri_at(0.5));
+    w.tree_mut().set_visible(hidden, false);
+    w.set_viewpoint(CameraFace::Front);
+    w.camera_mut().set_size((200.0, 200.0));
+
+    let hits = w.pick_items((0.0, 0.0));
+    let ids: Vec<_> = hits.iter().map(|h| h.item).collect();
+    // Tree order (silx `pickItems` traversal), hidden item absent, no sync needed.
+    assert_eq!(ids, vec![far, near]);
+    assert!((hits[0].pick.position.z - 0.2).abs() < 1e-3);
+    assert!((hits[1].pick.position.z - 0.8).abs() < 1e-3);
+}
+
+#[test]
+fn pick_items_applies_group_transform() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 41);
+    let root = w.tree().root();
+    let g = w.tree_mut().add_group(root).unwrap();
+    let id = w.tree_mut().add(g, tri_at(0.5)).unwrap();
+    w.tree_mut()
+        .transform_mut(g)
+        .unwrap()
+        .set_translation(0.0, 0.0, 0.3);
+    w.set_viewpoint(CameraFace::Front);
+    w.camera_mut().set_size((200.0, 200.0));
+    let hits = w.pick_items((0.0, 0.0));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].item, id);
+    assert!((hits[0].pick.position.z - 0.8).abs() < 1e-3);
+}
