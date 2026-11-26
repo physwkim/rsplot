@@ -1303,7 +1303,8 @@ pub fn roi_key_action(key: egui::Key, command: bool) -> Option<RoiKeyAction> {
 ///   `width = 0.1 * |end - begin|` (silx `BandGeometry.create` default width,
 ///   `items/_band_roi.py:64-66`).
 pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
-    match (kind, params) {
+    let two = |start: &(f64, f64), end: &(f64, f64)| [*start, *end];
+    let points: Vec<(f64, f64)> = match (kind, params) {
         (
             RoiDrawKind::Rect,
             DrawParams::Rectangle {
@@ -1312,63 +1313,157 @@ pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
                 width,
                 height,
             },
-        ) => Some(Roi::Rect {
-            x: (*x, x + width),
-            y: (*y, y + height),
-        }),
-        (RoiDrawKind::Line, DrawParams::Line { start, end }) => Some(Roi::Line {
-            start: *start,
-            end: *end,
-        }),
-        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => Some(Roi::Polygon {
-            vertices: vertices.clone(),
-        }),
-        (RoiDrawKind::Point, DrawParams::Point { x, y }) => Some(Roi::Point { x: *x, y: *y }),
-        (RoiDrawKind::Cross, DrawParams::Point { x, y }) => Some(Roi::Cross { center: (*x, *y) }),
-        (RoiDrawKind::Ellipse, DrawParams::Ellipse { center, semi_axes }) => Some(Roi::Ellipse {
-            center: *center,
-            radii: *semi_axes,
-            // silx's `SelectEllipse` interaction produces an axis-aligned ellipse;
-            // rotation comes later from dragging an axis handle off-axis.
-            orientation: 0.0,
-        }),
-        // Circle: center = first point, radius = distance to the second
-        // (silx CircleROI._setRay, items/roi.py:782).
-        (RoiDrawKind::Circle, DrawParams::Line { start, end }) => {
-            let r = (end.0 - start.0).hypot(end.1 - start.1);
-            Some(Roi::Circle {
-                center: *start,
-                radius: r,
-            })
+        ) => vec![(*x, *y), (x + width, y + height)],
+        (
+            RoiDrawKind::Line
+            | RoiDrawKind::Circle
+            | RoiDrawKind::HRange
+            | RoiDrawKind::VRange
+            | RoiDrawKind::Arc
+            | RoiDrawKind::Band,
+            DrawParams::Line { start, end },
+        ) => two(start, end).to_vec(),
+        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => vertices.clone(),
+        (RoiDrawKind::Point | RoiDrawKind::Cross, DrawParams::Point { x, y }) => vec![(*x, *y)],
+        // The `SelectEllipse` 2-point interaction: centre, then the corner of
+        // the semi-axes box.
+        (RoiDrawKind::Ellipse, DrawParams::Ellipse { center, semi_axes }) => {
+            vec![*center, (center.0 + semi_axes.0, center.1 + semi_axes.1)]
         }
-        // HRange: a Y band, bounded by the two endpoints' Ys (ordered).
-        (RoiDrawKind::HRange, DrawParams::Line { start, end }) => Some(Roi::HRange {
-            y: (start.1.min(end.1), start.1.max(end.1)),
-        }),
-        // VRange: an X band, bounded by the two endpoints' Xs (ordered).
-        (RoiDrawKind::VRange, DrawParams::Line { start, end }) => Some(Roi::VRange {
-            x: (start.0.min(end.0), start.0.max(end.0)),
-        }),
-        // HLine/VLine: a single full-span line at the captured position (silx
-        // `Horizontal/VerticalLineROI.setFirstShapePoints`, `items/roi.py:402`/`:473`).
-        (RoiDrawKind::HLine, DrawParams::HLine { y }) => Some(Roi::HLine { y: *y }),
-        (RoiDrawKind::VLine, DrawParams::VLine { x }) => Some(Roi::VLine { x: *x }),
-        // Arc: the faithful silx default arc from the 2 diameter points.
-        (RoiDrawKind::Arc, DrawParams::Line { start, end }) => {
-            Some(arc_from_two_points(*start, *end))
-        }
-        // Band: begin/end from the 2 points, default width = 0.1 * length.
-        (RoiDrawKind::Band, DrawParams::Line { start, end }) => {
-            let width = 0.1 * (end.0 - start.0).hypot(end.1 - start.1);
-            Some(Roi::Band {
-                begin: *start,
-                end: *end,
-                width: width.max(0.0),
-            })
-        }
+        (RoiDrawKind::HLine, DrawParams::HLine { y }) => vec![(0.0, *y)],
+        (RoiDrawKind::VLine, DrawParams::VLine { x }) => vec![(*x, 0.0)],
         // Any other (kind, params) pair cannot be produced by roi_draw_mode.
-        _ => None,
+        _ => return None,
+    };
+    let mut roi = roi_template(kind);
+    set_first_shape_points(&mut roi, &points).then_some(roi)
+}
+
+/// An empty ROI of `kind`, the target of [`set_first_shape_points`].
+fn roi_template(kind: RoiDrawKind) -> Roi {
+    match kind {
+        RoiDrawKind::Rect => Roi::Rect {
+            x: (0.0, 0.0),
+            y: (0.0, 0.0),
+        },
+        RoiDrawKind::Line => Roi::Line {
+            start: (0.0, 0.0),
+            end: (0.0, 0.0),
+        },
+        RoiDrawKind::Polygon => Roi::Polygon { vertices: vec![] },
+        RoiDrawKind::Point => Roi::Point { x: 0.0, y: 0.0 },
+        RoiDrawKind::Cross => Roi::Cross { center: (0.0, 0.0) },
+        RoiDrawKind::Circle => Roi::Circle {
+            center: (0.0, 0.0),
+            radius: 0.0,
+        },
+        RoiDrawKind::Ellipse => Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (0.0, 0.0),
+            orientation: 0.0,
+        },
+        RoiDrawKind::HRange => Roi::HRange { y: (0.0, 0.0) },
+        RoiDrawKind::VRange => Roi::VRange { x: (0.0, 0.0) },
+        RoiDrawKind::HLine => Roi::HLine { y: 0.0 },
+        RoiDrawKind::VLine => Roi::VLine { x: 0.0 },
+        RoiDrawKind::Arc => arc_from_two_points((0.0, 0.0), (0.0, 0.0)),
+        RoiDrawKind::Band => Roi::Band {
+            begin: (0.0, 0.0),
+            end: (0.0, 0.0),
+            width: 0.0,
+        },
     }
+}
+
+/// Initialize `roi` from the points of its first interaction (silx
+/// `RegionOfInterest.setFirstShapePoints`, per class in `items/roi.py`,
+/// `items/_arc_roi.py`, `items/_band_roi.py`): the owner of how each kind turns
+/// a click or drag into geometry, so a live draw and a finished draw agree.
+/// Returns `false`, leaving `roi` unchanged, when `points` has the wrong
+/// length for the kind (silx asserts two points for the two-point kinds, one
+/// or more for the single-position ones).
+///
+/// - `Rect`: bounds of the two points (`_setBound`).
+/// - `Line`, `Band`: the two endpoints (`setEndPoints`); a band takes the
+///   default width, a tenth of its length.
+/// - `Polygon`: every point (`setPoints`).
+/// - `Point`, `Cross`: the first point.
+/// - `Circle`: centre the first point, radius the distance to the second
+///   (`_setRay`).
+/// - `Ellipse`: centre the first point, semi-axes the extents to the second;
+///   axis-aligned (see [`roi_draw_mode`]).
+/// - `HRange`, `VRange`: the ordered Ys / Xs of the two points.
+/// - `HLine`, `VLine`: the first point's Y / X.
+/// - `Arc`: the default arc through the two diameter points
+///   ([`arc_from_two_points`]).
+pub fn set_first_shape_points(roi: &mut Roi, points: &[(f64, f64)]) -> bool {
+    let two = match points {
+        [a, b] => Some((*a, *b)),
+        _ => None,
+    };
+    let first = points.first().copied();
+    match roi {
+        Roi::Rect { x, y } => {
+            let Some((a, b)) = two else { return false };
+            *x = (a.0.min(b.0), a.0.max(b.0));
+            *y = (a.1.min(b.1), a.1.max(b.1));
+        }
+        Roi::Line { start, end } => {
+            let Some((a, b)) = two else { return false };
+            (*start, *end) = (a, b);
+        }
+        Roi::Polygon { vertices } => *vertices = points.to_vec(),
+        Roi::Point { x, y } => {
+            let Some(p) = first else { return false };
+            (*x, *y) = p;
+        }
+        Roi::Cross { center } => {
+            let Some(p) = first else { return false };
+            *center = p;
+        }
+        Roi::Circle { center, radius } => {
+            let Some((a, b)) = two else { return false };
+            *center = a;
+            *radius = (b.0 - a.0).hypot(b.1 - a.1);
+        }
+        Roi::Ellipse {
+            center,
+            radii,
+            orientation,
+        } => {
+            let Some((a, b)) = two else { return false };
+            *center = a;
+            *radii = ((b.0 - a.0).abs(), (b.1 - a.1).abs());
+            *orientation = 0.0;
+        }
+        Roi::HRange { y } => {
+            let Some((a, b)) = two else { return false };
+            *y = (a.1.min(b.1), a.1.max(b.1));
+        }
+        Roi::VRange { x } => {
+            let Some((a, b)) = two else { return false };
+            *x = (a.0.min(b.0), a.0.max(b.0));
+        }
+        Roi::HLine { y } => {
+            let Some(p) = first else { return false };
+            *y = p.1;
+        }
+        Roi::VLine { x } => {
+            let Some(p) = first else { return false };
+            *x = p.0;
+        }
+        Roi::Arc { .. } => {
+            let Some((a, b)) = two else { return false };
+            *roi = arc_from_two_points(a, b);
+        }
+        Roi::Band { begin, end, width } => {
+            let Some((a, b)) = two else { return false };
+            *begin = a;
+            *end = b;
+            *width = 0.1 * (b.0 - a.0).hypot(b.1 - a.1);
+        }
+    }
+    true
 }
 
 /// The faithful silx `ArcROI` default geometry from two diameter points,
