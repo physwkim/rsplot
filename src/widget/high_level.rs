@@ -25,7 +25,7 @@ use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, Pl
 use crate::core::roi::{
     ManagedRoi, Roi, RoiInteractionMode, RoiLineStyle, arc_inner_radius, arc_outer_radius,
 };
-use crate::core::scatter_viz::{GridImage, ScatterLineProfile};
+use crate::core::scatter_viz::GridImage;
 use crate::core::shape::{Shape, ShapeKind};
 use crate::core::sift_align::{
     AffineTransformation, MatchedKeypoint, SiftAlignment, sift_auto_align,
@@ -45,7 +45,7 @@ use crate::widget::position_info::{
 };
 use crate::widget::profile_manager::{
     AxisLabels, ImageItem, ManagedGeometry, ManagedKind, PlotLimits, ProfileData, ProfileItem,
-    ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows,
+    ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows, ScatterItem,
 };
 use crate::widget::tool_buttons::AxisScaleToolButton;
 
@@ -14362,10 +14362,6 @@ pub fn scatter_position_info(
 /// sv.show_toolbar(ui);
 /// sv.show(ui);
 /// ```
-/// Samples per scatter line profile (silx `_DefaultScatterProfileRoiMixIn`'s
-/// default `__nPoints = 1024`, `tools/profile/rois.py`).
-const SCATTER_PROFILE_NPOINTS: usize = 1024;
-
 pub struct ScatterView {
     inner: PlotWidget,
     scatter_handle: Option<ItemHandle>,
@@ -14424,22 +14420,11 @@ pub struct ScatterView {
     /// `ScatterView._positionInfo`, updated on `sigMouseMoved`); `None` until the
     /// pointer has moved over the data area.
     cursor: Option<[f64; 2]>,
-    /// Side window showing the 1D line profile sampled across the scatter (silx
-    /// `ScatterProfileToolBar`'s profile window). Fed by [`Self::show_line_profile`]
-    /// and drawn by [`Self::show`] when open.
-    profile_window: crate::widget::profile_window::ProfileWindow,
-    /// Whether the interactive line-profile tool is armed (silx
-    /// `ScatterProfileToolBar` line-ROI tool). While armed, a primary drag on the
-    /// scatter samples a line profile between its endpoints into
-    /// [`Self::profile_window`].
+    /// The profile manager and its windows (silx `ScatterProfileToolBar`).
+    profile: ProfileHost,
+    /// Whether the interactive line-profile tool is armed. While armed, a
+    /// primary drag on the scatter positions a [`ProfileRoiKind::ScatterLine`].
     profile_mode: bool,
-    /// Data-space start of the in-progress profile drag, or `None` (silx profile
-    /// ROI first point). Set on `drag_started`, cleared on `drag_stopped`.
-    profile_drag_start: Option<(f64, f64)>,
-    /// The line-profile ROI currently drawn as an overlay on the scatter plot
-    /// (silx draws the active profile ROI on the plot); the last dragged
-    /// segment, or `None` when none has been drawn or the tool is off.
-    profile_current_roi: Option<Roi>,
 }
 
 impl ScatterView {
@@ -14468,10 +14453,8 @@ impl ScatterView {
             show_colorbar: true,
             alpha: None,
             cursor: None,
-            profile_window: crate::widget::profile_window::ProfileWindow::new(render_state, id + 1),
+            profile: ProfileHost::new(render_state, id),
             profile_mode: false,
-            profile_drag_start: None,
-            profile_current_roi: None,
         }
     }
 
@@ -14579,6 +14562,7 @@ impl ScatterView {
             self.mask.reset_len(x.len());
         }
         self.points = Some((x.to_vec(), y.to_vec(), values.to_vec()));
+        self.sync_profile_item();
         self.xerror = xerror;
         self.yerror = yerror;
         self.colormap = Some(colormap);
@@ -14589,6 +14573,7 @@ impl ScatterView {
     /// Reset the scatter to no data (silx `ScatterView.setData(None, None, None)`).
     pub fn clear_data(&mut self) {
         self.points = None;
+        self.sync_profile_item();
         self.xerror = None;
         self.yerror = None;
         self.colormap = None;
@@ -14640,86 +14625,39 @@ impl ScatterView {
         self.visualization
     }
 
-    /// Extract a line profile across the scatter data (silx
-    /// `ScatterProfileToolBar` / `_computeProfile`, `tools/profile/rois.py:737`).
-    ///
-    /// Samples `n_points` evenly along `start`..`end` and interpolates each
-    /// through the scatter's Delaunay mesh (silx `LinearNDInterpolator`, via
-    /// [`crate::core::scatter_viz::scatter_line_profile`]). Returns the sampled
-    /// [`ScatterLineProfile`] (positions + interpolated values), or `None` when
-    /// no data has been set or every sample lies outside the convex hull (silx
-    /// `_computeProfile` returns `None` when nothing is finite). The interactive
-    /// line-ROI tool and the side profile plot are not wired (GPU/UI).
-    pub fn line_profile(
-        &self,
-        start: (f64, f64),
-        end: (f64, f64),
-        n_points: usize,
-    ) -> Option<ScatterLineProfile> {
-        let (x, y, values) = self.points.as_ref()?;
-        let profile =
-            crate::core::scatter_viz::scatter_line_profile(x, y, values, start, end, n_points);
-        if profile.values.iter().all(Option::is_none) {
-            return None;
-        }
-        Some(profile)
+    /// Tell the profile manager the scatter it profiles (silx
+    /// `ProfileManager.setPlotItem`).
+    fn sync_profile_item(&mut self) {
+        let item = self.points.as_ref().map(|(x, y, values)| {
+            ProfileItem::Scatter(ScatterItem {
+                x: x.clone(),
+                y: y.clone(),
+                values: values.clone(),
+                grid: None,
+            })
+        });
+        self.profile.set_item(item);
     }
 
-    /// Sample the line profile `start`..`end` (with `n_points` samples) across the
-    /// scatter and show it in the side profile window as a value-vs-distance curve
-    /// (silx `ScatterProfileToolBar`: draw a profile line ROI → the profile window
-    /// plots the interpolated profile). Opens the window and returns `true` when a
-    /// profile was produced; returns `false` (leaving the window untouched) when
-    /// there is no data, fewer than 3 non-collinear points, or the whole segment
-    /// falls outside the scatter's convex hull (see [`Self::line_profile`]).
-    pub fn show_line_profile(
-        &mut self,
-        start: (f64, f64),
-        end: (f64, f64),
-        n_points: usize,
-    ) -> bool {
-        let Some(profile) = self.line_profile(start, end, n_points) else {
-            return false;
-        };
-        // silx plots the interpolated values against the dominant source axis
-        // (not arc distance) and titles the window from the sampled endpoints
-        // (`rois.py:797-821`).
-        let (coords, value, axis) = profile.dominant_axis_curve();
-        let (Some(&first), Some(&last)) = (profile.points.first(), profile.points.last()) else {
-            return false;
-        };
-        let src_x = self.inner.graph_x_label().unwrap_or("").to_string();
-        let src_y = self
-            .inner
-            .graph_y_label(YAxis::Left)
-            .unwrap_or("")
-            .to_string();
-        let labels = crate::widget::profile_window::scatter_profile_labels(
-            first, last, axis, &src_x, &src_y,
-        );
-        // matplotlib C0 blue, silx's default first-curve color; silx's scatter
-        // profile Y label is the fixed string "Profile" (`rois.py:821`).
-        self.profile_window.set_profile_curve(
-            "Profile",
-            Color32::from_rgb(31, 119, 180),
-            coords,
-            value,
-            &labels,
-        );
-        self.profile_window.set_open(true);
-        true
+    /// The profile ROIs and what they compute (silx `ProfileManager`).
+    pub fn profile_manager(&self) -> &ProfileManager {
+        &self.profile.manager
     }
 
-    /// The line-profile side window (silx `ScatterProfileToolBar` profile window),
-    /// fed by [`Self::show_line_profile`].
-    pub fn profile_window(&self) -> &crate::widget::profile_window::ProfileWindow {
-        &self.profile_window
+    /// Mutable access to the profile manager. The windows follow it on the
+    /// next [`Self::show`].
+    pub fn profile_manager_mut(&mut self) -> &mut ProfileManager {
+        &mut self.profile.manager
     }
 
-    /// Mutable access to the line-profile side window (e.g. to set its band width
-    /// / reduction method or to close it).
-    pub fn profile_window_mut(&mut self) -> &mut crate::widget::profile_window::ProfileWindow {
-        &mut self.profile_window
+    /// The windows showing the profiles, one per profile ROI.
+    pub fn profile_windows(&self) -> &ProfileWindows {
+        &self.profile.windows
+    }
+
+    /// Mutable access to the profile windows.
+    pub fn profile_windows_mut(&mut self) -> &mut ProfileWindows {
+        &mut self.profile.windows
     }
 
     /// Whether the interactive line-profile tool is armed (silx
@@ -14747,68 +14685,50 @@ impl ScatterView {
             self.inner.set_interaction_mode(PlotInteractionMode::Select);
         } else {
             self.inner.set_interaction_mode(PlotInteractionMode::Zoom);
-            self.profile_drag_start = None;
-            self.profile_current_roi = None;
-            self.profile_window.set_open(false);
+            self.profile.clear();
         }
     }
 
-    /// Track a profile drag on the scatter plot and sample the line profile on
-    /// each dragged frame, mirroring `Plot2D::handle_profile_drag`. The drag
-    /// start/current pixels are mapped to data space via the plot transform and
-    /// fed to [`Self::show_line_profile`]; a no-op when the tool is disarmed or
-    /// there is no data.
-    fn handle_profile_drag(&mut self, plot_response: &PlotResponse) {
-        if !self.profile_mode || self.points.is_none() {
-            self.profile_drag_start = None;
-            self.profile_current_roi = None;
-            return;
-        }
-        let response = &plot_response.response;
-        let transform = &plot_response.transform;
-
-        if response.drag_started()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            self.profile_drag_start = Some(transform.pixel_to_data(p));
-        }
-
-        if response.dragged()
-            && let (Some(start), Some(p)) =
-                (self.profile_drag_start, response.interact_pointer_pos())
-        {
-            let end = transform.pixel_to_data(p);
-            self.show_line_profile(start, end, SCATTER_PROFILE_NPOINTS);
-            self.profile_current_roi = Some(Roi::Line { start, end });
-        }
-
-        if response.drag_stopped() {
-            self.profile_drag_start = None;
-        }
-    }
-
-    /// Draw the active line-profile ROI as an overlay on the scatter plot (silx
-    /// renders the profile ROI on the plot), clipped to the data area.
-    fn draw_profile_overlay(&self, ui: &egui::Ui, plot_response: &PlotResponse) {
-        if !self.profile_mode {
-            return;
-        }
-        let Some(roi) = self.profile_current_roi.as_ref() else {
-            return;
-        };
+    /// Follow the profile drag while the tool is armed: it positions one
+    /// [`ProfileRoiKind::ScatterLine`], drawn over the plot with its window.
+    fn show_profile(&mut self, ui: &egui::Ui, plot_response: &PlotResponse) {
         let t = &plot_response.transform;
-        let painter = ui.painter_at(t.area);
-        // The scatter profile is a free line; it has no aligned row/column band,
-        // so pass identity dims and unit width (both ignored by the line kind).
-        draw_profile_roi_overlay(
-            &painter,
-            t,
-            roi,
-            (0, 0),
-            1,
-            egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
-            ProfileMode::Line,
+        let x = self.inner.graph_x_label().unwrap_or("").to_string();
+        let y = self
+            .inner
+            .graph_y_label(YAxis::Left)
+            .unwrap_or("")
+            .to_string();
+        self.profile.set_plot(
+            AxisLabels { x, y },
+            PlotLimits {
+                x: (t.x.min, t.x.max),
+                y: (t.y.min, t.y.max),
+            },
         );
+        if self.profile_mode && self.points.is_some() {
+            if let Some((start, end)) = self.profile.drag(plot_response) {
+                self.profile.place(
+                    ManagedKind::Roi(ProfileRoiKind::ScatterLine),
+                    ManagedGeometry::Segment { start, end },
+                );
+            }
+            if let Some(roi) = self.profile.overlay_roi((0.0, 0.0), (1.0, 1.0)) {
+                // A free line: no aligned band, so identity dims and unit width.
+                draw_profile_roi_overlay(
+                    &ui.painter_at(t.area),
+                    t,
+                    &roi,
+                    (0, 0),
+                    1,
+                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                    ProfileMode::Line,
+                );
+            }
+        } else {
+            self.profile.drag_start = None;
+        }
+        self.profile.show_windows(ui.ctx());
     }
 
     /// Set the scatter visualization mode (silx `Scatter.setVisualization`).
@@ -15510,11 +15430,7 @@ impl ScatterView {
             .inner;
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).
-        self.handle_profile_drag(&response);
-        self.draw_profile_overlay(ui, &response);
-        // Draw the line-profile side window (silx `ScatterProfileToolBar`'s
-        // profile window) when open; it lives in its own viewport beside the plot.
-        self.profile_window.show(ui.ctx());
+        self.show_profile(ui, &response);
         response
     }
 }

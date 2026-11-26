@@ -4,7 +4,6 @@ use egui_wgpu::RenderState;
 use crate::core::backend::ItemHandle;
 use crate::core::plot::PlotId;
 use crate::core::roi::Roi;
-use crate::core::scatter_viz::ProfileAxis;
 use crate::core::transform::YAxis;
 use crate::render::gpu_curve::CurveData;
 use crate::widget::high_level::{
@@ -262,8 +261,7 @@ fn image_profile_desc(
 
 /// The self-describing labels of a profile plot — silx `*ProfileData`'s
 /// `title`/`xLabel`/`yLabel`, already relabeled from the source plot. Passed to
-/// [`ProfileWindow::set_profile_curve`] for a precomputed profile;
-/// [`scatter_profile_labels`] builds the scatter-profile set.
+/// [`ProfileWindow::set_profile_curve`] for a precomputed profile.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileLabels {
     /// Profile-plot title (silx `profileName`).
@@ -272,31 +270,6 @@ pub struct ProfileLabels {
     pub x_label: String,
     /// Profile Y-axis label.
     pub y_label: String,
-}
-
-/// The relabeled [`ProfileLabels`] for a scatter line profile — silx
-/// `ScatterProfile*ROI.computeProfile` (`rois.py:797-821`): the title is
-/// `_lineProfileTitle` over the sampled endpoints; the X label follows the
-/// dominant [`ProfileAxis`]; the Y label is the fixed string `"Profile"`.
-/// `src_x_label`/`src_y_label` are the source scatter plot's axis labels
-/// (empty falls back to `"X"`/`"Y"`).
-pub(crate) fn scatter_profile_labels(
-    first: [f64; 2],
-    last: [f64; 2],
-    axis: ProfileAxis,
-    src_x_label: &str,
-    src_y_label: &str,
-) -> ProfileLabels {
-    let title_tpl = line_title_template(first[0], first[1], last[0], last[1]);
-    let xlabel_tpl = match axis {
-        ProfileAxis::X => "{xlabel}",
-        ProfileAxis::Y => "{ylabel}",
-    };
-    ProfileLabels {
-        title: relabel(&title_tpl, src_x_label, src_y_label),
-        x_label: relabel(xlabel_tpl, src_x_label, src_y_label),
-        y_label: "Profile".to_string(),
-    }
 }
 
 /// A single named profile curve extracted from a profile ROI: a legend label, a
@@ -1182,14 +1155,5 @@ mod tests {
             1,
         );
         assert_eq!(forward, reversed);
-    }
-
-    #[test]
-    fn scatter_labels_pick_the_dominant_axis_and_relabel() {
-        // Y span (8) > X span (6): X label follows Y ("Rows"); Y label fixed.
-        let labels = scatter_profile_labels([0.0, 0.0], [6.0, 8.0], ProfileAxis::Y, "Cols", "Rows");
-        assert_eq!(labels.title, "Rows = 1.33333 * Cols +0");
-        assert_eq!(labels.x_label, "Rows");
-        assert_eq!(labels.y_label, "Profile");
     }
 }

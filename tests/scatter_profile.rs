@@ -3,9 +3,8 @@
 //!
 //! The profile *display* lives in its own egui viewport (a separate OS window),
 //! so its pixels are not headlessly render-verifiable here; this exercises the
-//! data path — `show_line_profile` samples the retained scatter, converts the
-//! interpolated profile to a value-vs-distance curve, and opens the side window
-//! only when a profile was actually produced. Building a `ScatterView` needs a
+//! data path — a `ScatterLine` ROI of the profile manager samples the retained
+//! scatter, and its window opens only when a profile was actually produced. Building a `ScatterView` needs a
 //! wgpu render state (real or software).
 
 use std::cell::RefCell;
@@ -15,6 +14,9 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
+use rsplot::widget::profile_manager::{
+    ManagedGeometry, ManagedKind, ProfileData, ProfileRoiId, ProfileRoiKind,
+};
 use rsplot::{Colormap, ScatterView, YAxis};
 
 /// A triangle of scattered points carrying the affine field `v = x + 2y`, plus a
@@ -27,8 +29,15 @@ fn affine_scatter() -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     (x, y, values)
 }
 
+fn line(view: &mut ScatterView, start: (f64, f64), end: (f64, f64)) -> ProfileRoiId {
+    view.profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ScatterLine),
+        ManagedGeometry::Segment { start, end },
+    )
+}
+
 #[test]
-fn show_line_profile_opens_window_for_an_in_hull_segment() {
+fn a_line_roi_inside_the_hull_has_a_curve_profile() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
 
@@ -36,24 +45,16 @@ fn show_line_profile_opens_window_for_an_in_hull_segment() {
     let (x, y, values) = affine_scatter();
     view.set_data(&x, &y, &values, Colormap::viridis(0.0, 12.0))
         .expect("equal-length scatter data");
-
-    // The window starts closed.
-    assert!(
-        !view.profile_window().is_open(),
-        "profile window is closed until a profile is shown"
-    );
-
-    // A segment crossing the hull yields a profile → the side window opens.
-    let shown = view.show_line_profile((0.5, 0.5), (3.5, 3.5), 9);
-    assert!(shown, "an in-hull segment must produce a profile");
-    assert!(
-        view.profile_window().is_open(),
-        "showing a profile must open the side window"
-    );
+    let id = line(&mut view, (0.5, 0.5), (3.5, 3.5));
+    let Some(ProfileData::Curve(c)) = view.profile_manager().profile(id) else {
+        panic!("an in-hull segment must produce a curve profile");
+    };
+    assert_eq!(c.profile.len(), 1024);
+    assert!(c.profile.iter().all(|v| v.is_finite()));
 }
 
 #[test]
-fn show_line_profile_is_a_noop_for_an_out_of_hull_segment() {
+fn a_line_roi_outside_the_hull_has_no_profile() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
 
@@ -61,29 +62,18 @@ fn show_line_profile_is_a_noop_for_an_out_of_hull_segment() {
     let (x, y, values) = affine_scatter();
     view.set_data(&x, &y, &values, Colormap::viridis(0.0, 12.0))
         .expect("equal-length scatter data");
-
-    // A segment entirely outside the convex hull interpolates to all-None, so no
-    // profile is produced and the window stays closed.
-    let shown = view.show_line_profile((10.0, 10.0), (20.0, 20.0), 9);
-    assert!(
-        !shown,
-        "a fully out-of-hull segment must produce no profile"
-    );
-    assert!(
-        !view.profile_window().is_open(),
-        "an empty profile must leave the side window closed"
-    );
+    let id = line(&mut view, (10.0, 10.0), (20.0, 20.0));
+    assert!(view.profile_manager().profile(id).is_none());
 }
 
 #[test]
-fn show_line_profile_without_data_is_a_noop() {
+fn a_line_roi_without_data_has_no_profile() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
 
     let mut view = ScatterView::new(&rs, 0);
-    let shown = view.show_line_profile((0.0, 0.0), (1.0, 1.0), 5);
-    assert!(!shown, "no data → no profile");
-    assert!(!view.profile_window().is_open());
+    let id = line(&mut view, (0.0, 0.0), (1.0, 1.0));
+    assert!(view.profile_manager().profile(id).is_none());
 }
 
 #[test]
@@ -114,8 +104,8 @@ fn profile_mode_drag_samples_a_profile_and_opens_the_window() {
     harness.step();
     harness.step();
     assert!(
-        !app.borrow().profile_window().is_open(),
-        "window stays closed until a drag samples a profile"
+        app.borrow().profile_windows().rois().is_empty(),
+        "no window until a drag samples a profile"
     );
 
     // Pixel positions of two hull-interior data points (the quad hull is
@@ -143,7 +133,7 @@ fn profile_mode_drag_samples_a_profile_and_opens_the_window() {
     harness.step();
 
     assert!(
-        app.borrow().profile_window().is_open(),
+        !app.borrow().profile_windows().rois().is_empty(),
         "dragging the armed profile tool across the hull must sample a profile and open the window"
     );
 }
@@ -177,7 +167,7 @@ fn scatter_view_stats_run_over_the_value_array() {
 }
 
 #[test]
-fn disarming_profile_mode_closes_the_window() {
+fn disarming_profile_mode_clears_the_profile() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
 
@@ -187,14 +177,14 @@ fn disarming_profile_mode_closes_the_window() {
         .expect("equal-length scatter data");
 
     view.set_profile_mode(true);
-    assert!(view.show_line_profile((0.5, 0.5), (3.5, 3.5), 9));
-    assert!(view.profile_window().is_open());
+    line(&mut view, (0.5, 0.5), (3.5, 3.5));
+    assert_eq!(view.profile_manager().rois().len(), 1);
 
     // Disarming the tool clears the profile (silx deselect behavior).
     view.set_profile_mode(false);
     assert!(!view.profile_mode());
     assert!(
-        !view.profile_window().is_open(),
-        "disarming the profile tool closes the side window"
+        view.profile_manager().rois().is_empty(),
+        "disarming the profile tool removes the profile ROIs"
     );
 }
