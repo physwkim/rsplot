@@ -493,6 +493,193 @@ pub fn encode_image_png(
     Ok(out)
 }
 
+/// The samples of an NXdata signal, in the dtype silx would write.
+#[derive(Clone, Copy, Debug)]
+pub enum NxArray<'a> {
+    F32(&'a [f32]),
+    F64(&'a [f64]),
+    U8(&'a [u8]),
+}
+
+/// One NXdata axis (silx `axes` / `axes_names` / `axes_long_names` /
+/// `axes_errors`).
+#[derive(Clone, Copy, Debug)]
+pub struct NxAxis<'a> {
+    pub name: &'a str,
+    pub data: &'a [f64],
+    pub long_name: Option<&'a str>,
+    /// Written as `<name>_errors`.
+    pub errors: Option<&'a [f64]>,
+}
+
+/// What silx `save_NXdata` takes (`silx/io/nxdata/write.py`), restricted to the
+/// arrays rsplot has: a signal of `shape`, 1-D `f64` axes and `f64` errors.
+#[derive(Clone, Copy, Debug)]
+pub struct NxData<'a> {
+    pub signal_name: &'a str,
+    pub signal: NxArray<'a>,
+    pub shape: &'a [usize],
+    pub signal_long_name: Option<&'a str>,
+    /// Written as the `errors` dataset.
+    pub signal_errors: Option<&'a [f64]>,
+    pub axes: &'a [NxAxis<'a>],
+    pub title: Option<&'a str>,
+    /// `@interpretation` of the signal (`image`, `rgba-image`).
+    pub interpretation: Option<&'a str>,
+}
+
+/// silx `save_NXdata(filename, nxentry_name=entry, ...)`: create `filename` or
+/// append to it, put the data in a new `data<N>` NXdata group of `entry`, and
+/// set the `default` attributes only where they are missing. Returns the name
+/// of the group written.
+pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Result<String> {
+    use rust_hdf5::H5File;
+    let to_io = |e: rust_hdf5::Hdf5Error| std::io::Error::other(e.to_string());
+
+    // Existing state is read first: a writer handle cannot list attributes.
+    let existing = if path.exists() {
+        let f = H5File::open(path).map_err(to_io)?;
+        let root = f.root_group();
+        let entry_name = entry.trim_matches('/');
+        let has_entry = root
+            .group_names()
+            .map_err(to_io)?
+            .iter()
+            .any(|g| g == entry_name);
+        let (entry_attrs, children) = if has_entry {
+            let g = root.group(entry_name).map_err(to_io)?;
+            (
+                g.attr_names().map_err(to_io)?,
+                g.group_names().map_err(to_io)?,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        Some((
+            f.attr_names().map_err(to_io)?,
+            has_entry,
+            entry_attrs,
+            children,
+        ))
+    } else {
+        None
+    };
+    let (root_attrs, has_entry, entry_attrs, children) = existing.unwrap_or_default();
+
+    let file = if path.exists() {
+        H5File::open_rw(path).map_err(to_io)?
+    } else {
+        H5File::create(path).map_err(to_io)?
+    };
+    if !root_attrs.iter().any(|a| a == "default") {
+        file.set_attr_string("default", entry).map_err(to_io)?;
+    }
+    let entry_group = if has_entry {
+        file.root_group()
+            .group(entry.trim_matches('/'))
+            .map_err(to_io)?
+    } else {
+        file.create_group(entry.trim_matches('/')).map_err(to_io)?
+    };
+    if !entry_attrs.iter().any(|a| a == "NX_class") {
+        entry_group
+            .set_attr_string("NX_class", "NXentry")
+            .map_err(to_io)?;
+    }
+
+    // First free `data<N>` (silx: "data0", "data1", ...).
+    let name = (0..)
+        .map(|i| format!("data{i}"))
+        .find(|n| !children.contains(n))
+        .expect("unbounded range");
+    let group = entry_group.create_group(&name).map_err(to_io)?;
+    group.set_attr_string("NX_class", "NXdata").map_err(to_io)?;
+    group
+        .set_attr_string("signal", data.signal_name)
+        .map_err(to_io)?;
+    if !data.axes.is_empty() {
+        let names: Vec<&str> = data.axes.iter().map(|a| a.name).collect();
+        group.set_attr_string_array("axes", &names).map_err(to_io)?;
+    }
+    if let Some(title) = data.title.filter(|t| !t.is_empty()) {
+        group.write_vlen_strings("title", &[title]).map_err(to_io)?;
+        group.set_attr_string("title", title).map_err(to_io)?;
+    }
+
+    let signal = match data.signal {
+        NxArray::F32(v) => {
+            let ds = group
+                .new_dataset::<f32>()
+                .shape(data.shape)
+                .create(data.signal_name)
+                .map_err(to_io)?;
+            ds.write_raw(v).map_err(to_io)?;
+            ds
+        }
+        NxArray::F64(v) => {
+            let ds = group
+                .new_dataset::<f64>()
+                .shape(data.shape)
+                .create(data.signal_name)
+                .map_err(to_io)?;
+            ds.write_raw(v).map_err(to_io)?;
+            ds
+        }
+        NxArray::U8(v) => {
+            let ds = group
+                .new_dataset::<u8>()
+                .shape(data.shape)
+                .create(data.signal_name)
+                .map_err(to_io)?;
+            ds.write_raw(v).map_err(to_io)?;
+            ds
+        }
+    };
+    let set_str_attr = |ds: &rust_hdf5::H5Dataset, key: &str, value: &str| {
+        ds.new_attr::<rust_hdf5::VarLenUnicode>()
+            .shape(())
+            .create(key)
+            .and_then(|a| a.write_string(value))
+            .map_err(to_io)
+    };
+    if let Some(long) = data.signal_long_name.filter(|s| !s.is_empty()) {
+        set_str_attr(&signal, "long_name", long)?;
+    }
+    if let Some(interpretation) = data.interpretation {
+        set_str_attr(&signal, "interpretation", interpretation)?;
+    }
+    let write_f64 = |name: &str, values: &[f64]| -> std::io::Result<rust_hdf5::H5Dataset> {
+        let ds = group
+            .new_dataset::<f64>()
+            .shape([values.len()])
+            .create(name)
+            .map_err(to_io)?;
+        ds.write_raw(values).map_err(to_io)?;
+        Ok(ds)
+    };
+    for axis in data.axes {
+        let ds = write_f64(axis.name, axis.data)?;
+        if let Some(long) = axis.long_name {
+            set_str_attr(&ds, "long_name", long)?;
+        }
+    }
+    if let Some(errors) = data.signal_errors {
+        write_f64("errors", errors)?;
+    }
+    for axis in data.axes {
+        if let Some(errors) = axis.errors {
+            write_f64(&format!("{}_errors", axis.name), errors)?;
+        }
+    }
+    if !entry_attrs.iter().any(|a| a == "default") {
+        entry_group
+            .set_attr_string("default", &name)
+            .map_err(to_io)?;
+    }
+    file.close().map_err(to_io)?;
+    Ok(name)
+}
+
 /// Decode an 8-bit RGBA PNG into a tightly packed, row-major `width * height`
 /// RGBA8 buffer, returning `(width, height, rgba)`. Used by the clipboard-copy
 /// shim to turn the figure PNG (the only in-memory figure encoding available
@@ -553,6 +740,131 @@ pub fn rgba_to_clipboard_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_h5(tag: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("rsplot_nx_{tag}_{}.h5", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    fn image_nx<'a>(axes: &'a [NxAxis<'a>]) -> NxData<'a> {
+        NxData {
+            signal_name: "image",
+            signal: NxArray::F32(&[0.0, 1.5, -2.0, 3.0, 4.0, 5.0]),
+            shape: &[2, 3],
+            signal_long_name: None,
+            signal_errors: None,
+            axes,
+            title: Some("T"),
+            interpretation: Some("image"),
+        }
+    }
+
+    #[test]
+    fn nxdata_image_layout_matches_silx_save_nxdata() {
+        let path = temp_h5("img");
+        let axes = [
+            NxAxis {
+                name: "y",
+                data: &[10.0, 12.0],
+                long_name: Some("Y"),
+                errors: None,
+            },
+            NxAxis {
+                name: "x",
+                data: &[1.0, 2.0, 3.0],
+                long_name: Some("X"),
+                errors: None,
+            },
+        ];
+        let name = save_nxdata(&path, "/entry", &image_nx(&axes)).unwrap();
+        assert_eq!(name, "data0");
+        let f = rust_hdf5::H5File::open(&path).unwrap();
+        assert_eq!(f.attr_string("default").unwrap(), "/entry");
+        let entry = f.root_group().group("entry").unwrap();
+        assert_eq!(entry.attr_string("NX_class").unwrap(), "NXentry");
+        assert_eq!(entry.attr_string("default").unwrap(), "data0");
+        let g = entry.group("data0").unwrap();
+        assert_eq!(g.attr_string("NX_class").unwrap(), "NXdata");
+        assert_eq!(g.attr_string("signal").unwrap(), "image");
+        assert_eq!(g.attr_string("title").unwrap(), "T");
+        let image = f.dataset("entry/data0/image").unwrap();
+        assert_eq!(image.shape(), vec![2, 3]);
+        assert_eq!(
+            image.read_raw::<f32>().unwrap(),
+            vec![0.0, 1.5, -2.0, 3.0, 4.0, 5.0]
+        );
+        assert_eq!(
+            f.dataset("entry/data0/x")
+                .unwrap()
+                .read_raw::<f64>()
+                .unwrap(),
+            vec![1.0, 2.0, 3.0]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn nxdata_appends_to_an_existing_entry_without_touching_defaults() {
+        let path = temp_h5("append");
+        let axes = [NxAxis {
+            name: "x",
+            data: &[1.0],
+            long_name: None,
+            errors: None,
+        }];
+        assert_eq!(
+            save_nxdata(&path, "/entry", &image_nx(&axes)).unwrap(),
+            "data0"
+        );
+        assert_eq!(
+            save_nxdata(&path, "/entry", &image_nx(&axes)).unwrap(),
+            "data1"
+        );
+        let f = rust_hdf5::H5File::open(&path).unwrap();
+        let entry = f.root_group().group("entry").unwrap();
+        assert_eq!(entry.attr_string("default").unwrap(), "data0");
+        assert_eq!(entry.group_names().unwrap(), vec!["data0", "data1"]);
+        assert!(f.dataset("entry/data1/image").is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn nxdata_curve_writes_errors_and_long_names() {
+        let path = temp_h5("curve");
+        let axes = [NxAxis {
+            name: "x",
+            data: &[1.0, 2.0, 3.0],
+            long_name: Some("X"),
+            errors: Some(&[0.5, 0.5, 0.5]),
+        }];
+        let d = NxData {
+            signal_name: "y",
+            signal: NxArray::F64(&[4.0, 5.0, 7.0]),
+            shape: &[3],
+            signal_long_name: Some("Y"),
+            signal_errors: Some(&[0.1, 0.2, 0.3]),
+            axes: &axes,
+            title: None,
+            interpretation: None,
+        };
+        save_nxdata(&path, "/entry", &d).unwrap();
+        let f = rust_hdf5::H5File::open(&path).unwrap();
+        let g = f.root_group().group("entry/data0").unwrap();
+        assert!(g.attr_string("title").is_err(), "no title when empty");
+        for n in ["y", "x", "errors", "x_errors"] {
+            assert!(f.dataset(&format!("entry/data0/{n}")).is_ok(), "{n}");
+        }
+        assert_eq!(
+            f.dataset("entry/data0/errors")
+                .unwrap()
+                .read_raw::<f64>()
+                .unwrap(),
+            vec![0.1, 0.2, 0.3]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
 
     const IMG: [f32; 6] = [0.0, 1.5, -2.0, f32::NAN, 4.0, 1e10];
 
