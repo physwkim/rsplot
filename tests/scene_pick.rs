@@ -9,9 +9,9 @@ use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    CameraFace, HeightMapData, ImageInterpolation, PointMarker, Scatter2D, Scatter2DVisualization,
-    Scatter3D, Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh, ScenePickKind, SceneWidget,
-    Vec3,
+    CameraFace, GeometryItem, HeightMapData, ImageInterpolation, PointMarker, Scatter2D,
+    Scatter2DVisualization, Scatter3D, Scene3dGeometry, Scene3dImageLayer, Scene3dTexturedMesh,
+    ScenePickKind, SceneWidget, Vec3,
 };
 
 /// A textured-mesh quad (two triangles) spanning `(0,0)..(1,1)` in the `z` plane,
@@ -48,7 +48,8 @@ fn cut_plane_quad(z: f32) -> Scene3dTexturedMesh {
 fn front_view_widget(id: u64, geometry: Scene3dGeometry) -> SceneWidget {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, id);
-    w.set_geometry(&rs, geometry);
+    w.add_item(GeometryItem::new(geometry));
+    w.sync_tree();
     w.set_viewpoint(CameraFace::Front); // look along -Z through the box centre
     w.camera_mut().set_size((200.0, 200.0));
     w
@@ -391,7 +392,8 @@ fn pick_image_matches_silx_grid_of_clicks() {
     });
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, 27);
-    w.set_geometry(&rs, geo);
+    w.add_item(GeometryItem::new(geo));
+    w.sync_tree();
     w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)));
     w.camera_mut().set_size((200.0, 200.0));
     w.set_viewpoint(CameraFace::Front);
@@ -438,11 +440,10 @@ fn pick_height_map_vertex_within_one_pixel_like_silx() {
     let mut item = HeightMapData::new();
     item.set_data(&h, 4, 3);
     item.set_colormapped_data(&values, 4, 3);
-    let mut geo = Scene3dGeometry::new();
-    item.append_to(&mut geo);
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, 28);
-    w.set_geometry(&rs, geo);
+    w.add_item(item);
+    w.sync_tree();
     w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 2.0, 5.0)));
     w.camera_mut().set_size((200.0, 200.0));
     w.set_viewpoint(CameraFace::Front);
@@ -544,7 +545,6 @@ const SILX_SOLID_PICKS: &[(u32, u32, usize, f32, f32)] = &[
 
 #[test]
 fn pick_scatter2d_solid_returns_nearest_vertex_like_silx() {
-    let mut geo = Scene3dGeometry::new();
     let scatter = Scatter2D::new()
         .with_data(
             &[0.0, 4.0, 0.0, 4.0, 2.0],
@@ -552,10 +552,10 @@ fn pick_scatter2d_solid_returns_nearest_vertex_like_silx() {
             &[1.0, 2.0, 3.0, 4.0, 5.0],
         )
         .with_visualization(Scatter2DVisualization::Solid);
-    scatter.append_to(&mut geo);
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, 28);
-    w.set_geometry(&rs, geo);
+    w.add_item(scatter);
+    w.sync_tree();
     w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)));
     w.camera_mut().set_size((200.0, 200.0));
     w.set_viewpoint(CameraFace::Front);

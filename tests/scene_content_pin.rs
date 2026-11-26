@@ -35,47 +35,43 @@ fn grid(w: usize, h: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     (x, y, v)
 }
 
-fn scatter_mesh(g: &mut Scene3dGeometry) {
+fn scatter_mesh(g: &mut SceneWidget) {
     let n = 24;
     let x: Vec<f32> = (0..n).map(|i| (i as f32 * 0.4).cos()).collect();
     let y: Vec<f32> = (0..n).map(|i| (i as f32 * 0.4).sin()).collect();
     let z: Vec<f32> = (0..n).map(|i| i as f32 / n as f32).collect();
     let v: Vec<f64> = (0..n).map(f64::from).collect();
-    Scatter3D::new().with_data(&x, &y, &z, &v).append_to(g);
+    g.add_item(Scatter3D::new().with_data(&x, &y, &z, &v));
     let mut moved = Scatter3D::new().with_data(&x, &y, &z, &v);
     moved.transform_mut().set_translation(1.0, 2.0, 3.0);
     moved
         .transform_mut()
         .set_rotation(30.0, Vec3::new(0.0, 0.0, 1.0));
     moved.transform_mut().set_scale(2.0, 1.0, 0.5);
-    moved.append_to(g);
-    Mesh3D::new()
-        .with_data(
-            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.5]],
-            MeshColor::Uniform(Color32::from_rgb(90, 170, 200)),
-            None,
-            MeshDrawMode::Triangles,
-            None,
-        )
-        .append_to(g);
+    g.add_item(moved);
+    g.add_item(Mesh3D::new().with_data(
+        &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.5]],
+        MeshColor::Uniform(Color32::from_rgb(90, 170, 200)),
+        None,
+        MeshDrawMode::Triangles,
+        None,
+    ));
 }
 
-fn solids(g: &mut Scene3dGeometry) {
+fn solids(g: &mut SceneWidget) {
     let pos = [
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
         [1.0, 1.0, 0.3],
     ];
-    ColormapMesh3D::new()
-        .with_data(
-            &pos,
-            &[0.0, 1.0, 2.0, 3.0],
-            None,
-            MeshDrawMode::TriangleStrip,
-            None,
-        )
-        .append_to(g);
+    g.add_item(ColormapMesh3D::new().with_data(
+        &pos,
+        &[0.0, 1.0, 2.0, 3.0],
+        None,
+        MeshDrawMode::TriangleStrip,
+        None,
+    ));
     let mut b = Box3D::new();
     b.set_data(
         [1.0, 2.0, 3.0],
@@ -83,7 +79,7 @@ fn solids(g: &mut Scene3dGeometry) {
         &[[5.0, 0.0, 0.0]],
         (0.0, [0.0, 0.0, 1.0]),
     );
-    b.append_to(g);
+    g.add_item(b);
     let mut c = Cylinder3D::new();
     c.set_data(
         1.0,
@@ -93,7 +89,7 @@ fn solids(g: &mut Scene3dGeometry) {
         &[[0.0, 5.0, 0.0]],
         (20.0, [1.0, 0.0, 0.0]),
     );
-    c.append_to(g);
+    g.add_item(c);
     let mut h = Hexagon3D::new();
     h.set_data(
         1.0,
@@ -102,24 +98,25 @@ fn solids(g: &mut Scene3dGeometry) {
         &[[0.0, 0.0, 5.0]],
         (0.0, [0.0, 0.0, 1.0]),
     );
-    h.append_to(g);
+    g.add_item(h);
 }
 
-fn images(g: &mut Scene3dGeometry) {
+fn images(g: &mut SceneWidget) {
     let d: Vec<f64> = (0..12).map(f64::from).collect();
-    ImageData3D::new().with_data(&d, 4, 3).append_to(g);
+    g.add_item(ImageData3D::new().with_data(&d, 4, 3));
     let px: Vec<Color32> = (0..6u8)
         .map(|i| Color32::from_rgb(i * 40, 255 - i * 30, 7))
         .collect();
-    ImageRgba3D::new()
-        .with_data(&px, 3, 2)
-        .with_origin([0.0, 0.0, 2.0])
-        .append_to(g);
-    HeightMapData::new().with_data(&ramp(12), 4, 3).append_to(g);
-    HeightMapRGBA::new().with_data(&ramp(12), 4, 3).append_to(g);
+    g.add_item(
+        ImageRgba3D::new()
+            .with_data(&px, 3, 2)
+            .with_origin([0.0, 0.0, 2.0]),
+    );
+    g.add_item(HeightMapData::new().with_data(&ramp(12), 4, 3));
+    g.add_item(HeightMapRGBA::new().with_data(&ramp(12), 4, 3));
 }
 
-fn scatter2d(g: &mut Scene3dGeometry) {
+fn scatter2d(g: &mut SceneWidget) {
     let (x, y, v) = grid(4, 4);
     for vis in [
         Scatter2DVisualization::Points,
@@ -128,28 +125,28 @@ fn scatter2d(g: &mut Scene3dGeometry) {
     ] {
         let mut s = Scatter2D::new().with_data(&x, &y, &v);
         s.set_visualization(vis);
-        s.append_to(g);
+        g.add_item(s);
     }
     let mut s = Scatter2D::new().with_data(&x, &y, &v);
     s.set_height_map(true);
-    s.append_to(g);
+    g.add_item(s);
 }
 
-fn volume(g: &mut Scene3dGeometry) {
+fn volume(g: &mut SceneWidget) {
     let mut f = ScalarField3D::new().with_data(&ramp(4 * 5 * 6), 4, 5, 6);
     f.add_isosurface(2.0, Color32::from_rgb(200, 30, 30));
     f.cut_plane_mut().set_visible(true);
     f.cut_plane_mut().set_point(Vec3::new(3.0, 2.0, 1.0));
-    f.append_to(g);
+    g.add_item(f);
     let n = 3 * 3 * 3;
     let re: Vec<f32> = ramp(n);
     let im: Vec<f32> = ramp(n).iter().rev().copied().collect();
     let mut c = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
     c.field_mut().cut_plane_mut().set_visible(true);
-    c.append_to(g);
+    g.add_item(c);
 }
 
-type Scene = (&'static str, fn(&mut Scene3dGeometry), u64);
+type Scene = (&'static str, fn(&mut SceneWidget), u64);
 const SCENES: [Scene; 5] = [
     ("scatter_mesh", scatter_mesh, 0x2c31fc2012ab0d03),
     ("solids", solids, 0xcbf6cca63ef34c74),
@@ -162,11 +159,10 @@ const SCENES: [Scene; 5] = [
 fn scene_content_digests_are_unchanged() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     for (name, build, want) in SCENES {
-        let mut g = Scene3dGeometry::new();
-        build(&mut g);
-        assert!(!g.is_empty(), "{name}");
         let mut w = SceneWidget::new(&rs, 7);
-        w.set_geometry(&rs, g);
+        build(&mut w);
+        w.sync_tree();
+        assert!(!w.content().is_empty(), "{name}");
         assert_eq!(fnv(w.content()), want, "{name}: {:#018x}", fnv(w.content()));
     }
 }
