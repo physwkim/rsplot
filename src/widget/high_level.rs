@@ -46,6 +46,7 @@ use crate::widget::position_info::{
 use crate::widget::profile_manager::{
     AxisLabels, ImageItem, ManagedGeometry, ManagedKind, PlotLimits, ProfileData, ProfileItem,
     ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows, ScatterItem,
+    StackItem,
 };
 use crate::widget::tool_buttons::AxisScaleToolButton;
 
@@ -10349,6 +10350,37 @@ fn image_roi_from_drag(
     }
 }
 
+/// What the profile mode `mode` creates over a stack for a drag from `start`
+/// to `end` (silx `Profile3DToolBar` ROI class per mode). `None` for the
+/// disabled mode and for [`ProfileMode::Rectangle`], which silx has no profile
+/// ROI for.
+fn stack_roi_from_drag(
+    mode: ProfileMode,
+    start: (f64, f64),
+    end: (f64, f64),
+) -> Option<(ManagedKind, ManagedGeometry)> {
+    use ProfileRoiKind as K;
+    let segment = ManagedGeometry::Segment { start, end };
+    match mode {
+        ProfileMode::None | ProfileMode::Rectangle => None,
+        ProfileMode::Line | ProfileMode::DirectedLine => {
+            Some((ManagedKind::Roi(K::StackLine), segment))
+        }
+        ProfileMode::Cross => Some((
+            ManagedKind::StackCross,
+            ManagedGeometry::Cross(end.0, end.1),
+        )),
+        ProfileMode::Horizontal => Some((
+            ManagedKind::Roi(K::StackHLine),
+            ManagedGeometry::Position(end.1),
+        )),
+        ProfileMode::Vertical => Some((
+            ManagedKind::Roi(K::StackVLine),
+            ManagedGeometry::Position(end.0),
+        )),
+    }
+}
+
 /// A host's profile machinery (silx `ProfileManager` + its profile windows):
 /// the ROI the last drag positioned, the item and plot state the manager was
 /// last told, and the windows that follow the manager.
@@ -12746,43 +12778,6 @@ fn image_view_profile_values(
             );
             rect_profile_values(width, height, pixels, rect, true, ProfileMethod::Mean).ok()
         }
-    }
-}
-
-/// Build the profile-tool [`Roi`] from a drag between data-space `(col, row)`
-/// endpoints for `mode` (silx `_ProfileToolBar` ROI shape per mode):
-///
-/// - [`ProfileMode::Line`] → [`Roi::Line`] `start`→`end`;
-/// - [`ProfileMode::Horizontal`] → [`Roi::HRange`] at the row of `end`
-///   (a degenerate range `(row, row)`, so the window's midpoint is that row);
-/// - [`ProfileMode::Vertical`] → [`Roi::VRange`] at the column of `end`;
-/// - [`ProfileMode::Rectangle`] → [`Roi::Rect`] over the `start`→`end` box;
-/// - [`ProfileMode::None`] → `None`.
-///
-/// The returned ROI is handed to [`ProfileWindow::update_profile`], which
-/// re-derives the samples with the same profile helpers as
-/// [`image_view_profile_values`].
-///
-/// [`ProfileWindow::update_profile`]: crate::widget::profile_window::ProfileWindow::update_profile
-fn profile_roi_from_drag(mode: ProfileMode, start: (f64, f64), end: (f64, f64)) -> Option<Roi> {
-    match mode {
-        ProfileMode::None => None,
-        ProfileMode::Line | ProfileMode::DirectedLine => Some(Roi::Line { start, end }),
-        ProfileMode::Cross => Some(Roi::Cross {
-            center: (end.0.floor(), end.1.floor()),
-        }),
-        ProfileMode::Horizontal => {
-            let row = end.1.floor();
-            Some(Roi::HRange { y: (row, row) })
-        }
-        ProfileMode::Vertical => {
-            let col = end.0.floor();
-            Some(Roi::VRange { x: (col, col) })
-        }
-        ProfileMode::Rectangle => Some(Roi::Rect {
-            x: (start.0.min(end.0), start.0.max(end.0)),
-            y: (start.1.min(end.1), start.1.max(end.1)),
-        }),
     }
 }
 
@@ -15566,12 +15561,10 @@ pub struct StackProfile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StackProfileDimension {
     /// A 1D profile of the currently displayed frame (silx `"1D"`, the default),
-    /// shown in the [`ProfileWindow`](crate::widget::profile_window::ProfileWindow)
-    /// curve window.
+    /// shown in a curve window.
     #[default]
     OneD,
     /// A 2D profile stacked over every frame (silx `"2D"`), shown in the
-    /// [`StackProfileWindow`](crate::widget::stack_profile_window::StackProfileWindow)
     /// image window.
     TwoD,
 }
@@ -15786,31 +15779,18 @@ pub struct StackView {
     /// User title generator taking the frame index (silx `setTitleCallback`);
     /// `None` uses the default `"<name or Image> z=<z>"`.
     title_callback: Option<Box<dyn Fn(usize) -> String>>,
-    /// Whether the profile tool extracts a 1D current-frame profile or a 2D
-    /// stacked profile (silx `_DefaultImageStackProfileRoiMixIn.profileType`).
-    profile_dimension: StackProfileDimension,
-    /// Data-space start of the in-progress profile drag, set on `drag_started`
-    /// and cleared on `drag_stopped` (silx profile ROI first point).
-    profile_drag_start: Option<(f64, f64)>,
-    /// The profile ROI currently drawn as an overlay on the displayed frame
-    /// (silx draws the active profile ROI on the plot). Set from the last drag —
-    /// the row / column the drag positioned, or the dragged segment / rectangle;
-    /// `None` when no profile has been positioned or the tool is off.
-    profile_current_roi: Option<Roi>,
-    /// Side window for the 1D current-frame profile (silx profileType `"1D"`),
-    /// fed from `self.frames[self.current_frame]`.
-    profile_window: crate::widget::profile_window::ProfileWindow,
-    /// Side window for the 2D stacked profile over all frames (silx profileType
-    /// `"2D"`), the distinguishing feature of the Profile3D toolbar.
-    stack_profile_window: crate::widget::stack_profile_window::StackProfileWindow,
+    /// The profile manager and its windows (silx `Profile3DToolBar`); its
+    /// parameters hold the 1D/2D profile type and the shared width and method.
+    profile: ProfileHost,
+    /// The volume or frame changed since the manager was last given the item.
+    profile_item_stale: bool,
 }
 
 impl StackView {
     /// Create a new `StackView`.
     ///
-    /// Reserves three plot ids: `id` for the image plot, `id + 1` for the 1D
-    /// profile window, and `id + 2` for the 2D stacked-profile window (mirroring
-    /// [`ImageView`], which reserves a small id range for its profile window).
+    /// Reserves plot id `id` for the image plot; the profile windows take ids
+    /// from a separate high range.
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = Plot2D::new(render_state, id);
         inner.set_keep_data_aspect_ratio(true);
@@ -15839,14 +15819,8 @@ impl StackView {
             keep_view_on_add: false,
             stack_name: None,
             title_callback: None,
-            profile_dimension: StackProfileDimension::default(),
-            profile_drag_start: None,
-            profile_current_roi: None,
-            profile_window: crate::widget::profile_window::ProfileWindow::new(render_state, id + 1),
-            stack_profile_window: crate::widget::stack_profile_window::StackProfileWindow::new(
-                render_state,
-                id + 2,
-            ),
+            profile: ProfileHost::new(render_state, id),
+            profile_item_stale: true,
         }
     }
 
@@ -15872,7 +15846,7 @@ impl StackView {
         self.frames = frames;
         self.colormap = colormap;
         self.goto_frame(0);
-        self.dirty = true;
+        self.mark_dirty();
         // Pre-sliced frames are not volume-browsable; leave perspective mode.
         self.volume = None;
         self.stack_events.push(StackViewEvent::StackChanged(
@@ -15986,7 +15960,7 @@ impl StackView {
         if let Some(handle) = self.image_handle.take() {
             self.inner.remove_image(handle);
         }
-        self.dirty = true;
+        self.mark_dirty();
         self.apply_axis_labels();
     }
 
@@ -16047,7 +16021,7 @@ impl StackView {
         if let Some(handle) = self.image_handle.take() {
             self.inner.remove_image(handle);
         }
-        self.dirty = true;
+        self.mark_dirty();
         if !self.frames.is_empty() {
             self.inner.reset_zoom();
         }
@@ -16110,6 +16084,48 @@ impl StackView {
         )
     }
 
+    /// Mark the displayed frame, and the item the profile manager holds, stale.
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.profile_item_stale = true;
+    }
+
+    /// The volume as the profile manager profiles it (silx `ImageStack`): the
+    /// loaded volume, or the flat frames stacked along dimension 0.
+    fn profile_stack_item(&self) -> Option<StackItem> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        let (data, shape, perspective) = match &self.volume {
+            Some((data, shape)) => (data.clone(), *shape, self.perspective),
+            None => (
+                self.frames.concat(),
+                [self.frames.len(), self.height as usize, self.width as usize],
+                StackPerspective::Axis0,
+            ),
+        };
+        let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
+        Some(StackItem {
+            data,
+            shape,
+            perspective,
+            index: self.current_frame,
+            origin,
+            scale,
+            colormap: self.colormap.clone(),
+        })
+    }
+
+    /// Give the profile manager the current stack when it changed since the
+    /// last time (silx `ProfileManager` follows the item's change signals).
+    fn sync_profile_item(&mut self) {
+        if self.profile_item_stale {
+            self.profile_item_stale = false;
+            let item = self.profile_stack_item().map(ProfileItem::Stack);
+            self.profile.set_item(item);
+        }
+    }
+
     /// The armed profile-ROI tool of the Profile3D toolbar (silx
     /// `Profile3DToolBar`).
     pub fn profile_mode(&self) -> ProfileMode {
@@ -16117,17 +16133,14 @@ impl StackView {
     }
 
     /// Arm or disarm the Profile3D ROI tool (silx `Profile3DToolBar`'s
-    /// `ProfileImageStack*ROI` actions). While armed, a primary drag on the image
-    /// extracts a profile and shows it in the 1D or 2D profile window per
+    /// `ProfileImageStack*ROI` actions). While armed, a primary drag on the
+    /// image positions a stack profile ROI whose window follows
     /// [`profile_dimension`](Self::profile_dimension). [`ProfileMode::None`]
-    /// disables the tool and closes both windows.
+    /// disables the tool and removes the profile and its windows.
     pub fn set_profile_mode(&mut self, mode: ProfileMode) {
         self.profile_mode = mode;
         if mode == ProfileMode::None {
-            self.profile_drag_start = None;
-            self.profile_current_roi = None;
-            self.profile_window.set_open(false);
-            self.stack_profile_window.set_open(false);
+            self.profile.clear();
             // The profile no longer owns the primary drag: return the plot to
             // box-zoom.
             crate::widget::actions::mode::zoom_mode(&mut self.inner);
@@ -16143,178 +16156,93 @@ impl StackView {
     /// Whether the profile tool yields a 1D current-frame profile or a 2D
     /// stacked profile (silx `_DefaultImageStackProfileRoiMixIn.profileType`).
     pub fn profile_dimension(&self) -> StackProfileDimension {
-        self.profile_dimension
+        self.profile.params.profile_type
     }
 
     /// Switch between the 1D current-frame and 2D stacked profile (silx
-    /// `setProfileType`). Closes the now-inactive profile window so only the
-    /// active profile is shown.
+    /// `setProfileType`); the ROI's window follows.
     pub fn set_profile_dimension(&mut self, dimension: StackProfileDimension) {
-        if dimension == self.profile_dimension {
-            return;
-        }
-        self.profile_dimension = dimension;
-        match dimension {
-            StackProfileDimension::OneD => self.stack_profile_window.set_open(false),
-            StackProfileDimension::TwoD => self.profile_window.set_open(false),
-        }
+        self.profile.edit_params(|p| p.profile_type = dimension);
     }
 
-    /// The 1D current-frame profile window (silx profileType `"1D"`).
-    pub fn profile_window(&self) -> &crate::widget::profile_window::ProfileWindow {
-        &self.profile_window
+    /// The profile ROIs and what they compute (silx `ProfileManager`). Its
+    /// item is brought up to date first.
+    pub fn profile_manager_mut(&mut self) -> &mut ProfileManager {
+        self.sync_profile_item();
+        &mut self.profile.manager
     }
 
-    /// Mutable access to the 1D current-frame profile window.
-    pub fn profile_window_mut(&mut self) -> &mut crate::widget::profile_window::ProfileWindow {
-        &mut self.profile_window
+    /// The profile ROIs and what they compute (silx `ProfileManager`). Read
+    /// after [`Self::profile_manager_mut`] or a [`Self::show`] for a manager
+    /// that follows the latest volume.
+    pub fn profile_manager(&self) -> &ProfileManager {
+        &self.profile.manager
     }
 
-    /// The 2D stacked-profile window (silx profileType `"2D"`).
-    pub fn stack_profile_window(&self) -> &crate::widget::stack_profile_window::StackProfileWindow {
-        &self.stack_profile_window
+    /// The windows showing the profiles, one per profile ROI: a curve for a
+    /// 1D profile, an image for a 2D one.
+    pub fn profile_windows(&self) -> &ProfileWindows {
+        &self.profile.windows
     }
 
-    /// Mutable access to the 2D stacked-profile window.
-    pub fn stack_profile_window_mut(
-        &mut self,
-    ) -> &mut crate::widget::stack_profile_window::StackProfileWindow {
-        &mut self.stack_profile_window
+    /// The band width and method the stack profiles share (silx
+    /// `Profile3DToolBar` options), and the profile type.
+    pub fn profile_params(&self) -> ProfileParams {
+        self.profile.params
     }
 
-    /// Compute and display the profile for a drag between data-space `(col, row)`
-    /// endpoints, routing to the 1D or 2D window per the current
-    /// [`profile_dimension`](Self::profile_dimension) and the armed
-    /// [`profile_mode`](Self::profile_mode). The shared body of the interactive
-    /// drag (`handle_profile_drag`); also callable
-    /// directly to drive the profile without a `Ui`. Returns `true` when a
-    /// profile was produced and its window opened.
-    ///
-    /// In 2D mode the stacked profile requires a loaded volume
-    /// ([`set_volume`](Self::set_volume)); in flat-frames mode it returns `false`.
-    /// [`ProfileMode::Rectangle`] has no silx stack-profile ROI, so 2D mode
-    /// ignores it (silx `Profile3DToolBar` offers only h-line / v-line / line).
-    pub fn show_profile(&mut self, start: (f64, f64), end: (f64, f64)) -> bool {
-        if self.frames.is_empty() {
-            return false;
-        }
-        match self.profile_dimension {
-            StackProfileDimension::OneD => {
-                let Some(roi) = profile_roi_from_drag(self.profile_mode, start, end) else {
-                    return false;
-                };
-                let frame = &self.frames[self.current_frame];
-                // Relabel the computed profile title from the stack plot's
-                // current perspective axis labels (silx `_relabelAxes`).
-                let x_label = self.inner.graph_x_label().unwrap_or("").to_string();
-                let y_label = self
-                    .inner
-                    .graph_y_label(YAxis::Left)
-                    .unwrap_or("")
-                    .to_string();
-                self.profile_window.update_profile(
-                    self.width,
-                    self.height,
-                    frame,
-                    &roi,
-                    &x_label,
-                    &y_label,
-                );
-                self.profile_window.set_open(true);
-                true
-            }
-            StackProfileDimension::TwoD => {
-                // Honor the shared line width / reduction method (silx's
-                // Profile3DToolBar uses one setting for the 1D and 2D profiles);
-                // they live on the 1D profile window. Previously hardcoded to
-                // 1 / Mean, so 2D silently ignored the user's Width/Method.
-                let line_width = self.profile_window.line_width();
-                let method = self.profile_window.method();
-                let profile = match self.profile_mode {
-                    ProfileMode::Line => self.stack_line_profile(start, end, line_width, method),
-                    ProfileMode::Horizontal => {
-                        self.stack_aligned_profile(end.1.floor(), line_width, true, method)
-                    }
-                    ProfileMode::Vertical => {
-                        self.stack_aligned_profile(end.0.floor(), line_width, false, method)
-                    }
-                    ProfileMode::Rectangle
-                    | ProfileMode::Cross
-                    | ProfileMode::DirectedLine
-                    | ProfileMode::None => None,
-                };
-                let Some(profile) = profile else {
-                    return false;
-                };
-                self.stack_profile_window
-                    .set_profile(&profile, self.colormap.clone());
-                self.stack_profile_window.set_open(true);
-                true
-            }
-        }
+    /// Edit the shared parameters of the profile ROI and of those to come.
+    pub fn edit_profile_params(&mut self, f: impl FnOnce(&mut ProfileParams)) {
+        self.profile.edit_params(f);
     }
 
-    /// Track a profile drag on the image plot and extract the profile live, the
-    /// Profile3D analogue of [`ImageView::handle_profile_drag`]. Maps the drag
-    /// start/current pixels to data-space `(col, row)` via the plot transform and
-    /// feeds [`show_profile`](Self::show_profile). Gated on an armed
-    /// [`profile_mode`](Self::profile_mode) so pan / zoom never extract a profile.
-    fn handle_profile_drag(&mut self, plot_response: &PlotResponse) {
-        if self.profile_mode == ProfileMode::None || self.frames.is_empty() {
-            self.profile_drag_start = None;
-            self.profile_current_roi = None;
-            return;
-        }
-        let response = &plot_response.response;
-        let transform = &plot_response.transform;
-
-        // A drag positions the profile ROI (silx moves the profile line by
-        // dragging it — it does not track the bare hovered cursor): the row /
-        // column under the drag, or the dragged segment / rectangle. Re-dragging
-        // moves it; the last ROI is retained between drags.
-        if response.drag_started()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            self.profile_drag_start = Some(transform.pixel_to_data(p));
-        }
-        let ends = if response.dragged()
-            && let (Some(start), Some(p)) =
-                (self.profile_drag_start, response.interact_pointer_pos())
-        {
-            Some((start, transform.pixel_to_data(p)))
-        } else {
-            None
-        };
-        if response.drag_stopped() {
-            self.profile_drag_start = None;
-        }
-
-        if let Some((start, end)) = ends {
-            self.show_profile(start, end);
-            self.profile_current_roi = profile_roi_from_drag(self.profile_mode, start, end);
-        }
-    }
-
-    /// Draw the active profile ROI as an overlay on the displayed frame (silx
-    /// renders the profile ROI on the plot), clipped to the data area.
-    fn draw_profile_overlay(&self, ui: &egui::Ui, plot_response: &PlotResponse) {
-        if self.profile_mode == ProfileMode::None {
-            return;
-        }
-        let Some(roi) = self.profile_current_roi.as_ref() else {
-            return;
-        };
+    /// Follow the profile drag while a tool is armed: it positions one stack
+    /// profile ROI, drawn over the frame with its windows.
+    fn show_profile(&mut self, ui: &egui::Ui, plot_response: &PlotResponse) {
+        self.sync_profile_item_if_used();
         let t = &plot_response.transform;
-        let painter = ui.painter_at(t.area);
-        draw_profile_roi_overlay(
-            &painter,
-            t,
-            roi,
-            (self.width, self.height),
-            self.profile_window.line_width(),
-            egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
-            self.profile_mode,
+        let x = self.inner.graph_x_label().unwrap_or("").to_string();
+        let y = self
+            .inner
+            .graph_y_label(YAxis::Left)
+            .unwrap_or("")
+            .to_string();
+        self.profile.set_plot(
+            AxisLabels { x, y },
+            PlotLimits {
+                x: (t.x.min, t.x.max),
+                y: (t.y.min, t.y.max),
+            },
         );
+        if self.profile_mode != ProfileMode::None && !self.frames.is_empty() {
+            if let Some((start, end)) = self.profile.drag(plot_response)
+                && let Some((kind, geometry)) = stack_roi_from_drag(self.profile_mode, start, end)
+            {
+                self.profile.place(kind, geometry);
+            }
+            let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
+            if let Some(roi) = self.profile.overlay_roi(origin, scale) {
+                draw_profile_roi_overlay(
+                    &ui.painter_at(t.area),
+                    t,
+                    &roi,
+                    (self.width, self.height),
+                    self.profile.params.line_width,
+                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                    self.profile_mode,
+                );
+            }
+        } else {
+            self.profile.drag_start = None;
+        }
+        self.profile.show_windows(ui.ctx());
+    }
+
+    /// [`Self::sync_profile_item`] while the profile tool is in use.
+    fn sync_profile_item_if_used(&mut self) {
+        if self.profile_mode != ProfileMode::None || self.profile.has_profile() {
+            self.sync_profile_item();
+        }
     }
 
     /// Show the Profile3D toolbar — the profile-ROI tool buttons plus the 1D/2D
@@ -16355,7 +16283,7 @@ impl StackView {
 
             ui.separator();
             ui.label("Profile:");
-            let mut dimension = self.profile_dimension;
+            let mut dimension = self.profile_dimension();
             if icons::icon_button(
                 ui,
                 "profile1D",
@@ -16378,7 +16306,7 @@ impl StackView {
             {
                 dimension = StackProfileDimension::TwoD;
             }
-            if dimension != self.profile_dimension {
+            if dimension != self.profile_dimension() {
                 self.set_profile_dimension(dimension);
             }
         });
@@ -16404,7 +16332,7 @@ impl StackView {
     fn goto_frame(&mut self, index: usize) {
         if index != self.current_frame {
             self.current_frame = index;
-            self.dirty = true;
+            self.mark_dirty();
             self.stack_events.push(StackViewEvent::FrameChanged(index));
         }
     }
@@ -16418,7 +16346,7 @@ impl StackView {
     /// Set the colormap applied to all frames.
     pub fn set_colormap(&mut self, colormap: Colormap) {
         self.colormap = colormap;
-        self.dirty = true;
+        self.mark_dirty();
     }
 
     /// The stack as `(flat row-major data, [d0, d1, d2])` — silx
@@ -16440,7 +16368,7 @@ impl StackView {
     /// Name the stack in the default title (silx `setStackName`).
     pub fn set_stack_name(&mut self, name: Option<&str>) {
         self.stack_name = name.map(str::to_owned);
-        self.dirty = true;
+        self.mark_dirty();
     }
 
     /// Generate the plot title from the frame index (silx `setTitleCallback`).
@@ -16448,7 +16376,7 @@ impl StackView {
     /// returns an empty string shows no title.
     pub fn set_title_callback(&mut self, callback: Option<Box<dyn Fn(usize) -> String>>) {
         self.title_callback = callback;
-        self.dirty = true;
+        self.mark_dirty();
     }
 
     /// The title for frame `index` (silx `_titleCallback`).
@@ -16477,7 +16405,7 @@ impl StackView {
         let data: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
         let (vmin, vmax) = self.colormap.autoscale_range(mode, &data);
         self.colormap.set_vrange(vmin, vmax);
-        self.dirty = true;
+        self.mark_dirty();
     }
 
     /// Show a perspective selector — a combo box choosing which volume
@@ -16525,7 +16453,7 @@ impl StackView {
         if mode != self.aggregation || block != self.aggregation_block {
             self.aggregation = mode;
             self.aggregation_block = block;
-            self.dirty = true;
+            self.mark_dirty();
         }
     }
 
@@ -16628,21 +16556,13 @@ impl StackView {
             self.keep_view_on_add = false;
             let title = self.frame_title(self.current_frame);
             self.inner.set_graph_title(title);
-            // If a current-frame (2D) profile is open, re-derive it from the new
-            // frame (silx recompute on frame/POSITION change). No-op when no
-            // profile ROI has been drawn.
-            self.profile_window
-                .refresh_image(self.width, self.height, frame);
             self.dirty = false;
         }
         let response = self.inner.show(ui);
         // Profile3D tool: a drag on the image extracts a profile (1D current
         // frame or 2D stacked over all frames) and shows it in the matching
         // side window (silx `Profile3DToolBar`).
-        self.handle_profile_drag(&response);
-        self.draw_profile_overlay(ui, &response);
-        self.profile_window.show(ui.ctx());
-        self.stack_profile_window.show(ui.ctx());
+        self.show_profile(ui, &response);
         response
     }
 }
@@ -18680,36 +18600,42 @@ mod tests {
     }
 
     #[test]
-    fn profile_roi_from_drag_matches_mode() {
-        // The ROI handed to the profile window encodes the drag per mode.
+    fn stack_roi_from_drag_matches_mode() {
+        use ProfileRoiKind as K;
         assert_eq!(
-            profile_roi_from_drag(ProfileMode::Line, (1.0, 2.0), (3.0, 4.0)),
-            Some(Roi::Line {
-                start: (1.0, 2.0),
-                end: (3.0, 4.0)
-            })
+            stack_roi_from_drag(ProfileMode::Line, (1.0, 2.0), (3.0, 4.0)),
+            Some((
+                ManagedKind::Roi(K::StackLine),
+                ManagedGeometry::Segment {
+                    start: (1.0, 2.0),
+                    end: (3.0, 4.0)
+                }
+            ))
         );
         assert_eq!(
-            profile_roi_from_drag(ProfileMode::Horizontal, (0.0, 1.7), (5.0, 1.7)),
-            Some(Roi::HRange { y: (1.0, 1.0) })
+            stack_roi_from_drag(ProfileMode::Horizontal, (0.0, 1.7), (5.0, 1.7)),
+            Some((
+                ManagedKind::Roi(K::StackHLine),
+                ManagedGeometry::Position(1.7)
+            ))
         );
         assert_eq!(
-            profile_roi_from_drag(ProfileMode::Vertical, (2.9, 0.0), (2.9, 4.0)),
-            Some(Roi::VRange { x: (2.0, 2.0) })
+            stack_roi_from_drag(ProfileMode::Vertical, (2.9, 0.0), (2.9, 4.0)),
+            Some((
+                ManagedKind::Roi(K::StackVLine),
+                ManagedGeometry::Position(2.9)
+            ))
         );
         assert_eq!(
-            profile_roi_from_drag(ProfileMode::Cross, (0.0, 0.0), (3.7, 2.2)),
-            Some(Roi::Cross { center: (3.0, 2.0) })
+            stack_roi_from_drag(ProfileMode::Cross, (0.0, 0.0), (3.7, 2.2)),
+            Some((ManagedKind::StackCross, ManagedGeometry::Cross(3.7, 2.2)))
         );
         assert_eq!(
-            profile_roi_from_drag(ProfileMode::Rectangle, (4.0, 5.0), (1.0, 2.0)),
-            Some(Roi::Rect {
-                x: (1.0, 4.0),
-                y: (2.0, 5.0)
-            })
+            stack_roi_from_drag(ProfileMode::Rectangle, (4.0, 5.0), (1.0, 2.0)),
+            None
         );
         assert_eq!(
-            profile_roi_from_drag(ProfileMode::None, (0.0, 0.0), (1.0, 1.0)),
+            stack_roi_from_drag(ProfileMode::None, (0.0, 0.0), (1.0, 1.0)),
             None
         );
     }

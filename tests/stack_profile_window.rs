@@ -3,7 +3,8 @@
 //! The profile extraction cores (`stack_aligned_profile` / `stack_line_profile`)
 //! are unit-tested in `high_level`; these tests exercise the *wiring* that was
 //! the remaining gap: arming the profile tool, a drag on the image, and the
-//! resulting 1D-vs-2D profile window opening with the extracted profile. Building
+//! resulting 1D-vs-2D profile window opening with the extracted profile, all
+//! through the view's `ProfileManager` and `ProfileWindows`. Building
 //! a `StackView` and caching its transform both need a real rendered frame, so
 //! this runs through the egui_kittest + wgpu harness like `compare_separator`.
 
@@ -13,12 +14,9 @@ use std::rc::Rc;
 use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
-use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{
-    Colormap, ProfileLabels, ProfileMethod, ProfileMode, Roi, StackProfileDimension, StackView,
-    YAxis,
-};
+use rsplot::widget::profile_manager::ProfileData;
+use rsplot::{Colormap, ProfileMethod, ProfileMode, StackProfileDimension, StackView, YAxis};
 
 /// A `[2, 3, 4]` volume (2 frames, each 3 rows × 4 cols under the default
 /// `Axis0` perspective) whose element `(i, j, k)` encodes its indices as
@@ -77,46 +75,45 @@ fn drag(harness: &mut Harness<'static>, p0: egui::Pos2, p1: egui::Pos2) {
     harness.step();
 }
 
+/// Drag a horizontal profile over data row `y` and return the ROI it made.
+fn drag_horizontal(
+    app: &Rc<RefCell<StackView>>,
+    harness: &mut Harness<'static>,
+    y: f64,
+) -> rsplot::widget::profile_manager::ProfileRoiId {
+    let p0 = app
+        .borrow()
+        .data_to_pixel(0.5, y, YAxis::Left)
+        .expect("transform cached after a frame");
+    let p1 = app
+        .borrow()
+        .data_to_pixel(3.5, y, YAxis::Left)
+        .expect("transform cached after a frame");
+    drag(harness, p0, p1);
+    let rois = app.borrow().profile_manager().rois();
+    assert_eq!(rois.len(), 1, "one drag makes one ROI");
+    rois[0]
+}
+
 #[test]
 fn dragging_a_horizontal_line_opens_the_2d_stacked_profile_window() {
     let (app, mut harness) = harness();
     app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
     app.borrow_mut()
         .set_profile_dimension(StackProfileDimension::TwoD);
+    assert!(app.borrow().profile_windows().rois().is_empty());
 
-    // Neither window is open before any drag.
-    assert!(!app.borrow().stack_profile_window().is_open());
-    assert!(!app.borrow().profile_window().is_open());
+    let id = drag_horizontal(&app, &mut harness, 1.5);
+    assert_eq!(app.borrow().profile_windows().rois(), vec![id]);
 
-    // Drag a horizontal segment at data row y = 1.5 (→ row 1). Only end.y matters
-    // for a horizontal profile.
-    let p0 = app
-        .borrow()
-        .data_to_pixel(0.5, 1.5, YAxis::Left)
-        .expect("transform cached after a frame");
-    let p1 = app
-        .borrow()
-        .data_to_pixel(3.5, 1.5, YAxis::Left)
-        .expect("transform cached after a frame");
-    drag(&mut harness, p0, p1);
-
-    // The 2D stacked-profile window opened; the 1D window stayed closed.
-    assert!(
-        app.borrow().stack_profile_window().is_open(),
-        "dragging in 2D mode must open the stacked-profile image window"
-    );
-    assert!(!app.borrow().profile_window().is_open());
-
-    // The data fed to the window (the same extractor it calls) is the row-1
-    // profile stacked over both frames: frame i, col k → 100*i + 10*1 + k.
-    let profile = app
-        .borrow()
-        .stack_aligned_profile(1.0, 1, true, ProfileMethod::Mean)
-        .expect("horizontal stack profile over the volume");
-    assert_eq!(profile.frame_count, 2);
-    assert_eq!(profile.profile_len, 4);
+    // The row-1 profile stacked over both frames: frame i, col k -> 100*i + 10 + k.
+    let view = app.borrow();
+    let Some(ProfileData::Image(p)) = view.profile_manager().profile(id) else {
+        panic!("a 2D stack profile is an image");
+    };
+    assert_eq!(p.shape, (2, 4));
     assert_eq!(
-        profile.values,
+        p.profile,
         vec![10.0, 11.0, 12.0, 13.0, 110.0, 111.0, 112.0, 113.0]
     );
 }
@@ -124,230 +121,102 @@ fn dragging_a_horizontal_line_opens_the_2d_stacked_profile_window() {
 #[test]
 fn dragging_in_1d_mode_opens_the_curve_profile_window() {
     let (app, mut harness) = harness();
-    // Default dimension is 1D (silx profileType default).
+    // The default profile type is 1D (silx profileType default).
     assert_eq!(
         app.borrow().profile_dimension(),
         StackProfileDimension::OneD
     );
     app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
+    let id = drag_horizontal(&app, &mut harness, 1.5);
 
-    let p0 = app
-        .borrow()
-        .data_to_pixel(0.5, 1.5, YAxis::Left)
-        .expect("transform cached");
-    let p1 = app
-        .borrow()
-        .data_to_pixel(3.5, 1.5, YAxis::Left)
-        .expect("transform cached");
-    drag(&mut harness, p0, p1);
-
-    assert!(
-        app.borrow().profile_window().is_open(),
-        "dragging in 1D mode must open the current-frame curve profile window"
-    );
-    assert!(!app.borrow().stack_profile_window().is_open());
+    assert_eq!(app.borrow().profile_windows().rois(), vec![id]);
+    let view = app.borrow();
+    let Some(ProfileData::Curve(c)) = view.profile_manager().profile(id) else {
+        panic!("a 1D stack profile is a curve");
+    };
+    assert_eq!(c.profile, vec![10.0, 11.0, 12.0, 13.0]);
 }
 
 #[test]
-fn switching_dimension_closes_the_inactive_window() {
+fn switching_dimension_turns_the_window_into_the_other_kind() {
     let (app, mut harness) = harness();
     app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
     app.borrow_mut()
         .set_profile_dimension(StackProfileDimension::TwoD);
+    let id = drag_horizontal(&app, &mut harness, 1.5);
+    assert!(matches!(
+        app.borrow().profile_manager().profile(id),
+        Some(ProfileData::Image(_))
+    ));
 
-    let p0 = app
-        .borrow()
-        .data_to_pixel(0.5, 1.5, YAxis::Left)
-        .expect("transform cached");
-    let p1 = app
-        .borrow()
-        .data_to_pixel(3.5, 1.5, YAxis::Left)
-        .expect("transform cached");
-    drag(&mut harness, p0, p1);
-    assert!(app.borrow().stack_profile_window().is_open());
-
-    // Toggling back to 1D closes the 2D window (silx shows one profile at a time).
     app.borrow_mut()
         .set_profile_dimension(StackProfileDimension::OneD);
-    assert!(!app.borrow().stack_profile_window().is_open());
+    harness.step();
+    harness.step();
+    let view = app.borrow();
+    assert!(matches!(
+        view.profile_manager().profile(id),
+        Some(ProfileData::Curve(_))
+    ));
+    assert_eq!(view.profile_windows().rois(), vec![id]);
 }
 
-/// R2-5: the 2D stacked profile honors the shared line width / reduction method
-/// (silx Profile3DToolBar's single setting), instead of the old hardcoded
-/// width-1 Mean. The width/method live on the 1D profile window.
+/// The 2D stacked profile honors the shared line width / reduction method
+/// (silx Profile3DToolBar's single setting).
 #[test]
 fn two_d_profile_honors_the_shared_width_and_method() {
-    let (app, _harness) = harness();
+    let (app, mut harness) = harness();
     app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
     app.borrow_mut()
         .set_profile_dimension(StackProfileDimension::TwoD);
-    app.borrow_mut().profile_window_mut().set_line_width(3);
-    app.borrow_mut()
-        .profile_window_mut()
-        .set_method(ProfileMethod::Sum);
+    let id = drag_horizontal(&app, &mut harness, 1.5);
 
-    // Drive a horizontal 2D profile at row 1 (end.y = 1.5 -> floor 1).
-    assert!(app.borrow_mut().show_profile((0.5, 1.5), (3.5, 1.5)));
+    app.borrow_mut().edit_profile_params(|p| {
+        p.line_width = 3;
+        p.method = ProfileMethod::Sum;
+    });
+    harness.step();
 
-    // Expected: a width-3 Sum extraction (the shared setting), not width-1 Mean.
     let expected = app
         .borrow()
         .stack_aligned_profile(1.0, 3, true, ProfileMethod::Sum)
         .expect("horizontal stack profile");
-    let width1_mean = app
-        .borrow()
-        .stack_aligned_profile(1.0, 1, true, ProfileMethod::Mean)
-        .expect("horizontal stack profile");
-
     let view = app.borrow();
-    let got = view
-        .stack_profile_window()
-        .profile()
-        .expect("2D window has a profile after show_profile");
-    assert_eq!(
-        *got, expected,
-        "2D profile must use the shared width/method"
-    );
-    assert_ne!(
-        *got, width1_mean,
-        "2D profile must not be the old hardcoded width-1 Mean"
-    );
+    let Some(ProfileData::Image(p)) = view.profile_manager().profile(id) else {
+        panic!("a 2D stack profile is an image");
+    };
+    assert_eq!(p.profile, expected.values);
+    assert_eq!(view.profile_manager().params(id).unwrap().line_width, 3);
 }
 
-#[test]
-fn show_profile_returns_true_for_a_line_over_the_volume() {
-    let (app, _harness) = harness();
-    app.borrow_mut().set_profile_mode(ProfileMode::Line);
-    app.borrow_mut()
-        .set_profile_dimension(StackProfileDimension::TwoD);
-
-    // A diagonal line within the 4×3 frame yields a stacked profile.
-    assert!(
-        app.borrow_mut().show_profile((0.5, 0.5), (3.5, 2.5)),
-        "a line profile over a loaded volume must produce a 2D stacked profile"
-    );
-    assert!(app.borrow().stack_profile_window().is_open());
-}
-
-/// R2-4: a line-width or method edit recomputes the profile from the retained
-/// source, without needing a fresh drag. Uses `profile_window_mut()` directly
-/// (no transform needed) over a 3×3 ramp `value = row*10 + col`.
-#[test]
-fn width_and_method_edits_recompute_from_the_retained_source() {
-    let (app, _harness) = harness();
-    let ramp: Vec<f32> = (0..3)
-        .flat_map(|r| (0..3).map(move |c| (r * 10 + c) as f32))
-        .collect();
-
-    let mut view = app.borrow_mut();
-    let pw = view.profile_window_mut();
-    pw.update_profile(
-        3,
-        3,
-        &ramp,
-        &Roi::HRange { y: (1.0, 1.0) },
-        "Columns",
-        "Rows",
-    );
-    // width 1, Mean -> just row 1.
-    assert_eq!(pw.active_profile_values(), vec![vec![10.0, 11.0, 12.0]]);
-
-    // Method edit alone: width-1 Sum == width-1 Mean (single row), but the
-    // recompute path must run without error and keep the row-1 values.
-    pw.set_method(ProfileMethod::Sum);
-    assert_eq!(pw.active_profile_values(), vec![vec![10.0, 11.0, 12.0]]);
-
-    // Width edit: a width-3 Sum band over rows 0,1,2 -> per-col sum 30 + 3c.
-    // This differs from the width-1 result only because set_line_width
-    // recomputed from the retained source (the R2-4 bug: it did nothing).
-    pw.set_line_width(3);
-    assert_eq!(pw.active_profile_values(), vec![vec![30.0, 33.0, 36.0]]);
-}
-
-/// R2-4: scrubbing to another frame re-derives the current-frame (1D) profile
-/// through `refresh_image` in the dirty-upload path — the profile tracks the
-/// image data, not just the last drag.
+/// Scrubbing to another frame re-derives the current-frame (1D) profile: the
+/// profile tracks the image data, not just the last drag.
 #[test]
 fn scrubbing_frames_recomputes_the_current_frame_profile() {
     let (app, mut harness) = harness();
-    // 1D dimension is the default; a horizontal drag opens the current-frame
-    // profile window.
     app.borrow_mut().set_profile_mode(ProfileMode::Horizontal);
-    let p0 = app
-        .borrow()
-        .data_to_pixel(0.5, 1.0, YAxis::Left)
-        .expect("transform cached");
-    let p1 = app
-        .borrow()
-        .data_to_pixel(3.5, 1.0, YAxis::Left)
-        .expect("transform cached");
-    drag(&mut harness, p0, p1);
-    assert!(app.borrow().profile_window().is_open());
+    let id = drag_horizontal(&app, &mut harness, 1.0);
+    let before = match app.borrow().profile_manager().profile(id) {
+        Some(ProfileData::Curve(c)) => c.profile.clone(),
+        _ => panic!("a 1D stack profile is a curve"),
+    };
 
-    let before = app.borrow().profile_window().active_profile_values();
-    assert!(!before.is_empty(), "a drag must retain an image-ROI source");
-
-    // Scrub to frame 1 and let show() run the dirty upload → refresh_image.
     app.borrow_mut().set_frame(1);
     harness.step();
-    let after = app.borrow().profile_window().active_profile_values();
-
-    // Frame index only adds 100 per element (value = 100*i + 10*row + col), so
-    // the same row/width/method over frame 1 is exactly `before + 100`.
-    let expected: Vec<Vec<f64>> = before
-        .iter()
-        .map(|c| c.iter().map(|v| v + 100.0).collect())
-        .collect();
-    assert_eq!(after, expected, "frame change must recompute the profile");
-    assert_ne!(after, before);
-}
-
-/// R2-4 hygiene: a precomputed-curve profile clears the retained image-ROI
-/// source, so a later width edit does not re-derive the stale image profile.
-#[test]
-fn precomputed_curve_clears_the_retained_source() {
-    let (app, _harness) = harness();
-    let ramp: Vec<f32> = (0..3)
-        .flat_map(|r| (0..3).map(move |c| (r * 10 + c) as f32))
-        .collect();
-
-    let mut view = app.borrow_mut();
-    let pw = view.profile_window_mut();
-    pw.update_profile(
-        3,
-        3,
-        &ramp,
-        &Roi::HRange { y: (1.0, 1.0) },
-        "Columns",
-        "Rows",
-    );
-    assert!(!pw.active_profile_values().is_empty());
-
-    pw.set_profile_curve(
-        "scatter",
-        Color32::RED,
-        vec![0.0, 1.0],
-        vec![5.0, 6.0],
-        &ProfileLabels {
-            title: "X = 0".to_string(),
-            x_label: "X".to_string(),
-            y_label: "Profile".to_string(),
-        },
-    );
-    assert!(
-        pw.active_profile_values().is_empty(),
-        "a precomputed curve must clear the image-ROI source"
-    );
-    // A later width edit must not resurrect the old image profile.
-    pw.set_line_width(3);
-    assert!(pw.active_profile_values().is_empty());
+    harness.step();
+    let view = app.borrow();
+    let Some(ProfileData::Curve(after)) = view.profile_manager().profile(id) else {
+        panic!("still a curve");
+    };
+    // Frame index only adds 100 per element.
+    let expected: Vec<f64> = before.iter().map(|v| v + 100.0).collect();
+    assert_eq!(after.profile, expected);
 }
 
 #[test]
-fn two_d_profile_requires_a_volume_not_flat_frames() {
-    // In flat-frames mode (`set_stack`, no 3D volume) the 2D stacked profile has
-    // no source, so it produces nothing (silx ImageStack always carries the 3D
-    // array; our flat-frames convenience does not).
+fn two_d_profile_requires_a_volume_or_frames() {
+    // Flat frames (`set_stack`) stack along dimension 0, so the 2D profile has
+    // the same source as for a volume.
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut view = StackView::new(&rs, 0);
@@ -356,10 +225,17 @@ fn two_d_profile_requires_a_volume_not_flat_frames() {
         .expect("uniform frames");
     view.set_profile_mode(ProfileMode::Horizontal);
     view.set_profile_dimension(StackProfileDimension::TwoD);
-
-    assert!(
-        !view.show_profile((0.5, 1.5), (3.5, 1.5)),
-        "2D stacked profile must be unavailable without a loaded volume"
+    let id = view.profile_manager_mut().add_roi(
+        rsplot::widget::profile_manager::ManagedKind::Roi(
+            rsplot::widget::profile_manager::ProfileRoiKind::StackHLine,
+        ),
+        rsplot::widget::profile_manager::ManagedGeometry::Position(1.5),
     );
-    assert!(!view.stack_profile_window().is_open());
+    view.profile_manager_mut()
+        .set_profile_type(id, StackProfileDimension::TwoD);
+    let Some(ProfileData::Image(p)) = view.profile_manager().profile(id) else {
+        panic!("frames give a 2D profile");
+    };
+    assert_eq!(p.shape, (2, 4));
+    assert_eq!(p.profile, vec![1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]);
 }
