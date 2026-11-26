@@ -113,6 +113,10 @@ pub struct CurvesRoiWidget {
     /// Draw the markers of every ROI, not only the selected one (silx
     /// "show all ROI markers" checkbox).
     show_all_markers: bool,
+    /// Hidden column groups (silx `setCountsVisible(False)` /
+    /// `setAreaVisible(False)`); both default to shown.
+    counts_hidden: bool,
+    area_hidden: bool,
     sort: Option<(CurvesRoiColumn, bool)>,
     /// Cell being edited: row's ROI index, column, text buffer.
     editing: Option<(usize, CurvesRoiColumn, String)>,
@@ -175,6 +179,30 @@ impl CurvesRoiWidget {
     /// Set whether every ROI's markers are drawn.
     pub fn set_show_all_markers(&mut self, show: bool) {
         self.show_all_markers = show;
+    }
+
+    /// Show or hide the `Raw Counts` / `Net Counts` columns (silx
+    /// `setCountsVisible`).
+    pub fn set_counts_visible(&mut self, visible: bool) {
+        self.counts_hidden = !visible;
+    }
+
+    /// Show or hide the `Raw Area` / `Net Area` columns (silx
+    /// `setAreaVisible`).
+    pub fn set_area_visible(&mut self, visible: bool) {
+        self.area_hidden = !visible;
+    }
+
+    /// The columns currently shown, in table order.
+    pub fn visible_columns(&self) -> Vec<CurvesRoiColumn> {
+        CurvesRoiColumn::ALL
+            .into_iter()
+            .filter(|c| match c {
+                CurvesRoiColumn::RawCounts | CurvesRoiColumn::NetCounts => !self.counts_hidden,
+                CurvesRoiColumn::RawArea | CurvesRoiColumn::NetArea => !self.area_hidden,
+                _ => true,
+            })
+            .collect()
     }
 
     /// Set a ROI's type text (silx `ROI.setType`).
@@ -363,7 +391,7 @@ impl CurvesRoiWidget {
         egui::Grid::new("curves_roi_grid")
             .striped(true)
             .show(ui, |ui| {
-                for column in CurvesRoiColumn::ALL {
+                for column in self.visible_columns() {
                     let arrow = match self.sort {
                         Some((c, asc)) if c == column => {
                             if asc {
@@ -386,7 +414,7 @@ impl CurvesRoiWidget {
 
                 for pos in self.display_order() {
                     let row = self.rows[pos].clone();
-                    for column in CurvesRoiColumn::ALL {
+                    for column in self.visible_columns() {
                         self.cell_ui(ui, &row, column);
                     }
                     ui.end_row();
@@ -530,6 +558,20 @@ mod tests {
         w.set_rows_without_curve(rows);
         w.sort_by(C::RawCounts);
         assert_eq!(w.display_order(), vec![0, 1, 2], "all missing: stable");
+    }
+
+    #[test]
+    fn counts_and_area_columns_can_be_hidden() {
+        let mut w = CurvesRoiWidget::new();
+        assert_eq!(w.visible_columns().len(), 9);
+        w.set_counts_visible(false);
+        assert!(!w.visible_columns().contains(&CurvesRoiColumn::NetCounts));
+        assert!(w.visible_columns().contains(&CurvesRoiColumn::RawArea));
+        w.set_area_visible(false);
+        assert_eq!(w.visible_columns().len(), 5);
+        w.set_counts_visible(true);
+        w.set_area_visible(true);
+        assert_eq!(w.visible_columns().len(), 9);
     }
 
     #[test]
