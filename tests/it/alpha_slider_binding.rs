@@ -25,8 +25,7 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    ActiveImageAlphaSlider, AutoscaleMode, Colormap, ImageSpec, ItemHandle, NamedItemAlphaSlider,
-    PlotWidget,
+    ActiveImageAlphaSlider, Colormap, ImageSpec, ItemHandle, NamedItemAlphaSlider, PlotWidget,
 };
 
 /// A 3×2 scalar ramp image, added to a fresh `PlotWidget`, made active, at the
@@ -81,7 +80,7 @@ fn explicit_level_edit_preserves_alpha() {
 #[test]
 fn raw_pixel_autoscale_preserves_alpha() {
     let (mut plot, _handle) = plot_with_image(0.3, None);
-    assert!(plot.autoscale_active_image(AutoscaleMode::MinMax).is_some());
+    assert!(plot.autoscale_active_image().is_some());
     let a = plot.active_image_alpha().expect("alpha retained");
     assert!(
         (a - 0.3).abs() < 1e-6,

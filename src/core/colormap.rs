@@ -1103,12 +1103,12 @@ impl Colormap {
     /// The autoscale range over `data` under this colormap's own mode,
     /// normalization and percentiles (silx `_computeAutoscaleRange`).
     pub fn range_for(&self, data: &[f64]) -> (f64, f64) {
-        self.autoscale_range(self.autoscale_mode, data)
+        self.autoscale_range(data)
     }
 
     /// [`Self::resolved`] under this colormap's own autoscale mode.
     pub fn resolve(&self, data: &[f64]) -> Colormap {
-        self.resolved(self.autoscale_mode, data)
+        self.resolved(data)
     }
 
     /// Copy `self` (silx `Colormap.copy`): a value clone that always carries
@@ -1233,17 +1233,18 @@ impl Colormap {
         self.lut[self.lut_index(v)]
     }
 
-    /// The `(vmin, vmax)` autoscale range over `data` for `mode` under *this
-    /// colormap's* normalization and percentile pair — silx
+    /// The `(vmin, vmax)` autoscale range over `data` under *this colormap's*
+    /// own autoscale mode, normalization and percentile pair — silx
     /// `Colormap._computeAutoscaleRange` (colors.py:682-692), which dispatches
     /// to the normalizer's `autoscale`. This is the single entry point every
     /// raw-data autoscale should use; see [`AutoscaleMode::range`] for the
     /// per-normalization semantics.
-    pub fn autoscale_range(&self, mode: AutoscaleMode, data: &[f64]) -> (f64, f64) {
-        mode.range(self.normalization, data, self.autoscale_percentiles)
+    pub fn autoscale_range(&self, data: &[f64]) -> (f64, f64) {
+        self.autoscale_mode
+            .range(self.normalization, data, self.autoscale_percentiles)
     }
 
-    /// Clone `self` with its value range replaced by the [`AutoscaleMode`] range
+    /// Clone `self` with its value range replaced by its own [`AutoscaleMode`] range
     /// over `data` (via [`Self::autoscale_range`], so the range honors this
     /// colormap's normalization and percentile pair). The LUT, normalization,
     /// gamma, NaN color, and percentiles are preserved — only `vmin`/`vmax`
@@ -1254,8 +1255,8 @@ impl Colormap {
     /// items, `ImageStack`, `ImageComplexData`, the 3D colormapped items): a
     /// base colormap carries the name/normalization, the item re-derives the
     /// range from its data on each update.
-    pub fn autoscaled(&self, mode: AutoscaleMode, data: &[f64]) -> Colormap {
-        let (vmin, vmax) = self.autoscale_range(mode, data);
+    pub fn autoscaled(&self, data: &[f64]) -> Colormap {
+        let (vmin, vmax) = self.autoscale_range(data);
         let mut cm = self.clone();
         cm.vmin = vmin;
         cm.vmax = vmax;
@@ -1391,7 +1392,7 @@ impl Colormap {
     /// [`Self::autoscaled`] (which forces *both* bounds): "pin `vmax`, let
     /// `vmin` track the data" resolves to `(autoscale_min, vmax)`. A fully
     /// pinned colormap resolves to an unchanged clone.
-    pub fn resolved(&self, mode: AutoscaleMode, data: &[f64]) -> Colormap {
+    pub fn resolved(&self, data: &[f64]) -> Colormap {
         // silx `getColormapRange` (colors.py:709-720): a pinned bound the
         // normalization cannot take counts as autoscale.
         let valid = |v: f64| self.normalization.is_valid_autoscale_value(v);
@@ -1401,7 +1402,7 @@ impl Colormap {
         if !vmin_auto && !vmax_auto {
             return cm;
         }
-        let (amin, amax) = self.autoscale_range(mode, data);
+        let (amin, amax) = self.autoscale_range(data);
         // silx `_getColormapRange` ordering-clamp tail (colors.py:739-748): the
         // auto side is clamped against the *pinned* opposite so the resolved
         // range always satisfies `vmin <= vmax`. Filling only the auto side with
@@ -1880,7 +1881,7 @@ mod tests {
         ];
         for (vmin, vmax, norm, want) in cases {
             let cm = Colormap::new(ColormapName::Gray, vmin, vmax).with_normalization(norm);
-            let r = cm.resolved(AutoscaleMode::MinMax, &data);
+            let r = cm.resolved(&data);
             assert_eq!((r.vmin, r.vmax), want, "{vmin} {vmax} {norm:?}");
         }
     }
@@ -2163,7 +2164,7 @@ mod tests {
         // Both bounds auto → both come from the data's min/max (silx
         // getColormapRange over MINMAX).
         let cm = Colormap::autoscale(ColormapName::Gray);
-        let out = cm.resolved(AutoscaleMode::MinMax, &[3.0, 7.0, 5.0]);
+        let out = cm.resolved(&[3.0, 7.0, 5.0]);
         assert_eq!((out.vmin, out.vmax), (3.0, 7.0));
         // Flags are preserved: a later data change re-resolves.
         assert!(out.vmin_auto && out.vmax_auto);
@@ -2175,7 +2176,7 @@ mod tests {
         let mut cm = Colormap::autoscale(ColormapName::Gray);
         cm.vmax = 100.0;
         cm.vmax_auto = false; // pin the upper bound
-        let out = cm.resolved(AutoscaleMode::MinMax, &[3.0, 7.0, 5.0]);
+        let out = cm.resolved(&[3.0, 7.0, 5.0]);
         assert_eq!(out.vmin, 3.0, "auto lower bound follows the data");
         assert_eq!(out.vmax, 100.0, "pinned upper bound is kept");
         assert!(out.vmin_auto && !out.vmax_auto);
@@ -2185,7 +2186,7 @@ mod tests {
     fn resolved_is_a_noop_for_a_fully_pinned_colormap() {
         // Neither bound auto → data is ignored, range unchanged.
         let cm = Colormap::new(ColormapName::Viridis, 2.0, 8.0);
-        let out = cm.resolved(AutoscaleMode::MinMax, &[100.0, 200.0]);
+        let out = cm.resolved(&[100.0, 200.0]);
         assert_eq!((out.vmin, out.vmax), (2.0, 8.0));
     }
 
@@ -2199,7 +2200,7 @@ mod tests {
         let mut cm = Colormap::autoscale(ColormapName::Gray);
         cm.vmax = 2.0;
         cm.vmax_auto = false;
-        let out = cm.resolved(AutoscaleMode::MinMax, &[3.0, 90.0]);
+        let out = cm.resolved(&[3.0, 90.0]);
         assert_eq!((out.vmin, out.vmax), (2.0, 2.0));
         assert!(out.vmin <= out.vmax, "resolved range must be ordered");
 
@@ -2208,7 +2209,7 @@ mod tests {
         let mut cm = Colormap::autoscale(ColormapName::Gray);
         cm.vmin = 100.0;
         cm.vmin_auto = false;
-        let out = cm.resolved(AutoscaleMode::MinMax, &[3.0, 90.0]);
+        let out = cm.resolved(&[3.0, 90.0]);
         assert_eq!((out.vmin, out.vmax), (100.0, 100.0));
     }
 
@@ -2717,7 +2718,7 @@ mod tests {
         let mut cm = Colormap::viridis(0.0, 1.0);
         cm.normalization = Normalization::Log;
         let data = [0.0, 0.0, 0.5, 20.0];
-        let (vmin, vmax) = cm.autoscale_range(AutoscaleMode::MinMax, &data);
+        let (vmin, vmax) = cm.autoscale_range(&data);
         assert_eq!((vmin, vmax), (0.5, 20.0));
         cm.vmin = vmin;
         cm.vmax = vmax;
@@ -2885,7 +2886,7 @@ mod tests {
         // keeping the LUT, normalization, gamma, and nan color — the shared
         // primitive for silx's autoscale-to-item-data contract.
         let base = Colormap::new(ColormapName::Gray, 0.0, 1.0).with_nan_color([9, 8, 7, 6]);
-        let cm = base.autoscaled(AutoscaleMode::MinMax, &[10.0, 20.0, 30.0]);
+        let cm = base.autoscaled(&[10.0, 20.0, 30.0]);
         assert_eq!((cm.vmin, cm.vmax), (10.0, 30.0));
         assert_eq!(cm.lut, base.lut);
         assert_eq!(cm.nan_color, [9, 8, 7, 6]);
@@ -2899,7 +2900,7 @@ mod tests {
         // proving the range derivation is normalization-aware, not plain
         // min/max.
         let base = Colormap::viridis(1.0, 10.0).with_normalization(Normalization::Log);
-        let cm = base.autoscaled(AutoscaleMode::MinMax, &[-5.0, 0.0, 2.0, 100.0]);
+        let cm = base.autoscaled(&[-5.0, 0.0, 2.0, 100.0]);
         assert_eq!((cm.vmin, cm.vmax), (2.0, 100.0));
     }
 

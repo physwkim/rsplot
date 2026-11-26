@@ -19,7 +19,7 @@ use crate::core::backend::{
     ShapeSpec, TriangleSpec,
 };
 use crate::core::calibration::Calibration;
-use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
+use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol, points_to_px};
 use crate::core::marker::{Marker, MarkerConstraint, MarkerKind};
 use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId};
@@ -2195,8 +2195,8 @@ fn retained_data_to_stats_input(
 /// LUT, normalization, gamma, and NaN color are preserved — only `vmin`/`vmax`
 /// change. Split out so the autoscale computation is unit-testable without a GPU
 /// backend.
-fn autoscaled_colormap(base: &Colormap, mode: AutoscaleMode, pixels: &[f64]) -> Colormap {
-    let (vmin, vmax) = base.autoscale_range(mode, pixels);
+fn autoscaled_colormap(base: &Colormap, pixels: &[f64]) -> Colormap {
+    let (vmin, vmax) = base.autoscale_range(pixels);
     let mut cm = base.clone();
     cm.set_vrange(vmin, vmax);
     cm
@@ -8249,7 +8249,7 @@ impl PlotWidget {
     /// re-uploads the image with a colormap carrying those limits (preserving
     /// the LUT / normalization / gamma). Returns the applied `(vmin, vmax)`, or
     /// `None` when the active item is not a scalar image with retained data.
-    pub fn autoscale_active_image(&mut self, mode: AutoscaleMode) -> Option<(f64, f64)> {
+    pub fn autoscale_active_image(&mut self) -> Option<(f64, f64)> {
         let handle = self.active.image?;
         let (data, width, height, base, attrs) = match self.retained_data(handle)? {
             retained @ RetainedItemData::Image {
@@ -8269,7 +8269,7 @@ impl PlotWidget {
             | RetainedItemData::Histogram { .. }
             | RetainedItemData::Scatter { .. } => return None,
         };
-        let cm = autoscaled_colormap(&base, mode, &data);
+        let cm = autoscaled_colormap(&base, &data);
         let limits = (cm.vmin, cm.vmax);
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
         let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
@@ -12815,7 +12815,7 @@ fn seal_compare_colormap(base: &Colormap, data1: &[f32], data2: &[f32]) -> Color
         .chain(data2.iter())
         .map(|&v| f64::from(v))
         .collect();
-    base.resolved(AutoscaleMode::MinMax, &combined)
+    base.resolve(&combined)
 }
 
 /// Compose two scalar images into an RGB composite, mirroring silx CompareImages
@@ -13604,7 +13604,7 @@ impl ImageView {
         // silx `getColormapRange(item)` over `getValueData` (masked pixels are
         // NaN): the side colorbar and level handles read this range.
         let values: Vec<f64> = pixels.iter().map(|&v| f64::from(v)).collect();
-        self.colormap = self.colormap.resolved(AutoscaleMode::default(), &values);
+        self.colormap = self.colormap.resolve(&values);
 
         let spec = image_view_image_spec(
             self.width,
@@ -15122,7 +15122,7 @@ impl ScatterView {
             (None, ScatterVisualization::BinnedStatistic) => &[],
             _ => &values,
         };
-        let resolved = colormap.resolved(AutoscaleMode::default(), colormapped);
+        let resolved = colormap.resolve(colormapped);
         // silx `_getColormapForRendering`: draw with a pinned copy, so the grid
         // image is not re-ranged over its own (f32, NaN-padded) pixels.
         let mut colormap = resolved.clone();
@@ -16703,12 +16703,12 @@ impl StackView {
 
     /// Pin the colormap range to the range of the whole stack under `mode`
     /// (silx `scaleColormapRangeToStack`). No effect before a stack is set.
-    pub fn scale_colormap_range_to_stack(&mut self, mode: AutoscaleMode) {
+    pub fn scale_colormap_range_to_stack(&mut self) {
         let Some((data, _)) = self.get_data() else {
             return;
         };
         let data: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
-        let (vmin, vmax) = self.colormap.autoscale_range(mode, &data);
+        let (vmin, vmax) = self.colormap.autoscale_range(&data);
         self.colormap.set_vrange(vmin, vmax);
         self.mark_dirty();
     }
@@ -17069,6 +17069,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::core::colormap::AutoscaleMode;
     use crate::core::scatter_viz::BinnedStatisticParams;
 
     /// A row-major `[2, 3, 4]` volume whose element `(i, j, k)` encodes its own
@@ -19870,8 +19871,9 @@ mod tests {
         // sqrt(2/3); mean ± 3·std = ±3·sqrt(2/3) ≈ ±2.449, both outside the
         // data range, so silx clamps to the data min/max (-1, 1).
         let pixels = [-1.0, 0.0, 1.0, f64::NAN];
-        let base = Colormap::viridis(7.0, 9.0); // arbitrary prior limits
-        let cm = autoscaled_colormap(&base, AutoscaleMode::Stddev3, &pixels);
+        let mut base = Colormap::viridis(7.0, 9.0); // arbitrary prior limits
+        base.set_autoscale_mode(AutoscaleMode::Stddev3);
+        let cm = autoscaled_colormap(&base, &pixels);
         // Cross-check against the core primitive on the same data.
         let (evmin, evmax) = AutoscaleMode::Stddev3.range(
             Normalization::Linear,
@@ -19892,7 +19894,8 @@ mod tests {
         let pixels = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, f64::NAN];
         let mut base = Colormap::viridis(0.0, 1.0);
         base.set_autoscale_percentiles(10.0, 90.0);
-        let cm = autoscaled_colormap(&base, AutoscaleMode::Percentile, &pixels);
+        base.set_autoscale_mode(AutoscaleMode::Percentile);
+        let cm = autoscaled_colormap(&base, &pixels);
         // numpy linear-interpolation percentile over the 10 finite values
         // [0..=9]: rank = p/100 * (n-1) = p/100 * 9. p=10 -> rank 0.9 -> 0.9;
         // p=90 -> rank 8.1 -> 8.1.

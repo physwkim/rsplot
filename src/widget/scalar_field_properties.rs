@@ -130,8 +130,7 @@ impl ScalarFieldProperties {
                 cm.set_autoscale_mode(mode);
             }
             if ui.button("Autoscale").clicked() {
-                let own = view.field().cut_plane().colormap().autoscale_mode();
-                view.field_mut().autoscale_cut_plane_colormap(own);
+                view.field_mut().autoscale_cut_plane_colormap();
                 changed = true;
             }
         });

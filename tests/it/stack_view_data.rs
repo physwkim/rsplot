@@ -2,7 +2,7 @@
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{AutoscaleMode, Colormap, StackView};
+use rsplot::{Colormap, StackView};
 
 fn view() -> StackView {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -46,7 +46,7 @@ fn scale_colormap_range_to_stack_pins_the_stack_range() {
     let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
     v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
         .unwrap();
-    v.scale_colormap_range_to_stack(AutoscaleMode::MinMax);
+    v.scale_colormap_range_to_stack();
     let cm = v.colormap();
     assert_eq!((cm.vmin, cm.vmax), (0.0, 23.0));
 }
@@ -55,7 +55,7 @@ fn scale_colormap_range_to_stack_pins_the_stack_range() {
 fn scale_colormap_range_without_a_stack_is_a_no_op() {
     let mut v = view();
     v.set_colormap(Colormap::viridis(5.0, 6.0));
-    v.scale_colormap_range_to_stack(AutoscaleMode::MinMax);
+    v.scale_colormap_range_to_stack();
     let cm = v.colormap();
     assert_eq!((cm.vmin, cm.vmax), (5.0, 6.0));
 }
