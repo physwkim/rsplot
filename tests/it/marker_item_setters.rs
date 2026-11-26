@@ -55,3 +55,15 @@ fn draggable_is_set_and_read_through_the_item_api() {
     plot.set_marker_position(h, 5.0, 9.0);
     assert_eq!(plot.marker_position(h), Some((5.0, 9.0)));
 }
+
+#[test]
+fn item_info_is_stored_per_item() {
+    let (mut plot, h) = plot_with_marker();
+    assert_eq!(plot.item_info(h), None);
+    assert!(plot.set_item_info(h, Some("note".into())));
+    assert_eq!(plot.item_info(h), Some("note"));
+    assert!(plot.set_item_info(h, None));
+    assert_eq!(plot.item_info(h), None);
+    plot.remove(h);
+    assert!(!plot.set_item_info(h, None));
+}

@@ -2885,6 +2885,8 @@ struct ItemRecord {
     selectable: bool,
     /// Whether a left drag moves this item (silx `DraggableMixIn.isDraggable`).
     draggable: bool,
+    /// Free-form note attached to the item (silx `Item.getInfo`).
+    info: Option<String>,
 }
 
 /// What an invisible item asks the autoscale to include (silx
@@ -4062,6 +4064,24 @@ impl PlotWidget {
         }
     }
 
+    /// The note attached to an item (silx `Item.getInfo`), `None` when unset or
+    /// the handle is unknown.
+    pub fn item_info(&self, handle: ItemHandle) -> Option<&str> {
+        self.item_record(handle)?.info.as_deref()
+    }
+
+    /// Attach a note to an item (silx `Item.setInfo`); `false` for an unknown
+    /// handle.
+    pub fn set_item_info(&mut self, handle: ItemHandle, info: Option<String>) -> bool {
+        match self.item_record_mut(handle) {
+            Some(record) => {
+                record.info = info;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Whether a left drag moves the item (silx `DraggableMixIn.isDraggable`);
     /// `None` for an unknown handle.
     pub fn is_item_draggable(&self, handle: ItemHandle) -> Option<bool> {
@@ -4357,6 +4377,7 @@ impl PlotWidget {
             invisible: None,
             selectable: kind.default_selectable(),
             draggable: false,
+            info: None,
         });
         self.events.push(PlotEvent::ItemAdded { handle, kind });
         self.auto_activate(handle, kind);
@@ -4404,6 +4425,7 @@ impl PlotWidget {
                 invisible: None,
                 selectable: kind.default_selectable(),
                 draggable: false,
+                info: None,
             });
             self.events.push(PlotEvent::ItemAdded { handle, kind });
         }
