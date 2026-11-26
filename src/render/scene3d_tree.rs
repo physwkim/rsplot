@@ -17,14 +17,18 @@ use std::fmt::Debug;
 
 use egui::Color32;
 
+use crate::core::colormap::Colormap;
 use crate::core::scene3d::axes::labelled_axes_chrome;
 use crate::core::scene3d::camera::Camera;
 use crate::core::scene3d::mat4::{Mat4, Vec3};
 use crate::core::scene3d::pick::{clip_segment_to_bounds, picking_segment_in};
 use crate::core::scene3d::plane::{Plane, box_plane_intersect, segment_plane_intersect};
 use crate::core::scene3d::transform::Item3DTransform;
+use crate::render::gpu_scene3d::PointMarker;
 use crate::render::gpu_scene3d::{PLANE_OUTLINE_WIDTH_PX, Scene3dGeometry};
-use crate::render::scene3d_items::ClipPlane;
+use crate::render::scene3d_items::{
+    ClipPlane, ColormapMesh3D, HeightMapData, ImageData3D, ScalarField3D, Scatter2D, Scatter3D,
+};
 
 /// Identifies a node of a [`SceneTree`]; never reused within a tree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -507,6 +511,104 @@ impl SceneTree {
             out.extend(self.visit(child, true));
         }
         out
+    }
+
+    /// Set the colormap of every item under `group` that has one (silx
+    /// `GroupPropertiesWidget` colormap, over `group.visit()`); a scalar field
+    /// takes it on its cut plane. Returns how many items changed.
+    pub fn set_group_colormap(&mut self, group: ItemId, colormap: &Colormap) -> usize {
+        let mut n = 0;
+        for id in self.visit(group, true) {
+            n += usize::from(
+                self.item_mut::<Scatter3D>(id)
+                    .map(|i| i.set_colormap(colormap.clone()))
+                    .or_else(|| {
+                        self.item_mut::<Scatter2D>(id)
+                            .map(|i| i.set_colormap(colormap.clone()))
+                    })
+                    .or_else(|| {
+                        self.item_mut::<ColormapMesh3D>(id)
+                            .map(|i| i.set_colormap(colormap.clone()))
+                    })
+                    .or_else(|| {
+                        self.item_mut::<ImageData3D>(id)
+                            .map(|i| i.set_colormap(colormap.clone()))
+                    })
+                    .or_else(|| {
+                        self.item_mut::<HeightMapData>(id)
+                            .map(|i| i.set_colormap(colormap.clone()))
+                    })
+                    .or_else(|| {
+                        self.item_mut::<ScalarField3D>(id)
+                            .map(|i| i.cut_plane_mut().set_colormap(colormap.clone()))
+                    })
+                    .is_some(),
+            );
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
+    }
+
+    /// Set the marker of every scatter under `group` (silx
+    /// `GroupPropertiesWidget` marker). Returns how many items changed.
+    pub fn set_group_marker(&mut self, group: ItemId, marker: PointMarker) -> usize {
+        let mut n = 0;
+        for id in self.visit(group, true) {
+            n += usize::from(
+                self.item_mut::<Scatter3D>(id)
+                    .map(|i| i.set_marker(marker))
+                    .or_else(|| self.item_mut::<Scatter2D>(id).map(|i| i.set_marker(marker)))
+                    .is_some(),
+            );
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
+    }
+
+    /// Set the marker size of every scatter under `group`: the size of one
+    /// with a single size, the size scale factor of one with a size array
+    /// (silx `GroupPropertiesWidget` marker size). Returns how many changed.
+    pub fn set_group_marker_size(&mut self, group: ItemId, size: f32) -> usize {
+        let mut n = 0;
+        for id in self.visit(group, true) {
+            if let Some(i) = self.item_mut::<Scatter3D>(id) {
+                match i.sizes() {
+                    None => i.set_size(size),
+                    Some(_) => i.set_size_scale_factor(size),
+                }
+                n += 1;
+            } else if let Some(i) = self.item_mut::<Scatter2D>(id) {
+                match i.sizes() {
+                    None => i.set_size(size),
+                    Some(_) => i.set_size_scale_factor(size),
+                }
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
+    }
+
+    /// Set the line width of every item under `group` that has one (silx
+    /// `GroupPropertiesWidget` line width). Returns how many items changed.
+    pub fn set_group_line_width(&mut self, group: ItemId, width: f32) -> usize {
+        let mut n = 0;
+        for id in self.visit(group, true) {
+            if let Some(i) = self.item_mut::<Scatter2D>(id) {
+                i.set_line_width(width);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
     }
 
     /// The label (silx `getLabel`).
@@ -1112,5 +1214,44 @@ mod tests {
             .unwrap()
             .set_translation(10.0, 0.0, 0.0);
         assert!((x_of(&tree.geometry()) - before - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn group_properties_reach_every_item_below_the_group() {
+        let scatter =
+            || Scatter3D::new().with_data(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0]);
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let outer = tree.add_group(root).unwrap();
+        let inner = tree.add_group(outer).unwrap();
+        let direct = tree.add(outer, scatter()).unwrap();
+        let nested = tree.add(inner, scatter()).unwrap();
+        let sized = tree.add(inner, scatter()).unwrap();
+        tree.item_mut::<Scatter3D>(sized)
+            .unwrap()
+            .set_sizes(&[2.0, 3.0]);
+        let outside = tree.add_to_root(scatter());
+        let s2 = tree
+            .add(inner, Scatter2D::new().with_data(&[0.0], &[0.0], &[0.0]))
+            .unwrap();
+
+        assert_eq!(tree.set_group_marker(outer, PointMarker::Diamond), 4);
+        assert_eq!(tree.set_group_marker_size(outer, 7.0), 4);
+        assert_eq!(tree.set_group_line_width(outer, 3.0), 1);
+        let cm = Colormap::autoscale(crate::core::colormap::ColormapName::Viridis);
+        assert_eq!(tree.set_group_colormap(outer, &cm), 4);
+
+        for id in [direct, nested] {
+            let s = tree.item::<Scatter3D>(id).unwrap();
+            assert_eq!((s.marker(), s.size()), (PointMarker::Diamond, 7.0));
+            assert_eq!(s.colormap(), &cm);
+        }
+        // A size array keeps its sizes and takes the value as scale factor.
+        let s = tree.item::<Scatter3D>(sized).unwrap();
+        assert_eq!((s.size_scale_factor(), s.sizes().is_some()), (7.0, true));
+        assert_eq!(tree.item::<Scatter2D>(s2).unwrap().line_width(), 3.0);
+        // Outside the group nothing moves.
+        let s = tree.item::<Scatter3D>(outside).unwrap();
+        assert_eq!(s.marker(), PointMarker::Circle);
     }
 }
