@@ -1940,47 +1940,34 @@ pub fn hypermet_model(x: &[f64], params: &[f64]) -> Vec<f64> {
 // `estimate_pvoigt`.
 // ---------------------------------------------------------------------------
 
-/// Analytical single-peak seed: `(height, centroid, fwhm, background)`.
-///
-/// `background = min(y)`; `height = max(y) - background`; `centroid` is the
-/// `x` at the maximum; `fwhm` is the width between the outermost half-maximum
-/// crossings around the peak. Returns `None` if there are fewer than 3 points
-/// or lengths differ.
+/// Single-peak seed `(height, centroid, fwhm, background)` from silx's
+/// `estimate_height_position_fwhm` (fittheories.py:315-455) with the default
+/// config: [`estimate_multi_gaussian`] finds the peaks, and the largest one
+/// seeds the model. `background = min(y)` is silx's `Constant` background
+/// estimate (bgtheories.py:325). Returns `None` if there are fewer than 3
+/// points, the lengths differ, or no peak is found.
 pub fn estimate_height_position_fwhm(x: &[f64], y: &[f64]) -> Option<(f64, f64, f64, f64)> {
     if x.len() != y.len() || x.len() < 3 {
         return None;
     }
+    let flags = FitConstraintFlags::default();
+    let search_fwhm = crate::core::peaks::guess_fwhm(y);
+    let (seeds, _) = estimate_multi_gaussian(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, &flags)?;
+    let (height, centroid, fwhm) = largest_peak(&seeds)?;
     let bg = y.iter().copied().fold(f64::INFINITY, f64::min);
-    let mut max_y = f64::NEG_INFINITY;
-    let mut max_idx = 0;
-    for (i, &yi) in y.iter().enumerate() {
-        if yi > max_y {
-            max_y = yi;
-            max_idx = i;
+    Some((height, centroid, fwhm, bg))
+}
+
+/// The `(height, centroid, fwhm)` triple with the greatest height in a flat
+/// multi-peak parameter vector (first one on ties, silx `index_largest_peak`).
+fn largest_peak(seeds: &[f64]) -> Option<(f64, f64, f64)> {
+    let mut best: Option<&[f64; 3]> = None;
+    for peak in seeds.as_chunks::<3>().0 {
+        if best.is_none_or(|b| peak[0] > b[0]) {
+            best = Some(peak);
         }
     }
-    let height = max_y - bg;
-    let centroid = x[max_idx];
-    let half_max = bg + height / 2.0;
-    let mut left = max_idx;
-    while left > 0 && y[left] > half_max {
-        left -= 1;
-    }
-    let mut right = max_idx;
-    while right < y.len() - 1 && y[right] > half_max {
-        right += 1;
-    }
-    let fwhm = if right > left {
-        x[right] - x[left]
-    } else {
-        (x[x.len() - 1] - x[0]).abs() / 4.0
-    };
-    let fwhm = if fwhm > 0.0 {
-        fwhm
-    } else {
-        (x[x.len() - 1] - x[0]).abs() / 4.0
-    };
-    Some((height, centroid, fwhm, bg))
+    best.map(|p| (p[0], p[1], p[2]))
 }
 
 /// Seed for [`gaussian_model`]: `[height, centroid, fwhm, background]`.
@@ -5118,9 +5105,14 @@ mod tests {
         assert_eq!(s.len(), 5);
         assert!((s[1] - 50.0).abs() < 2.0, "position seed {}", s[1]);
         // On a positive x domain the raw beamfwhm (>= 0.5 * centre_down) always
-        // exceeds edge_distance / 10, so the min clamp binds: 20 / 10 = 2
-        // (silx fittheories.py:1077).
-        assert!((s[3] - 2.0).abs() < 1e-9, "beamfwhm seed {}", s[3]);
+        // exceeds edge_distance / 10, so the min clamp binds: the derivative
+        // peaks sit at 40.557 / 59.443, giving 1.8886274408189245 in silx
+        // `estimate_slit` (ref16.py; fittheories.py:1077).
+        assert!(
+            (s[3] - 1.8886274408189245).abs() < 1e-6,
+            "beamfwhm seed {}",
+            s[3]
+        );
     }
 
     #[test]
@@ -5377,6 +5369,71 @@ mod tests {
             GaussianEstimateFit
                 .fit_weighted(&xs, &ys, Some(&[1.0]))
                 .is_none()
+        );
+    }
+
+    /// `ref15.py` curves: two Gaussians (8 @ 3, 15 @ 7) on a constant, and the
+    /// same noise on a two-step edge and a slit.
+    fn silx_two_peak_data() -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        let xs: Vec<f64> = (0..201).map(|i| 10.0 * i as f64 / 200.0).collect();
+        let noise = |i: usize| ((i * 7919) % 101) as f64 / 200.0 - 0.25;
+        let g = |x: f64, h: f64, c: f64, w: f64| h * (-0.5 * ((x - c) / w).powi(2)).exp();
+        let sig = |x: f64, c: f64, w: f64| 1.0 / (1.0 + (-(x - c) / w).exp());
+        let peaks = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| 2.0 + g(x, 8.0, 3.0, 0.4) + g(x, 15.0, 7.0, 0.6) + noise(i))
+            .collect();
+        let steps = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| 1.0 + 5.0 * sig(x, 3.0, 0.15) + 9.0 * sig(x, 7.0, 0.15) + 0.2 * noise(i))
+            .collect();
+        let slit = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                1.0 + 8.0 * sig(x, 3.0, 0.1) - 8.0 * sig(x, 7.0, 0.1) + 0.3 * x + 0.1 * noise(i)
+            })
+            .collect();
+        (xs, peaks, steps, slit)
+    }
+
+    fn assert_close(got: &[f64], want: &[f64]) {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g - w).abs() <= 1e-6 * w.abs().max(1.0),
+                "{got:?} vs silx {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_peak_estimators_seed_the_largest_silx_peak() {
+        // silx FitTheories.estimate_* (ref15.py): the peak estimators return
+        // one triple per found peak; the single-peak models take the largest
+        // (height 15.07 @ 6.999), with `min(y)` as the Constant background.
+        let (xs, ys, _, _) = silx_two_peak_data();
+        let bg = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let (h, c, f) = (15.066349056063551, 6.9992154871985255, 1.43084860303766);
+        let got = estimate_height_position_fwhm(&xs, &ys).unwrap();
+        assert_close(&[got.0, got.1, got.2, got.3], &[h, c, f, bg]);
+        assert_close(
+            &estimate_gaussian_area(&xs, &ys).unwrap(),
+            &[22.947422875943293, c, f, bg],
+        );
+        assert_close(
+            &estimate_lorentzian_area(&xs, &ys).unwrap(),
+            &[33.86270021047822, c, f, bg],
+        );
+        assert_close(
+            &estimate_pseudo_voigt_area(&xs, &ys).unwrap(),
+            &[28.405061543210756, c, f, 0.5, bg],
+        );
+        assert_close(
+            &estimate_split_pseudo_voigt2(&xs, &ys).unwrap(),
+            &[h, c, f, f, 0.5, 0.5, bg],
         );
     }
 
