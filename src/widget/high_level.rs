@@ -401,6 +401,12 @@ pub enum PlotEvent {
         handle: ItemHandle,
         kind: PlotItemKind,
     },
+    /// An item is about to be removed (silx `sigItemAboutToBeRemoved`); always
+    /// directly followed by its [`PlotEvent::ItemRemoved`].
+    ItemAboutToBeRemoved {
+        handle: ItemHandle,
+        kind: PlotItemKind,
+    },
     /// An item was removed from the plot.
     ItemRemoved {
         handle: ItemHandle,
@@ -4417,6 +4423,14 @@ impl PlotWidget {
             .set_data_range(raw_data_range_from_bounds(&self.data_bounds));
     }
 
+    /// silx removes an item between `sigItemAboutToBeRemoved` and
+    /// `sigItemRemoved`; the queue keeps that pair together, in that order.
+    fn push_item_removed(&mut self, handle: ItemHandle, kind: PlotItemKind) {
+        self.events
+            .push(PlotEvent::ItemAboutToBeRemoved { handle, kind });
+        self.events.push(PlotEvent::ItemRemoved { handle, kind });
+    }
+
     fn remove_records_by_kinds(&mut self, predicate: impl Fn(PlotItemKind) -> bool) {
         let removed: Vec<(ItemHandle, PlotItemKind)> = self
             .item_records
@@ -4428,7 +4442,7 @@ impl PlotWidget {
         }
         self.item_records.retain(|record| !predicate(record.kind));
         for (handle, kind) in removed {
-            self.events.push(PlotEvent::ItemRemoved { handle, kind });
+            self.push_item_removed(handle, kind);
         }
         self.clear_active_if_missing();
         self.reset_curve_cycle_if_no_curves();
@@ -5589,7 +5603,7 @@ impl PlotWidget {
                 self.median_filter_original = None;
             }
             if let Some(kind) = kind {
-                self.events.push(PlotEvent::ItemRemoved { handle, kind });
+                self.push_item_removed(handle, kind);
             }
             self.clear_active_if_missing();
             self.reset_curve_cycle_if_no_curves();
@@ -5610,7 +5624,7 @@ impl PlotWidget {
         self.item_records.clear();
         self.median_filter_original = None;
         for (handle, kind) in removed {
-            self.events.push(PlotEvent::ItemRemoved { handle, kind });
+            self.push_item_removed(handle, kind);
         }
         self.clear_active_if_missing();
         self.reset_curve_cycle_if_no_curves();

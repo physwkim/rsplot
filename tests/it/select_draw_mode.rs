@@ -182,3 +182,36 @@ fn the_cursor_and_aspect_setters_emit_their_silx_signals() {
         ]
     );
 }
+
+#[test]
+fn removing_an_item_emits_about_to_be_removed_before_removed() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    let a = plot.add_curve_spec(rsplot::CurveSpec::new(
+        &[0.0, 1.0],
+        &[0.0, 1.0],
+        egui::Color32::RED,
+    ));
+    let b = plot.add_curve_spec(rsplot::CurveSpec::new(
+        &[0.0, 1.0],
+        &[1.0, 0.0],
+        egui::Color32::BLUE,
+    ));
+    plot.drain_events();
+    plot.remove(a);
+    plot.clear();
+    let order: Vec<_> = plot
+        .drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            PlotEvent::ItemAboutToBeRemoved { handle, .. } => Some(("about", handle)),
+            PlotEvent::ItemRemoved { handle, .. } => Some(("removed", handle)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [("about", a), ("removed", a), ("about", b), ("removed", b)]
+    );
+}
