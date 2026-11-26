@@ -101,6 +101,8 @@ pub struct Scatter3D {
     colormap: Colormap,
     marker: PointMarker,
     size: f32,
+    sizes: Option<Vec<f32>>,
+    size_scale: f32,
     transform: Item3DTransform,
 }
 
@@ -122,6 +124,8 @@ impl Scatter3D {
             colormap: Colormap::autoscale(ColormapName::Gray),
             marker: PointMarker::Circle,
             size: DEFAULT_SCATTER3D_SIZE,
+            sizes: None,
+            size_scale: 1.0,
             transform: Item3DTransform::default(),
         }
     }
@@ -206,6 +210,43 @@ impl Scatter3D {
     /// to be non-negative.
     pub fn set_size(&mut self, size: f32) {
         self.size = size.max(0.0);
+        self.sizes = None;
+    }
+
+    /// Give every point its own marker size in pixels (silx `setSymbolSize`
+    /// with an array); a later [`set_size`](Self::set_size) goes back to one
+    /// size. Points past the end of `sizes` take the single size.
+    pub fn set_sizes(&mut self, sizes: &[f32]) {
+        self.sizes = Some(sizes.iter().map(|s| s.max(0.0)).collect());
+    }
+
+    /// The per-point sizes, if set (silx `getSymbolSize` on an array).
+    pub fn sizes(&self) -> Option<&[f32]> {
+        self.sizes.as_deref()
+    }
+
+    /// Multiplier applied to every drawn marker size (silx
+    /// `SymbolMixIn.setSymbolSizeScaleFactor`), default 1.
+    pub fn set_size_scale_factor(&mut self, factor: f32) {
+        self.size_scale = factor;
+    }
+
+    /// The marker size scale factor.
+    pub fn size_scale_factor(&self) -> f32 {
+        self.size_scale
+    }
+
+    /// Marker and drawn size of point `i`: silx `_getSceneSymbol` size times
+    /// the scale factor.
+    fn symbol_at(&self, i: usize) -> (PointMarker, f32) {
+        let size = self
+            .sizes
+            .as_ref()
+            .and_then(|s| s.get(i))
+            .copied()
+            .unwrap_or(self.size);
+        let (marker, size) = self.marker.scene_symbol(size);
+        (marker, size * self.size_scale)
     }
 
     /// Builder form of [`set_size`](Self::set_size).
@@ -257,11 +298,12 @@ impl Scatter3D {
         append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
             for i in 0..self.len() {
                 let [r, gr, b, a] = self.colormap.color_at(self.values[i]);
+                let (marker, size) = self.symbol_at(i);
                 g.add_point(
                     [self.x[i], self.y[i], self.z[i]],
                     Color32::from_rgba_unmultiplied(r, gr, b, a),
-                    self.size,
-                    self.marker,
+                    size,
+                    marker,
                 );
             }
         });
@@ -310,6 +352,8 @@ pub struct Scatter2D {
     colormap: Colormap,
     marker: PointMarker,
     size: f32,
+    sizes: Option<Vec<f32>>,
+    size_scale: f32,
     line_width: f32,
     height_map: bool,
     visualization: Scatter2DVisualization,
@@ -334,6 +378,8 @@ impl Scatter2D {
             colormap: Colormap::autoscale(ColormapName::Gray),
             marker: PointMarker::Circle,
             size: DEFAULT_SCATTER3D_SIZE,
+            sizes: None,
+            size_scale: 1.0,
             line_width: DEFAULT_SCATTER2D_LINE_WIDTH,
             height_map: false,
             visualization: Scatter2DVisualization::Points,
@@ -450,6 +496,43 @@ impl Scatter2D {
     /// (silx `SymbolMixIn.setSymbolSize`), clamped to be non-negative.
     pub fn set_size(&mut self, size: f32) {
         self.size = size.max(0.0);
+        self.sizes = None;
+    }
+
+    /// Give every point its own marker size in pixels (silx `setSymbolSize`
+    /// with an array); a later [`set_size`](Self::set_size) goes back to one
+    /// size. Points past the end of `sizes` take the single size.
+    pub fn set_sizes(&mut self, sizes: &[f32]) {
+        self.sizes = Some(sizes.iter().map(|s| s.max(0.0)).collect());
+    }
+
+    /// The per-point sizes, if set (silx `getSymbolSize` on an array).
+    pub fn sizes(&self) -> Option<&[f32]> {
+        self.sizes.as_deref()
+    }
+
+    /// Multiplier applied to every drawn marker size (silx
+    /// `SymbolMixIn.setSymbolSizeScaleFactor`), default 1.
+    pub fn set_size_scale_factor(&mut self, factor: f32) {
+        self.size_scale = factor;
+    }
+
+    /// The marker size scale factor.
+    pub fn size_scale_factor(&self) -> f32 {
+        self.size_scale
+    }
+
+    /// Marker and drawn size of point `i`: silx `_getSceneSymbol` size times
+    /// the scale factor.
+    fn symbol_at(&self, i: usize) -> (PointMarker, f32) {
+        let size = self
+            .sizes
+            .as_ref()
+            .and_then(|s| s.get(i))
+            .copied()
+            .unwrap_or(self.size);
+        let (marker, size) = self.marker.scene_symbol(size);
+        (marker, size * self.size_scale)
     }
 
     /// Builder form of [`set_size`](Self::set_size).
@@ -543,11 +626,12 @@ impl Scatter2D {
             Scatter2DVisualization::Points => {
                 for i in 0..self.len() {
                     let [r, g, b, a] = self.colormap.color_at(self.values[i]);
+                    let (marker, size) = self.symbol_at(i);
                     geometry.add_point(
                         self.position(i),
                         Color32::from_rgba_unmultiplied(r, g, b, a),
-                        self.size,
-                        self.marker,
+                        size,
+                        marker,
                     );
                 }
             }
@@ -4185,6 +4269,31 @@ impl SceneItem for ComplexField3D {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scatter_sizes_array_and_scale_factor_set_each_drawn_marker_size() {
+        let (x, y, z, v) = ([0.0, 1.0, 2.0], [0.0; 3], [0.0; 3], [0.0, 1.0, 2.0]);
+        let mut s3 = Scatter3D::new().with_data(&x, &y, &z, &v);
+        let (x2, y2) = ([0.0f64, 1.0, 2.0], [0.0f64; 3]);
+        let mut s2 = Scatter2D::new().with_data(&x2, &y2, &v);
+        s3.set_sizes(&[2.0, 4.0, 8.0]);
+        s2.set_sizes(&[2.0, 4.0, 8.0]);
+        s3.set_size_scale_factor(2.0);
+        s2.set_size_scale_factor(2.0);
+        let sizes = |f: &dyn Fn(&mut Scene3dGeometry)| {
+            let mut g = Scene3dGeometry::new();
+            f(&mut g);
+            g.points.iter().map(|p| p.size).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&|g| s3.append_to(g)), vec![4.0, 8.0, 16.0]);
+        assert_eq!(sizes(&|g| s2.append_to(g)), vec![4.0, 8.0, 16.0]);
+        assert_eq!(s3.sizes(), Some(&[2.0, 4.0, 8.0][..]));
+        // A single size replaces the array; '.' keeps silx's ceil(size/2)+1.
+        s3.set_size(6.0);
+        s3.set_marker(PointMarker::Point);
+        assert!(s3.sizes().is_none());
+        assert_eq!(sizes(&|g| s3.append_to(g)), vec![8.0; 3]);
+    }
 
     /// The 2 px plane outline's endpoints, flattened (it lives in `wide_lines`).
     fn outline(g: &Scene3dGeometry) -> Vec<crate::render::gpu_scene3d::Scene3dVertex> {
