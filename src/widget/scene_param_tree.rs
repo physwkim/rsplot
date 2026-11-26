@@ -54,7 +54,11 @@ impl Default for GroupPropertiesState {
     fn default() -> Self {
         Self {
             colormap: Colormap::autoscale(ColormapName::Gray),
-            dialog: ColormapDialog::new(),
+            dialog: {
+                let mut dialog = ColormapDialog::new();
+                dialog.modal = true;
+                dialog
+            },
             dialog_group: None,
             marker: PointMarker::Circle,
             marker_size: 1,
@@ -98,10 +102,19 @@ pub fn scene_group_properties(
         stats_range: None,
         visible_bounds: None,
     };
-    let mut colormap = state.colormap.clone();
-    if state.dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
-        tree.set_group_colormap(group, &colormap);
-        state.colormap = colormap;
+    // silx `exec()`: the group changes only when the dialog is accepted. Edits
+    // stay in the dialog; Cancel or closing the window reverts it.
+    let was_open = state.dialog.open;
+    let mut scratch = state.colormap.clone();
+    state.dialog.show_colormap(ui.ctx(), &mut scratch, &source);
+    if was_open && !state.dialog.open {
+        // Closing the window is a reject; OK has already stored the edit.
+        state.dialog.reset();
+        let accepted = state.dialog.colormap();
+        if accepted != state.colormap {
+            tree.set_group_colormap(group, &accepted);
+            state.colormap = accepted;
+        }
     }
     ui.horizontal(|ui| {
         ui.label("Marker");
@@ -682,8 +695,13 @@ mod tests {
         assert_eq!((s.marker(), s.size()), (PointMarker::Diamond, 9.0));
     }
 
-    #[test]
-    fn set_colormap_opens_the_shared_dialog_and_applies_its_edit_to_every_item() {
+    /// Open the group dialog over two scatters and pick Viridis in it; returns
+    /// the harness, the tree and the two scatter ids.
+    fn group_dialog_with_viridis_picked() -> (
+        egui_kittest::Harness<'static>,
+        std::rc::Rc<std::cell::RefCell<SceneTree>>,
+        [ItemId; 2],
+    ) {
         use crate::render::scene3d_items::Scatter3D;
         use egui_kittest::Harness;
         use egui_kittest::kittest::Queryable;
@@ -694,12 +712,12 @@ mod tests {
         let b = t.add_to_root(Scatter3D::new().with_data(&[1.0], &[1.0], &[1.0], &[1.0]));
         let tree = Rc::new(RefCell::new(t));
         let state = Rc::new(RefCell::new(GroupPropertiesState::default()));
-        let (t2, s2) = (tree.clone(), state.clone());
+        let t2 = tree.clone();
         let mut h = Harness::builder()
             .with_size(egui::vec2(600.0, 800.0))
             .build_ui(move |ui| {
                 let root = t2.borrow().root();
-                scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut s2.borrow_mut());
+                scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut state.borrow_mut());
             });
         h.run();
         h.get_by_label("Set colormap").click();
@@ -708,11 +726,51 @@ mod tests {
         h.run();
         h.get_by_label(ColormapName::Viridis.label()).click();
         h.run();
-        let want = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
-        let tree = tree.borrow();
-        for id in [a, b] {
-            assert_eq!(tree.item::<Scatter3D>(id).unwrap().colormap().lut, want);
+        (h, tree, [a, b])
+    }
+
+    #[test]
+    fn the_dialog_edit_reaches_every_item_only_on_ok() {
+        use crate::render::scene3d_items::Scatter3D;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, tree, ids) = group_dialog_with_viridis_picked();
+        let gray = Colormap::autoscale(ColormapName::Gray).lut;
+        for id in ids {
+            assert_eq!(
+                tree.borrow().item::<Scatter3D>(id).unwrap().colormap().lut,
+                gray,
+                "an edit must wait for OK"
+            );
         }
+        h.get_by_label("OK").click();
+        h.run();
+        let want = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
+        for id in ids {
+            assert_eq!(
+                tree.borrow().item::<Scatter3D>(id).unwrap().colormap().lut,
+                want
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_leaves_the_items_and_the_dialog_as_they_were() {
+        use crate::render::scene3d_items::Scatter3D;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, tree, ids) = group_dialog_with_viridis_picked();
+        h.get_by_label("Cancel").click();
+        h.run();
+        let gray = Colormap::autoscale(ColormapName::Gray).lut;
+        for id in ids {
+            assert_eq!(
+                tree.borrow().item::<Scatter3D>(id).unwrap().colormap().lut,
+                gray
+            );
+        }
+        // Reopened, the dialog shows the colormap it was cancelled back to.
+        h.get_by_label("Set colormap").click();
+        h.run();
+        h.get_by_value("Gray");
     }
 
     #[test]
