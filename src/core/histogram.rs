@@ -192,12 +192,13 @@ pub fn compute_histogram(
         std::mem::swap(&mut xmin, &mut xmax);
     }
 
+    // silx bins `data.astype(float32)` (after the log10), not the f64 samples.
     // silx: nbins = max(2, min(256, int(sqrt(N)))).
     let nbins = ((data.len() as f64).sqrt().floor() as usize).clamp(2, 256);
     let span = xmax - xmin;
     let mut counts = vec![0u64; nbins];
     for &v in data {
-        if let Some(idx) = bin_index(xform(v), xmin, xmax, span, nbins) {
+        if let Some(idx) = bin_index(f64::from(xform(v) as f32), xmin, xmax, span, nbins) {
             counts[idx] += 1;
         }
     }
@@ -237,6 +238,17 @@ mod tests {
             assert_eq!(e, lo + i as f64 * step, "edge {i}");
         }
         assert_eq!(edges[7], hi);
+    }
+
+    /// `computeHistogram` bins `data.astype(float32)` (ColormapDialog.py:1286),
+    /// so a sample that rounds up to the range maximum in float32 is dropped
+    /// as being on the open upper edge.
+    #[test]
+    fn compute_histogram_bins_samples_rounded_to_float32() {
+        let just_below = 1.0 - 1e-12; // 1.0 as f32
+        let data = [0.25, 0.75, just_below, just_below];
+        let (counts, _) = compute_histogram(&data, Some((0.0, 1.0)), false).expect("histogram");
+        assert_eq!(counts.iter().sum::<u64>(), 2);
     }
 
     #[test]
