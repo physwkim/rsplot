@@ -8803,6 +8803,25 @@ impl PlotWidget {
         }
     }
 
+    /// silx `getValueData` of an image or scatter item: its pixels or point
+    /// values. `None` for any other item.
+    pub fn item_value_data(&self, handle: ItemHandle) -> Option<Vec<f64>> {
+        match self.retained_data(handle)? {
+            RetainedItemData::Image { data, .. } => Some(data.clone()),
+            RetainedItemData::Scatter { values, .. } => Some(values.to_vec()),
+            _ => None,
+        }
+    }
+
+    /// silx `Histogram.getValueData` / `getBinEdgesData`: the `(counts, edges)`
+    /// of a histogram item.
+    pub fn histogram_data(&self, handle: ItemHandle) -> Option<(&[f64], &[f64])> {
+        match self.retained_data(handle)? {
+            RetainedItemData::Histogram { counts, edges, .. } => Some((counts, edges)),
+            _ => None,
+        }
+    }
+
     /// Autoscale the active image's colormap value limits from its raw pixels
     /// using `mode` (silx `ColormapDialog` Stddev3 / Percentile autoscale,
     /// ColormapDialog.py:450-480).
@@ -10917,43 +10936,238 @@ fn pixel_histogram_series(
 /// Plot id bit of the pixel-intensity histogram window's own plot.
 const PIXEL_HISTOGRAM_PLOT_ID_BIT: PlotId = 1 << 61;
 
-/// The pixel-intensity histogram window of the toolbar's "Pixel intensity"
-/// action (silx `PixelIntensitiesHistoAction` / `HistogramWidget`): a bin-count
-/// control, the "Use weights" checkbox, the stats line and a [`Plot1D`] with
-/// `Value` / `Count` axes holding the filled histogram.
-struct PixelHistogramWindow {
+/// Legend of the histogram item (silx `HistogramWidget.setHistogram`).
+const HISTOGRAM_LEGEND: &str = "histogram";
+
+/// The statistic indicators of a [`HistogramWidget`] (silx `setStatistics`);
+/// `None` is shown as `-`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HistogramStatistics {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub mean: Option<f64>,
+    pub std: Option<f64>,
+    pub sum: Option<f64>,
+}
+
+/// silx `HistogramWidget`: a filled histogram of an item's values in a
+/// [`Plot1D`] (`Value` / `Count` axes), a bin-count control, "Use weights"
+/// and the stats line.
+///
+/// The widget holds no reference to the plot an item lives in, so
+/// [`Self::set_item`] takes it; the toolbar window re-reads the item every
+/// frame in place of silx's `sigItemChanged` connection.
+pub struct HistogramWidget {
     render_state: RenderState,
     id: PlotId,
-    /// Built when the window first has a histogram to show.
+    /// Built when the widget first has a histogram to show.
     plot: Option<Plot1D>,
-    open: bool,
+    item: Option<ItemHandle>,
     /// `None` is the silx default bin count, resolved and written back.
     n_bins: Option<usize>,
     use_weights: bool,
+    statistics: HistogramStatistics,
     /// What `plot` currently holds, so it is rebuilt only when it changes.
     shown: Option<(crate::widget::actions::analysis::PixelHistogram, bool)>,
+}
+
+impl HistogramWidget {
+    pub fn new(render_state: &RenderState, id: PlotId) -> Self {
+        Self {
+            render_state: render_state.clone(),
+            id: id | PIXEL_HISTOGRAM_PLOT_ID_BIT,
+            plot: None,
+            item: None,
+            n_bins: None,
+            use_weights: false,
+            statistics: HistogramStatistics::default(),
+            shown: None,
+        }
+    }
+
+    /// silx `getPlotWidget`, once the widget has had a histogram to show.
+    pub fn plot(&self) -> Option<&Plot1D> {
+        self.plot.as_ref()
+    }
+
+    fn plot_mut(&mut self) -> &mut Plot1D {
+        let (id, rs) = (self.id, &self.render_state);
+        self.plot.get_or_insert_with(|| {
+            let mut plot = Plot1D::new(rs, id);
+            plot.set_graph_x_label("Value");
+            plot.plot_mut().set_data_margins(DataMargins {
+                x_min: 0.1,
+                x_max: 0.1,
+                y_min: 0.1,
+                y_max: 0.1,
+            });
+            plot
+        })
+    }
+
+    /// silx `resetZoom`.
+    pub fn reset_zoom(&mut self) {
+        if let Some(plot) = &mut self.plot {
+            plot.reset_zoom();
+        }
+    }
+
+    /// silx `reset`: clear the plot and the statistics.
+    pub fn reset(&mut self) {
+        if let Some(plot) = &mut self.plot {
+            plot.clear();
+        }
+        self.shown = None;
+        self.set_statistics(HistogramStatistics::default());
+    }
+
+    /// silx `getItem`.
+    pub fn item(&self) -> Option<ItemHandle> {
+        self.item
+    }
+
+    /// silx `setItem`: show the histogram and statistics of `item`, an image
+    /// or a scatter of `source`. Any other item, or `None`, resets.
+    pub fn set_item(&mut self, source: &PlotWidget, item: Option<ItemHandle>) {
+        self.item = item;
+        let values = item.and_then(|handle| source.item_value_data(handle));
+        self.update_from_values(values.as_deref());
+    }
+
+    /// [`Self::set_item`] for an item whose values the caller holds (the
+    /// `ScatterView` keeps its scatter data outside the plot's items).
+    pub(crate) fn set_values(&mut self, item: Option<ItemHandle>, values: Option<&[f64]>) {
+        self.item = item;
+        self.update_from_values(values);
+    }
+
+    /// silx `_updateFromItem` on the item's values.
+    fn update_from_values(&mut self, values: Option<&[f64]>) {
+        let Some(histo) = values.and_then(|v| {
+            crate::widget::actions::analysis::pixel_intensity_histogram(v, self.n_bins)
+        }) else {
+            self.reset();
+            return;
+        };
+        let key = (histo, self.use_weights);
+        if self.shown.as_ref() == Some(&key) {
+            return;
+        }
+        let (histo, use_weights) = &key;
+        let (y_label, values) = pixel_histogram_series(histo, *use_weights);
+        // The edges and series come from one histogram, so their lengths agree.
+        let _ = self.set_histogram(&values, &histo.edges);
+        self.plot_mut().set_graph_y_label(y_label, YAxis::Left);
+        self.reset_zoom();
+        self.statistics = HistogramStatistics {
+            min: Some(histo.min),
+            max: Some(histo.max),
+            mean: Some(histo.mean),
+            std: Some(histo.std),
+            sum: Some(histo.sum),
+        };
+        self.shown = Some(key);
+    }
+
+    /// silx `setHistogram`: show `counts` (N bins) over `edges` (N + 1).
+    pub fn set_histogram(&mut self, counts: &[f64], edges: &[f64]) -> Result<(), PlotDataError> {
+        self.shown = None;
+        let plot = self.plot_mut();
+        // silx `addHistogram(legend="histogram")` replaces the previous one.
+        while let Some(old) = plot.histogram_by_legend(HISTOGRAM_LEGEND) {
+            plot.remove(old);
+        }
+        plot.add_histogram_with_legend(
+            edges,
+            counts,
+            Color32::from_rgb(0x66, 0xaa, 0xd7),
+            HISTOGRAM_LEGEND,
+        )?;
+        Ok(())
+    }
+
+    /// silx `getHistogram`: the displayed `(counts, edges)`.
+    pub fn histogram(&self) -> Option<(Vec<f64>, Vec<f64>)> {
+        let plot = self.plot.as_ref()?;
+        let handle = plot.histogram_by_legend(HISTOGRAM_LEGEND)?;
+        let (counts, edges) = plot.histogram_data(handle)?;
+        Some((counts.to_vec(), edges.to_vec()))
+    }
+
+    /// silx `setStatistics`.
+    pub fn set_statistics(&mut self, statistics: HistogramStatistics) {
+        self.statistics = statistics;
+    }
+
+    pub fn statistics(&self) -> HistogramStatistics {
+        self.statistics
+    }
+
+    /// The controls, the stats line and the plot. Returns whether a control
+    /// changed, so the caller re-reads the item.
+    fn ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let Some(resolved) = self.shown.as_ref().map(|(h, _)| h.n_bins) else {
+            ui.label("No image with finite pixels.");
+            return false;
+        };
+        // Seeded with the resolved count so it shows the silx default.
+        let mut bins = self.n_bins.unwrap_or(resolved).max(2);
+        ui.horizontal(|ui| {
+            ui.label("N. bins:");
+            if ui
+                .add(egui::DragValue::new(&mut bins).range(2..=9999))
+                .changed()
+            {
+                self.n_bins = Some(bins.max(2));
+                changed = true;
+            }
+            changed |= ui.checkbox(&mut self.use_weights, "Use weights").changed();
+        });
+        // Stats line (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
+        // "inf"/"nan" spellings for the non-finite mean/std/sum).
+        use crate::widget::stats_widget::format_g_python;
+        let show = |v: Option<f64>| v.map_or("-".to_owned(), |v| format_g_python(v, 5));
+        let s = self.statistics;
+        ui.label(format!(
+            "min {}  max {}  mean {}  std {}  sum {}",
+            show(s.min),
+            show(s.max),
+            show(s.mean),
+            show(s.std),
+            show(s.sum),
+        ));
+        if let Some(plot) = &mut self.plot {
+            plot.show(ui);
+        }
+        changed
+    }
+}
+
+/// The toolbar's "Pixel intensity" action (silx `PixelIntensitiesHistoAction`):
+/// a checkable button and, while checked, a detached window holding a
+/// [`HistogramWidget`].
+struct PixelHistogramWindow {
+    widget: HistogramWidget,
+    open: bool,
 }
 
 impl PixelHistogramWindow {
     fn new(render_state: &RenderState, id: PlotId) -> Self {
         Self {
-            render_state: render_state.clone(),
-            id: id | PIXEL_HISTOGRAM_PLOT_ID_BIT,
-            plot: None,
+            widget: HistogramWidget::new(render_state, id),
             open: false,
-            n_bins: None,
-            use_weights: false,
-            shown: None,
         }
     }
 
-    /// The checkable toolbar button and, while open, its detached window
-    /// showing `compute(n_bins)`. Returns whether the window is open.
+    /// The checkable toolbar button and, while open, its window. `feed` points
+    /// the widget at the item to show; it runs before drawing and again when a
+    /// control changed. Returns whether the window is open.
     fn toolbar_button(
         &mut self,
         ui: &mut egui::Ui,
         enabled: bool,
-        compute: impl Fn(Option<usize>) -> Option<crate::widget::actions::analysis::PixelHistogram>,
+        mut feed: impl FnMut(&mut HistogramWidget),
     ) -> bool {
         let button = ui
             .add_enabled_ui(enabled, |ui| {
@@ -10969,85 +11183,26 @@ impl PixelHistogramWindow {
             self.open = !self.open;
         }
         if self.open {
+            feed(&mut self.widget);
+            let widget = &mut self.widget;
+            let mut changed = false;
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
-                egui::Id::new(self.id).with("pixel_histogram_window"),
+                egui::Id::new(widget.id).with("pixel_histogram_window"),
                 "Pixel intensity",
                 egui::vec2(520.0, 480.0),
                 None,
-                |ui| self.body(ui, &compute),
+                |ui| changed = widget.ui(ui),
             );
+            if changed {
+                feed(&mut self.widget);
+                ui.ctx().request_repaint();
+            }
             if signals.close_requested {
                 self.open = false;
             }
         }
         self.open
-    }
-
-    fn body(
-        &mut self,
-        ui: &mut egui::Ui,
-        compute: &impl Fn(Option<usize>) -> Option<crate::widget::actions::analysis::PixelHistogram>,
-    ) {
-        let Some(mut histo) = compute(self.n_bins) else {
-            ui.label("No image with finite pixels.");
-            self.shown = None;
-            return;
-        };
-        // Bin-count control: seeded with the resolved count so it shows the
-        // silx default, recomputing when the user changes it.
-        let mut bins = self.n_bins.unwrap_or(histo.n_bins).max(2);
-        ui.horizontal(|ui| {
-            ui.label("N. bins:");
-            if ui
-                .add(egui::DragValue::new(&mut bins).range(2..=9999))
-                .changed()
-            {
-                self.n_bins = Some(bins.max(2));
-            }
-            ui.checkbox(&mut self.use_weights, "Use weights");
-        });
-        if self.n_bins.is_some_and(|n| n != histo.n_bins)
-            && let Some(h) = compute(self.n_bins)
-        {
-            histo = h;
-        }
-        // Stats line (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
-        // "inf"/"nan" spellings for the non-finite mean/std/sum).
-        use crate::widget::stats_widget::format_g_python;
-        ui.label(format!(
-            "min {}  max {}  mean {}  std {}  sum {}",
-            format_g_python(histo.min, 5),
-            format_g_python(histo.max, 5),
-            format_g_python(histo.mean, 5),
-            format_g_python(histo.std, 5),
-            format_g_python(histo.sum, 5),
-        ));
-
-        let (id, rs) = (self.id, &self.render_state);
-        let plot = self.plot.get_or_insert_with(|| {
-            let mut plot = Plot1D::new(rs, id);
-            plot.set_graph_x_label("Value");
-            plot.plot_mut().set_data_margins(DataMargins {
-                x_min: 0.1,
-                x_max: 0.1,
-                y_min: 0.1,
-                y_max: 0.1,
-            });
-            plot
-        });
-        let key = (histo, self.use_weights);
-        if self.shown.as_ref() != Some(&key) {
-            let (histo, use_weights) = &key;
-            let (y_label, values) = pixel_histogram_series(histo, *use_weights);
-            plot.clear();
-            // silx histogram colour.
-            let _ = plot.add_histogram(&histo.edges, &values, Color32::from_rgb(0x66, 0xaa, 0xd7));
-            plot.set_graph_y_label(y_label, YAxis::Left);
-            plot.reset_zoom();
-            self.shown = Some(key);
-        }
-        plot.show(ui);
     }
 }
 
@@ -12151,7 +12306,35 @@ impl Plot2D {
         let inner = &self.inner;
         let has_image = inner.get_image_pixels_raw().is_some();
         self.pixel_histogram
-            .toolbar_button(ui, has_image, |bins| inner.active_image_histogram(bins))
+            .toolbar_button(ui, has_image, |widget| {
+                widget.set_item(inner, inner.active.image)
+            })
+    }
+
+    /// silx `PixelIntensitiesHistoAction.getHistogramWidget`.
+    pub fn pixel_histogram_widget(&self) -> &HistogramWidget {
+        &self.pixel_histogram.widget
+    }
+
+    pub fn pixel_histogram_widget_mut(&mut self) -> &mut HistogramWidget {
+        &mut self.pixel_histogram.widget
+    }
+
+    /// Point the histogram widget at the active image (what the action does on
+    /// a selection change while its window is in use).
+    pub fn sync_pixel_histogram(&mut self) {
+        self.pixel_histogram
+            .widget
+            .set_item(&self.inner, self.inner.active.image);
+    }
+
+    /// silx `PixelIntensitiesHistoAction.getHistogram`: the counts displayed
+    /// in the histogram widget.
+    pub fn pixel_histogram(&self) -> Option<Vec<f64>> {
+        self.pixel_histogram
+            .widget
+            .histogram()
+            .map(|(counts, _)| counts)
     }
 
     /// Open or close the pixel-intensity histogram window.
@@ -12161,7 +12344,7 @@ impl Plot2D {
 
     /// The window's histogram plot, once it has had a histogram to show.
     pub fn pixel_histogram_plot(&self) -> Option<&Plot1D> {
-        self.pixel_histogram.plot.as_ref()
+        self.pixel_histogram.widget.plot()
     }
 
     /// Unwrap to the underlying [`PlotWidget`].
@@ -16337,6 +16520,7 @@ impl ScatterView {
         let mut out = ToolbarResponse::default();
         let mut scatter_toolbar = self.scatter_toolbar;
         let points = &self.points;
+        let scatter_handle = self.scatter_handle;
         let pixel_histogram = &mut self.pixel_histogram;
         let plot: &mut PlotWidget = &mut self.inner;
         toolbar_row(ui, |ui| {
@@ -16355,9 +16539,11 @@ impl ScatterView {
             {
                 toggle = true;
             }
-            pixel_histogram.toolbar_button(ui, points.is_some(), |bins| {
-                let (_, _, values) = points.as_ref()?;
-                crate::widget::actions::analysis::pixel_intensity_histogram(values, bins)
+            pixel_histogram.toolbar_button(ui, points.is_some(), |widget| {
+                widget.set_values(
+                    Some(scatter_handle),
+                    points.as_ref().map(|(_, _, values)| &values[..]),
+                )
             });
             icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, plot, &mut out);

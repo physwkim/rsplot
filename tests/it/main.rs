@@ -46,6 +46,7 @@ mod fit_action_flow;
 mod frame_outside_data_render;
 mod graph_cursor_shape;
 mod grid_under_image_render;
+mod histogram_widget;
 mod histogram_y_bounds_include_zero;
 mod hline_marker_label_render;
 mod image_alpha_map;
