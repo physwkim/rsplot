@@ -70,12 +70,7 @@ fn set_range_bound(cm: &mut Colormap, value: f64, lower: bool) {
 /// Stateful properties panel for a [`ScalarFieldView`]. Construct with
 /// [`ScalarFieldProperties::new`], then call [`ui`](ScalarFieldProperties::ui)
 /// each frame with the view to control.
-pub struct ScalarFieldProperties {
-    /// The colormap name shown in the picker. Tracked here because
-    /// [`Colormap`](crate::core::colormap::Colormap) stores the LUT, not the
-    /// name, so it cannot report which catalog entry produced it.
-    colormap_name: ColormapName,
-}
+pub struct ScalarFieldProperties;
 
 impl Default for ScalarFieldProperties {
     fn default() -> Self {
@@ -84,16 +79,9 @@ impl Default for ScalarFieldProperties {
 }
 
 impl ScalarFieldProperties {
-    /// A panel defaulting to the gray colormap name (silx cut-plane default) and min/max autoscale.
+    /// A properties panel; it holds no state of its own, every control reads the view.
     pub fn new() -> Self {
-        Self {
-            colormap_name: ColormapName::Gray,
-        }
-    }
-
-    /// The colormap name currently shown in the picker.
-    pub fn colormap_name(&self) -> ColormapName {
-        self.colormap_name
+        Self
     }
 
     /// Draw the panel, mutating `view` when any property changes. Returns `true` if a change was applied this frame.
@@ -153,16 +141,28 @@ impl ScalarFieldProperties {
         }
 
         // Colormap name (silx Colormap.setName: rebuild the LUT, keep the range).
-        let mut name = self.colormap_name;
+        // The picker reads the colormap itself (silx `Colormap.getName`), so
+        // it also follows changes made outside the panel.
+        let current = {
+            let cm = view.cut_plane().colormap();
+            ColormapName::ALL
+                .into_iter()
+                .find(|n| Colormap::new(*n, 0.0, 1.0).lut == cm.lut)
+        };
+        let mut picked = None;
         egui::ComboBox::from_id_salt("scalar_field_cmap")
-            .selected_text(name.label())
+            .selected_text(match current {
+                Some(n) => n.label().to_owned(),
+                None => view.cut_plane().colormap().name().unwrap_or_default(),
+            })
             .show_ui(ui, |ui| {
                 for n in ColormapName::ALL {
-                    ui.selectable_value(&mut name, n, n.label());
+                    if ui.selectable_label(current == Some(n), n.label()).clicked() {
+                        picked = Some(n);
+                    }
                 }
             });
-        if name != self.colormap_name {
-            self.colormap_name = name;
+        if let Some(name) = picked.filter(|n| Some(*n) != current) {
             view.cut_plane_mut().colormap_mut().set_name(name);
             changed = true;
         }
@@ -419,7 +419,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn panel_defaults_to_the_cut_plane_colormap_name() {
+    fn cut_plane_defaults_to_the_gray_colormap() {
         // silx ScalarFieldView builds its cut-plane colormap as "gray".
         let view_default = crate::render::scene3d_items::CutPlane::new()
             .colormap()
@@ -427,10 +427,6 @@ mod tests {
             .clone();
         let gray = crate::core::colormap::Colormap::new(ColormapName::Gray, 0.0, 1.0).lut;
         assert_eq!(view_default, gray);
-        assert_eq!(
-            ScalarFieldProperties::new().colormap_name(),
-            ColormapName::Gray
-        );
     }
 
     #[test]

@@ -249,3 +249,31 @@ fn light_azimuth_editor_is_limited_to_plus_minus_90() {
     harness.step();
     assert_eq!(app.borrow().view.scene().light_angles().0, 90.0);
 }
+
+/// The colormap picker shows the cut plane's colormap, also after it was
+/// changed from outside the panel (silx reads `Colormap.getName`).
+#[test]
+fn colormap_picker_follows_the_cut_plane_colormap() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    app.borrow_mut()
+        .view
+        .cut_plane_mut()
+        .colormap_mut()
+        .set_name(rsplot::ColormapName::Viridis);
+    harness.step();
+    harness.step();
+    let shown: Vec<String> = harness
+        .get_all_by_role(egui::accesskit::Role::ComboBox)
+        .filter_map(|n| n.accesskit_node().value())
+        .collect();
+    assert!(shown.iter().any(|s| s == "Viridis"), "{shown:?}");
+}
