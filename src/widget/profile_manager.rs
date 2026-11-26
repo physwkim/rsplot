@@ -1169,13 +1169,20 @@ pub enum WindowKind {
 }
 
 /// The windows the manager's ROIs call for: one per ROI that has a profile,
-/// an image window for 2D profiles (silx `ProfileWindow.prepareWidget`).
+/// an image window for 2D profiles (silx `ProfileWindow.prepareWidget`). The
+/// ROI `shown_elsewhere`, and its lines, get none: an embedded view draws that
+/// profile in its own side plots.
 pub fn wanted_windows(
     manager: &ProfileManager,
+    shown_elsewhere: Option<ProfileRoiId>,
 ) -> std::collections::BTreeMap<ProfileRoiId, WindowKind> {
+    let skipped = |id: ProfileRoiId| {
+        shown_elsewhere.is_some_and(|root| id == root || manager.children(root).contains(&id))
+    };
     manager
         .rois()
         .into_iter()
+        .filter(|&id| !skipped(id))
         .filter_map(|id| {
             let kind = match manager.profile(id)? {
                 ProfileData::Curve(_) => WindowKind::Curve,
@@ -1234,9 +1241,15 @@ impl ProfileWindows {
         }
     }
 
-    /// Open, update and close windows to match the manager's profiles.
-    pub fn sync(&mut self, manager: &ProfileManager, render_state: &RenderState) {
-        let wanted = wanted_windows(manager);
+    /// Open, update and close windows to match the manager's profiles, but for
+    /// the ROI `shown_elsewhere` (see [`wanted_windows`]).
+    pub fn sync(
+        &mut self,
+        manager: &ProfileManager,
+        render_state: &RenderState,
+        shown_elsewhere: Option<ProfileRoiId>,
+    ) {
+        let wanted = wanted_windows(manager, shown_elsewhere);
         let stale: Vec<_> = self
             .windows
             .iter()
@@ -2269,7 +2282,11 @@ mod tests {
         let [h, v] = m.children(cross)[..] else {
             panic!("a cross has two lines");
         };
-        let want = wanted_windows(&m);
+        let want = wanted_windows(&m, None);
+        assert!(
+            wanted_windows(&m, Some(cross)).is_empty(),
+            "the ROI an embedded view shows takes no window, nor do its lines"
+        );
         assert_eq!(
             want.into_iter().collect::<Vec<_>>(),
             vec![(h, WindowKind::Curve), (v, WindowKind::Curve)]
@@ -2281,11 +2298,11 @@ mod tests {
             ManagedGeometry::Position(29.0),
         );
         m.set_profile_type(id, StackProfileDimension::TwoD);
-        assert_eq!(wanted_windows(&m).get(&id), Some(&WindowKind::Image));
+        assert_eq!(wanted_windows(&m, None).get(&id), Some(&WindowKind::Image));
         m.set_profile_type(id, StackProfileDimension::OneD);
-        assert_eq!(wanted_windows(&m).get(&id), Some(&WindowKind::Curve));
+        assert_eq!(wanted_windows(&m, None).get(&id), Some(&WindowKind::Curve));
         m.set_item(None);
-        assert!(wanted_windows(&m).is_empty());
+        assert!(wanted_windows(&m, None).is_empty());
     }
 
     #[test]

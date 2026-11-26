@@ -10481,7 +10481,7 @@ impl ProfileHost {
         self.manager.clear_profile();
         self.roi = None;
         self.drag_start = None;
-        self.windows.sync(&self.manager, &self.render_state);
+        self.windows.sync(&self.manager, &self.render_state, None);
     }
 
     /// Whether any profile ROI exists.
@@ -10534,14 +10534,12 @@ impl ProfileHost {
                         | ManagedKind::Roi(ProfileRoiKind::ImageHLine | ProfileRoiKind::ImageVLine)
                 )
         });
-        if let Some((root, _)) = embedded_root {
-            // The side plots show this one; leave it no window.
-            let mut windowed = self.manager.clone();
-            windowed.remove_roi(root);
-            self.windows.sync(&windowed, &self.render_state);
-        } else {
-            self.windows.sync(&self.manager, &self.render_state);
-        }
+        // The side plots show the embedded root; leave it no window.
+        self.windows.sync(
+            &self.manager,
+            &self.render_state,
+            embedded_root.map(|(root, _)| root),
+        );
         self.windows.show(ctx);
     }
 }
