@@ -463,14 +463,69 @@ fn plane_name(normal: &Vec3) -> &'static str {
         .map_or("-", |(name, _)| name)
 }
 
+/// Python's `format(v, "g")` / `format(v, "+g")`: six significant digits,
+/// trailing zeros dropped, exponent form below 1e-4 or from 1e6 on.
+fn fmt_g(v: f32, plus: bool) -> String {
+    let v = f64::from(v);
+    let sign = if plus && !v.is_sign_negative() {
+        "+"
+    } else {
+        ""
+    };
+    if v == 0.0 {
+        return format!("{sign}{}", if v.is_sign_negative() { "-0" } else { "0" });
+    }
+    let exp = format!("{:.5e}", v.abs());
+    let (mantissa, e) = exp.split_once('e').expect("exponent form");
+    let e: i32 = e.parse().expect("exponent");
+    let body = if (-4..6).contains(&e) {
+        let digits = (5 - e).max(0) as usize;
+        let fixed = format!("{:.digits$}", v.abs());
+        if fixed.contains('.') {
+            fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            fixed
+        }
+    } else {
+        let m = if mantissa.contains('.') {
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            mantissa
+        };
+        format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
+    };
+    let neg = if v < 0.0 { "-" } else { "" };
+    format!("{sign}{neg}{body}")
+}
+
 /// silx `PlaneEquationRow.data`: `{a:g}x {b:+g}y {c:+g}z {d:+g} = 0`.
 fn equation_text(p: &[f32; 4]) -> String {
-    format!("{}x {:+}y {:+}z {:+} = 0", p[0], p[1], p[2], p[3])
+    format!(
+        "{}x {}y {}z {} = 0",
+        fmt_g(p[0], false),
+        fmt_g(p[1], true),
+        fmt_g(p[2], true),
+        fmt_g(p[3], true)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reference strings are Python's `f"{v:g}"` / `f"{v:+g}"` of float32 values.
+    #[test]
+    fn plane_equation_uses_python_g_formatting() {
+        assert_eq!(equation_text(&[0.0, 0.0, 1.0, -0.5]), "0x +0y +1z -0.5 = 0");
+        assert_eq!(
+            equation_text(&[1.0 / 3.0, -2.0 / 3.0, 1e-7, 123456.0]),
+            "0.333333x -0.666667y +1e-07z +123456 = 0"
+        );
+        assert_eq!(
+            equation_text(&[1234567.0, 0.0001, 0.00001, -1e10]),
+            "1.23457e+06x +0.0001y +1e-05z -1e+10 = 0"
+        );
+    }
 
     #[test]
     fn group_properties_buttons_apply_the_chosen_values_to_the_group() {
