@@ -215,3 +215,24 @@ fn removing_an_item_emits_about_to_be_removed_before_removed() {
         [("about", a), ("removed", a), ("about", b), ("removed", b)]
     );
 }
+
+#[test]
+fn pan_with_arrow_keys_setter_emits_only_on_change_and_the_action_uses_it() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.drain_events();
+    assert!(plot.pan_with_arrow_keys(), "silx default is on");
+    plot.set_pan_with_arrow_keys(true);
+    plot.set_pan_with_arrow_keys(false);
+    plot.set_pan_with_arrow_keys(false);
+    rsplot::widget::actions::control::toggle_pan_with_arrow_keys(&mut plot);
+    assert!(plot.pan_with_arrow_keys());
+    assert_eq!(
+        plot.drain_events(),
+        vec![
+            PlotEvent::PanWithArrowKeysChanged { enabled: false },
+            PlotEvent::PanWithArrowKeysChanged { enabled: true },
+        ]
+    );
+}

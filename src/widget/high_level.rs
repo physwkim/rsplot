@@ -507,6 +507,9 @@ pub enum PlotEvent {
     /// The keep-data-aspect-ratio flag changed, after the refit (silx
     /// `sigSetKeepDataAspectRatio`).
     KeepDataAspectRatioChanged { enabled: bool },
+    /// Arrow-key panning was switched on or off (silx `sigSetPanWithArrowKeys`,
+    /// emitted only when the flag changes).
+    PanWithArrowKeysChanged { enabled: bool },
     /// A draggable marker was moved, either by an on-screen drag or by
     /// [`PlotWidget::set_marker_position`] (silx `markerMoving` /
     /// `markerMoved`). `handle` identifies the moved marker; read its new
@@ -3925,6 +3928,23 @@ impl PlotWidget {
     /// The cursor shown over the plot (silx `getGraphCursorShape`).
     pub fn graph_cursor_shape(&self) -> Option<crate::CursorShape> {
         self.graph_cursor_shape
+    }
+
+    /// Whether the arrow keys pan the plot when it is focused (silx
+    /// `isPanWithArrowKeys`).
+    pub fn pan_with_arrow_keys(&self) -> bool {
+        self.backend.plot().pan_with_arrow_keys()
+    }
+
+    /// Enable or disable arrow-key panning (silx `setPanWithArrowKeys`);
+    /// emits [`PlotEvent::PanWithArrowKeysChanged`] when the flag changes.
+    pub fn set_pan_with_arrow_keys(&mut self, pan: bool) {
+        let changed = self.pan_with_arrow_keys() != pan;
+        self.backend.plot_mut().set_pan_with_arrow_keys(pan);
+        if changed {
+            self.events
+                .push(PlotEvent::PanWithArrowKeysChanged { enabled: pan });
+        }
     }
 
     /// Primary pointer interaction mode used by [`Self::show`].
