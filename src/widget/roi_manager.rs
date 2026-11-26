@@ -600,8 +600,10 @@ fn title_case(s: &str) -> String {
 fn roi_kind(roi: &Roi) -> &'static str {
     match roi {
         Roi::Rect { .. } => "rectangle",
-        Roi::HRange { .. } => "hrange",
-        Roi::VRange { .. } => "vrange",
+        // silx `HorizontalRangeROI` ("hrange") spans X: our `VRange`. The Y
+        // range has no silx class.
+        Roi::VRange { .. } => "hrange",
+        Roi::HRange { .. } => "vrange",
         Roi::HLine { .. } => "hline",
         Roi::VLine { .. } => "vline",
         Roi::Point { .. } => "point",
@@ -834,5 +836,12 @@ mod tests {
             }),
             "Begin=(0, 1.5), End=(2, 3), Width=1E-05"
         );
+    }
+
+    #[test]
+    fn kind_label_is_the_silx_short_name() {
+        // silx `HorizontalRangeROI.SHORT_NAME` is "hrange" and spans X: our
+        // VRange.
+        assert_eq!(roi_kind(&Roi::VRange { x: (0.0, 1.0) }), "hrange");
     }
 }
