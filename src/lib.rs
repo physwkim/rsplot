@@ -220,7 +220,8 @@ pub use crate::widget::stats_widget::{
 pub use crate::widget::sync::SyncAxes;
 pub use crate::widget::tool_buttons::{
     AspectToolButton, AxisOriginToolButton, AxisScaleToolButton, ProfileToolButton,
-    RulerToolButton, SymbolToolButton, SymbolToolChange,
+    RulerToolButton, ScatterToolChange, ScatterVisualizationToolButton, SymbolToolButton,
+    SymbolToolChange,
 };
 pub use crate::widget::volume_raycaster::VolumeRaycaster;
 

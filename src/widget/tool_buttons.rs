@@ -12,6 +12,8 @@
 //!   `AspectToolButton` (`PlotToolButtons.py:57-125`).
 //! - [`AxisOriginToolButton`] — invert an axis, silx `X/YAxisOriginToolButton`
 //!   (`PlotToolButtons.py:127-225`).
+//! - [`ScatterVisualizationToolButton`] — scatter mode, binned statistic, symbol
+//!   and size, silx `ScatterVisualizationToolButton` (`PlotToolButtons.py:636-759`).
 //! - [`AxisScaleToolButton`] — pick an axis' scale, silx
 //!   `XAxisScaleToolButton`/`YAxisScaleToolButton` (`PlotToolButtons.py:227-380`).
 //!
@@ -21,7 +23,9 @@
 //! unverified; the state core is unit-tested.
 
 use crate::core::items::{DEFAULT_PLOT_SYMBOL_SIZE, Symbol};
+use crate::core::scatter_viz::BinnedStatisticFunction;
 use crate::core::transform::Scale;
+use crate::widget::high_level::ScatterVisualization;
 use crate::widget::icons;
 
 /// silx `ProfileToolButton`: a dropdown toolbar button switching the profile
@@ -409,6 +413,156 @@ impl AxisOriginToolButton {
     }
 }
 
+/// A change emitted by [`ScatterVisualizationToolButton::ui`]. The host applies
+/// it to every scatter item (silx `_visualizationChanged`, `_binningChanged`,
+/// `_markerChanged`, `_sizeChanged`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScatterToolChange {
+    /// Set the visualization mode; for `BinnedStatistic` the reduction comes
+    /// with it (silx sets `BINNED_STATISTIC_FUNCTION` first, then the mode).
+    Visualization(ScatterVisualization, Option<BinnedStatisticFunction>),
+    /// Binned-statistic grid is `n × n` and the mode becomes `BinnedStatistic`
+    /// (silx `_binningChanged`).
+    Bins(usize),
+    /// New marker symbol.
+    Symbol(Symbol),
+    /// New marker size.
+    Size(f32),
+}
+
+/// silx `ScatterVisualizationToolButton` (`PlotToolButtons.py:636-759`): one
+/// dropdown for the scatter visualization mode, the binned-statistic reduction
+/// and bin count, and the marker symbol and size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScatterVisualizationToolButton {
+    bins: usize,
+    size: f32,
+}
+
+impl Default for ScatterVisualizationToolButton {
+    fn default() -> Self {
+        Self {
+            bins: Self::DEFAULT_BINS,
+            size: SymbolToolButton::DEFAULT_SIZE,
+        }
+    }
+}
+
+impl ScatterVisualizationToolButton {
+    /// Range of the "N Bins" slider (silx `slider.setRange(10, 1000)`).
+    pub const BINS_RANGE: std::ops::RangeInclusive<usize> = 10..=1000;
+    /// Initial "N Bins" slider value (silx `slider.setValue(100)`).
+    pub const DEFAULT_BINS: usize = 100;
+    /// silx `setToolTip`.
+    pub const TOOLTIP: &'static str = "Set scatter visualization mode, symbol marker and size";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Modes listed directly in the menu: every visualization except
+    /// `BinnedStatistic`, which has its own submenu.
+    pub fn menu_modes() -> impl Iterator<Item = ScatterVisualization> {
+        ScatterVisualization::ALL
+            .into_iter()
+            .filter(|m| *m != ScatterVisualization::BinnedStatistic)
+    }
+
+    /// silx `mode.value.capitalize()` — the Python enum value with only its
+    /// first letter upper-cased, so `regular_grid` reads `"Regular_grid"`.
+    pub fn mode_label(mode: ScatterVisualization) -> &'static str {
+        match mode {
+            ScatterVisualization::Points => "Points",
+            ScatterVisualization::Solid => "Solid",
+            ScatterVisualization::RegularGrid => "Regular_grid",
+            ScatterVisualization::IrregularGrid => "Irregular_grid",
+            ScatterVisualization::BinnedStatistic => "Binned_statistic",
+        }
+    }
+
+    /// The reductions of the "Binned Statistic" submenu with silx's labels
+    /// (`("mean", "count", "sum")` capitalized).
+    pub const REDUCTIONS: [(BinnedStatisticFunction, &'static str); 3] = [
+        (BinnedStatisticFunction::Mean, "Mean"),
+        (BinnedStatisticFunction::Count, "Count"),
+        (BinnedStatisticFunction::Sum, "Sum"),
+    ];
+
+    /// Current "N Bins" slider value.
+    pub fn bins(&self) -> usize {
+        self.bins
+    }
+
+    /// Set the bin count, clamped to [`Self::BINS_RANGE`].
+    pub fn set_bins(&mut self, bins: usize) {
+        self.bins = bins.clamp(*Self::BINS_RANGE.start(), *Self::BINS_RANGE.end());
+    }
+
+    /// Render the `InstantPopup` button; returns the change made this frame.
+    /// GPU/UI — only the painted icons are tested.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ScatterToolChange> {
+        let face = icons::icon_button(ui, "eye", false, true, Self::TOOLTIP);
+        let mut change = None;
+        egui::Popup::menu(&face).show(|ui| change = self.menu_ui(ui));
+        change
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<ScatterToolChange> {
+        let mut change = None;
+        for mode in Self::menu_modes() {
+            if ui.button(Self::mode_label(mode)).clicked() {
+                change = Some(ScatterToolChange::Visualization(mode, None));
+                ui.close();
+            }
+        }
+        ui.menu_button("Binned Statistic", |ui| {
+            for (func, label) in Self::REDUCTIONS {
+                if ui.button(label).clicked() {
+                    change = Some(ScatterToolChange::Visualization(
+                        ScatterVisualization::BinnedStatistic,
+                        Some(func),
+                    ));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.menu_button("N Bins", |ui| {
+                let mut bins = self.bins;
+                if ui
+                    .add(egui::Slider::new(&mut bins, Self::BINS_RANGE))
+                    .drag_stopped()
+                {
+                    self.set_bins(bins);
+                    change = Some(ScatterToolChange::Bins(self.bins));
+                }
+            });
+        });
+        ui.separator();
+        ui.menu_button("Symbol", |ui| {
+            for symbol in Symbol::ALL {
+                if ui.button(symbol.name()).clicked() {
+                    change = Some(ScatterToolChange::Symbol(symbol));
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Symbol Size", |ui| {
+            let mut size = self.size;
+            if ui
+                .add(egui::Slider::new(
+                    &mut size,
+                    SymbolToolButton::MIN_SIZE..=SymbolToolButton::MAX_SIZE,
+                ))
+                .changed()
+            {
+                self.size = size.clamp(SymbolToolButton::MIN_SIZE, SymbolToolButton::MAX_SIZE);
+                change = Some(ScatterToolChange::Size(self.size));
+            }
+        });
+        change
+    }
+}
+
 /// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`
 /// (`PlotToolButtons.py:227-380`): a dropdown toolbar button choosing one
 /// axis' scale. The selected scale is mirrored onto the button (silx swaps
@@ -724,6 +878,55 @@ mod tests {
                 b.menu_ui(ui);
             }),
             2
+        );
+    }
+
+    #[test]
+    fn scatter_visualization_menu_matches_silx() {
+        use ScatterVisualization as V;
+        let modes: Vec<_> = ScatterVisualizationToolButton::menu_modes().collect();
+        assert_eq!(
+            modes,
+            [V::Points, V::Solid, V::RegularGrid, V::IrregularGrid],
+            "every mode but BinnedStatistic"
+        );
+        let labels: Vec<_> = modes
+            .iter()
+            .map(|m| ScatterVisualizationToolButton::mode_label(*m))
+            .collect();
+        assert_eq!(
+            labels,
+            ["Points", "Solid", "Regular_grid", "Irregular_grid"],
+            "silx str.capitalize() keeps the underscore"
+        );
+        let reductions: Vec<_> = ScatterVisualizationToolButton::REDUCTIONS
+            .iter()
+            .map(|(_, l)| *l)
+            .collect();
+        assert_eq!(reductions, ["Mean", "Count", "Sum"]);
+    }
+
+    #[test]
+    fn scatter_visualization_bins_follow_silx_slider() {
+        let mut b = ScatterVisualizationToolButton::new();
+        assert_eq!(b.bins(), 100);
+        b.set_bins(1);
+        assert_eq!(b.bins(), 10);
+        b.set_bins(5000);
+        assert_eq!(b.bins(), 1000);
+        b.set_bins(250);
+        assert_eq!(b.bins(), 250);
+    }
+
+    #[test]
+    fn scatter_visualization_button_face_paints_the_eye_icon() {
+        assert!(icons::svg_source("eye").is_some());
+        let mut b = ScatterVisualizationToolButton::new();
+        assert_eq!(
+            icons::textured_meshes(|ui| {
+                b.ui(ui);
+            }),
+            1
         );
     }
 
