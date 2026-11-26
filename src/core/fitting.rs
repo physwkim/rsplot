@@ -2333,6 +2333,35 @@ impl PeakModel {
         self.poly_degree().is_none()
     }
 
+    /// The per-parameter constraints silx's estimators return for this model
+    /// under `flags` (fittheories.py:420-452 and the per-theory conversions):
+    /// height/area `Positive`, centre `Quoted` to the data's x range, every
+    /// FWHM `Positive`, eta `Quoted(0, 1)`; the background, tails and
+    /// polynomial coefficients stay `Free`. `NoConstraintsFlag` frees all but
+    /// eta, which silx quotes regardless.
+    pub fn estimate_constraints(self, flags: &FitConstraintFlags, x: &[f64]) -> Vec<Constraint> {
+        let xmin = x.iter().copied().fold(f64::INFINITY, f64::min);
+        let xmax = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let on = !flags.no_constraints;
+        self.param_names()
+            .iter()
+            .map(|name| match name.as_str() {
+                "Height" | "Area" if on && flags.positive_height_area => Constraint::Positive,
+                "Center" if on && flags.quoted_position && xmin <= xmax => Constraint::Quoted {
+                    min: xmin,
+                    max: xmax,
+                },
+                "FWHM" | "FWHM1" | "FWHM2" | "BeamFWHM" if on && flags.positive_fwhm => {
+                    Constraint::Positive
+                }
+                "Eta" | "Eta1" | "Eta2" if flags.quoted_eta => {
+                    Constraint::Quoted { min: 0.0, max: 1.0 }
+                }
+                _ => Constraint::Free,
+            })
+            .collect()
+    }
+
     /// Display name for this model.
     pub fn name(self) -> &'static str {
         match self {
@@ -2740,6 +2769,9 @@ pub struct FitConstraintFlags {
     pub quoted_position: bool,
     /// `ForcePeakPresence`: seed the global maximum when the search finds none.
     pub force_peak_presence: bool,
+    /// `QuotedEtaFlag`: pseudo-Voigt eta kept within `[0, 1]` (applies even
+    /// with `no_constraints`, fittheories.py:620).
+    pub quoted_eta: bool,
     /// Strip background subtracted before seeding (`StripBackgroundFlag`,
     /// `SmoothingFlag`, `StripWidth`, ...).
     pub strip: crate::core::background::EstimationStrip,
@@ -2756,6 +2788,7 @@ impl Default for FitConstraintFlags {
             same_fwhm: false,
             quoted_position: false,
             force_peak_presence: true,
+            quoted_eta: false,
             strip: Default::default(),
             yscaling: Default::default(),
         }
@@ -5503,6 +5536,71 @@ mod tests {
                 0.39252878108017414,
                 bg(&slit),
             ],
+        );
+    }
+
+    #[test]
+    fn peak_model_constraints_match_silx_estimate_cons() {
+        // silx estimate_* constraint arrays (ref17.py): code 1 Positive,
+        // 2 Quoted, 0 Free; eta is quoted even under NoConstraintsFlag.
+        use Constraint::{Free, Positive, Quoted};
+        let xs = [0.0, 10.0];
+        let q = |min, max| Quoted { min, max };
+        let dflt = FitConstraintFlags::default();
+        assert_eq!(
+            PeakModel::PseudoVoigt.estimate_constraints(&dflt, &xs),
+            [Positive, Free, Positive, Free, Free]
+        );
+        let eta_pos = FitConstraintFlags {
+            quoted_eta: true,
+            quoted_position: true,
+            ..dflt
+        };
+        assert_eq!(
+            PeakModel::PseudoVoigt.estimate_constraints(&eta_pos, &xs),
+            [Positive, q(0.0, 10.0), Positive, q(0.0, 1.0), Free]
+        );
+        let none = FitConstraintFlags {
+            quoted_eta: true,
+            no_constraints: true,
+            ..dflt
+        };
+        assert_eq!(
+            PeakModel::PseudoVoigt.estimate_constraints(&none, &xs),
+            [Free, Free, Free, q(0.0, 1.0), Free]
+        );
+        let no_height = FitConstraintFlags {
+            quoted_eta: true,
+            positive_height_area: false,
+            ..dflt
+        };
+        assert_eq!(
+            PeakModel::SplitPseudoVoigt2.estimate_constraints(&no_height, &xs),
+            [
+                Free,
+                Free,
+                Positive,
+                Positive,
+                q(0.0, 1.0),
+                q(0.0, 1.0),
+                Free
+            ]
+        );
+        let no_fwhm = FitConstraintFlags {
+            positive_fwhm: false,
+            ..dflt
+        };
+        assert_eq!(
+            PeakModel::SplitGaussian.estimate_constraints(&no_fwhm, &xs),
+            [Positive, Free, Free, Free, Free]
+        );
+        assert_eq!(
+            PeakModel::StepUp.estimate_constraints(&eta_pos, &xs),
+            [Positive, q(0.0, 10.0), Positive, Free]
+        );
+        assert_eq!(
+            PeakModel::Slit.estimate_constraints(&eta_pos, &xs),
+            [Positive, q(0.0, 10.0), Positive, Positive, Free]
         );
     }
 
