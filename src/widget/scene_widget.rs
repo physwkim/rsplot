@@ -356,6 +356,11 @@ impl SceneWidget {
         widget
     }
 
+    /// The render state the scene resources live in.
+    pub(crate) fn render_state(&self) -> &RenderState {
+        &self.render_state
+    }
+
     /// Set the scene background colour (used to clear the offscreen target).
     /// Port of silx `Plot3DWidget.setBackgroundColor`.
     pub fn set_background(&mut self, color: Color32) {

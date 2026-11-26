@@ -21,12 +21,72 @@ use crate::render::scene3d_items::{
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
+use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
 
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
 /// `SceneModel`'s scene group). Clicking a label makes the node current.
 pub fn scene_param_tree(ui: &mut Ui, tree: &mut SceneTree) {
     let root = tree.root();
     node_ui(ui, tree, root);
+}
+
+/// silx `SceneModel` `Settings`: the scene widget's style rows.
+pub fn scene_settings(ui: &mut Ui, widget: &mut SceneWidget) {
+    let rs = widget.render_state().clone();
+    let colour_row = |ui: &mut Ui, name: &str, mut c: Color32| -> Option<Color32> {
+        ui.horizontal(|ui| {
+            ui.label(name);
+            ui.color_edit_button_srgba(&mut c).changed()
+        })
+        .inner
+        .then_some(c)
+    };
+    if let Some(c) = colour_row(ui, "Background", widget.background()) {
+        widget.set_background(c);
+    }
+    if let Some(c) = colour_row(ui, "Foreground", widget.foreground_color()) {
+        widget.set_foreground_color(&rs, c);
+    }
+    if let Some(c) = colour_row(ui, "Text", widget.text_color()) {
+        widget.set_text_color(&rs, c);
+    }
+    if let Some(c) = colour_row(ui, "Highlight", widget.tree().highlight_color()) {
+        widget.tree_mut().set_highlight_color(c);
+    }
+    let mut indicator = widget.is_orientation_indicator_visible();
+    if ui.checkbox(&mut indicator, "Axes Indicator").changed() {
+        widget.set_orientation_indicator_visible(indicator);
+    }
+    let mut light = widget.light_mode() == LightMode::Directional;
+    if ui.checkbox(&mut light, "Light").changed() {
+        widget.set_light_mode(if light {
+            LightMode::Directional
+        } else {
+            LightMode::None
+        });
+    }
+    // silx `ProxyRow(editorHint=(-90, 90))`: integer sliders.
+    let (azimuth, altitude) = widget.light_angles();
+    let (mut az, mut alt) = (azimuth.round() as i32, altitude.round() as i32);
+    let az_changed = ui
+        .horizontal(|ui| {
+            ui.label("Azimuth");
+            ui.add(egui::Slider::new(&mut az, -90..=90)).changed()
+        })
+        .inner;
+    let alt_changed = ui
+        .horizontal(|ui| {
+            ui.label("Altitude");
+            ui.add(egui::Slider::new(&mut alt, -90..=90)).changed()
+        })
+        .inner;
+    if az_changed || alt_changed {
+        widget.set_light_angles(az as f32, alt as f32);
+    }
+    let mut fog = widget.fog_mode() == FogMode::Linear;
+    if ui.checkbox(&mut fog, "Fog").changed() {
+        widget.set_fog_mode(if fog { FogMode::Linear } else { FogMode::None });
+    }
 }
 
 /// What the group properties panel will apply on its next "Set" click.
@@ -651,6 +711,32 @@ fn equation_text(p: &[f32; 4]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// silx `SceneModel` `Settings`: Axes Indicator, Light and Fog are
+    /// checkable rows on the scene widget.
+    #[test]
+    fn settings_rows_toggle_the_scene_widget_styles() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut widget = SceneWidget::new(&rs, 98);
+        let mut harness = Harness::new_ui(|ui| scene_settings(ui, &mut widget));
+        harness.step();
+        harness.get_by_label("Fog").click();
+        harness.run();
+        harness.get_by_label("Light").click();
+        harness.run();
+        harness.get_by_label("Axes Indicator").click();
+        harness.run();
+        drop(harness);
+        assert_eq!(widget.fog_mode(), FogMode::Linear);
+        assert_eq!(widget.light_mode(), LightMode::None);
+        assert!(!widget.is_orientation_indicator_visible());
+    }
 
     /// Reference strings are Python's `f"{v:g}"` / `f"{v:+g}"` of float32 values.
     #[test]
