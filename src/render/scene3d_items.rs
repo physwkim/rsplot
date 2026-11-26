@@ -4832,6 +4832,42 @@ mod tests {
     }
 
     #[test]
+    fn cut_plane_stroke_lies_on_the_transformed_outer_box_like_silx() {
+        // silx ScalarFieldView on a (4, 5, 6) volume, scale (2, 3, 0.5),
+        // translation (1, -1, 2), plane normal x: `_planeStroke.contourVertices`
+        // are the corners of the plane ∩ outer data box in scene coordinates
+        // (x = 5, y ∈ [-1, 14], z ∈ [2, 4]); the data plane's own stroke is off.
+        let (d, h, w) = (4, 5, 6);
+        let data = vec![0.0_f32; d * h * w];
+        let mut sf = ScalarField3D::new().with_data(&data, d, h, w);
+        sf.transform_mut().set_scale(2.0, 3.0, 0.5);
+        sf.transform_mut().set_translation(1.0, -1.0, 2.0);
+        {
+            let cp = sf.cut_plane_mut();
+            cp.set_normal(Vec3::new(1.0, 0.0, 0.0));
+            cp.set_point(Vec3::new(2.0, 1.0, 1.0));
+            cp.set_visible(true);
+        }
+        let mut g = Scene3dGeometry::new();
+        sf.append_to(&mut g);
+        let key = |p: [f32; 3]| p.map(|v| (v * 1000.0).round() as i32);
+        let mut got: Vec<[i32; 3]> = g.lines.iter().map(|v| key(v.pos)).collect();
+        got.sort_unstable();
+        got.dedup();
+        let mut want: Vec<[i32; 3]> = [
+            [5.0, -1.0, 2.0],
+            [5.0, 14.0, 2.0],
+            [5.0, 14.0, 4.0],
+            [5.0, -1.0, 4.0],
+        ]
+        .map(key)
+        .to_vec();
+        want.sort_unstable();
+        assert_eq!(got, want);
+        assert_eq!(g.lines.len(), 8, "one closed loop, no second stroke");
+    }
+
+    #[test]
     fn visible_cut_plane_emits_white_contour_stroke() {
         // silx PlaneInGroup: the visible plane draws its plane/box intersection
         // as a closed white line loop (primitives.py:1082-1126).
