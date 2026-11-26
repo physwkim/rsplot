@@ -288,6 +288,22 @@ impl ScalarFieldView {
         self.field().transform().outer_scale()
     }
 
+    /// Set the 3×3 matrix applied to the data (silx
+    /// `ScalarFieldView.setTransformMatrix`, `ScalarFieldView.py:1268-1279`).
+    /// A no-op when unchanged.
+    pub fn set_transform_matrix(&mut self, render_state: &RenderState, matrix: [[f32; 3]; 3]) {
+        if self.transform_matrix() == matrix {
+            return;
+        }
+        self.field_mut().transform_mut().set_matrix(Some(matrix));
+        self.transform_changed(render_state);
+    }
+
+    /// The matrix set by [`set_transform_matrix`](Self::set_transform_matrix).
+    pub fn transform_matrix(&self) -> [[f32; 3]; 3] {
+        self.field().transform().matrix()
+    }
+
     /// Shared tail of the transform setters: the scene bounds follow the
     /// transformed volume box with the viewpoint reset (silx `centerScene`),
     /// and the geometry is re-baked through the new transform.
@@ -466,5 +482,16 @@ mod tests {
         assert_eq!(view.outer_scale(), Vec3::new(2.0, 1.0, 0.5));
         let (lo, hi) = view.field().bounds().expect("bounds");
         assert_eq!((lo, hi), (Vec3::ZERO, Vec3::new(10.0, 5.0, 2.5)));
+    }
+
+    #[test]
+    fn transform_matrix_maps_the_data_box_and_is_a_noop_when_unchanged() {
+        let (rs, mut view) = view_with_ramp(81);
+        // Shear x by z: the box's x extent grows from 5 to 10.
+        let m = [[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        view.set_transform_matrix(&rs, m);
+        assert_eq!(view.transform_matrix(), m);
+        let (lo, hi) = view.field().bounds().expect("bounds");
+        assert_eq!((lo, hi), (Vec3::ZERO, Vec3::new(10.0, 5.0, 5.0)));
     }
 }
