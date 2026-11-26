@@ -699,7 +699,9 @@ impl Scene3dGeometry {
                     color: mix4(a.0.color, b.0.color, t),
                     normal,
                 },
-                NO_DATA_INDEX,
+                // The data point silx's `_pickSolid` would name for this spot of
+                // the original triangle: the nearer endpoint of the cut edge.
+                if t < 0.5 { a.1 } else { b.1 },
             )
         };
         let mut meshes = Vec::with_capacity(self.meshes.len());
@@ -2950,6 +2952,35 @@ impl egui_wgpu::CallbackTrait for Scene3dCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipping_a_mesh_gives_cut_vertices_the_nearer_data_index() {
+        let mut g = Scene3dGeometry::new();
+        let white = [1.0; 4];
+        let up = [0.0, 0.0, 1.0];
+        // Vertices 7, 8, 9 at x = 0, 4, 0; the plane x = 1 keeps x >= 1.
+        g.add_mesh_triangle_rgba_indexed(
+            [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
+            [white; 3],
+            [up; 3],
+            [7, 8, 9],
+        );
+        g.clip_to_half_space(Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let n = g.pick_triangles().len() * 3;
+        let by_x = |x: f32| {
+            let v = g
+                .meshes
+                .iter()
+                .position(|v| (v.pos[0] - x).abs() < 1e-3 && v.pos[1].abs() < 1e-3)
+                .expect("vertex");
+            g.mesh_data_index[v]
+        };
+        assert_eq!(n, g.mesh_data_index.len());
+        // (1, 0) is a quarter along the edge from vertex 7 to 8.
+        assert_eq!(by_x(1.0), 7);
+        // (4, 0) is the kept data vertex.
+        assert_eq!(by_x(4.0), 8);
+    }
 
     use crate::core::scene3d::mat4::{mat4_rotate, mat4_scale, mat4_translate};
 
