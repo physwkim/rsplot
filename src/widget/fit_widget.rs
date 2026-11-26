@@ -896,6 +896,18 @@ impl FitWidget {
         self.set_data_with_sigma(x, y, None);
     }
 
+    /// The X data being fitted, `None` before any data is set (silx
+    /// `FitAction.getXData`).
+    pub fn x_data(&self) -> Option<&[f64]> {
+        (!self.x_data.is_empty()).then_some(self.x_data.as_slice())
+    }
+
+    /// The Y data being fitted, `None` before any data is set (silx
+    /// `FitAction.getYData`).
+    pub fn y_data(&self) -> Option<&[f64]> {
+        (!self.y_data.is_empty()).then_some(self.y_data.as_slice())
+    }
+
     /// Set the data to fit with per-sample uncertainties `sigma` (silx
     /// `setData(sigmay=...)`), which weight the fit.
     pub fn set_data_with_sigma(&mut self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) {
@@ -1055,7 +1067,7 @@ impl FitWidget {
                             ),
                             // Constraints only → estimate then constrained fit.
                             (None, false) => peak_model
-                                .estimate_with(&xs, &ys, &self.estimator_flags())
+                                .estimate(&xs, &ys, &self.estimator_flags())
                                 .and_then(|p0| {
                                     fit_peak_from(
                                         peak_model,

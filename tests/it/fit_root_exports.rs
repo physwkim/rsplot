@@ -22,7 +22,7 @@ fn hypermet_estimation_is_exported_at_the_root() {
         .map(|x| 100.0 * (-((x - 20.0) / 3.0).powi(2)).exp())
         .collect();
     let flags = FitConstraintFlags::default();
-    let (height, position, _, _) = estimate_height_position_fwhm_with(&x, &y, &flags).unwrap();
+    let (height, position, _) = estimate_height_position_fwhm_with(&x, &y, &flags).unwrap();
     assert!(height > 50.0 && (position - 20.0).abs() < 1.0);
     assert!(estimate_hypermet(&x, &y, &flags).is_some());
     let cfg = HypermetConfig::default();

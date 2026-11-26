@@ -17,6 +17,130 @@ use crate::render::save::SaveFormat;
 /// default). See [`format_csv_float`].
 const CSV_FLOAT_PRECISION: usize = 18;
 
+/// The kind of data a save filter writes (silx `SaveAction` `dataKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterKind {
+    All,
+    Curve,
+    Curves,
+    Image,
+    Scatter,
+}
+
+impl FilterKind {
+    const COUNT: usize = 5;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Saves the plot to `path` for the chosen name filter; `true` on success
+/// (silx `func(plot, filename, nameFilter)`).
+pub type SaveFunc = std::rc::Rc<dyn Fn(&Path, &str) -> bool>;
+
+/// The name filters of the save dialog, per kind of data and in dialog order
+/// (silx `SaveAction._filters`, `setFileFilter`, `getFileFilters`).
+#[derive(Clone, Default)]
+pub struct FileFilters {
+    filters: [Vec<(String, SaveFunc)>; FilterKind::COUNT],
+    append: Vec<String>,
+}
+
+impl FileFilters {
+    /// Add or replace `name_filter` for `kind` (silx `setFileFilter`). A
+    /// replaced filter keeps its place unless `index` moves it; a negative
+    /// `index` counts from the end and one past the end leaves it where it is.
+    /// `append_to_file` marks filters that add to an existing file, which the
+    /// dialog must not ask to overwrite.
+    pub fn set_file_filter(
+        &mut self,
+        kind: FilterKind,
+        name_filter: &str,
+        func: SaveFunc,
+        index: Option<i64>,
+        append_to_file: bool,
+    ) {
+        if append_to_file {
+            self.append.push(name_filter.to_owned());
+        }
+        let list = &mut self.filters[kind.index()];
+        match list.iter_mut().find(|(n, _)| n == name_filter) {
+            Some(entry) => entry.1 = func,
+            None => list.push((name_filter.to_owned(), func)),
+        }
+        let Some(index) = index else {
+            return;
+        };
+        let len = list.len() as i64;
+        let index = if index < 0 {
+            (len + index).max(0)
+        } else {
+            index
+        };
+        if index >= len {
+            return;
+        }
+        let at = list.iter().position(|(n, _)| n == name_filter).unwrap();
+        let entry = list.remove(at);
+        list.insert(index as usize, entry);
+    }
+
+    /// The name filters of `kind` with their functions, in order (silx
+    /// `getFileFilters`).
+    pub fn file_filters(&self, kind: FilterKind) -> &[(String, SaveFunc)] {
+        &self.filters[kind.index()]
+    }
+
+    /// The filters a dialog offers for `kinds`, in silx's order (one list per
+    /// kind, later kinds replacing a same-named earlier filter in place), each
+    /// with the extensions its `(*.ext ...)` suffix names, for `rfd`'s
+    /// `add_filter`.
+    pub fn dialog_filters(&self, kinds: &[FilterKind]) -> Vec<(String, Vec<String>)> {
+        let mut names: Vec<&str> = Vec::new();
+        for kind in kinds {
+            for (name, _) in self.file_filters(*kind) {
+                if !names.contains(&name.as_str()) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+            .into_iter()
+            .map(|n| (n.to_owned(), filter_extensions(n)))
+            .collect()
+    }
+
+    /// Save to `path` with the function registered for `name_filter` under
+    /// `kinds` (the last kind listing it wins, as in silx's merged dict);
+    /// `None` when no such filter is registered.
+    pub fn save(&self, kinds: &[FilterKind], name_filter: &str, path: &Path) -> Option<bool> {
+        kinds
+            .iter()
+            .rev()
+            .flat_map(|k| self.file_filters(*k))
+            .find(|(n, _)| n == name_filter)
+            .map(|(_, f)| f(path, name_filter))
+    }
+
+    /// Whether saving with `name_filter` appends to the chosen file.
+    pub fn appends_to_file(&self, name_filter: &str) -> bool {
+        self.append.iter().any(|n| n == name_filter)
+    }
+}
+
+/// The extensions of a Qt name filter such as `"Curve data (*.csv *.txt)"`.
+fn filter_extensions(name_filter: &str) -> Vec<String> {
+    let inner = name_filter
+        .rfind('(')
+        .map_or("", |i| name_filter[i + 1..].trim_end_matches(')'));
+    inner
+        .split_whitespace()
+        .filter_map(|w| w.strip_prefix("*."))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// What a chosen save path resolves to, mirroring silx `SaveAction` splitting
 /// its name-filters into figure snapshots and curve-data exports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1281,6 +1405,75 @@ mod tests {
         assert_eq!(format_g7(-2.5), "-2.5");
         assert_eq!(format_g7(f64::NAN), "nan");
         assert_eq!(format_g7(f64::INFINITY), "inf");
+    }
+
+    #[test]
+    fn file_filters_follow_silx_set_file_filter_ordering() {
+        let ok: SaveFunc = std::rc::Rc::new(|_, _| true);
+        let mut f = FileFilters::default();
+        for n in ["a", "b", "c"] {
+            f.set_file_filter(FilterKind::Curve, n, ok.clone(), None, false);
+        }
+        let names = |f: &FileFilters, k| -> Vec<String> {
+            f.file_filters(k).iter().map(|(n, _)| n.clone()).collect()
+        };
+        assert_eq!(names(&f, FilterKind::Curve), ["a", "b", "c"]);
+        // Kinds are independent.
+        assert!(f.file_filters(FilterKind::Image).is_empty());
+
+        f.set_file_filter(FilterKind::Curve, "c", ok.clone(), Some(0), false);
+        assert_eq!(names(&f, FilterKind::Curve), ["c", "a", "b"]);
+        // Negative index counts from the end.
+        f.set_file_filter(FilterKind::Curve, "c", ok.clone(), Some(-1), true);
+        assert_eq!(names(&f, FilterKind::Curve), ["a", "b", "c"]);
+        // Past the end: unchanged.
+        f.set_file_filter(FilterKind::Curve, "a", ok.clone(), Some(9), false);
+        assert_eq!(names(&f, FilterKind::Curve), ["a", "b", "c"]);
+        // Replacing keeps the place and swaps the function.
+        let no: SaveFunc = std::rc::Rc::new(|_, _| false);
+        f.set_file_filter(FilterKind::Curve, "b", no, None, false);
+        assert_eq!(names(&f, FilterKind::Curve), ["a", "b", "c"]);
+        assert!(!(f.file_filters(FilterKind::Curve)[1].1)(
+            Path::new("x"),
+            "b"
+        ));
+        assert!(f.appends_to_file("c") && !f.appends_to_file("a"));
+    }
+
+    #[test]
+    fn file_filters_feed_the_dialog_and_run_the_chosen_function() {
+        let mut f = FileFilters::default();
+        let hit = |tag: bool| -> SaveFunc { std::rc::Rc::new(move |_, _| tag) };
+        f.set_file_filter(
+            FilterKind::Curve,
+            "Curve CSV (*.csv *.txt)",
+            hit(true),
+            None,
+            false,
+        );
+        f.set_file_filter(FilterKind::All, "Figure (*.png)", hit(true), None, false);
+        f.set_file_filter(FilterKind::Image, "Image (*.npy)", hit(true), None, false);
+        let kinds = [FilterKind::Curve, FilterKind::All];
+        assert_eq!(
+            f.dialog_filters(&kinds),
+            [
+                (
+                    "Curve CSV (*.csv *.txt)".to_owned(),
+                    vec!["csv".to_owned(), "txt".to_owned()]
+                ),
+                ("Figure (*.png)".to_owned(), vec!["png".to_owned()]),
+            ]
+        );
+        assert_eq!(
+            f.save(&kinds, "Figure (*.png)", Path::new("a.png")),
+            Some(true)
+        );
+        assert_eq!(f.save(&kinds, "Image (*.npy)", Path::new("a.npy")), None);
+        f.set_file_filter(FilterKind::All, "Figure (*.png)", hit(false), None, false);
+        assert_eq!(
+            f.save(&kinds, "Figure (*.png)", Path::new("a.png")),
+            Some(false)
+        );
     }
 
     #[test]

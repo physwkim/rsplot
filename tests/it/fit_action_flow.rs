@@ -205,7 +205,7 @@ fn estimate_constraints_follow_the_switches_automatically_like_silx() {
     };
     // No background: the table is filled with silx's Positive height / FWHM.
     let (table, _) = fit_with(false, None);
-    assert_eq!(table, [Positive, Free, Positive, Free, Free]);
+    assert_eq!(table, [Positive, Free, Positive, Free]);
     // Constant background, silx order: Constant, Height, Position, FWHM, Eta.
     let (_, p) = fit_with(false, Some(rsplot::Background::Constant));
     close(
@@ -395,4 +395,19 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
     harness.get_by_label("Smoothing").click();
     harness.run();
     assert!(!fit.borrow().background_config().smoothing);
+}
+
+#[test]
+fn fit_widget_returns_the_data_it_fits() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (plot, handle) = zoomed_line_plot(&rs);
+    let mut fit = FitWidget::new(&rs, 1);
+    assert!(fit.x_data().is_none() && fit.y_data().is_none());
+
+    assert!(plot.set_fit_target(&mut fit, handle));
+    let x = fit.x_data().expect("x set");
+    let y = fit.y_data().expect("y set");
+    assert_eq!(x.len(), 101);
+    assert_eq!((x[10], y[10]), (10.0, 21.0));
 }

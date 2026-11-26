@@ -2,6 +2,33 @@ use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization
 use crate::core::histogram::compute_histogram;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
 
+/// What the histogram area shows (silx `ColormapDialog.DisplayMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// One bar over the data range.
+    #[default]
+    Range,
+    /// The distribution of the data.
+    Histogram,
+}
+
+impl DisplayMode {
+    /// The silx value (`"range"` / `"histogram"`).
+    pub fn name(self) -> &'static str {
+        match self {
+            DisplayMode::Range => "range",
+            DisplayMode::Histogram => "histogram",
+        }
+    }
+
+    /// Inverse of [`Self::name`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        [DisplayMode::Range, DisplayMode::Histogram]
+            .into_iter()
+            .find(|m| m.name() == name)
+    }
+}
+
 /// A widget for interactively configuring the colormap of a Plot2D.
 pub struct ColormapDialog {
     pub name: ColormapName,
@@ -41,11 +68,21 @@ pub struct ColormapDialog {
     /// auto-compute path — silx prefers the dialog-set histogram over the
     /// image-derived one (`_computeNormalizedHistogram`).
     histogram_user_set: bool,
+    /// The active image has no finite value (silx `computeDataRange` warns
+    /// "Image data does not contain any real value" and uses `(1, 1, 10)`).
+    no_real_data: bool,
     /// Normalization the auto-computed histogram was binned for. Lets the dialog
     /// recompute only when the normalization changes (log vs linear bins),
     /// mirroring silx's per-norm `_histogramData` cache instead of rebinning the
     /// whole image every frame.
     histogram_norm: Option<Normalization>,
+    /// Data set with [`Self::set_data`]; it replaces the plot's active image as
+    /// the source of the histogram and of the autoscale (silx `setData`).
+    data: Option<Vec<f64>>,
+    display_mode: DisplayMode,
+    /// `[minimum, min_positive, maximum]` set with [`Self::set_data_range`]
+    /// (silx `setDataRange`); it replaces the range computed from the data.
+    data_range: Option<[f64; 3]>,
     /// Whether the dialog was open on the previous frame, to detect the
     /// open transition and refresh the auto histogram from current image data
     /// on (re)open (silx recomputes on `setData`).
@@ -67,6 +104,8 @@ pub struct ColormapDialog {
     pub selecting: bool,
     /// Which histogram marker the current drag holds.
     dragging: Option<Bound>,
+    /// The marker whose drag ended this frame, for [`Self::release_bound`].
+    released: Option<Bound>,
 }
 
 /// The editable colormap settings Reset/Cancel restore.
@@ -89,15 +128,51 @@ struct Settings {
 pub(crate) enum Bound {
     Min,
     Max,
+    /// The gamma marker (Gamma normalization only).
+    Gamma,
 }
 
-/// The marker nearest to `value` (silx `_RangeSlider` picks the closest handle).
-pub(crate) fn grabbed_bound(value: f64, vmin: f64, vmax: f64) -> Bound {
-    if (value - vmin).abs() <= (value - vmax).abs() {
-        Bound::Min
+/// Limits of the gamma spin box (silx `_gammaSpinBox.setRange(0.01, 100.0)`).
+const GAMMA_RANGE: (f32, f32) = (0.01, 100.0);
+
+/// Where the gamma marker sits on `[vmin, vmax]` (silx `_updateGammaPosition`:
+/// the value that maps to the middle of the colormap).
+pub(crate) fn gamma_marker_position(vmin: f64, vmax: f64, gamma: f32) -> f64 {
+    let range = vmax - vmin;
+    if range > 0.0 {
+        vmin + range * 0.5_f64.powf(1.0 / f64::from(gamma))
     } else {
-        Bound::Max
+        vmin
     }
+}
+
+/// The gamma a marker dragged to `pos` stands for (silx
+/// `_histogramRangeMoving`), clipped to the spin box range.
+pub(crate) fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f32 {
+    let (lo, hi) = GAMMA_RANGE;
+    if vmax < vmin {
+        1.0
+    } else if pos >= vmax {
+        hi
+    } else if pos <= vmin {
+        lo
+    } else {
+        ((0.5_f64.ln() / ((pos - vmin) / (vmax - vmin)).ln()) as f32).clamp(lo, hi)
+    }
+}
+
+/// The marker nearest to `value` (silx `_RangeSlider` picks the closest
+/// handle); `gamma_pos` is the gamma marker's position, if shown.
+pub(crate) fn grabbed_bound(value: f64, vmin: f64, vmax: f64, gamma_pos: Option<f64>) -> Bound {
+    let mut best = (Bound::Min, (value - vmin).abs());
+    for (bound, pos) in [(Bound::Max, Some(vmax)), (Bound::Gamma, gamma_pos)] {
+        if let Some(pos) = pos
+            && (value - pos).abs() < best.1
+        {
+            best = (bound, (value - pos).abs());
+        }
+    }
+    best.0
 }
 
 /// Pixels of a row-major `width`-wide image under the data rectangle
@@ -144,7 +219,11 @@ impl Default for ColormapDialog {
             nan_color: [255, 255, 255, 0],
             histogram: None,
             histogram_user_set: false,
+            no_real_data: false,
             histogram_norm: None,
+            data: None,
+            display_mode: DisplayMode::default(),
+            data_range: None,
             was_open: false,
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new("colormap_dialog"),
@@ -156,6 +235,7 @@ impl Default for ColormapDialog {
             image_geometry: ImageGeometry::default(),
             selecting: false,
             dragging: None,
+            released: None,
         }
     }
 }
@@ -279,6 +359,16 @@ impl ColormapDialog {
                 self.vmax = value.max(self.vmin);
                 self.vmax_auto = false;
             }
+            Bound::Gamma => self.gamma = gamma_from_marker(value, self.vmin, self.vmax),
+        }
+    }
+
+    /// A histogram drag ended (silx `_histogramRangeMoved`): after moving a
+    /// range marker both bounds are pinned at `shown`, the range displayed
+    /// while dragging. Moving the gamma marker pins nothing.
+    pub(crate) fn release_bound(&mut self, bound: Bound, shown: (f64, f64)) {
+        if bound != Bound::Gamma {
+            self.set_range_pinned(shown.0, shown.1);
         }
     }
 
@@ -300,6 +390,68 @@ impl ColormapDialog {
             .map(|(c, e)| (c.as_slice(), e.as_slice()))
     }
 
+    /// Use `data` instead of the plot's image for the histogram and the
+    /// autoscale; `None` goes back to the plot (silx `setData`). Drops the
+    /// histogram and the data range set before.
+    pub fn set_data(&mut self, data: Option<Vec<f64>>) {
+        self.data = data;
+        self.data_range = None;
+        self.clear_histogram();
+    }
+
+    /// Show the data range or its histogram (silx `setDisplayMode`).
+    pub fn set_display_mode(&mut self, mode: DisplayMode) {
+        self.display_mode = mode;
+    }
+
+    /// The current display mode (silx `getDisplayMode`).
+    pub fn display_mode(&self) -> DisplayMode {
+        self.display_mode
+    }
+
+    /// The bins the histogram area draws: the histogram, or in
+    /// [`DisplayMode::Range`] one bin over the normalized data range (silx
+    /// `_updateDisplayMode`: `addHistogram([1], [xmin, xmax])`).
+    fn displayed_bins(&self) -> Option<(Vec<u64>, Vec<f64>)> {
+        let (counts, edges) = self.histogram.as_ref()?;
+        if self.display_mode == DisplayMode::Histogram {
+            return Some((counts.clone(), edges.clone()));
+        }
+        let (lo, hi) = match self.data_range {
+            Some(r) => range_for_norm(r, self.normalization)?,
+            None => {
+                let first = first_valid_bin(edges, counts.len(), self.normalization)?;
+                (edges[first], *edges.last()?)
+            }
+        };
+        Some((vec![1], vec![lo, hi]))
+    }
+
+    /// The data set with [`Self::set_data`].
+    pub fn data(&self) -> Option<&[f64]> {
+        self.data.as_deref()
+    }
+
+    /// Fix the data range `[minimum, min_positive, maximum]` the histogram
+    /// spans instead of computing it (silx `setDataRange`); `None` computes it.
+    pub fn set_data_range(&mut self, range: Option<[f64; 3]>) {
+        self.data_range = range;
+        if !self.histogram_user_set {
+            self.histogram = None;
+        }
+    }
+
+    /// The range set with [`Self::set_data_range`].
+    pub fn data_range(&self) -> Option<[f64; 3]> {
+        self.data_range
+    }
+
+    /// The pixels the dialog works on: the data set with [`Self::set_data`],
+    /// else the plot's active image.
+    fn pixels(&self, plot: &Plot2D) -> Option<Vec<f64>> {
+        self.data.clone().or_else(|| plot.get_image_pixels_raw())
+    }
+
     /// Clear any user-set or auto-computed histogram (silx `setHistogram(None)`);
     /// the dialog then re-derives it from the active image when displayed.
     pub fn clear_histogram(&mut self) {
@@ -309,6 +461,25 @@ impl ColormapDialog {
 
     /// Initialize the dialog from an existing Colormap.
     pub fn with_colormap(mut self, cmap: &Colormap) -> Self {
+        self.set_colormap(cmap);
+        self
+    }
+
+    /// The colormap the dialog currently describes (silx `getColormap`).
+    pub fn colormap(&self) -> Colormap {
+        self.build_colormap(self.vmin, self.vmax)
+    }
+
+    /// Edit `cmap` (silx `setColormap`): the dialog takes its settings and
+    /// remembers them as what Reset/Cancel go back to. A lookup table that is
+    /// not one of the built-in names keeps the current name.
+    pub fn set_colormap(&mut self, cmap: &Colormap) {
+        if let Some(name) = ColormapName::ALL
+            .into_iter()
+            .find(|n| Colormap::new(*n, 0.0, 1.0).lut == cmap.lut)
+        {
+            self.name = name;
+        }
         self.vmin = cmap.vmin;
         self.vmax = cmap.vmax;
         self.vmin_auto = cmap.vmin_auto;
@@ -317,7 +488,7 @@ impl ColormapDialog {
         self.gamma = cmap.gamma;
         self.nan_color = cmap.nan_color;
         self.colormap = cmap.clone();
-        self
+        self.store_state();
     }
 
     /// Show the Colormap dialog. If it's open and modified, updates the plot in real-time.
@@ -346,8 +517,13 @@ impl ColormapDialog {
                 // `computeHistogram(data, scale=norm, dataRange)`), then bins
                 // log-uniformly only for LOG.
                 let log = self.normalization == Normalization::Log;
-                self.histogram = plot.get_image_pixels_raw().and_then(|px| {
-                    let range = normalized_data_range(&px, self.normalization)?;
+                let pixels = self.pixels(plot);
+                self.no_real_data = pixels.as_ref().is_some_and(|px| has_no_real_value(px));
+                self.histogram = pixels.and_then(|px| {
+                    let range = range_for_norm(
+                        self.data_range.unwrap_or_else(|| compute_data_range(&px)),
+                        self.normalization,
+                    )?;
                     compute_histogram(&px, Some(range), log)
                 });
                 self.histogram_norm = Some(self.normalization);
@@ -365,6 +541,12 @@ impl ColormapDialog {
                 // Form rows (silx ColormapDialog is a QFormLayout): fixed
                 // label column, combos stretching to the dialog width.
                 const LABEL_W: f32 = 100.0;
+                if self.no_real_data {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Image data does not contain any real value",
+                    );
+                }
                 ui.horizontal(|ui| {
                     crate::widget::form::label(ui, LABEL_W, "Name:");
                     let prev_name = self.name;
@@ -415,22 +597,23 @@ impl ColormapDialog {
                     }
                 });
 
-                if self.normalization == Normalization::Gamma {
-                    ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Gamma:");
-                        let prev = self.gamma;
-                        ui.add(
-                            egui::DragValue::new(&mut self.gamma)
-                                .speed(0.1)
-                                // silx _gammaSpinBox.setRange(0.01, 100.0)
-                                // (ColormapDialog.py:947).
-                                .range(0.01..=100.0),
-                        );
-                        if self.gamma != prev {
-                            changed = true;
-                        }
-                    });
-                }
+                // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
+                ui.horizontal(|ui| {
+                    crate::widget::form::label(ui, LABEL_W, "Gamma:");
+                    let prev = self.gamma;
+                    ui.add_enabled(
+                        self.normalization == Normalization::Gamma,
+                        egui::DragValue::new(&mut self.gamma)
+                            .speed(0.1)
+                            .max_decimals(4)
+                            // silx _gammaSpinBox.setRange(0.01, 100.0)
+                            // (ColormapDialog.py:947).
+                            .range(0.01..=100.0),
+                    );
+                    if self.gamma != prev {
+                        changed = true;
+                    }
+                });
 
                 // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
                 // for Not-A-Number samples. The picker round-trips through an
@@ -538,6 +721,14 @@ impl ColormapDialog {
                 // available (user-set or auto-derived from the active image).
                 if self.histogram.is_some() {
                     ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.display_mode, DisplayMode::Range, "Range");
+                        ui.selectable_value(
+                            &mut self.display_mode,
+                            DisplayMode::Histogram,
+                            "Histogram",
+                        );
+                    });
                     changed |= self.draw_histogram_panel(ui);
                 }
 
@@ -588,6 +779,11 @@ impl ColormapDialog {
 
         self.win.apply_signals(&signals, &mut self.open);
 
+        if let Some(bound) = self.released.take() {
+            let shown = self.resolve_range(plot);
+            self.release_bound(bound, shown);
+            changed = true;
+        }
         if changed {
             self.apply(plot);
         }
@@ -620,7 +816,7 @@ impl ColormapDialog {
     /// active item has no retained scalar pixels (e.g. an RGBA image), and to
     /// `[0, 1]` when there is no image at all.
     fn autoscale_from_plot(&self, plot: &mut Plot2D) -> (f64, f64) {
-        if let Some(pixels) = plot.get_image_pixels_raw() {
+        if let Some(pixels) = self.pixels(plot) {
             self.autoscale_range(&pixels)
         } else if let Some(&handle) = plot.get_all_images().first()
             && let Some(stats) = plot.image_stats(handle)
@@ -725,7 +921,7 @@ impl ColormapDialog {
     /// `histogram / nanmax(histogram)`.
     fn draw_histogram_panel(&mut self, ui: &mut egui::Ui) -> bool {
         let (vmin, vmax) = (self.vmin, self.vmax);
-        let Some((counts, edges)) = &self.histogram else {
+        let Some((counts, edges)) = self.displayed_bins() else {
             return false;
         };
         if counts.is_empty() || edges.len() != counts.len() + 1 {
@@ -735,7 +931,7 @@ impl ColormapDialog {
         // current normalization before displaying (a user-set histogram can
         // carry log/sqrt-invalid bins; the auto-computed one is already
         // range-clipped, so its first valid bin is 0).
-        let Some(first) = first_valid_bin(edges, counts.len(), self.normalization) else {
+        let Some(first) = first_valid_bin(&edges, counts.len(), self.normalization) else {
             return false; // every bin invalid: nothing to display (silx (None, None))
         };
         let (counts, edges) = (&counts[first..], &edges[first..]);
@@ -813,6 +1009,19 @@ impl ColormapDialog {
                 );
             }
         }
+        // Gamma marker (silx blue "Gamma" X marker).
+        let gamma_pos = (self.normalization == Normalization::Gamma)
+            .then(|| gamma_marker_position(vmin, vmax, self.gamma));
+        if let Some(v) = gamma_pos
+            && v >= dmin
+            && v <= dmax
+        {
+            let x = x_of(v);
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.0_f32, egui::Color32::BLUE),
+            );
+        }
 
         // Draggable range (silx `_RangeSlider` over the histogram): the nearer
         // marker follows the pointer and becomes a pinned bound.
@@ -821,7 +1030,7 @@ impl ColormapDialog {
         if response.drag_started()
             && let Some(p) = response.interact_pointer_pos()
         {
-            self.dragging = Some(grabbed_bound(value_at(p.x), vmin, vmax));
+            self.dragging = Some(grabbed_bound(value_at(p.x), vmin, vmax, gamma_pos));
         }
         let mut changed = false;
         if let Some(bound) = self.dragging {
@@ -832,7 +1041,7 @@ impl ColormapDialog {
                 changed = true;
             }
             if response.drag_stopped() {
-                self.dragging = None;
+                self.released = self.dragging.take();
             }
         }
         changed
@@ -847,34 +1056,49 @@ impl ColormapDialog {
 /// :1208-1214, indexed `[1], [2]` for both LOG and SQRT). Returns `None` when
 /// there is no finite value, or no positive one under `Log`/`Sqrt` (silx
 /// `_computeNormalizedHistogram` bails when the range has a `None` bound).
-fn normalized_data_range(data: &[f64], norm: Normalization) -> Option<(f64, f64)> {
+///
+/// `range` is `[minimum, min_positive, maximum]`: [`compute_data_range`] of the
+/// data, or the one set with [`ColormapDialog::set_data_range`] (silx
+/// `_getDataRange`).
+fn range_for_norm(range: [f64; 3], norm: Normalization) -> Option<(f64, f64)> {
+    let [min, min_positive, max] = range;
+    match norm {
+        Normalization::Log | Normalization::Sqrt => {
+            if !min_positive.is_finite() {
+                return None;
+            }
+            Some((min_positive, max))
+        }
+        // silx: `norm in (LINEAR, GAMMA, ARCSINH)` → (min, max) (:455-456).
+        Normalization::Linear | Normalization::Gamma | Normalization::Arcsinh => Some((min, max)),
+    }
+}
+
+/// Whether `data` holds no finite value, so silx's `computeDataRange` warns
+/// "Image data does not contain any real value" and substitutes its fallback.
+fn has_no_real_value(data: &[f64]) -> bool {
+    !data.iter().any(|v| v.is_finite())
+}
+
+/// `[minimum, min_positive, maximum]` of the finite values — silx
+/// `ColormapDialog.computeDataRange` (:1199-1222), which falls back to
+/// `(1.0, 1.0, 10.0)` when no value is finite. `min_positive` is infinite when
+/// no finite value is positive.
+fn compute_data_range(data: &[f64]) -> [f64; 3] {
+    if has_no_real_value(data) {
+        return [1.0, 1.0, 10.0];
+    }
     let mut min = f64::INFINITY;
     let mut min_positive = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
-    for &v in data {
-        if !v.is_finite() {
-            continue;
-        }
+    for &v in data.iter().filter(|v| v.is_finite()) {
         min = min.min(v);
         max = max.max(v);
         if v > 0.0 {
             min_positive = min_positive.min(v);
         }
     }
-    if !max.is_finite() {
-        return None;
-    }
-    let lo = match norm {
-        Normalization::Log | Normalization::Sqrt => {
-            if !min_positive.is_finite() {
-                return None;
-            }
-            min_positive
-        }
-        // silx: `norm in (LINEAR, GAMMA, ARCSINH)` → (min, max) (:455-456).
-        Normalization::Linear | Normalization::Gamma | Normalization::Arcsinh => min,
-    };
-    Some((lo, max))
+    [min, min_positive, max]
 }
 
 /// The first displayable bin of a histogram under `norm` — silx
@@ -1222,6 +1446,95 @@ mod tests {
         assert!(!dialog.histogram_user_set);
     }
 
+    #[test]
+    fn set_colormap_round_trips_through_colormap_and_resets_to_it() {
+        let mut cmap =
+            Colormap::new(ColormapName::Magma, 2.0, 8.0).with_normalization(Normalization::Log);
+        cmap.vmax_auto = true;
+        let mut dialog = ColormapDialog::new();
+        dialog.set_colormap(&cmap);
+        let got = dialog.colormap();
+        assert_eq!(got.lut, cmap.lut);
+        assert_eq!((got.vmin, got.vmax), (2.0, 8.0));
+        assert_eq!(got.normalization, Normalization::Log);
+        assert!(got.vmax_auto && !got.vmin_auto);
+
+        dialog.vmin = 5.0;
+        assert!(dialog.reset());
+        assert_eq!(dialog.vmin, 2.0);
+    }
+
+    #[test]
+    fn set_data_and_set_data_range_replace_the_computed_source() {
+        let mut dialog = ColormapDialog::new();
+        dialog.set_histogram(vec![1], vec![0.0, 1.0]);
+        dialog.set_data(Some(vec![1.0, 4.0]));
+        assert_eq!(dialog.data(), Some(&[1.0, 4.0][..]));
+        assert!(dialog.histogram().is_none(), "set_data drops the histogram");
+
+        dialog.set_data_range(Some([-2.0, 0.5, 9.0]));
+        assert_eq!(dialog.data_range(), Some([-2.0, 0.5, 9.0]));
+        assert_eq!(
+            range_for_norm([-2.0, 0.5, 9.0], Normalization::Linear),
+            Some((-2.0, 9.0))
+        );
+        assert_eq!(
+            range_for_norm([-2.0, 0.5, 9.0], Normalization::Log),
+            Some((0.5, 9.0))
+        );
+
+        dialog.set_data(None);
+        assert!(dialog.data().is_none() && dialog.data_range().is_none());
+    }
+
+    #[test]
+    fn display_mode_selects_one_range_bar_or_the_histogram() {
+        let mut dialog = ColormapDialog::new();
+        dialog.set_histogram(vec![3, 5], vec![1.0, 2.0, 4.0]);
+        assert_eq!(dialog.display_mode(), DisplayMode::Range);
+        assert_eq!(dialog.displayed_bins(), Some((vec![1], vec![1.0, 4.0])));
+
+        dialog.set_display_mode(DisplayMode::Histogram);
+        assert_eq!(
+            dialog.displayed_bins(),
+            Some((vec![3, 5], vec![1.0, 2.0, 4.0]))
+        );
+
+        dialog.set_display_mode(DisplayMode::Range);
+        dialog.set_data_range(Some([0.0, 0.5, 9.0]));
+        dialog.set_histogram(vec![3, 5], vec![1.0, 2.0, 4.0]);
+        assert_eq!(dialog.displayed_bins(), Some((vec![1], vec![0.0, 9.0])));
+        assert_eq!(
+            DisplayMode::from_name("histogram"),
+            Some(DisplayMode::Histogram)
+        );
+    }
+
+    #[test]
+    fn gamma_marker_maps_to_and_from_gamma_like_silx() {
+        // gammaPos = vmin + range * 0.5 ** (1 / gamma)
+        assert_eq!(gamma_marker_position(0.0, 10.0, 1.0), 5.0);
+        assert!((gamma_marker_position(0.0, 10.0, 2.0) - 10.0 * 0.5_f64.sqrt()).abs() < 1e-12);
+        assert_eq!(gamma_marker_position(3.0, 3.0, 2.0), 3.0);
+        // The inverse, log(0.5) / log((pos - vmin) / (vmax - vmin)).
+        for g in [0.5_f32, 1.0, 2.0, 7.5] {
+            let pos = gamma_marker_position(2.0, 12.0, g);
+            assert!((gamma_from_marker(pos, 2.0, 12.0) - g).abs() < 1e-4, "{g}");
+        }
+        // Clipped to the spin box range, with silx's edge rules.
+        assert_eq!(gamma_from_marker(12.0, 2.0, 12.0), 100.0);
+        assert_eq!(gamma_from_marker(2.0, 2.0, 12.0), 0.01);
+        assert_eq!(gamma_from_marker(5.0, 9.0, 3.0), 1.0);
+        assert_eq!(gamma_from_marker(2.0 + 1e-300, 2.0, 12.0), 0.01);
+
+        let mut d = ColormapDialog::new();
+        d.vmin = 0.0;
+        d.vmax = 10.0;
+        d.drag_bound(Bound::Gamma, 5.0);
+        assert!((d.gamma - 1.0).abs() < 1e-6);
+        assert_eq!((d.vmin, d.vmax), (0.0, 10.0));
+    }
+
     // ── R2-24: normalization-dependent histogram range & validity ────────────
 
     #[test]
@@ -1231,34 +1544,50 @@ mod tests {
         // the full finite (min, max).
         let data = [-4.0, -1.0, 0.0, 0.5, 2.0, 8.0, f64::NAN];
         assert_eq!(
-            normalized_data_range(&data, Normalization::Sqrt),
+            range_for_norm(compute_data_range(&data), Normalization::Sqrt),
             Some((0.5, 8.0))
         );
         assert_eq!(
-            normalized_data_range(&data, Normalization::Log),
+            range_for_norm(compute_data_range(&data), Normalization::Log),
             Some((0.5, 8.0))
         );
         assert_eq!(
-            normalized_data_range(&data, Normalization::Linear),
+            range_for_norm(compute_data_range(&data), Normalization::Linear),
             Some((-4.0, 8.0))
         );
         assert_eq!(
-            normalized_data_range(&data, Normalization::Gamma),
+            range_for_norm(compute_data_range(&data), Normalization::Gamma),
             Some((-4.0, 8.0))
         );
         // No positive value: LOG/SQRT have no range; LINEAR still does.
         let negatives = [-3.0, -1.0, 0.0];
-        assert_eq!(normalized_data_range(&negatives, Normalization::Sqrt), None);
-        assert_eq!(normalized_data_range(&negatives, Normalization::Log), None);
         assert_eq!(
-            normalized_data_range(&negatives, Normalization::Linear),
-            Some((-3.0, 0.0))
-        );
-        // No finite value at all: no range for any normalization.
-        assert_eq!(
-            normalized_data_range(&[f64::NAN], Normalization::Linear),
+            range_for_norm(compute_data_range(&negatives), Normalization::Sqrt),
             None
         );
+        assert_eq!(
+            range_for_norm(compute_data_range(&negatives), Normalization::Log),
+            None
+        );
+        assert_eq!(
+            range_for_norm(compute_data_range(&negatives), Normalization::Linear),
+            Some((-3.0, 0.0))
+        );
+        // No finite value at all: silx computeDataRange falls back to
+        // (1, 1, 10) for every normalization (ColormapDialog.py:1216-1220).
+        for norm in [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+            Normalization::Gamma,
+        ] {
+            assert_eq!(
+                range_for_norm(compute_data_range(&[f64::NAN, f64::INFINITY]), norm),
+                Some((1.0, 10.0))
+            );
+        }
+        assert!(has_no_real_value(&[f64::NAN]));
+        assert!(!has_no_real_value(&[f64::NAN, 2.0]));
     }
 
     #[test]
@@ -1343,13 +1672,32 @@ mod tests {
         dialog.vmin = 2.0;
         dialog.vmax = 8.0;
         // Closest marker wins the grab.
-        assert_eq!(grabbed_bound(2.5, 2.0, 8.0), Bound::Min);
-        assert_eq!(grabbed_bound(7.0, 2.0, 8.0), Bound::Max);
+        assert_eq!(grabbed_bound(2.5, 2.0, 8.0, None), Bound::Min);
+        assert_eq!(grabbed_bound(7.0, 2.0, 8.0, None), Bound::Max);
+        assert_eq!(grabbed_bound(5.0, 2.0, 8.0, Some(5.2)), Bound::Gamma);
         dialog.drag_bound(Bound::Min, 4.0);
         assert_eq!((dialog.vmin, dialog.vmax), (4.0, 8.0));
         assert!(!dialog.vmin_auto && dialog.vmax_auto);
         // A bound cannot cross the other one.
         dialog.drag_bound(Bound::Min, 9.0);
         assert_eq!(dialog.vmin, 8.0);
+    }
+
+    #[test]
+    fn releasing_a_range_marker_pins_both_bounds_gamma_pins_nothing() {
+        // silx `_histogramRangeMoved`: `_setColormapRange(vmin, vmax)` pins the
+        // other, still-auto bound at the range shown during the drag.
+        let mut dialog = ColormapDialog::new();
+        dialog.vmin_auto = false;
+        dialog.vmax_auto = true;
+        dialog.drag_bound(Bound::Min, 4.0);
+        assert!(dialog.vmax_auto, "while moving only the dragged bound pins");
+        dialog.release_bound(Bound::Min, (4.0, 9.0));
+        assert_eq!((dialog.vmin, dialog.vmax), (4.0, 9.0));
+        assert!(!dialog.vmin_auto && !dialog.vmax_auto);
+
+        dialog.vmax_auto = true;
+        dialog.release_bound(Bound::Gamma, (4.0, 9.0));
+        assert!(dialog.vmax_auto, "a gamma drag leaves the range alone");
     }
 }
