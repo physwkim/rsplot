@@ -204,8 +204,16 @@ pub fn compute_histogram(
 
     // Edges in the transformed space, mapped back to linear when log.
     let inv = |e: f64| if log { 10f64.powf(e) } else { e };
+    // `Histogramnd`: `g_min + i * (range / n_bins)`, the last edge `g_max`.
+    let step = span / nbins as f64;
     let edges: Vec<f64> = (0..=nbins)
-        .map(|i| inv(xmin + span * (i as f64) / nbins as f64))
+        .map(|i| {
+            inv(if i == nbins {
+                xmax
+            } else {
+                xmin + i as f64 * step
+            })
+        })
         .collect();
 
     Some((counts, edges))
@@ -214,6 +222,22 @@ pub fn compute_histogram(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Histogramnd` writes the edges as `g_min + i * (range / n_bins)` and
+    /// the last one as `g_max` (`histogramnd_template.c:112-119`); the
+    /// `span * i / n` form rounds differently for some bins.
+    #[test]
+    fn compute_histogram_edges_follow_histogramnd_rounding() {
+        let data = vec![0.5; 49]; // sqrt(49) = 7 bins
+        let (lo, hi) = (0.1, 0.9);
+        let (_, edges) = compute_histogram(&data, Some((lo, hi)), false).expect("histogram");
+        assert_eq!(edges.len(), 8);
+        let step = (hi - lo) / 7.0;
+        for (i, &e) in edges.iter().enumerate().take(7) {
+            assert_eq!(e, lo + i as f64 * step, "edge {i}");
+        }
+        assert_eq!(edges[7], hi);
+    }
 
     #[test]
     fn compute_histogram_bin_count_follows_silx_sqrt_rule() {
