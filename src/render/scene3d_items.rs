@@ -2822,6 +2822,62 @@ fn build_cut_plane_mesh(
     })
 }
 
+/// Re-range an autoscale cut-plane colormap to `data` (silx re-autoscales the
+/// cut plane on `_updateData`); a no-op for a pinned colormap or no data.
+fn resolve_cut_plane_colormap(cut_plane: &mut CutPlane, data: &[f32]) {
+    if data.is_empty() || !cut_plane.colormap.is_autoscale() {
+        return;
+    }
+    let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
+    cut_plane.colormap = cut_plane
+        .colormap
+        .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &values);
+}
+
+/// The samples of a scalar volume, `(depth, height, width)` row-major with
+/// `width` contiguous, and their data range. The data of a [`ScalarField3D`]
+/// and the current projection of a [`ComplexField3D`].
+#[derive(Clone, Debug, Default)]
+struct Volume {
+    data: Vec<f32>,
+    depth: usize,
+    height: usize,
+    width: usize,
+    data_range: Option<(f32, f32, f32)>,
+}
+
+impl Volume {
+    /// Replace the samples; `false` (nothing changed) unless `data` holds
+    /// `depth * height * width` samples and every dimension is `>= 2` (silx
+    /// asserts `min(shape) >= 2`).
+    fn set(&mut self, data: &[f32], depth: usize, height: usize, width: usize) -> bool {
+        if depth < 2 || height < 2 || width < 2 || data.len() != depth * height * width {
+            return false;
+        }
+        self.data = data.to_vec();
+        self.depth = depth;
+        self.height = height;
+        self.width = width;
+        self.data_range = compute_data_range(&self.data);
+        true
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The raw volume box `(0,0,0)..(width,height,depth)` in the voxel frame.
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        if self.data.is_empty() {
+            return None;
+        }
+        Some((
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(self.width as f32, self.height as f32, self.depth as f32),
+        ))
+    }
+}
+
 /// A 3D scalar field on a regular grid, rendered as marching-cubes iso-surfaces.
 ///
 /// Port of silx `plot3d.items.volume.ScalarField3D`. Holds the `(depth, height,
@@ -2843,11 +2899,7 @@ pub struct ScalarField3D {
     /// (xmin, xmax))` array indices of the selection box.
     selected_range: Option<[[usize; 2]; 3]>,
     selection_color: Color32,
-    data: Vec<f32>,
-    depth: usize,
-    height: usize,
-    width: usize,
-    data_range: Option<(f32, f32, f32)>,
+    volume: Volume,
     isosurfaces: Vec<Isosurface>,
     cut_plane: CutPlane,
     transform: Item3DTransform,
@@ -2865,11 +2917,7 @@ impl ScalarField3D {
         Self {
             selected_range: None,
             selection_color: Color32::WHITE,
-            data: Vec::new(),
-            depth: 0,
-            height: 0,
-            width: 0,
-            data_range: None,
+            volume: Volume::default(),
             isosurfaces: Vec::new(),
             cut_plane: CutPlane::new(),
             transform: Item3DTransform::default(),
@@ -2881,14 +2929,9 @@ impl ScalarField3D {
     /// `data.len() != depth*height*width` or any dimension is `< 2` (silx asserts
     /// `min(shape) >= 2`). Setting data re-resolves every auto-level iso-surface.
     pub fn set_data(&mut self, data: &[f32], depth: usize, height: usize, width: usize) -> bool {
-        if depth < 2 || height < 2 || width < 2 || data.len() != depth * height * width {
+        if !self.volume.set(data, depth, height, width) {
             return false;
         }
-        self.data = data.to_vec();
-        self.depth = depth;
-        self.height = height;
-        self.width = width;
-        self.data_range = compute_data_range(&self.data);
         // silx re-applies the previous selection so it is clipped to the new
         // array range.
         if let Some([z, y, x]) = self.selected_range {
@@ -2898,11 +2941,9 @@ impl ScalarField3D {
                 Some((x[0] as i64, x[1] as i64)),
             );
         }
-        let data = std::mem::take(&mut self.data);
         for iso in &mut self.isosurfaces {
-            iso.resolve(&data);
+            iso.resolve(&self.volume.data);
         }
-        self.data = data;
         self.resolve_cut_plane_colormap();
         true
     }
@@ -2910,11 +2951,7 @@ impl ScalarField3D {
     /// Remove the field data (silx `setData(None)`): no samples, no data
     /// range, no bounds. Iso-surfaces and the cut plane keep their settings.
     pub fn clear_data(&mut self) {
-        self.data.clear();
-        self.depth = 0;
-        self.height = 0;
-        self.width = 0;
-        self.data_range = None;
+        self.volume.clear();
         self.selected_range = None;
     }
 
@@ -2932,7 +2969,7 @@ impl ScalarField3D {
     ) -> bool {
         let new = if z.is_none() && y.is_none() && x.is_none() {
             None
-        } else if self.data.is_empty() {
+        } else if self.volume.data.is_empty() {
             return false;
         } else {
             let clip = |r: Option<(i64, i64)>, n: usize| {
@@ -2943,9 +2980,9 @@ impl ScalarField3D {
                 ]
             };
             Some([
-                clip(z, self.depth),
-                clip(y, self.height),
-                clip(x, self.width),
+                clip(z, self.volume.depth),
+                clip(y, self.volume.height),
+                clip(x, self.volume.width),
             ])
         };
         let changed = new != self.selected_range;
@@ -2986,24 +3023,24 @@ impl ScalarField3D {
 
     /// Field dimensions `(depth, height, width)`.
     pub fn dimensions(&self) -> (usize, usize, usize) {
-        (self.depth, self.height, self.width)
+        (self.volume.depth, self.volume.height, self.volume.width)
     }
 
     /// Read-only access to the field samples (`zyx`, `width` contiguous).
     pub fn data(&self) -> &[f32] {
-        &self.data
+        &self.volume.data
     }
 
     /// The data range as `(min, min_positive, max)` over finite samples, or
     /// `None` when empty / all non-finite (silx `getDataRange`; `min_positive` is
     /// NaN when no sample is positive).
     pub fn data_range(&self) -> Option<(f32, f32, f32)> {
-        self.data_range
+        self.volume.data_range
     }
 
     /// True when no field data is set.
     pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
+        self.volume.data.is_empty()
     }
 
     /// Add a fixed-level iso-surface, returning its index (silx `addIsosurface`).
@@ -3017,8 +3054,8 @@ impl ScalarField3D {
     /// index.
     pub fn add_auto_isosurface(&mut self, auto: fn(&[f32]) -> f32, color: Color32) -> usize {
         let mut iso = Isosurface::new_auto(auto, color);
-        if !self.data.is_empty() {
-            iso.resolve(&self.data);
+        if !self.volume.data.is_empty() {
+            iso.resolve(&self.volume.data);
         }
         self.isosurfaces.push(iso);
         self.isosurfaces.len() - 1
@@ -3074,14 +3111,7 @@ impl ScalarField3D {
     /// (silx re-autoscales the cut plane on `_updateData`); a no-op for a pinned
     /// colormap or an empty field.
     fn resolve_cut_plane_colormap(&mut self) {
-        if self.data.is_empty() || !self.cut_plane.colormap.is_autoscale() {
-            return;
-        }
-        let values: Vec<f64> = self.data.iter().map(|&v| v as f64).collect();
-        self.cut_plane.colormap = self
-            .cut_plane
-            .colormap
-            .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &values);
+        resolve_cut_plane_colormap(&mut self.cut_plane, &self.volume.data);
     }
 
     /// Fit the cut plane's colormap range to the field with `mode` (silx
@@ -3089,11 +3119,11 @@ impl ScalarField3D {
     /// `(vmin, vmax)`. A no-op leaving the range unchanged when the field is
     /// empty.
     pub fn autoscale_cut_plane_colormap(&mut self, mode: AutoscaleMode) -> (f64, f64) {
-        if self.data.is_empty() {
+        if self.volume.data.is_empty() {
             let cm = &self.cut_plane.colormap;
             return (cm.vmin, cm.vmax);
         }
-        let values: Vec<f64> = self.data.iter().map(|&v| v as f64).collect();
+        let values: Vec<f64> = self.volume.data.iter().map(|&v| v as f64).collect();
         let (vmin, vmax) = self.cut_plane.colormap.autoscale_range(mode, &values);
         self.cut_plane.colormap.set_vrange(vmin, vmax);
         (vmin, vmax)
@@ -3102,13 +3132,7 @@ impl ScalarField3D {
     /// The raw volume box `(0,0,0)..(width,height,depth)` in the object (voxel)
     /// frame, or `None` when no data is set.
     pub(crate) fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
-        if self.data.is_empty() {
-            return None;
-        }
-        Some((
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(self.width as f32, self.height as f32, self.depth as f32),
-        ))
+        self.volume.raw_bounds()
     }
 
     /// The volume bounding box through the item's transform (silx
@@ -3147,10 +3171,10 @@ impl ScalarField3D {
             return None;
         }
         Some(sample_field_value(
-            &self.data,
-            self.depth,
-            self.height,
-            self.width,
+            &self.volume.data,
+            self.volume.depth,
+            self.volume.height,
+            self.volume.width,
             obj,
             self.cut_plane.interpolation(),
         ))
@@ -3207,11 +3231,12 @@ impl ScalarField3D {
     pub fn cut_plane_value_at(&self, world: Vec3) -> Option<f32> {
         let p = self.scene_to_object(world)?;
         let index = |v: f32, n: usize| (v >= 0.0 && (v as usize) < n).then_some(v as usize);
-        let x = index(p.x, self.width)?;
-        let y = index(p.y, self.height)?;
-        let z = index(p.z, self.depth)?;
-        self.data
-            .get((z * self.height + y) * self.width + x)
+        let x = index(p.x, self.volume.width)?;
+        let y = index(p.y, self.volume.height)?;
+        let z = index(p.z, self.volume.depth)?;
+        self.volume
+            .data
+            .get((z * self.volume.height + y) * self.volume.width + x)
             .copied()
     }
 
@@ -3228,11 +3253,12 @@ impl ScalarField3D {
             let i = (v - 0.5).round_ties_even();
             (i >= 0.0 && (i as usize) < n).then_some(i as usize)
         };
-        let x = index(p.x, self.width)?;
-        let y = index(p.y, self.height)?;
-        let z = index(p.z, self.depth)?;
-        self.data
-            .get((z * self.height + y) * self.width + x)
+        let x = index(p.x, self.volume.width)?;
+        let y = index(p.y, self.volume.height)?;
+        let z = index(p.z, self.volume.depth)?;
+        self.volume
+            .data
+            .get((z * self.volume.height + y) * self.volume.width + x)
             .copied()
     }
 
@@ -3245,7 +3271,7 @@ impl ScalarField3D {
     /// the hit mapped back). Pair with [`value_at`](Self::value_at) for the
     /// sampled value at the hit — the value the colormapped slice shows there.
     pub fn pick_cut_plane(&self, segment: (Vec3, Vec3)) -> Option<Vec3> {
-        if !self.cut_plane.is_visible() || self.data.is_empty() {
+        if !self.cut_plane.is_visible() || self.volume.data.is_empty() {
             return None;
         }
         let a = self.scene_to_object(segment.0)?;
@@ -3267,7 +3293,7 @@ impl ScalarField3D {
     /// emitted from highest level to lowest (silx `_updateIsosurfaces` sorts by
     /// `-level`); a non-finite level or an empty surface is skipped.
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
-        if self.data.is_empty() {
+        if self.volume.data.is_empty() {
             return;
         }
         append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
@@ -3281,18 +3307,18 @@ impl ScalarField3D {
     fn append_raw(&self, geometry: &mut Scene3dGeometry) {
         append_solid_isosurfaces(
             geometry,
-            &self.data,
-            self.depth,
-            self.height,
-            self.width,
+            &self.volume.data,
+            self.volume.depth,
+            self.volume.height,
+            self.volume.width,
             &self.isosurfaces,
         );
         append_cut_plane(
             geometry,
-            &self.data,
-            self.depth,
-            self.height,
-            self.width,
+            &self.volume.data,
+            self.volume.depth,
+            self.volume.height,
+            self.volume.width,
             &self.cut_plane,
             self.raw_bounds(),
         );
@@ -3687,7 +3713,11 @@ pub struct ComplexField3D {
     /// NONE): geometry from the field's `mode`, colour from each surface's own
     /// mode. Solid iso-surfaces live on the inner `field` (colour mode NONE).
     colormapped_isosurfaces: Vec<ComplexIsosurface>,
-    field: ScalarField3D,
+    /// The current mode's projection.
+    volume: Volume,
+    isosurfaces: Vec<Isosurface>,
+    cut_plane: CutPlane,
+    transform: Item3DTransform,
 }
 
 impl Default for ComplexField3D {
@@ -3719,7 +3749,10 @@ impl ComplexField3D {
             width: 0,
             cut_plane_mode: None,
             colormapped_isosurfaces: Vec::new(),
-            field: ScalarField3D::new(),
+            volume: Volume::default(),
+            isosurfaces: Vec::new(),
+            cut_plane: CutPlane::new(),
+            transform: Item3DTransform::default(),
         }
     }
 
@@ -3785,7 +3818,7 @@ impl ComplexField3D {
             return false;
         }
         self.mode = mode;
-        self.field.clear_isosurfaces();
+        self.isosurfaces.clear();
         self.colormapped_isosurfaces.clear();
         self.reproject();
         true
@@ -3824,20 +3857,45 @@ impl ComplexField3D {
         self.re.is_empty()
     }
 
-    /// Read-only access to the inner scalar field (the current projection, its
-    /// iso-surfaces, and the cut plane).
-    pub fn field(&self) -> &ScalarField3D {
-        &self.field
+    /// The current mode's projection of the field, `zyx` with `width`
+    /// contiguous.
+    pub fn data(&self) -> &[f32] {
+        &self.volume.data
     }
 
-    /// Mutable access to the inner scalar field — add/remove *solid* iso-surfaces
-    /// (silx colour mode NONE), set the cut plane's geometry/colormap/stroke. The
-    /// field data itself is owned here and refreshed on
-    /// `set_data`/`set_complex_mode`; do not call its `set_data` directly.
-    /// Colormapped iso-surfaces and the cut plane's own complex mode are managed
-    /// through this type's own methods, not the inner field.
-    pub fn field_mut(&mut self) -> &mut ScalarField3D {
-        &mut self.field
+    /// The solid iso-surfaces (silx colour mode NONE), in insertion order.
+    pub fn isosurfaces(&self) -> &[Isosurface] {
+        &self.isosurfaces
+    }
+
+    /// Add a fixed-level solid iso-surface, returning its index.
+    pub fn add_isosurface(&mut self, level: f32, color: Color32) -> usize {
+        self.isosurfaces.push(Isosurface::new(level, color));
+        self.isosurfaces.len() - 1
+    }
+
+    /// Add an auto-level solid iso-surface, resolved against the current
+    /// projection at once. Returns its index.
+    pub fn add_auto_isosurface(&mut self, auto: fn(&[f32]) -> f32, color: Color32) -> usize {
+        let mut iso = Isosurface::new_auto(auto, color);
+        iso.resolve(&self.volume.data);
+        self.isosurfaces.push(iso);
+        self.isosurfaces.len() - 1
+    }
+
+    /// Mutable access to one solid iso-surface.
+    pub fn isosurface_mut(&mut self, index: usize) -> Option<&mut Isosurface> {
+        self.isosurfaces.get_mut(index)
+    }
+
+    /// The cut plane's presentation state.
+    pub fn cut_plane(&self) -> &CutPlane {
+        &self.cut_plane
+    }
+
+    /// Mutable access to the cut plane.
+    pub fn cut_plane_mut(&mut self) -> &mut CutPlane {
+        &mut self.cut_plane
     }
 
     /// The cut plane's own complex mode (silx `ComplexCutPlane.getComplexMode`):
@@ -3867,7 +3925,7 @@ impl ComplexField3D {
     pub fn add_colormapped_isosurface(&mut self, mut iso: ComplexIsosurface) -> usize {
         if !self.re.is_empty() {
             let color_data = self.projected_data(iso.color_mode).unwrap_or_default();
-            iso.resolve(self.field.data(), &color_data);
+            iso.resolve(&self.volume.data, &color_data);
         }
         self.colormapped_isosurfaces.push(iso);
         self.colormapped_isosurfaces.len() - 1
@@ -3899,11 +3957,11 @@ impl ComplexField3D {
     /// The volume bounding box through the item's transform, or `None` when no
     /// data is set.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.field.bounds()
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.field.raw_bounds()
+        self.volume.raw_bounds()
     }
 
     /// Append the field's geometry to `geometry`: solid iso-surfaces (from the
@@ -3914,15 +3972,12 @@ impl ComplexField3D {
     /// [`ScalarField3D::append_to`], with the per-child mode projections silx's
     /// `ComplexCutPlane`/`ComplexIsosurface` supply.
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
-        if self.field.data().is_empty() {
+        if self.volume.data.is_empty() {
             return;
         }
-        append_with_transform(
-            self.field.transform(),
-            self.field.raw_bounds(),
-            geometry,
-            |g| self.append_raw(g),
-        );
+        append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
+            self.append_raw(g)
+        });
     }
 
     /// Build the raw (voxel-frame) geometry — see [`Self::append_to`].
@@ -3932,11 +3987,11 @@ impl ComplexField3D {
         // own-mode projection held by the inner field.
         append_solid_isosurfaces(
             geometry,
-            self.field.data(),
+            &self.volume.data,
             depth,
             height,
             width,
-            &self.field.isosurfaces,
+            &self.isosurfaces,
         );
         // Colormapped iso-surfaces: geometry from the field mode, colour from each
         // surface's own mode (silx `ComplexIsosurface._updateScenePrimitive`).
@@ -3946,7 +4001,7 @@ impl ComplexField3D {
             };
             append_colormapped_isosurface(
                 geometry,
-                self.field.data(),
+                &self.volume.data,
                 &color_data,
                 (depth, height, width),
                 iso,
@@ -3961,11 +4016,10 @@ impl ComplexField3D {
         match self.cut_plane_mode {
             Some(mode) if mode != self.mode => {
                 if let Some(data) = self.projected_data(mode) {
-                    let mut cut_plane = self.field.cut_plane().clone();
+                    let mut cut_plane = self.cut_plane.clone();
                     let values: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
                     *cut_plane.colormap_mut() = self
-                        .field
-                        .cut_plane()
+                        .cut_plane
                         .colormap()
                         .resolved(DEFAULT_COLORMAP_AUTOSCALE_MODE, &values);
                     append_cut_plane(
@@ -3975,18 +4029,18 @@ impl ComplexField3D {
                         height,
                         width,
                         &cut_plane,
-                        self.field.raw_bounds(),
+                        self.raw_bounds(),
                     );
                 }
             }
             _ => append_cut_plane(
                 geometry,
-                self.field.data(),
+                &self.volume.data,
                 depth,
                 height,
                 width,
-                self.field.cut_plane(),
-                self.field.raw_bounds(),
+                &self.cut_plane,
+                self.raw_bounds(),
             ),
         }
     }
@@ -3995,13 +4049,13 @@ impl ComplexField3D {
     /// `items/core.py:288-315`), delegated to the inner [`ScalarField3D`] so
     /// bounds, geometry, and the cut-plane pick follow it by construction.
     pub fn transform(&self) -> &Item3DTransform {
-        self.field.transform()
+        &self.transform
     }
 
     /// Mutable access to the transform stack (silx setters,
     /// `items/core.py:335-485`).
     pub fn transform_mut(&mut self) -> &mut Item3DTransform {
-        self.field.transform_mut()
+        &mut self.transform
     }
 
     /// Push the current mode's projection into the inner scalar field, then
@@ -4015,8 +4069,11 @@ impl ComplexField3D {
             .zip(&self.im)
             .map(|(&r, &i)| self.mode.to_scalar(r, i))
             .collect();
-        self.field
-            .set_data(&data, self.depth, self.height, self.width);
+        self.volume.set(&data, self.depth, self.height, self.width);
+        for iso in &mut self.isosurfaces {
+            iso.resolve(&self.volume.data);
+        }
+        resolve_cut_plane_colormap(&mut self.cut_plane, &self.volume.data);
         for i in 0..self.colormapped_isosurfaces.len() {
             let color_mode = self.colormapped_isosurfaces[i].color_mode;
             let color_data = self.projected_data(color_mode).unwrap_or_default();
@@ -5964,7 +6021,7 @@ mod tests {
         let cf = ComplexField3D::new().with_data(&re, &im, d, h, w);
         // Default amplitude: sample 0 → 5, the rest 0 → range (0, 5, 5).
         assert_eq!(cf.complex_mode(), ComplexMode::Absolute);
-        assert_eq!(cf.field().data()[0], 5.0);
+        assert_eq!(cf.data()[0], 5.0);
         assert_eq!(
             cf.data_range_for(ComplexMode::Absolute),
             Some((0.0, 5.0, 5.0))
@@ -5982,38 +6039,33 @@ mod tests {
     fn set_complex_mode_reprojects_and_clears_isosurfaces() {
         let (re, im, d, h, w) = complex_field();
         let mut cf = ComplexField3D::new().with_data(&re, &im, d, h, w);
-        cf.field_mut().add_isosurface(2.0, DEFAULT_ISOSURFACE_COLOR);
-        assert_eq!(cf.field().isosurfaces().len(), 1);
-        assert_eq!(cf.field().data()[0], 5.0); // amplitude
+        cf.add_isosurface(2.0, DEFAULT_ISOSURFACE_COLOR);
+        assert_eq!(cf.isosurfaces().len(), 1);
+        assert_eq!(cf.data()[0], 5.0); // amplitude
 
         // Switching mode reprojects the inner field and clears iso-surfaces.
         cf.set_complex_mode(ComplexMode::SquareAmplitude);
         assert_eq!(cf.complex_mode(), ComplexMode::SquareAmplitude);
-        assert_eq!(cf.field().data()[0], 25.0);
+        assert_eq!(cf.data()[0], 25.0);
         assert!(
-            cf.field().isosurfaces().is_empty(),
+            cf.isosurfaces().is_empty(),
             "mode change clears iso-surfaces (silx setComplexMode)"
         );
 
         // Same-mode set is a no-op (keeps any newly added iso-surfaces).
-        cf.field_mut()
-            .add_isosurface(10.0, DEFAULT_ISOSURFACE_COLOR);
+        cf.add_isosurface(10.0, DEFAULT_ISOSURFACE_COLOR);
         cf.set_complex_mode(ComplexMode::SquareAmplitude);
-        assert_eq!(
-            cf.field().isosurfaces().len(),
-            1,
-            "unchanged mode is a no-op"
-        );
+        assert_eq!(cf.isosurfaces().len(), 1, "unchanged mode is a no-op");
     }
 
     #[test]
     fn complex_field_cut_plane_persists_across_mode_change() {
         let (re, im, d, h, w) = complex_field();
         let mut cf = ComplexField3D::new().with_data(&re, &im, d, h, w);
-        cf.field_mut().cut_plane_mut().set_visible(true);
+        cf.cut_plane_mut().set_visible(true);
         cf.set_complex_mode(ComplexMode::Phase);
         assert!(
-            cf.field().cut_plane().is_visible(),
+            cf.cut_plane().is_visible(),
             "the cut plane survives a mode change (only iso-surfaces are cleared)"
         );
     }
@@ -6184,10 +6236,8 @@ mod tests {
         // mode as the field falls back to the field slice.
         let (re, im) = ramp_complex_3();
         let mut cf = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-        cf.field_mut().cut_plane_mut().set_visible(true);
-        cf.field_mut()
-            .cut_plane_mut()
-            .set_point(Vec3::new(0.0, 1.5, 0.0));
+        cf.cut_plane_mut().set_visible(true);
+        cf.cut_plane_mut().set_point(Vec3::new(0.0, 1.5, 0.0));
 
         let mut g_default = Scene3dGeometry::new();
         cf.append_to(&mut g_default);

@@ -70,9 +70,7 @@ impl ComplexApp {
             .item_mut::<ComplexField3D>(self.field)
             .expect("the field node lives as long as the app");
         field.set_complex_mode(mode);
-        field
-            .field_mut()
-            .add_auto_isosurface(mean_plus_std, ISO_COLOR);
+        field.add_auto_isosurface(mean_plus_std, ISO_COLOR);
     }
 }
 

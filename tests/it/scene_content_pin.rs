@@ -148,7 +148,7 @@ fn volume(g: &mut SceneWidget) {
     let re: Vec<f32> = ramp(n);
     let im: Vec<f32> = ramp(n).iter().rev().copied().collect();
     let mut c = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-    c.field_mut().cut_plane_mut().set_visible(true);
+    c.cut_plane_mut().set_visible(true);
     g.add_item(c);
 }
 
