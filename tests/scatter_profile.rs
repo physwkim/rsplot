@@ -188,3 +188,28 @@ fn disarming_profile_mode_clears_the_profile() {
         "disarming the profile tool removes the profile ROIs"
     );
 }
+
+#[test]
+fn scatter_tool_button_changes_drive_the_binned_statistic() {
+    use rsplot::{BinnedStatisticFunction, ScatterToolChange, ScatterVisualization};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+
+    let mut view = ScatterView::new(&rs, 0);
+    let x = [0.0, 1.0, 2.0, 3.0, 4.0];
+    let y = [0.0, 1.0, 0.0, 1.0, 0.0];
+    let v = [1.0, 2.0, 3.0, 4.0, 5.0];
+    view.set_data(&x, &y, &v, Colormap::viridis(0.0, 5.0))
+        .expect("equal-length scatter data");
+
+    // silx: reduction first, then BINNED_STATISTIC; bins set the (n, n) shape.
+    view.apply_tool_change(ScatterToolChange::Visualization(
+        ScatterVisualization::BinnedStatistic,
+        Some(BinnedStatisticFunction::Count),
+    ));
+    view.apply_tool_change(ScatterToolChange::Bins(10));
+    assert_eq!(view.grid_resolution(), (10, 10));
+    let img = view.grid_image().expect("binned image");
+    assert_eq!(img.shape, (10, 10));
+    assert_eq!(img.data.iter().sum::<f64>(), 2.0, "count, not mean");
+}

@@ -1146,6 +1146,57 @@ impl BinnedStatistic {
     }
 }
 
+/// silx `VisualizationParameter.DATA_BOUNDS_HINT`: the expected data bounds,
+/// `((ymin, ymax), (xmin, xmax))` (Y first, as in silx), which only ever
+/// enlarge the extent of the binning.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DataBoundsHint {
+    /// `(ymin, ymax)`.
+    pub y: (f64, f64),
+    /// `(xmin, xmax)`.
+    pub x: (f64, f64),
+}
+
+/// The silx binned-statistic visualization parameters
+/// (`BINNED_STATISTIC_SHAPE`, `BINNED_STATISTIC_FUNCTION`, `DATA_BOUNDS_HINT`),
+/// with silx's defaults: shape `(100, 100)` (`scatter.py:480`), `mean`, no hint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BinnedStatisticParams {
+    /// `(rows, cols)` = `(height, width)`.
+    pub shape: (usize, usize),
+    /// The reduction rendered as the image.
+    pub function: BinnedStatisticFunction,
+    /// Extent hint, enlarging the data extent.
+    pub bounds_hint: Option<DataBoundsHint>,
+}
+
+impl Default for BinnedStatisticParams {
+    fn default() -> Self {
+        Self {
+            shape: (100, 100),
+            function: BinnedStatisticFunction::Mean,
+            bounds_hint: None,
+        }
+    }
+}
+
+impl BinnedStatisticParams {
+    /// Defaults with the given `(rows, cols)`.
+    #[must_use]
+    pub fn with_shape(rows: usize, cols: usize) -> Self {
+        Self {
+            shape: (rows, cols),
+            ..Self::default()
+        }
+    }
+
+    /// Bin the points under these parameters.
+    #[must_use]
+    pub fn compute(&self, x: &[f64], y: &[f64], values: &[f64]) -> Option<BinnedStatistic> {
+        binned_statistic_with_hint(x, y, values, self.shape.0, self.shape.1, self.bounds_hint)
+    }
+}
+
 /// Bin `(x, y, value)` points into a `rows x cols` grid over the data extent and
 /// compute per-bin mean/count/sum (silx `Visualization.BINNED_STATISTIC`,
 /// `scatter.py::__getHistogramInfo`).
@@ -1173,6 +1224,20 @@ pub fn binned_statistic(
     rows: usize,
     cols: usize,
 ) -> Option<BinnedStatistic> {
+    binned_statistic_with_hint(x, y, values, rows, cols, None)
+}
+
+/// [`binned_statistic`] over the data extent enlarged by `hint`
+/// (silx `scatter.py:493-503`: `min(dataMin, hintMin)`, `max(dataMax, hintMax)`).
+#[must_use]
+pub fn binned_statistic_with_hint(
+    x: &[f64],
+    y: &[f64],
+    values: &[f64],
+    rows: usize,
+    cols: usize,
+    hint: Option<DataBoundsHint>,
+) -> Option<BinnedStatistic> {
     assert_eq!(x.len(), y.len(), "x and y must have the same length");
     assert_eq!(
         values.len(),
@@ -1188,6 +1253,15 @@ pub fn binned_statistic(
     if !x_min.is_finite() || !y_min.is_finite() {
         return None; // no finite points
     }
+    let (x_min, x_max, y_min, y_max) = match hint {
+        Some(h) => (
+            x_min.min(h.x.0),
+            x_max.max(h.x.1),
+            y_min.min(h.y.0),
+            y_max.max(h.y.1),
+        ),
+        None => (x_min, x_max, y_min, y_max),
+    };
 
     let x_span = x_max - x_min;
     let y_span = y_max - y_min;
@@ -1801,6 +1875,47 @@ mod tests {
         let means = bs.select(BinnedStatisticFunction::Mean);
         assert!((means[0] - 10.0).abs() < 1e-12);
         assert!(means[1].is_nan());
+    }
+
+    #[test]
+    fn binned_statistic_hint_enlarges_the_extent_like_silx() {
+        // Oracle: silx Scatter (venv), shape (2, 3), x=[0..4], y=[0,1,0,1,0],
+        // v=[1..5]; hint ((-1, 2), (-2, 5)).
+        let x = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let y = [0.0, 1.0, 0.0, 1.0, 0.0];
+        let v = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let hint = DataBoundsHint {
+            y: (-1.0, 2.0),
+            x: (-2.0, 5.0),
+        };
+        let bs = binned_statistic_with_hint(&x, &y, &v, 2, 3, Some(hint)).expect("binned");
+        assert_eq!(bs.origin, (-2.0, -1.0));
+        assert!((bs.scale.0 - 7.0 / 3.0).abs() < 1e-12);
+        assert!((bs.scale.1 - 1.5).abs() < 1e-12);
+        assert_eq!(bs.count, vec![1, 1, 1, 0, 1, 1]);
+        assert_eq!(bs.sum, vec![1.0, 3.0, 5.0, 0.0, 2.0, 4.0]);
+        assert!(bs.mean[3].is_nan());
+        assert_eq!(bs.mean[5], 4.0);
+    }
+
+    #[test]
+    fn binned_statistic_hint_inside_the_data_changes_nothing() {
+        // Oracle: hint ((0.25, 0.5), (1, 3)) gives the same grid as no hint.
+        let x = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let y = [0.0, 1.0, 0.0, 1.0, 0.0];
+        let v = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let hint = DataBoundsHint {
+            y: (0.25, 0.5),
+            x: (1.0, 3.0),
+        };
+        let with = binned_statistic_with_hint(&x, &y, &v, 2, 3, Some(hint)).unwrap();
+        let without = binned_statistic(&x, &y, &v, 2, 3).unwrap();
+        assert_eq!(with.count, without.count);
+        assert_eq!(with.sum, without.sum);
+        assert_eq!((with.origin, with.scale), (without.origin, without.scale));
+        assert_eq!(without.count, vec![1, 1, 0, 0, 0, 0]);
+        assert_eq!(without.origin, (0.0, 0.0));
+        assert!((without.scale.0 - 4.0 / 3.0).abs() < 1e-12);
     }
 
     #[test]
