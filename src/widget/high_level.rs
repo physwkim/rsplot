@@ -928,18 +928,6 @@ fn image_pixels_bit_equal(a: Option<&RetainedItemData>, b: Option<&RetainedItemD
     }
 }
 
-/// Round a kernel dimension up to the nearest odd value (>= 1), matching the
-/// silx odd-kernel requirement (`MedianFilterDialog` spinbox min 1, step 2).
-fn force_odd(n: usize) -> usize {
-    if n <= 1 {
-        1
-    } else if n % 2 == 1 {
-        n
-    } else {
-        n + 1
-    }
-}
-
 /// Build the temp PNG path the print shim rasterizes into before handing it to
 /// the printer. Joins `dir` with a process-unique file name so concurrent plots
 /// (or a copy in flight) do not collide. Pure (no filesystem touch), so the
@@ -8495,9 +8483,9 @@ impl PlotWidget {
     /// [`crate::widget::actions::analysis::median_filter_2d`] with a square
     /// `(kernel_width, kernel_width)` kernel (silx `MedianFilter2DAction`) and
     /// the default `mode='nearest'` edge handling, then re-uploads the result
-    /// with the same origin / scale / colormap. `kernel_width` is forced odd
-    /// (silx `MedianFilterDialog` spinbox step 2, min 1) by rounding up to the
-    /// next odd value; a width of 1 (or 0) leaves the image unchanged.
+    /// with the same origin / scale / colormap. An even
+    /// `kernel_width` filters like `kernel_width - 1`, as in silx
+    /// `medfilt2d`; a width of 1 (or 0) leaves the image unchanged.
     ///
     /// Returns `true` if a scalar image was filtered and replaced, or `false`
     /// when the active item is not a scalar image with retained data.
@@ -8521,9 +8509,9 @@ impl PlotWidget {
         kernel_w: usize,
         conditional: bool,
     ) -> bool {
-        // Force odd kernel dimensions (silx asserts odd; the dialog steps by 2).
-        let kernel_h = force_odd(kernel_h);
-        let kernel_w = force_odd(kernel_w);
+        // An even dimension filters like `k - 1` (see `median_filter_2d`).
+        let kernel_h = kernel_h.max(1);
+        let kernel_w = kernel_w.max(1);
 
         let handle = match self.active.image {
             Some(h) => h,
@@ -11440,14 +11428,13 @@ impl Plot2D {
     ) -> bool {
         ui.horizontal(|ui| {
             ui.label("Kernel width:");
-            // silx MedianFilterDialog spinbox: min 1, step 2 (odd). The drag steps
-            // by 2 and we re-force odd in case the value is typed/clamped even.
+            // silx MedianFilterDialog spinbox: min 1, step 2.
             let mut width = params.kernel_width.max(1);
             if ui
                 .add(egui::DragValue::new(&mut width).range(1..=99).speed(2.0))
                 .changed()
             {
-                params.kernel_width = force_odd(width);
+                params.kernel_width = width;
             }
         });
         ui.checkbox(&mut params.conditional, "Conditional")

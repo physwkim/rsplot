@@ -156,10 +156,12 @@ impl FitFunction for GaussianEstimateFit {
                 x,
                 y,
                 &params,
-                sigma,
-                DEFAULT_MAX_ITER,
-                DEFAULT_DELTACHI,
-                true,
+                SolverOptions {
+                    max_iter: DEFAULT_MAX_ITER,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma,
+                    left_derivative: true,
+                },
             )
             .ok()?
             .parameters;
@@ -472,6 +474,9 @@ pub struct SolverOptions<'a> {
     pub max_iter: usize,
     pub deltachi: f64,
     pub sigma: Option<&'a [f64]>,
+    /// Central-difference Jacobian (silx `left_derivative=True`, what every
+    /// FitManager fit uses) instead of the forward difference (silx default).
+    pub left_derivative: bool,
 }
 
 impl Default for SolverOptions<'_> {
@@ -480,6 +485,7 @@ impl Default for SolverOptions<'_> {
             max_iter: DEFAULT_MAX_ITER,
             deltachi: DEFAULT_DELTACHI,
             sigma: None,
+            left_derivative: false,
         }
     }
 }
@@ -526,21 +532,22 @@ pub const DEFAULT_FIT_SENSITIVITY: f64 = 2.5;
 /// `(f(p+δ) − f(p))/δ` (silx default, used by the estimation micro-fits);
 /// `true` is the central difference `(f(p+δ) − f(p−δ))/(2δ)` that every
 /// FitManager/FitWidget fit uses (fitmanager.py:897).
-// Positional mirror of the silx keyword API, same as `leastsq_constrained`.
-#[allow(clippy::too_many_arguments)]
 pub fn leastsq<F>(
     model: F,
     xdata: &[f64],
     ydata: &[f64],
     p0: &[f64],
-    sigma: Option<&[f64]>,
-    max_iter: usize,
-    deltachi: f64,
-    left_derivative: bool,
+    opts: SolverOptions<'_>,
 ) -> Result<LeastSqResult, FitError>
 where
     F: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
+    let SolverOptions {
+        max_iter,
+        deltachi,
+        sigma,
+        left_derivative,
+    } = opts;
     if xdata.len() != ydata.len() {
         return Err(FitError::LengthMismatch);
     }
@@ -815,27 +822,40 @@ struct CabOut {
     fitparam: Vec<f64>,
 }
 
+/// The data, weights and Jacobian mode shared by every curvature evaluation of
+/// one constrained fit.
+#[derive(Clone, Copy)]
+struct ConstrainedProblem<'a> {
+    xdata: &'a [f64],
+    ydata: &'a [f64],
+    weight0: &'a [f64],
+    sqrt_epsfcn: f64,
+    left_derivative: bool,
+}
+
 /// One constrained curvature/gradient evaluation (silx `chisq_alpha_beta` with
 /// a non-None `constraints`). Builds the free-parameter set, the numerical
 /// Jacobian (forward, or central under `left_derivative`) scaled by each
 /// parameter's `derivfactor`, and the normal-equation matrices restricted to
 /// the free parameters.
-#[allow(clippy::too_many_arguments)]
 fn chisq_alpha_beta_constrained<F>(
     model: &F,
     parameters: &[f64],
-    xdata: &[f64],
-    ydata: &[f64],
-    weight0: &[f64],
+    problem: &ConstrainedProblem<'_>,
     constraints: &[Constraint],
-    sqrt_epsfcn: f64,
     last_evaluation: Option<&[f64]>,
-    left_derivative: bool,
     nfev: &mut usize,
 ) -> CabOut
 where
     F: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
+    let ConstrainedProblem {
+        xdata,
+        ydata,
+        weight0,
+        sqrt_epsfcn,
+        left_derivative,
+    } = *problem;
     let m = ydata.len();
 
     // Classify parameters into the free set (silx: CFREE/CPOSITIVE always free,
@@ -991,21 +1011,23 @@ where
 /// `left_derivative` Jacobian-mode flag match [`leastsq`]; only the per-step
 /// parameter handling differs. In central mode both perturbed vectors pass
 /// through the full constraint expansion, as in silx (leastsq.py:726-731).
-#[allow(clippy::too_many_arguments)]
 pub fn leastsq_constrained<F>(
     model: F,
     xdata: &[f64],
     ydata: &[f64],
     p0: &[f64],
     constraints: &[Constraint],
-    sigma: Option<&[f64]>,
-    max_iter: usize,
-    deltachi: f64,
-    left_derivative: bool,
+    opts: SolverOptions<'_>,
 ) -> Result<LeastSqResult, FitError>
 where
     F: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
+    let SolverOptions {
+        max_iter,
+        deltachi,
+        sigma,
+        left_derivative,
+    } = opts;
     if xdata.len() != ydata.len() {
         return Err(FitError::LengthMismatch);
     }
@@ -1061,6 +1083,13 @@ where
 
     let epsfcn = f64::EPSILON;
     let sqrt_epsfcn = epsfcn.sqrt();
+    let problem = ConstrainedProblem {
+        xdata,
+        ydata,
+        weight0: &weight0,
+        sqrt_epsfcn,
+        left_derivative,
+    };
 
     // Count the initial free set so `alpha0` is sized even if no iteration runs
     // (max_iter == 0); also enforces silx's "No free parameters to fit".
@@ -1099,13 +1128,9 @@ where
         let cab = chisq_alpha_beta_constrained(
             &model,
             &fittedpar,
-            xdata,
-            ydata,
-            &weight0,
+            &problem,
             constraints,
-            sqrt_epsfcn,
             last_evaluation.as_deref(),
-            left_derivative,
             &mut nfev,
         );
         let chisq0 = cab.chisq;
@@ -1218,14 +1243,10 @@ where
     let cab2 = chisq_alpha_beta_constrained(
         &model,
         &fittedpar,
-        xdata,
-        ydata,
-        &weight0,
-        &new_constraints,
-        sqrt_epsfcn,
-        last_evaluation.as_deref(),
         // The covariance pass inherits the Jacobian mode (silx leastsq.py:496).
-        left_derivative,
+        &problem,
+        &new_constraints,
+        last_evaluation.as_deref(),
         &mut nfev,
     );
     let mut covariance = vec![vec![0.0_f64; n_param]; n_param];
@@ -1947,12 +1968,20 @@ pub fn hypermet_model(x: &[f64], params: &[f64]) -> Vec<f64> {
 /// estimate (bgtheories.py:325). Returns `None` if there are fewer than 3
 /// points, the lengths differ, or no peak is found.
 pub fn estimate_height_position_fwhm(x: &[f64], y: &[f64]) -> Option<(f64, f64, f64, f64)> {
+    estimate_height_position_fwhm_with(x, y, &FitConstraintFlags::default())
+}
+
+/// [`estimate_height_position_fwhm`] under the given `FitConfig` switches.
+pub fn estimate_height_position_fwhm_with(
+    x: &[f64],
+    y: &[f64],
+    flags: &FitConstraintFlags,
+) -> Option<(f64, f64, f64, f64)> {
     if x.len() != y.len() || x.len() < 3 {
         return None;
     }
-    let flags = FitConstraintFlags::default();
     let search_fwhm = crate::core::peaks::guess_fwhm(y);
-    let (seeds, _) = estimate_multi_gaussian(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, &flags)?;
+    let (seeds, _) = estimate_multi_gaussian(x, y, search_fwhm, DEFAULT_FIT_SENSITIVITY, flags)?;
     let (height, centroid, fwhm) = largest_peak(&seeds)?;
     let bg = y.iter().copied().fold(f64::INFINITY, f64::min);
     Some((height, centroid, fwhm, bg))
@@ -2238,33 +2267,100 @@ pub fn estimate_slit(x: &[f64], y: &[f64]) -> Option<Vec<f64>> {
     Some(vec![height, position, fwhm, beamfwhm, bg])
 }
 
-/// Seed for [`hypermet_model`]: `[area, position, fwhm, st_area_r, st_slope_r,
-/// lt_area_r, lt_slope_r, step_height_r, background]`.
+/// Seed and constraints for [`hypermet_model`]: `[area, position, fwhm,
+/// st_area_r, st_slope_r, lt_area_r, lt_slope_r, step_height_r, background]`,
+/// as silx `estimate_ahypermet` (fittheories.py:823-980) for one peak.
 ///
-/// Area conversion mirrors silx `estimate_ahypermet`
-/// (`area = height * fwhm / (2*sqrt(2*ln2)) * sqrt(2*pi)`). The five tail ratios
-/// seed to silx's `Initial*Ratio` CONFIG defaults: `InitialShortTailAreaRatio
-/// = 0.05`, `InitialShortTailSlopeRatio = 0.70`, `InitialLongTailAreaRatio
-/// = 0.05`, `InitialLongTailSlopeRatio = 20.0`, `InitialStepTailHeightRatio
-/// = 0.002`.
-///
-/// # Deviation from silx
-///
-/// silx's `estimate_ahypermet` zeroes *and* `CFIXED`s a tail when the Gaussian
-/// area/height is below a counts threshold (`MinGaussArea4ShortTail = 50000`,
-/// `MinGaussArea4LongTail = 1000`, `MinGaussHeight4StepTail = 5000`) and
-/// otherwise `CQUOTED`s the ratios to their `[Min, Max]` CONFIG bounds — so its
-/// tail activation is inseparable from that default constraint set. Per
-/// rsplot's project-wide fit invariant (estimators seed parameters only; the
-/// fit defaults to all-[`Constraint::Free`]; per-parameter constraints are
-/// applied through the `FitWidget`), the tails are instead seeded active and
-/// free so the unconstrained fit is non-degenerate at the seed. Apply
-/// `CFIXED`/`CQUOTED` through the constraint UI to reproduce silx's exact tail
-/// handling.
+/// A tail whose Gaussian area (height for the step), times `Yscaling`, is
+/// under its threshold — or whose `HypermetTails` bit is clear — is seeded 0
+/// and [`Constraint::Fixed`]; otherwise it is seeded at its `Initial*` ratio
+/// and [`Constraint::Quoted`] to `[Min*, Max*]`. Area and FWHM are positive
+/// under their switches and the position is quoted to the seed +- `delta`
+/// FWHMs. As in silx these hypermet constraints ignore `NoConstraintsFlag`.
+/// `Yscaling` takes its fixed value; automatic scaling counts as 1.
+pub fn estimate_hypermet(
+    x: &[f64],
+    y: &[f64],
+    flags: &FitConstraintFlags,
+) -> Option<(Vec<f64>, Vec<Constraint>)> {
+    let (height, position, fwhm, bg) = estimate_height_position_fwhm_with(x, y, flags)?;
+    let area = height * fwhm / fwhm_to_sigma_factor() * (2.0 * std::f64::consts::PI).sqrt();
+    let cfg = &flags.hypermet;
+    let yscaling = match flags.yscaling {
+        crate::core::peaks::YScaling::Fixed(v) if v != 0.0 => v,
+        _ => 1.0,
+    };
+    let enabled = |bit: u8| cfg.tails == 0 || cfg.tails & bit != 0;
+    let (g_term, st_term, lt_term, step_term) = (enabled(1), enabled(2), enabled(4), enabled(8));
+    let mut p = vec![area, position, fwhm];
+    let mut c = vec![Constraint::Free; 9];
+    if !g_term {
+        c[..3].fill(Constraint::Fixed);
+    }
+    let ratio =
+        |c: &mut [Constraint], below: bool, t: &HypermetTail, step: bool, p: &mut Vec<f64>| {
+            if below {
+                p.extend(if step { vec![0.0] } else { vec![0.0, 0.0] });
+                c.fill(Constraint::Fixed);
+            } else {
+                p.push(t.initial_area_ratio);
+                c[0] = Constraint::Quoted {
+                    min: t.min_area_ratio,
+                    max: t.max_area_ratio,
+                };
+                if !step {
+                    p.push(t.initial_slope_ratio);
+                    c[1] = Constraint::Quoted {
+                        min: t.min_slope_ratio,
+                        max: t.max_slope_ratio,
+                    };
+                }
+            }
+        };
+    ratio(
+        &mut c[3..5],
+        area * yscaling < cfg.short_tail.min_gauss || !st_term,
+        &cfg.short_tail,
+        false,
+        &mut p,
+    );
+    ratio(
+        &mut c[5..7],
+        area * yscaling < cfg.long_tail.min_gauss || !lt_term,
+        &cfg.long_tail,
+        false,
+        &mut p,
+    );
+    ratio(
+        &mut c[7..8],
+        height * yscaling < cfg.step_tail.min_gauss || !step_term,
+        &cfg.step_tail,
+        true,
+        &mut p,
+    );
+    if g_term {
+        if flags.positive_height_area {
+            c[0] = Constraint::Positive;
+        }
+        if flags.positive_fwhm {
+            c[2] = Constraint::Positive;
+        }
+        if cfg.quoted_position {
+            let delta = cfg.delta_position_fwhm_units * fwhm;
+            c[1] = Constraint::Quoted {
+                min: position - delta,
+                max: position + delta,
+            };
+        }
+    }
+    p.push(bg);
+    Some((p, c))
+}
+
+/// Seed for [`hypermet_model`] under the default configuration
+/// ([`estimate_hypermet`]).
 pub fn estimate_ahypermet(x: &[f64], y: &[f64]) -> Option<Vec<f64>> {
-    let (h, c, f, bg) = estimate_height_position_fwhm(x, y)?;
-    let area = h * f / fwhm_to_sigma_factor() * (2.0 * std::f64::consts::PI).sqrt();
-    Some(vec![area, c, f, 0.05, 0.70, 0.05, 20.0, 0.002, bg])
+    estimate_hypermet(x, y, &FitConstraintFlags::default()).map(|(p, _)| p)
 }
 
 // ---------------------------------------------------------------------------
@@ -2339,7 +2435,17 @@ impl PeakModel {
     /// FWHM `Positive`, eta `Quoted(0, 1)`; the background, tails and
     /// polynomial coefficients stay `Free`. `NoConstraintsFlag` frees all but
     /// eta, which silx quotes regardless.
-    pub fn estimate_constraints(self, flags: &FitConstraintFlags, x: &[f64]) -> Vec<Constraint> {
+    pub fn estimate_constraints(
+        self,
+        flags: &FitConstraintFlags,
+        x: &[f64],
+        y: &[f64],
+    ) -> Vec<Constraint> {
+        if self == PeakModel::Hypermet
+            && let Some((_, c)) = estimate_hypermet(x, y, flags)
+        {
+            return c;
+        }
         let xmin = x.iter().copied().fold(f64::INFINITY, f64::min);
         let xmax = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let on = !flags.no_constraints;
@@ -2360,6 +2466,20 @@ impl PeakModel {
                 _ => Constraint::Free,
             })
             .collect()
+    }
+
+    /// The seed parameters under `flags` (the strip, `Yscaling` and hypermet
+    /// switches reach the models whose silx estimators read them).
+    pub fn estimate_with(
+        self,
+        x: &[f64],
+        y: &[f64],
+        flags: &FitConstraintFlags,
+    ) -> Option<Vec<f64>> {
+        match self {
+            PeakModel::Hypermet => estimate_hypermet(x, y, flags).map(|(p, _)| p),
+            _ => self.estimate(x, y),
+        }
     }
 
     /// Display name for this model.
@@ -2640,12 +2760,14 @@ impl IterativeFit {
             x,
             y,
             &p0,
-            sigma,
-            self.max_iter,
-            self.deltachi,
             // Widget-path fits use the central-difference Jacobian, as every
             // FitManager.runfit does (fitmanager.py:897, left_derivative=True).
-            true,
+            SolverOptions {
+                max_iter: self.max_iter,
+                deltachi: self.deltachi,
+                sigma,
+                left_derivative: true,
+            },
         )
         .ok()?;
         let y_fit = self.model.eval(x, &solver.parameters);
@@ -2753,6 +2875,76 @@ pub fn multi_gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     y
 }
 
+/// One hypermet tail's seeds and bounds (`Initial*`/`Min*`/`Max*` keys of
+/// silx `DEFAULT_CONFIG`, fittheories.py:112-134).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HypermetTail {
+    /// Gaussian area (height for the step) in counts, scaled by `Yscaling`,
+    /// below which the tail is zeroed and fixed.
+    pub min_gauss: f64,
+    pub initial_area_ratio: f64,
+    pub min_area_ratio: f64,
+    pub max_area_ratio: f64,
+    /// Slope ratio; unused by the step tail.
+    pub initial_slope_ratio: f64,
+    pub min_slope_ratio: f64,
+    pub max_slope_ratio: f64,
+}
+
+/// The hypermet keys of silx's fit configuration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HypermetConfig {
+    /// `HypermetTails` bit mask: 1 gaussian, 2 short tail, 4 long tail, 8 step
+    /// (0 enables all four).
+    pub tails: u8,
+    pub short_tail: HypermetTail,
+    pub long_tail: HypermetTail,
+    /// The step tail reuses [`HypermetTail`]: `min_gauss` is the height
+    /// threshold and the area-ratio fields hold its height ratio.
+    pub step_tail: HypermetTail,
+    /// `HypermetQuotedPositionFlag`: position within `delta` FWHMs of its seed.
+    pub quoted_position: bool,
+    /// `DeltaPositionFwhmUnits`.
+    pub delta_position_fwhm_units: f64,
+}
+
+impl Default for HypermetConfig {
+    fn default() -> Self {
+        Self {
+            tails: 15,
+            short_tail: HypermetTail {
+                min_gauss: 50000.0,
+                initial_area_ratio: 0.050,
+                min_area_ratio: 0.0010,
+                max_area_ratio: 0.100,
+                initial_slope_ratio: 0.70,
+                min_slope_ratio: 0.50,
+                max_slope_ratio: 2.00,
+            },
+            long_tail: HypermetTail {
+                min_gauss: 1000.0,
+                initial_area_ratio: 0.050,
+                min_area_ratio: 0.010,
+                max_area_ratio: 0.300,
+                initial_slope_ratio: 20.0,
+                min_slope_ratio: 5.0,
+                max_slope_ratio: 50.0,
+            },
+            step_tail: HypermetTail {
+                min_gauss: 5000.0,
+                initial_area_ratio: 0.002,
+                min_area_ratio: 0.0001,
+                max_area_ratio: 0.0100,
+                initial_slope_ratio: 0.0,
+                min_slope_ratio: 0.0,
+                max_slope_ratio: 0.0,
+            },
+            quoted_position: true,
+            delta_position_fwhm_units: 0.5,
+        }
+    }
+}
+
 /// Constraint switches of silx's fit configuration (`FitTheories.config`,
 /// fittheories.py:95-108) that shape the multi-peak Gaussian estimate.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2777,6 +2969,8 @@ pub struct FitConstraintFlags {
     pub strip: crate::core::background::EstimationStrip,
     /// `AutoScaling` / `Yscaling` applied to the array before the peak search.
     pub yscaling: crate::core::peaks::YScaling,
+    /// Hypermet tail thresholds, bounds and position window.
+    pub hypermet: HypermetConfig,
 }
 
 impl Default for FitConstraintFlags {
@@ -2791,6 +2985,7 @@ impl Default for FitConstraintFlags {
             quoted_eta: false,
             strip: Default::default(),
             yscaling: Default::default(),
+            hypermet: Default::default(),
         }
     }
 }
@@ -2921,10 +3116,12 @@ pub fn estimate_multi_gaussian(
         &yw,
         &param,
         &prelim,
-        None,
-        4,
-        DEFAULT_DELTACHI,
-        false,
+        SolverOptions {
+            max_iter: 4,
+            deltachi: DEFAULT_DELTACHI,
+            sigma: None,
+            left_derivative: false,
+        },
     )
     .map(|r| r.parameters)
     .unwrap_or(param);
@@ -2985,12 +3182,12 @@ pub fn fit_multi_gaussian(
         y,
         &seeds,
         &cons,
-        opts.sigma,
-        opts.max_iter,
-        opts.deltachi,
-        // FitManager.runfit path: central-difference Jacobian
-        // (fitmanager.py:897, left_derivative=True).
-        true,
+        SolverOptions {
+            max_iter: opts.max_iter,
+            deltachi: opts.deltachi,
+            sigma: opts.sigma,
+            left_derivative: true,
+        },
     )
     .ok()
 }
@@ -3060,12 +3257,12 @@ pub fn fit_peak_from(
         y,
         p0,
         constraints,
-        opts.sigma,
-        opts.max_iter,
-        opts.deltachi,
         // FitWidget parameter-table fits run through FitManager.runfit:
         // central-difference Jacobian (fitmanager.py:897).
-        true,
+        SolverOptions {
+            left_derivative: true,
+            ..opts
+        },
     )
     .ok()?;
     let y_fit = model.eval(x, &solver.parameters);
@@ -3205,11 +3402,11 @@ where
         y,
         &p0,
         &constraints,
-        opts.sigma,
-        opts.max_iter,
-        opts.deltachi,
         // FitManager.runfit: central-difference Jacobian.
-        true,
+        SolverOptions {
+            left_derivative: true,
+            ..opts
+        },
     )
     .ok()?;
     let bg = bg_curve(&solver.parameters[..nb]);
@@ -3238,6 +3435,8 @@ where
 /// [`Background::param_names`] followed by the model's remaining names.
 /// [`Background::None`] fits the model unchanged, constant included.
 ///
+/// `flags` choose the peak's estimate constraints ([`PeakModel::estimate_constraints`]).
+///
 /// Returns `None` on length mismatch, empty input, or when the fit fails.
 ///
 /// [`Background`]: crate::core::background::Background
@@ -3246,6 +3445,7 @@ pub fn fit_peak_with_background(
     background: crate::core::background::BackgroundSetup<'_>,
     x: &[f64],
     y: &[f64],
+    flags: &FitConstraintFlags,
     opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit> {
     use crate::core::background::Background;
@@ -3255,13 +3455,16 @@ pub fn fit_peak_with_background(
     let drop_constant = background.theory != Background::None && model.has_trailing_background();
     let seed_bg = background.compute(x, y);
     let residual: Vec<f64> = y.iter().zip(&seed_bg).map(|(&yi, &bi)| yi - bi).collect();
-    let mut p0 = model.estimate(x, &residual)?;
+    let mut p0 = model.estimate_with(x, &residual, flags)?;
     let mut names = model.param_names();
+    // The peak's estimate constraints (silx applies the `FitConfig` switches
+    // with a background theory too); the background parameters stay free.
+    let mut constraints = model.estimate_constraints(flags, x, &residual);
     if drop_constant {
         p0.pop();
         names.pop();
+        constraints.pop();
     }
-    let constraints = vec![Constraint::Free; p0.len()];
     fit_over_background(
         background,
         x,
@@ -3377,10 +3580,12 @@ mod tests {
             &xs,
             &ys,
             &[1.0, 3.0],
-            None,
-            8,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 8,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert_eq!(r8.niter, 5, "rejected-λ attempts must consume the budget");
@@ -3404,10 +3609,12 @@ mod tests {
             &xs,
             &ys,
             &[1.0, 3.0],
-            None,
-            100,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 100,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert_eq!(
@@ -3443,10 +3650,12 @@ mod tests {
             &xs,
             &ys,
             &[1.0, 1.0],
-            None,
-            1,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 1,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         let fwd = calls.borrow().clone();
@@ -3465,10 +3674,12 @@ mod tests {
             &xs,
             &ys,
             &[1.0, 1.0],
-            None,
-            1,
-            DEFAULT_DELTACHI,
-            true,
+            SolverOptions {
+                max_iter: 1,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: true,
+            },
         )
         .unwrap();
         let cen = calls.borrow().clone();
@@ -3501,7 +3712,19 @@ mod tests {
                 .map(|&xi| p[0] * (p[1] * xi).exp())
                 .collect::<Vec<_>>()
         };
-        let r5 = leastsq(expo, &xs, &ys, &[1.0, 3.0], None, 5, DEFAULT_DELTACHI, true).unwrap();
+        let r5 = leastsq(
+            expo,
+            &xs,
+            &ys,
+            &[1.0, 3.0],
+            SolverOptions {
+                max_iter: 5,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: true,
+            },
+        )
+        .unwrap();
         assert_eq!(r5.niter, 5);
         assert!(
             (r5.parameters[0] - 0.156_263_240_765_631_53).abs() < 1e-6,
@@ -3544,10 +3767,12 @@ mod tests {
             &ys,
             &[1.0, 2.0],
             &cons,
-            None,
-            1,
-            DEFAULT_DELTACHI,
-            true,
+            SolverOptions {
+                max_iter: 1,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: true,
+            },
         )
         .unwrap();
         let cen = calls.borrow().clone();
@@ -3575,10 +3800,12 @@ mod tests {
             &xs,
             &ys,
             &[0.0, 0.0],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -3930,9 +4157,10 @@ mod tests {
         // parameters are strongly correlated (a broad long tail is nearly
         // collinear with the constant background), so the meaningful invariant is
         // curve reproduction (reduced chi-square → 0) plus the well-determined
-        // centre, not individual parameter recovery.
+        // centre, not individual parameter recovery. The area is above silx's
+        // tail thresholds so the tails are seeded active.
         let xs = linspace(0.0, 20.0, 401);
-        let truth = [12.0, 10.0, 2.5, 0.05, 0.70, 0.05, 20.0, 0.002, 0.3];
+        let truth = [60000.0, 10.0, 2.5, 0.05, 0.70, 0.05, 20.0, 0.002, 0.3];
         let ys = hypermet_model(&xs, &truth);
         let fit = IterativeFit::new(PeakModel::Hypermet)
             .fit_full(&xs, &ys)
@@ -3949,7 +4177,11 @@ mod tests {
     #[test]
     fn estimate_ahypermet_seeds_silx_initial_tail_ratios() {
         let xs = linspace(0.0, 20.0, 201);
-        let ys = hypermet_model(&xs, &[12.0, 10.0, 2.5, 0.05, 0.70, 0.05, 20.0, 0.002, 0.3]);
+        // Area large enough that every silx count threshold is passed.
+        let ys = hypermet_model(
+            &xs,
+            &[60000.0, 10.0, 2.5, 0.05, 0.70, 0.05, 20.0, 0.002, 0.3],
+        );
         let seed = estimate_ahypermet(&xs, &ys).unwrap();
         assert_eq!(seed.len(), 9, "9 seed params");
         assert!((seed[1] - 10.0).abs() < 0.2, "center seed {}", seed[1]);
@@ -4062,10 +4294,10 @@ mod tests {
             &[1.0, 2.0, 3.0],
             &[1.0, 2.0],
             &[0.0],
-            None,
-            10,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 10,
+                ..SolverOptions::default()
+            },
         );
         assert_eq!(r.unwrap_err(), FitError::LengthMismatch);
     }
@@ -4077,10 +4309,10 @@ mod tests {
             &[1.0, f64::NAN, 3.0],
             &[1.0, 2.0, 3.0],
             &[1.0],
-            None,
-            10,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: 10,
+                ..SolverOptions::default()
+            },
         );
         assert_eq!(r.unwrap_err(), FitError::NonFinite);
     }
@@ -4117,10 +4349,12 @@ mod tests {
             &ys,
             &[0.0, 0.0],
             &[Constraint::Free, Constraint::Free],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         let plain = leastsq(
@@ -4128,10 +4362,12 @@ mod tests {
             &xs,
             &ys,
             &[0.0, 0.0],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!((free.parameters[0] - plain.parameters[0]).abs() < 1e-6);
@@ -4151,10 +4387,12 @@ mod tests {
             &ys,
             &[0.0, -1.0],
             &[Constraint::Free, Constraint::Fixed],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert_eq!(res.parameters[1], -1.0, "fixed b must not move");
@@ -4175,10 +4413,12 @@ mod tests {
             &ys,
             &[0.0, -1.0],
             &[Constraint::Free, Constraint::Fixed],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         // silx: fixed parameter gets covariance diag = value^2 and uncertainty = value.
@@ -4198,10 +4438,12 @@ mod tests {
             &neg,
             &[1.0],
             &[Constraint::Positive],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4222,10 +4464,12 @@ mod tests {
             &pos,
             &[1.0],
             &[Constraint::Positive],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4246,10 +4490,12 @@ mod tests {
             &high,
             &[2.5],
             &[Constraint::Quoted { min: 0.0, max: 5.0 }],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4270,10 +4516,12 @@ mod tests {
             &mid,
             &[2.5],
             &[Constraint::Quoted { min: 0.0, max: 5.0 }],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4300,10 +4548,12 @@ mod tests {
                     factor: 2.0,
                 },
             ],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4368,10 +4618,12 @@ mod tests {
                     delta: 5.0,
                 },
             ],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4402,10 +4654,12 @@ mod tests {
                     sum: 10.0,
                 },
             ],
-            None,
-            DEFAULT_MAX_ITER,
-            DEFAULT_DELTACHI,
-            false,
+            SolverOptions {
+                max_iter: DEFAULT_MAX_ITER,
+                deltachi: DEFAULT_DELTACHI,
+                sigma: None,
+                left_derivative: false,
+            },
         )
         .unwrap();
         assert!(
@@ -4431,10 +4685,12 @@ mod tests {
                 &ys,
                 &[1.0],
                 &[],
-                None,
-                10,
-                DEFAULT_DELTACHI,
-                false
+                SolverOptions {
+                    max_iter: 10,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma: None,
+                    left_derivative: false
+                }
             )
             .unwrap_err(),
             FitError::BadConstraintReference
@@ -4447,10 +4703,12 @@ mod tests {
                 &ys,
                 &[1.0],
                 &[Constraint::Quoted { min: 5.0, max: 5.0 }],
-                None,
-                10,
-                DEFAULT_DELTACHI,
-                false,
+                SolverOptions {
+                    max_iter: 10,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma: None,
+                    left_derivative: false
+                }
             )
             .unwrap_err(),
             FitError::InvalidConstraint
@@ -4469,10 +4727,12 @@ mod tests {
                         factor: 2.0
                     }
                 ],
-                None,
-                10,
-                DEFAULT_DELTACHI,
-                false,
+                SolverOptions {
+                    max_iter: 10,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma: None,
+                    left_derivative: false
+                }
             )
             .unwrap_err(),
             FitError::BadConstraintReference
@@ -4485,10 +4745,12 @@ mod tests {
                 &ys,
                 &[1.0, 2.0],
                 &[Constraint::Fixed, Constraint::Fixed],
-                None,
-                10,
-                DEFAULT_DELTACHI,
-                false,
+                SolverOptions {
+                    max_iter: 10,
+                    deltachi: DEFAULT_DELTACHI,
+                    sigma: None,
+                    left_derivative: false
+                }
             )
             .unwrap_err(),
             FitError::NoFreeParameters
@@ -5240,6 +5502,7 @@ mod tests {
             Background::None.with(&BackgroundConfig::default()),
             &xs,
             &ys,
+            &FitConstraintFlags::default(),
             SolverOptions::default(),
         )
         .unwrap();
@@ -5266,6 +5529,7 @@ mod tests {
             Background::Constant.with(&BackgroundConfig::default()),
             &xs,
             &ys,
+            &FitConstraintFlags::default(),
             SolverOptions::default(),
         )
         .unwrap();
@@ -5302,6 +5566,7 @@ mod tests {
             Background::Linear.with(&BackgroundConfig::default()),
             &xs,
             &ys,
+            &FitConstraintFlags::default(),
             SolverOptions::default(),
         )
         .unwrap();
@@ -5548,7 +5813,7 @@ mod tests {
         let q = |min, max| Quoted { min, max };
         let dflt = FitConstraintFlags::default();
         assert_eq!(
-            PeakModel::PseudoVoigt.estimate_constraints(&dflt, &xs),
+            PeakModel::PseudoVoigt.estimate_constraints(&dflt, &xs, &[]),
             [Positive, Free, Positive, Free, Free]
         );
         let eta_pos = FitConstraintFlags {
@@ -5557,7 +5822,7 @@ mod tests {
             ..dflt
         };
         assert_eq!(
-            PeakModel::PseudoVoigt.estimate_constraints(&eta_pos, &xs),
+            PeakModel::PseudoVoigt.estimate_constraints(&eta_pos, &xs, &[]),
             [Positive, q(0.0, 10.0), Positive, q(0.0, 1.0), Free]
         );
         let none = FitConstraintFlags {
@@ -5566,7 +5831,7 @@ mod tests {
             ..dflt
         };
         assert_eq!(
-            PeakModel::PseudoVoigt.estimate_constraints(&none, &xs),
+            PeakModel::PseudoVoigt.estimate_constraints(&none, &xs, &[]),
             [Free, Free, Free, q(0.0, 1.0), Free]
         );
         let no_height = FitConstraintFlags {
@@ -5575,7 +5840,7 @@ mod tests {
             ..dflt
         };
         assert_eq!(
-            PeakModel::SplitPseudoVoigt2.estimate_constraints(&no_height, &xs),
+            PeakModel::SplitPseudoVoigt2.estimate_constraints(&no_height, &xs, &[]),
             [
                 Free,
                 Free,
@@ -5591,17 +5856,233 @@ mod tests {
             ..dflt
         };
         assert_eq!(
-            PeakModel::SplitGaussian.estimate_constraints(&no_fwhm, &xs),
+            PeakModel::SplitGaussian.estimate_constraints(&no_fwhm, &xs, &[]),
             [Positive, Free, Free, Free, Free]
         );
         assert_eq!(
-            PeakModel::StepUp.estimate_constraints(&eta_pos, &xs),
+            PeakModel::StepUp.estimate_constraints(&eta_pos, &xs, &[]),
             [Positive, q(0.0, 10.0), Positive, Free]
         );
         assert_eq!(
-            PeakModel::Slit.estimate_constraints(&eta_pos, &xs),
+            PeakModel::Slit.estimate_constraints(&eta_pos, &xs, &[]),
             [Positive, q(0.0, 10.0), Positive, Positive, Free]
         );
+    }
+
+    #[test]
+    fn hypermet_estimate_zeroes_fixes_and_quotes_tails_like_silx() {
+        // silx FitTheories.estimate_ahypermet (ref19.py) on
+        // y = 1 + a*gauss(10, fwhm 2.5) + 0.01*noise, x = linspace(0, 20, 201).
+        use Constraint::{Fixed, Free, Positive, Quoted};
+        let xs = linspace(0.0, 20.0, 201);
+        let data = |a: f64| -> Vec<f64> {
+            xs.iter()
+                .enumerate()
+                .map(|(i, &x)| {
+                    let noise = (((i * 7919) % 101) as f64 - 50.0) / 200.0;
+                    let s = 2.5 / (2.0 * (2.0 * 2.0_f64.ln()).sqrt());
+                    1.0 + a * (-0.5 * ((x - 10.0) / s).powi(2)).exp() + noise * 0.01
+                })
+                .collect()
+        };
+        let q = |min, max| Quoted { min, max };
+        let base = FitConstraintFlags::default();
+        let cases: [(f64, FitConstraintFlags, [f64; 8], [Constraint; 9]); 6] = [
+            // Below every threshold: all tails zero and FIXED.
+            (
+                12.0,
+                base,
+                [
+                    31.939523308090195,
+                    9.99997276393238,
+                    2.5003348052712755,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+                [
+                    Positive,
+                    q(8.749805361296742, 11.250140166568018),
+                    Positive,
+                    Fixed,
+                    Fixed,
+                    Fixed,
+                    Fixed,
+                    Fixed,
+                    Free,
+                ],
+            ),
+            // area > 1000: the long tail activates.
+            (
+                3000.0,
+                base,
+                [
+                    7983.3230749306995,
+                    9.999999884113105,
+                    2.499978709068953,
+                    0.0,
+                    0.0,
+                    0.05,
+                    20.0,
+                    0.0,
+                ],
+                [
+                    Positive,
+                    q(8.75001052957863, 11.249989238647581),
+                    Positive,
+                    Fixed,
+                    Fixed,
+                    q(0.01, 0.3),
+                    q(5.0, 50.0),
+                    Fixed,
+                    Free,
+                ],
+            ),
+            // area > 50000 and height > 5000: every tail active.
+            (
+                20000.0,
+                base,
+                [
+                    53222.142971666566,
+                    9.999999984259114,
+                    2.4999782417064234,
+                    0.05,
+                    0.7,
+                    0.05,
+                    20.0,
+                    0.002,
+                ],
+                [
+                    Positive,
+                    q(8.750010863405903, 11.249989105112325),
+                    Positive,
+                    q(0.001, 0.1),
+                    q(0.5, 2.0),
+                    q(0.01, 0.3),
+                    q(5.0, 50.0),
+                    q(0.0001, 0.01),
+                    Free,
+                ],
+            ),
+            // HypermetTails = 5: short tail and step disabled.
+            (
+                20000.0,
+                FitConstraintFlags {
+                    hypermet: HypermetConfig {
+                        tails: 5,
+                        ..HypermetConfig::default()
+                    },
+                    ..base
+                },
+                [
+                    53222.142971666566,
+                    9.999999984259114,
+                    2.4999782417064234,
+                    0.0,
+                    0.0,
+                    0.05,
+                    20.0,
+                    0.0,
+                ],
+                [
+                    Positive,
+                    q(8.750010863405903, 11.249989105112325),
+                    Positive,
+                    Fixed,
+                    Fixed,
+                    q(0.01, 0.3),
+                    q(5.0, 50.0),
+                    Fixed,
+                    Free,
+                ],
+            ),
+            // Quoted position and positive FWHM off.
+            (
+                20000.0,
+                FitConstraintFlags {
+                    positive_fwhm: false,
+                    hypermet: HypermetConfig {
+                        quoted_position: false,
+                        ..HypermetConfig::default()
+                    },
+                    ..base
+                },
+                [
+                    53222.142971666566,
+                    9.999999984259114,
+                    2.4999782417064234,
+                    0.05,
+                    0.7,
+                    0.05,
+                    20.0,
+                    0.002,
+                ],
+                [
+                    Positive,
+                    Free,
+                    Free,
+                    q(0.001, 0.1),
+                    q(0.5, 2.0),
+                    q(0.01, 0.3),
+                    q(5.0, 50.0),
+                    q(0.0001, 0.01),
+                    Free,
+                ],
+            ),
+            // Yscaling multiplies the counts the thresholds see.
+            (
+                600.0,
+                FitConstraintFlags {
+                    yscaling: crate::core::peaks::YScaling::Fixed(100.0),
+                    ..base
+                },
+                [
+                    1596.6674109225357,
+                    9.999999374036776,
+                    2.4999820844976983,
+                    0.05,
+                    0.7,
+                    0.05,
+                    20.0,
+                    0.002,
+                ],
+                [
+                    Positive,
+                    q(8.750008331787926, 11.249990416285625),
+                    Positive,
+                    q(0.001, 0.1),
+                    q(0.5, 2.0),
+                    q(0.01, 0.3),
+                    q(5.0, 50.0),
+                    q(0.0001, 0.01),
+                    Free,
+                ],
+            ),
+        ];
+        for (i, (a, flags, want_p, want_c)) in cases.iter().enumerate() {
+            let (p, c) = estimate_hypermet(&xs, &data(*a), flags).unwrap();
+            for (got, want) in p.iter().zip(want_p) {
+                assert!(
+                    (got - want).abs() <= 1e-4 * want.abs().max(1e-3),
+                    "case {i}: {p:?} vs silx {want_p:?}"
+                );
+            }
+            assert_eq!(p.len(), 9);
+            for (got, want) in c.iter().zip(want_c) {
+                match (got, want) {
+                    (Quoted { min: a, max: b }, Quoted { min: c, max: d }) => {
+                        assert!(
+                            (a - c).abs() <= 1e-4 * c.abs().max(1e-3)
+                                && (b - d).abs() <= 1e-4 * d.abs(),
+                            "case {i}: {c:?}"
+                        );
+                    }
+                    _ => assert_eq!(got, want, "case {i}"),
+                }
+            }
+        }
     }
 
     #[test]
@@ -5833,6 +6314,7 @@ mod tests {
             Background::Linear.with(&BackgroundConfig::default()),
             &xs,
             &ys,
+            &FitConstraintFlags::default(),
             SolverOptions::default(),
         )
         .unwrap();
@@ -5865,6 +6347,7 @@ mod tests {
                 Background::None.with(&BackgroundConfig::default()),
                 &xs,
                 &ys[..5],
+                &FitConstraintFlags::default(),
                 SolverOptions::default()
             )
             .is_none()
@@ -5876,6 +6359,7 @@ mod tests {
                 Background::None.with(&BackgroundConfig::default()),
                 &[],
                 &[],
+                &FitConstraintFlags::default(),
                 SolverOptions::default()
             )
             .is_none()

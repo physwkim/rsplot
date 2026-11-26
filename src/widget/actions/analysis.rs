@@ -56,7 +56,8 @@ fn nearest_index(index: isize, length: usize) -> usize {
 ///
 /// - `data` is row-major, `width * height` long.
 /// - `kernel_h`, `kernel_w` are the kernel height (rows / y) and width
-///   (cols / x); both must be odd and >= 1 (silx asserts `(k - 1) % 2 == 0`).
+///   (cols / x); both must be >= 1. An even `k` filters like `k - 1`: silx's
+///   odd-kernel `assert` is compiled out and its half-width is `(k - 1) / 2`.
 /// - Edge windows clamp out-of-range indices to the nearest valid pixel
 ///   (`NEAREST`).
 /// - NaN values inside a window are ignored; if a window is entirely NaN the
@@ -69,7 +70,7 @@ fn nearest_index(index: isize, length: usize) -> usize {
 /// # Panics
 ///
 /// Panics if `data.len() != width * height`, or if `kernel_h` / `kernel_w` is
-/// zero or even (mirroring silx's odd-kernel assertion).
+/// zero.
 pub fn median_filter_2d(
     data: &[f64],
     width: usize,
@@ -89,10 +90,6 @@ pub fn median_filter_2d(
         kernel_h >= 1 && kernel_w >= 1,
         "median_filter_2d: kernel dimensions must be >= 1"
     );
-    assert!(
-        kernel_h % 2 == 1 && kernel_w % 2 == 1,
-        "median_filter_2d: kernel dimensions must be odd (silx odd-kernel assertion)"
-    );
 
     let mut output = vec![0.0_f64; data.len()];
     if width == 0 || height == 0 {
@@ -103,6 +100,7 @@ pub fn median_filter_2d(
     let half_x = (kernel_w - 1) / 2;
     // Reused per-pixel scratch buffer (silx allocates kernel_h*kernel_w then
     // tracks the count of valid values pushed).
+    let (kernel_h, kernel_w) = (2 * half_y + 1, 2 * half_x + 1);
     let mut window: Vec<f64> = Vec::with_capacity(kernel_h * kernel_w);
 
     for y in 0..height {
@@ -705,6 +703,43 @@ mod tests {
         assert_eq!(out[1], 2.0);
         // Pixel index 2 (value 100): window {2,100,4} -> sorted {2,4,100} -> 4.
         assert_eq!(out[2], 4.0);
+    }
+
+    /// silx `medfilt2d` with an even kernel dimension windows `2 * ((k - 1) / 2) + 1`
+    /// pixels (values from silx 2.x on the same 4x5 image).
+    #[test]
+    fn median_filter_2d_even_kernel_matches_silx() {
+        let a: Vec<f64> = (0..4)
+            .flat_map(|i| (0..5).map(move |j| ((i * 7 + j * 13) % 11) as f64))
+            .collect();
+        let rows = |v: [[f64; 5]; 4]| v.iter().flatten().copied().collect::<Vec<_>>();
+        assert_eq!(
+            median_filter_2d(&a, 5, 4, 4, 4, false),
+            rows([
+                [2., 2., 4., 4., 6.],
+                [3., 4., 5., 4., 4.],
+                [7., 5., 5., 4., 4.],
+                [5., 3., 5., 5., 7.]
+            ])
+        );
+        assert_eq!(
+            median_filter_2d(&a, 5, 4, 2, 3, false),
+            rows([
+                [0., 2., 4., 6., 8.],
+                [7., 7., 2., 2., 4.],
+                [3., 5., 7., 7., 0.],
+                [10., 3., 3., 5., 7.]
+            ])
+        );
+        assert_eq!(
+            median_filter_2d(&a, 5, 4, 4, 1, false),
+            rows([
+                [0., 2., 4., 6., 8.],
+                [3., 5., 4., 6., 4.],
+                [7., 5., 3., 5., 4.],
+                [10., 1., 3., 5., 7.]
+            ])
+        );
     }
 
     /// NaN in the window is ignored; an even valid count takes the higher of the

@@ -167,32 +167,140 @@ fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
 }
 
 #[test]
-fn constraint_switches_fill_the_parameter_table_like_silx_estimate_pvoigt() {
-    use rsplot::Constraint::{Free, Positive, Quoted};
+fn estimate_constraints_follow_the_switches_automatically_like_silx() {
+    use rsplot::Constraint::{Free, Positive};
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
-    let mut fit = FitWidget::new(&rs, 1);
-    fit.set_data(&[0.0, 5.0, 10.0], &[1.0, 3.0, 1.0]);
-    fit.set_selected_choice(rsplot::FitModelChoice::IterativePseudoVoigt);
-    fit.set_constraint_flags(rsplot::FitConstraintFlags {
-        quoted_eta: true,
-        quoted_position: true,
-        ..Default::default()
-    });
-    fit.apply_constraint_flags_to_parameters();
-    // silx estimate_pvoigt cons (ref17.py): Height, Center, FWHM, Eta, Background.
-    assert_eq!(
-        fit.parameter_constraints(),
+    // silx ref18.py: "Pseudo-Voigt Line" + Constant, heavy-tailed peak.
+    let xs: Vec<f64> = (0..201).map(|i| i as f64 * 0.05).collect();
+    let ys: Vec<f64> = xs
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let noise = (((i * 7919) % 101) as f64 - 50.0) / 200.0;
+            2.0 + 12.0 / (1.0 + ((x - 5.0) / 0.4).powi(2)).powf(0.8) + noise
+        })
+        .collect();
+    let fit_with = |quoted_eta: bool, bg: Option<rsplot::Background>| {
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&xs, &ys);
+        fit.set_selected_choice(rsplot::FitModelChoice::IterativePseudoVoigt);
+        if let Some(bg) = bg {
+            fit.set_fit_background(bg);
+        }
+        fit.set_constraint_flags(rsplot::FitConstraintFlags {
+            quoted_eta,
+            ..Default::default()
+        });
+        fit.perform_fit_choice();
+        let table = fit.parameter_constraints().to_vec();
+        (
+            table,
+            fit.iterative_result().unwrap().fit.parameters.clone(),
+        )
+    };
+    let close = |p: &[f64], silx: [f64; 5]| {
+        for (g, w) in p.iter().zip(silx) {
+            assert!((g - w).abs() <= 5e-3 * w.abs(), "{p:?} vs silx {silx:?}");
+        }
+    };
+    // No background: the table is filled with silx's Positive height / FWHM.
+    let (table, _) = fit_with(false, None);
+    assert_eq!(table, [Positive, Free, Positive, Free, Free]);
+    // Constant background, silx order: Constant, Height, Position, FWHM, Eta.
+    let (_, p) = fit_with(false, Some(rsplot::Background::Constant));
+    close(
+        &p,
         [
-            Positive,
-            Quoted {
-                min: 0.0,
-                max: 10.0
-            },
-            Positive,
-            Quoted { min: 0.0, max: 1.0 },
-            Free
-        ]
+            2.1363601301606305,
+            11.81477728223125,
+            4.9981437910549396,
+            0.9300005108618213,
+            1.163090053958098,
+        ],
     );
+    // QuotedEtaFlag holds eta at its bound, as silx does.
+    let (_, p) = fit_with(true, Some(rsplot::Background::Constant));
+    close(
+        &p,
+        [
+            2.033420467381691,
+            11.60675671777634,
+            4.998569580814467,
+            0.980656247854708,
+            0.9999991392359244,
+        ],
+    );
+}
+
+#[test]
+fn hypermet_tails_are_fixed_or_quoted_by_count_thresholds_like_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    // silx ref20.py: FitManager "Hypermet" + Constant on a peak with a
+    // shoulder; `a` sets the counts the tail thresholds look at.
+    let xs: Vec<f64> = (0..201).map(|i| i as f64 * 0.1).collect();
+    let fit_a = |a: f64| {
+        let s = 2.5 / 2.35482;
+        let ys: Vec<f64> = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                let noise = (((i * 7919) % 101) as f64 - 50.0) / 200.0;
+                1.0 + a * (-0.5 * ((x - 10.2) / s).powi(2)).exp()
+                    + 0.03 * a * (-0.5 * ((x - 9.0) / (3.0 * s)).powi(2)).exp()
+                    + noise * 0.01 * a / 50.0
+            })
+            .collect();
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&xs, &ys);
+        fit.set_selected_choice(rsplot::FitModelChoice::IterativeHypermet);
+        fit.set_fit_background(rsplot::Background::Constant);
+        fit.perform_fit_choice();
+        fit.iterative_result().unwrap().fit.parameters.clone()
+    };
+    // Constant, G_Area, Position, FWHM, ST_Area, ST_Slope, LT_Area, LT_Slope, Step_H.
+    let silx_mid = [
+        7.303238682997933,
+        8241.834678087836,
+        10.204785237774121,
+        2.5504058958112448,
+        0.0,
+        0.0,
+        0.04533507953094339,
+        5.000023484982865,
+        0.0,
+    ];
+    let p = fit_a(3000.0);
+    assert_eq!((p[5], p[4], p[8]), (0.0, 0.0, 0.0), "fixed tails {p:?}");
+    for (g, w) in p.iter().zip(silx_mid) {
+        assert!(
+            (g - w).abs() <= 2e-3 * w.abs().max(1.0),
+            "{p:?} vs silx {silx_mid:?}"
+        );
+    }
+    let silx_big = [
+        53.89418434784245,
+        55364.86110092968,
+        10.199012591139425,
+        2.5529313981256525,
+        0.008109717409166238,
+        1.9998022234672286,
+        0.03172108845511275,
+        25.704966158822494,
+        0.0028851779746075995,
+    ];
+    // Every tail is active here and quoted; silx stops at reduced chisq 1e4
+    // with the tail ratios barely constrained, so only the Gaussian core is
+    // compared (area within 1%, centre and FWHM within 0.5%), plus the quoted
+    // bounds.
+    let p = fit_a(20000.0);
+    for i in 1..4 {
+        assert!(
+            (p[i] - silx_big[i]).abs() <= 1e-2 * silx_big[i],
+            "{p:?} vs silx {silx_big:?}"
+        );
+    }
+    assert!((4..9).all(|i| p[i] != 0.0), "tails active {p:?}");
+    assert!((0.0001..=0.01).contains(&p[8]) && (0.001..=0.1).contains(&p[4]));
 }
 
 #[test]
@@ -241,4 +349,50 @@ fn weight_flag_weights_the_linear_choice_like_silx_leastsq() {
             "{y} at {x}"
         );
     }
+}
+
+/// The "Background settings" section of the FitWidget window edits the
+/// `bgtheories.CONFIG` fields that the next fit reads.
+#[test]
+fn background_settings_ui_edits_the_config_the_fit_uses() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    fit.borrow_mut().set_open(true);
+    let ui_fit = fit.clone();
+    let mut harness = Harness::builder()
+        .with_size(rsplot::egui::vec2(700.0, 900.0))
+        .build_ui(move |ui| ui_fit.borrow_mut().show(ui.ctx()));
+    harness.run();
+
+    assert!(!fit.borrow().background_config().smoothing);
+    assert!(fit.borrow().background_config().anchors.is_none());
+    assert!(fit.borrow().background_config().estimate_poly_on_strip);
+
+    harness.get_by_label("Background settings").click();
+    harness.run();
+    harness.get_by_label("Smoothing").click();
+    harness.run();
+    assert!(fit.borrow().background_config().smoothing);
+
+    harness.get_by_label("Anchors").click();
+    harness.run();
+    assert_eq!(fit.borrow().background_config().anchors, Some(vec![]));
+    harness.get_by_label("+ anchor").click();
+    harness.run();
+    assert_eq!(fit.borrow().background_config().anchors, Some(vec![0.0]));
+
+    harness
+        .get_by_label("Fit polynomials on the strip background")
+        .click();
+    harness.run();
+    assert!(!fit.borrow().background_config().estimate_poly_on_strip);
+
+    harness.get_by_label("Smoothing").click();
+    harness.run();
+    assert!(!fit.borrow().background_config().smoothing);
 }
