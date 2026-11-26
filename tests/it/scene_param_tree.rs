@@ -222,3 +222,44 @@ fn bbox_and_transform_rows_only_on_data_items() {
     assert_eq!(h.query_all_by_label("Bounding box").count(), 3);
     assert_eq!(h.query_all_by_label("Transform").count(), 3);
 }
+
+fn field_with_isosurface() -> (SceneTree, ItemId, ItemId) {
+    let mut t = SceneTree::new();
+    let field = ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
+    let id = t.add_to_root(field);
+    let iso = t
+        .add(
+            id,
+            Isosurface::new(3.0, rsplot::egui::Color32::from_rgb(10, 20, 30)),
+        )
+        .unwrap();
+    (t, id, iso)
+}
+
+/// silx `RemoveIsosurfaceRow`: a "Delete" button removes the iso-surface.
+#[test]
+fn isosurface_delete_button_removes_the_item() {
+    let (t, _, iso) = field_with_isosurface();
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Delete").click();
+    h.run();
+    assert!(tree.borrow().item::<Isosurface>(iso).is_none());
+}
+
+/// silx `IsosurfaceRow` "Opacity" row (0-255) writes the colour's alpha only.
+#[test]
+fn isosurface_opacity_row_sets_the_alpha_and_keeps_the_rgb() {
+    use rsplot::egui::Key;
+    let (t, _, iso) = field_with_isosurface();
+    let (tree, mut h) = harness(t);
+    h.run();
+    let slider = h.get_by_role_and_label(Role::Slider, "Opacity");
+    slider.focus();
+    h.run();
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    let tree = tree.borrow();
+    let c = tree.item::<Isosurface>(iso).unwrap().color();
+    assert_eq!(c.to_srgba_unmultiplied(), [10, 20, 30, 254]);
+}

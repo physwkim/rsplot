@@ -9,7 +9,7 @@
 //! [`SceneTree::revision`] alone.
 
 use egui::collapsing_header::CollapsingState;
-use egui::{ComboBox, DragValue, Ui};
+use egui::{Color32, ComboBox, DragValue, Ui};
 
 use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::scene3d::mat4::Vec3;
@@ -180,6 +180,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     let state = CollapsingState::load_with_default_open(ui.ctx(), ui.id().with(id), true);
     let mut visible = tree.is_visible(id);
     let mut clicked = false;
+    let mut removed = false;
     let label = tree.label(id).unwrap_or_default().to_owned();
     let selected = tree.selection().current() == Some(id);
     state
@@ -193,13 +194,20 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                 transform_rows(ui, tree, id);
             }
             clip_plane_rows(ui, tree, id);
-            isosurface_rows(ui, tree, id);
+            if let IsosurfaceEdit::Delete = isosurface_rows(ui, tree, id) {
+                removed = true;
+                return;
+            }
             cut_plane_rows(ui, tree, id);
             complex_isosurface_rows(ui, tree, id);
             for child in tree.children(id) {
                 node_ui(ui, tree, child);
             }
         });
+    if removed {
+        tree.remove(id);
+        return;
+    }
     if visible != tree.is_visible(id) {
         tree.set_visible(id, visible);
     }
@@ -383,9 +391,9 @@ fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
 
 /// An iso-surface node's level and colour (its visibility is the node's own
 /// checkbox).
-fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceEdit {
     let Some(iso) = tree.item::<Isosurface>(id) else {
-        return;
+        return IsosurfaceEdit::None;
     };
     let (mut level, mut color) = (iso.level(), iso.color());
     let before = (level, color);
@@ -393,6 +401,13 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         ui.add(DragValue::new(&mut level).speed(0.01));
         ui.color_edit_button_srgba(&mut color);
     });
+    // silx `IsosurfaceRow` "Opacity": a 0-255 row on the colour's alpha.
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    let mut alpha = a;
+    ui.add(egui::Slider::new(&mut alpha, 0..=255).text("Opacity"));
+    if alpha != a {
+        color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
+    }
     // Each property is written on its own, as silx's rows do: `set_level`
     // drops an auto-level function, which a colour edit must not.
     if (level, color) != before {
@@ -404,6 +419,18 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             iso.set_color(color);
         }
     }
+    // silx `RemoveIsosurfaceRow`.
+    if ui.button("Delete").clicked() {
+        IsosurfaceEdit::Delete
+    } else {
+        IsosurfaceEdit::None
+    }
+}
+
+/// What the iso-surface rows ask the node to do after they are drawn.
+enum IsosurfaceEdit {
+    None,
+    Delete,
 }
 
 /// A cut-plane node's point and normal (its visibility is the node's own
