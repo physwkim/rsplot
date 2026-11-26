@@ -190,6 +190,7 @@ pub use crate::widget::roi_stats_widget::{RoiStatsRow, RoiStatsWidget};
 pub use crate::widget::scalar_field_properties::ScalarFieldProperties;
 pub use crate::widget::scalar_field_view::{FieldPick, FieldPickItem, ScalarFieldView};
 pub use crate::widget::scatter_mask::{ScatterMaskWidget, point_in_polygon};
+pub use crate::widget::scene_param_tree::scene_param_tree;
 pub use crate::widget::scene_position_info::ScenePositionInfo;
 pub use crate::widget::scene_widget::{
     FogMode, ItemPick, PICK_LINE_TOLERANCE_PX, PICK_POINT_MIN_PX, PlanePanDrag,

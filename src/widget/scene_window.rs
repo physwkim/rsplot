@@ -10,10 +10,8 @@
 //! - a [`ScalarFieldProperties`] panel (silx `GroupPropertiesWidget`) in a
 //!   toggleable side column,
 //! - a [`ScenePositionInfo`] readout (silx `PositionInfoWidget`) in a bottom
-//!   row, fed each frame from the cursor pick over the scene.
-//!
-//! Not composed (deferred upstream, documented in the roadmap): the generic
-//! `ParamTreeView` (`plot3d._model`).
+//!   row, fed each frame from the cursor pick over the scene,
+//! - a collapsed [`scene_param_tree`] (silx `ParamTreeView`) under the properties.
 //!
 //! Like the other plot3d widgets, geometry is uploaded eagerly when the data
 //! layer changes; `ui` only lays the parts out and paints.
@@ -30,6 +28,7 @@ use crate::widget::actions::io::rgba_to_clipboard_image;
 use crate::widget::print_dialog::{PrintDialog, PrintDialogAction};
 use crate::widget::scalar_field_properties::ScalarFieldProperties;
 use crate::widget::scalar_field_view::ScalarFieldView;
+use crate::widget::scene_param_tree::scene_param_tree;
 use crate::widget::scene_position_info::ScenePositionInfo;
 use crate::widget::scene_widget::{interactive_mode_buttons, viewpoint_menu};
 
@@ -297,6 +296,12 @@ impl SceneWindow {
                 .default_size(PROPERTIES_WIDTH)
                 .show(ui, |ui| {
                     self.properties.ui(ui, &mut self.view, render_state);
+                    ui.separator();
+                    egui::CollapsingHeader::new("Object parameters")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            scene_param_tree(ui, self.view.scene_mut().tree_mut());
+                        });
                 });
         }
 

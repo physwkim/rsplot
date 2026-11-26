@@ -1,0 +1,173 @@
+//! Property panel over a [`SceneTree`] — port of silx `plot3d.ParamTreeView`
+//! on the `SceneModel` (`_model/items.py`: `Item3DRow`, `GroupItemRow`,
+//! `DataItem3DBoundingBoxRow`, `DataItem3DTransformRow`, `PlaneRow`).
+//!
+//! Each node is a collapsible row with a visibility checkbox and a selectable
+//! label; beneath it sit the bounding-box toggle and the transform. A
+//! [`ClipPlane`] adds its point, normal and outline rows. The tree is only
+//! written when a widget reports a change, so an idle panel leaves
+//! [`SceneTree::revision`] alone.
+
+use egui::collapsing_header::CollapsingState;
+use egui::{ComboBox, DragValue, Ui};
+
+use crate::core::scene3d::mat4::Vec3;
+use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
+use crate::render::scene3d_items::ClipPlane;
+use crate::render::scene3d_tree::{ItemId, SceneTree};
+
+/// Show every node of `tree` from its root (silx `ParamTreeView` over
+/// `SceneModel`'s scene group). Clicking a label makes the node current.
+pub fn scene_param_tree(ui: &mut Ui, tree: &mut SceneTree) {
+    let root = tree.root();
+    node_ui(ui, tree, root);
+}
+
+fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let state = CollapsingState::load_with_default_open(ui.ctx(), ui.id().with(id), true);
+    let mut visible = tree.is_visible(id);
+    let mut clicked = false;
+    let label = tree.label(id).unwrap_or_default().to_owned();
+    let selected = tree.selection().current() == Some(id);
+    state
+        .show_header(ui, |ui| {
+            ui.checkbox(&mut visible, "");
+            clicked = ui.selectable_label(selected, label).clicked();
+        })
+        .body(|ui| {
+            bbox_row(ui, tree, id);
+            transform_rows(ui, tree, id);
+            clip_plane_rows(ui, tree, id);
+            for child in tree.children(id) {
+                node_ui(ui, tree, child);
+            }
+        });
+    if visible != tree.is_visible(id) {
+        tree.set_visible(id, visible);
+    }
+    if clicked {
+        tree.set_current_item(Some(id));
+    }
+}
+
+fn bbox_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let mut on = tree.is_bbox_visible(id);
+    if ui.checkbox(&mut on, "Bounding box").changed() {
+        tree.set_bbox_visible(id, on);
+    }
+}
+
+fn transform_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(current) = tree.transform(id) else {
+        return;
+    };
+    let mut t = *current;
+    ui.collapsing("Transform", |ui| transform_ui(ui, &mut t));
+    if &t != tree.transform(id).expect("node exists") {
+        *tree.transform_mut(id).expect("node exists") = t;
+    }
+}
+
+fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
+    let tr = t.translation();
+    let mut v = [tr.x, tr.y, tr.z];
+    if vec3_row(ui, "Translation", &mut v) {
+        t.set_translation(v[0], v[1], v[2]);
+    }
+
+    let centre = t.rotation_center();
+    let mut next = centre;
+    ui.collapsing("Center", |ui| {
+        for (axis, c) in ["X axis", "Y axis", "Z axis"].iter().zip(next.iter_mut()) {
+            center_row(ui, axis, c);
+        }
+    });
+    if next != centre {
+        t.set_rotation_center(next[0], next[1], next[2]);
+    }
+
+    let (angle, axis) = t.rotation();
+    let mut a = angle;
+    let mut ax = [axis.x, axis.y, axis.z];
+    ui.horizontal(|ui| {
+        ui.label("Rotation");
+        ui.add(DragValue::new(&mut a).suffix("°"));
+    });
+    let axis_changed = vec3_row(ui, "Axis", &mut ax);
+    if a != angle || axis_changed {
+        t.set_rotation(a, Vec3::new(ax[0], ax[1], ax[2]));
+    }
+
+    let s = t.scale();
+    let mut sv = [s.x, s.y, s.z];
+    if vec3_row(ui, "Scale", &mut sv) {
+        t.set_scale(sv[0], sv[1], sv[2]);
+    }
+
+    let m = t.matrix();
+    let mut mm = m;
+    ui.collapsing("Matrix", |ui| {
+        for row in mm.iter_mut() {
+            ui.horizontal(|ui| {
+                for v in row.iter_mut() {
+                    ui.add(DragValue::new(v).speed(0.01));
+                }
+            });
+        }
+    });
+    if mm != m {
+        t.set_matrix(Some(mm));
+    }
+}
+
+fn vec3_row(ui: &mut Ui, name: &str, v: &mut [f32; 3]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(name);
+        for c in v.iter_mut() {
+            changed |= ui.add(DragValue::new(c).speed(0.01)).changed();
+        }
+    });
+    changed
+}
+
+/// silx offers Origin / Lower / Center / Upper per axis; "Origin" is the
+/// absolute position `0`, any other absolute value is shown as itself.
+fn center_row(ui: &mut Ui, name: &str, c: &mut RotationCenter) {
+    let text = match c {
+        RotationCenter::Absolute(v) if *v == 0.0 => "Origin".to_owned(),
+        RotationCenter::Absolute(v) => v.to_string(),
+        RotationCenter::Lower => "Lower".to_owned(),
+        RotationCenter::Center => "Center".to_owned(),
+        RotationCenter::Upper => "Upper".to_owned(),
+    };
+    ui.horizontal(|ui| {
+        ui.label(name);
+        ComboBox::from_id_salt(name)
+            .selected_text(text)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(c, RotationCenter::Absolute(0.0), "Origin");
+                ui.selectable_value(c, RotationCenter::Lower, "Lower");
+                ui.selectable_value(c, RotationCenter::Center, "Center");
+                ui.selectable_value(c, RotationCenter::Upper, "Upper");
+            });
+    });
+}
+
+fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(cp) = tree.item::<ClipPlane>(id) else {
+        return;
+    };
+    let (p, n) = (cp.plane().point(), cp.plane().normal());
+    let stroke = cp.stroke_visible();
+    let (mut point, mut normal, mut outline) = ([p.x, p.y, p.z], [n.x, n.y, n.z], stroke);
+    let point_changed = vec3_row(ui, "Point", &mut point);
+    let normal_changed = vec3_row(ui, "Normal", &mut normal);
+    ui.checkbox(&mut outline, "Outline");
+    if point_changed || normal_changed || outline != stroke {
+        let cp = tree.item_mut::<ClipPlane>(id).expect("clip plane");
+        cp.set_point(Vec3::new(point[0], point[1], point[2]));
+        cp.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
+        cp.set_stroke_visible(outline);
+    }
+}
