@@ -241,6 +241,9 @@ pub fn format_value(value: f64) -> String {
             "inf".to_owned()
         };
     }
+    if value == 0.0 && value.is_sign_negative() {
+        return "-0".to_owned();
+    }
     crate::widget::stats_widget::format_significant(value, 7)
 }
 
@@ -691,6 +694,13 @@ mod tests {
         assert_eq!(format_value(f64::NAN), "nan");
         assert_eq!(format_value(f64::INFINITY), "inf");
         assert_eq!(format_value(f64::NEG_INFINITY), "-inf");
+    }
+
+    #[test]
+    fn format_value_keeps_the_sign_of_negative_zero() {
+        // Python: '%.7g' % -0.0 == '-0'
+        assert_eq!(format_value(-0.0), "-0");
+        assert_eq!(format_value(0.0), "0");
     }
 
     #[test]
