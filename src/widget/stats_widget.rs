@@ -436,10 +436,7 @@ impl StatsWidget {
         inputs: &[(&str, StatsInput<'_>)],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
-        let should = self.update_mode == UpdateMode::Auto || self.needs_update;
-        if !should {
-            return;
-        }
+        let should_all = self.update_mode == UpdateMode::Auto || self.needs_update;
         let scope = match (self.on_visible_data, viewport) {
             (true, Some((x_range, y_range))) => StatScope::OnLimits { x_range, y_range },
             _ => StatScope::All,
@@ -450,14 +447,24 @@ impl StatsWidget {
                 !self.display_only_active || self.active.iter().any(|a| a == label)
             })
             .collect();
-        self.rows = listed
-            .iter()
-            .map(|(label, input)| ((*label).to_owned(), input.compute(scope, self.x_range_roi)))
-            .collect();
-        self.kinds = listed.iter().map(|(_, input)| input.kind()).collect();
-        self.custom_values = listed
-            .iter()
-            .map(|(_, input)| {
+        let compute_all = should_all;
+        let old_rows = std::mem::take(&mut self.rows);
+        let old_kinds = std::mem::take(&mut self.kinds);
+        let old_custom = std::mem::take(&mut self.custom_values);
+        for (label, input) in listed {
+            let kept = (!compute_all)
+                .then(|| old_rows.iter().position(|(l, _)| l == label))
+                .flatten();
+            if let Some(i) = kept {
+                self.rows.push(old_rows[i].clone());
+                self.kinds.push(old_kinds[i]);
+                self.custom_values.push(old_custom[i].clone());
+                continue;
+            }
+            self.rows
+                .push(((*label).to_owned(), input.compute(scope, self.x_range_roi)));
+            self.kinds.push(input.kind());
+            self.custom_values.push(
                 self.custom_stats
                     .iter()
                     .map(|s| {
@@ -466,9 +473,9 @@ impl StatsWidget {
                             .then(|| (s.compute)(input, scope))
                             .flatten()
                     })
-                    .collect()
-            })
-            .collect();
+                    .collect(),
+            );
+        }
         self.needs_update = false;
     }
 
@@ -1031,6 +1038,24 @@ mod tests {
         w.request_update();
         w.recompute(&inputs2, None);
         assert_eq!(w.rows()[0].1.included_count, 4);
+    }
+
+    #[test]
+    fn manual_mode_still_adds_and_removes_rows() {
+        // `_addItem` computes the new row's stats at once and `_removeItem`
+        // drops the row, whatever the update mode (StatsWidget.py:780-856);
+        // only the rows already shown go stale.
+        let mut w = StatsWidget::new();
+        w.set_update_mode(UpdateMode::Manual);
+        let a = |ys: &'static [f64]| StatsInput::Curve {
+            xs: &[0.0, 1.0],
+            ys,
+        };
+        w.recompute(&[("a", a(&[1.0, 2.0])), ("gone", a(&[1.0, 2.0]))], None);
+        assert_eq!(w.rows().len(), 2);
+        w.recompute(&[("a", a(&[1.0, 9.0])), ("b", a(&[5.0, 7.0]))], None);
+        let rows: Vec<_> = w.rows().iter().map(|r| (r.0.as_str(), r.1.max)).collect();
+        assert_eq!(rows, [("a", Some(2.0)), ("b", Some(7.0))]);
     }
 
     #[test]
