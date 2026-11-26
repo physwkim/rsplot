@@ -4,6 +4,11 @@ use crate::core::background::{
     BackgroundAlgorithm, BackgroundCurves, BackgroundParams, compute_backgrounds,
 };
 
+const STRIP_WIDTH_RANGE: (usize, usize) = (1, 100);
+const SNIP_WIDTH_RANGE: (usize, usize) = (0, 300);
+const SMOOTHING_WIDTH_MIN: usize = 3;
+const ANCHOR_MAX: u32 = 16384 * 4;
+
 /// Parameter panel plus a live preview of the strip and SNIP backgrounds
 /// (silx `BackgroundWidget`).
 #[derive(Default)]
@@ -23,8 +28,19 @@ impl BackgroundWidget {
         self.params
     }
 
+    /// silx `setParameters`: each value goes through its spin box, which clamps
+    /// it to the box's range; `StripThreshold` is not settable (fixed to 1.0).
     pub fn set_parameters(&mut self, p: BackgroundParams) {
-        self.params = p;
+        self.params = BackgroundParams {
+            strip_width: p
+                .strip_width
+                .clamp(STRIP_WIDTH_RANGE.0, STRIP_WIDTH_RANGE.1),
+            snip_width: p.snip_width.clamp(SNIP_WIDTH_RANGE.0, SNIP_WIDTH_RANGE.1),
+            smoothing_width: p.smoothing_width.max(SMOOTHING_WIDTH_MIN),
+            anchors: p.anchors.map(|a| a.min(ANCHOR_MAX)),
+            strip_threshold: BackgroundParams::default().strip_threshold,
+            ..p
+        };
         self.update();
     }
 
@@ -65,7 +81,8 @@ impl BackgroundWidget {
             ui.label("Strip Width");
             ui.add_enabled(
                 strip,
-                egui::DragValue::new(&mut p.strip_width).range(1..=100),
+                egui::DragValue::new(&mut p.strip_width)
+                    .range(STRIP_WIDTH_RANGE.0..=STRIP_WIDTH_RANGE.1),
             );
             ui.end_row();
             ui.label("Strip Iterations");
@@ -77,13 +94,15 @@ impl BackgroundWidget {
             ui.label("Snip Width");
             ui.add_enabled(
                 !strip,
-                egui::DragValue::new(&mut p.snip_width).range(0..=300),
+                egui::DragValue::new(&mut p.snip_width)
+                    .range(SNIP_WIDTH_RANGE.0..=SNIP_WIDTH_RANGE.1),
             );
             ui.end_row();
             ui.checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)");
             ui.add_enabled(
                 p.smoothing,
-                egui::DragValue::new(&mut p.smoothing_width).range(3..=usize::MAX / 2),
+                egui::DragValue::new(&mut p.smoothing_width)
+                    .range(SMOOTHING_WIDTH_MIN..=usize::MAX / 2),
             );
             ui.end_row();
         });
@@ -93,7 +112,7 @@ impl BackgroundWidget {
             for a in &mut p.anchors {
                 ui.add_enabled(
                     p.anchors_enabled,
-                    egui::DragValue::new(a).range(0..=16384 * 4),
+                    egui::DragValue::new(a).range(0..=ANCHOR_MAX),
                 );
             }
         });
@@ -269,6 +288,31 @@ mod tests {
         });
         assert!(w.curves().unwrap().strip[30] < y[30] - 20.0);
         assert_eq!(w.parameters().strip_iterations, 300);
+    }
+
+    #[test]
+    fn set_parameters_clamps_to_the_spin_box_ranges() {
+        let mut w = BackgroundWidget::new();
+        w.set_parameters(BackgroundParams {
+            strip_width: 500,
+            snip_width: 1000,
+            smoothing_width: 1,
+            anchors: [u32::MAX, 5, 0, 0],
+            strip_threshold: 3.0,
+            ..Default::default()
+        });
+        let p = w.parameters();
+        assert_eq!(
+            (p.strip_width, p.snip_width, p.smoothing_width),
+            (100, 300, 3)
+        );
+        assert_eq!(p.anchors, [16384 * 4, 5, 0, 0]);
+        assert_eq!(p.strip_threshold, 1.0);
+        w.set_parameters(BackgroundParams {
+            strip_width: 0,
+            ..Default::default()
+        });
+        assert_eq!(w.parameters().strip_width, 1);
     }
 
     #[test]

@@ -717,14 +717,22 @@ pub fn scatter_line_profile(
     let tri = delaunay(x, y);
     let mut points = Vec::with_capacity(n_points);
     let mut profile = Vec::with_capacity(n_points);
+    // numpy.linspace(endpoint=True): `start + i * step`, the last sample
+    // exactly `stop`.
+    let div = n_points.saturating_sub(1).max(1) as f64;
+    let (step_x, step_y) = ((end.0 - start.0) / div, (end.1 - start.1) / div);
     for i in 0..n_points {
-        let t = if n_points <= 1 {
-            0.0
+        let last = n_points > 1 && i == n_points - 1;
+        let px = if last {
+            end.0
         } else {
-            i as f64 / (n_points - 1) as f64
+            start.0 + i as f64 * step_x
         };
-        let px = start.0 + (end.0 - start.0) * t;
-        let py = start.1 + (end.1 - start.1) * t;
+        let py = if last {
+            end.1
+        } else {
+            start.1 + i as f64 * step_y
+        };
         points.push([px, py]);
         profile.push(interpolate(&tri, x, y, values, px, py));
     }
@@ -1724,6 +1732,17 @@ mod tests {
         for (g, want) in got.iter().zip([0.0, 1.5, 3.0]) {
             assert!((g - want).abs() < 1e-9, "got {g}, want {want}");
         }
+    }
+
+    #[test]
+    fn scatter_line_profile_samples_like_numpy_linspace() {
+        // numpy.linspace(0.3, 0.9, 5): `0.3 + i * step`, the last sample is
+        // exactly `stop` (0.3 + (0.9 - 0.3) * 1.0 rounds to a different double).
+        let (x, y, v) = ([0.0, 2.0, 0.0], [-1.0, -1.0, 1.0], [0.0; 3]);
+        let p = scatter_line_profile(&x, &y, &v, (0.3, 0.0), (0.9, 0.0), 5);
+        let step = (0.9 - 0.3) / 4.0;
+        assert_eq!(p.points[4][0], 0.9);
+        assert_eq!(p.points[2][0], 0.3 + 2.0 * step);
     }
 
     #[test]

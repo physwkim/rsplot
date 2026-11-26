@@ -119,6 +119,21 @@ pub fn frac_to_value(frac: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
     norm.inverse_transform(t)
 }
 
+/// Index of the first histogram bin drawn under `norm`, `None` when no bin is:
+/// silx `_ColormapHistogram._computeNormalizedHistogram` keeps the bins whose
+/// lower edge `norm` accepts (`is_valid`: `> 0` for log, `>= 0` for sqrt).
+pub fn first_valid_bin(edges: &[f64], norm: Normalization) -> Option<usize> {
+    let valid = |e: f64| match norm {
+        Normalization::Log => e > 0.0,
+        Normalization::Sqrt => e >= 0.0,
+        _ => true,
+    };
+    // Lower edges only; edges increase monotonically.
+    edges
+        .split_last()
+        .and_then(|(_, lower)| lower.iter().position(|&e| valid(e)))
+}
+
 /// Which handle (if any) a pointer at `pointer_frac` grabs, given the handle
 /// fractions and a tolerance `tol` (all in `[0, 1]` axis fraction). When both
 /// are within tolerance the nearer one wins.
@@ -426,11 +441,18 @@ impl HistogramColorBar {
 
         // 1) Histogram bars, growing leftward from the gradient strip.
         if let Some((counts, edges)) = &self.histogram {
-            let max_count = counts.iter().copied().max().unwrap_or(0);
-            if max_count > 0 && hist_rect.width() > 0.0 {
+            let first = first_valid_bin(edges, norm);
+            // The kept bins set the scale, like silx's clipped histogram.
+            let max_count = counts
+                .iter()
+                .skip(first.unwrap_or(0))
+                .copied()
+                .max()
+                .unwrap_or(0);
+            if let (Some(first), true) = (first, max_count > 0 && hist_rect.width() > 0.0) {
                 let hist_fill = fg.gamma_multiply(0.40);
                 let w = hist_rect.width();
-                for (i, &c) in counts.iter().enumerate() {
+                for (i, &c) in counts.iter().enumerate().skip(first) {
                     if c == 0 {
                         continue;
                     }
@@ -621,6 +643,21 @@ mod tests {
     }
 
     // ── hit_handle ──────────────────────────────────────────────────────
+
+    #[test]
+    fn first_valid_bin_clips_edges_the_norm_rejects() {
+        let edges = [-2.0, -1.0, 0.0, 1.0, 2.0];
+        // Log needs a lower edge > 0: bins 0..=2 start at -2, -1, 0.
+        assert_eq!(first_valid_bin(&edges, Normalization::Log), Some(3));
+        // Sqrt accepts 0.
+        assert_eq!(first_valid_bin(&edges, Normalization::Sqrt), Some(2));
+        assert_eq!(first_valid_bin(&edges, Normalization::Linear), Some(0));
+        // silx: all lower edges invalid -> no histogram.
+        assert_eq!(
+            first_valid_bin(&[-3.0, -2.0, -1.0], Normalization::Log),
+            None
+        );
+    }
 
     #[test]
     fn hit_handle_picks_nearest_within_tol() {

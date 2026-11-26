@@ -831,7 +831,9 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
         group.set_attr_string_array("axes", &names).map_err(to_io)?;
     }
     if let Some(title) = data.title.filter(|t| !t.is_empty()) {
-        group.write_vlen_strings("title", &[title]).map_err(to_io)?;
+        group
+            .write_vlen_strings_nd("title", &[title], &[])
+            .map_err(to_io)?;
         group.set_attr_string("title", title).map_err(to_io)?;
     }
 
@@ -1020,6 +1022,10 @@ mod tests {
         assert_eq!(g.attr_string("NX_class").unwrap(), "NXdata");
         assert_eq!(g.attr_string("signal").unwrap(), "image");
         assert_eq!(g.attr_string("title").unwrap(), "T");
+        // silx `save_NXdata` writes `title` as a scalar string dataset.
+        let title = f.dataset("entry/data0/title").unwrap();
+        assert_eq!(title.shape(), Vec::<usize>::new());
+        assert_eq!(title.read_vlen_strings().unwrap(), vec!["T".to_string()]);
         let image = f.dataset("entry/data0/image").unwrap();
         assert_eq!(image.shape(), vec![2, 3]);
         assert_eq!(
