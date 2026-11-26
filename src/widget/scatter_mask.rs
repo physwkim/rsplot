@@ -437,6 +437,15 @@ impl ScatterMaskWidget {
         }
     }
 
+    /// The per-level overlay colours as RGB floats in `[0, 1]` (silx
+    /// `getMaskColors`): 256 entries, black where no colour was set.
+    pub fn mask_colors(&self) -> Vec<[f32; 3]> {
+        self.overrides
+            .iter()
+            .map(|o| o.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0)))
+            .collect()
+    }
+
     /// The colour of the current level (override, else the base colour).
     pub fn current_mask_color(&self) -> Color32 {
         match self.overrides[self.level as usize] {
@@ -1717,6 +1726,16 @@ mod tests {
         let mut m = ScatterMaskWidget::new(3);
         assert!(m.apply_threshold(&[-1.0, 0.0, 1.0]));
         assert_eq!(m.mask, vec![1, 0, 0]);
+    }
+
+    #[test]
+    fn mask_colors_report_the_set_levels() {
+        let mut m = ScatterMaskWidget::new(0);
+        assert_eq!(m.mask_colors().len(), 256);
+        assert_eq!(m.mask_colors()[2], [0.0, 0.0, 0.0]);
+        m.set_mask_colors([255, 0, 51], Some(2));
+        assert_eq!(m.mask_colors()[2], [1.0, 0.0, 0.2]);
+        assert_eq!(m.mask_colors()[3], [0.0, 0.0, 0.0]);
     }
 
     #[test]
