@@ -350,3 +350,49 @@ fn weight_flag_weights_the_linear_choice_like_silx_leastsq() {
         );
     }
 }
+
+/// The "Background settings" section of the FitWidget window edits the
+/// `bgtheories.CONFIG` fields that the next fit reads.
+#[test]
+fn background_settings_ui_edits_the_config_the_fit_uses() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    fit.borrow_mut().set_open(true);
+    let ui_fit = fit.clone();
+    let mut harness = Harness::builder()
+        .with_size(rsplot::egui::vec2(700.0, 900.0))
+        .build_ui(move |ui| ui_fit.borrow_mut().show(ui.ctx()));
+    harness.run();
+
+    assert!(!fit.borrow().background_config().smoothing);
+    assert!(fit.borrow().background_config().anchors.is_none());
+    assert!(fit.borrow().background_config().estimate_poly_on_strip);
+
+    harness.get_by_label("Background settings").click();
+    harness.run();
+    harness.get_by_label("Smoothing").click();
+    harness.run();
+    assert!(fit.borrow().background_config().smoothing);
+
+    harness.get_by_label("Anchors").click();
+    harness.run();
+    assert_eq!(fit.borrow().background_config().anchors, Some(vec![]));
+    harness.get_by_label("+ anchor").click();
+    harness.run();
+    assert_eq!(fit.borrow().background_config().anchors, Some(vec![0.0]));
+
+    harness
+        .get_by_label("Fit polynomials on the strip background")
+        .click();
+    harness.run();
+    assert!(!fit.borrow().background_config().estimate_poly_on_strip);
+
+    harness.get_by_label("Smoothing").click();
+    harness.run();
+    assert!(!fit.borrow().background_config().smoothing);
+}
