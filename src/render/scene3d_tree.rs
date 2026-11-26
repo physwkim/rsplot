@@ -15,6 +15,8 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::fmt::Debug;
 
+use egui::Color32;
+
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::Item3DTransform;
 use crate::render::gpu_scene3d::Scene3dGeometry;
@@ -27,8 +29,9 @@ pub struct ItemId(u64);
 pub trait SceneItem: Any + Debug {
     /// Append the item's geometry, already through its own transform stack.
     fn append_to(&self, geometry: &mut Scene3dGeometry);
-    /// Bounds through the item's own transform stack, `None` when empty.
-    fn bounds(&self) -> Option<(Vec3, Vec3)>;
+    /// Data bounds in the item's own frame, before its transform stack;
+    /// `None` when empty.
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)>;
     /// The item's transform stack.
     fn transform(&self) -> &Item3DTransform;
     /// Mutable access to the item's transform stack.
@@ -40,6 +43,44 @@ pub trait SceneItem: Any + Debug {
     /// Upcast for [`SceneTree::item_mut`].
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
+
+/// How the selected item is shown (silx `HighlightMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HighlightMode {
+    /// Draw nothing for the selection.
+    None,
+    /// Draw the selected item's bounding box in the highlight colour.
+    #[default]
+    BoundingBox,
+}
+
+/// The current item of a [`SceneTree`] and how it is highlighted (silx
+/// `SceneSelection`). The highlight is derived while drawing — the selected
+/// item's box is shown in the highlight colour and reverts when unselected —
+/// so no item state needs restoring.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneSelection {
+    current: Option<ItemId>,
+    highlight_mode: HighlightMode,
+}
+
+impl SceneSelection {
+    /// The current item, if any (silx `getCurrentItem`).
+    pub fn current(&self) -> Option<ItemId> {
+        self.current
+    }
+
+    /// The highlight mode (silx `getHighlightMode`).
+    pub fn highlight_mode(&self) -> HighlightMode {
+        self.highlight_mode
+    }
+}
+
+/// silx default foreground (bounding boxes and chrome): white.
+pub const DEFAULT_FOREGROUND: Color32 = Color32::WHITE;
+
+/// silx `SceneWidget._highlightColor = (0.7, 0.7, 0.0, 1.0)`.
+pub const DEFAULT_HIGHLIGHT_COLOR: Color32 = Color32::from_rgb(179, 179, 0);
 
 /// What a node holds.
 #[derive(Debug)]
@@ -69,6 +110,11 @@ pub struct SceneTree {
     next_id: u64,
     label_counts: HashMap<&'static str, u32>,
     revision: u64,
+    selection: SceneSelection,
+    /// Colour of item bounding boxes (silx `getForegroundColor`).
+    foreground: Color32,
+    /// Colour of the selected item's box (silx `getHighlightColor`).
+    highlight: Color32,
 }
 
 impl Default for SceneTree {
@@ -101,6 +147,9 @@ impl SceneTree {
             next_id: 1,
             label_counts: HashMap::new(),
             revision: 0,
+            selection: SceneSelection::default(),
+            foreground: DEFAULT_FOREGROUND,
+            highlight: DEFAULT_HIGHLIGHT_COLOR,
         }
     }
 
@@ -225,6 +274,9 @@ impl SceneTree {
         }
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
+            if self.selection.current == Some(n) {
+                self.selection.current = None;
+            }
             if let Some(node) = self.nodes.remove(&n)
                 && let NodeContent::Group { children, .. } = node.content
             {
@@ -240,6 +292,67 @@ impl SceneTree {
         for child in self.children(id) {
             self.remove(child);
         }
+    }
+
+    /// The selection (silx `SceneWidget.selection`).
+    pub fn selection(&self) -> &SceneSelection {
+        &self.selection
+    }
+
+    /// Make `item` the current item, or clear the selection with `None`
+    /// (silx `setCurrentItem`). Returns `false` and changes nothing when
+    /// `item` is not in this tree.
+    pub fn set_current_item(&mut self, item: Option<ItemId>) -> bool {
+        if item.is_some_and(|i| !self.contains(i)) {
+            return false;
+        }
+        if self.selection.current != item {
+            self.selection.current = item;
+            self.touch();
+        }
+        true
+    }
+
+    /// Set how the current item is highlighted (silx `setHighlightMode`).
+    pub fn set_highlight_mode(&mut self, mode: HighlightMode) {
+        if self.selection.highlight_mode != mode {
+            self.selection.highlight_mode = mode;
+            self.touch();
+        }
+    }
+
+    /// Colour of item bounding boxes (silx `getForegroundColor`).
+    pub fn foreground_color(&self) -> Color32 {
+        self.foreground
+    }
+
+    /// Set the colour of item bounding boxes (silx `setForegroundColor`).
+    pub fn set_foreground_color(&mut self, color: Color32) {
+        if self.foreground != color {
+            self.foreground = color;
+            self.touch();
+        }
+    }
+
+    /// Colour of the selected item's box (silx `getHighlightColor`).
+    pub fn highlight_color(&self) -> Color32 {
+        self.highlight
+    }
+
+    /// Set the colour of the selected item's box (silx `setHighlightColor`).
+    pub fn set_highlight_color(&mut self, color: Color32) {
+        if self.highlight != color {
+            self.highlight = color;
+            self.touch();
+        }
+    }
+
+    /// Whether `id`'s bounding box is drawn: its own toggle, or the selection
+    /// highlight when it is the current item.
+    pub fn is_bbox_drawn(&self, id: ItemId) -> bool {
+        self.is_bbox_visible(id)
+            || (self.selection.highlight_mode == HighlightMode::BoundingBox
+                && self.selection.current == Some(id))
     }
 
     /// Whether `id` is in the tree.
@@ -382,11 +495,37 @@ impl SceneTree {
     pub fn bounds(&self, id: ItemId) -> Option<(Vec3, Vec3)> {
         let node = self.nodes.get(&id)?;
         match &node.content {
-            NodeContent::Item(item) => item.bounds(),
+            NodeContent::Item(item) => item.transform().transform_bounds(item.raw_bounds()),
             NodeContent::Group { transform, .. } => {
                 transform.transform_bounds(self.raw_group_bounds(id))
             }
         }
+    }
+
+    /// The node's bounds in its own frame, before its transform.
+    fn raw_bounds_of(&self, id: ItemId) -> Option<(Vec3, Vec3)> {
+        match &self.nodes.get(&id)?.content {
+            NodeContent::Item(item) => item.raw_bounds(),
+            NodeContent::Group { .. } => self.raw_group_bounds(id),
+        }
+    }
+
+    /// The node's bounding-box edges, in the frame its transform maps out of.
+    fn bbox_geometry(&self, id: ItemId) -> Option<Scene3dGeometry> {
+        if !self.is_bbox_drawn(id) {
+            return None;
+        }
+        let raw = self.raw_bounds_of(id)?;
+        let color = if self.selection.current == Some(id)
+            && self.selection.highlight_mode == HighlightMode::BoundingBox
+        {
+            self.highlight
+        } else {
+            self.foreground
+        };
+        let mut g = Scene3dGeometry::new();
+        g.add_wire_box(raw, color);
+        Some(g)
     }
 
     /// A group's bounds in its own (pre-transform) frame: the union of its
@@ -427,6 +566,13 @@ impl SceneTree {
             NodeContent::Item(item) => {
                 let mut g = Scene3dGeometry::new();
                 item.append_to(&mut g);
+                if let Some(mut bbox) = self.bbox_geometry(id) {
+                    let t = item.transform();
+                    if !t.is_identity() {
+                        bbox.apply_transform(&t.composed_matrix(item.raw_bounds()));
+                    }
+                    g.extend_from(&bbox);
+                }
                 vec![(id, g)]
             }
             NodeContent::Group {
@@ -437,6 +583,9 @@ impl SceneTree {
                     .iter()
                     .flat_map(|&c| self.leaf_geometry(c))
                     .collect();
+                if let Some(bbox) = self.bbox_geometry(id) {
+                    out.push((id, bbox));
+                }
                 if !transform.is_identity() {
                     let m = transform.composed_matrix(self.raw_group_bounds(id));
                     for (_, g) in &mut out {

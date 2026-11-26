@@ -35,15 +35,11 @@ use crate::render::gpu_scene3d::{
     OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId, Scene3dShading,
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
 };
-use crate::render::scene3d_tree::{ItemId, SceneItem, SceneTree};
+use crate::render::scene3d_tree::{DEFAULT_FOREGROUND, ItemId, SceneItem, SceneTree};
 
 /// Default scene background: silx `Plot3DWidget` clears to `(0.2, 0.2, 0.2, 1.0)`
 /// (`Plot3DWidget.py:161`), i.e. grey 51.
 const DEFAULT_BACKGROUND: Color32 = Color32::from_gray(51);
-/// Default foreground (bounding-box / wireframe) colour: white, as silx
-/// `SceneWidget` (`SceneWidget.py:374` `_foregroundColor = 1., 1., 1., 1.`,
-/// matching `primitives.py` `BoxWithAxes(color=(1., 1., 1., 1.))`).
-const DEFAULT_FOREGROUND: Color32 = Color32::WHITE;
 /// Default text colour (axis/tick labels): white, as silx `SceneWidget`
 /// (`SceneWidget.py:373` `_textColor = 1., 1., 1., 1.`).
 const DEFAULT_TEXT_COLOR: Color32 = Color32::WHITE;
@@ -273,6 +269,7 @@ impl SceneWidget {
     pub fn set_foreground_color(&mut self, render_state: &RenderState, color: Color32) {
         if self.box_color != color {
             self.box_color = color;
+            self.tree.set_foreground_color(color);
             self.upload(render_state);
         }
     }

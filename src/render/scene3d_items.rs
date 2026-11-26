@@ -786,9 +786,13 @@ impl Mesh3D {
 
     /// Axis-aligned scene bounds `(min, max)` through the item's transform
     /// (silx `DataItem3D` bounds, `transformed=True`), or `None` when empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        positions_bounds(&self.positions)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform
-            .transform_bounds(positions_bounds(&self.positions))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append this mesh's triangles to `geometry` for upload via
@@ -961,9 +965,13 @@ impl ColormapMesh3D {
 
     /// Axis-aligned scene bounds `(min, max)` through the item's transform
     /// (silx `DataItem3D` bounds, `transformed=True`), or `None` when empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        positions_bounds(&self.positions)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform
-            .transform_bounds(positions_bounds(&self.positions))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append this mesh's triangles (coloured through the colormap) to `geometry`.
@@ -1222,6 +1230,10 @@ impl Box3D {
         self.mesh.bounds()
     }
 
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.mesh.raw_bounds()
+    }
+
     /// Append the box triangles to `geometry`.
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
         self.mesh.append_to(geometry);
@@ -1341,6 +1353,10 @@ impl Cylinder3D {
         self.mesh.bounds()
     }
 
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.mesh.raw_bounds()
+    }
+
     /// Append the cylinder triangles to `geometry`.
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
         self.mesh.append_to(geometry);
@@ -1455,6 +1471,10 @@ impl Hexagon3D {
     /// transform), or `None` when empty.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
         self.mesh.bounds()
+    }
+
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.mesh.raw_bounds()
     }
 
     /// Append the prism triangles to `geometry`.
@@ -1652,13 +1672,13 @@ impl ImageData3D {
     /// World bounds `(min, max)` of the image quad through the item's
     /// transform (silx `DataItem3D` bounds, `transformed=True`), or `None`
     /// when empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        image_bounds(self.width, self.height, self.origin, self.scale)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform.transform_bounds(image_bounds(
-            self.width,
-            self.height,
-            self.origin,
-            self.scale,
-        ))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append this image as a colormapped layer to `geometry`.
@@ -1787,13 +1807,13 @@ impl ImageRgba3D {
     /// World bounds `(min, max)` of the image quad through the item's
     /// transform (silx `DataItem3D` bounds, `transformed=True`), or `None`
     /// when empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        image_bounds(self.width, self.height, self.origin, self.scale)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform.transform_bounds(image_bounds(
-            self.width,
-            self.height,
-            self.origin,
-            self.scale,
-        ))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append this image as an RGBA layer to `geometry`.
@@ -1980,12 +2000,13 @@ impl HeightMapData {
     /// item's transform (silx `DataItem3D` bounds, `transformed=True`), or
     /// `None` when the height field is empty (independent of whether colour
     /// data is set).
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        height_grid_bounds(&self.heights, self.h_width, self.h_height)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform.transform_bounds(height_grid_bounds(
-            &self.heights,
-            self.h_width,
-            self.h_height,
-        ))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append the height field as colormapped square points to `geometry`.
@@ -2102,12 +2123,13 @@ impl HeightMapRGBA {
     /// World bounds `(min, max)` of the height-field point grid through the
     /// item's transform (silx `DataItem3D` bounds, `transformed=True`), or
     /// `None` when the height field is empty.
+    /// Untransformed data bounds (before the item's transform stack).
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        height_grid_bounds(&self.heights, self.h_width, self.h_height)
+    }
+
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.transform.transform_bounds(height_grid_bounds(
-            &self.heights,
-            self.h_width,
-            self.h_height,
-        ))
+        self.transform.transform_bounds(self.raw_bounds())
     }
 
     /// Append the height field as RGBA square points to `geometry`.
@@ -3478,6 +3500,10 @@ impl ComplexField3D {
         self.field.bounds()
     }
 
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.field.raw_bounds()
+    }
+
     /// Append the field's geometry to `geometry`: solid iso-surfaces (from the
     /// field's own mode), colormapped iso-surfaces (geometry from the field mode,
     /// colour from each surface's own mode), then the cut plane (sliced from its
@@ -3627,7 +3653,7 @@ impl SceneItem for GeometryItem {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         GeometryItem::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
         None
     }
     fn transform(&self) -> &Item3DTransform {
@@ -3651,8 +3677,8 @@ impl SceneItem for Scatter3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         Scatter3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        Scatter3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Scatter3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         Scatter3D::transform(self)
@@ -3675,8 +3701,8 @@ impl SceneItem for Scatter2D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         Scatter2D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        Scatter2D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Scatter2D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         Scatter2D::transform(self)
@@ -3699,8 +3725,8 @@ impl SceneItem for Mesh3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         Mesh3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        Mesh3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Mesh3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         Mesh3D::transform(self)
@@ -3723,8 +3749,8 @@ impl SceneItem for ColormapMesh3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         ColormapMesh3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        ColormapMesh3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ColormapMesh3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         ColormapMesh3D::transform(self)
@@ -3747,8 +3773,8 @@ impl SceneItem for Box3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         Box3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        Box3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Box3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         Box3D::transform(self)
@@ -3771,8 +3797,8 @@ impl SceneItem for Cylinder3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         Cylinder3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        Cylinder3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Cylinder3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         Cylinder3D::transform(self)
@@ -3795,8 +3821,8 @@ impl SceneItem for Hexagon3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         Hexagon3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        Hexagon3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        Hexagon3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         Hexagon3D::transform(self)
@@ -3819,8 +3845,8 @@ impl SceneItem for ImageData3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         ImageData3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        ImageData3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ImageData3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         ImageData3D::transform(self)
@@ -3843,8 +3869,8 @@ impl SceneItem for ImageRgba3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         ImageRgba3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        ImageRgba3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ImageRgba3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         ImageRgba3D::transform(self)
@@ -3867,8 +3893,8 @@ impl SceneItem for HeightMapData {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         HeightMapData::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        HeightMapData::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        HeightMapData::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         HeightMapData::transform(self)
@@ -3891,8 +3917,8 @@ impl SceneItem for HeightMapRGBA {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         HeightMapRGBA::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        HeightMapRGBA::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        HeightMapRGBA::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         HeightMapRGBA::transform(self)
@@ -3915,8 +3941,8 @@ impl SceneItem for ScalarField3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         ScalarField3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        ScalarField3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ScalarField3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         ScalarField3D::transform(self)
@@ -3939,8 +3965,8 @@ impl SceneItem for ComplexField3D {
     fn append_to(&self, geometry: &mut Scene3dGeometry) {
         ComplexField3D::append_to(self, geometry);
     }
-    fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        ComplexField3D::bounds(self)
+    fn raw_bounds(&self) -> Option<(Vec3, Vec3)> {
+        ComplexField3D::raw_bounds(self)
     }
     fn transform(&self) -> &Item3DTransform {
         ComplexField3D::transform(self)

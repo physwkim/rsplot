@@ -104,3 +104,62 @@ fn widget_content_follows_tree_after_sync() {
     w.sync_tree();
     assert!(w.content().is_empty());
 }
+
+fn lines_of(g: &Scene3dGeometry) -> String {
+    digest(g)
+}
+
+#[test]
+fn bbox_toggle_draws_the_item_box_in_its_frame() {
+    use rsplot::egui::Color32;
+    let mut t = SceneTree::new();
+    let a = t.add_to_root(scatter(0.0));
+    let plain = lines_of(&t.geometry());
+    t.set_bbox_visible(a, true);
+    let mut moved = scatter(0.0);
+    moved.transform_mut().set_translation(1.0, 0.0, 0.0);
+    t.transform_mut(a).unwrap().set_translation(1.0, 0.0, 0.0);
+    let mut expect = Scene3dGeometry::new();
+    moved.append_to(&mut expect);
+    expect.add_wire_box(
+        (
+            rsplot::Vec3::new(1.0, 0.0, 0.0),
+            rsplot::Vec3::new(2.0, 1.0, 1.0),
+        ),
+        Color32::WHITE,
+    );
+    assert_ne!(plain, lines_of(&t.geometry()));
+    assert_eq!(lines_of(&t.geometry()), lines_of(&expect));
+}
+
+#[test]
+fn selection_highlights_box_and_reverts_when_cleared() {
+    use rsplot::egui::Color32;
+    let mut t = SceneTree::new();
+    let a = t.add_to_root(scatter(0.0));
+    let before = lines_of(&t.geometry());
+    assert!(t.set_current_item(Some(a)));
+    assert_eq!(t.selection().current(), Some(a));
+    assert_eq!(t.highlight_color(), Color32::from_rgb(179, 179, 0));
+    let mut expect = Scene3dGeometry::new();
+    scatter(0.0).append_to(&mut expect);
+    expect.add_wire_box(
+        (
+            rsplot::Vec3::new(0.0, 0.0, 0.0),
+            rsplot::Vec3::new(1.0, 1.0, 1.0),
+        ),
+        t.highlight_color(),
+    );
+    assert_eq!(lines_of(&t.geometry()), lines_of(&expect));
+    // A box the user turned on stays after the selection moves away.
+    t.set_bbox_visible(a, true);
+    t.set_current_item(None);
+    assert_ne!(lines_of(&t.geometry()), before);
+    t.set_bbox_visible(a, false);
+    assert_eq!(lines_of(&t.geometry()), before);
+    // Removing the current item clears the selection; foreign ids are refused.
+    t.set_current_item(Some(a));
+    t.remove(a);
+    assert_eq!(t.selection().current(), None);
+    assert!(!t.set_current_item(Some(a)));
+}

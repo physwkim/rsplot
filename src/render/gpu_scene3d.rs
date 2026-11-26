@@ -710,6 +710,26 @@ impl Scene3dGeometry {
         self.add_mesh_triangle([a, b, c], color, [n; 3]);
     }
 
+    /// Append the twelve edges of the box `bounds` in `color` (silx
+    /// `primitives.Box` stroke, the item bounding box of `GroupBBox`).
+    pub fn add_wire_box(&mut self, bounds: (Vec3, Vec3), color: Color32) {
+        let (lo, hi) = bounds;
+        let c = |i: usize| {
+            [
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            ]
+        };
+        for i in 0..8usize {
+            for bit in [1usize, 2, 4] {
+                if i & bit == 0 {
+                    self.add_line(c(i), c(i | bit), color);
+                }
+            }
+        }
+    }
+
     /// Append the bounding-box wireframe + RGB axes for `bounds`, the scene's
     /// spatial chrome. Port of silx `primitives.BoxWithAxes`: three coloured axis
     /// lines from the min corner (X red, Y green, Z blue, each spanning the box

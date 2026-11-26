@@ -123,7 +123,9 @@ pub use crate::render::scene3d_items::{
     ImageRgba3D, Isosurface, Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D,
     Scatter2DVisualization, Scatter3D, mean_plus_std,
 };
-pub use crate::render::scene3d_tree::{ItemId, SceneItem, SceneTree};
+pub use crate::render::scene3d_tree::{
+    HighlightMode, ItemId, SceneItem, SceneSelection, SceneTree,
+};
 pub use crate::widget::actions;
 pub use crate::widget::actions::io::{SaveTarget, curve_to_csv};
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
