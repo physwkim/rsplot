@@ -38,6 +38,7 @@ use crate::render::gpu_image::{AggregationMode, ImageData, ImagePixels, Interpol
 use crate::render::save::{SaveError, SaveFormat};
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
+use crate::widget::legend_symbol::legend_symbol_shapes;
 use crate::widget::plot_widget::{PlotInteractionMode, PlotResponse, PlotView};
 use crate::widget::position_info::{
     PICK_OFFSET, SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode,
@@ -3475,7 +3476,12 @@ fn draw_legend_swatch(
                 }
             }
             if let Some(symbol) = visual.symbol {
-                draw_legend_symbol(painter, rect.center(), 4.0, symbol, visual.color);
+                painter.extend(legend_symbol_shapes(
+                    symbol,
+                    rect.center(),
+                    4.0,
+                    visual.color,
+                ));
             }
         }
         PlotItemKind::Histogram => {
@@ -3565,160 +3571,6 @@ fn draw_legend_swatch(
                 ],
                 stroke,
             );
-        }
-    }
-}
-
-/// Draw a curve's marker [`Symbol`] centered at `center` with half-extent
-/// `half`, filled in `color` (silx `LegendIcon` symbol path). Filled glyphs
-/// (circle / square / diamond / triangle / point / pixel) are drawn solid;
-/// stroke glyphs (cross / plus / lines / ticks / carets) use a `color` stroke.
-/// Mirrors the legend symbol the curve renderer draws at each vertex so the icon
-/// matches the plotted marker.
-fn draw_legend_symbol(
-    painter: &egui::Painter,
-    center: egui::Pos2,
-    half: f32,
-    symbol: Symbol,
-    color: Color32,
-) {
-    let c = center;
-    let stroke = egui::Stroke::new(1.5_f32, color);
-    // Apex-then-arms helper for the open carets.
-    let caret = |apex: egui::Pos2, arm_a: egui::Pos2, arm_b: egui::Pos2| {
-        painter.line_segment([apex, arm_a], stroke);
-        painter.line_segment([apex, arm_b], stroke);
-    };
-    match symbol {
-        Symbol::Circle => {
-            painter.circle_filled(c, half, color);
-        }
-        Symbol::Point => {
-            painter.circle_filled(c, half * 0.6, color);
-        }
-        Symbol::Pixel => {
-            painter.rect_filled(
-                egui::Rect::from_center_size(c, egui::Vec2::splat(half * 0.9)),
-                0.0,
-                color,
-            );
-        }
-        Symbol::Square => {
-            painter.rect_filled(
-                egui::Rect::from_center_size(c, egui::Vec2::splat(half * 2.0)),
-                0.0,
-                color,
-            );
-        }
-        Symbol::Diamond => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    egui::pos2(c.x, c.y - half),
-                    egui::pos2(c.x + half, c.y),
-                    egui::pos2(c.x, c.y + half),
-                    egui::pos2(c.x - half, c.y),
-                ],
-                color,
-                egui::Stroke::NONE,
-            ));
-        }
-        Symbol::Triangle => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    egui::pos2(c.x, c.y - half),
-                    egui::pos2(c.x + half, c.y + half),
-                    egui::pos2(c.x - half, c.y + half),
-                ],
-                color,
-                egui::Stroke::NONE,
-            ));
-        }
-        Symbol::Cross => {
-            painter.line_segment(
-                [
-                    egui::pos2(c.x - half, c.y - half),
-                    egui::pos2(c.x + half, c.y + half),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    egui::pos2(c.x - half, c.y + half),
-                    egui::pos2(c.x + half, c.y - half),
-                ],
-                stroke,
-            );
-        }
-        Symbol::Plus => {
-            painter.line_segment(
-                [egui::pos2(c.x, c.y - half), egui::pos2(c.x, c.y + half)],
-                stroke,
-            );
-            painter.line_segment(
-                [egui::pos2(c.x - half, c.y), egui::pos2(c.x + half, c.y)],
-                stroke,
-            );
-        }
-        Symbol::VerticalLine => {
-            painter.line_segment(
-                [egui::pos2(c.x, c.y - half), egui::pos2(c.x, c.y + half)],
-                stroke,
-            );
-        }
-        Symbol::HorizontalLine => {
-            painter.line_segment(
-                [egui::pos2(c.x - half, c.y), egui::pos2(c.x + half, c.y)],
-                stroke,
-            );
-        }
-        Symbol::TickLeft => {
-            painter.line_segment([egui::pos2(c.x - half, c.y), c], stroke);
-        }
-        Symbol::TickRight => {
-            painter.line_segment([c, egui::pos2(c.x + half, c.y)], stroke);
-        }
-        Symbol::TickUp => {
-            painter.line_segment([egui::pos2(c.x, c.y - half), c], stroke);
-        }
-        Symbol::TickDown => {
-            painter.line_segment([c, egui::pos2(c.x, c.y + half)], stroke);
-        }
-        Symbol::CaretLeft => caret(
-            egui::pos2(c.x - half, c.y),
-            egui::pos2(c.x + half, c.y - half),
-            egui::pos2(c.x + half, c.y + half),
-        ),
-        Symbol::CaretRight => caret(
-            egui::pos2(c.x + half, c.y),
-            egui::pos2(c.x - half, c.y - half),
-            egui::pos2(c.x - half, c.y + half),
-        ),
-        Symbol::CaretUp => caret(
-            egui::pos2(c.x, c.y - half),
-            egui::pos2(c.x - half, c.y + half),
-            egui::pos2(c.x + half, c.y + half),
-        ),
-        Symbol::CaretDown => caret(
-            egui::pos2(c.x, c.y + half),
-            egui::pos2(c.x - half, c.y - half),
-            egui::pos2(c.x + half, c.y - half),
-        ),
-        Symbol::Heart => {
-            // Two upper humps + a lower point: a simplified filled heart icon for
-            // the legend, standing in for the GPU cardioid marker (silx '♥').
-            let hump = half * 0.5;
-            let hy = c.y - half * 0.35;
-            painter.circle_filled(egui::pos2(c.x - half * 0.45, hy), hump, color);
-            painter.circle_filled(egui::pos2(c.x + half * 0.45, hy), hump, color);
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    egui::pos2(c.x - half * 0.95, hy),
-                    egui::pos2(c.x + half * 0.95, hy),
-                    egui::pos2(c.x, c.y + half * 0.95),
-                ],
-                color,
-                egui::Stroke::NONE,
-            ));
         }
     }
 }
