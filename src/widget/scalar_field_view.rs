@@ -182,6 +182,16 @@ impl ScalarFieldView {
         self.update_colors();
     }
 
+    /// The foreground colour (silx `getForegroundColor`).
+    pub fn foreground_color(&self) -> Color32 {
+        self.foreground
+    }
+
+    /// The highlight colour (silx `getHighlightColor`).
+    pub fn highlight_color(&self) -> Color32 {
+        self.highlight
+    }
+
     /// Set the foreground colour (silx `setForegroundColor`).
     pub fn set_foreground_color(&mut self, color: Color32) {
         self.foreground = color;
@@ -243,6 +253,11 @@ impl ScalarFieldView {
     pub fn set_bounding_box_visible(&mut self, render_state: &RenderState, visible: bool) {
         self.scene.set_box_visible(render_state, visible);
         self.field_mut().cut_plane_mut().set_stroke_visible(visible);
+    }
+
+    /// The render state the view was built with.
+    pub(crate) fn render_state(&self) -> RenderState {
+        self.render_state.clone()
     }
 
     /// Whether the bounding box is shown (silx `isBoundingBoxVisible`).

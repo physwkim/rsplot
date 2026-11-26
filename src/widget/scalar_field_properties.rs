@@ -346,6 +346,53 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
+        ui.separator();
+        changed |= Self::style_rows(ui, view);
+
+        changed
+    }
+
+    /// silx `ViewSettingsItem` ("Style"): background, foreground and highlight
+    /// colours, bounding box and axes-indicator visibility.
+    fn style_rows(ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
+        let mut changed = false;
+        ui.label("Style");
+        let mut background = view.scene().background();
+        ui.horizontal(|ui| {
+            ui.label("Background");
+            if ui.color_edit_button_srgba(&mut background).changed() {
+                view.scene_mut().set_background(background);
+                changed = true;
+            }
+        });
+        let mut foreground = view.foreground_color();
+        ui.horizontal(|ui| {
+            ui.label("Foreground");
+            if ui.color_edit_button_srgba(&mut foreground).changed() {
+                view.set_foreground_color(foreground);
+                changed = true;
+            }
+        });
+        let mut highlight = view.highlight_color();
+        ui.horizontal(|ui| {
+            ui.label("Highlight");
+            if ui.color_edit_button_srgba(&mut highlight).changed() {
+                view.set_highlight_color(highlight);
+                changed = true;
+            }
+        });
+        let mut bbox = view.is_bounding_box_visible();
+        if ui.checkbox(&mut bbox, "Bounding Box").changed() {
+            let rs = view.render_state();
+            view.set_bounding_box_visible(&rs, bbox);
+            changed = true;
+        }
+        let mut indicator = view.scene().is_orientation_indicator_visible();
+        if ui.checkbox(&mut indicator, "Axes indicator").changed() {
+            view.scene_mut()
+                .set_orientation_indicator_visible(indicator);
+            changed = true;
+        }
         changed
     }
 }
