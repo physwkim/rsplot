@@ -229,6 +229,158 @@ impl RoiManagerWidget {
     }
 }
 
+/// One row of the ROI table, as silx `RegionOfInterestTableWidget._sync` fills
+/// it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoiTableRow {
+    /// Label column check state (`isVisible`).
+    pub visible: bool,
+    /// Label column text (`getName`).
+    pub name: String,
+    /// Edit column check state (`isEditable`).
+    pub editable: bool,
+    /// Kind column: the ROI class `SHORT_NAME`, capitalized.
+    pub kind: String,
+    /// Coordinates column: the readable `str(roi)` parameters.
+    pub coordinates: String,
+}
+
+/// A user edit in the ROI table, applied through the plot's owner APIs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RoiTableEdit {
+    /// The Label cell changed: silx sets both `setVisible` and `setName`.
+    Label {
+        index: usize,
+        visible: bool,
+        name: String,
+    },
+    /// The Edit cell was toggled (`setEditable`).
+    Editable { index: usize, editable: bool },
+    /// The delete button (`removeRoi`).
+    Delete { index: usize },
+    /// A row was clicked: make its ROI current (`setCurrentRoi`).
+    MakeCurrent { index: usize },
+}
+
+impl RoiTableEdit {
+    /// Apply the edit to `plot`.
+    pub fn apply(self, plot: &mut PlotWidget) {
+        match self {
+            RoiTableEdit::Label {
+                index,
+                visible,
+                name,
+            } => {
+                plot.set_roi_visible(index, visible);
+                plot.set_roi_name(index, name);
+            }
+            RoiTableEdit::Editable { index, editable } => {
+                if let Some(r) = plot.rois_mut().get_mut(index) {
+                    r.editable = editable;
+                }
+            }
+            RoiTableEdit::Delete { index } => plot.remove_roi(index),
+            RoiTableEdit::MakeCurrent { index } => plot.set_current_roi(Some(index)),
+        }
+    }
+}
+
+/// silx `RegionOfInterestTableWidget`: Label (visibility check and name), Edit,
+/// Kind, Coordinates and a delete column, one row per ROI of the plot.
+pub struct RegionOfInterestTableWidget;
+
+impl RegionOfInterestTableWidget {
+    /// The column headers (`RegionOfInterestTableWidget.__init__`).
+    pub const HEADERS: [&'static str; 5] = ["Label", "Edit", "Kind", "Coordinates", ""];
+
+    /// The table content for `plot`'s ROIs.
+    pub fn rows(plot: &PlotWidget) -> Vec<RoiTableRow> {
+        plot.rois()
+            .iter()
+            .map(|m| {
+                let kind = roi_kind(&m.roi);
+                let mut chars = kind.chars();
+                let kind = chars
+                    .next()
+                    .map(|c| c.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default();
+                RoiTableRow {
+                    visible: m.visible,
+                    name: m.name.clone(),
+                    editable: m.editable,
+                    kind,
+                    coordinates: roi_description(&m.roi),
+                }
+            })
+            .collect()
+    }
+
+    /// Draw the table and apply the user's edits to `plot`. Clicking the
+    /// coordinates makes the row's ROI current (highlighted while it is).
+    pub fn ui(ui: &mut egui::Ui, plot: &mut PlotWidget) {
+        let rows = Self::rows(plot);
+        let current = plot.current_roi();
+        let mut edits = Vec::new();
+        egui::ScrollArea::vertical()
+            .max_height(200.0)
+            .show(ui, |ui| {
+                egui::Grid::new("roi_manager_table")
+                    .num_columns(Self::HEADERS.len())
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for h in Self::HEADERS {
+                            ui.label(h);
+                        }
+                        ui.end_row();
+                        for (index, row) in rows.iter().enumerate() {
+                            let (mut visible, mut name) = (row.visible, row.name.clone());
+                            let changed = ui
+                                .horizontal(|ui| {
+                                    let a = ui.checkbox(&mut visible, "").changed();
+                                    let b = ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut name)
+                                                .desired_width(90.0)
+                                                .hint_text("(unnamed)"),
+                                        )
+                                        .changed();
+                                    a || b
+                                })
+                                .inner;
+                            if changed {
+                                edits.push(RoiTableEdit::Label {
+                                    index,
+                                    visible,
+                                    name,
+                                });
+                            }
+                            let mut editable = row.editable;
+                            if ui.checkbox(&mut editable, "").changed() {
+                                edits.push(RoiTableEdit::Editable { index, editable });
+                            }
+                            ui.label(&row.kind);
+                            if ui
+                                .selectable_label(current == Some(index), &row.coordinates)
+                                .on_hover_text("Make current")
+                                .clicked()
+                            {
+                                edits.push(RoiTableEdit::MakeCurrent { index });
+                            }
+                            if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
+                                .clicked()
+                            {
+                                edits.push(RoiTableEdit::Delete { index });
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        for edit in edits {
+            edit.apply(plot);
+        }
+    }
+}
+
 /// silx `RoiModeSelector` (`tools/roi.py`): a "Mode:" label and a combo of the
 /// ROI's available interaction modes, each with its description as tooltip.
 /// Like silx it is not shown at all when the ROI offers one mode or none.
@@ -843,5 +995,76 @@ mod tests {
         // silx `HorizontalRangeROI.SHORT_NAME` is "hrange" and spans X: our
         // VRange.
         assert_eq!(roi_kind(&Roi::VRange { x: (0.0, 1.0) }), "hrange");
+    }
+
+    fn test_plot() -> PlotWidget {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        PlotWidget::new(&rs, 0)
+    }
+
+    #[test]
+    fn table_rows_follow_the_silx_columns() {
+        let mut plot = test_plot();
+        let a = plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        plot.set_roi_name(a, "box");
+        plot.set_roi_visible(a, false);
+        let b = plot.add_roi(Roi::VRange { x: (0.0, 2.0) });
+        plot.rois_mut()[b].editable = false;
+
+        assert_eq!(
+            RegionOfInterestTableWidget::HEADERS,
+            ["Label", "Edit", "Kind", "Coordinates", ""]
+        );
+        let rows = RegionOfInterestTableWidget::rows(&plot);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (
+                rows[0].visible,
+                rows[0].name.as_str(),
+                rows[0].kind.as_str()
+            ),
+            (false, "box", "Rectangle")
+        );
+        assert_eq!(
+            rows[0].coordinates,
+            "Origin: 1.000000 2.000000; Width: 3.000000; Height: 1.000000"
+        );
+        assert_eq!((rows[1].editable, rows[1].kind.as_str()), (false, "Hrange"));
+    }
+
+    #[test]
+    fn table_edits_change_the_roi_like_silx_item_changed() {
+        let mut plot = test_plot();
+        let a = plot.add_roi(Roi::HLine { y: 1.0 });
+        let b = plot.add_roi(Roi::VLine { x: 2.0 });
+
+        // Column 0 sets both the visibility and the name.
+        RoiTableEdit::Label {
+            index: a,
+            visible: false,
+            name: "h".into(),
+        }
+        .apply(&mut plot);
+        assert!(!plot.rois()[a].visible);
+        assert_eq!(plot.rois()[a].name, "h");
+
+        RoiTableEdit::Editable {
+            index: b,
+            editable: false,
+        }
+        .apply(&mut plot);
+        assert!(!plot.rois()[b].editable);
+
+        // The delete button removes the row's ROI.
+        RoiTableEdit::Delete { index: a }.apply(&mut plot);
+        assert_eq!(plot.rois().len(), 1);
+        assert_eq!(plot.rois()[0].roi, Roi::VLine { x: 2.0 });
     }
 }
