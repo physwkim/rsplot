@@ -205,7 +205,7 @@ fn estimate_constraints_follow_the_switches_automatically_like_silx() {
     };
     // No background: the table is filled with silx's Positive height / FWHM.
     let (table, _) = fit_with(false, None);
-    assert_eq!(table, [Positive, Free, Positive, Free, Free]);
+    assert_eq!(table, [Positive, Free, Positive, Free]);
     // Constant background, silx order: Constant, Height, Position, FWHM, Eta.
     let (_, p) = fit_with(false, Some(rsplot::Background::Constant));
     close(
