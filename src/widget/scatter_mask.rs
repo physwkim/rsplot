@@ -887,7 +887,9 @@ impl ScatterMaskWidget {
         for (pos, finished) in steps {
             let (x, y) = pr.transform.pixel_to_data(pos);
             let ctrl = ui.input(|i| i.modifiers.command);
-            let base = self.tool == MaskTool::Pencil;
+            // silx `_isMasking()`: the Mask/Unmask state, flipped by Ctrl. The
+            // Eraser is an rsplot tool, always unmasking.
+            let base = self.tool == MaskTool::Pencil && self.mask_state;
             let do_mask = base ^ ctrl;
             let level = self.level;
             self.pencil_step(
@@ -1782,6 +1784,65 @@ mod tests {
         // Ctrl released: the b -> c segment masks again.
         frame(&mut w, vec![egui::Event::PointerMoved(c)], false);
         assert!(masked(&w) > unmasked, "releasing Ctrl masks again");
+    }
+
+    /// silx `_isMasking()` follows the Mask/Unmask state, so the pencil with
+    /// Unmask selected clears the mask (ScatterMaskToolsWidget.py:588).
+    #[test]
+    fn pencil_in_unmask_state_unmasks() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::PlotView;
+        let ctx = egui::Context::default();
+        let mut plot = crate::core::plot::Plot::new(0);
+        plot.limits = (0.0, 20.0, 0.0, 20.0);
+        let xs: Vec<f32> = (0..20)
+            .flat_map(|r| (0..20).map(move |_| r as f32 + 0.5))
+            .collect();
+        let ys: Vec<f32> = (0..20)
+            .flat_map(|_| (0..20).map(|c| c as f32 + 0.5))
+            .collect();
+        let vals = vec![1.0_f32; xs.len()];
+        let points = ScatterPoints {
+            x: &xs,
+            y: &ys,
+            values: &vals,
+            colormap_range: None,
+        };
+        let mut w = ScatterMaskWidget::new(xs.len());
+        w.tool = MaskTool::Pencil;
+        w.mask_state = false;
+        w.brush_size = 60;
+        w.mask.fill(1);
+        let screen = egui::vec2(300.0, 300.0);
+        let mut frame = |w: &mut ScatterMaskWidget, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            let mut area = egui::Rect::NOTHING;
+            let _ = ctx.run_headless(raw, |ui| {
+                let resp = PlotView::new().show(ui, &mut plot);
+                area = resp.transform.area;
+                w.handle_pencil(ui, &resp, &points);
+            });
+            area
+        };
+        let area = frame(&mut w, vec![]);
+        let a = area.center();
+        frame(
+            &mut w,
+            vec![
+                egui::Event::PointerMoved(a),
+                egui::Event::PointerButton {
+                    pos: a,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(w.mask.contains(&0), "the pencil unmasked under the cursor");
     }
 
     #[test]
