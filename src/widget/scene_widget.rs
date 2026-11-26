@@ -35,6 +35,7 @@ use crate::render::gpu_scene3d::{
     OVERVIEW_SIZE_PX, PointMarker, Scene3dFog, Scene3dGeometry, Scene3dId, Scene3dShading,
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
 };
+use crate::render::scene3d_tree::{ItemId, SceneItem, SceneTree};
 
 /// Default scene background: silx `Plot3DWidget` clears to `(0.2, 0.2, 0.2, 1.0)`
 /// (`Plot3DWidget.py:161`), i.e. grey 51.
@@ -181,6 +182,12 @@ pub struct SceneWidget {
     /// Data-item geometry (excludes the box/axes chrome, which is regenerated
     /// from `bounds` on every upload). Empty until [`SceneWidget::set_geometry`].
     content: Scene3dGeometry,
+    /// The item tree (silx `SceneWidget.getSceneGroup`). `content` is rebuilt
+    /// from it whenever its revision moves past `synced_revision`.
+    tree: SceneTree,
+    synced_revision: u64,
+    /// Handle kept to re-upload when the tree changes between frames.
+    render_state: RenderState,
     /// Current camera interaction mode (silx `Plot3DWidget.setInteractiveMode`);
     /// `Rotate` by default, matching silx's default `RotateCameraControl`.
     interaction_mode: SceneInteractiveMode,
@@ -233,6 +240,9 @@ impl SceneWidget {
             light_mode: LightMode::default(),
             orientation_indicator: true,
             content: Scene3dGeometry::new(),
+            tree: SceneTree::new(),
+            synced_revision: 0,
+            render_state: render_state.clone(),
             interaction_mode: SceneInteractiveMode::default(),
             orbit: None,
             pan: None,
@@ -421,8 +431,46 @@ impl SceneWidget {
     }
 
     /// The data-item geometry handed to the GPU (without the box/axes chrome).
+    /// Call [`Self::sync_tree`] first to include pending tree changes.
     pub fn content(&self) -> &Scene3dGeometry {
         &self.content
+    }
+
+    /// The item tree (silx `SceneWidget.getSceneGroup`).
+    pub fn tree(&self) -> &SceneTree {
+        &self.tree
+    }
+
+    /// Mutable item tree; changes are uploaded by the next [`Self::sync_tree`]
+    /// (done at the start of every [`Self::show`]).
+    pub fn tree_mut(&mut self) -> &mut SceneTree {
+        &mut self.tree
+    }
+
+    /// Add `item` to the root group (silx `SceneWidget.addItem`-style).
+    pub fn add_item(&mut self, item: impl SceneItem) -> ItemId {
+        self.tree.add_to_root(item)
+    }
+
+    /// Rebuild `content` from the tree and re-upload if the tree changed since
+    /// the last sync. An untouched empty tree never overwrites geometry set
+    /// with [`Self::set_geometry`].
+    pub fn sync_tree(&mut self) {
+        if self.tree.revision() == self.synced_revision {
+            return;
+        }
+        self.synced_revision = self.tree.revision();
+        self.content = self.tree.geometry();
+        self.upload(&self.render_state);
+    }
+
+    /// Set the scene bounds to those of everything drawn in the tree and
+    /// re-frame the camera (silx recomputes the root bounds from its items).
+    pub fn frame_tree(&mut self) {
+        if let Some(b) = self.tree.scene_bounds() {
+            let rs = self.render_state.clone();
+            self.set_bounds(&rs, b);
+        }
     }
 
     /// Re-frame the camera to the current bounds without changing orientation.
@@ -579,6 +627,7 @@ impl SceneWidget {
     /// Lay out the scene over the available space, handle interaction, and paint.
     /// Returns the egui [`Response`] for the scene rect.
     pub fn show(&mut self, ui: &mut Ui) -> Response {
+        self.sync_tree();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let size_px = (
