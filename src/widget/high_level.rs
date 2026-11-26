@@ -16417,6 +16417,13 @@ impl StackView {
         self.inner.clear();
     }
 
+    /// Remove the stack and report it — silx `setStack(None)`: [`Self::clear`]
+    /// followed by `sigStackChanged(0)`.
+    pub fn set_no_stack(&mut self) {
+        self.clear();
+        self.stack_events.push(StackViewEvent::StackChanged(0));
+    }
+
     /// The resolved per-dimension labels (silx `getLabels`).
     pub fn dimension_labels(&self) -> &[String; 3] {
         &self.dim_labels

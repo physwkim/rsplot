@@ -269,6 +269,7 @@ fn clear_drops_the_stack_the_name_the_perspective_and_the_plot_items() {
     v.drain_events();
     v.drain_stack_events();
     v.clear();
+    assert!(v.drain_stack_events().is_empty(), "clear() is silent");
     assert!(v.get_data().is_none());
     assert_eq!(v.frame_count(), 0);
     assert_eq!(v.frame(), 0);
@@ -316,4 +317,19 @@ fn current_data_has_the_frame_index_first_in_the_displayed_perspective() {
     assert_eq!(shape, [4, 2, 3]);
     // Frame 1 along dimension 2 holds the elements with last index 1.
     assert_eq!(flat[6..12], [1.0, 5.0, 9.0, 13.0, 17.0, 21.0]);
+}
+
+#[test]
+fn set_no_stack_clears_and_reports_an_empty_stack() {
+    let mut v = view();
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    v.drain_stack_events();
+    v.set_no_stack();
+    assert!(v.get_data().is_none());
+    assert_eq!(
+        v.drain_stack_events(),
+        vec![rsplot::StackViewEvent::StackChanged(0)]
+    );
 }
