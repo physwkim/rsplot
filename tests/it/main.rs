@@ -1,6 +1,7 @@
 //! All integration tests, as one binary: one link instead of one per file.
 
 mod compare_images_signals;
+mod complex_image_item;
 mod curve_item_setters;
 mod fit_root_exports;
 mod image_aggregation_item;

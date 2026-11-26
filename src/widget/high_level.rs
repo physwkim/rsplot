@@ -37,6 +37,10 @@ use crate::render::backend_wgpu::WgpuBackend;
 use crate::render::gpu_curve::CurveData;
 use crate::render::gpu_image::{AggregationMode, ImageData, ImagePixels, InterpolationMode};
 use crate::render::save::{SaveError, SaveFormat};
+use crate::widget::complex_image_view::{
+    ComplexDisplayedData, ComplexMode, DEFAULT_AMPLITUDE_DELTA, complex_to_rgba_lin,
+    complex_to_rgba_log, phase_colormap,
+};
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
 use crate::widget::legend_symbol::legend_symbol_shapes;
@@ -2890,6 +2894,76 @@ struct ItemRecord {
     draggable: bool,
     /// Free-form note attached to the item (silx `Item.getInfo`).
     info: Option<String>,
+    /// Complex data, mode and colormaps of a complex image item (silx
+    /// `ImageComplexData`); the displayed image is derived from it.
+    complex: Option<ComplexItemState>,
+}
+
+/// The image a complex item uploads: a scalar map with its resolved colormap,
+/// or an RGBA composite.
+enum ComplexRender {
+    Scalar(Vec<f32>, Colormap),
+    Rgba(Vec<[u8; 4]>),
+}
+
+/// `((width, height), row-major (re, im))`.
+pub type ComplexDataRef<'a> = ((u32, u32), &'a [(f32, f32)]);
+
+/// State of a complex image item (silx `ImageComplexData`).
+#[derive(Clone, Debug)]
+struct ComplexItemState {
+    width: u32,
+    height: u32,
+    data: Vec<(f32, f32)>,
+    mode: ComplexMode,
+    /// One colormap per [`ComplexMode::ALL`] entry (silx `_colormaps`).
+    colormaps: [Colormap; 8],
+}
+
+impl ComplexItemState {
+    fn new(width: u32, height: u32, data: &[(f32, f32)]) -> Self {
+        Self {
+            width,
+            height,
+            data: data.to_vec(),
+            mode: ComplexMode::Absolute,
+            colormaps: ComplexMode::ALL.map(|m| match m {
+                ComplexMode::Phase
+                | ComplexMode::AmplitudePhase
+                | ComplexMode::Log10AmplitudePhase => phase_colormap(),
+                _ => Colormap::autoscale(ColormapName::Gray),
+            }),
+        }
+    }
+
+    fn colormap(&self, mode: ComplexMode) -> &Colormap {
+        let i = ComplexMode::ALL.iter().position(|&m| m == mode);
+        &self.colormaps[i.expect("ComplexMode::ALL lists every mode")]
+    }
+
+    /// silx `getDisplayedData` for the current mode.
+    fn displayed(&self) -> ComplexDisplayedData {
+        let cm = self.colormap(self.mode);
+        if self.mode.is_rgba() {
+            ComplexDisplayedData::Rgba(match self.mode {
+                ComplexMode::Log10AmplitudePhase => complex_to_rgba_log(
+                    cm,
+                    &self.data,
+                    0.0,
+                    f64::from(DEFAULT_AMPLITUDE_DELTA),
+                    None,
+                ),
+                _ => complex_to_rgba_lin(cm, &self.data, 1.0, None),
+            })
+        } else {
+            ComplexDisplayedData::Scalar(
+                self.data
+                    .iter()
+                    .map(|&(re, im)| self.mode.to_scalar(re, im))
+                    .collect(),
+            )
+        }
+    }
 }
 
 /// What an invisible item asks the autoscale to include (silx
@@ -4122,6 +4196,143 @@ impl PlotWidget {
         }
     }
 
+    /// Add a complex image (silx `ImageComplexData`), displayed in
+    /// [`ComplexMode::Absolute`]. `data` is row-major `(re, im)`.
+    pub fn add_complex_image(
+        &mut self,
+        width: u32,
+        height: u32,
+        data: &[(f32, f32)],
+    ) -> Result<ItemHandle, PlotDataError> {
+        validate_image_len(width, height, data.len())?;
+        let state = ComplexItemState::new(width, height, data);
+        let handle = match self.complex_image_spec_parts(&state) {
+            ComplexRender::Scalar(pixels, cm) => {
+                self.add_image_spec(ImageSpec::scalar(width, height, &pixels, cm))
+            }
+            ComplexRender::Rgba(rgba) => self.add_image_spec(ImageSpec::rgba(width, height, &rgba)),
+        };
+        if let Some(record) = self.item_record_mut(handle) {
+            record.complex = Some(state);
+        }
+        Ok(handle)
+    }
+
+    fn complex_image_spec_parts(&self, state: &ComplexItemState) -> ComplexRender {
+        match state.displayed() {
+            ComplexDisplayedData::Rgba(rgba) => ComplexRender::Rgba(rgba),
+            ComplexDisplayedData::Scalar(pixels) => {
+                let values: Vec<f64> = pixels.iter().map(|&v| f64::from(v)).collect();
+                let cm = state.colormap(state.mode).resolve(&values);
+                ComplexRender::Scalar(pixels, cm)
+            }
+        }
+    }
+
+    /// Re-upload a complex item's displayed image after its state changed,
+    /// keeping its origin, scale and the other display attributes.
+    fn refresh_complex_image(&mut self, handle: ItemHandle) -> bool {
+        let Some(state) = self.item_record(handle).and_then(|r| r.complex.clone()) else {
+            return false;
+        };
+        let attrs = self
+            .item_record(handle)
+            .and_then(|r| r.rgba.as_ref().map(|s| s.attrs.clone()))
+            .or_else(|| {
+                self.retained_data(handle)
+                    .and_then(RetainedItemData::image_display_attrs)
+            });
+        let render = self.complex_image_spec_parts(&state);
+        let (w, h) = (state.width, state.height);
+        let mut spec = match &render {
+            ComplexRender::Scalar(pixels, cm) => ImageSpec::scalar(w, h, pixels, cm.clone()),
+            ComplexRender::Rgba(rgba) => ImageSpec::rgba(w, h, rgba),
+        };
+        if let Some(attrs) = &attrs {
+            attrs.apply(&mut spec);
+        }
+        self.update_image_spec(handle, spec)
+    }
+
+    /// Visualization mode of a complex image (silx `getComplexMode`); `None`
+    /// for any other item.
+    pub fn complex_mode(&self, handle: ItemHandle) -> Option<ComplexMode> {
+        Some(self.item_record(handle)?.complex.as_ref()?.mode)
+    }
+
+    /// Set a complex image's visualization mode (silx `setComplexMode`).
+    pub fn set_complex_mode(&mut self, handle: ItemHandle, mode: ComplexMode) -> bool {
+        match self
+            .item_record_mut(handle)
+            .and_then(|r| r.complex.as_mut())
+        {
+            Some(state) => state.mode = mode,
+            None => return false,
+        }
+        self.refresh_complex_image(handle)
+    }
+
+    /// The complex data as `((width, height), row-major (re, im))` (silx
+    /// `getComplexData`).
+    pub fn complex_data(&self, handle: ItemHandle) -> Option<ComplexDataRef<'_>> {
+        let state = self.item_record(handle)?.complex.as_ref()?;
+        Some(((state.width, state.height), &state.data))
+    }
+
+    /// Replace a complex image's data (silx `setData`).
+    pub fn set_complex_data(
+        &mut self,
+        handle: ItemHandle,
+        width: u32,
+        height: u32,
+        data: &[(f32, f32)],
+    ) -> Result<bool, PlotDataError> {
+        validate_image_len(width, height, data.len())?;
+        match self
+            .item_record_mut(handle)
+            .and_then(|r| r.complex.as_mut())
+        {
+            Some(state) => {
+                state.width = width;
+                state.height = height;
+                state.data = data.to_vec();
+            }
+            None => return Ok(false),
+        }
+        Ok(self.refresh_complex_image(handle))
+    }
+
+    /// The image a complex item currently displays (silx `getDisplayedData`).
+    pub fn complex_displayed_data(&self, handle: ItemHandle) -> Option<ComplexDisplayedData> {
+        Some(self.item_record(handle)?.complex.as_ref()?.displayed())
+    }
+
+    /// The colormap a complex image uses for `mode` (silx `getColormap(mode)`).
+    pub fn complex_colormap(&self, handle: ItemHandle, mode: ComplexMode) -> Option<&Colormap> {
+        Some(self.item_record(handle)?.complex.as_ref()?.colormap(mode))
+    }
+
+    /// Set the colormap a complex image uses for `mode` (silx
+    /// `setColormap(cm, mode)`).
+    pub fn set_complex_colormap(
+        &mut self,
+        handle: ItemHandle,
+        mode: ComplexMode,
+        colormap: Colormap,
+    ) -> bool {
+        match self
+            .item_record_mut(handle)
+            .and_then(|r| r.complex.as_mut())
+        {
+            Some(state) => {
+                let i = ComplexMode::ALL.iter().position(|&m| m == mode);
+                state.colormaps[i.expect("ComplexMode::ALL lists every mode")] = colormap;
+            }
+            None => return false,
+        }
+        self.refresh_complex_image(handle)
+    }
+
     /// The note attached to an item (silx `Item.getInfo`), `None` when unset or
     /// the handle is unknown.
     pub fn item_info(&self, handle: ItemHandle) -> Option<&str> {
@@ -4442,6 +4653,7 @@ impl PlotWidget {
             selectable: kind.default_selectable(),
             draggable: false,
             info: None,
+            complex: None,
         });
         self.events.push(PlotEvent::ItemAdded { handle, kind });
         self.auto_activate(handle, kind);
@@ -4490,6 +4702,7 @@ impl PlotWidget {
                 selectable: kind.default_selectable(),
                 draggable: false,
                 info: None,
+                complex: None,
             });
             self.events.push(PlotEvent::ItemAdded { handle, kind });
         }
