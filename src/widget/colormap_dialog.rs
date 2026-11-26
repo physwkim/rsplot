@@ -41,6 +41,9 @@ pub struct ColormapDialog {
     /// auto-compute path — silx prefers the dialog-set histogram over the
     /// image-derived one (`_computeNormalizedHistogram`).
     histogram_user_set: bool,
+    /// The active image has no finite value (silx `computeDataRange` warns
+    /// "Image data does not contain any real value" and uses `(1, 1, 10)`).
+    no_real_data: bool,
     /// Normalization the auto-computed histogram was binned for. Lets the dialog
     /// recompute only when the normalization changes (log vs linear bins),
     /// mirroring silx's per-norm `_histogramData` cache instead of rebinning the
@@ -144,6 +147,7 @@ impl Default for ColormapDialog {
             nan_color: [255, 255, 255, 0],
             histogram: None,
             histogram_user_set: false,
+            no_real_data: false,
             histogram_norm: None,
             was_open: false,
             win: crate::widget::detached::DetachedWindow::new(
@@ -346,7 +350,9 @@ impl ColormapDialog {
                 // `computeHistogram(data, scale=norm, dataRange)`), then bins
                 // log-uniformly only for LOG.
                 let log = self.normalization == Normalization::Log;
-                self.histogram = plot.get_image_pixels_raw().and_then(|px| {
+                let pixels = plot.get_image_pixels_raw();
+                self.no_real_data = pixels.as_ref().is_some_and(|px| has_no_real_value(px));
+                self.histogram = pixels.and_then(|px| {
                     let range = normalized_data_range(&px, self.normalization)?;
                     compute_histogram(&px, Some(range), log)
                 });
@@ -365,6 +371,12 @@ impl ColormapDialog {
                 // Form rows (silx ColormapDialog is a QFormLayout): fixed
                 // label column, combos stretching to the dialog width.
                 const LABEL_W: f32 = 100.0;
+                if self.no_real_data {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Image data does not contain any real value",
+                    );
+                }
                 ui.horizontal(|ui| {
                     crate::widget::form::label(ui, LABEL_W, "Name:");
                     let prev_name = self.name;
@@ -848,33 +860,44 @@ impl ColormapDialog {
 /// there is no finite value, or no positive one under `Log`/`Sqrt` (silx
 /// `_computeNormalizedHistogram` bails when the range has a `None` bound).
 fn normalized_data_range(data: &[f64], norm: Normalization) -> Option<(f64, f64)> {
+    let [min, min_positive, max] = compute_data_range(data);
+    match norm {
+        Normalization::Log | Normalization::Sqrt => {
+            if !min_positive.is_finite() {
+                return None;
+            }
+            Some((min_positive, max))
+        }
+        // silx: `norm in (LINEAR, GAMMA, ARCSINH)` → (min, max) (:455-456).
+        Normalization::Linear | Normalization::Gamma | Normalization::Arcsinh => Some((min, max)),
+    }
+}
+
+/// Whether `data` holds no finite value, so silx's `computeDataRange` warns
+/// "Image data does not contain any real value" and substitutes its fallback.
+fn has_no_real_value(data: &[f64]) -> bool {
+    !data.iter().any(|v| v.is_finite())
+}
+
+/// `[minimum, min_positive, maximum]` of the finite values — silx
+/// `ColormapDialog.computeDataRange` (:1199-1222), which falls back to
+/// `(1.0, 1.0, 10.0)` when no value is finite. `min_positive` is infinite when
+/// no finite value is positive.
+fn compute_data_range(data: &[f64]) -> [f64; 3] {
+    if has_no_real_value(data) {
+        return [1.0, 1.0, 10.0];
+    }
     let mut min = f64::INFINITY;
     let mut min_positive = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
-    for &v in data {
-        if !v.is_finite() {
-            continue;
-        }
+    for &v in data.iter().filter(|v| v.is_finite()) {
         min = min.min(v);
         max = max.max(v);
         if v > 0.0 {
             min_positive = min_positive.min(v);
         }
     }
-    if !max.is_finite() {
-        return None;
-    }
-    let lo = match norm {
-        Normalization::Log | Normalization::Sqrt => {
-            if !min_positive.is_finite() {
-                return None;
-            }
-            min_positive
-        }
-        // silx: `norm in (LINEAR, GAMMA, ARCSINH)` → (min, max) (:455-456).
-        Normalization::Linear | Normalization::Gamma | Normalization::Arcsinh => min,
-    };
-    Some((lo, max))
+    [min, min_positive, max]
 }
 
 /// The first displayable bin of a histogram under `norm` — silx
@@ -1254,11 +1277,21 @@ mod tests {
             normalized_data_range(&negatives, Normalization::Linear),
             Some((-3.0, 0.0))
         );
-        // No finite value at all: no range for any normalization.
-        assert_eq!(
-            normalized_data_range(&[f64::NAN], Normalization::Linear),
-            None
-        );
+        // No finite value at all: silx computeDataRange falls back to
+        // (1, 1, 10) for every normalization (ColormapDialog.py:1216-1220).
+        for norm in [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+            Normalization::Gamma,
+        ] {
+            assert_eq!(
+                normalized_data_range(&[f64::NAN, f64::INFINITY], norm),
+                Some((1.0, 10.0))
+            );
+        }
+        assert!(has_no_real_value(&[f64::NAN]));
+        assert!(!has_no_real_value(&[f64::NAN, 2.0]));
     }
 
     #[test]
