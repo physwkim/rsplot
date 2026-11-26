@@ -71,7 +71,11 @@ pub enum FogMode {
 /// headlight.
 fn light_direction(azimuth_deg: f32, altitude_deg: f32) -> [f32; 3] {
     let azimuth = azimuth_deg.to_radians();
-    let delta = std::f32::consts::FRAC_PI_2 - altitude_deg.to_radians();
+    let mut delta = std::f32::consts::FRAC_PI_2 - altitude_deg.to_radians();
+    if delta == 0.0 {
+        // silx avoids the zenith position, where the azimuth is undefined.
+        delta = 0.0001;
+    }
     [
         -delta.sin() * azimuth.sin(),
         -delta.cos(),
@@ -1733,7 +1737,16 @@ mod tests {
         // Azimuth 90°: the source sits on the -x side… silx: x = -sin(delta)sin(az).
         assert!(close(light_direction(90.0, 0.0), [-1.0, 0.0, 0.0]));
         // Altitude 90° (zenith): the light travels straight down.
-        assert!(close(light_direction(0.0, 90.0), [0.0, -1.0, 0.0]));
+        assert!(close(light_direction(0.0, 90.0), [0.0, -1.0, -1e-4]));
+    }
+
+    #[test]
+    fn zenith_light_keeps_an_azimuth_via_silx_epsilon() {
+        // At altitude 90° silx nudges delta to 0.0001 so azimuth still steers.
+        let a = light_direction(0.0, 90.0);
+        let b = light_direction(90.0, 90.0);
+        assert!((a[2] + 1e-4).abs() < 1e-7 && a[0].abs() < 1e-9);
+        assert!((b[0] + 1e-4).abs() < 1e-7 && b[2].abs() < 1e-7);
     }
 
     use super::*;
