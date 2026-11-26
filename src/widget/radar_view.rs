@@ -393,6 +393,39 @@ impl RadarView {
         self.active_item_color = color;
     }
 
+    /// The outline rect currently shown for the active `item`, or `None`
+    /// when hidden.
+    pub fn active_item_bounds(&self, item: RadarActiveItem) -> Option<DataRect> {
+        self.active_bounds[item as usize]
+    }
+
+    /// Follow `plot` the way silx `setPlotWidget` does (RadarView.py:276-330):
+    /// the data extent is the plot's data range, the viewport its axis
+    /// limits, the active image / scatter / curve outlines their item bounds,
+    /// and the view is flipped with the plot's Y inversion. Call once per
+    /// frame before [`Self::ui`]; the host sets none of these itself.
+    pub fn follow_plot(&mut self, plot: &crate::widget::high_level::PlotWidget) {
+        let range = plot.plot().data_range();
+        let (x0, x1) = range.x.unwrap_or((0.0, 0.0));
+        let (y0, y1) = range.y.unwrap_or((0.0, 0.0));
+        self.set_data_bounds(x0, x1, y0, y1);
+        for (item, handle) in [
+            (RadarActiveItem::Image, plot.active_image()),
+            (RadarActiveItem::Scatter, plot.active_scatter()),
+            (RadarActiveItem::Curve, plot.active_curve()),
+        ] {
+            let bounds = handle
+                .and_then(|h| plot.item_bounds(h))
+                .map(|(x0, x1, y0, y1)| DataRect::from_bounds(x0, x1, y0, y1));
+            self.set_active_item_bounds(item, bounds);
+        }
+        let (xmin, xmax) = plot.x_limits();
+        if let Some((ymin, ymax)) = plot.y_limits(crate::core::transform::YAxis::Left) {
+            self.set_viewport_limits(xmin, xmax, ymin, ymax);
+        }
+        self.set_y_inverted(plot.is_y_inverted());
+    }
+
     /// Show the outline of the active `item` at `bounds` in data coordinates,
     /// or hide it with `None` (silx `__updateItem`).
     pub fn set_active_item_bounds(&mut self, item: RadarActiveItem, bounds: Option<DataRect>) {
@@ -802,6 +835,50 @@ mod tests {
         assert!((x - 3.0).abs() < 1e-3 && (y - 4.0).abs() < 1e-3);
         let r = m.data_rect_to_widget(&DataRect::new(2.0, 2.0, 4.0, 4.0));
         assert!((r.min.y - 80.0).abs() < 1e-4 && (r.max.y - 160.0).abs() < 1e-4);
+    }
+
+    /// silx `setPlotWidget` (RadarView.py:276-299): the radar takes the data
+    /// extent, the visible rect, the active image / scatter / curve bounds and
+    /// the Y inversion from the plot, with nothing set by the host.
+    #[test]
+    fn follow_plot_takes_extent_viewport_active_bounds_and_inversion() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = crate::widget::high_level::PlotWidget::new(&rs, 0);
+        let image = plot.add_image(
+            4,
+            2,
+            &[0.0; 8],
+            crate::core::colormap::Colormap::viridis(0.0, 1.0),
+        );
+        let curve = plot.add_curve(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0], Color32::RED);
+        plot.set_active_image(Some(image));
+        plot.set_active_curve(Some(curve));
+        plot.set_limits(0.0, 2.0, 5.0, 15.0, None);
+        plot.set_y_inverted(true);
+
+        let mut view = RadarView::default();
+        view.follow_plot(&plot);
+        assert_eq!(view.data_extent, DataRect::from_bounds(0.0, 4.0, 0.0, 30.0));
+        assert_eq!(view.viewport, DataRect::from_bounds(0.0, 2.0, 5.0, 15.0));
+        assert_eq!(
+            view.active_item_bounds(RadarActiveItem::Image),
+            Some(DataRect::from_bounds(0.0, 4.0, 0.0, 2.0))
+        );
+        assert_eq!(
+            view.active_item_bounds(RadarActiveItem::Curve),
+            Some(DataRect::from_bounds(1.0, 3.0, 10.0, 30.0))
+        );
+        assert_eq!(view.active_item_bounds(RadarActiveItem::Scatter), None);
+        assert!(view.is_y_inverted());
+
+        plot.set_y_inverted(false);
+        plot.set_active_curve(None);
+        view.follow_plot(&plot);
+        assert!(!view.is_y_inverted());
     }
 
     /// silx `_ACTIVEDATA_PEN` is black (RadarView.py:155) and
