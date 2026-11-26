@@ -1,6 +1,7 @@
 //! All integration tests, as one binary: one link instead of one per file.
 
 mod fit_root_exports;
+mod image_view_colors;
 mod reset_interactive_mode_sites;
 mod common {
     pub mod marker_cov;

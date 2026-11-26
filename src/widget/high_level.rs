@@ -14231,6 +14231,26 @@ impl ImageView {
         self.position_info.values(self.cursor)
     }
 
+    /// Set the foreground and grid colors of the image plot and both side
+    /// histograms (silx `ImageView.setForegroundColor` / `setGridColor`).
+    pub fn set_foreground_colors(&mut self, foreground: Color32, grid: Color32) {
+        self.image_plot.set_foreground_colors(foreground, grid);
+        self.histo_h.set_foreground_colors(foreground, grid);
+        self.histo_v.set_foreground_colors(foreground, grid);
+    }
+
+    /// Set the background and data-area background colors of the image plot
+    /// and both side histograms (silx `ImageView.setBackgroundColor` /
+    /// `setDataBackgroundColor`).
+    pub fn set_background_colors(&mut self, background: Color32, data_background: Color32) {
+        self.image_plot
+            .set_background_colors(background, data_background);
+        self.histo_h
+            .set_background_colors(background, data_background);
+        self.histo_v
+            .set_background_colors(background, data_background);
+    }
+
     /// Access the main image plot for toolbar/ROI/limit configuration.
     pub fn image_plot(&self) -> &Plot2D {
         &self.image_plot
