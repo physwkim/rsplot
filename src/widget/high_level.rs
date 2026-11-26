@@ -15024,7 +15024,7 @@ impl ScatterView {
     ///
     /// Arming switches the plot to [`PlotInteractionMode::Select`] so the drag
     /// neither pans nor box-zooms (and, with no ROI under the cursor, nothing else
-    /// consumes it); disarming restores the default [`PlotInteractionMode::Zoom`],
+    /// consumes it); disarming returns to the last zoom or pan mode ([`PlotWidget::reset_interactive_mode`]),
     /// drops any in-progress drag, and closes the profile window (silx clears the
     /// profile when its tool is deselected).
     pub fn set_profile_mode(&mut self, enabled: bool) {
@@ -15035,7 +15035,7 @@ impl ScatterView {
         if enabled {
             self.inner.set_interaction_mode(PlotInteractionMode::Select);
         } else {
-            self.inner.set_interaction_mode(PlotInteractionMode::Zoom);
+            self.inner.reset_interactive_mode();
             self.profile.clear();
         }
     }
