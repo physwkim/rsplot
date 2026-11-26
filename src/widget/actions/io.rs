@@ -501,6 +501,32 @@ pub enum NxArray<'a> {
     U8(&'a [u8]),
 }
 
+/// An NXdata error array in the shapes silx writes as given from
+/// `getYErrorData()` / `getXErrorData()`.
+#[derive(Clone, Copy, Debug)]
+pub enum NxErrors<'a> {
+    /// A scalar error, shape `()`.
+    Scalar(f64),
+    /// One error per point, shape `(N,)`.
+    Symmetric(&'a [f64]),
+    /// Row-major `(2, N)`: below then above.
+    Asymmetric(&'a [f64]),
+}
+
+impl NxErrors<'_> {
+    fn shape_and_values(&self) -> std::io::Result<(Vec<usize>, Vec<f64>)> {
+        match *self {
+            NxErrors::Scalar(v) => Ok((vec![], vec![v])),
+            NxErrors::Symmetric(v) => Ok((vec![v.len()], v.to_vec())),
+            NxErrors::Asymmetric(v) if v.len() % 2 == 0 => Ok((vec![2, v.len() / 2], v.to_vec())),
+            NxErrors::Asymmetric(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "asymmetric errors need an even number of values (2, N)",
+            )),
+        }
+    }
+}
+
 /// One NXdata axis (silx `axes` / `axes_names` / `axes_long_names` /
 /// `axes_errors`).
 #[derive(Clone, Copy, Debug)]
@@ -509,11 +535,11 @@ pub struct NxAxis<'a> {
     pub data: &'a [f64],
     pub long_name: Option<&'a str>,
     /// Written as `<name>_errors`.
-    pub errors: Option<&'a [f64]>,
+    pub errors: Option<NxErrors<'a>>,
 }
 
 /// What silx `save_NXdata` takes (`silx/io/nxdata/write.py`), restricted to the
-/// arrays rsplot has: a signal of `shape`, 1-D `f64` axes and `f64` errors.
+/// arrays rsplot has: a signal of `shape`, 1-D `f64` axes and `f64` errors of any shape.
 #[derive(Clone, Copy, Debug)]
 pub struct NxData<'a> {
     pub signal_name: &'a str,
@@ -521,7 +547,7 @@ pub struct NxData<'a> {
     pub shape: &'a [usize],
     pub signal_long_name: Option<&'a str>,
     /// Written as the `errors` dataset.
-    pub signal_errors: Option<&'a [f64]>,
+    pub signal_errors: Option<NxErrors<'a>>,
     pub axes: &'a [NxAxis<'a>],
     pub title: Option<&'a str>,
     /// `@interpretation` of the signal (`image`, `rgba-image`).
@@ -648,27 +674,29 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
     if let Some(interpretation) = data.interpretation {
         set_str_attr(&signal, "interpretation", interpretation)?;
     }
-    let write_f64 = |name: &str, values: &[f64]| -> std::io::Result<rust_hdf5::H5Dataset> {
+    let write_f64 = |name: &str, values: &[f64], shape: &[usize]| {
         let ds = group
             .new_dataset::<f64>()
-            .shape([values.len()])
+            .shape(shape)
             .create(name)
             .map_err(to_io)?;
         ds.write_raw(values).map_err(to_io)?;
-        Ok(ds)
+        Ok::<_, std::io::Error>(ds)
     };
     for axis in data.axes {
-        let ds = write_f64(axis.name, axis.data)?;
+        let ds = write_f64(axis.name, axis.data, &[axis.data.len()])?;
         if let Some(long) = axis.long_name {
             set_str_attr(&ds, "long_name", long)?;
         }
     }
     if let Some(errors) = data.signal_errors {
-        write_f64("errors", errors)?;
+        let (shape, values) = errors.shape_and_values()?;
+        write_f64("errors", &values, &shape)?;
     }
     for axis in data.axes {
         if let Some(errors) = axis.errors {
-            write_f64(&format!("{}_errors", axis.name), errors)?;
+            let (shape, values) = errors.shape_and_values()?;
+            write_f64(&format!("{}_errors", axis.name), &values, &shape)?;
         }
     }
     if !entry_attrs.iter().any(|a| a == "default") {
@@ -837,14 +865,14 @@ mod tests {
             name: "x",
             data: &[1.0, 2.0, 3.0],
             long_name: Some("X"),
-            errors: Some(&[0.5, 0.5, 0.5]),
+            errors: Some(NxErrors::Symmetric(&[0.5, 0.5, 0.5])),
         }];
         let d = NxData {
             signal_name: "y",
             signal: NxArray::F64(&[4.0, 5.0, 7.0]),
             shape: &[3],
             signal_long_name: Some("Y"),
-            signal_errors: Some(&[0.1, 0.2, 0.3]),
+            signal_errors: Some(NxErrors::Symmetric(&[0.1, 0.2, 0.3])),
             axes: &axes,
             title: None,
             interpretation: None,
@@ -863,6 +891,56 @@ mod tests {
                 .unwrap(),
             vec![0.1, 0.2, 0.3]
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn nxdata_writes_asymmetric_errors_with_their_shape() {
+        // silx `save_NXdata(signal_errors=(2,3), axes_errors=[(2,3)])` writes
+        // `errors` and `x_errors` as float64 (2, 3), rows as given.
+        let path = temp_h5("asym");
+        let ye = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6];
+        let xe = [0.7, 0.8, 0.9, 1.0, 1.1, 1.2];
+        let axes = [NxAxis {
+            name: "x",
+            data: &[1.0, 2.0, 3.0],
+            long_name: None,
+            errors: Some(NxErrors::Asymmetric(&xe)),
+        }];
+        let d = NxData {
+            signal_name: "y",
+            signal: NxArray::F64(&[4.0, 5.0, 7.0]),
+            shape: &[3],
+            signal_long_name: None,
+            signal_errors: Some(NxErrors::Asymmetric(&ye)),
+            axes: &axes,
+            title: None,
+            interpretation: None,
+        };
+        save_nxdata(&path, "/entry", &d).unwrap();
+        let f = rust_hdf5::H5File::open(&path).unwrap();
+        for (n, want) in [("errors", ye), ("x_errors", xe)] {
+            let ds = f.dataset(&format!("entry/data0/{n}")).unwrap();
+            assert_eq!(ds.shape(), vec![2, 3], "{n}");
+            assert_eq!(ds.read_raw::<f64>().unwrap(), want, "{n}");
+        }
+        drop(f);
+        // An odd asymmetric length cannot be (2, N): an error.
+        let bad = NxData {
+            signal_errors: Some(NxErrors::Asymmetric(&ye[..5])),
+            ..d
+        };
+        assert!(save_nxdata(&path, "/entry", &bad).is_err());
+        // silx writes a scalar error as a shape-() dataset.
+        let scalar = NxData {
+            signal_errors: Some(NxErrors::Scalar(0.25)),
+            ..d
+        };
+        let name = save_nxdata(&path, "/entry", &scalar).unwrap();
+        let f = rust_hdf5::H5File::open(&path).unwrap();
+        let ds = f.dataset(&format!("entry/{name}/errors")).unwrap();
+        assert_eq!(ds.shape(), Vec::<usize>::new());
+        assert_eq!(ds.read_raw::<f64>().unwrap(), vec![0.25]);
         let _ = std::fs::remove_file(&path);
     }
 

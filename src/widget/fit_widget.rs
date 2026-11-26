@@ -7,10 +7,10 @@ use crate::core::background::{
     DEFAULT_STRIP_ITERATIONS, DEFAULT_STRIP_THRESHOLD_FACTOR, DEFAULT_STRIP_WIDTH,
 };
 use crate::core::fitting::{
-    Constraint, DEFAULT_DELTACHI, DEFAULT_FIT_SENSITIVITY, DEFAULT_MAX_ITER, FitConstraintFlags,
-    FitFunction, FitResult, GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit,
-    PeakModel, fit_multi_gaussian_full, fit_peak_constrained, fit_peak_from,
-    fit_peak_with_background,
+    Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction, FitResult,
+    GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
+    fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_constrained,
+    fit_peak_from, fit_peak_with_background,
 };
 use crate::core::peaks::guess_fwhm;
 use crate::core::plot::PlotId;
@@ -73,22 +73,53 @@ fn fit_ready_data(
     y_data: &[f64],
     range: Option<(f64, f64)>,
 ) -> (Vec<f64>, Vec<f64>) {
+    let idx = fit_ready_indices(x_data, y_data, range);
+    (
+        idx.iter().map(|&i| x_data[i]).collect(),
+        idx.iter().map(|&i| y_data[i]).collect(),
+    )
+}
+
+/// Indices of the samples [`fit_ready_data`] keeps.
+fn fit_ready_indices(x_data: &[f64], y_data: &[f64], range: Option<(f64, f64)>) -> Vec<usize> {
     let range = range.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
-    let mut xs = Vec::new();
-    let mut ys = Vec::new();
-    for (&xi, &yi) in x_data.iter().zip(y_data.iter()) {
-        if !(xi.is_finite() && yi.is_finite()) {
-            continue;
-        }
-        if let Some((lo, hi)) = range
-            && (xi < lo || xi > hi)
-        {
-            continue;
-        }
-        xs.push(xi);
-        ys.push(yi);
+    x_data
+        .iter()
+        .zip(y_data.iter())
+        .enumerate()
+        .filter(|&(_, (&xi, &yi))| {
+            xi.is_finite() && yi.is_finite() && range.is_none_or(|(lo, hi)| xi >= lo && xi <= hi)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Per-sample uncertainties of [`fit_ready_data`]'s samples, as silx
+/// `FitManager` sets them: the given `sigma` (which enables weighting), else
+/// `sqrt(y)` when `weight_flag`, else `None` (all weights 1). `None` in the
+/// result's `Err` means the fit must fail: a non-finite sigma (a negative `y`
+/// under `sqrt`) makes silx's `leastsq` raise.
+fn fit_ready_sigma(
+    x_data: &[f64],
+    y_data: &[f64],
+    sigma: Option<&[f64]>,
+    weight_flag: bool,
+    range: Option<(f64, f64)>,
+) -> Result<Option<Vec<f64>>, ()> {
+    let idx = fit_ready_indices(x_data, y_data, range);
+    let out: Vec<f64> = match sigma {
+        Some(s) => idx
+            .iter()
+            .map(|&i| s.get(i).copied().unwrap_or(f64::NAN))
+            .collect(),
+        None if weight_flag => idx.iter().map(|&i| y_data[i].sqrt()).collect(),
+        None => return Ok(None),
+    };
+    if out.iter().all(|s| s.is_finite()) {
+        Ok(Some(out))
+    } else {
+        Err(())
     }
-    (xs, ys)
 }
 
 /// The fit curve to draw, one point per in-range finite-x sample: silx
@@ -570,6 +601,11 @@ pub struct FitWidget {
     peak_search: PeakSearchConfig,
     /// Constraint switches for the multi-gaussian estimate (silx `FitConfig`).
     fit_flags: FitConstraintFlags,
+    /// silx `WeightFlag`: weight the fit by `sqrt(y)` uncertainties.
+    weight_flag: bool,
+    /// Explicit per-sample uncertainties of `y_data` (silx `sigmay`); when set
+    /// they weight the fit whatever `weight_flag` says.
+    sigma_data: Option<Vec<f64>>,
 }
 
 impl FitWidget {
@@ -602,7 +638,19 @@ impl FitWidget {
             initial_params: None,
             peak_search: PeakSearchConfig::default(),
             fit_flags: FitConstraintFlags::default(),
+            weight_flag: false,
+            sigma_data: None,
         }
+    }
+
+    /// Whether the fit is weighted by `sqrt(y)` (silx `WeightFlag`).
+    pub fn weight_flag(&self) -> bool {
+        self.weight_flag
+    }
+
+    /// Enable or disable `sqrt(y)` weighting of the fit (silx `WeightFlag`).
+    pub fn set_weight_flag(&mut self, flag: bool) {
+        self.weight_flag = flag;
     }
 
     /// The default fit window when the user first enables range limiting: the
@@ -739,8 +787,15 @@ impl FitWidget {
 
     /// Set the data to fit.
     pub fn set_data(&mut self, x: &[f64], y: &[f64]) {
+        self.set_data_with_sigma(x, y, None);
+    }
+
+    /// Set the data to fit with per-sample uncertainties `sigma` (silx
+    /// `setData(sigmay=...)`), which weight the fit.
+    pub fn set_data_with_sigma(&mut self, x: &[f64], y: &[f64], sigma: Option<&[f64]>) {
         self.x_data = x.to_vec();
         self.y_data = y.to_vec();
+        self.sigma_data = sigma.map(<[f64]>::to_vec);
 
         let curve = CurveData::new(self.x_data.clone(), self.y_data.clone(), Color32::BLUE);
         if let Some(handle) = self.data_handle {
@@ -773,6 +828,17 @@ impl FitWidget {
         fit_ready_data(&self.x_data, &self.y_data, self.fit_range)
     }
 
+    /// The weights of [`Self::ranged_data`]; `Err` when the fit must fail.
+    fn ranged_sigma(&self) -> Result<Option<Vec<f64>>, ()> {
+        fit_ready_sigma(
+            &self.x_data,
+            &self.y_data,
+            self.sigma_data.as_deref(),
+            self.weight_flag,
+            self.fit_range,
+        )
+    }
+
     /// Perform the fit using the currently selected [`FitModelChoice`].
     ///
     /// Iterative peak models are refined with Levenberg-Marquardt and populate
@@ -784,6 +850,16 @@ impl FitWidget {
             return;
         }
         let (xs, ys) = self.ranged_data();
+        let Ok(sigma) = self.ranged_sigma() else {
+            self.iterative_result = None;
+            self.fit_result = None;
+            self.fit_points = None;
+            if let Some(handle) = self.fit_handle.take() {
+                self.plot.remove(handle);
+            }
+            return;
+        };
+        let sigma = sigma.as_deref();
         // The fit curve is drawn over the in-range points so the displayed fit
         // matches what was fitted.
         let result: Option<FitResult> = match self.selected_choice {
@@ -801,22 +877,37 @@ impl FitWidget {
                 // located peaks simultaneously with the FitManager default
                 // sensitivity (DEFAULT_CONFIG["Sensitivity"] = 2.5,
                 // fittheories.py:107, passed as search_sens at :338/:356). The
-                // background combo does not apply — the multi-gaussian model
-                // carries no per-peak constant. silx's default strip
-                // background (`StripBackgroundFlag` on, fittheories.py:142) is
-                // applied inside the ESTIMATION (`estimate_multi_gaussian`
-                // seeds and refines against `y − strip_bg(y)`), matching silx
-                // where it corrects the seeds without adding a background
-                // term to the fitted model.
-                match fit_multi_gaussian_full(
-                    &xs,
-                    &ys,
-                    self.peak_search.search_fwhm(&ys),
-                    self.peak_search.search_sensitivity(),
-                    DEFAULT_MAX_ITER,
-                    DEFAULT_DELTACHI,
-                    &self.fit_flags,
-                ) {
+                // peaks are seeded on the raw data (the default strip
+                // background is applied inside the estimation only); with a
+                // background theory selected its parameters are refined in the
+                // same `leastsq` (silx `fitfunction = background + theory`).
+                let search_fwhm = self.peak_search.search_fwhm(&ys);
+                let sensitivity = self.peak_search.search_sensitivity();
+                let ir = match self.background {
+                    Background::None => fit_multi_gaussian_full(
+                        &xs,
+                        &ys,
+                        search_fwhm,
+                        sensitivity,
+                        &self.fit_flags,
+                        SolverOptions::weighted(sigma),
+                    ),
+                    bg => fit_multi_gaussian_with_background(
+                        bg,
+                        &xs,
+                        &ys,
+                        search_fwhm,
+                        sensitivity,
+                        &self.fit_flags,
+                        SolverOptions::weighted(sigma),
+                    )
+                    .map(|bp| {
+                        let mut peak = bp.peak;
+                        peak.fit.y_fit = bp.total;
+                        peak
+                    }),
+                };
+                match ir {
                     Some(ir) => {
                         let fit = ir.fit.clone();
                         self.iterative_result = Some(ir);
@@ -841,7 +932,11 @@ impl FitWidget {
                         let all_free = self.ensure_constraints_len(peak_model.param_names().len());
                         let fitted = match (&self.initial_params, all_free) {
                             // Default: no edited start, no constraints.
-                            (None, true) => IterativeFit::new(peak_model).fit_full(&xs, &ys),
+                            (None, true) => {
+                                let mut fit = IterativeFit::new(peak_model);
+                                fit.sigma = sigma.map(<[f64]>::to_vec);
+                                fit.fit_full(&xs, &ys)
+                            }
                             // Edited initial parameters → start the fit from them.
                             (Some(p0), _) => fit_peak_from(
                                 peak_model,
@@ -849,8 +944,7 @@ impl FitWidget {
                                 &ys,
                                 p0,
                                 &self.constraints,
-                                DEFAULT_MAX_ITER,
-                                DEFAULT_DELTACHI,
+                                SolverOptions::weighted(sigma),
                             ),
                             // Constraints only → estimate then constrained fit.
                             (None, false) => fit_peak_constrained(
@@ -858,8 +952,7 @@ impl FitWidget {
                                 &xs,
                                 &ys,
                                 &self.constraints,
-                                DEFAULT_MAX_ITER,
-                                DEFAULT_DELTACHI,
+                                SolverOptions::weighted(sigma),
                             ),
                         };
                         match fitted {
@@ -887,8 +980,7 @@ impl FitWidget {
                         bg,
                         &xs,
                         &ys,
-                        DEFAULT_MAX_ITER,
-                        DEFAULT_DELTACHI,
+                        SolverOptions::weighted(sigma),
                     ) {
                         Some(bp) => {
                             let mut fit = bp.peak.fit.clone();
@@ -1079,6 +1171,9 @@ impl FitWidget {
                         self.open_background_dialog();
                     }
                 });
+
+                // silx `FitConfig` WeightFlag: weight by sqrt(y) uncertainties.
+                ui.checkbox(&mut self.weight_flag, "Weighted fit (sqrt(y))");
 
                 // Fit-range selection (silx `FitWidget` xmin/xmax): the checkbox
                 // toggles whole-curve vs a restricted `[xmin, xmax]` window, and

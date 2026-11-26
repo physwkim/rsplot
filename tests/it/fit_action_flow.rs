@@ -81,3 +81,66 @@ fn fit_overlay_appears_updates_in_place_and_hides_without_result() {
     assert_eq!(plot.sync_fit_overlay(&fit, handle), Some(overlay));
     assert!(plot.is_item_visible(overlay));
 }
+
+/// The `ref1.py` curve (silx FitManager reference): a Gaussian (height 20,
+/// centre 5, FWHM 0.8) on `3 + 0.4 x` with deterministic noise.
+fn silx_reference_curve() -> (Vec<f64>, Vec<f64>) {
+    let xs: Vec<f64> = (0..201).map(|i| 10.0 * f64::from(i) / 200.0).collect();
+    let s = 0.8 / 2.35482;
+    let ys = xs
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let noise = ((i * 7919) % 101) as f64 / 200.0 - 0.25;
+            3.0 + 0.4 * x + 20.0 * (-0.5 * ((x - 5.0) / s).powi(2)).exp() + noise
+        })
+        .collect();
+    (xs, ys)
+}
+
+#[test]
+fn weight_flag_weights_the_fit_like_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (xs, ys) = silx_reference_curve();
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&xs, &ys);
+    fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
+    fit.set_fit_background(rsplot::Background::Constant);
+
+    // silx FitManager "Gaussians" + "Constant" background, WeightFlag=True.
+    let silx = [
+        4.6474799789791685,
+        20.116351841880082,
+        5.009044816930685,
+        0.8268563290930959,
+    ];
+    fit.perform_fit_choice();
+    let plain = fit.iterative_result().unwrap().fit.parameters.clone();
+    assert!((plain[0] - silx[0]).abs() > 1e-3, "unweighted differs");
+
+    fit.set_weight_flag(true);
+    fit.perform_fit_choice();
+    let weighted = &fit.iterative_result().unwrap().fit.parameters;
+    for (got, want) in weighted.iter().zip(silx) {
+        assert!((got - want).abs() <= 1e-5 * want, "{got} vs silx {want}");
+    }
+
+    // silx raises (NaN sigma) for a negative y under sqrt: the fit fails.
+    let mut neg = ys.clone();
+    neg[10] = -1.0;
+    fit.set_data(&xs, &neg);
+    fit.perform_fit_choice();
+    assert!(fit.fit_curve().is_none());
+    assert!(fit.iterative_result().is_none());
+
+    // Explicit sigma weights the fit without the flag (silx sets WeightFlag).
+    fit.set_weight_flag(false);
+    let sigma: Vec<f64> = (0..xs.len())
+        .map(|i| 0.1 + 0.05 * i as f64 / xs.len() as f64 * 10.0)
+        .collect();
+    fit.set_data_with_sigma(&xs, &ys, Some(&sigma));
+    fit.perform_fit_choice();
+    let p = &fit.iterative_result().unwrap().fit.parameters;
+    assert!((p[0] - 3.787920249184972).abs() <= 1e-5 * 3.79);
+}
