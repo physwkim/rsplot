@@ -1966,7 +1966,7 @@ fn apply_interaction(
             .rois
             .iter()
             .rev()
-            .find_map(|managed| managed.roi.edge_at(view, p, ROI_GRAB_PX));
+            .find_map(|managed| managed.edge_at(view, p, ROI_GRAB_PX));
         let shape = interaction::cursor_for_grab(grabbed, view);
         if shape != interaction::CursorShape::Default {
             ui.ctx().set_cursor_icon(shape.to_egui());
@@ -3203,6 +3203,39 @@ mod tests {
         ));
         // ...but no longer reverts the view to the first-shown limits.
         assert_eq!(plot.limits, (5.0, 15.0, 5.0, 15.0));
+    }
+
+    #[test]
+    fn arc_translation_mode_shows_a_grab_cursor_only_over_its_mid_handle() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut arc = ManagedRoi::new(crate::core::roi::Roi::Arc {
+            center: (2.0, 2.0),
+            radius: 5.0,
+            weight: 1.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        });
+        assert!(arc.set_interaction_mode(crate::core::roi::RoiInteractionMode::ArcTranslation));
+        plot.add_roi(arc);
+        let mode = PlotInteractionMode::Select;
+        let screen = egui::vec2(200.0, 200.0);
+        let (r0, _) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let t = r0.transform;
+        let mut cursor = |data: (f64, f64)| {
+            let p = t.data_to_pixel(data.0, data.1);
+            ctx.run_headless(move_to(screen, p), |ui| {
+                let _ = PlotView::new().show_with_interaction(ui, &mut plot, mode);
+            })
+            .platform_output
+            .cursor_icon
+        };
+        // Start point (7, 2): hidden in translation mode, so not grabbable.
+        assert_eq!(cursor((7.0, 2.0)), egui::CursorIcon::Default);
+        // Mid handle at radius 5, mid angle 45 degrees.
+        let m = 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+        assert_ne!(cursor((2.0 + m, 2.0 + m)), egui::CursorIcon::Default);
     }
 
     #[test]
