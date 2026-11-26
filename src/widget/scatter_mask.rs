@@ -328,9 +328,10 @@ impl ScatterMaskWidget {
         Ok(self.mask.len())
     }
 
-    /// Overlay transparency (silx `transparencySlider`), clamped to `[0, 1]`.
+    /// Overlay transparency (silx `transparencySlider`, 3..10 over a maximum
+    /// of 10), clamped to `[0.3, 1.0]`.
     pub fn set_transparency(&mut self, alpha: f32) {
-        self.alpha = alpha.clamp(0.0, 1.0);
+        self.alpha = alpha.clamp(0.3, 1.0);
     }
 
     /// Adapt the overlay colour to the scatter's colormap (silx
@@ -544,7 +545,7 @@ impl ScatterMaskWidget {
                 ui.end_row();
                 let mut alpha = self.alpha;
                 if ui
-                    .add(egui::Slider::new(&mut alpha, 0.0..=1.0).text("Transparency"))
+                    .add(egui::Slider::new(&mut alpha, 0.3..=1.0).text("Transparency"))
                     .changed()
                 {
                     self.set_transparency(alpha);
@@ -1510,6 +1511,19 @@ mod tests {
         assert!(m.can_undo());
         assert!(m.undo());
         assert_eq!(m.mask, [1, 0, 1]);
+    }
+
+    #[test]
+    fn transparency_stays_within_the_silx_slider_range() {
+        // transparencySlider spans 3..10 over maximum 10: alpha 0.3..=1.0.
+        let mut m = ScatterMaskWidget::new(0);
+        m.level = 2;
+        m.set_transparency(0.0);
+        let lut = m.overlay_lut();
+        assert_eq!(lut[2][3], 76); // 0.3 * 256 truncated
+        assert_eq!(lut[3][3], 38); // 0.15 * 256 truncated
+        m.set_transparency(7.0);
+        assert_eq!(m.overlay_lut()[2][3], 255);
     }
 
     #[test]
