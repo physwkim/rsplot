@@ -106,6 +106,11 @@ impl ScalarFieldProperties {
         let mut visible = view.cut_plane_visible();
         if ui.checkbox(&mut visible, "Visible").changed() {
             view.set_cut_plane_visible(visible);
+            if visible {
+                // silx `PlaneVisibleItem.leftClicked`: `moveToCenter()`.
+                let normal = view.cut_plane().plane().normal();
+                view.set_cut_plane_orientation(normal);
+            }
             changed = true;
         }
 

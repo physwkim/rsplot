@@ -179,3 +179,34 @@ fn panel_toggles_bounding_box_and_axes_indicator() {
     harness.run();
     assert!(!app.borrow().view.scene().is_orientation_indicator_visible());
 }
+
+/// silx `PlaneVisibleItem.leftClicked`: showing the cut plane also moves it to
+/// the centre of the data (`moveToCenter`); hiding it leaves it where it is.
+#[test]
+fn showing_the_cut_plane_from_the_panel_moves_it_to_the_data_centre() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let corner = rsplot::Vec3::new(0.5, 1.0, 1.5);
+    app.borrow_mut().view.cut_plane_mut().set_point(corner);
+
+    harness.get_by_label("Visible").click();
+    harness.run();
+    assert_eq!(
+        app.borrow().view.cut_plane().plane().point(),
+        rsplot::Vec3::new(2.5, 2.5, 2.5)
+    );
+
+    app.borrow_mut().view.cut_plane_mut().set_point(corner);
+    harness.get_by_label("Visible").click();
+    harness.run();
+    assert!(!app.borrow().view.cut_plane_visible());
+    assert_eq!(app.borrow().view.cut_plane().plane().point(), corner);
+}
