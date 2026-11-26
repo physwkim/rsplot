@@ -326,9 +326,8 @@ pub struct MaskToolsWidget {
     /// polygon), mirroring silx `maskStateGroup` (`_BaseMaskToolsWidget.py:802`):
     /// `true` masks the current level, `false` unmasks it. Holding **Ctrl**
     /// during a draw inverts it, matching silx `_isMasking()`
-    /// (`_BaseMaskToolsWidget.py:1175-1177`). The pencil / eraser brush tools
-    /// carry their own direction (pencil masks, eraser unmasks); Ctrl inverts
-    /// them too.
+    /// (`_BaseMaskToolsWidget.py:1175-1177`). The pencil follows it too; the
+    /// eraser (no silx counterpart) always unmasks; Ctrl inverts both.
     pub mask_state: bool,
 
     /// Selected threshold-masking mode for the threshold group box (silx
@@ -1056,6 +1055,12 @@ impl MaskToolsWidget {
         self.show_h5_picker(ui);
     }
 
+    /// The direction of the active brush before Ctrl: the pencil follows the
+    /// Mask/Unmask state (silx `maskStateGroup`), the eraser always unmasks.
+    fn brush_masks(&self) -> bool {
+        self.active_tool == MaskTool::Pencil && self.mask_state
+    }
+
     /// The effective mask/unmask direction for a draw, given the draw's base
     /// direction and whether Ctrl is held. Mirrors silx `_isMasking()`
     /// (`_BaseMaskToolsWidget.py:1175-1177`): `doMask = base`, inverted while the
@@ -1091,6 +1096,7 @@ impl MaskToolsWidget {
         let steps = pencil_steps(&events, &mut active, |pos| {
             response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id)
         });
+        let base_do_mask = self.brush_masks();
         for (pos, finished) in steps {
             let (data_x, data_y) = plot_response.transform.pixel_to_data(pos);
             // Pencil masks the current level; eraser unmasks it; holding Ctrl
@@ -1102,7 +1108,7 @@ impl MaskToolsWidget {
                 // `command` is Ctrl on Windows/Linux and Cmd on macOS, matching
                 // Qt's platform remap of `Qt.ControlModifier`.
                 let ctrl = ctx.input(|i| i.modifiers.command);
-                Self::effective_do_mask(self.active_tool == MaskTool::Pencil, ctrl)
+                Self::effective_do_mask(base_do_mask, ctrl)
             });
             let (cx, cy) = self.to_cell_space(data_x, data_y);
             let (row, col) = pencil_cell(cx, cy);
@@ -3066,6 +3072,17 @@ mod tests {
         assert_eq!(w.mask[(3 * 10 + 7) as usize], 0, "col right must be clear");
         // The fill is committed (undo available).
         assert!(w.can_undo(), "fill_from_draw must commit to undo history");
+    }
+
+    #[test]
+    fn pencil_follows_the_mask_unmask_state() {
+        // silx pencil: `doMask = maskStateGroup.checkedId() == 1`, so the
+        // "Unmask" radio makes the pencil erase.
+        let mut w = MaskToolsWidget::new(2, 2);
+        w.active_tool = MaskTool::Pencil;
+        assert!(w.brush_masks());
+        w.mask_state = false;
+        assert!(!w.brush_masks());
     }
 
     #[test]
