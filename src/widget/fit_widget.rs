@@ -1000,7 +1000,7 @@ impl FitWidget {
                             ),
                             // Constraints only → estimate then constrained fit.
                             (None, false) => peak_model
-                                .estimate_with(&xs, &ys, &self.estimator_flags())
+                                .estimate(&xs, &ys, &self.estimator_flags())
                                 .and_then(|p0| {
                                     fit_peak_from(
                                         peak_model,
