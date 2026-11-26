@@ -79,6 +79,41 @@ fn clip_plane_follows_group_transforms() {
 }
 
 #[test]
+fn clip_plane_applies_its_own_transform() {
+    let mut t = SceneTree::new();
+    let c = t.add_to_root(plane_z(0.0, 1.0));
+    t.transform_mut(c).unwrap().set_translation(0.0, 0.0, 0.5);
+    t.add_to_root(two_points());
+    assert_eq!(drawn_points(&t), vec![0.8]);
+    // Rotating 180 degrees about x flips the normal: the low side stays.
+    t.transform_mut(c)
+        .unwrap()
+        .set_rotation(180.0, Vec3::new(1.0, 0.0, 0.0));
+    assert_eq!(drawn_points(&t), vec![0.2]);
+}
+
+#[test]
+fn clip_plane_pick_uses_its_own_transform() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 61);
+    let c = w.add_item(plane_z(0.0, 1.0));
+    w.tree_mut()
+        .transform_mut(c)
+        .unwrap()
+        .set_translation(0.0, 0.0, 0.5);
+    w.add_item(two_points());
+    w.set_viewpoint(CameraFace::Front);
+    w.camera_mut().set_size((200.0, 200.0));
+    let hits = w.pick_items((0.0, 0.0));
+    let plane = hits.iter().find(|h| h.item == c).expect("plane is hit");
+    assert!(
+        (plane.pick.position.z - 0.5).abs() < 1e-3,
+        "{:?}",
+        plane.pick.position
+    );
+}
+
+#[test]
 fn hidden_or_undefined_plane_clips_nothing() {
     let mut t = SceneTree::new();
     let hidden = t.add_to_root(plane_z(0.5, 1.0));

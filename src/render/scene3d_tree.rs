@@ -115,13 +115,10 @@ impl WorldPlane {
         if !plane.is_plane() {
             return None;
         }
-        let inv = to_world.inverse()?;
-        let n = plane.normal();
-        // Normals move by the inverse transpose.
-        let col = |i: usize| inv.rows[0][i] * n.x + inv.rows[1][i] * n.y + inv.rows[2][i] * n.z;
+        to_world.inverse()?;
         Some(Self {
             point: to_world.transform_point(plane.point(), false),
-            normal: Vec3::new(col(0), col(1), col(2)),
+            normal: to_world.transform_normal(plane.normal()),
         })
     }
 }
@@ -671,7 +668,7 @@ impl SceneTree {
                             out.push((child, outline, *clip));
                         }
                         // `setClipPlane` replaces whatever plane was set.
-                        *clip = WorldPlane::new(cp.plane(), &world);
+                        *clip = WorldPlane::new(&cp.effective_plane(), &world);
                         had_clip_plane = true;
                         continue;
                     }
@@ -710,7 +707,7 @@ impl SceneTree {
     /// silx `PlaneInGroup`: the contour of the plane with the group's bounds,
     /// as a closed loop in the group's frame.
     fn clip_outline(&self, group: ItemId, cp: &ClipPlane) -> Option<Scene3dGeometry> {
-        let plane = cp.plane();
+        let plane = cp.effective_plane();
         if !cp.stroke_visible() || !plane.is_plane() {
             return None;
         }
@@ -825,7 +822,7 @@ impl SceneTree {
         ctx: &mut PickContext,
         env: &mut PickEnv<'_, R>,
     ) {
-        let plane = cp.plane();
+        let plane = cp.effective_plane();
         if !plane.is_plane() {
             return;
         }

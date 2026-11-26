@@ -5649,9 +5649,8 @@ mod tests {
 /// A clipping plane (silx `items/clipplane.py`): the items that follow it in
 /// its group, and their descendants, are cut away on the negative side of the
 /// plane; the plane's outline with the group's bounds is drawn. The plane is
-/// in the frame of the group holding it. Like silx's `ClipPlane` (an `Item3D`,
-/// not a `DataItem3D`) it has no transform of its own: the transform stack the
-/// tree exposes for it is ignored.
+/// in the frame of the group holding it, moved by the item's own transform
+/// (silx's `ClipPlane` is an `Item3D` with none, so this goes beyond silx).
 #[derive(Clone, Debug)]
 pub struct ClipPlane {
     plane: Plane,
@@ -5675,6 +5674,19 @@ impl ClipPlane {
     /// The plane (point and unit normal).
     pub fn plane(&self) -> &Plane {
         &self.plane
+    }
+
+    /// The plane as drawn, clipped and picked: [`plane`](Self::plane) moved by
+    /// the item's transform, in the frame of the holding group.
+    pub fn effective_plane(&self) -> Plane {
+        if self.transform.is_identity() {
+            return self.plane;
+        }
+        let m = self.transform.composed_matrix(None);
+        Plane::new(
+            m.transform_point(self.plane.point(), false),
+            m.transform_normal(self.plane.normal()),
+        )
     }
 
     /// Set a point of the plane.
