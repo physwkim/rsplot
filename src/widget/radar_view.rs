@@ -805,13 +805,50 @@ mod tests {
     }
 
     /// silx `_ACTIVEDATA_PEN` is black (RadarView.py:155) and
-    /// `setActiveItemColor` recolors the three active-item outlines.
+    /// `setActiveItemColor` recolors the three active-item outlines. Checked
+    /// on the outlines the view actually draws.
     #[test]
-    fn active_item_color_defaults_to_black_and_is_settable() {
+    fn active_item_outlines_are_drawn_in_the_active_item_color() {
+        use crate::test_util::HeadlessRun;
+        let outline_colors = |view: &mut RadarView| {
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                view.ui(ui, vec2(200.0, 200.0));
+            });
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.stroke.width == 2.0 => Some(r.stroke.color),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
         let mut view = RadarView::default();
-        assert_eq!(view.active_item_color(), Color32::BLACK);
+        view.set_data_bounds(0.0, 100.0, 0.0, 100.0);
+        view.set_viewport(DataRect::new(0.0, 0.0, 50.0, 50.0));
+        for (item, r) in [
+            (
+                RadarActiveItem::Image,
+                DataRect::new(0.0, 0.0, 100.0, 100.0),
+            ),
+            (
+                RadarActiveItem::Scatter,
+                DataRect::new(10.0, 10.0, 20.0, 20.0),
+            ),
+            (
+                RadarActiveItem::Curve,
+                DataRect::new(30.0, 30.0, 20.0, 20.0),
+            ),
+        ] {
+            view.set_active_item_bounds(item, Some(r));
+        }
+        // Three active outlines plus the viewport outline.
+        let before = outline_colors(&mut view);
+        assert_eq!(before.iter().filter(|c| **c == Color32::BLACK).count(), 3);
         view.set_active_item_color(Color32::RED);
-        assert_eq!(view.active_item_color(), Color32::RED);
+        let after = outline_colors(&mut view);
+        assert_eq!(after.iter().filter(|c| **c == Color32::RED).count(), 3);
+        assert_eq!(after.iter().filter(|c| **c == Color32::BLACK).count(), 0);
     }
 
     /// A visible active-item rect is a scene item, so `itemsBoundingRect`
