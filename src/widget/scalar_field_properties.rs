@@ -182,16 +182,28 @@ impl ScalarFieldProperties {
         // Orientation (silx PlaneOrientationItem: "Plane 0/1/2" along the data axes).
         ui.horizontal(|ui| {
             let normal = view.cut_plane().plane().normal();
-            for (i, axis) in [
-                Vec3::new(1.0, 0.0, 0.0),
-                Vec3::new(0.0, 1.0, 0.0),
-                Vec3::new(0.0, 0.0, 1.0),
+            for (i, (axis, tip)) in [
+                (
+                    Vec3::new(1.0, 0.0, 0.0),
+                    "Set plane perpendicular to red axis",
+                ),
+                (
+                    Vec3::new(0.0, 1.0, 0.0),
+                    "Set plane perpendicular to green axis",
+                ),
+                (
+                    Vec3::new(0.0, 0.0, 1.0),
+                    "Set plane perpendicular to blue axis",
+                ),
             ]
             .into_iter()
             .enumerate()
             {
                 let current = (normal - axis).length() < 1e-6;
-                if ui.selectable_label(current, format!("Plane {i}")).clicked() && !current {
+                let button = ui
+                    .selectable_label(current, format!("Plane {i}"))
+                    .on_hover_text(tip);
+                if button.clicked() && !current {
                     view.set_cut_plane_orientation(axis);
                     changed = true;
                 }

@@ -394,3 +394,27 @@ fn panel_lists_the_data_dtype_size_offset_matrix_and_scale() {
         harness.get_by_label(text);
     }
 }
+
+/// silx `PlaneOrientationItem._PLANE_ACTIONS` tooltips.
+#[test]
+fn plane_buttons_name_the_axis_they_are_perpendicular_to() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, 1200.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    for (button, tip) in [
+        ("Plane 0", "Set plane perpendicular to red axis"),
+        ("Plane 1", "Set plane perpendicular to green axis"),
+        ("Plane 2", "Set plane perpendicular to blue axis"),
+    ] {
+        harness.get_by_label(button).hover();
+        harness.run();
+        harness.get_by_label(tip);
+    }
+}
