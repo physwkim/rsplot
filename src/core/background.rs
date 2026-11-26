@@ -287,6 +287,120 @@ pub fn poly_eval(coeffs: &[f64], x: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// Which background the silx `BackgroundParamWidget` has selected; it only
+/// decides which inputs are enabled, both curves are always computed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BackgroundAlgorithm {
+    #[default]
+    Strip,
+    Snip,
+}
+
+/// The parameters of silx `BackgroundParamWidget.getParameters`, with the
+/// widget's initial values as `Default`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundParams {
+    pub algorithm: BackgroundAlgorithm,
+    pub strip_width: usize,
+    pub strip_iterations: usize,
+    /// silx fixes this to 1.0.
+    pub strip_threshold: f64,
+    pub snip_width: usize,
+    /// Savitzky-Golay pre-smoothing (`SmoothingFlag`).
+    pub smoothing: bool,
+    pub smoothing_width: usize,
+    /// `AnchorsFlag`.
+    pub anchors_enabled: bool,
+    /// X coordinates of points that stay fixed (`AnchorsList`, 0 = unused).
+    pub anchors: [u32; 4],
+}
+
+impl Default for BackgroundParams {
+    fn default() -> Self {
+        Self {
+            algorithm: BackgroundAlgorithm::Strip,
+            strip_width: 1,
+            strip_iterations: 0,
+            strip_threshold: DEFAULT_STRIP_THRESHOLD_FACTOR,
+            snip_width: 0,
+            smoothing: false,
+            smoothing_width: 3,
+            anchors_enabled: false,
+            anchors: [0; 4],
+        }
+    }
+}
+
+/// The two curves silx `BackgroundWidget` previews.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BackgroundCurves {
+    pub strip: Vec<f64>,
+    pub snip: Vec<f64>,
+}
+
+/// Strip and SNIP backgrounds of `y(x)` exactly as silx
+/// `BackgroundWidget._update` computes them.
+pub fn compute_backgrounds(x: &[f64], y: &[f64], p: &BackgroundParams) -> BackgroundCurves {
+    let n = y.len();
+    let ysmooth = if p.smoothing {
+        let mut s = savitsky_golay(y, p.smoothing_width);
+        if n >= 3 {
+            let old = s.clone();
+            for i in 1..n - 1 {
+                s[i] = 0.25 * old[i - 1] + 0.5 * old[i] + 0.25 * old[i + 1];
+            }
+            s[0] = 0.5 * (s[0] + s[1]);
+            s[n - 1] = 0.5 * (s[n - 1] + s[n - 2]);
+        }
+        s
+    } else {
+        y.to_vec()
+    };
+
+    let mut anchors: Vec<usize> = Vec::new();
+    if p.anchors_enabled && !x.is_empty() {
+        for &channel in &p.anchors {
+            let channel = f64::from(channel);
+            if channel <= x[0] {
+                continue;
+            }
+            if let Some(i) = x.iter().position(|&v| v >= channel)
+                && i > 0
+            {
+                anchors.push(i);
+            }
+        }
+    }
+
+    let mut strip = strip_background(
+        &ysmooth,
+        p.strip_width,
+        p.strip_iterations,
+        p.strip_threshold,
+        &anchors,
+    );
+    if p.strip_iterations >= 1000 {
+        strip = strip_background(&strip, 1, 50 * p.strip_width, p.strip_threshold, &anchors);
+    }
+
+    if anchors.is_empty() {
+        anchors = vec![0, n.saturating_sub(1)];
+    }
+    anchors.sort_unstable();
+    let mut snip = vec![0.0; n];
+    let mut last = 0;
+    for &a in &anchors {
+        if a > last && a < n {
+            snip[last..a].copy_from_slice(&snip_background(&ysmooth[last..a], p.snip_width));
+            last = a;
+        }
+    }
+    if last < n {
+        snip[last..].copy_from_slice(&snip_background(&ysmooth[last..], p.snip_width));
+    }
+    BackgroundCurves { strip, snip }
+}
+
 /// A selectable background theory (silx `bgtheories.THEORY`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Background {
@@ -686,5 +800,119 @@ mod tests {
         // The flat background is removed; the peak survives.
         assert!(resid[25] > 15.0, "peak residual {}", resid[25]);
         assert!(resid[5].abs() < 1e-6, "flat residual {}", resid[5]);
+    }
+
+    fn demo_curve() -> (Vec<f64>, Vec<f64>) {
+        let x: Vec<f64> = (0..60).map(f64::from).collect();
+        let y = x
+            .iter()
+            .map(|&v| 50.0 * (-(v - 30.0).powi(2) / 20.0).exp() + 10.0 + 0.3 * v + 2.0 * v.sin())
+            .collect();
+        (x, y)
+    }
+
+    fn assert_samples(label: &str, got: &[f64], want: [f64; 8]) {
+        for (k, &i) in [0usize, 5, 10, 20, 30, 40, 50, 59].iter().enumerate() {
+            assert!(
+                (got[i] - want[k]).abs() < 1e-5,
+                "{label}[{i}] {} vs {}",
+                got[i],
+                want[k]
+            );
+        }
+    }
+
+    // Expected values: silx BackgroundWidget._update on the same curve.
+    #[test]
+    fn compute_backgrounds_strip_matches_silx_widget() {
+        let (x, y) = demo_curve();
+        let p = BackgroundParams {
+            strip_width: 2,
+            strip_iterations: 500,
+            ..Default::default()
+        };
+        let b = compute_backgrounds(&x, &y, &p);
+        assert_samples(
+            "strip",
+            &b.strip,
+            [
+                10.0, 9.582151, 11.442561, 14.369063, 17.294622, 20.21938, 23.586846, 28.973476,
+            ],
+        );
+        assert_samples(
+            "snip",
+            &b.snip,
+            [
+                10.0, 9.582151, 11.911958, 18.162788, 67.023937, 23.827124, 24.47525, 28.973476,
+            ],
+        );
+    }
+
+    #[test]
+    fn compute_backgrounds_smoothing_and_final_strip_pass_match_silx() {
+        let (x, y) = demo_curve();
+        let p = BackgroundParams {
+            strip_width: 2,
+            strip_iterations: 1500,
+            smoothing: true,
+            smoothing_width: 5,
+            ..Default::default()
+        };
+        let b = compute_backgrounds(&x, &y, &p);
+        assert_samples(
+            "strip",
+            &b.strip,
+            [
+                10.781589, 10.129983, 11.58109, 14.57138, 17.571457, 20.571533, 23.571609, 28.9435,
+            ],
+        );
+        assert_samples(
+            "snip",
+            &b.snip,
+            [
+                10.781589, 10.129983, 12.222756, 17.708606, 66.264267, 23.468824, 24.625144,
+                28.9435,
+            ],
+        );
+    }
+
+    #[test]
+    fn compute_backgrounds_anchors_split_snip_and_pin_strip() {
+        let (x, y) = demo_curve();
+        let p = BackgroundParams {
+            algorithm: BackgroundAlgorithm::Snip,
+            snip_width: 8,
+            strip_width: 2,
+            strip_iterations: 500,
+            anchors_enabled: true,
+            anchors: [10, 40, 0, 0],
+            ..Default::default()
+        };
+        let b = compute_backgrounds(&x, &y, &p);
+        assert_samples(
+            "strip",
+            &b.strip,
+            [
+                10.0, 9.582151, 11.911958, 14.834607, 19.330865, 23.827124, 23.586846, 28.973476,
+            ],
+        );
+        assert_samples(
+            "snip",
+            &b.snip,
+            [
+                10.0, 9.582151, 11.911958, 15.122428, 21.240263, 23.827124, 23.254994, 28.973476,
+            ],
+        );
+    }
+
+    #[test]
+    fn background_params_default_is_the_widget_initial_state() {
+        let p = BackgroundParams::default();
+        assert_eq!(p.algorithm, BackgroundAlgorithm::Strip);
+        assert_eq!((p.strip_width, p.strip_iterations, p.snip_width), (1, 0, 0));
+        assert_eq!((p.smoothing, p.smoothing_width), (false, 3));
+        assert!(!p.anchors_enabled);
+        assert_eq!(p.anchors, [0; 4]);
+        assert_eq!(p.strip_threshold, 1.0);
     }
 }

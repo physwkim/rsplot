@@ -3,6 +3,127 @@
 
 use egui::Color32;
 
+/// An invalid colour passed to [`rgba_from_name`], [`rgba_from_u8`] or
+/// [`rgba_from_f64`] (silx `colors.rgba` raises `ValueError`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColorError {
+    /// The string is not a name, `C<n>` index or `#RRGGBB[AA]` code.
+    InvalidString(String),
+    /// A sequence with other than 3 or 4 components.
+    BadComponentCount(usize),
+}
+
+impl std::fmt::Display for ColorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidString(s) => write!(f, "The string '{s}' is not a valid color"),
+            Self::BadComponentCount(n) => {
+                write!(f, "The array color must have 3 or 4 compound. Found '{n}'")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ColorError {}
+
+/// silx `colors._COLORDICT`.
+const COLORDICT: [(&str, &str); 30] = [
+    ("b", "#0000ff"),
+    ("blue", "#0000ff"),
+    ("r", "#ff0000"),
+    ("red", "#ff0000"),
+    ("g", "#00ff00"),
+    ("green", "#00ff00"),
+    ("k", "#000000"),
+    ("black", "#000000"),
+    ("w", "#ffffff"),
+    ("white", "#ffffff"),
+    ("pink", "#ff66ff"),
+    ("brown", "#a52a2a"),
+    ("orange", "#ff9900"),
+    ("violet", "#6600ff"),
+    ("gray", "#a0a0a4"),
+    ("grey", "#a0a0a4"),
+    ("y", "#ffff00"),
+    ("yellow", "#ffff00"),
+    ("m", "#ff00ff"),
+    ("magenta", "#ff00ff"),
+    ("c", "#00ffff"),
+    ("cyan", "#00ffff"),
+    ("transparent", "#00000000"),
+    ("darkBlue", "#000080"),
+    ("darkRed", "#800000"),
+    ("darkGreen", "#008000"),
+    ("darkBrown", "#660000"),
+    ("darkCyan", "#008080"),
+    ("darkYellow", "#808000"),
+    ("darkMagenta", "#800080"),
+];
+
+/// silx `config.DEFAULT_PLOT_CURVE_COLORS`, the palette behind `C<n>` names.
+const CURVE_COLORS: [&str; 10] = [
+    "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
+    "#bcbd22", "#17becf",
+];
+
+/// silx `colors.rgba` for a string: a `_COLORDICT` name, an indexed name
+/// `C<n>` (`n` taken modulo the 10 default curve colours), or a
+/// `#RRGGBB` / `#RRGGBBAA` code. Components are floats in `[0, 1]`.
+pub fn rgba_from_name(color: &str) -> Result<[f64; 4], ColorError> {
+    let bad = || ColorError::InvalidString(color.to_string());
+    if let Some((_, code)) = COLORDICT.iter().find(|(n, _)| *n == color) {
+        return rgba_from_name(code);
+    }
+    if let Some(digits) = color.strip_prefix('C')
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        let index: usize = digits.parse().map_err(|_| bad())?;
+        return rgba_from_name(CURVE_COLORS[index % CURVE_COLORS.len()]);
+    }
+    if (color.len() == 7 || color.len() == 9) && color.starts_with('#') {
+        let hex = |i: usize| {
+            color
+                .get(i..i + 2)
+                .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+                .map(|v| f64::from(v) / 255.0)
+                .ok_or_else(bad)
+        };
+        let a = if color.len() == 9 { hex(7)? } else { 1.0 };
+        return Ok([hex(1)?, hex(3)?, hex(5)?, a]);
+    }
+    Err(bad())
+}
+
+/// silx `colors.rgba` for an integer sequence: 3 or 4 components in
+/// `[0, 255]`, scaled to `[0, 1]`.
+pub fn rgba_from_u8(color: &[u8]) -> Result<[f64; 4], ColorError> {
+    let f: Vec<f64> = color.iter().map(|&v| f64::from(v) / 255.0).collect();
+    rgba_from_components(&f)
+}
+
+/// silx `colors.rgba` for a float sequence: 3 or 4 components, clipped to
+/// `[0, 1]`.
+pub fn rgba_from_f64(color: &[f64]) -> Result<[f64; 4], ColorError> {
+    rgba_from_components(color)
+}
+
+fn rgba_from_components(c: &[f64]) -> Result<[f64; 4], ColorError> {
+    let c: Vec<f64> = c.iter().map(|v| v.clamp(0.0, 1.0)).collect();
+    match c[..] {
+        [r, g, b] => Ok([r, g, b, 1.0]),
+        [r, g, b, a] => Ok([r, g, b, a]),
+        _ => Err(ColorError::BadComponentCount(c.len())),
+    }
+}
+
+/// silx `colors.greyed`: the grey `0.21·r + 0.72·g + 0.07·b` with the alpha kept.
+pub fn greyed(color: [f64; 4]) -> [f64; 4] {
+    let g = 0.21 * color[0] + 0.72 * color[1] + 0.07 * color[2];
+    [g, g, g, color[3]]
+}
+
 /// Replace `color`'s alpha with `a`, preserving its *straight* (un-premultiplied)
 /// RGB.
 ///
@@ -35,6 +156,76 @@ pub(crate) fn scale_alpha(color: Color32, factor: f32) -> Color32 {
 
 #[cfg(test)]
 mod tests {
+    fn close(a: [f64; 4], b: [f64; 4]) {
+        for k in 0..4 {
+            assert!((a[k] - b[k]).abs() < 1e-12, "{a:?} vs {b:?}");
+        }
+    }
+
+    /// Reference values from silx `colors.rgba` / `colors.greyed`.
+    #[test]
+    fn rgba_and_greyed_follow_silx() {
+        close(rgba_from_name("red").unwrap(), [1.0, 0.0, 0.0, 1.0]);
+        close(
+            rgba_from_name("C0").unwrap(),
+            [
+                0.12156862745098039,
+                0.4666666666666667,
+                0.7058823529411765,
+                1.0,
+            ],
+        );
+        close(
+            rgba_from_name("C13").unwrap(),
+            [
+                0.8392156862745098,
+                0.15294117647058825,
+                0.1568627450980392,
+                1.0,
+            ],
+        );
+        close(
+            rgba_from_name("#ff800080").unwrap(),
+            [1.0, 0.5019607843137255, 0.0, 0.5019607843137255],
+        );
+        close(rgba_from_name("transparent").unwrap(), [0.0; 4]);
+        close(
+            rgba_from_name("grey").unwrap(),
+            [
+                0.6274509803921569,
+                0.6274509803921569,
+                0.6431372549019608,
+                1.0,
+            ],
+        );
+        close(
+            rgba_from_name("darkBlue").unwrap(),
+            [0.0, 0.0, 0.5019607843137255, 1.0],
+        );
+        close(
+            rgba_from_u8(&[255, 128, 0]).unwrap(),
+            [1.0, 0.5019607843137255, 0.0, 1.0],
+        );
+        close(
+            rgba_from_f64(&[1.5, -1.0, 0.5]).unwrap(),
+            [1.0, 0.0, 0.5, 1.0],
+        );
+        close(
+            greyed(rgba_from_name("#ff8000").unwrap()),
+            [
+                0.5714117647058823,
+                0.5714117647058823,
+                0.5714117647058823,
+                1.0,
+            ],
+        );
+        close(greyed([0.2, 0.4, 0.6, 0.5]), [0.372, 0.372, 0.372, 0.5]);
+        for bad in ["#12", "nope", "c1", "#gg0000", "C"] {
+            assert!(rgba_from_name(bad).is_err(), "{bad}");
+        }
+        assert_eq!(rgba_from_u8(&[1, 2]), Err(ColorError::BadComponentCount(2)));
+    }
+
     use super::*;
 
     #[test]

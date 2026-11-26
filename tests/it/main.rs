@@ -91,6 +91,7 @@ mod shape_fill_hatch_render;
 mod stack_profile_window;
 mod toolbar_grip;
 mod toolbar_order;
+mod toolbars;
 mod view_limits_repair;
 mod volume_opacity_physics;
 mod volume_raycaster_render;

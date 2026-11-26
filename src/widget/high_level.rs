@@ -601,7 +601,7 @@ fn ordered_limits(a: f64, b: f64) -> (f64, f64) {
 /// A control-toolbar entry, in the `ToolbarKind` layouts below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-enum ToolbarItem {
+pub(crate) enum ToolbarItem {
     Zoom,
     Pan,
     Reset,
@@ -970,7 +970,7 @@ fn profile_mode_icon(mode: ProfileMode) -> &'static str {
 
 /// The wrapped row every plot toolbar lives in; Qt Fusion's `QToolBar` puts
 /// its buttons 1px apart.
-fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 1.0;
         ui.horizontal_wrapped(add);
@@ -6692,11 +6692,15 @@ impl PlotWidget {
             self.show_toolbar_groups(ui, out, &groups, |_| true);
         }
 
-        // The print dialog only signals the choice; this owner performs it.
-        // Pumped here every frame — the Print button may sit inside the (now
-        // closed) overflow menu while its dialog is still open. GPU readback,
-        // printer submission, and the rfd file dialog are native shims; their
-        // results are ignored here (the toolbar only reports).
+        self.pump_print_dialog(ui);
+    }
+
+    /// The print dialog only signals the choice; this owner performs it.
+    /// Pumped every frame — the Print button may sit inside the (now
+    /// closed) overflow menu while its dialog is still open. GPU readback,
+    /// printer submission, and the rfd file dialog are native shims; their
+    /// results are ignored here (the toolbar only reports).
+    pub(crate) fn pump_print_dialog(&mut self, ui: &mut egui::Ui) {
         if let Some(action) = self.print_dialog.show(ui.ctx()) {
             match action {
                 crate::widget::print_dialog::PrintDialogAction::Print { printer } => {
@@ -6736,7 +6740,7 @@ impl PlotWidget {
         }
     }
 
-    fn show_toolbar_item(
+    pub(crate) fn show_toolbar_item(
         &mut self,
         ui: &mut egui::Ui,
         item: ToolbarItem,
@@ -10293,9 +10297,8 @@ impl Plot2D {
     /// A drop-down tool button that sets the marker symbol and size of *every*
     /// curve-like item in the plot, mirroring silx `SymbolToolButton`
     /// (`PlotToolButtons.py:458-478`, instant-popup menu). The menu carries a
-    /// size [`egui::DragValue`] (silx's 1..20 size slider) followed by a "None"
-    /// entry (silx's empty symbol) and one entry per [`Symbol`]
-    /// ([`Symbol::ALL`], silx order). Picking a size drives
+    /// size [`egui::DragValue`] (silx's 1..20 size slider) followed by one entry
+    /// per [`Symbol::MENU`] item (silx order, ending with the empty "None"). Picking a size drives
     /// [`PlotWidget::set_all_symbol_sizes`]; picking a symbol drives
     /// [`PlotWidget::set_all_symbols`]. The pending size persists in egui temp
     /// memory keyed by the plot id so it survives across frames, like the other
@@ -10320,13 +10323,9 @@ impl Plot2D {
                 }
             });
             ui.separator();
-            if ui.button("None").clicked() {
-                self.set_all_symbols(None);
-                ui.close();
-            }
-            for symbol in Symbol::ALL {
-                if ui.button(symbol.name()).clicked() {
-                    self.set_all_symbols(Some(symbol));
+            for symbol in Symbol::MENU {
+                if ui.button(Symbol::menu_name(symbol)).clicked() {
+                    self.set_all_symbols(symbol);
                     ui.close();
                 }
             }
@@ -13091,12 +13090,15 @@ fn grid_axis_bounds(coord: &[f64]) -> (f64, f64) {
     }
 }
 
-/// Convert a [`BinnedStatistic`]'s per-bin mean into a [`GridImage`] for
+/// Convert a [`BinnedStatistic`]'s chosen reduction into a [`GridImage`] for
 /// [`ScatterVisualization::BinnedStatistic`] (silx renders the BINNED_STATISTIC
 /// reduction as a colormapped image; empty bins are `NaN`).
-fn binned_statistic_image(bs: &crate::core::scatter_viz::BinnedStatistic) -> GridImage {
+fn binned_statistic_image(
+    bs: &crate::core::scatter_viz::BinnedStatistic,
+    function: crate::core::scatter_viz::BinnedStatisticFunction,
+) -> GridImage {
     GridImage {
-        data: bs.select(crate::core::scatter_viz::BinnedStatisticFunction::Mean),
+        data: bs.select(function),
         shape: bs.shape,
         origin: bs.origin,
         scale: bs.scale,
@@ -13122,9 +13124,8 @@ fn scatter_grid_image(
     x: &[f64],
     y: &[f64],
     values: &[f64],
-    resolution: (usize, usize),
+    binned: &crate::core::scatter_viz::BinnedStatisticParams,
 ) -> Option<GridImage> {
-    let (rows, cols) = resolution;
     match mode {
         // Points, SOLID, and IRREGULAR_GRID render through the CPU triangle path
         // (marker cloud / `addTriangles`), not the image path — only the two
@@ -13133,11 +13134,10 @@ fn scatter_grid_image(
         | ScatterVisualization::Solid
         | ScatterVisualization::IrregularGrid => None,
         ScatterVisualization::RegularGrid => regular_grid_image(x, y, values),
-        ScatterVisualization::BinnedStatistic => {
-            crate::core::scatter_viz::binned_statistic(x, y, values, rows, cols)
-                .as_ref()
-                .map(binned_statistic_image)
-        }
+        ScatterVisualization::BinnedStatistic => binned
+            .compute(x, y, values)
+            .as_ref()
+            .map(|bs| binned_statistic_image(bs, binned.function)),
     }
 }
 
@@ -13313,7 +13313,9 @@ pub struct ScatterView {
     /// Target grid resolution `(rows, cols)` for the resolution-driven grid
     /// modes (silx `GRID_SHAPE` / `BINNED_STATISTIC_SHAPE`, default 100×100,
     /// scatter.py:476).
-    grid_resolution: (usize, usize),
+    binned: crate::core::scatter_viz::BinnedStatisticParams,
+    /// The toolbar's silx `ScatterVisualizationToolButton`.
+    viz_button: crate::widget::tool_buttons::ScatterVisualizationToolButton,
     /// Per-point scatter mask, sized to the point count on [`Self::set_data`]
     /// (silx `ScatterView` `ScatterMaskToolsWidget`, ScatterView.py:116-122).
     /// Its non-zero levels flag the masked-point selection.
@@ -13367,7 +13369,8 @@ impl ScatterView {
             colormap: None,
             points: None,
             visualization: ScatterVisualization::Points,
-            grid_resolution: (100, 100),
+            binned: Default::default(),
+            viz_button: Default::default(),
             mask: crate::widget::scatter_mask::ScatterMaskWidget::new(0),
             show_colorbar: true,
             alpha: None,
@@ -13655,7 +13658,32 @@ impl ScatterView {
     /// The target grid resolution `(rows, cols)` used by the resolution-driven
     /// grid modes (silx `GRID_SHAPE` / `BINNED_STATISTIC_SHAPE`).
     pub fn grid_resolution(&self) -> (usize, usize) {
-        self.grid_resolution
+        self.binned.shape
+    }
+
+    /// The binned-statistic reduction (silx `BINNED_STATISTIC_FUNCTION`).
+    pub fn binned_statistic_function(&self) -> crate::core::scatter_viz::BinnedStatisticFunction {
+        self.binned.function
+    }
+
+    /// Set the binned-statistic reduction and re-render.
+    pub fn set_binned_statistic_function(
+        &mut self,
+        function: crate::core::scatter_viz::BinnedStatisticFunction,
+    ) {
+        self.binned.function = function;
+        self.rebuild_visualization();
+    }
+
+    /// The extent hint (silx `DATA_BOUNDS_HINT`).
+    pub fn data_bounds_hint(&self) -> Option<crate::core::scatter_viz::DataBoundsHint> {
+        self.binned.bounds_hint
+    }
+
+    /// Set (or clear) the extent hint and re-render.
+    pub fn set_data_bounds_hint(&mut self, hint: Option<crate::core::scatter_viz::DataBoundsHint>) {
+        self.binned.bounds_hint = hint;
+        self.rebuild_visualization();
     }
 
     /// Set the target grid resolution `(rows, cols)` for the resolution-driven
@@ -13664,7 +13692,7 @@ impl ScatterView {
     /// [`ScatterVisualization::IrregularGrid`] (triangle mesh). Re-renders the
     /// current visualization.
     pub fn set_grid_resolution(&mut self, rows: usize, cols: usize) {
-        self.grid_resolution = (rows, cols);
+        self.binned.shape = (rows, cols);
         self.rebuild_visualization();
     }
 
@@ -13679,7 +13707,7 @@ impl ScatterView {
     /// [`Self::show`] renders through the image path.
     pub fn grid_image(&self) -> Option<GridImage> {
         let (x, y, values) = self.points.as_ref()?;
-        scatter_grid_image(self.visualization, x, y, values, self.grid_resolution)
+        scatter_grid_image(self.visualization, x, y, values, &self.binned)
     }
 
     /// Render the retained points under the current visualization mode through
@@ -13707,7 +13735,7 @@ impl ScatterView {
 
         let grid = match self.visualization {
             ScatterVisualization::RegularGrid | ScatterVisualization::BinnedStatistic => {
-                scatter_grid_image(self.visualization, &x, &y, &values, self.grid_resolution)
+                scatter_grid_image(self.visualization, &x, &y, &values, &self.binned)
             }
             _ => None,
         };
@@ -14005,8 +14033,7 @@ impl ScatterView {
                 // candidate (scatter.py:837-859); reduce to the one nearest the
                 // cursor in data space, highest index on ties (ScatterView.py:197).
                 ScatterVisualization::BinnedStatistic => {
-                    let (rows, cols) = self.grid_resolution;
-                    let bs = scatter_viz::binned_statistic(xs, ys, vs, rows, cols)?;
+                    let bs = self.binned.compute(xs, ys, vs)?;
                     let candidates = bs.pick(xs, ys, cx, cy)?;
                     nearest_candidate_in_data(&candidates, xs, ys, cx, cy)?
                 }
@@ -14174,9 +14201,9 @@ impl ScatterView {
     /// whether [`Self::show`] reserves the side colorbar column.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let show_colorbar = self.show_colorbar;
-        let current_viz = self.visualization;
         let mut toggle = false;
-        let mut picked_viz = current_viz;
+        let mut tool_change = None;
+        let viz_button = &mut self.viz_button;
         let (out, ()) = self.inner.show_toolbar_with(ui, |ui, _| {
             ui.separator();
             if icons::icon_button(
@@ -14190,25 +14217,44 @@ impl ScatterView {
             {
                 toggle = true;
             }
-            // Visualization-mode selector (silx `ScatterVisualizationToolButton`,
-            // PlotToolButtons.py:550+): pick the scatter rendering mode on the
-            // toolbar rather than only via `set_visualization`.
+            // silx `ScatterVisualizationToolButton` (PlotToolButtons.py:636-759).
             ui.separator();
-            egui::ComboBox::from_id_salt("scatter_visualization")
-                .selected_text(current_viz.label())
-                .show_ui(ui, |ui| {
-                    for mode in ScatterVisualization::ALL {
-                        ui.selectable_value(&mut picked_viz, mode, mode.label());
-                    }
-                });
+            tool_change = viz_button.ui(ui);
         });
         if toggle {
             crate::widget::actions::control::scatter_colorbar_toggle(self);
         }
-        // `set_visualization` is a no-op when the mode is unchanged, so calling
-        // it unconditionally only rebuilds on an actual selection change.
-        self.set_visualization(picked_viz);
+        if let Some(change) = tool_change {
+            self.apply_tool_change(change);
+        }
         out
+    }
+
+    /// Apply a [`crate::widget::tool_buttons::ScatterToolChange`] the way silx's
+    /// `ScatterVisualizationToolButton` does: the reduction (if any) is set
+    /// before the mode, and a bin count selects `BinnedStatistic`.
+    pub fn apply_tool_change(&mut self, change: crate::widget::tool_buttons::ScatterToolChange) {
+        use crate::widget::tool_buttons::ScatterToolChange as C;
+        match change {
+            C::Visualization(mode, function) => {
+                if let Some(function) = function {
+                    self.binned.function = function;
+                }
+                self.visualization = mode;
+                self.rebuild_visualization();
+            }
+            C::Bins(n) => {
+                self.binned.shape = (n, n);
+                self.visualization = ScatterVisualization::BinnedStatistic;
+                self.rebuild_visualization();
+            }
+            C::Symbol(symbol) => {
+                self.inner.set_all_symbols(symbol);
+            }
+            C::Size(size) => {
+                self.inner.set_all_symbol_sizes(size);
+            }
+        }
     }
 
     /// Render the scatter plot with the value colorbar beside it.
@@ -15534,6 +15580,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::core::scatter_viz::BinnedStatisticParams;
 
     /// A row-major `[2, 3, 4]` volume whose element `(i, j, k)` encodes its own
     /// indices as `100*i + 10*j + k`, so a sliced frame is easy to verify.
@@ -17556,7 +17603,16 @@ mod tests {
         let x = [0.0, 1.0, 0.0];
         let y = [0.0, 0.0, 1.0];
         let v = [1.0, 2.0, 3.0];
-        assert!(scatter_grid_image(ScatterVisualization::Points, &x, &y, &v, (4, 4)).is_none());
+        assert!(
+            scatter_grid_image(
+                ScatterVisualization::Points,
+                &x,
+                &y,
+                &v,
+                &BinnedStatisticParams::with_shape(4, 4)
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -17571,7 +17627,14 @@ mod tests {
         let y = [0.0, 0.0, 4.0];
         let v = [0.0, 4.0, 0.0];
         assert!(
-            scatter_grid_image(ScatterVisualization::IrregularGrid, &x, &y, &v, (4, 4)).is_none()
+            scatter_grid_image(
+                ScatterVisualization::IrregularGrid,
+                &x,
+                &y,
+                &v,
+                &BinnedStatisticParams::with_shape(4, 4)
+            )
+            .is_none()
         );
     }
 
@@ -17583,8 +17646,14 @@ mod tests {
         let x = [0.0, 0.5, 1.5, 2.0];
         let y = [0.0, 0.5, 1.5, 2.0];
         let v = [10.0, 30.0, 7.0, 99.0];
-        let img = scatter_grid_image(ScatterVisualization::BinnedStatistic, &x, &y, &v, (2, 2))
-            .expect("binned");
+        let img = scatter_grid_image(
+            ScatterVisualization::BinnedStatistic,
+            &x,
+            &y,
+            &v,
+            &BinnedStatisticParams::with_shape(2, 2),
+        )
+        .expect("binned");
         assert_eq!(img.shape, (2, 2));
         // bin (0,0) = mean(10,30) = 20.
         assert!((img.get(0, 0).unwrap() - 20.0).abs() < 1e-12);
@@ -17597,14 +17666,48 @@ mod tests {
     }
 
     #[test]
+    fn scatter_binned_statistic_function_and_hint_follow_silx() {
+        use crate::core::scatter_viz::{BinnedStatisticFunction as F, DataBoundsHint};
+        // Oracle: silx Scatter, shape (2, 3), x=[0..4], y=[0,1,0,1,0], v=[1..5].
+        let x = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let y = [0.0, 1.0, 0.0, 1.0, 0.0];
+        let v = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let hint = DataBoundsHint {
+            y: (-1.0, 2.0),
+            x: (-2.0, 5.0),
+        };
+        let mut p = BinnedStatisticParams::with_shape(2, 3);
+        p.bounds_hint = Some(hint);
+        let image = |p: &BinnedStatisticParams| {
+            scatter_grid_image(ScatterVisualization::BinnedStatistic, &x, &y, &v, p).unwrap()
+        };
+        p.function = F::Count;
+        let img = image(&p);
+        assert_eq!(img.data, vec![1.0, 1.0, 1.0, 0.0, 1.0, 1.0]);
+        assert_eq!(img.origin, (-2.0, -1.0));
+        p.function = F::Sum;
+        assert_eq!(image(&p).data, vec![1.0, 3.0, 5.0, 0.0, 2.0, 4.0]);
+        p.function = F::Mean;
+        let mean = image(&p).data;
+        assert!(mean[3].is_nan());
+        assert_eq!(mean[4], 2.0);
+    }
+
+    #[test]
     fn scatter_regular_grid_mode_reshapes_row_major() {
         // Item 2: REGULAR_GRID reshapes the points onto the auto-detected grid.
         // A 2x3 row-major grid (X fast) -> values reshape directly row-major.
         let x = [0.0, 1.0, 2.0, 0.0, 1.0, 2.0];
         let y = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let v = [10.0, 11.0, 12.0, 20.0, 21.0, 22.0];
-        let img = scatter_grid_image(ScatterVisualization::RegularGrid, &x, &y, &v, (0, 0))
-            .expect("grid detected");
+        let img = scatter_grid_image(
+            ScatterVisualization::RegularGrid,
+            &x,
+            &y,
+            &v,
+            &BinnedStatisticParams::with_shape(0, 0),
+        )
+        .expect("grid detected");
         assert_eq!(img.shape, (2, 3));
         assert_eq!(img.get(0, 0), Some(10.0));
         assert_eq!(img.get(0, 2), Some(12.0));
@@ -17631,8 +17734,14 @@ mod tests {
                 v.push((c * 10 + r) as f64); // distinct per cell
             }
         }
-        let img = scatter_grid_image(ScatterVisualization::RegularGrid, &x, &y, &v, (0, 0))
-            .expect("grid detected");
+        let img = scatter_grid_image(
+            ScatterVisualization::RegularGrid,
+            &x,
+            &y,
+            &v,
+            &BinnedStatisticParams::with_shape(0, 0),
+        )
+        .expect("grid detected");
         assert_eq!(img.shape, (3, 2));
         // Point 0 -> (r=0,c=0); point 3 -> (r=0,c=1).
         assert_eq!(img.get(0, 0), Some(0.0));
@@ -17650,8 +17759,14 @@ mod tests {
         let x = [0.0, 1.0, 2.0, 3.0, 4.0];
         let y = [0.0, 0.0, 0.0, 0.0, 0.0];
         let v = [1.0, 2.0, 3.0, 4.0, 5.0];
-        let img = scatter_grid_image(ScatterVisualization::RegularGrid, &x, &y, &v, (0, 0))
-            .expect("line detected");
+        let img = scatter_grid_image(
+            ScatterVisualization::RegularGrid,
+            &x,
+            &y,
+            &v,
+            &BinnedStatisticParams::with_shape(0, 0),
+        )
+        .expect("line detected");
         // A monotonic X line -> shape (1, 5), fully filled.
         assert_eq!(img.shape, (1, 5));
         assert_eq!(img.get(0, 0), Some(1.0));

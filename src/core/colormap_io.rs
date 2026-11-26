@@ -40,7 +40,7 @@
 //! (math/colormap.py:185-196). Unknown keys are ignored for forward
 //! compatibility.
 
-use crate::core::colormap::{Colormap, Normalization};
+use crate::core::colormap::{AutoscaleMode, Colormap, Normalization};
 
 /// Magic + version header of a rsplot colormap-state file.
 const COLORMAP_IO_HEADER: &str = "rsplot-colormap 1";
@@ -72,7 +72,8 @@ impl std::error::Error for ColormapIoError {}
 
 /// Serialize `colormap` to the rsplot colormap-state text format (silx
 /// `Colormap.saveState`). All of rsplot's colormap state — LUT, value range,
-/// normalization, gamma, NaN color, autoscale percentiles, and the editable
+/// normalization, gamma, NaN color, autoscale mode and percentiles, which
+/// bounds autoscale, and the editable
 /// flag — is persisted, so the round-trip is lossless.
 #[must_use]
 pub fn encode_colormap(colormap: &Colormap) -> String {
@@ -86,6 +87,17 @@ pub fn encode_colormap(colormap: &Colormap) -> String {
         "normalization",
         normalization_str(colormap.normalization),
     );
+    push_kv(
+        &mut out,
+        "vmin_auto",
+        if colormap.vmin_auto { "true" } else { "false" },
+    );
+    push_kv(
+        &mut out,
+        "vmax_auto",
+        if colormap.vmax_auto { "true" } else { "false" },
+    );
+    push_kv(&mut out, "autoscale_mode", colormap.autoscale_mode.name());
     push_kv(&mut out, "gamma", &colormap.gamma.to_string());
     push_kv(&mut out, "nan_color", &rgba_to_hex(colormap.nan_color));
     let (low, high) = colormap.autoscale_percentiles;
@@ -134,6 +146,16 @@ pub fn decode_colormap(text: &str) -> Result<Colormap, ColormapIoError> {
             "normalization" => {
                 cm.normalization =
                     parse_normalization(val).ok_or(ColormapIoError::BadValue("normalization"))?
+            }
+            "vmin_auto" => {
+                cm.vmin_auto = parse_bool(val).ok_or(ColormapIoError::BadValue("vmin_auto"))?
+            }
+            "vmax_auto" => {
+                cm.vmax_auto = parse_bool(val).ok_or(ColormapIoError::BadValue("vmax_auto"))?
+            }
+            "autoscale_mode" => {
+                cm.autoscale_mode = AutoscaleMode::from_name(val)
+                    .ok_or(ColormapIoError::BadValue("autoscale_mode"))?
             }
             "gamma" => {
                 cm.gamma = val
@@ -317,6 +339,34 @@ mod tests {
         assert!(cm.set_autoscale_percentiles(2.5, 97.5));
         cm.set_editable(false);
         assert_eq!(round_trip(&cm), cm);
+    }
+
+    /// silx saveState/_toDict persist the autoscale mode and write an
+    /// autoscale bound as `None`; both must survive a round trip.
+    #[test]
+    fn round_trips_autoscale_mode_and_auto_bounds() {
+        let mut cm = Colormap::autoscale(ColormapName::Gray);
+        assert!(cm.set_autoscale_mode(AutoscaleMode::Stddev3));
+        cm.vmax_auto = false;
+        cm.vmax = 5.0;
+        let back = round_trip(&cm);
+        assert_eq!(back.autoscale_mode, AutoscaleMode::Stddev3);
+        assert!(back.vmin_auto && !back.vmax_auto);
+        assert_eq!(back, cm);
+        // A blob without the keys decodes as silx version 1 does: minmax, pinned.
+        let old = encode_colormap(&Colormap::new(ColormapName::Gray, 0.0, 1.0))
+            .lines()
+            .filter(|l| !l.starts_with("autoscale_mode") && !l.starts_with("vmin_auto"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let back = decode_colormap(&old).unwrap();
+        assert_eq!(back.autoscale_mode, AutoscaleMode::MinMax);
+        assert!(!back.vmin_auto);
+        let bad = encode_colormap(&cm).replace("autoscale_mode stddev3", "autoscale_mode nope");
+        assert_eq!(
+            decode_colormap(&bad),
+            Err(ColormapIoError::BadValue("autoscale_mode"))
+        );
     }
 
     #[test]

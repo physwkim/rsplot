@@ -7,9 +7,10 @@ use crate::core::background::{
     DEFAULT_STRIP_WIDTH,
 };
 use crate::core::fitting::{
-    Constraint, DEFAULT_DELTACHI, DEFAULT_FIT_SENSITIVITY, DEFAULT_MAX_ITER, FitFunction,
-    FitResult, GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit, PeakModel,
-    fit_multi_gaussian_full, fit_peak_constrained, fit_peak_from, fit_peak_with_background,
+    Constraint, DEFAULT_DELTACHI, DEFAULT_FIT_SENSITIVITY, DEFAULT_MAX_ITER, FitConstraintFlags,
+    FitFunction, FitResult, GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit,
+    PeakModel, fit_multi_gaussian_full, fit_peak_constrained, fit_peak_from,
+    fit_peak_with_background,
 };
 use crate::core::peaks::guess_fwhm;
 use crate::core::plot::PlotId;
@@ -86,6 +87,34 @@ fn fit_ready_data(
         }
         xs.push(xi);
         ys.push(yi);
+    }
+    (xs, ys)
+}
+
+/// The fit curve to draw, one point per in-range finite-x sample: silx
+/// `FitManager.gendata()` is NaN where `ydata` is not finite, so the curve
+/// breaks there (silx PR #4854). `y_fit` is the model over [`fit_ready_data`]'s
+/// pairs, in order.
+fn fit_curve_with_gaps(
+    x_data: &[f64],
+    y_data: &[f64],
+    range: Option<(f64, f64)>,
+    y_fit: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
+    let range = range.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
+    let mut fitted = y_fit.iter();
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for (&xi, &yi) in x_data.iter().zip(y_data.iter()) {
+        if !xi.is_finite() || range.is_some_and(|(lo, hi)| xi < lo || xi > hi) {
+            continue;
+        }
+        xs.push(xi);
+        ys.push(if yi.is_finite() {
+            fitted.next().copied().unwrap_or(f64::NAN)
+        } else {
+            f64::NAN
+        });
     }
     (xs, ys)
 }
@@ -416,6 +445,46 @@ impl FitModelChoice {
     }
 }
 
+/// The "Peak search" part of silx `FitConfig` (`AutoFwhm`, `FwhmPoints`,
+/// `Sensitivity`; defaults from `fittheories.CONFIG`): how the multi-gaussian
+/// estimation searches peaks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeakSearchConfig {
+    /// Guess the search FWHM from the data instead of using `fwhm_points`.
+    pub auto_fwhm: bool,
+    pub fwhm_points: u32,
+    pub sensitivity: f64,
+}
+
+impl Default for PeakSearchConfig {
+    fn default() -> Self {
+        Self {
+            auto_fwhm: true,
+            fwhm_points: 8,
+            sensitivity: DEFAULT_FIT_SENSITIVITY,
+        }
+    }
+}
+
+impl PeakSearchConfig {
+    /// Search width in samples (silx `estimate_height_position_fwhm`: below 3
+    /// is raised to 3).
+    pub fn search_fwhm(&self, y: &[f64]) -> f64 {
+        let fwhm = if self.auto_fwhm {
+            guess_fwhm(y)
+        } else {
+            f64::from(self.fwhm_points)
+        };
+        fwhm.max(3.0)
+    }
+
+    /// Sensitivity, raised to 1 when lower (silx lower limit that filters
+    /// noise peaks).
+    pub fn search_sensitivity(&self) -> f64 {
+        self.sensitivity.max(1.0)
+    }
+}
+
 /// A window widget to perform curve fitting on 1D data and display the result.
 pub struct FitWidget {
     plot: PlotWidget,
@@ -431,8 +500,8 @@ pub struct FitWidget {
     // Fit state
     selected_function_idx: usize,
     fit_result: Option<FitResult>,
-    /// The last successful fit's drawn points `(x, y_fit)`: the ranged, finite
-    /// xs the fit ran on and the model evaluated over them. Exposed via
+    /// The last successful fit's drawn points `(x, y_fit)`: the ranged, finite-x
+    /// samples with the model over them, NaN where the data's y is not finite. Exposed via
     /// [`Self::fit_curve`] so the source plot can overlay the result (silx
     /// FitAction `handle_signal`, actions/fit.py:429-451). Cleared on new
     /// data and on a failed fit.
@@ -456,6 +525,10 @@ pub struct FitWidget {
     /// populates it; the next fit then starts from these (possibly edited)
     /// values. Reset on data or model change.
     initial_params: Option<Vec<f64>>,
+    /// Peak search settings of the multi-gaussian choice (silx `FitConfig`).
+    peak_search: PeakSearchConfig,
+    /// Constraint switches for the multi-gaussian estimate (silx `FitConfig`).
+    fit_flags: FitConstraintFlags,
 }
 
 impl FitWidget {
@@ -485,6 +558,8 @@ impl FitWidget {
             background: Background::None,
             constraints: Vec::new(),
             initial_params: None,
+            peak_search: PeakSearchConfig::default(),
+            fit_flags: FitConstraintFlags::default(),
         }
     }
 
@@ -506,8 +581,9 @@ impl FitWidget {
         self.fit_range
     }
 
-    /// The last successful fit's `(x, y_fit)` points — the ranged, finite xs
-    /// the fit ran on and the fitted model evaluated over them. `None` while
+    /// The last successful fit's `(x, y_fit)` points — the ranged, finite-x
+    /// samples with the fitted model over them, NaN where the data's y is not
+    /// finite (silx `gendata`). `None` while
     /// no fit has run, after a failed fit, or after new data. This is what
     /// silx overlays on the source plot as the `Fit <legend>` curve
     /// ([`PlotWidget::sync_fit_overlay`]; silx actions/fit.py:429-451).
@@ -517,6 +593,26 @@ impl FitWidget {
         self.fit_points
             .as_ref()
             .map(|(x, y)| (x.as_slice(), y.as_slice()))
+    }
+
+    /// The multi-gaussian peak search settings (silx `FitConfig`).
+    pub fn peak_search(&self) -> PeakSearchConfig {
+        self.peak_search
+    }
+
+    /// The multi-gaussian constraint switches (silx `FitConfig` constraints).
+    pub fn constraint_flags(&self) -> FitConstraintFlags {
+        self.fit_flags
+    }
+
+    /// Replace the multi-gaussian constraint switches.
+    pub fn set_constraint_flags(&mut self, flags: FitConstraintFlags) {
+        self.fit_flags = flags;
+    }
+
+    /// Replace the peak search settings.
+    pub fn set_peak_search(&mut self, config: PeakSearchConfig) {
+        self.peak_search = config;
     }
 
     /// The currently selected fit model choice.
@@ -673,10 +769,11 @@ impl FitWidget {
                 match fit_multi_gaussian_full(
                     &xs,
                     &ys,
-                    guess_fwhm(&ys),
-                    DEFAULT_FIT_SENSITIVITY,
+                    self.peak_search.search_fwhm(&ys),
+                    self.peak_search.search_sensitivity(),
                     DEFAULT_MAX_ITER,
                     DEFAULT_DELTACHI,
+                    &self.fit_flags,
                 ) {
                     Some(ir) => {
                         let fit = ir.fit.clone();
@@ -768,18 +865,19 @@ impl FitWidget {
 
         match result {
             Some(result) => {
-                let curve = CurveData::new(xs.clone(), result.y_fit.clone(), Color32::RED);
+                let (cx, cy) =
+                    fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
+                let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
                 if let Some(handle) = self.fit_handle {
                     self.plot.update_curve_data(handle, &curve);
                 } else {
-                    self.fit_handle = Some(self.plot.add_curve_with_legend(
-                        &xs,
-                        &result.y_fit,
-                        Color32::RED,
-                        "Fit",
-                    ));
+                    self.fit_handle =
+                        Some(
+                            self.plot
+                                .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
+                        );
                 }
-                self.fit_points = Some((xs, result.y_fit.clone()));
+                self.fit_points = Some((cx, cy));
                 self.fit_result = Some(result);
             }
             None => {
@@ -809,17 +907,19 @@ impl FitWidget {
         // plot's visible window by `set_fit_target`).
         let (xs, ys) = self.ranged_data();
         if let Some(result) = func.fit(&xs, &ys) {
-            let curve = CurveData::new(xs.clone(), result.y_fit.clone(), Color32::RED);
+            let (cx, cy) =
+                fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
+            let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
             if let Some(handle) = self.fit_handle {
                 self.plot.update_curve_data(handle, &curve);
             } else {
                 self.fit_handle =
                     Some(
                         self.plot
-                            .add_curve_with_legend(&xs, &result.y_fit, Color32::RED, "Fit"),
+                            .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
                     );
             }
-            self.fit_points = Some((xs, result.y_fit.clone()));
+            self.fit_points = Some((cx, cy));
             self.fit_result = Some(result);
         } else {
             // Fit failed
@@ -860,6 +960,36 @@ impl FitWidget {
                         self.perform_fit_choice();
                     }
                 });
+
+                if self.selected_choice == FitModelChoice::MultiGaussian {
+                    ui.collapsing("Peak search", |ui| {
+                        let c = &mut self.peak_search;
+                        ui.checkbox(&mut c.auto_fwhm, "Automatic FWHM");
+                        ui.add_enabled(
+                            !c.auto_fwhm,
+                            egui::DragValue::new(&mut c.fwhm_points)
+                                .range(3..=1000)
+                                .prefix("FWHM points "),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut c.sensitivity)
+                                .range(1.0..=100.0)
+                                .speed(0.1)
+                                .prefix("Sensitivity "),
+                        );
+                    });
+                    ui.collapsing("Constraints", |ui| {
+                        let c = &mut self.fit_flags;
+                        ui.checkbox(&mut c.no_constraints, "No constraints");
+                        ui.add_enabled_ui(!c.no_constraints, |ui| {
+                            ui.checkbox(&mut c.positive_height_area, "Force positive height/area");
+                            ui.checkbox(&mut c.positive_fwhm, "Force positive FWHM");
+                            ui.checkbox(&mut c.same_fwhm, "Force same FWHM");
+                            ui.checkbox(&mut c.quoted_position, "Force position within data range");
+                        });
+                        ui.checkbox(&mut c.force_peak_presence, "Force peak presence");
+                    });
+                }
 
                 // Background theory (silx `FitWidget` background combo). Applies
                 // to the iterative peak models; the analytical Linear /
@@ -1102,6 +1232,21 @@ mod tests {
         let (fx, fy) = fit_ready_data(&xs, &ys, None);
         assert_eq!(fx, vec![1.0, 4.0]);
         assert_eq!(fy, vec![10.0, 40.0]);
+    }
+
+    #[test]
+    fn fit_curve_breaks_at_samples_with_non_finite_y() {
+        let xs = [0.0, 1.0, 2.0, f64::NAN, 4.0, 5.0];
+        let ys = [0.0, f64::NAN, 20.0, 30.0, 40.0, 50.0];
+        let (fx, fy) = fit_ready_data(&xs, &ys, Some((0.0, 4.0)));
+        let fitted: Vec<f64> = fy.iter().map(|y| y + 0.5).collect();
+        let (cx, cy) = fit_curve_with_gaps(&xs, &ys, Some((0.0, 4.0)), &fitted);
+        assert_eq!(fx, vec![0.0, 2.0, 4.0]);
+        // x = 1 keeps its slot with a NaN gap; the NaN x is dropped.
+        assert_eq!(cx, vec![0.0, 1.0, 2.0, 4.0]);
+        assert_eq!(cy[0], 0.5);
+        assert!(cy[1].is_nan());
+        assert_eq!(&cy[2..], &[20.5, 40.5]);
     }
 
     #[test]
@@ -1419,5 +1564,33 @@ mod tests {
             .unwrap();
         assert_eq!(ir.fit.parameters.len(), ir.std_errors().len());
         assert_eq!(ir.fit.param_names.len(), ir.fit.parameters.len());
+    }
+
+    #[test]
+    fn peak_search_config_defaults_and_floors_follow_fittheories() {
+        // silx DEFAULT_CONFIG: AutoFwhm, FwhmPoints 8, Sensitivity 2.5.
+        let c = PeakSearchConfig::default();
+        assert!(c.auto_fwhm);
+        assert_eq!(c.fwhm_points, 8);
+        assert_eq!(c.sensitivity, 2.5);
+        let y: Vec<f64> = (0..100)
+            .map(|i| (-((i as f64 - 50.0) / 5.0).powi(2)).exp())
+            .collect();
+        // auto: guess_fwhm(y); manual: FwhmPoints.
+        assert_eq!(c.search_fwhm(&y), crate::core::peaks::guess_fwhm(&y));
+        let manual = PeakSearchConfig {
+            auto_fwhm: false,
+            fwhm_points: 12,
+            ..c
+        };
+        assert_eq!(manual.search_fwhm(&y), 12.0);
+        // `estimate_height_position_fwhm`: fwhm < 3 -> 3, sensitivity < 1 -> 1.
+        let low = PeakSearchConfig {
+            auto_fwhm: false,
+            fwhm_points: 1,
+            sensitivity: 0.2,
+        };
+        assert_eq!(low.search_fwhm(&y), 3.0);
+        assert_eq!(low.search_sensitivity(), 1.0);
     }
 }

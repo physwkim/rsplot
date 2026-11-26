@@ -39,7 +39,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use egui_wgpu::RenderState;
 
 use crate::core::backend::ItemHandle;
-use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName};
+use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::high_level::Plot2D;
 use crate::widget::icons;
@@ -200,6 +200,13 @@ impl LoadSchedule {
         }
     }
 
+    /// Back to `NotRequested` after a cache eviction, so it loads again.
+    fn mark_unloaded(&mut self, i: usize) {
+        if let Some(s) = self.state.get_mut(i) {
+            *s = LoadState::NotRequested;
+        }
+    }
+
     fn mark_failed(&mut self, i: usize) {
         if let Some(s) = self.state.get_mut(i) {
             *s = LoadState::Failed;
@@ -214,6 +221,61 @@ impl LoadSchedule {
             if self.needs_load(i) && !out.contains(&i) {
                 out.push(i);
             }
+        }
+        out
+    }
+}
+
+/// What `ImageStack.sigLoaded` / `sigCurrentUrlChanged` carry (silx
+/// ImageStack.py:155-159); the string is the slot's source (its URL), or its
+/// label in the in-memory mode. Read with [`ImageStack::drain_events`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StackEvent {
+    /// A source finished loading (also when the load failed).
+    Loaded(String),
+    /// The current slot changed.
+    CurrentUrlChanged(String),
+}
+
+/// LRU bookkeeping of the resident lazy frames (silx `_urlData = LRUCache`,
+/// `setDataCacheSize`): `order` lists slot indices least to most recently used.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FrameCache {
+    /// `None` keeps every frame (silx `maxsize=None`).
+    max: Option<usize>,
+    order: Vec<usize>,
+}
+
+impl FrameCache {
+    /// Mark slot `i` the most recently used.
+    fn touch(&mut self, i: usize) {
+        self.order.retain(|&k| k != i);
+        self.order.push(i);
+    }
+
+    /// Drop slot `i` from the bookkeeping and shift the later slots down
+    /// (silx `removeUrl`).
+    fn remove(&mut self, i: usize) {
+        self.order.retain(|&k| k != i);
+        for k in &mut self.order {
+            if *k > i {
+                *k -= 1;
+            }
+        }
+    }
+
+    /// Slots to drop so at most `max` stay, oldest first, never `keep` (the
+    /// displayed slot). They are removed from the bookkeeping.
+    fn evict(&mut self, keep: usize) -> Vec<usize> {
+        let Some(max) = self.max else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        while self.order.len() > max.max(1) {
+            let Some(pos) = self.order.iter().position(|&k| k != keep) else {
+                break;
+            };
+            out.push(self.order.remove(pos));
         }
         out
     }
@@ -514,17 +576,24 @@ pub struct ImageStack {
     load_tx: Sender<(usize, Option<Frame>)>,
     /// Receives load results, drained each frame in [`Self::ui`].
     load_rx: Receiver<(usize, Option<Frame>)>,
+    cache: FrameCache,
+    /// Slot last announced through [`StackEvent::CurrentUrlChanged`].
+    announced: Option<usize>,
+    events: Vec<StackEvent>,
+    /// Whether the table lets sources be removed (silx `setUrlsEditable`,
+    /// default off).
+    urls_editable: bool,
 }
 
-/// Clone `base` with its value range autoscaled to `data` (minmax, silx's
-/// default autoscale mode), honoring the base colormap's normalization — the
+/// Clone `base` with its value range autoscaled to `data` (the colormap's own
+/// autoscale mode, silx's default minmax), honoring the base colormap's normalization — the
 /// LUT / normalization / gamma / NaN color are preserved, only `vmin`/`vmax`
 /// change. silx frames carry `vmin`/`vmax = None`, so each frame's range tracks
 /// its own data rather than a fixed span. Split out so the per-frame range
 /// derivation is unit-testable without a GPU backend.
 fn frame_colormap(base: &Colormap, data: &[f32]) -> Colormap {
     let data_f64: Vec<f64> = data.iter().map(|&v| v as f64).collect();
-    let (vmin, vmax) = base.autoscale_range(AutoscaleMode::MinMax, &data_f64);
+    let (vmin, vmax) = base.range_for(&data_f64);
     let mut cm = base.clone();
     cm.vmin = vmin;
     cm.vmax = vmax;
@@ -557,6 +626,103 @@ impl ImageStack {
             schedule: LoadSchedule::default(),
             load_tx,
             load_rx,
+            cache: FrameCache::default(),
+            announced: None,
+            events: Vec::new(),
+            urls_editable: false,
+        }
+    }
+
+    /// Announce the current slot if it changed since the last announcement.
+    fn note_current(&mut self) {
+        let now = (!self.nav.is_empty()).then_some(self.nav.current);
+        if now != self.announced {
+            self.announced = now;
+            if let Some(i) = now {
+                self.events
+                    .push(StackEvent::CurrentUrlChanged(self.row_label(i)));
+            }
+        }
+    }
+
+    /// Take the pending [`StackEvent`]s, oldest first.
+    pub fn drain_events(&mut self) -> Vec<StackEvent> {
+        self.note_current();
+        std::mem::take(&mut self.events)
+    }
+
+    /// The current slot's source (silx `getCurrentUrl`); in the in-memory mode
+    /// its label. `None` when the stack is empty.
+    pub fn current_url(&self) -> Option<String> {
+        (!self.nav.is_empty()).then(|| self.row_label(self.nav.current))
+    }
+
+    /// The current slot's index (silx `getCurrentUrlIndex`), `None` when empty.
+    pub fn current_url_index(&self) -> Option<usize> {
+        (!self.nav.is_empty()).then_some(self.nav.current)
+    }
+
+    /// Show the slot whose source is `url` (silx `setCurrentUrl`); `Err` when
+    /// the source is unknown (silx `KeyError`). An empty `url` is ignored.
+    pub fn set_current_url(&mut self, url: &str) -> Result<(), String> {
+        if url.is_empty() {
+            return Ok(());
+        }
+        let index = (0..self.nav.len())
+            .find(|&i| self.row_label(i) == url)
+            .ok_or_else(|| format!("unknown url {url:?}"))?;
+        self.nav.set_current(index);
+        Ok(())
+    }
+
+    /// Clear the stack: frames, sources, load state and the displayed image
+    /// (silx `reset`).
+    pub fn reset(&mut self) {
+        self.set_frames(Vec::new());
+    }
+
+    /// Maximum number of loaded frames kept (silx `getDataCacheSize`); `None`
+    /// keeps all.
+    pub fn data_cache_size(&self) -> Option<usize> {
+        self.cache.max
+    }
+
+    /// Bound the loaded-frame cache (silx `setDataCacheSize`); `Err` when `n`
+    /// is below the prefetch radius, which would evict frames as they load.
+    /// Evicted lazy frames are reloaded when browsed to again.
+    pub fn set_data_cache_size(&mut self, n: Option<usize>) -> Result<(), String> {
+        if let Some(n) = n
+            && n < self.n_prefetch
+        {
+            return Err("data cache size should be higher than the prefetch radius".to_owned());
+        }
+        self.cache.max = n;
+        self.evict_frames();
+        Ok(())
+    }
+
+    /// Whether sources can be removed from the table (silx `setUrlsEditable`).
+    pub fn urls_editable(&self) -> bool {
+        self.urls_editable
+    }
+
+    /// Allow or forbid removing sources from the table; off by default.
+    pub fn set_urls_editable(&mut self, editable: bool) {
+        self.urls_editable = editable;
+    }
+
+    /// Drop the oldest loaded frames beyond the cache size so they load again
+    /// on demand.
+    fn evict_frames(&mut self) {
+        // Resident in-memory frames cannot be reloaded, so only lazy stacks evict.
+        if self.sources.is_empty() {
+            return;
+        }
+        for i in self.cache.evict(self.nav.current) {
+            if let Some(slot) = self.nav.frames.get_mut(i) {
+                *slot = None;
+            }
+            self.schedule.mark_unloaded(i);
         }
     }
 
@@ -568,8 +734,11 @@ impl ImageStack {
         self.nav.set_frames(frames);
         self.sources.clear();
         self.schedule.reset(0);
+        self.cache.order.clear();
+        self.announced = None;
         self.image_handle = None;
         self.plot.clear_images();
+        self.note_current();
     }
 
     /// Set the loader used to turn a source string into a [`Frame`] off the UI
@@ -593,8 +762,11 @@ impl ImageStack {
         self.nav.set_frames(vec![None; len]);
         self.sources = sources;
         self.schedule.reset(len);
+        self.cache.order.clear();
+        self.announced = None;
         self.image_handle = None;
         self.plot.clear_images();
+        self.note_current();
     }
 
     /// The source strings backing the lazy path, in slot order (empty in the
@@ -622,9 +794,11 @@ impl ImageStack {
         self.sources.remove(index);
         self.schedule.remove(index);
         self.nav.remove(index);
+        self.cache.remove(index);
         // The displayed image's slot may have shifted/changed; drop the handle so
         // the next render rebuilds from the (possibly new) current slot.
         self.image_handle = None;
+        self.note_current();
     }
 
     /// The label shown for slot `index` in the table. In lazy mode the row shows
@@ -642,6 +816,10 @@ impl ImageStack {
     /// `ImageStack.py` :294-304 — "in total 2*n DataUrls"). `0` disables
     /// prefetch. The new radius takes effect on the next render.
     pub fn set_n_prefetch(&mut self, n: usize) {
+        // silx lifts a cache bound lower than the new radius (setNPrefetch).
+        if self.cache.max.is_some_and(|m| m < n) {
+            self.cache.max = None;
+        }
         self.n_prefetch = n;
     }
 
@@ -781,6 +959,7 @@ impl ImageStack {
                     if let Some(slot) = self.nav.frames.get_mut(index) {
                         *slot = Some(frame);
                         self.schedule.mark_loaded(index);
+                        self.cache.touch(index);
                         if index == self.nav.current {
                             self.nav.dirty = true;
                         }
@@ -788,7 +967,12 @@ impl ImageStack {
                 }
                 None => self.schedule.mark_failed(index),
             }
+            if index < self.sources.len() {
+                self.events
+                    .push(StackEvent::Loaded(self.sources[index].clone()));
+            }
         }
+        self.evict_frames();
     }
 
     /// Spawn a background load for each candidate slot that still needs one
@@ -880,7 +1064,11 @@ impl ImageStack {
         // (possibly just-changed) current slot and its prefetch neighbours.
         let ctx = ui.ctx().clone();
         self.drain_loaded();
+        if matches!(self.nav.frames.get(self.nav.current), Some(Some(_))) {
+            self.cache.touch(self.nav.current);
+        }
         self.dispatch_loads(&ctx);
+        self.note_current();
 
         if self.nav.dirty {
             self.rebuild_image();
@@ -923,6 +1111,7 @@ impl ImageStack {
                         }
                         // silx UrlList row delete -> sigUrlRemoved (lazy mode only).
                         if lazy
+                            && self.urls_editable
                             && ui
                                 .small_button("✕")
                                 .on_hover_text("Remove this source")
@@ -1582,5 +1771,43 @@ mod tests {
         assert_eq!(n.current, 0);
         NavAction::Goto(1).apply(&mut n);
         assert_eq!(n.current, 1);
+    }
+
+    // ── cache, events ───────────────────────────────────────────────────────
+
+    #[test]
+    fn cache_evicts_the_oldest_but_never_the_displayed_slot() {
+        let mut c = FrameCache {
+            max: Some(2),
+            order: Vec::new(),
+        };
+        for i in [0, 1, 2, 3] {
+            c.touch(i);
+        }
+        assert_eq!(c.evict(0), vec![1, 2]);
+        assert_eq!(c.order, vec![0, 3]);
+        c.max = None;
+        c.touch(4);
+        assert!(c.evict(0).is_empty(), "no bound keeps everything");
+    }
+
+    #[test]
+    fn cache_remove_shifts_later_slots() {
+        let mut c = FrameCache {
+            max: None,
+            order: vec![3, 1, 2],
+        };
+        c.remove(1);
+        assert_eq!(c.order, vec![2, 1]);
+    }
+
+    #[test]
+    fn evicted_slots_load_again() {
+        let mut s = LoadSchedule::default();
+        s.reset(2);
+        s.mark_loaded(1);
+        assert!(!s.needs_load(1));
+        s.mark_unloaded(1);
+        assert!(s.needs_load(1));
     }
 }

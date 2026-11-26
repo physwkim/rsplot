@@ -219,6 +219,11 @@ impl ItemsSelectionDialog {
         self.enforce_single_selection();
     }
 
+    /// Show every available kind (silx `ItemsSelectionDialog.selectAllKinds`).
+    pub fn select_all_kinds(&mut self) {
+        self.shown_kinds = self.available_kinds();
+    }
+
     /// Whether `kind` is currently shown by the kind filter.
     pub fn is_kind_shown(&self, kind: PlotItemKind) -> bool {
         self.shown_kinds.contains(&kind)
@@ -532,5 +537,19 @@ mod tests {
         assert!(d.is_kind_shown(PlotItemKind::Curve));
         let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
         assert_eq!(labels, vec!["m", "c"]);
+    }
+
+    #[test]
+    fn select_all_kinds_shows_every_available_kind_again() {
+        let mut d = ItemsSelectionDialog::new(vec![
+            SelectableItem::new("c", PlotItemKind::Curve, false),
+            SelectableItem::new("i", PlotItemKind::Image, false),
+        ]);
+        d.set_kind_shown(PlotItemKind::Curve, false);
+        d.set_kind_shown(PlotItemKind::Image, false);
+        d.select_all_kinds();
+        assert!(d.is_kind_shown(PlotItemKind::Curve));
+        assert!(d.is_kind_shown(PlotItemKind::Image));
+        assert!(!d.is_kind_shown(PlotItemKind::Scatter));
     }
 }

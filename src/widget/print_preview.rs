@@ -36,6 +36,39 @@ pub enum CommentPosition {
     Right,
 }
 
+/// Paper sizes offered by the page setup (silx `Setup` → `QPrintDialog`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PagePreset {
+    A3,
+    A4,
+    Letter,
+    Legal,
+}
+
+impl PagePreset {
+    pub const ALL: [PagePreset; 4] = [Self::A3, Self::A4, Self::Letter, Self::Legal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::A3 => "A3",
+            Self::A4 => "A4",
+            Self::Letter => "Letter",
+            Self::Legal => "Legal",
+        }
+    }
+
+    /// Page size in pixels at 96 dpi, portrait or landscape.
+    pub fn size_px(self, landscape: bool) -> (u32, u32) {
+        let (w, h) = match self {
+            Self::A3 => (1123, 1587),
+            Self::A4 => (794, 1123),
+            Self::Letter => (816, 1056),
+            Self::Legal => (816, 1344),
+        };
+        if landscape { (h, w) } else { (w, h) }
+    }
+}
+
 /// Minimum on-page item size (page units) a resize may shrink an item to.
 const MIN_ITEM_SIZE: f32 = 16.0;
 /// Side length of the bottom-right resize handle, in page units (silx 40px).
@@ -232,6 +265,12 @@ impl PrintPreview {
         self
     }
 
+    /// Change the page (silx `_updatePrinter` after a printer setup); placed
+    /// items keep their rectangles.
+    pub fn set_page_size(&mut self, width: u32, height: u32) {
+        self.page_size = vec2(width.max(1) as f32, height.max(1) as f32);
+    }
+
     /// Whether the window is currently open.
     pub fn is_open(&self) -> bool {
         self.open
@@ -395,6 +434,30 @@ impl PrintPreview {
             }
             if ui.button("Zoom -").clicked() {
                 self.zoom_out();
+            }
+            ui.separator();
+            // Page setup (silx "Setup" button).
+            let (pw, ph) = self.page_size();
+            let mut landscape = pw > ph;
+            let current = PagePreset::ALL
+                .into_iter()
+                .find(|p| p.size_px(landscape) == (pw, ph));
+            let mut chosen = None;
+            egui::ComboBox::from_id_salt("print_preview_page")
+                .selected_text(current.map_or("Custom", PagePreset::label))
+                .show_ui(ui, |ui| {
+                    for p in PagePreset::ALL {
+                        if ui.selectable_label(current == Some(p), p.label()).clicked() {
+                            chosen = Some(p);
+                        }
+                    }
+                });
+            let flipped = ui.checkbox(&mut landscape, "Landscape").changed();
+            if let Some(p) = chosen.or(if flipped { current } else { None }) {
+                let (w, h) = p.size_px(landscape);
+                self.set_page_size(w, h);
+            } else if flipped {
+                self.set_page_size(ph, pw);
             }
             ui.separator();
             // Per-item keep-aspect toggle (silx PrintGeometryDialog keepAspectRatio).
@@ -747,5 +810,25 @@ mod tests {
             pv.show(ui.ctx());
         });
         assert!(!pv.is_open());
+    }
+
+    #[test]
+    fn page_setup_presets_at_96_dpi_and_orientation() {
+        assert_eq!(PagePreset::A4.size_px(false), (794, 1123));
+        assert_eq!(PagePreset::A4.size_px(true), (1123, 794));
+        assert_eq!(PagePreset::Letter.size_px(false), (816, 1056));
+        assert_eq!(PagePreset::A3.size_px(false), (1123, 1587));
+        assert_eq!(PagePreset::Legal.size_px(false), (816, 1344));
+    }
+
+    #[test]
+    fn set_page_size_keeps_items_and_replaces_the_page() {
+        let mut pv = PrintPreview::new();
+        pv.add_image(vec![255; 16], 2, 2, "t", "c", CommentPosition::Center);
+        pv.set_page_size(1123, 794);
+        assert_eq!(pv.page_size(), (1123, 794));
+        assert_eq!(pv.item_count(), 1);
+        pv.set_page_size(0, 0);
+        assert_eq!(pv.page_size(), (1, 1));
     }
 }

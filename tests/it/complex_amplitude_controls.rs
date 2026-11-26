@@ -2,7 +2,7 @@
 //! `ComplexImageView._AmplitudeRangeDialog`, ComplexImageView.py:50-155),
 //! verified through the egui_kittest + wgpu harness.
 //!
-//! The composite math (`amplitude_phase_log_rgba`) and the
+//! The composite math (`complex_to_rgba_log`) and the
 //! `set/get_amplitude_range_info` accessors are unit-tested in
 //! `complex_image_view.rs`; this exercises the live UI: the rendered
 //! autoscale checkbox and the delta drag-value, when actuated, route through

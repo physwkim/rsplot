@@ -17,6 +17,8 @@
 //! `None`). A pure significant-digits helper [`format_significant`] is also
 //! provided for callers that prefer significant-figure rounding.
 
+use std::sync::Arc;
+
 use crate::core::stats::{ComCoord, StatScope, Stats};
 
 /// One tracked input row for the table.
@@ -70,8 +72,34 @@ pub enum StatsInput<'a> {
 }
 
 impl StatsInput<'_> {
-    /// Compute the stats for this input under the given scope.
-    fn compute(&self, scope: StatScope) -> Stats {
+    /// The `Kind` column text (silx `_getKind` item class names, lower case).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            StatsInput::Curve { .. } => "curve",
+            StatsInput::Histogram { .. } => "histogram",
+            StatsInput::Scatter { .. } => "scatter",
+            StatsInput::Image { .. } => "image",
+        }
+    }
+
+    /// Compute the stats for this input under the given scope. An x-range ROI
+    /// applies only under [`StatScope::All`] (silx tests `onlimits` before
+    /// `roi`) and only to curve, histogram and scatter inputs; an image ROI is
+    /// 2D and not expressible as an x-range.
+    fn compute(&self, scope: StatScope, roi: Option<(f64, f64)>) -> Stats {
+        let roi = roi.filter(|_| scope == StatScope::All);
+        match (self, roi) {
+            (StatsInput::Curve { xs, ys }, Some((from, to))) => {
+                return Stats::for_curve_roi(xs, ys, from, to);
+            }
+            (StatsInput::Histogram { xs, counts }, Some((from, to))) => {
+                return Stats::for_curve_roi(xs, counts, from, to);
+            }
+            (StatsInput::Scatter { xs, ys, values }, Some((from, to))) => {
+                return Stats::for_scatter_roi(xs, ys, values, from, to);
+            }
+            _ => {}
+        }
         match self {
             StatsInput::Curve { xs, ys } => Stats::for_curve(xs, ys, scope),
             // silx _HistogramContext reduces exactly like the curve context:
@@ -108,6 +136,51 @@ pub enum UpdateMode {
     Manual,
 }
 
+type CustomCompute = dyn Fn(&StatsInput<'_>, StatScope) -> Option<f64> + Send + Sync;
+
+/// A user-defined statistic column (silx `Stat` / `StatBase` passed to
+/// `StatsHandler`): `compute` gets the item's data and the scope and returns
+/// the value, `None` rendering as `--`.
+#[derive(Clone)]
+pub struct CustomStat {
+    name: String,
+    description: Option<String>,
+    compute: Arc<CustomCompute>,
+}
+
+impl CustomStat {
+    /// A statistic named `name` (the column header) computed by `compute`.
+    pub fn new(
+        name: impl Into<String>,
+        compute: impl Fn(&StatsInput<'_>, StatScope) -> Option<f64> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: None,
+            compute: Arc::new(compute),
+        }
+    }
+
+    /// Header tooltip (silx `Stat.description`).
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// The column header text.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl std::fmt::Debug for CustomStat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomStat")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A scrollable statistics table over a set of named items.
 ///
 /// The widget holds only display configuration (update mode, on-limits
@@ -120,10 +193,25 @@ pub struct StatsWidget {
     /// When true, restrict stats to the visible data range
     /// ([`StatScope::OnLimits`]); silx `setStatsOnVisibleData`.
     on_visible_data: bool,
+    /// x-range ROI `(from, to)` for curve, histogram and scatter items (silx
+    /// `roi` of the stats contexts); ignored while `on_visible_data` is set.
+    x_range_roi: Option<(f64, f64)>,
     /// Pending recompute flag for manual mode.
     needs_update: bool,
     /// Last computed rows: `(label, stats)`.
     rows: Vec<(String, Stats)>,
+    /// `Kind` column text per row, parallel to `rows`.
+    kinds: Vec<&'static str>,
+    /// Custom stat values per row (one entry per custom stat), parallel to `rows`.
+    custom_values: Vec<Vec<Option<f64>>>,
+    custom_stats: Vec<CustomStat>,
+    /// Only the active item is listed (silx `setDisplayOnlyActiveItem`).
+    display_only_active: bool,
+    active: Option<String>,
+    /// The row (by legend) the user clicked or [`Self::set_selected`] set.
+    selected: Option<String>,
+    /// A click not yet read through [`Self::take_selection_change`].
+    selection_changed: bool,
 }
 
 impl StatsWidget {
@@ -133,9 +221,90 @@ impl StatsWidget {
         Self {
             update_mode: UpdateMode::Auto,
             on_visible_data: false,
+            x_range_roi: None,
             needs_update: true,
             rows: Vec::new(),
+            kinds: Vec::new(),
+            custom_values: Vec::new(),
+            custom_stats: Vec::new(),
+            display_only_active: false,
+            active: None,
+            selected: None,
+            selection_changed: false,
         }
+    }
+
+    /// Append a custom statistic column (silx `StatsHandler` with extra
+    /// `Stat`s); it is computed on the next [`Self::recompute`].
+    pub fn add_custom_stat(&mut self, stat: CustomStat) {
+        self.custom_stats.push(stat);
+        self.needs_update = true;
+    }
+
+    /// List only the active item (silx `setDisplayOnlyActiveItem`).
+    pub fn set_display_only_active_item(&mut self, only_active: bool) {
+        self.display_only_active = only_active;
+        self.needs_update = true;
+    }
+
+    /// Whether only the active item is listed.
+    pub fn display_only_active_item(&self) -> bool {
+        self.display_only_active
+    }
+
+    /// Tell the table which item (by legend) is the plot's active one.
+    pub fn set_active_item(&mut self, legend: Option<&str>) {
+        let legend = legend.map(str::to_owned);
+        if self.active != legend {
+            self.active = legend;
+            self.needs_update = true;
+        }
+    }
+
+    /// The legend of the selected row.
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    /// Select a row by legend, e.g. when the plot's active item changed
+    /// (silx `_currentChanged`); does not count as a user change.
+    pub fn set_selected(&mut self, legend: Option<&str>) {
+        self.selected = legend.map(str::to_owned);
+    }
+
+    /// The legend the user clicked since the last call, for the plot to make
+    /// active (silx `_currentItemChanged` -> `setActiveCurve` / `setActiveImage`).
+    pub fn take_selection_change(&mut self) -> Option<String> {
+        std::mem::take(&mut self.selection_changed)
+            .then(|| self.selected.clone())
+            .flatten()
+    }
+
+    /// Click a row (silx `currentItemChanged`).
+    pub fn select_row(&mut self, legend: &str) {
+        if self.selected.as_deref() != Some(legend) {
+            self.selected = Some(legend.to_owned());
+            self.selection_changed = true;
+        }
+    }
+
+    /// The column headers: `Legend`, `Kind`, the default stats, then custom stats.
+    pub fn columns(&self) -> Vec<String> {
+        ["Legend", "Kind"]
+            .into_iter()
+            .chain(STAT_COLUMNS)
+            .map(str::to_owned)
+            .chain(self.custom_stats.iter().map(|s| s.name.clone()))
+            .collect()
+    }
+
+    /// The cell texts of row `i` in [`Self::columns`] order.
+    pub fn row_texts(&self, i: usize) -> Vec<String> {
+        let (label, stats) = &self.rows[i];
+        let mut cells = vec![label.clone(), self.kinds[i].to_owned()];
+        cells.extend(row_cells(stats));
+        cells.extend(self.custom_values[i].iter().map(|v| format_stat(*v)));
+        cells
     }
 
     /// Current update mode.
@@ -158,6 +327,18 @@ impl StatsWidget {
     pub fn set_on_visible_data(&mut self, value: bool) {
         self.on_visible_data = value;
         self.needs_update = true;
+    }
+
+    /// Restrict curve, histogram and scatter statistics to `from <= x <= to`
+    /// (silx stats `roi`); `None` clears it.
+    pub fn set_x_range_roi(&mut self, roi: Option<(f64, f64)>) {
+        self.x_range_roi = roi;
+        self.needs_update = true;
+    }
+
+    /// The x-range ROI, if set.
+    pub fn x_range_roi(&self) -> Option<(f64, f64)> {
+        self.x_range_roi
     }
 
     /// Request a recompute on the next [`Self::recompute`] / [`Self::ui`] call,
@@ -190,9 +371,25 @@ impl StatsWidget {
             (true, Some((x_range, y_range))) => StatScope::OnLimits { x_range, y_range },
             _ => StatScope::All,
         };
-        self.rows = inputs
+        let listed: Vec<&(&str, StatsInput<'_>)> = inputs
             .iter()
-            .map(|(label, input)| ((*label).to_owned(), input.compute(scope)))
+            .filter(|(label, _)| {
+                !self.display_only_active || self.active.as_deref() == Some(*label)
+            })
+            .collect();
+        self.rows = listed
+            .iter()
+            .map(|(label, input)| ((*label).to_owned(), input.compute(scope, self.x_range_roi)))
+            .collect();
+        self.kinds = listed.iter().map(|(_, input)| input.kind()).collect();
+        self.custom_values = listed
+            .iter()
+            .map(|(_, input)| {
+                self.custom_stats
+                    .iter()
+                    .map(|s| (s.compute)(input, scope))
+                    .collect()
+            })
             .collect();
         self.needs_update = false;
     }
@@ -220,6 +417,7 @@ impl StatsWidget {
             if ui.checkbox(&mut on_visible, "Visible data only").changed() {
                 self.set_on_visible_data(on_visible);
             }
+            ui.checkbox(&mut self.display_only_active, "Active item only");
             if self.update_mode == UpdateMode::Manual && ui.button("Update").clicked() {
                 self.request_update();
             }
@@ -230,20 +428,39 @@ impl StatsWidget {
         egui::ScrollArea::both()
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                let columns = self.columns();
                 egui::Grid::new("stats_widget_grid")
                     .striped(true)
-                    .num_columns(STAT_COLUMNS.len() + 1)
+                    .num_columns(columns.len())
                     .show(ui, |ui| {
-                        ui.strong("item");
-                        for col in STAT_COLUMNS {
-                            ui.strong(col);
+                        for (n, title) in columns.iter().enumerate() {
+                            let response = ui.strong(title);
+                            if let Some(d) = n
+                                .checked_sub(2 + STAT_COLUMNS.len())
+                                .and_then(|k| self.custom_stats.get(k))
+                                .and_then(|s| s.description.as_deref())
+                            {
+                                response.on_hover_text(d);
+                            }
                         }
                         ui.end_row();
 
-                        for (label, stats) in &self.rows {
-                            ui.label(label);
-                            for cell in row_cells(stats) {
-                                ui.label(cell);
+                        for i in 0..self.rows.len() {
+                            let cells = self.row_texts(i);
+                            let legend = self.rows[i].0.clone();
+                            let selected = self.selected.as_deref() == Some(legend.as_str());
+                            let mut clicked = false;
+                            for (n, cell) in cells.iter().enumerate() {
+                                if n == 0 {
+                                    clicked |= ui.selectable_label(selected, cell).clicked();
+                                } else {
+                                    clicked |= ui
+                                        .add(egui::Label::new(cell).sense(egui::Sense::click()))
+                                        .clicked();
+                                }
+                            }
+                            if clicked {
+                                self.select_row(&legend);
                             }
                             ui.end_row();
                         }
@@ -304,7 +521,7 @@ pub fn format_coord(coord: ComCoord) -> String {
 /// exponential switching (decimal exponent `<= -4` or `> 16`). This is what
 /// `str(tuple)` prints for each coordinate component (statshandler.py:84);
 /// `nan`, `inf`, `-inf` use CPython's spellings.
-fn python_repr_float(v: f64) -> String {
+pub(crate) fn python_repr_float(v: f64) -> String {
     if v.is_nan() {
         return "nan".to_owned();
     }
@@ -677,6 +894,32 @@ mod tests {
     }
 
     #[test]
+    fn x_range_roi_reaches_curve_and_scatter_stats() {
+        let mut w = StatsWidget::new();
+        w.set_x_range_roi(Some((1.0, 2.0)));
+        let xs = [0.0, 1.0, 2.0, 3.0, f64::NAN];
+        let ys = [9.0, 1.0, 2.0, 9.0, 9.0];
+        let inputs: Vec<(&str, StatsInput<'_>)> = vec![
+            ("c", StatsInput::Curve { xs: &xs, ys: &ys }),
+            (
+                "s",
+                StatsInput::Scatter {
+                    xs: &xs,
+                    ys: &ys,
+                    values: &ys,
+                },
+            ),
+        ];
+        w.recompute(&inputs, None);
+        // Curve mask drops the NaN x; scatter mask `(x<from)|(x>to)` keeps it.
+        assert_eq!(w.rows()[0].1.included_count, 2);
+        assert_eq!(w.rows()[1].1.included_count, 3);
+        w.set_x_range_roi(None);
+        w.recompute(&inputs, None);
+        assert_eq!(w.rows()[1].1.included_count, 5);
+    }
+
+    #[test]
     fn recompute_manual_waits_for_request() {
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Manual);
@@ -737,5 +980,84 @@ mod tests {
         // argmax at col=1,row=1 -> coords (1,1).
         assert_eq!(s.coord_max.x, Some(1.0));
         assert_eq!(s.coord_max.y, Some(1.0));
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    fn items<'a>() -> Vec<(&'a str, StatsInput<'a>)> {
+        vec![
+            (
+                "c",
+                StatsInput::Curve {
+                    xs: &[0.0, 1.0],
+                    ys: &[1.0, 3.0],
+                },
+            ),
+            (
+                "i",
+                StatsInput::Image {
+                    data: &[1.0, 2.0, 3.0, 4.0],
+                    width: 2,
+                    height: 2,
+                    origin: (0.0, 0.0),
+                    scale: (1.0, 1.0),
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn legend_and_kind_columns_lead_the_table() {
+        let mut w = StatsWidget::new();
+        w.recompute(&items(), None);
+        let cols = w.columns();
+        assert_eq!(&cols[..3], ["Legend", "Kind", "min"]);
+        assert_eq!(&w.row_texts(0)[..3], ["c", "curve", "1.000"]);
+        assert_eq!(&w.row_texts(1)[..2], ["i", "image"]);
+    }
+
+    #[test]
+    fn active_item_only_lists_just_the_active_row() {
+        let mut w = StatsWidget::new();
+        w.set_display_only_active_item(true);
+        w.set_active_item(Some("i"));
+        w.recompute(&items(), None);
+        assert_eq!(w.rows().len(), 1);
+        assert_eq!(w.rows()[0].0, "i");
+        w.set_active_item(None);
+        w.recompute(&items(), None);
+        assert!(w.rows().is_empty());
+        w.set_display_only_active_item(false);
+        w.recompute(&items(), None);
+        assert_eq!(w.rows().len(), 2);
+    }
+
+    #[test]
+    fn clicking_a_row_selects_it_once_for_the_plot() {
+        let mut w = StatsWidget::new();
+        w.select_row("c");
+        assert_eq!(w.selected(), Some("c"));
+        assert_eq!(w.take_selection_change(), Some("c".to_owned()));
+        assert_eq!(w.take_selection_change(), None);
+        w.set_selected(Some("i"));
+        assert_eq!(w.take_selection_change(), None, "plot-driven, not a click");
+        w.select_row("i");
+        assert_eq!(w.take_selection_change(), None, "already selected");
+    }
+
+    #[test]
+    fn custom_stat_adds_a_column_with_dashes_for_none() {
+        let mut w = StatsWidget::new();
+        w.add_custom_stat(CustomStat::new("twice max", |input, scope| match input {
+            StatsInput::Curve { xs, ys } => Stats::for_curve(xs, ys, scope).max.map(|m| 2.0 * m),
+            _ => None,
+        }));
+        w.recompute(&items(), None);
+        assert_eq!(w.columns().last().unwrap(), "twice max");
+        assert_eq!(w.row_texts(0).last().unwrap(), "6.000");
+        assert_eq!(w.row_texts(1).last().unwrap(), "--");
     }
 }

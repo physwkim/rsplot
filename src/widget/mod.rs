@@ -7,10 +7,12 @@
 
 pub mod actions;
 pub mod alpha_slider;
+pub mod background_widget;
 pub mod chrome;
 pub mod colorbar;
 pub mod colormap_dialog;
 pub mod complex_image_view;
+pub mod curve_legends_widget;
 pub mod curves_roi_widget;
 pub mod detached;
 pub mod fit_widget;
@@ -21,6 +23,7 @@ pub(crate) mod icons;
 pub mod image_stack;
 pub mod interaction;
 pub mod items_selection_dialog;
+pub mod legend_selector;
 pub mod limits_widget;
 pub mod mask_tools;
 pub(crate) mod plot_font;
@@ -46,4 +49,5 @@ pub mod stack_profile_window;
 pub mod stats_widget;
 pub mod sync;
 pub mod tool_buttons;
+pub mod toolbars;
 pub mod volume_raycaster;
