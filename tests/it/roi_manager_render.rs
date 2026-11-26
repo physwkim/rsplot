@@ -167,8 +167,10 @@ fn a_single_shot_creation_action_stops_after_the_roi_is_drawn() {
         .renderer(renderer)
         .build_ui(move |ui| {
             let mut plot = app_ui.borrow_mut();
-            plot.show_roi_manager(ui);
+            // The table grows with the live ROI, so it sits below the plot: above
+            // it would shift the plot under the pointer mid-draw.
             plot.show(ui);
+            plot.show_roi_manager(ui);
         });
     harness.step();
     harness.step();

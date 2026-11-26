@@ -1447,6 +1447,8 @@ pub struct ManagedRoi {
     /// kind. Invariant: `interaction_mode` is always in
     /// [`Self::available_interaction_modes`].
     available_modes: Option<Vec<RoiInteractionMode>>,
+    /// The ROI is still being drawn (silx `creationStarted` .. `creationFinalized`).
+    being_created: bool,
     /// Stacking order among overlay items (see [`DrawSeq`]).
     pub(crate) seq: DrawSeq,
 }
@@ -1474,8 +1476,20 @@ impl ManagedRoi {
             focus_proxy: None,
             interaction_mode,
             available_modes: None,
+            being_created: false,
             seq: DrawSeq::default(),
         }
+    }
+
+    /// Whether the user is still drawing this ROI (silx `isBeingCreated`).
+    #[must_use]
+    pub fn is_being_created(&self) -> bool {
+        self.being_created
+    }
+
+    /// silx `creationStarted` (`true`) / `creationFinalized` (`false`).
+    pub(crate) fn set_being_created(&mut self, being_created: bool) {
+        self.being_created = being_created;
     }
 
     /// The ROI selected in place of this one (silx `getFocusProxy`), or

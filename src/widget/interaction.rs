@@ -445,6 +445,12 @@ pub enum DrawEvent {
     InProgress {
         mode: DrawMode,
         points: Vec<(f64, f64)>,
+        /// The points a ROI is built from (silx `xdata` / `ydata` of the
+        /// `drawingProgress` event, fed to `setFirstShapePoints`): the two
+        /// anchors of a two-point shape (an ellipse's are its centre and the
+        /// corner of its semi-axes box), the single captured point of a line,
+        /// every polygon vertex including the one tracking the cursor.
+        shape: Vec<(f64, f64)>,
     },
     /// The draw completed (silx `"drawingFinished"`), carrying the resolved
     /// [`DrawParams`].
@@ -731,9 +737,17 @@ impl DrawState {
     }
 
     fn two_point_progress(&self, start: DrawInput, cur: DrawInput) -> DrawEvent {
+        let shape = match self.mode {
+            DrawMode::Ellipse => {
+                let (a, b) = ellipse_semi_axes(start.data, cur.data);
+                vec![start.data, (start.data.0 + a, start.data.1 + b)]
+            }
+            _ => vec![start.data, cur.data],
+        };
         DrawEvent::InProgress {
             mode: self.mode,
             points: self.two_point_preview(start.data, cur.data),
+            shape,
         }
     }
 
@@ -791,6 +805,7 @@ impl DrawState {
             // The pure machine has no plot bounds; the preview point is just the
             // captured coordinate. The widget extends it across the data area.
             points: vec![input.data],
+            shape: vec![input.data],
         }
     }
 
@@ -813,6 +828,7 @@ impl DrawState {
         };
         DrawEvent::InProgress {
             mode: DrawMode::Polygon,
+            shape: points.clone(),
             points,
         }
     }
@@ -873,6 +889,7 @@ impl DrawState {
         };
         DrawEvent::InProgress {
             mode: DrawMode::FreeHand,
+            shape: points.clone(),
             points,
         }
     }
@@ -1335,8 +1352,14 @@ pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
         // Any other (kind, params) pair cannot be produced by roi_draw_mode.
         _ => return None,
     };
+    roi_from_first_shape(kind, &points)
+}
+
+/// A new ROI of `kind` placed by `points` (silx `roiClass()` followed by
+/// `setFirstShapePoints(points)`); `None` when `points` does not suit the kind.
+pub fn roi_from_first_shape(kind: RoiDrawKind, points: &[(f64, f64)]) -> Option<Roi> {
     let mut roi = roi_template(kind);
-    set_first_shape_points(&mut roi, &points).then_some(roi)
+    set_first_shape_points(&mut roi, points).then_some(roi)
 }
 
 /// An empty ROI of `kind`, the target of [`set_first_shape_points`].

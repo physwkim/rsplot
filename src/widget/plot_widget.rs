@@ -99,6 +99,8 @@ struct Interaction {
     /// Index in `plot.rois` of an ROI just created this frame by a finished
     /// on-plot draw (silx `RegionOfInterestManager` shape-finished), or `None`.
     roi_created: Option<usize>,
+    /// See [`PlotResponse::roi_creation_started`].
+    roi_creation_started: Option<usize>,
     /// The ROI-creation session ended this frame (silx `quit()`); see
     /// [`RoiLimits`].
     roi_session_finished: bool,
@@ -332,6 +334,12 @@ pub struct PlotResponse {
     /// on-plot draw in [`PlotInteractionMode::RoiCreate`] (silx
     /// `RegionOfInterestManager` shape-finished), or `None`.
     pub roi_created: Option<usize>,
+    /// Index into `Plot::rois` of the ROI whose creation started this frame (silx
+    /// `sigRoiAdded` + `sigInteractiveRoiCreated`): the draw's first
+    /// `drawingProgress`, or its `drawingFinished` for a single-click kind. The
+    /// ROI is live from here on, following the draw until `roi_created`
+    /// finalizes it.
+    pub roi_creation_started: Option<usize>,
     /// The [`PlotInteractionMode::RoiCreate`] session reached its end this frame
     /// per [`RoiLimits`] (silx `quit()`): the maximum was reached in an `Auto`
     /// mode, or Enter was pressed in an `Enter` mode. The host leaves the mode.
@@ -594,6 +602,7 @@ impl<'a> PlotView<'a> {
             roi_editing_started,
             roi_editing_finished,
             roi_created,
+            roi_creation_started,
             roi_session_finished,
             roi_redo_removals,
             roi_removed,
@@ -929,6 +938,7 @@ impl<'a> PlotView<'a> {
             roi_editing_started,
             roi_editing_finished,
             roi_created,
+            roi_creation_started,
             roi_session_finished,
             roi_redo_removals,
             roi_removed,
@@ -1185,7 +1195,7 @@ pub(crate) fn paint_draw_preview(
                 style.color,
             );
         }
-    } else if let Some(interaction::DrawEvent::InProgress { mode, points }) = event {
+    } else if let Some(interaction::DrawEvent::InProgress { mode, points, .. }) = event {
         draw_overlay(painter, transform, *mode, points, style);
     }
 }
@@ -1857,6 +1867,7 @@ fn apply_interaction(
     // for the next shape (silx's continuous default); the in-progress preview is
     // surfaced for the caller to paint via `draw_overlay`.
     let mut roi_created = None;
+    let mut roi_creation_started = None;
     let mut roi_session_finished = false;
     let mut roi_redo_removals = Vec::new();
     let mut roi_preview = None;
@@ -1908,25 +1919,59 @@ fn apply_interaction(
             feed_draw_state(&mut draw, response, view)
         };
 
-        if let Some(interaction::DrawEvent::Finished { params, .. }) = &event {
-            if let Some(roi) = interaction::roi_from_draw(kind, params) {
-                plot.add_roi(ManagedRoi::new(roi));
-                let created = plot.rois.len() - 1;
-                // Beyond the maximum, silx `__added` removes `rois[-2]` until it
-                // fits: the ROIs just before the new one, newest first. The host
-                // removes them so it can emit `RoiAboutToBeRemoved`.
-                if let Some(m) = roi_limits.max_rois {
-                    roi_redo_removals = (m.get() - 1..created).rev().collect();
-                }
-                roi_created = Some(created);
-                roi_session_finished =
-                    roi_limits.auto_ends(plot.rois.len() - roi_redo_removals.len());
+        // silx `RegionOfInterestManager._handleInteraction`: the ROI is created
+        // by the draw's first event, follows every later one through
+        // `setFirstShapePoints`, and is finalized by `drawingFinished`.
+        let built = match &event {
+            Some(interaction::DrawEvent::InProgress { shape, .. }) => {
+                interaction::roi_from_first_shape(kind, shape)
             }
+            Some(interaction::DrawEvent::Finished { params, .. }) => {
+                interaction::roi_from_draw(kind, params)
+            }
+            None => None,
+        };
+        let finished = matches!(event, Some(interaction::DrawEvent::Finished { .. }));
+        if let Some(roi) = built {
+            let index = match plot.drawn_roi() {
+                Some(index) => {
+                    plot.rois[index].roi = roi;
+                    roi_changed = roi_changed.or(Some(index));
+                    index
+                }
+                None => {
+                    let mut managed = ManagedRoi::new(roi);
+                    managed.set_being_created(true);
+                    let index = plot.add_roi(managed);
+                    roi_creation_started = Some(index);
+                    // Beyond the maximum, silx `__added` removes `rois[-2]` until
+                    // it fits: the ROIs just before the new one, newest first.
+                    // The host removes them so it can emit `RoiAboutToBeRemoved`.
+                    if let Some(m) = roi_limits.max_rois {
+                        roi_redo_removals = (m.get() - 1..index).rev().collect();
+                    }
+                    index
+                }
+            };
+            if finished {
+                plot.rois[index].set_being_created(false);
+                roi_created = Some(index);
+                // The redo removals named on the first event leave at most `max`.
+                let kept = roi_limits
+                    .max_rois
+                    .map_or(plot.rois.len(), |m| plot.rois.len().min(m.get()));
+                roi_session_finished = roi_limits.auto_ends(kept);
+            }
+        }
+        if finished {
             // Re-arm a fresh DrawState for the next shape (continuous creation).
             draw = interaction::DrawState::new(interaction::roi_draw_mode(kind));
         } else if let Some(points) = draw.preview() {
             roi_preview = Some((draw.mode(), points));
-        } else if let Some(interaction::DrawEvent::InProgress { mode: m, points }) = &event {
+        } else if let Some(interaction::DrawEvent::InProgress {
+            mode: m, points, ..
+        }) = &event
+        {
             roi_preview = Some((*m, points.clone()));
         }
 
@@ -2138,6 +2183,7 @@ fn apply_interaction(
         roi_editing_started,
         roi_editing_finished,
         roi_created,
+        roi_creation_started,
         roi_session_finished,
         roi_redo_removals,
         roi_removed,
@@ -3757,8 +3803,10 @@ mod tests {
         let a = area.center() + egui::vec2(-20.0, dy);
         let b = area.center() + egui::vec2(20.0, dy);
         let _ = run_limited_frame(ctx, plot, limits, press_at(screen, a));
-        let _ = run_limited_frame(ctx, plot, limits, move_to(screen, b));
-        let resp = run_limited_frame(ctx, plot, limits, release_at(screen, b)).0;
+        // The ROI is created, and the redo removals named, on the first draw event.
+        let started = run_limited_frame(ctx, plot, limits, move_to(screen, b)).0;
+        let mut resp = run_limited_frame(ctx, plot, limits, release_at(screen, b)).0;
+        resp.roi_redo_removals = started.roi_redo_removals;
         // The host removes what the response names (high_level.rs does so
         // through `remove_roi`, which emits `RoiAboutToBeRemoved`).
         for &i in &resp.roi_redo_removals {
@@ -3815,10 +3863,10 @@ mod tests {
         let a = area.center() + egui::vec2(-20.0, 30.0);
         let b = area.center() + egui::vec2(20.0, 30.0);
         let _ = run_limited_frame(&ctx, &mut plot, limits, press_at(screen, a));
-        let _ = run_limited_frame(&ctx, &mut plot, limits, move_to(screen, b));
+        let (started, _) = run_limited_frame(&ctx, &mut plot, limits, move_to(screen, b));
         let (resp, _) = run_limited_frame(&ctx, &mut plot, limits, release_at(screen, b));
         assert_eq!(plot.rois.len(), 2, "removal belongs to the host");
-        assert_eq!(resp.roi_redo_removals, vec![0]);
+        assert_eq!(started.roi_redo_removals, vec![0]);
         assert!(!resp.roi_session_finished, "Enter mode waits for the key");
     }
 
@@ -3901,8 +3949,8 @@ mod tests {
 
     #[test]
     fn roi_create_preview_surfaced_mid_drag() {
-        // While dragging a rectangle in RoiCreate, the in-progress preview is
-        // surfaced for painting and no ROI is created yet.
+        // silx `_handleInteraction`: the ROI is created by the first drawing
+        // progress and stays live (being created) until the draw finishes.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
@@ -3915,9 +3963,21 @@ mod tests {
 
         let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
         let (mid, _) = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
-        // Still drawing: no ROI created mid-drag.
-        assert!(plot.rois.is_empty());
+        assert_eq!(plot.rois.len(), 1);
+        assert!(plot.rois[0].is_being_created());
+        assert_eq!(mid.roi_creation_started, Some(0));
         assert_eq!(mid.roi_created, None);
+        let drawn = plot.rois[0].roi.clone();
+
+        let c = b + egui::vec2(10.0, 10.0);
+        let (more, _) = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, c));
+        assert_eq!(more.roi_creation_started, None, "created once");
+        assert_ne!(plot.rois[0].roi, drawn, "the ROI follows the drag");
+
+        let (end, _) = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, c));
+        assert_eq!(plot.rois.len(), 1);
+        assert!(!plot.rois[0].is_being_created());
+        assert_eq!(end.roi_created, Some(0));
     }
 
     #[test]

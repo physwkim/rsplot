@@ -935,6 +935,12 @@ impl Plot {
         self.sync_roi_selection();
     }
 
+    /// Index of the ROI the user is drawing (silx `_drawnROI`), if any.
+    #[must_use]
+    pub fn drawn_roi(&self) -> Option<usize> {
+        self.rois.iter().position(ManagedRoi::is_being_created)
+    }
+
     /// Remove every ROI and clear the current selection (silx
     /// `RegionOfInterestManager.clear`). Resetting `current_roi` to `None` keeps
     /// the invariant: no current index dangles past the emptied collection.

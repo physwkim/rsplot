@@ -468,8 +468,9 @@ pub enum PlotEvent {
     /// A ROI was added to the collection at `index` (silx `sigRoiAdded`),
     /// whether programmatically ([`PlotWidget::add_roi`] /
     /// [`PlotWidget::add_managed_roi`]) or by an on-plot interactive draw. For an
-    /// interactive draw a [`Self::RoiCreated`] is emitted on the same frame,
-    /// after this (silx emits `sigRoiAdded` then `sigInteractiveRoiFinalized`).
+    /// interactive draw it is followed by [`Self::RoiCreationStarted`], and by
+    /// [`Self::RoiCreated`] when the draw finishes (silx `sigRoiAdded`,
+    /// `sigInteractiveRoiCreated`, `sigInteractiveRoiFinalized`).
     /// Distinct from [`Self::RoiChanged`], which signals only a geometry change
     /// to an existing ROI.
     RoiAdded { index: usize },
@@ -493,12 +494,15 @@ pub enum PlotEvent {
         index: usize,
         change: ItemChangedType,
     },
-    /// A new ROI was created at `index` by an on-plot draw in
-    /// [`PlotInteractionMode::RoiCreate`] (silx `sigInteractiveRoiFinalized`:
-    /// the interactive draw gesture finished). Read its geometry with
-    /// `plot().rois[index].roi`. rsplot builds the ROI only on draw-finish (no
-    /// mid-draw ROI object), so silx's separate `sigInteractiveRoiCreated`
-    /// (mid-gesture) collapses into this finish event.
+    /// The ROI at `index` was created by the first event of an on-plot draw in
+    /// [`PlotInteractionMode::RoiCreate`] (silx `sigInteractiveRoiCreated`,
+    /// after `sigRoiAdded`). It follows the draw live
+    /// ([`ManagedRoi::is_being_created`](crate::ManagedRoi::is_being_created)),
+    /// each step a [`Self::RoiChanged`], until [`Self::RoiCreated`].
+    RoiCreationStarted { index: usize },
+    /// The on-plot draw of the ROI at `index` finished (silx
+    /// `sigInteractiveRoiFinalized`, `creationFinalized`). Read its geometry
+    /// with `plot().rois[index].roi`.
     RoiCreated { index: usize },
     /// The in-progress draw preview advanced this frame in
     /// [`PlotInteractionMode::RoiCreate`] (silx `drawingProgress`): `points` are
@@ -3836,15 +3840,18 @@ impl PlotWidget {
             self.events.push(PlotEvent::RoiEditingFinished { index });
         }
         self.roi_manager.set_roi_created(response.roi_created);
-        if let Some(index) = response.roi_created {
-            // An interactive draw added a new ROI: emit RoiAdded then RoiCreated,
-            // mirroring silx's `sigRoiAdded` → `sigInteractiveRoiFinalized` order.
+        if let Some(index) = response.roi_creation_started {
+            // silx `_createInteractiveRoi`: `addRoi` (`sigRoiAdded`), the current
+            // ROI, then `sigInteractiveRoiCreated`; the ROI stays live until the
+            // draw finishes.
             self.events.push(PlotEvent::RoiAdded { index });
-            self.events.push(PlotEvent::RoiCreated { index });
-            // silx `createRoi`: a selectable new ROI becomes current.
             if self.backend.plot().rois[index].selectable {
                 self.set_current_roi(Some(index));
             }
+            self.events.push(PlotEvent::RoiCreationStarted { index });
+        }
+        if let Some(index) = response.roi_created {
+            self.events.push(PlotEvent::RoiCreated { index });
         }
         // A finished draw past the maximum displaces the oldest ROIs (silx
         // `__added` "redo last one"); `roi_redo_removals` is newest first, so the
@@ -3897,7 +3904,7 @@ impl PlotWidget {
         // on-plot RoiCreate draw. DrawingFinished fires on the same frame as the
         // RoiCreated above (the ROI is built on top of the finished draw).
         match response.draw_event.clone() {
-            Some(DrawEvent::InProgress { mode, points }) => {
+            Some(DrawEvent::InProgress { mode, points, .. }) => {
                 self.events
                     .push(PlotEvent::DrawingProgress { mode, points });
             }
@@ -4016,6 +4023,11 @@ impl PlotWidget {
             self.previous_default_mode = mode;
         }
         self.select_draw = None;
+        // silx `__roiInteractiveModeEnded`: leaving the draw cancels the ROI
+        // still being drawn.
+        if let Some(index) = self.backend.plot().drawn_roi() {
+            self.remove_roi(index);
+        }
         self.push_interactive_mode_changed();
     }
 
