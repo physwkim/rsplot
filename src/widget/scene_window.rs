@@ -10,7 +10,7 @@
 //! - a [`ScalarFieldProperties`] panel (silx `GroupPropertiesWidget`) in a
 //!   toggleable side column,
 //! - a [`ScenePositionInfo`] readout (silx `PositionInfoWidget`) in a bottom
-//!   row, fed each frame from the cursor pick over the scene,
+//!   row, updated by a left click while its "Selection" toggle is on,
 //! - a collapsed [`scene_param_tree`] (silx `ParamTreeView`) under the properties.
 //!
 //! Like the other plot3d widgets, geometry is uploaded eagerly when the data
@@ -47,8 +47,8 @@ pub struct SceneWindow {
     /// Whether the properties side panel is shown (silx tabs the GroupProperties
     /// dock; here it is a toggle).
     show_properties: bool,
-    /// Cursor position/value readout (silx `PositionInfoWidget` dock), fed each
-    /// frame from the scene hover.
+    /// Click position/value readout (silx `PositionInfoWidget` dock), fed by a
+    /// click on the scene.
     position_info: ScenePositionInfo,
     /// The "Rotate scene" animation is running (silx `RotateViewpoint`).
     rotating: bool,
@@ -458,20 +458,18 @@ impl SceneWindow {
             (response.rect.height() * ppp).round().max(1.0) as u32,
         );
 
-        // Update the readout from the cursor over the scene (silx
-        // `PositionInfoWidget.updateInfo` picks at the cursor position).
-        if let Some(pos) = response.hover_pos() {
-            let rect = response.rect;
-            let local = ((pos.x - rect.min.x) * ppp, (pos.y - rect.min.y) * ppp);
-            let size_px = (
-                (rect.width() * ppp).max(1.0),
-                (rect.height() * ppp).max(1.0),
-            );
-            let ndc = window_to_ndc(local, size_px);
-            self.position_info.set(self.view.pick(ndc));
-        } else {
-            self.position_info.clear();
-        }
+        // Update the readout from a left click on the scene while the
+        // "Selection" toggle is on (silx `PickingModeAction.sigSceneClicked`).
+        let rect = response.rect;
+        let size_px = (
+            (rect.width() * ppp).max(1.0),
+            (rect.height() * ppp).max(1.0),
+        );
+        let click = self.view.scene().scene_click();
+        let view = &mut self.view;
+        self.position_info.on_scene_click(click, |(x, y)| {
+            view.pick(window_to_ndc((x * ppp, y * ppp), size_px))
+        });
 
         response
     }

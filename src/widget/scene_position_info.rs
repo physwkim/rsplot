@@ -14,9 +14,8 @@
 //! name (`items/core.py:99`), so an iso-surface hit reads "Isosurface" and a
 //! cut-plane hit "CutPlane" ([`crate::FieldPickItem::label`]).
 //!
-//! The Qt picking-mode toggle action is not ported (interactive-mode toolbars
-//! are Qt shell, like the rest of the `SceneWindow` chrome the roadmap lists as
-//! N/A); the readout itself is the substance.
+//! Like silx, the readout only updates on a left click while its "Selection"
+//! toggle (silx `PickingModeAction`, unchecked by default) is on.
 
 use egui::Ui;
 
@@ -29,6 +28,7 @@ use crate::widget::stats_widget::format_g_python;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScenePositionInfo {
     last: Option<FieldPick>,
+    picking: bool,
 }
 
 impl ScenePositionInfo {
@@ -41,6 +41,32 @@ impl ScenePositionInfo {
     /// closest `PickingResult`.
     pub fn set(&mut self, pick: Option<FieldPick>) {
         self.last = pick;
+    }
+
+    /// Whether a scene click updates the readout (silx `toggleAction`
+    /// checked; off by default).
+    pub fn is_picking(&self) -> bool {
+        self.picking
+    }
+
+    /// Switch the click-driven update on or off.
+    pub fn set_picking(&mut self, picking: bool) {
+        self.picking = picking;
+    }
+
+    /// Handle this frame's scene click (silx `PickingModeAction.sigSceneClicked`
+    /// → `pick`): while picking is on, `pick` is run at the click position and
+    /// its result becomes the readout; otherwise the click is ignored.
+    pub fn on_scene_click(
+        &mut self,
+        click: Option<(f32, f32)>,
+        pick: impl FnOnce((f32, f32)) -> Option<FieldPick>,
+    ) {
+        if self.picking
+            && let Some(pos) = click
+        {
+            self.last = pick(pos);
+        }
     }
 
     /// Clear the readout (silx `clear`: every field back to `-`).
@@ -56,7 +82,7 @@ impl ScenePositionInfo {
     /// Draw the X / Y / Z / Data / Item fields in one row (silx layout order,
     /// `PositionInfoWidget.py:56-60`), showing `-` for any field without a value
     /// (silx lays them out as `label: value` pairs).
-    pub fn ui(&self, ui: &mut Ui) {
+    pub fn ui(&mut self, ui: &mut Ui) {
         let (x, y, z) = match self.last {
             Some(p) => (g(p.position.x), g(p.position.y), g(p.position.z)),
             None => (dash(), dash(), dash()),
@@ -72,15 +98,19 @@ impl ScenePositionInfo {
             None => dash(),
         };
         ui.horizontal(|ui| {
-            ui.label(format!("X: {x}"));
-            ui.separator();
-            ui.label(format!("Y: {y}"));
-            ui.separator();
-            ui.label(format!("Z: {z}"));
-            ui.separator();
-            ui.label(format!("Data: {data}"));
-            ui.separator();
-            ui.label(format!("Item: {item}"));
+            ui.checkbox(&mut self.picking, "Selection")
+                .on_hover_text("Toggle selection information update with left button click");
+            ui.add_enabled_ui(self.picking, |ui| {
+                ui.label(format!("X: {x}"));
+                ui.separator();
+                ui.label(format!("Y: {y}"));
+                ui.separator();
+                ui.label(format!("Z: {z}"));
+                ui.separator();
+                ui.label(format!("Data: {data}"));
+                ui.separator();
+                ui.label(format!("Item: {item}"));
+            });
         });
     }
 }
@@ -102,7 +132,36 @@ fn g(v: f32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::g;
+    use super::*;
+    use crate::core::scene3d::mat4::Vec3;
+    use crate::widget::scalar_field_view::FieldPickItem;
+
+    fn a_pick() -> FieldPick {
+        FieldPick {
+            position: Vec3::new(1.0, 2.0, 3.0),
+            value: Some(4.0),
+            item: FieldPickItem::CutPlane,
+        }
+    }
+
+    #[test]
+    fn a_click_updates_the_readout_only_while_selection_is_on() {
+        let mut info = ScenePositionInfo::new();
+        assert!(!info.is_picking(), "silx starts with the toggle unchecked");
+        info.on_scene_click(Some((5.0, 6.0)), |_| panic!("picked while off"));
+        assert!(info.last().is_none());
+
+        info.set_picking(true);
+        info.on_scene_click(None, |_| panic!("picked without a click"));
+        info.on_scene_click(Some((5.0, 6.0)), |pos| {
+            assert_eq!(pos, (5.0, 6.0));
+            Some(a_pick())
+        });
+        assert!(info.last().is_some());
+        // A click on empty space clears it, as silx `pick` does.
+        info.on_scene_click(Some((0.0, 0.0)), |_| None);
+        assert!(info.last().is_none());
+    }
 
     #[test]
     fn g_rounds_to_six_significant_digits_like_python_g() {
