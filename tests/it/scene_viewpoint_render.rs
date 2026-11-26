@@ -15,7 +15,10 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RenderState;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{CameraFace, SceneWidget, Vec3, viewpoint_menu};
+use rsplot::{
+    CameraFace, ClipPlane, ScalarFieldView, SceneWidget, Vec3, interactive_mode_buttons,
+    viewpoint_menu,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -167,13 +170,12 @@ fn viewpoint_menu_click_reorients_the_camera() {
 fn interactive_mode_buttons_carry_the_silx_tooltips() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let scene = Rc::new(RefCell::new(SceneWidget::new(&rs, 3)));
-    scene.borrow_mut().set_plane_pan_available(true);
     let s = scene.clone();
     let mut harness = Harness::builder()
         .with_size(egui::vec2(WIN, 60.0))
         .build_ui(move |ui| {
             ui.horizontal(|ui| {
-                rsplot::interactive_mode_buttons(ui, &mut s.borrow_mut());
+                interactive_mode_buttons(ui, &mut s.borrow_mut());
             });
         });
     harness.run();
@@ -182,7 +184,7 @@ fn interactive_mode_buttons_carry_the_silx_tooltips() {
         ("Pan", "Pan the view. Press Ctrl to rotate."),
         (
             "Pan plane",
-            "Pan the cutting plane. Press Ctrl to rotate the scene.",
+            "Pan selected plane. Press Ctrl to rotate the scene.",
         ),
     ] {
         harness.get_by_label(button).hover();
@@ -191,4 +193,54 @@ fn interactive_mode_buttons_carry_the_silx_tooltips() {
         harness.get_by_label("Rotate").hover();
         harness.run();
     }
+}
+
+fn pan_plane_node_disabled(h: &Harness<'_>) -> bool {
+    use egui_kittest::kittest::NodeT;
+    h.get_by_label("Pan plane").accesskit_node().is_disabled()
+}
+
+/// silx lists the pan-plane action at all times and disables it while there is
+/// no plane to move; selecting a plane enables it.
+#[test]
+fn pan_plane_action_is_listed_disabled_until_a_plane_is_selected() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let scene = Rc::new(RefCell::new(SceneWidget::new(&rs, 4)));
+    let s = scene.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, 60.0))
+        .build_ui(move |ui| {
+            ui.horizontal(|ui| {
+                interactive_mode_buttons(ui, &mut s.borrow_mut());
+            });
+        });
+    harness.run();
+    assert!(pan_plane_node_disabled(&harness));
+
+    let plane = scene
+        .borrow_mut()
+        .tree_mut()
+        .add_to_root(ClipPlane::new(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0)));
+    scene.borrow_mut().tree_mut().set_current_item(Some(plane));
+    harness.run();
+    assert!(!pan_plane_node_disabled(&harness));
+}
+
+/// ScalarFieldView words the action for its cutting plane.
+#[test]
+fn field_view_pan_plane_tooltip_names_the_cutting_plane() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let view = Rc::new(RefCell::new(ScalarFieldView::new(&rs, 8)));
+    let v = view.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, 60.0))
+        .build_ui(move |ui| {
+            ui.horizontal(|ui| {
+                interactive_mode_buttons(ui, v.borrow_mut().scene_mut());
+            });
+        });
+    harness.run();
+    harness.get_by_label("Pan plane").hover();
+    harness.run();
+    harness.get_by_label("Pan the cutting plane. Press Ctrl to rotate the scene.");
 }

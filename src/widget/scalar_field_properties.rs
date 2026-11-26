@@ -33,6 +33,9 @@ use crate::widget::scalar_field_view::ScalarFieldView;
 /// adds it as `"#0000FF"`.
 const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
 
+/// silx `IsoSurfaceLevelSlider.nTicks`.
+const LEVEL_TICKS: i32 = 1000;
+
 /// silx `NORMALIZATIONS` order, as listed by the Normalization combo.
 const NORMALIZATIONS: [(Normalization, &str); 5] = [
     (Normalization::Linear, "linear"),
@@ -67,10 +70,80 @@ fn set_range_bound(cm: &mut Colormap, value: f64, lower: bool) {
     cm.set_vrange(lo, hi);
 }
 
+/// `color` at full opacity (silx `IsoSurfaceColorItem.getEditor`: `setAlpha(255)`).
+fn opaque(color: Color32) -> Color32 {
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
+    Color32::from_rgb(r, g, b)
+}
+
+/// `picked`'s hue with `old`'s alpha (silx `__editorChanged`).
+fn with_alpha_of(picked: Color32, old: Color32) -> Color32 {
+    let [r, g, b, _] = picked.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(r, g, b, old.to_srgba_unmultiplied()[3])
+}
+
+/// `str(numpy.array(values))` for a float vector: shortest decimals, the point
+/// kept on whole numbers, the points aligned by padding.
+fn numpy_str(values: &[f32]) -> String {
+    let parts: Vec<(String, String)> = values
+        .iter()
+        .map(|v| {
+            let text = v.to_string();
+            match text.split_once('.') {
+                Some((int, frac)) => (int.to_owned(), frac.to_owned()),
+                None => (text, String::new()),
+            }
+        })
+        .collect();
+    let int_w = parts.iter().map(|(i, _)| i.len()).max().unwrap_or(0);
+    let frac_w = parts.iter().map(|(_, f)| f.len()).max().unwrap_or(0);
+    let items: Vec<String> = parts
+        .iter()
+        .map(|(i, f)| format!("{i:>int_w$}.{f:<frac_w$}"))
+        .collect();
+    format!("[{}]", items.join(" "))
+}
+
+/// silx `DataSetItem`: dtype, size (width first), offset, matrix and scale.
+fn data_rows(ui: &mut egui::Ui, view: &ScalarFieldView) {
+    let field = view.field();
+    let (depth, height, width) = field.dimensions();
+    let has_data = !field.is_empty();
+    let na = || "N/A".to_owned();
+    egui::Grid::new("scalar_field_data").show(ui, |ui| {
+        ui.label("dtype");
+        ui.label(if has_data { "float32".to_owned() } else { na() });
+        ui.end_row();
+        ui.label("size");
+        ui.label(if has_data {
+            format!("[{width}, {height}, {depth}]")
+        } else {
+            na()
+        });
+        ui.end_row();
+        ui.label("offset");
+        ui.label(numpy_str(&view.translation().to_array()));
+        ui.end_row();
+        ui.label("matrix");
+        ui.end_row();
+        for row in view.transform_matrix() {
+            ui.label("");
+            ui.label(numpy_str(&row));
+            ui.end_row();
+        }
+        ui.label("scale");
+        ui.label(numpy_str(&view.scale().to_array()));
+        ui.end_row();
+    });
+}
+
 /// Stateful properties panel for a [`ScalarFieldView`]. Construct with
 /// [`ScalarFieldProperties::new`], then call [`ui`](ScalarFieldProperties::ui)
 /// each frame with the view to control.
-pub struct ScalarFieldProperties;
+pub struct ScalarFieldProperties {
+    /// The iso-surface a "Remove" click asked about, until OK or Cancel.
+    confirm_remove: Option<usize>,
+}
 
 impl Default for ScalarFieldProperties {
     fn default() -> Self {
@@ -79,14 +152,21 @@ impl Default for ScalarFieldProperties {
 }
 
 impl ScalarFieldProperties {
-    /// A properties panel; it holds no state of its own, every control reads the view.
+    /// A properties panel; every control reads the view, the panel only keeps
+    /// the pending remove confirmation.
     pub fn new() -> Self {
-        Self
+        Self {
+            confirm_remove: None,
+        }
     }
 
     /// Draw the panel, mutating `view` when any property changes. Returns `true` if a change was applied this frame.
     pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut ScalarFieldView) -> bool {
         let mut changed = false;
+
+        ui.label("Data");
+        data_rows(ui, view);
+        ui.separator();
 
         ui.label("Cut plane");
 
@@ -105,16 +185,28 @@ impl ScalarFieldProperties {
         // Orientation (silx PlaneOrientationItem: "Plane 0/1/2" along the data axes).
         ui.horizontal(|ui| {
             let normal = view.cut_plane().plane().normal();
-            for (i, axis) in [
-                Vec3::new(1.0, 0.0, 0.0),
-                Vec3::new(0.0, 1.0, 0.0),
-                Vec3::new(0.0, 0.0, 1.0),
+            for (i, (axis, tip)) in [
+                (
+                    Vec3::new(1.0, 0.0, 0.0),
+                    "Set plane perpendicular to red axis",
+                ),
+                (
+                    Vec3::new(0.0, 1.0, 0.0),
+                    "Set plane perpendicular to green axis",
+                ),
+                (
+                    Vec3::new(0.0, 0.0, 1.0),
+                    "Set plane perpendicular to blue axis",
+                ),
             ]
             .into_iter()
             .enumerate()
             {
                 let current = (normal - axis).length() < 1e-6;
-                if ui.selectable_label(current, format!("Plane {i}")).clicked() && !current {
+                let button = ui
+                    .selectable_label(current, format!("Plane {i}"))
+                    .on_hover_text(tip);
+                if button.clicked() && !current {
                     view.set_cut_plane_orientation(axis);
                     changed = true;
                 }
@@ -264,10 +356,10 @@ impl ScalarFieldProperties {
             })
             .collect();
 
+        let data_range = view.field().data_range();
         let mut level_edits: Vec<(usize, f32)> = Vec::new();
         let mut color_edits: Vec<(usize, Color32)> = Vec::new();
         let mut visible_edits: Vec<(usize, bool)> = Vec::new();
-        let mut remove: Option<usize> = None;
         for (i, (level, color, visible, auto_level)) in isos.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(format!("#{i}"));
@@ -286,9 +378,17 @@ impl ScalarFieldProperties {
                 if *auto_level {
                     ui.label("auto");
                 }
-                let mut col = *color;
-                if ui.color_edit_button_srgba(&mut col).changed() {
-                    color_edits.push((i, col));
+                // silx `IsoSurfaceColorItem`: the editor is opaque, the alpha
+                // belongs to the Opacity slider.
+                let mut col = opaque(*color);
+                if egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut col,
+                    egui::color_picker::Alpha::Opaque,
+                )
+                .changed()
+                {
+                    color_edits.push((i, with_alpha_of(col, *color)));
                 }
                 // silx IsoSurfaceAlphaItem: a 0-255 slider on the colour's alpha.
                 let [r, g, b, a] = color.to_srgba_unmultiplied();
@@ -301,7 +401,20 @@ impl ScalarFieldProperties {
                     color_edits.push((i, Color32::from_rgba_unmultiplied(r, g, b, alpha)));
                 }
                 if ui.button("Remove").clicked() {
-                    remove = Some(i);
+                    self.confirm_remove = Some(i);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Level");
+                // silx `IsoSurfaceLevelSlider`: `LEVEL_TICKS` steps across the
+                // data range, the level set when the slider is released.
+                if let Some((min, _, max)) = data_range.filter(|(min, _, max)| max > min) {
+                    let mut tick = (LEVEL_TICKS as f32 * (*level - min) / (max - min)) as i32;
+                    let slider =
+                        ui.add(egui::Slider::new(&mut tick, 0..=LEVEL_TICKS).show_value(false));
+                    if (slider.changed() && !slider.dragged()) || slider.drag_stopped() {
+                        level_edits.push((i, min + (max - min) * tick as f32 / LEVEL_TICKS as f32));
+                    }
                 }
             });
         }
@@ -322,9 +435,30 @@ impl ScalarFieldProperties {
                 changed = true;
             }
         }
-        if let Some(i) = remove {
-            view.remove_isosurface(i);
-            changed = true;
+        if let Some(i) = self.confirm_remove {
+            // silx `IsoSurfaceRootItem.queryRemove`: a modal Ok/Cancel question.
+            let mut answer = None;
+            egui::Window::new("Remove isosurface")
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Remove the selected iso-surface?");
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            if let Some(ok) = answer {
+                self.confirm_remove = None;
+                if ok {
+                    view.remove_isosurface(i);
+                    changed = true;
+                }
+            }
         }
 
         if ui.button("Add iso-surface").clicked() {
@@ -427,6 +561,25 @@ mod tests {
             .clone();
         let gray = crate::core::colormap::Colormap::new(ColormapName::Gray, 0.0, 1.0).lut;
         assert_eq!(view_default, gray);
+    }
+
+    #[test]
+    fn a_colour_pick_keeps_the_isosurface_alpha() {
+        let old = Color32::from_rgba_unmultiplied(0, 0, 255, 100);
+        let picked = with_alpha_of(opaque(old), old);
+        assert_eq!(picked, old);
+        let green = Color32::from_rgb(0, 255, 0);
+        assert_eq!(
+            with_alpha_of(green, old).to_srgba_unmultiplied(),
+            [0, 255, 0, 100]
+        );
+    }
+
+    #[test]
+    fn numpy_str_aligns_the_points_like_numpy() {
+        assert_eq!(numpy_str(&[0.0, 1.0, -2.0]), "[ 0.  1. -2.]");
+        assert_eq!(numpy_str(&[1.0, 2.5, 3.0]), "[1.  2.5 3. ]");
+        assert_eq!(numpy_str(&[1.0, 0.0, 0.0]), "[1. 0. 0.]");
     }
 
     #[test]

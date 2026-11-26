@@ -282,6 +282,9 @@ pub struct SceneWidget {
     /// In-progress pan-plane drag ([`SceneInteractiveMode::PanPlane`]).
     plane_pan: Option<PlanePanDrag>,
     plane_pan_available: bool,
+    /// Tooltip of the "Pan plane" action: SceneWindow's by default, the field
+    /// view's when [`Self::set_plane_pan_tooltip`] says so.
+    plane_pan_tooltip: &'static str,
     /// The selected plane the mode last followed, and the plane point the
     /// current tree plane drag started from.
     followed_plane: Option<ItemId>,
@@ -341,6 +344,7 @@ impl SceneWidget {
             pan: None,
             plane_pan: None,
             plane_pan_available: false,
+            plane_pan_tooltip: "Pan selected plane. Press Ctrl to rotate the scene.",
             followed_plane: None,
             tree_plane_origin: None,
             scene_click: None,
@@ -350,6 +354,11 @@ impl SceneWidget {
         // geometry is static, only its per-frame camera follows the widget's.
         set_scene3d(render_state, widget.overview_id(), &overview_geometry());
         widget
+    }
+
+    /// The render state the scene resources live in.
+    pub(crate) fn render_state(&self) -> &RenderState {
+        &self.render_state
     }
 
     /// Set the scene background colour (used to clear the offscreen target).
@@ -779,6 +788,18 @@ impl SceneWidget {
     /// plane while it is visible; silx enables the action only then).
     pub fn plane_pan_available(&self) -> bool {
         self.plane_pan_available
+    }
+
+    /// Replace the "Pan plane" tooltip (silx `ScalarFieldView` words the action
+    /// for its cutting plane).
+    pub fn set_plane_pan_tooltip(&mut self, tip: &'static str) {
+        self.plane_pan_tooltip = tip;
+    }
+
+    /// Whether the "Pan plane" action is enabled: a field view offers its
+    /// plane, or a drawn plane is selected (silx's action `setEnabled`).
+    pub fn plane_pan_enabled(&self) -> bool {
+        self.plane_pan_available || self.selected_plane().is_some()
     }
 
     /// Offer or withdraw the "Pan plane" mode. Withdrawing it while active falls
@@ -1322,16 +1343,28 @@ fn reading_data(tree: &SceneTree, id: ItemId, pick: &ScenePick) -> Vec<f64> {
             .map_or_else(Vec::new, rgba);
     }
     // Iso-surface and cut plane read the volume they are children of.
-    let field = tree.parent(id).and_then(|p| tree.item::<ScalarField3D>(p));
-    if let Some(field) = field {
-        let v = if tree.item::<Isosurface>(id).is_some() {
+    let parent = tree.parent(id);
+    let value = if let Some(field) = parent.and_then(|p| tree.item::<ScalarField3D>(p)) {
+        if tree.item::<Isosurface>(id).is_some() {
             field.isosurface_value_at(pick.position)
         } else if tree.item::<CutPlane>(id).is_some() {
             field.cut_plane_value_at(pick.position)
         } else {
             None
-        };
-        return v.map(f64::from).into_iter().collect();
+        }
+    } else if let Some(field) = parent.and_then(|p| tree.item::<ComplexField3D>(p)) {
+        if tree.item::<ComplexIsosurface>(id).is_some() {
+            field.isosurface_value_at(pick.position)
+        } else if let Some(plane) = tree.item::<ComplexCutPlane>(id) {
+            field.cut_plane_value_at(plane, pick.position)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(v) = value {
+        return vec![f64::from(v)];
     }
     Vec::new()
 }
@@ -1601,10 +1634,13 @@ pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
         .on_hover_text("Rotate the view. Press Ctrl to pan.");
     ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
         .on_hover_text("Pan the view. Press Ctrl to rotate.");
-    if scene.plane_pan_available() {
+    // silx always lists the action and disables it without a plane to move.
+    let tip = scene.plane_pan_tooltip;
+    ui.add_enabled_ui(scene.plane_pan_enabled(), |ui| {
         ui.selectable_value(&mut mode, SceneInteractiveMode::PanPlane, "Pan plane")
-            .on_hover_text("Pan the cutting plane. Press Ctrl to rotate the scene.");
-    }
+            .on_hover_text(tip)
+            .on_disabled_hover_text(tip);
+    });
     if mode != before {
         scene.set_interactive_mode(mode);
     }
@@ -1633,6 +1669,36 @@ pub fn viewpoint_menu(ui: &mut Ui, scene: &mut SceneWidget) -> Option<CameraFace
 
 #[cfg(test)]
 mod tests {
+    use crate::core::complex::ComplexMode;
+
+    /// silx `CutPlane._pickFull` over `ComplexCutPlane`: the data is the plane's
+    /// own mode's value at the floored voxel (`re = z`, `im = 1`, so Real is
+    /// the z index and Absolute would be sqrt(z² + 1)).
+    #[test]
+    fn position_reading_of_a_complex_cut_plane_carries_its_mode_value() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 97);
+        w.camera_mut().set_size((200.0, 200.0));
+        let re: Vec<f32> = (0..27).map(|i| (i / 9) as f32).collect();
+        let field = w
+            .add_complex_volume(&re, &[1.0; 27], (3, 3, 3), None)
+            .unwrap();
+        w.frame_tree();
+        w.set_viewpoint(CameraFace::Front);
+        let cut = w.tree().children(field)[0];
+        w.tree_mut().set_visible(cut, true);
+        let plane = w.tree_mut().item_mut::<ComplexCutPlane>(cut).unwrap();
+        plane.set_complex_mode(Some(ComplexMode::Real));
+        plane.cut_plane_mut().set_normal(Vec3::new(0.0, 0.0, 1.0));
+        plane.cut_plane_mut().set_point(Vec3::new(1.5, 1.5, 1.5));
+        let r = w.pick_reading((0.0, 0.0)).expect("plane under the centre");
+        assert_eq!(r.item, "ComplexCutPlane");
+        assert_eq!(r.data, vec![1.0]);
+    }
+
     #[test]
     fn typed_adders_build_the_item_and_honour_the_index() {
         let rs = egui_kittest::wgpu::create_render_state(

@@ -316,3 +316,140 @@ fn normalization_change_recomputes_an_autoscaled_range() {
         cm.vmin
     );
 }
+
+/// silx `IsoSurfaceRootItem.queryRemove`: "Remove the selected iso-surface?"
+/// with OK / Cancel; only OK removes.
+#[test]
+fn removing_an_isosurface_asks_first_and_only_ok_removes_it() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    app.borrow_mut()
+        .view
+        .add_isosurface(0.5, egui::Color32::BLUE);
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let count = || app.borrow().view.isosurfaces().len();
+    assert_eq!(count(), 1);
+
+    harness.get_by_label("Remove").click();
+    harness.run();
+    harness.get_by_label("Remove the selected iso-surface?");
+    assert_eq!(count(), 1, "asking removes nothing");
+
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(count(), 1, "Cancel keeps the iso-surface");
+    assert!(
+        harness
+            .query_by_label("Remove the selected iso-surface?")
+            .is_none()
+    );
+
+    harness.get_by_label("Remove").click();
+    harness.run();
+    harness.get_by_label("OK").click();
+    harness.run();
+    assert_eq!(count(), 0, "OK removes it");
+}
+
+/// silx `DataSetItem`: dtype, size (width first), offset, matrix and scale of
+/// the data, printed as numpy prints them.
+#[test]
+fn panel_lists_the_data_dtype_size_offset_matrix_and_scale() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    {
+        let mut a = app.borrow_mut();
+        a.view.set_scale(&rs, 1.0, 2.5, 3.0);
+        a.view.set_translation(&rs, 0.0, 1.0, -2.0);
+    }
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, 1200.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    for text in [
+        "dtype",
+        "float32",
+        "size",
+        "[5, 5, 5]",
+        "offset",
+        "[ 0.  1. -2.]",
+        "scale",
+        "[1.  2.5 3. ]",
+        "matrix",
+        "[1. 0. 0.]",
+        "[0. 1. 0.]",
+        "[0. 0. 1.]",
+    ] {
+        harness.get_by_label(text);
+    }
+}
+
+/// silx `PlaneOrientationItem._PLANE_ACTIONS` tooltips.
+#[test]
+fn plane_buttons_name_the_axis_they_are_perpendicular_to() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, 1200.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    for (button, tip) in [
+        ("Plane 0", "Set plane perpendicular to red axis"),
+        ("Plane 1", "Set plane perpendicular to green axis"),
+        ("Plane 2", "Set plane perpendicular to blue axis"),
+    ] {
+        harness.get_by_label(button).hover();
+        harness.run();
+        harness.get_by_label(tip);
+    }
+}
+
+/// silx `IsoSurfaceLevelSlider`: 1000 ticks across the data range, applied
+/// when the slider is released.
+#[test]
+fn the_isosurface_level_slider_spans_the_data_range() {
+    use egui::accesskit::Role;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    app.borrow_mut()
+        .view
+        .add_isosurface(0.1, egui::Color32::BLUE);
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, 1200.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    // The blob's data range is [0, 1]; the opacity slider comes first, the
+    // level slider on its own row after it.
+    let sliders = harness.get_all_by_role(Role::Slider).count();
+    assert_eq!(sliders, 2, "level and opacity");
+    harness
+        .get_all_by_role(Role::Slider)
+        .last()
+        .unwrap()
+        .click();
+    harness.run();
+    let level = app.borrow().view.isosurfaces()[0].level();
+    assert!(
+        (level - 0.5).abs() < 0.05,
+        "slider centre is mid-range, got {level}"
+    );
+}

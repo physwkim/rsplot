@@ -29,7 +29,7 @@ use crate::widget::print_dialog::{PrintDialog, PrintDialogAction};
 use crate::widget::scalar_field_properties::ScalarFieldProperties;
 use crate::widget::scalar_field_view::ScalarFieldView;
 use crate::widget::scene_param_tree::{
-    GroupPropertiesState, scene_group_properties, scene_param_tree,
+    GroupPropertiesState, scene_group_properties, scene_param_tree, scene_settings,
 };
 use crate::widget::scene_position_info::ScenePositionInfo;
 use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
@@ -443,6 +443,9 @@ impl SceneWindow {
                     egui::CollapsingHeader::new("Object parameters")
                         .default_open(false)
                         .show(ui, |ui| {
+                            egui::CollapsingHeader::new("Settings")
+                                .default_open(true)
+                                .show(ui, |ui| scene_settings(ui, self.view.scene_mut()));
                             scene_param_tree(ui, self.view.scene_mut().tree_mut());
                         });
                 });

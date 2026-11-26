@@ -21,12 +21,72 @@ use crate::render::scene3d_items::{
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
+use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
 
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
 /// `SceneModel`'s scene group). Clicking a label makes the node current.
 pub fn scene_param_tree(ui: &mut Ui, tree: &mut SceneTree) {
     let root = tree.root();
     node_ui(ui, tree, root);
+}
+
+/// silx `SceneModel` `Settings`: the scene widget's style rows.
+pub fn scene_settings(ui: &mut Ui, widget: &mut SceneWidget) {
+    let rs = widget.render_state().clone();
+    let colour_row = |ui: &mut Ui, name: &str, mut c: Color32| -> Option<Color32> {
+        ui.horizontal(|ui| {
+            ui.label(name);
+            ui.color_edit_button_srgba(&mut c).changed()
+        })
+        .inner
+        .then_some(c)
+    };
+    if let Some(c) = colour_row(ui, "Background", widget.background()) {
+        widget.set_background(c);
+    }
+    if let Some(c) = colour_row(ui, "Foreground", widget.foreground_color()) {
+        widget.set_foreground_color(&rs, c);
+    }
+    if let Some(c) = colour_row(ui, "Text", widget.text_color()) {
+        widget.set_text_color(&rs, c);
+    }
+    if let Some(c) = colour_row(ui, "Highlight", widget.tree().highlight_color()) {
+        widget.tree_mut().set_highlight_color(c);
+    }
+    let mut indicator = widget.is_orientation_indicator_visible();
+    if ui.checkbox(&mut indicator, "Axes Indicator").changed() {
+        widget.set_orientation_indicator_visible(indicator);
+    }
+    let mut light = widget.light_mode() == LightMode::Directional;
+    if ui.checkbox(&mut light, "Light").changed() {
+        widget.set_light_mode(if light {
+            LightMode::Directional
+        } else {
+            LightMode::None
+        });
+    }
+    // silx `ProxyRow(editorHint=(-90, 90))`: integer sliders.
+    let (azimuth, altitude) = widget.light_angles();
+    let (mut az, mut alt) = (azimuth.round() as i32, altitude.round() as i32);
+    let az_changed = ui
+        .horizontal(|ui| {
+            ui.label("Azimuth");
+            ui.add(egui::Slider::new(&mut az, -90..=90)).changed()
+        })
+        .inner;
+    let alt_changed = ui
+        .horizontal(|ui| {
+            ui.label("Altitude");
+            ui.add(egui::Slider::new(&mut alt, -90..=90)).changed()
+        })
+        .inner;
+    if az_changed || alt_changed {
+        widget.set_light_angles(az as f32, alt as f32);
+    }
+    let mut fog = widget.fog_mode() == FogMode::Linear;
+    if ui.checkbox(&mut fog, "Fog").changed() {
+        widget.set_fog_mode(if fog { FogMode::Linear } else { FogMode::None });
+    }
 }
 
 /// What the group properties panel will apply on its next "Set" click.
@@ -54,7 +114,11 @@ impl Default for GroupPropertiesState {
     fn default() -> Self {
         Self {
             colormap: Colormap::autoscale(ColormapName::Gray),
-            dialog: ColormapDialog::new(),
+            dialog: {
+                let mut dialog = ColormapDialog::new();
+                dialog.modal = true;
+                dialog
+            },
             dialog_group: None,
             marker: PointMarker::Circle,
             marker_size: 1,
@@ -98,10 +162,19 @@ pub fn scene_group_properties(
         stats_range: None,
         visible_bounds: None,
     };
-    let mut colormap = state.colormap.clone();
-    if state.dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
-        tree.set_group_colormap(group, &colormap);
-        state.colormap = colormap;
+    // silx `exec()`: the group changes only when the dialog is accepted. Edits
+    // stay in the dialog; Cancel or closing the window reverts it.
+    let was_open = state.dialog.open;
+    let mut scratch = state.colormap.clone();
+    state.dialog.show_colormap(ui.ctx(), &mut scratch, &source);
+    if was_open && !state.dialog.open {
+        // Closing the window is a reject; OK has already stored the edit.
+        state.dialog.reset();
+        let accepted = state.dialog.colormap();
+        if accepted != state.colormap {
+            tree.set_group_colormap(group, &accepted);
+            state.colormap = accepted;
+        }
     }
     ui.horizontal(|ui| {
         ui.label("Marker");
@@ -638,6 +711,32 @@ fn equation_text(p: &[f32; 4]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// silx `SceneModel` `Settings`: Axes Indicator, Light and Fog are
+    /// checkable rows on the scene widget.
+    #[test]
+    fn settings_rows_toggle_the_scene_widget_styles() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut widget = SceneWidget::new(&rs, 98);
+        let mut harness = Harness::new_ui(|ui| scene_settings(ui, &mut widget));
+        harness.step();
+        harness.get_by_label("Fog").click();
+        harness.run();
+        harness.get_by_label("Light").click();
+        harness.run();
+        harness.get_by_label("Axes Indicator").click();
+        harness.run();
+        drop(harness);
+        assert_eq!(widget.fog_mode(), FogMode::Linear);
+        assert_eq!(widget.light_mode(), LightMode::None);
+        assert!(!widget.is_orientation_indicator_visible());
+    }
 
     /// Reference strings are Python's `f"{v:g}"` / `f"{v:+g}"` of float32 values.
     #[test]
@@ -682,8 +781,13 @@ mod tests {
         assert_eq!((s.marker(), s.size()), (PointMarker::Diamond, 9.0));
     }
 
-    #[test]
-    fn set_colormap_opens_the_shared_dialog_and_applies_its_edit_to_every_item() {
+    /// Open the group dialog over two scatters and pick Viridis in it; returns
+    /// the harness, the tree and the two scatter ids.
+    fn group_dialog_with_viridis_picked() -> (
+        egui_kittest::Harness<'static>,
+        std::rc::Rc<std::cell::RefCell<SceneTree>>,
+        [ItemId; 2],
+    ) {
         use crate::render::scene3d_items::Scatter3D;
         use egui_kittest::Harness;
         use egui_kittest::kittest::Queryable;
@@ -694,12 +798,12 @@ mod tests {
         let b = t.add_to_root(Scatter3D::new().with_data(&[1.0], &[1.0], &[1.0], &[1.0]));
         let tree = Rc::new(RefCell::new(t));
         let state = Rc::new(RefCell::new(GroupPropertiesState::default()));
-        let (t2, s2) = (tree.clone(), state.clone());
+        let t2 = tree.clone();
         let mut h = Harness::builder()
             .with_size(egui::vec2(600.0, 800.0))
             .build_ui(move |ui| {
                 let root = t2.borrow().root();
-                scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut s2.borrow_mut());
+                scene_group_properties(ui, &mut t2.borrow_mut(), root, &mut state.borrow_mut());
             });
         h.run();
         h.get_by_label("Set colormap").click();
@@ -708,11 +812,51 @@ mod tests {
         h.run();
         h.get_by_label(ColormapName::Viridis.label()).click();
         h.run();
-        let want = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
-        let tree = tree.borrow();
-        for id in [a, b] {
-            assert_eq!(tree.item::<Scatter3D>(id).unwrap().colormap().lut, want);
+        (h, tree, [a, b])
+    }
+
+    #[test]
+    fn the_dialog_edit_reaches_every_item_only_on_ok() {
+        use crate::render::scene3d_items::Scatter3D;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, tree, ids) = group_dialog_with_viridis_picked();
+        let gray = Colormap::autoscale(ColormapName::Gray).lut;
+        for id in ids {
+            assert_eq!(
+                tree.borrow().item::<Scatter3D>(id).unwrap().colormap().lut,
+                gray,
+                "an edit must wait for OK"
+            );
         }
+        h.get_by_label("OK").click();
+        h.run();
+        let want = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
+        for id in ids {
+            assert_eq!(
+                tree.borrow().item::<Scatter3D>(id).unwrap().colormap().lut,
+                want
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_leaves_the_items_and_the_dialog_as_they_were() {
+        use crate::render::scene3d_items::Scatter3D;
+        use egui_kittest::kittest::Queryable;
+        let (mut h, tree, ids) = group_dialog_with_viridis_picked();
+        h.get_by_label("Cancel").click();
+        h.run();
+        let gray = Colormap::autoscale(ColormapName::Gray).lut;
+        for id in ids {
+            assert_eq!(
+                tree.borrow().item::<Scatter3D>(id).unwrap().colormap().lut,
+                gray
+            );
+        }
+        // Reopened, the dialog shows the colormap it was cancelled back to.
+        h.get_by_label("Set colormap").click();
+        h.run();
+        h.get_by_value("Gray");
     }
 
     #[test]

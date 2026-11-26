@@ -765,3 +765,40 @@ fn position_reading_prefers_the_later_item_on_a_depth_tie() {
     w.add_item(rsplot::ImageRgba3D::new().with_data(&[Color32::WHITE], 1, 1));
     assert_eq!(w.pick_reading((0.0, 0.0)).unwrap().item, "ImageRgba");
 }
+
+/// A 3×3×3 complex field with `re = z` and `im = 1`, framed front-on: Real
+/// projects to the z index, Absolute to sqrt(z² + 1).
+fn complex_ramp_widget(id: u64) -> (SceneWidget, rsplot::ItemId) {
+    let mut w = empty_front_widget(id);
+    let re: Vec<f32> = (0..27).map(|i| (i / 9) as f32).collect();
+    let field = w.add_item(rsplot::ComplexField3D::new().with_data(&re, &[1.0; 27], 3, 3, 3));
+    w.frame_tree();
+    w.set_viewpoint(CameraFace::Front);
+    (w, field)
+}
+
+/// silx `ComplexIsosurface` keeps the parent's mode data: the value at the
+/// rounded voxel of the hit.
+#[test]
+fn position_reading_of_a_complex_isosurface_carries_the_field_value() {
+    use rsplot::{Colormap, ColormapName};
+    let (mut w, field) = complex_ramp_widget(64);
+    w.tree_mut()
+        .set_complex_mode(field, rsplot::ComplexMode::Real);
+    w.tree_mut()
+        .add(
+            field,
+            rsplot::ComplexIsosurface::new(
+                1.0,
+                rsplot::ComplexMode::Absolute,
+                Colormap::autoscale(ColormapName::Viridis),
+                Color32::WHITE,
+            ),
+        )
+        .unwrap();
+    let r = w
+        .pick_reading((0.0, 0.0))
+        .expect("surface under the centre");
+    assert_eq!(r.item, "ComplexIsosurface");
+    assert_eq!(r.data, vec![1.0]);
+}

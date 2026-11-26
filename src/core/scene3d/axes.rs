@@ -14,13 +14,11 @@
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::ticklayout::{nice_numbers, number_of_digits};
 
-/// One tick label. Python formats with `%g` when `nfrac == 0` and `%.{nfrac}f`
-/// otherwise; Rust's plain `{}` matches `%g` for these values except that very
-/// large/small magnitudes stay in decimal notation instead of switching to
-/// exponent form (documented simplification).
+/// One tick label: Python `%g` when `nfrac == 0` (six significant digits,
+/// exponent form below 1e-4 or from 1e6 on), `%.{nfrac}f` otherwise.
 fn format_tick(value: f64, nfrac: usize) -> String {
     if nfrac == 0 {
-        format!("{value}")
+        crate::widget::stats_widget::format_g_python(value, 6)
     } else {
         format!("{value:.nfrac$}")
     }
@@ -170,6 +168,20 @@ pub fn labelled_axes_chrome(bounds: (Vec3, Vec3), axis_names: [&str; 3]) -> Axes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_degenerate_range_label_is_c_percent_g() {
+        for (v, want) in [
+            (1.0e6, "1e+06"),
+            (123456.0, "123456"),
+            (1234567.0, "1.23457e+06"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (0.1234567, "0.123457"),
+        ] {
+            assert_eq!(ticks(v, v).1, vec![want], "{v}");
+        }
+    }
 
     #[test]
     fn ticks_match_silx_nice_numbers() {
