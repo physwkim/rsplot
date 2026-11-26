@@ -143,6 +143,11 @@ fn center_row(ui: &mut Ui, name: &str, c: &mut RotationCenter) {
     };
     ui.horizontal(|ui| {
         ui.label(name);
+        // silx's editor also accepts any number: an absolute centre is edited
+        // in place.
+        if let RotationCenter::Absolute(v) = c {
+            ui.add(DragValue::new(v).speed(0.01));
+        }
         ComboBox::from_id_salt(name)
             .selected_text(text)
             .show_ui(ui, |ui| {
