@@ -768,6 +768,34 @@ impl SceneTree {
         env.out
     }
 
+    /// silx `Item3D._pickFastCheck` / `BaseNodeItem._pickItems` precheck: the
+    /// click must lie inside the NDC x/y box of `bounds` (a node's bounds in
+    /// the frame `frames` maps out of); a node without bounds is never picked.
+    fn ndc_box_contains_click<R>(
+        env: &PickEnv<'_, R>,
+        frames: &[Mat4],
+        bounds: Option<(Vec3, Vec3)>,
+    ) -> bool {
+        let Some((lo, hi)) = bounds else {
+            return false;
+        };
+        let to_ndc = frames.iter().fold(env.camera.matrix(), |acc, m| acc * *m);
+        let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for i in 0..8 {
+            let corner = Vec3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            );
+            let p = to_ndc.transform_point(corner, true);
+            for (k, v) in [p.x, p.y].into_iter().enumerate() {
+                min[k] = min[k].min(v);
+                max[k] = max[k].max(v);
+            }
+        }
+        min[0] <= env.ndc.0 && env.ndc.0 <= max[0] && min[1] <= env.ndc.1 && env.ndc.1 <= max[1]
+    }
+
     /// `frames` holds the matrices of the groups above and including `id`,
     /// outermost first. `ctx` is this group's own copy: a clip plane's changes
     /// do not outlive the group (silx `PickContext.copy`).
@@ -788,6 +816,10 @@ impl SceneTree {
             return;
         }
         frames.push(self.group_matrix(id));
+        if !Self::ndc_box_contains_click(env, frames, self.raw_group_bounds(id)) {
+            frames.pop();
+            return;
+        }
         for &child in children {
             let Some(c) = self.nodes.get(&child) else {
                 continue;
@@ -800,7 +832,9 @@ impl SceneTree {
                 NodeContent::Item(item) => {
                     if let Some(cp) = item.as_clip_plane() {
                         self.pick_clip_plane(child, id, cp, frames, &mut ctx, env);
-                    } else if (env.pickable)(child) {
+                    } else if (env.pickable)(child)
+                        && Self::ndc_box_contains_click(env, frames, self.bounds(child))
+                    {
                         let mut g = Scene3dGeometry::new();
                         item.append_to(&mut g);
                         for m in frames.iter().rev() {

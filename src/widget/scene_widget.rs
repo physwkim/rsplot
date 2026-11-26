@@ -795,8 +795,10 @@ impl SceneWidget {
     /// Uses the camera's current viewport size, so call after [`SceneWidget::show`]
     /// has run this frame (it syncs the camera aspect to the rendered rect).
     pub fn pick(&mut self, ndc: (f32, f32)) -> Option<ScenePick> {
-        self.sync_tree();
-        pick_content(&self.camera, &self.content, ndc, (-1.0, 1.0))
+        self.pick_items(ndc)
+            .into_iter()
+            .map(|hit| hit.pick)
+            .min_by(|a, b| a.ndc_depth.total_cmp(&b.ndc_depth))
     }
 
     /// Every item hit under `ndc`, in tree order (silx

@@ -146,6 +146,12 @@ fn pick_point_tolerance_is_silx_square_of_half_marker_size() {
     let pick_at = |size: f32, px: f32, py: f32| {
         let mut geo = Scene3dGeometry::new();
         geo.add_point([0.5, 0.5, 0.5], Color32::WHITE, size, PointMarker::Circle);
+        // Two far points give the item bounds around the click: silx tests
+        // an item only inside the screen box of its vertex bounds, which a
+        // lone point does not have.
+        for corner in [[0.3, 0.3, 0.5], [0.7, 0.7, 0.5]] {
+            geo.add_point(corner, Color32::WHITE, 1.0, PointMarker::Circle);
+        }
         let mut w = front_view_widget(24, geo);
         w.pick((px * 0.01, py * 0.01)).is_some()
     };
@@ -646,4 +652,35 @@ fn pick_items_applies_group_transform() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].item, id);
     assert!((hits[0].pick.position.z - 0.8).abs() < 1e-3);
+}
+
+#[test]
+fn pick_is_gated_by_the_item_bounds_in_screen_space_like_silx() {
+    // silx `Item3D._pickFastCheck`: an item is only tested when the click lies
+    // inside the NDC box of its vertex bounds, so a point's own pick tolerance
+    // does not reach outside the item's bounds.
+    let mut geo = Scene3dGeometry::new();
+    geo.add_point([0.2, 0.5, 0.5], Color32::WHITE, 15.0, PointMarker::Circle);
+    geo.add_point([0.8, 0.5, 0.5], Color32::WHITE, 15.0, PointMarker::Circle);
+    let mut w = front_view_widget(60, geo);
+    let (x, y) = ndc_of(&w, Vec3::new(0.2, 0.5, 0.5));
+    assert!(w.pick((x + 0.04, y)).is_some(), "inside the bounds");
+    assert!(
+        w.pick((x - 0.04, y)).is_none(),
+        "4 px outside the bounds is within the tolerance but not the box"
+    );
+}
+
+#[test]
+fn pick_is_gated_by_the_group_bounds_too() {
+    let mut w = front_view_widget(61, Scene3dGeometry::new());
+    let root = w.tree().root();
+    let g = w.tree_mut().add_group(root).unwrap();
+    let mut geo = Scene3dGeometry::new();
+    geo.add_point([0.2, 0.5, 0.5], Color32::WHITE, 15.0, PointMarker::Circle);
+    geo.add_point([0.8, 0.5, 0.5], Color32::WHITE, 15.0, PointMarker::Circle);
+    w.tree_mut().add(g, GeometryItem::new(geo)).unwrap();
+    let (x, y) = ndc_of(&w, Vec3::new(0.2, 0.5, 0.5));
+    assert!(w.pick((x + 0.04, y)).is_some());
+    assert!(w.pick((x - 0.04, y)).is_none());
 }
