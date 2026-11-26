@@ -37,6 +37,7 @@ fn vs_main(
     @location(3) cb: vec4<f32>,
     @location(4) width: f32,
     @location(5) dash: vec2<f32>,
+    @location(6) dash_t0: f32,
 ) -> VsOut {
     // Two triangles: (end 0/1, side -1/+1).
     var ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
@@ -84,7 +85,15 @@ fn vs_main(
     out.clip = vec4<f32>(p.xy + offset_ndc * p.w, p.z, p.w);
     out.color = mix(ca, cb, end);
     out.cam_z = mix(za, zb, end);
-    out.dist = end * length(sb - sa);
+    // Dashes count from where the line started before clipping moved `a`.
+    var lead = 0.0;
+    if (dash_t0 > 0.0 && dash_t0 < 1.0) {
+        let origin = params.mvp * vec4<f32>((pa - dash_t0 * pb) / (1.0 - dash_t0), 1.0);
+        if (origin.w >= W_MIN) {
+            lead = length(sa - origin.xy / origin.w * half);
+        }
+    }
+    out.dist = lead + end * length(sb - sa);
     out.dash = dash;
     return out;
 }

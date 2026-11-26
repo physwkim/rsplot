@@ -486,7 +486,7 @@ impl SceneWindow {
         let click = self.view.scene().scene_click();
         let view = &mut self.view;
         self.position_info.on_scene_click(click, |(x, y)| {
-            view.pick(window_to_ndc((x * ppp, y * ppp), size_px))
+            view.pick_reading(window_to_ndc((x * ppp, y * ppp), size_px))
         });
 
         response

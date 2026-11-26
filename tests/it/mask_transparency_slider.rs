@@ -57,7 +57,7 @@ fn dragging_the_transparency_slider_lowers_the_overlay_alpha() {
 
     // The wiring identity: the widget's transparency now equals what the slider
     // displays (so the rendered slider drove `set_transparency`), and it dropped
-    // far below the 0.8 default toward the 0.0 minimum.
+    // far below the 0.8 default to the slider minimum, 0.3 (silx slider 3..10 of 10).
     let node = harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Transparency");
     let shown: f32 = node
         .value()
@@ -70,8 +70,8 @@ fn dragging_the_transparency_slider_lowers_the_overlay_alpha() {
         "the widget transparency ({alpha}) must equal the slider's value ({shown})"
     );
     assert!(
-        alpha < 0.2,
-        "dragging the transparency slider to the low end must drop the overlay \
-         transparency near the 0.0 minimum, got {alpha}"
+        (alpha - 0.3).abs() < 1e-3,
+        "dragging the transparency slider to the low end must stop at the silx \
+         0.3 minimum, got {alpha}"
     );
 }

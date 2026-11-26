@@ -42,11 +42,11 @@ fn front_field_view(id: u64, cut_z: f32, visible: bool) -> ScalarFieldView {
     );
 
     {
-        let plane = view.field_mut().cut_plane_mut();
+        let plane = view.cut_plane_mut();
         plane.set_normal(Vec3::new(0.0, 0.0, 1.0));
         plane.set_point(Vec3::new(0.0, 0.0, cut_z));
-        plane.set_visible(visible);
     }
+    view.set_cut_plane_visible(visible);
 
     view.scene_mut().set_viewpoint(CameraFace::Front); // look along -Z through the box centre
     view.scene_mut().camera_mut().set_size((200.0, 200.0));
@@ -96,7 +96,7 @@ fn pick_on_an_isosurface_reports_the_isosurface_item() {
         view.set_data(&rs, &ramp_z(), N, N, N),
         "5³ ramp is valid data"
     );
-    view.field_mut().cut_plane_mut().set_visible(false);
+    view.set_cut_plane_visible(false);
     view.add_isosurface(2.0, Color32::from_rgb(255, 215, 0));
     view.scene_mut().set_viewpoint(CameraFace::Front);
     view.scene_mut().camera_mut().set_size((200.0, 200.0));
@@ -145,8 +145,7 @@ fn cut_plane_pick_reports_the_floor_index_voxel_not_an_interpolation() {
     // z = 3.0 plane with linear interpolation the sampled value is 2.5, but the
     // picked voxel is z-index 3 → 3.0.
     let mut view = front_field_view(33, 3.0, true);
-    view.field_mut()
-        .cut_plane_mut()
+    view.cut_plane_mut()
         .set_interpolation(rsplot::ImageInterpolation::Linear);
     let pick = view
         .pick((0.0, 0.0))

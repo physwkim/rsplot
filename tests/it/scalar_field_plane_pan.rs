@@ -51,10 +51,10 @@ fn pan_plane_mode_swaps_stroke_and_box_colours_like_silx() {
     let fg = Color32::WHITE;
     let hl = Color32::from_rgb(179, 179, 0);
     view.set_interactive_mode(SceneInteractiveMode::Rotate);
-    assert_eq!(view.field().cut_plane().stroke_color(), fg);
+    assert_eq!(view.cut_plane().stroke_color(), fg);
     assert_eq!(view.scene().foreground_color(), hl);
     view.set_interactive_mode(SceneInteractiveMode::PanPlane);
-    assert_eq!(view.field().cut_plane().stroke_color(), hl);
+    assert_eq!(view.cut_plane().stroke_color(), hl);
     assert_eq!(view.scene().foreground_color(), fg);
 }
 
@@ -62,15 +62,42 @@ fn pan_plane_mode_swaps_stroke_and_box_colours_like_silx() {
 /// ScalarFieldView's own plane starts linear (scene `CutPlane` primitive).
 #[test]
 fn view_cut_plane_starts_linear_while_the_bare_item_starts_nearest() {
-    use rsplot::{ImageInterpolation, ScalarField3D};
+    use rsplot::{CutPlane, ImageInterpolation};
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let view = ScalarFieldView::new(&rs, 64);
+    assert_eq!(view.cut_plane().interpolation(), ImageInterpolation::Linear);
+    assert_eq!(CutPlane::new().interpolation(), ImageInterpolation::Nearest);
+}
+
+/// silx `CutPlane.setPoint(constraint=True)` clips the point into the data
+/// bounding box; `constraint=False` leaves it where it was put.
+#[test]
+fn set_cut_plane_point_clips_into_the_data_bounds_like_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut view = ScalarFieldView::new(&rs, 64);
+    assert!(view.set_data(&rs, &vec![1.0; 4 * 5 * 6], 4, 5, 6));
+    view.set_cut_plane_point(Vec3::new(100.0, -3.0, 2.0), true);
+    assert_eq!(view.cut_plane().plane().point(), Vec3::new(6.0, 0.0, 2.0));
+    view.set_cut_plane_point(Vec3::new(100.0, -3.0, 2.0), false);
     assert_eq!(
-        view.field().cut_plane().interpolation(),
-        ImageInterpolation::Linear
+        view.cut_plane().plane().point(),
+        Vec3::new(100.0, -3.0, 2.0)
     );
-    assert_eq!(
-        ScalarField3D::new().cut_plane().interpolation(),
-        ImageInterpolation::Nearest
-    );
+}
+
+/// silx `Isosurface.setAutoLevelFunction` rebuilds the surface at once: the
+/// level reads back as the function's value on the field right after the call.
+#[test]
+fn setting_an_auto_level_recomputes_the_level_at_once() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut view = ScalarFieldView::new(&rs, 63);
+    let data: Vec<f32> = (0..8).map(|v| v as f32).collect();
+    assert!(view.set_data(&rs, &data, 2, 2, 2));
+    let i = view.add_isosurface(100.0, rsplot::egui::Color32::RED);
+    assert!(view.set_isosurface_auto_level(i, rsplot::mean_plus_std));
+    let level = view.isosurfaces()[i].level();
+    assert!(level.is_finite());
+    assert_eq!(level, rsplot::mean_plus_std(&data));
+    assert!(view.isosurfaces()[i].is_auto_level());
+    assert!(!view.set_isosurface_auto_level(i + 1, rsplot::mean_plus_std));
 }

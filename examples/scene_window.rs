@@ -51,11 +51,11 @@ impl SceneWindowApp {
 
         // A visible cutting plane through the volume centre, jet colormap.
         {
-            let field = window.view_mut().field_mut();
-            let plane = field.cut_plane_mut();
+            let view = window.view_mut();
+            let plane = view.cut_plane_mut();
             plane.set_point(Vec3::new(N as f32 / 2.0, N as f32 / 2.0, N as f32 / 2.0));
             plane.set_colormap(Colormap::new(ColormapName::Jet, -0.25, 1.0));
-            plane.set_visible(true);
+            view.set_cut_plane_visible(true);
         }
 
         Self {

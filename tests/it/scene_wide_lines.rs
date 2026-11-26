@@ -145,3 +145,34 @@ fn a_dashed_line_keeps_its_dash_period_in_screen_pixels_at_any_zoom() {
         );
     }
 }
+
+/// Which columns of the row holding the most magenta are magenta.
+fn lit_columns(rgba: &[u8]) -> Vec<bool> {
+    let w = SIZE as usize;
+    let lit = |x: usize, y: usize| is_magenta(&rgba[(y * w + x) * 4..][..4]);
+    let row = (0..w)
+        .max_by_key(|&y| (0..w).filter(|&x| lit(x, y)).count())
+        .unwrap();
+    (0..w).map(|x| lit(x, row)).collect()
+}
+
+#[test]
+fn clipping_the_start_of_a_dashed_line_keeps_the_dash_phase() {
+    // silx discards clipped fragments, so the dashes that remain sit where they
+    // were; cutting the segment must not restart the pattern at the cut.
+    use rsplot::Vec3;
+    let dashed = |clip: bool| {
+        lit_columns(&render(|g| {
+            g.add_dashed_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 2.0, 5.0, 10.0);
+            g.add_line([0.0, 0.0, 0.5], [0.0, 1.0, 0.5], Color32::BLUE);
+            if clip {
+                g.clip_to_half_space(Vec3::new(0.37, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+            }
+        }))
+    };
+    let (whole, cut) = (dashed(false), dashed(true));
+    let first_lit_in_cut = cut.iter().position(|&l| l).expect("part of the line stays");
+    assert!(first_lit_in_cut > 40, "the cut removed the start");
+    let from = first_lit_in_cut + 2;
+    assert_eq!(whole[from..], cut[from..], "dash pattern moved");
+}

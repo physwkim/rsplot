@@ -39,6 +39,9 @@ pub struct SelectableItem {
     pub kind: PlotItemKind,
     /// Whether the row is currently selected (silx row selection state).
     pub selected: bool,
+    /// Whether the plot item is visible; silx lists only visible items
+    /// (`item.isVisible()`).
+    pub visible: bool,
 }
 
 impl SelectableItem {
@@ -48,35 +51,71 @@ impl SelectableItem {
             label: label.into(),
             kind,
             selected,
+            visible: true,
         }
+    }
+
+    /// Set whether the item is visible (silx `item.isVisible()`).
+    pub fn with_visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
     }
 }
 
-/// How many rows may be selected at once (silx `setItemsSelectionMode`).
+/// How rows may be selected (silx `setItemsSelectionMode`). silx rejects
+/// `NoSelection` with a `ValueError`; it has no variant here, so it cannot be set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SelectionMode {
-    /// Any number of rows may be selected (silx `MultiSelection`). The default,
-    /// used by the items-selector panel.
-    #[default]
-    Multi,
     /// At most one row is selected; selecting another replaces it (silx
     /// `SingleSelection`), as the fit tool uses to pick one curve/histogram
     /// (`actions/fit.py:237-241`).
     Single,
+    /// Any number of rows, toggled independently (silx `MultiSelection`).
+    Multi,
+    /// Any number of rows, with Ctrl/Shift extending the selection (silx
+    /// `ExtendedSelection`, `QTableWidget`'s default).
+    #[default]
+    Extended,
+    /// Only a run of adjacent rows may be selected (silx `ContiguousSelection`).
+    Contiguous,
+}
+
+impl SelectionMode {
+    /// The tooltip silx puts on the item table for this mode.
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::Single => "Select one item by clicking on it.",
+            Self::Multi => {
+                "Select one or more items by clicking with the left mouse button.\n\
+                 You can unselect items by clicking them again.\n\
+                 Multiple items can be toggled by dragging the mouse over them."
+            }
+            Self::Extended => {
+                "Select one or more items. You can select multiple items by keeping \
+                 the Ctrl key pushed when clicking.\nYou can select a range of items \
+                 by clicking on the first and last while keeping the Shift key pushed."
+            }
+            Self::Contiguous => {
+                "Select one item by clicking on it. If you press the Shift key while \
+                 clicking on a second item,\nall items between the two will be selected."
+            }
+        }
+    }
 }
 
 /// All item kinds, in the order silx lists them in `PlotWidget.ITEM_KINDS`
-/// (curve, image, scatter, histogram, marker, …). Used to render the kind
-/// filter and to group rows deterministically.
+/// (curve, image, scatter, item, marker, histogram); the silx "item" kind
+/// (shapes and other plain items) is where `Mask`, `Triangles` and `Shape`
+/// sit. Used to render the kind filter and to group rows deterministically.
 const KIND_ORDER: [PlotItemKind; 8] = [
     PlotItemKind::Curve,
     PlotItemKind::Image,
     PlotItemKind::Scatter,
-    PlotItemKind::Histogram,
-    PlotItemKind::Marker,
     PlotItemKind::Mask,
     PlotItemKind::Triangles,
     PlotItemKind::Shape,
+    PlotItemKind::Marker,
+    PlotItemKind::Histogram,
 ];
 
 /// The distinct kinds present in `items`, in [`KIND_ORDER`] order (the initial
@@ -119,8 +158,10 @@ pub struct ItemsSelectionDialog {
     /// `setAvailableKinds`, which the fit tool calls to offer only curve +
     /// histogram.
     available_override: Option<Vec<PlotItemKind>>,
-    /// How many rows may be selected at once (silx `setItemsSelectionMode`).
+    /// How rows may be selected (silx `setItemsSelectionMode`).
     mode: SelectionMode,
+    /// Tooltip of the item table: "select items" until a mode is set.
+    tooltip: &'static str,
 }
 
 /// Deduplicate `kinds` into [`KIND_ORDER`] order (so the offered/shown kind
@@ -135,14 +176,15 @@ fn in_kind_order(kinds: &[PlotItemKind]) -> Vec<PlotItemKind> {
 impl ItemsSelectionDialog {
     /// Create a dialog over `items`, with every kind that appears in `items`
     /// shown by default (silx `KindsSelector.selectAll()` on construction) and
-    /// multi-selection mode.
+    /// extended-selection mode.
     pub fn new(items: Vec<SelectableItem>) -> Self {
         let shown_kinds = distinct_kinds(&items);
         Self {
             items,
             shown_kinds,
             available_override: None,
-            mode: SelectionMode::Multi,
+            mode: SelectionMode::default(),
+            tooltip: "select items",
         }
     }
 
@@ -157,25 +199,52 @@ impl ItemsSelectionDialog {
         self.items = items;
         // The new entries carry their own selection flags; enforce the mode so a
         // Single-mode dialog never holds two selected rows.
-        self.enforce_single_selection();
+        self.enforce_mode_invariant();
     }
 
-    /// In [`SelectionMode::Single`], keep only the first selected row (clearing
-    /// the rest); a no-op in [`SelectionMode::Multi`]. The one place the "≤ 1
-    /// selected" invariant is repaired after a bulk selection change.
-    fn enforce_single_selection(&mut self) {
-        if self.mode != SelectionMode::Single {
-            return;
-        }
-        let mut kept = false;
-        for it in &mut self.items {
-            if it.selected {
-                if kept {
-                    it.selected = false;
-                } else {
-                    kept = true;
+    /// Row indices (into [`Self::items`]) in the order the table shows them.
+    fn visible_order(&self) -> Vec<usize> {
+        self.visible_groups()
+            .into_iter()
+            .flat_map(|(_, indices)| indices)
+            .collect()
+    }
+
+    /// Repair the mode's invariant after a bulk selection change: at most one
+    /// row for [`SelectionMode::Single`], only the first run of adjacent rows
+    /// for [`SelectionMode::Contiguous`]; a no-op otherwise.
+    fn enforce_mode_invariant(&mut self) {
+        let order = self.visible_order();
+        match self.mode {
+            SelectionMode::Single => {
+                let mut kept = false;
+                for it in &mut self.items {
+                    if it.selected {
+                        it.selected = !kept;
+                        kept = true;
+                    }
                 }
             }
+            SelectionMode::Contiguous => {
+                let mut run_ended = false;
+                let mut in_run = false;
+                for &i in &order {
+                    if self.items[i].selected {
+                        if run_ended {
+                            self.items[i].selected = false;
+                        }
+                        in_run = true;
+                    } else if in_run {
+                        run_ended = true;
+                    }
+                }
+                for (i, it) in self.items.iter_mut().enumerate() {
+                    if !order.contains(&i) {
+                        it.selected = false;
+                    }
+                }
+            }
+            SelectionMode::Multi | SelectionMode::Extended => {}
         }
     }
 
@@ -195,14 +264,28 @@ impl ItemsSelectionDialog {
         }
     }
 
-    /// Restrict the offered kinds to exactly `kinds` and show them all (silx
-    /// `setAvailableKinds` + `selectAllKinds`). The fit tool calls this with
-    /// `[Curve, Histogram]` so only fittable items are listed
-    /// (`actions/fit.py:240`). Rows of any other kind are hidden.
+    /// Restrict the offered kinds to exactly `kinds` (silx `setAvailableKinds`).
+    /// Nothing is shown until [`select_all_kinds`](Self::select_all_kinds); the
+    /// fit tool calls both with `[Curve, Histogram]` so only fittable items are
+    /// listed (`actions/fit.py:240-241`).
     pub fn set_available_kinds(&mut self, kinds: &[PlotItemKind]) {
-        let kinds = in_kind_order(kinds);
-        self.shown_kinds = kinds.clone();
-        self.available_override = Some(kinds);
+        self.available_override = Some(in_kind_order(kinds));
+        // `KindsSelector.setAvailableKinds` clears the list: no kind is
+        // selected until `select_all_kinds`.
+        self.set_shown_kinds(Vec::new());
+    }
+
+    /// The single owner of the shown-kind set. silx rebuilds the table on every
+    /// kind-selection change (`PlotItemsSelector.updatePlotItems`), which drops
+    /// the row selection; no rebuild happens when the set is unchanged.
+    fn set_shown_kinds(&mut self, kinds: Vec<PlotItemKind>) {
+        if kinds == self.shown_kinds {
+            return;
+        }
+        self.shown_kinds = kinds;
+        for item in &mut self.items {
+            item.selected = false;
+        }
     }
 
     /// The current selection mode (single vs multi).
@@ -210,18 +293,26 @@ impl ItemsSelectionDialog {
         self.mode
     }
 
-    /// Set the selection mode (silx `setItemsSelectionMode`). Switching to
-    /// [`SelectionMode::Single`] collapses any existing multi-selection to at
-    /// most the first selected row, so the "≤ 1 selected" invariant holds
-    /// immediately, not just after the next click.
+    /// The tooltip of the item table (silx `item_selector.setToolTip`).
+    pub fn items_tooltip(&self) -> &'static str {
+        self.tooltip
+    }
+
+    /// Set the selection mode (silx `setItemsSelectionMode`) and the table
+    /// tooltip. Switching to [`SelectionMode::Single`] or
+    /// [`SelectionMode::Contiguous`] collapses an existing selection that
+    /// violates the mode, so the invariant holds immediately, not just after
+    /// the next click.
     pub fn set_selection_mode(&mut self, mode: SelectionMode) {
         self.mode = mode;
-        self.enforce_single_selection();
+        self.tooltip = mode.tooltip();
+        self.enforce_mode_invariant();
     }
 
     /// Show every available kind (silx `ItemsSelectionDialog.selectAllKinds`).
     pub fn select_all_kinds(&mut self) {
-        self.shown_kinds = self.available_kinds();
+        let kinds = self.available_kinds();
+        self.set_shown_kinds(kinds);
     }
 
     /// Whether `kind` is currently shown by the kind filter.
@@ -230,33 +321,58 @@ impl ItemsSelectionDialog {
     }
 
     /// Show or hide all rows of `kind` via the kind filter (silx
-    /// `KindsSelector` selecting / deselecting a kind). Hiding a kind does not
-    /// change the per-item selection state — silx's filter only governs
-    /// visibility — so re-showing it restores the prior selection.
+    /// `KindsSelector` selecting / deselecting a kind). A change drops every row
+    /// selection (see [`Self::set_shown_kinds`]).
     pub fn set_kind_shown(&mut self, kind: PlotItemKind, shown: bool) {
-        let present = self.shown_kinds.iter().position(|k| *k == kind);
-        match (shown, present) {
-            (true, None) => self.shown_kinds.push(kind),
+        let mut kinds = self.shown_kinds.clone();
+        match (shown, kinds.iter().position(|k| *k == kind)) {
+            (true, None) => kinds.push(kind),
             (false, Some(i)) => {
-                self.shown_kinds.remove(i);
+                kinds.remove(i);
             }
-            _ => {}
+            _ => return,
         }
+        self.set_shown_kinds(in_kind_order(&kinds));
     }
 
     /// Set the selection state of the item at `index` (out-of-range is a
-    /// no-op). Mirrors silx row selection in `PlotItemsSelector`. In
-    /// [`SelectionMode::Single`], selecting a row clears every other selection
-    /// first so at most one row is ever selected — this is the single owner of
-    /// the "≤ 1 selected" invariant, so [`toggle_selected`](Self::toggle_selected)
-    /// routes through it.
+    /// no-op). Mirrors silx row selection in `PlotItemsSelector`. Selecting a
+    /// row clears the other selections first in [`SelectionMode::Single`], and
+    /// in [`SelectionMode::Contiguous`] when the row is not adjacent to the
+    /// selected run; this is the single owner of those invariants, so
+    /// [`toggle_selected`](Self::toggle_selected) routes through it.
     pub fn set_selected(&mut self, index: usize, selected: bool) {
         if index >= self.items.len() {
             return;
         }
-        if selected && self.mode == SelectionMode::Single {
-            for item in &mut self.items {
-                item.selected = false;
+        if selected {
+            match self.mode {
+                SelectionMode::Single => {
+                    for item in &mut self.items {
+                        item.selected = false;
+                    }
+                }
+                SelectionMode::Contiguous => {
+                    let order = self.visible_order();
+                    let pos = order.iter().position(|&i| i == index);
+                    let run: Vec<usize> = order
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, &i)| self.items[i].selected)
+                        .map(|(p, _)| p)
+                        .collect();
+                    let adjacent = pos.is_some_and(|p| {
+                        run.is_empty()
+                            || run.first().is_some_and(|&f| p + 1 == f)
+                            || run.last().is_some_and(|&l| p == l + 1)
+                    });
+                    if !adjacent {
+                        for item in &mut self.items {
+                            item.selected = false;
+                        }
+                    }
+                }
+                SelectionMode::Multi | SelectionMode::Extended => {}
             }
         }
         self.items[index].selected = selected;
@@ -278,7 +394,7 @@ impl ItemsSelectionDialog {
     pub fn selected_items(&self) -> impl Iterator<Item = &SelectableItem> {
         self.items
             .iter()
-            .filter(|it| it.selected && self.shown_kinds.contains(&it.kind))
+            .filter(|it| it.selected && it.visible && self.shown_kinds.contains(&it.kind))
     }
 
     /// The indices, into [`Self::items`], of the rows that are visible under
@@ -295,7 +411,7 @@ impl ItemsSelectionDialog {
                 .items
                 .iter()
                 .enumerate()
-                .filter(|(_, it)| it.kind == kind)
+                .filter(|(_, it)| it.kind == kind && it.visible)
                 .map(|(i, _)| i)
                 .collect();
             if !indices.is_empty() {
@@ -320,7 +436,7 @@ impl ItemsSelectionDialog {
         });
 
         ui.separator();
-        ui.label("Select items:");
+        ui.label("Select items:").on_hover_text(self.tooltip);
 
         let groups = self.visible_groups();
         if groups.is_empty() {
@@ -366,6 +482,141 @@ mod tests {
     }
 
     #[test]
+    fn kinds_are_listed_in_plot_widget_item_kinds_order() {
+        // silx PlotWidget.ITEM_KINDS = curve, image, scatter, item, marker,
+        // histogram: markers precede histograms, shapes ("item") precede both.
+        let d = ItemsSelectionDialog::new(vec![
+            SelectableItem::new("h", PlotItemKind::Histogram, false),
+            SelectableItem::new("m", PlotItemKind::Marker, false),
+            SelectableItem::new("s", PlotItemKind::Shape, false),
+            SelectableItem::new("c", PlotItemKind::Curve, false),
+        ]);
+        assert_eq!(
+            d.available_kinds(),
+            vec![
+                PlotItemKind::Curve,
+                PlotItemKind::Shape,
+                PlotItemKind::Marker,
+                PlotItemKind::Histogram
+            ]
+        );
+        let order: Vec<PlotItemKind> = d.visible_groups().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(order, d.available_kinds());
+    }
+
+    #[test]
+    fn set_available_kinds_shows_nothing_until_select_all_kinds() {
+        // silx KindsSelector.setAvailableKinds clears the list, leaving no kind
+        // selected; the fit action then calls selectAllKinds (fit.py:240-241).
+        let mut d = sample();
+        d.set_available_kinds(&[PlotItemKind::Curve, PlotItemKind::Image]);
+        assert!(!d.is_kind_shown(PlotItemKind::Curve));
+        assert!(!d.is_kind_shown(PlotItemKind::Image));
+        assert!(d.selected_items().next().is_none());
+        d.select_all_kinds();
+        assert!(d.is_kind_shown(PlotItemKind::Curve));
+        assert!(d.is_kind_shown(PlotItemKind::Image));
+    }
+
+    #[test]
+    fn changing_the_kind_filter_rebuilds_the_table_and_drops_row_selection() {
+        // silx PlotItemsSelector.updatePlotItems clears the table on every
+        // kind-filter change, so no row stays selected.
+        let mut d = sample();
+        d.set_kind_shown(PlotItemKind::Scatter, false);
+        assert!(d.selected_items().next().is_none());
+        d.set_kind_shown(PlotItemKind::Scatter, true);
+        assert!(d.selected_items().next().is_none());
+    }
+
+    #[test]
+    fn unchanged_kind_filter_keeps_row_selection() {
+        // No itemSelectionChanged is emitted when the kind set does not change.
+        let mut d = sample();
+        d.set_kind_shown(PlotItemKind::Curve, true);
+        d.select_all_kinds();
+        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
+        assert_eq!(labels, vec!["curve A", "image A"]);
+    }
+
+    #[test]
+    fn selection_mode_defaults_to_extended_with_the_generic_tooltip() {
+        // QTableWidget's default mode is ExtendedSelection; the selector's
+        // tooltip stays "select items" until a mode is set.
+        let d = sample();
+        assert_eq!(d.selection_mode(), SelectionMode::Extended);
+        assert_eq!(d.items_tooltip(), "select items");
+    }
+
+    #[test]
+    fn each_selection_mode_sets_the_silx_tooltip() {
+        let mut d = sample();
+        d.set_selection_mode(SelectionMode::Single);
+        assert_eq!(d.items_tooltip(), "Select one item by clicking on it.");
+        d.set_selection_mode(SelectionMode::Multi);
+        assert_eq!(
+            d.items_tooltip(),
+            "Select one or more items by clicking with the left mouse button.\n\
+             You can unselect items by clicking them again.\n\
+             Multiple items can be toggled by dragging the mouse over them."
+        );
+        d.set_selection_mode(SelectionMode::Extended);
+        assert_eq!(
+            d.items_tooltip(),
+            "Select one or more items. You can select multiple items by keeping \
+             the Ctrl key pushed when clicking.\nYou can select a range of items \
+             by clicking on the first and last while keeping the Shift key pushed."
+        );
+        d.set_selection_mode(SelectionMode::Contiguous);
+        assert_eq!(
+            d.items_tooltip(),
+            "Select one item by clicking on it. If you press the Shift key while \
+             clicking on a second item,\nall items between the two will be selected."
+        );
+    }
+
+    #[test]
+    fn contiguous_mode_keeps_only_an_adjacent_run_selected() {
+        let mut d = ItemsSelectionDialog::new(vec![
+            SelectableItem::new("a", PlotItemKind::Curve, false),
+            SelectableItem::new("b", PlotItemKind::Curve, false),
+            SelectableItem::new("c", PlotItemKind::Curve, false),
+            SelectableItem::new("d", PlotItemKind::Curve, false),
+        ]);
+        d.set_selection_mode(SelectionMode::Contiguous);
+        d.set_selected(1, true);
+        d.set_selected(2, true); // adjacent: the run grows
+        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
+        assert_eq!(labels, vec!["b", "c"]);
+        d.set_selected(0, true); // adjacent on the other side
+        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
+        assert_eq!(labels, vec!["a", "b", "c"]);
+        d.set_selected(3, true); // adjacent to the run end
+        assert_eq!(d.selected_items().count(), 4);
+
+        // A row that is not adjacent starts a new run.
+        d.set_selected(1, false);
+        d.set_selected(2, false);
+        d.set_selected(3, false);
+        // Only "a" remains; selecting "c" is not adjacent, so it replaces "a".
+        d.set_selected(2, true);
+        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
+        assert_eq!(labels, vec!["c"]);
+    }
+
+    #[test]
+    fn invisible_items_are_not_listed_nor_returned() {
+        // silx PlotItemsSelector.updatePlotItems keeps only `item.isVisible()`.
+        let d = ItemsSelectionDialog::new(vec![
+            SelectableItem::new("shown", PlotItemKind::Curve, true),
+            SelectableItem::new("hidden", PlotItemKind::Curve, true).with_visible(false),
+        ]);
+        assert_eq!(d.visible_groups(), vec![(PlotItemKind::Curve, vec![0])]);
+        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
+        assert_eq!(labels, vec!["shown"]);
+    }
+
+    #[test]
     fn available_kinds_are_distinct_in_kind_order() {
         // Curve appears twice in the entries but once in available_kinds, in
         // KIND_ORDER order (Curve before Image before Scatter).
@@ -408,16 +659,12 @@ mod tests {
     }
 
     #[test]
-    fn hiding_a_kind_drops_its_items_from_the_subset_without_clearing_selection() {
+    fn hiding_a_kind_drops_its_items_from_the_subset() {
         let mut d = sample();
-        // Hide curves: curve A is selected but now filtered out of the subset.
         d.set_kind_shown(PlotItemKind::Curve, false);
+        d.set_selected(2, true);
         let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
         assert_eq!(labels, vec!["image A"]);
-        // Per-item selection is untouched: re-showing curves restores curve A.
-        d.set_kind_shown(PlotItemKind::Curve, true);
-        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
-        assert_eq!(labels, vec!["curve A", "image A"]);
     }
 
     #[test]
@@ -478,11 +725,9 @@ mod tests {
             d.available_kinds(),
             vec![PlotItemKind::Curve, PlotItemKind::Histogram]
         );
-        // Image is no longer shown, so image A drops out of the subset even
-        // though it stays selected internally.
+        d.select_all_kinds();
         assert!(!d.is_kind_shown(PlotItemKind::Image));
-        let labels: Vec<&str> = d.selected_items().map(|it| it.label.as_str()).collect();
-        assert_eq!(labels, vec!["curve A"]);
+        assert!(d.selected_items().next().is_none());
     }
 
     #[test]
@@ -495,6 +740,7 @@ mod tests {
         ]);
         d.set_available_kinds(&[PlotItemKind::Curve, PlotItemKind::Histogram]);
         d.set_selection_mode(SelectionMode::Single);
+        d.select_all_kinds();
 
         // User picks curve B.
         d.set_selected(1, true);

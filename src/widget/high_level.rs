@@ -14587,12 +14587,6 @@ impl ImageView {
             .mask_tools
             .set_overlay_color_for_colormap(&self.colormap);
 
-        // The image uses default geometry (origin (0,0), unit scale), so its
-        // data extent is [0, width] × [0, height]. Feed it to the radar overview
-        // (silx `_updateDataContent` from `getDataRange`).
-        self.radar
-            .set_data_bounds(0.0, width as f64, 0.0, height as f64);
-
         self.upload_image();
         self.rebuild_histograms();
         Ok(())
@@ -14982,14 +14976,11 @@ impl ImageView {
                     self.histo_h.show(ui);
                 });
 
-                // Sync the radar viewport to the image plot's current limits
-                // before rendering (silx `__setVisibleRectFromPlot`), then draw
-                // it in the previously empty top-right corner. A drag pans/zooms
-                // the image plot (silx `plot.setLimits`, RadarView.py:326).
-                let (xmin, xmax) = self.image_plot.x_limits();
-                if let Some((ymin, ymax)) = self.image_plot.y_limits(YAxis::Left) {
-                    self.radar.set_viewport_limits(xmin, xmax, ymin, ymax);
-                }
+                // The radar follows the image plot itself (silx
+                // `RadarView.setPlotWidget`), then draws in the previously
+                // empty top-right corner. A drag pans/zooms the image plot
+                // (silx `plot.setLimits`, RadarView.py:326).
+                self.radar.follow_plot(&self.image_plot);
                 let radar = self.radar.ui(
                     ui,
                     egui::vec2((avail.x - img_w - spacing).max(0.0), histo_h_h),

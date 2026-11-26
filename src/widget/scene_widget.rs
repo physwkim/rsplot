@@ -21,7 +21,7 @@
 //! [`SceneWidget::tree`] is merged in beneath the chrome (every channel,
 //! via [`Scene3dGeometry::extend_from`]).
 
-use egui::{Align2, Color32, FontId, PointerButton, Pos2, Response, Sense, Ui};
+use egui::{Color32, PointerButton, Pos2, Response, Sense, Ui};
 use egui_wgpu::RenderState;
 
 use crate::core::scene3d::axes::labelled_axes_chrome;
@@ -38,9 +38,12 @@ use crate::render::gpu_scene3d::{
     install_scene3d, paint_scene3d_with, set_scene3d, snapshot_scene3d_with,
 };
 use crate::render::scene3d_items::{
-    ClipPlane, ComplexField3D, ImageData3D, ImageRgba3D, ScalarField3D, Scatter2D, Scatter3D,
+    Box3D, ClipPlane, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane, Cylinder3D,
+    HeightMapData, HeightMapRGBA, Hexagon3D, ImageData3D, ImageRgba3D, Isosurface, Mesh3D,
+    ScalarField3D, Scatter2D, Scatter3D,
 };
 use crate::render::scene3d_tree::{DEFAULT_FOREGROUND, ItemId, SceneItem, SceneTree, TreeHit};
+use crate::widget::scene_position_info::PositionReading;
 
 /// Default scene background: silx `Plot3DWidget` clears to `(0.2, 0.2, 0.2, 1.0)`
 /// (`Plot3DWidget.py:161`), i.e. grey 51.
@@ -48,9 +51,6 @@ const DEFAULT_BACKGROUND: Color32 = Color32::from_gray(51);
 /// Default text colour (axis/tick labels): white, as silx `SceneWidget`
 /// (`SceneWidget.py:373` `_textColor = 1., 1., 1., 1.`).
 const DEFAULT_TEXT_COLOR: Color32 = Color32::WHITE;
-/// Font size of the axes labels: silx `LabelledAxes` uses `Font(size=10)`
-/// (`scene/axes.py:48`).
-const AXES_FONT_SIZE: f32 = 10.0;
 /// XOR salt deriving the orientation indicator's companion [`Scene3dId`] from
 /// the widget's id (per-scene uniform buffers force the overview's slaved
 /// camera into a scene of its own). Collides with a user scene only if two
@@ -74,7 +74,11 @@ pub enum FogMode {
 /// headlight.
 fn light_direction(azimuth_deg: f32, altitude_deg: f32) -> [f32; 3] {
     let azimuth = azimuth_deg.to_radians();
-    let delta = std::f32::consts::FRAC_PI_2 - altitude_deg.to_radians();
+    let mut delta = std::f32::consts::FRAC_PI_2 - altitude_deg.to_radians();
+    if delta == 0.0 {
+        // silx avoids the zenith position, where the azimuth is undefined.
+        delta = 0.0001;
+    }
     [
         -delta.sin() * azimuth.sin(),
         -delta.cos(),
@@ -406,6 +410,7 @@ impl SceneWidget {
                 *slot = label.to_string();
             }
         }
+        self.upload(&self.render_state);
     }
 
     /// The current axis labels `(x, y, z)` (silx `getAxesLabels`).
@@ -453,10 +458,11 @@ impl SceneWidget {
 
     /// Set the light's azimuth (angle from the -z axis in the zx plane) and
     /// altitude (angle above the horizontal plane), in degrees (silx
-    /// `_DirectionalLightProxy.setAzimuthAngle` / `setAltitudeAngle`).
+    /// `_DirectionalLightProxy.setAzimuthAngle` / `setAltitudeAngle`, which
+    /// store `int(round(angle))`: whole degrees, ties to even).
     pub fn set_light_angles(&mut self, azimuth: f32, altitude: f32) {
-        self.light_azimuth = azimuth;
-        self.light_altitude = altitude;
+        self.light_azimuth = azimuth.round_ties_even();
+        self.light_altitude = altitude.round_ties_even();
     }
 
     /// The light's `(azimuth, altitude)` in degrees.
@@ -647,6 +653,7 @@ impl SceneWidget {
         if self.tree.revision() == self.synced_revision {
             return;
         }
+        self.tree.sync_children();
         self.synced_revision = self.tree.revision();
         self.content = self.tree.geometry();
         self.upload(&self.render_state);
@@ -758,6 +765,10 @@ impl SceneWidget {
     /// interaction. Any drag in progress is cancelled so the new binding takes
     /// effect on the next press rather than mid-gesture.
     pub fn set_interactive_mode(&mut self, mode: SceneInteractiveMode) {
+        // silx returns at once for the current mode, leaving a drag untouched.
+        if mode == self.interaction_mode {
+            return;
+        }
         self.interaction_mode = mode;
         self.orbit = None;
         self.pan = None;
@@ -883,6 +894,7 @@ impl SceneWidget {
         if self.box_visible {
             geometry.add_bounding_box_with_axes(self.bounds, self.box_color);
             self.add_tick_lines(&mut geometry);
+            self.add_axes_labels(&mut geometry);
         }
         // Append every data-item channel beneath the chrome (points, meshes,
         // images, and textured meshes too — not only lines/triangles), so the
@@ -923,14 +935,10 @@ impl SceneWidget {
         }
     }
 
-    /// Draw the LabelledAxes text — axis names and tick values — as egui
-    /// overlay text at the projected anchors: the port of silx's GL-rendered
-    /// `Text2D` billboards (`scene/axes.py:57-67` names, `:216-245` tick
-    /// values; align/valign center, `Font(size=10)`, foreground = tickColor).
-    /// Because the labels are egui text rather than scene geometry, they
-    /// appear in [`SceneWidget::show`] but not in [`SceneWidget::snapshot`]
-    /// (documented deviation).
-    fn draw_axes_labels(&self, ui: &Ui, rect: egui::Rect) {
+    /// The LabelledAxes text — axis names and tick values — as depth-tested
+    /// `Text2D` billboards in the foreground colour (silx `scene/axes.py:57-67`
+    /// names, `:216-245` tick values; align/valign center, `Font(size=10)`).
+    fn add_axes_labels(&self, geometry: &mut Scene3dGeometry) {
         let chrome = labelled_axes_chrome(
             self.bounds,
             [
@@ -939,32 +947,7 @@ impl SceneWidget {
                 self.axes_labels[2].as_str(),
             ],
         );
-        let mvp = self.camera.matrix();
-        let painter = ui.painter_at(rect);
-        let font = FontId::proportional(AXES_FONT_SIZE);
-        for label in chrome.axis_labels.iter().chain(&chrome.tick_labels) {
-            let ndc = mvp.transform_point(label.position, true);
-            // Skip labels outside the frustum (clipped or behind the camera).
-            if !(ndc.x.is_finite()
-                && ndc.y.is_finite()
-                && ndc.x.abs() <= 1.2
-                && ndc.y.abs() <= 1.2
-                && (-1.0..=1.0).contains(&ndc.z))
-            {
-                continue;
-            }
-            let pos = Pos2::new(
-                rect.min.x + (ndc.x + 1.0) * 0.5 * rect.width(),
-                rect.min.y + (1.0 - ndc.y) * 0.5 * rect.height(),
-            );
-            painter.text(
-                pos,
-                Align2::CENTER_CENTER,
-                &label.text,
-                font.clone(),
-                self.text_color,
-            );
-        }
+        geometry.add_axes_text(&chrome, self.text_color);
     }
 
     /// The left click on the scene during the last [`Self::show`], as
@@ -1016,18 +999,23 @@ impl SceneWidget {
         }
         let center = self.center();
 
+        // Pointer position in physical pixels relative to the scene rect's origin.
+        let to_local = |p: Pos2| ((p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp);
+        // silx reports a click only when the press landed on something
+        // (`ndcZ != 1.0`, interaction.py:140-147).
         self.scene_click = if self.interaction_mode.selects_on_click()
             && response.clicked_by(PointerButton::Primary)
         {
             response
                 .interact_pointer_pos()
+                .filter(|&p| {
+                    self.pick(window_to_ndc(to_local(p), size_px))
+                        .is_some_and(|hit| hit.ndc_depth != 1.0)
+                })
                 .map(|p| (p.x - rect.min.x, p.y - rect.min.y))
         } else {
             None
         };
-
-        // Pointer position in physical pixels relative to the scene rect's origin.
-        let to_local = |p: Pos2| ((p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp);
         // Where the button went down. A drag is only *recognised* after the pointer
         // clears egui's click-vs-drag threshold, by which point
         // `interact_pointer_pos` has already moved; anchoring the orbit/pan at the
@@ -1146,9 +1134,6 @@ impl SceneWidget {
             self.shading(),
             self.orientation_indicator.then(|| self.overview_id()),
         );
-        if self.box_visible {
-            self.draw_axes_labels(ui, rect);
-        }
         response
     }
 
@@ -1199,6 +1184,36 @@ impl SceneWidget {
             .min_by(|a, b| a.ndc_depth.total_cmp(&b.ndc_depth))
     }
 
+    /// What silx `PositionInfoWidget.pick` reads under `ndc`: the closest hit
+    /// among the supported item kinds (a later item wins a depth tie, `<=`),
+    /// with its label, scene position and data. `None` when nothing
+    /// supported is hit.
+    pub fn pick_reading(&self, ndc: (f32, f32)) -> Option<PositionReading> {
+        self.pick_reading_where(ndc, &|_| true)
+    }
+
+    /// [`Self::pick_reading`] further restricted by `pickable`.
+    pub fn pick_reading_where(
+        &self,
+        ndc: (f32, f32),
+        pickable: &dyn Fn(ItemId) -> bool,
+    ) -> Option<PositionReading> {
+        let tree = &self.tree;
+        let mut best: Option<ItemPick> = None;
+        for hit in self.pick_items_where(ndc, &|id| reading_supported(tree, id) && pickable(id)) {
+            if best.is_none_or(|b| hit.pick.ndc_depth <= b.pick.ndc_depth) {
+                best = Some(hit);
+            }
+        }
+        let hit = best?;
+        Some(PositionReading {
+            position: hit.pick.position,
+            item: tree.label(hit.item).unwrap_or_default().to_owned(),
+            data: reading_data(tree, hit.item, &hit.pick),
+            ndc_depth: hit.pick.ndc_depth,
+        })
+    }
+
     /// Every item hit under `ndc`, in tree order (silx
     /// `SceneWidget.pickItems`: top-down, left to right), each with its own
     /// nearest hit. Hidden nodes and nodes under a hidden group are skipped.
@@ -1236,6 +1251,89 @@ impl SceneWidget {
             })
             .collect()
     }
+}
+
+/// silx `PositionInfoWidget._SUPPORTED_ITEMS`. The colormapped mesh is not a
+/// `Mesh` subclass in silx, so it is not read.
+fn reading_supported(tree: &SceneTree, id: ItemId) -> bool {
+    tree.item::<Scatter3D>(id).is_some()
+        || tree.item::<Scatter2D>(id).is_some()
+        || tree.item::<ImageData3D>(id).is_some()
+        || tree.item::<ImageRgba3D>(id).is_some()
+        || tree.item::<HeightMapData>(id).is_some()
+        || tree.item::<HeightMapRGBA>(id).is_some()
+        || tree.item::<Mesh3D>(id).is_some()
+        || tree.item::<Box3D>(id).is_some()
+        || tree.item::<Cylinder3D>(id).is_some()
+        || tree.item::<Hexagon3D>(id).is_some()
+        || tree.item::<CutPlane>(id).is_some()
+        || tree.item::<Isosurface>(id).is_some()
+        || tree.item::<ComplexCutPlane>(id).is_some()
+        || tree.item::<ComplexIsosurface>(id).is_some()
+}
+
+/// The data silx's `PickingResult.getData` returns for `pick` on item `id`
+/// (empty when the item has none).
+fn reading_data(tree: &SceneTree, id: ItemId, pick: &ScenePick) -> Vec<f64> {
+    let point_index = match pick.kind {
+        ScenePickKind::Point { index }
+        | ScenePickKind::LinePoint { index }
+        | ScenePickKind::SolidVertex { index } => Some(index),
+        _ => None,
+    };
+    let rgba = |c: Color32| {
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        vec![r, g, b, a].into_iter().map(f64::from).collect()
+    };
+    if let Some(s) = tree.item::<Scatter3D>(id) {
+        return point_index
+            .and_then(|i| s.value_data().get(i).copied())
+            .into_iter()
+            .collect();
+    }
+    if let Some(s) = tree.item::<Scatter2D>(id) {
+        return point_index
+            .and_then(|i| s.value_data().get(i).copied())
+            .into_iter()
+            .collect();
+    }
+    if let (Some(img), ScenePickKind::Image { row, col, .. }) =
+        (tree.item::<ImageData3D>(id), pick.kind)
+    {
+        let (w, _) = img.dimensions();
+        return img.data().get(row * w + col).copied().into_iter().collect();
+    }
+    if let (Some(img), ScenePickKind::Image { row, col, .. }) =
+        (tree.item::<ImageRgba3D>(id), pick.kind)
+    {
+        return img.pixel(row, col).map_or_else(Vec::new, rgba);
+    }
+    if let Some(hm) = tree.item::<HeightMapData>(id) {
+        let (w, _) = hm.dimensions();
+        return point_index
+            .and_then(|i| hm.value_at_pixel(i / w, i % w))
+            .into_iter()
+            .collect();
+    }
+    if let Some(hm) = tree.item::<HeightMapRGBA>(id) {
+        let (w, _) = hm.dimensions();
+        return point_index
+            .and_then(|i| hm.color_at_pixel(i / w, i % w))
+            .map_or_else(Vec::new, rgba);
+    }
+    // Iso-surface and cut plane read the volume they are children of.
+    let field = tree.parent(id).and_then(|p| tree.item::<ScalarField3D>(p));
+    if let Some(field) = field {
+        let v = if tree.item::<Isosurface>(id).is_some() {
+            field.isosurface_value_at(pick.position)
+        } else if tree.item::<CutPlane>(id).is_some() {
+            field.cut_plane_value_at(pick.position)
+        } else {
+            None
+        };
+        return v.map(f64::from).into_iter().collect();
+    }
+    Vec::new()
 }
 
 /// The nearest hit of `content` under `ndc` (the body of [`SceneWidget::pick`]).
@@ -1500,12 +1598,12 @@ pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
     let before = scene.interactive_mode();
     let mut mode = before;
     ui.selectable_value(&mut mode, SceneInteractiveMode::Rotate, "Rotate")
-        .on_hover_text("Rotate the viewpoint. Press Ctrl to pan.");
+        .on_hover_text("Rotate the view. Press Ctrl to pan.");
     ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
-        .on_hover_text("Pan the viewpoint. Press Ctrl to rotate.");
+        .on_hover_text("Pan the view. Press Ctrl to rotate.");
     if scene.plane_pan_available() {
         ui.selectable_value(&mut mode, SceneInteractiveMode::PanPlane, "Pan plane")
-            .on_hover_text("Move the cut plane. Press Ctrl to rotate.");
+            .on_hover_text("Pan the cutting plane. Press Ctrl to rotate the scene.");
     }
     if mode != before {
         scene.set_interactive_mode(mode);
@@ -1684,6 +1782,16 @@ mod tests {
             egui_wgpu::RendererOptions::default(),
         );
         let mut w = SceneWidget::new(&rs, 93);
+        // An opaque sheet through the whole view, so every click lands on an item.
+        let mut sheet = Scene3dGeometry::new();
+        sheet.add_triangle(
+            [-900.0, -900.0, 0.0],
+            [900.0, -900.0, 0.0],
+            [0.0, 900.0, 0.0],
+            Color32::from_rgb(40, 90, 200),
+        );
+        w.add_item(GeometryItem::new(sheet));
+        w.set_viewpoint(CameraFace::Front);
         let at = egui::pos2(60.0, 40.0);
         run_frames(
             &mut w,
@@ -1708,6 +1816,28 @@ mod tests {
         assert_eq!(w.scene_click(), None);
     }
 
+    /// silx emits `sigSceneClicked` only when the press hit something
+    /// (`ndcZ != 1.0`, `interaction.py:140-147`), so a click on empty space
+    /// reports nothing and leaves the position readout as it was.
+    #[test]
+    fn a_click_on_empty_space_reports_no_scene_click() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 94);
+        let at = egui::pos2(60.0, 40.0);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![button(at, false)],
+            ],
+        );
+        assert_eq!(w.scene_click(), None);
+    }
+
     #[test]
     fn only_the_camera_modes_select_on_click() {
         assert!(SceneInteractiveMode::Rotate.selects_on_click());
@@ -1723,10 +1853,20 @@ mod tests {
         // Azimuth 90°: the source sits on the -x side… silx: x = -sin(delta)sin(az).
         assert!(close(light_direction(90.0, 0.0), [-1.0, 0.0, 0.0]));
         // Altitude 90° (zenith): the light travels straight down.
-        assert!(close(light_direction(0.0, 90.0), [0.0, -1.0, 0.0]));
+        assert!(close(light_direction(0.0, 90.0), [0.0, -1.0, -1e-4]));
+    }
+
+    #[test]
+    fn zenith_light_keeps_an_azimuth_via_silx_epsilon() {
+        // At altitude 90° silx nudges delta to 0.0001 so azimuth still steers.
+        let a = light_direction(0.0, 90.0);
+        let b = light_direction(90.0, 90.0);
+        assert!((a[2] + 1e-4).abs() < 1e-7 && a[0].abs() < 1e-9);
+        assert!((b[0] + 1e-4).abs() < 1e-7 && b[2].abs() < 1e-7);
     }
 
     use super::*;
+    use crate::render::scene3d_items::GeometryItem;
     use crate::test_util::HeadlessRun;
     use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase, Vec2};
 

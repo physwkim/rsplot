@@ -3,7 +3,7 @@
 //! are supported (silx `setComplexMode` asserts the mode is in
 //! `supportedComplexModes()`); `setComplexMode` returns whether the mode changed.
 
-use rsplot::{ComplexField3D, ComplexMode};
+use rsplot::{ComplexField3D, ComplexMode, SceneTree};
 
 fn field() -> ComplexField3D {
     let n = 2 * 2 * 2;
@@ -31,24 +31,17 @@ fn supported_modes_are_the_five_silx_modes() {
 
 #[test]
 fn set_complex_mode_reports_change_and_refuses_unsupported_modes() {
-    let mut f = field();
-    assert!(!f.set_complex_mode(ComplexMode::Absolute), "unchanged");
-    assert!(f.set_complex_mode(ComplexMode::Phase));
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(field());
+    assert!(!t.set_complex_mode(id, ComplexMode::Absolute), "unchanged");
+    assert!(t.set_complex_mode(id, ComplexMode::Phase));
     for m in [
         ComplexMode::Log10Amplitude,
         ComplexMode::AmplitudePhase,
         ComplexMode::Log10AmplitudePhase,
     ] {
-        assert!(!f.set_complex_mode(m), "{m:?}");
+        assert!(!t.set_complex_mode(id, m), "{m:?}");
+        let f = t.item::<ComplexField3D>(id).unwrap();
         assert_eq!(f.complex_mode(), ComplexMode::Phase, "{m:?} must not stick");
     }
-}
-
-#[test]
-fn cut_plane_mode_refuses_unsupported_modes() {
-    let mut f = field();
-    assert!(f.set_cut_plane_mode(Some(ComplexMode::Phase)));
-    assert!(!f.set_cut_plane_mode(Some(ComplexMode::AmplitudePhase)));
-    assert_eq!(f.cut_plane_mode(), Some(ComplexMode::Phase));
-    assert!(f.set_cut_plane_mode(None));
 }

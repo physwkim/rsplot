@@ -53,7 +53,7 @@ pub struct Scene3dVertex {
 pub(crate) const PLANE_OUTLINE_WIDTH_PX: f32 = 2.0;
 
 /// One wide line segment (one instance): both endpoints and the width in
-/// physical pixels. `repr(C)` so the 68-byte stride matches
+/// physical pixels. `repr(C)` so the 72-byte stride matches
 /// `SCENE3D_WIDE_LINE_ATTRS` and `scene3d_wide_lines.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -64,9 +64,13 @@ pub(crate) struct Scene3dWideLine {
     /// Dash `[on, off]` lengths in physical pixels measured along the line on
     /// screen from `a`; `[0, 0]` is solid.
     pub dash: [f32; 2],
+    /// Fraction of the line as first drawn at which `a` now sits: clipping
+    /// moves `a` along the line, and the dash phase is still counted from where
+    /// the line started (silx discards clipped fragments instead of cutting).
+    pub dash_t0: f32,
 }
 
-const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 6] = [
+const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 7] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -96,6 +100,11 @@ const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 6] = [
         format: wgpu::VertexFormat::Float32x2,
         offset: 60,
         shader_location: 5,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32,
+        offset: 68,
+        shader_location: 6,
     },
 ];
 
@@ -332,6 +341,43 @@ pub struct Scene3dTexturedMesh {
     pub interpolation: ImageInterpolation,
 }
 
+/// One text label (silx `Text2D`): a premultiplied-linear RGBA8 bitmap drawn
+/// as a screen-aligned quad of its own pixel size, centred on the world
+/// position `anchor` and depth-tested there.
+#[derive(Clone, Debug)]
+pub struct Scene3dLabel {
+    /// World position the bitmap is centred on.
+    pub anchor: [f32; 3],
+    /// Bitmap width in pixels.
+    pub width: u32,
+    /// Bitmap height in pixels.
+    pub height: u32,
+    /// Premultiplied-linear RGBA8, row 0 first, `width · height · 4` bytes.
+    pub pixels: Vec<u8>,
+}
+
+/// Instance data of one label quad: anchor and size in pixels. `repr(C)` to
+/// match `scene3d_text.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Scene3dLabelInstance {
+    anchor: [f32; 3],
+    size: [f32; 2],
+}
+
+const SCENE3D_LABEL_ATTRS: [wgpu::VertexAttribute; 2] = [
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 0,
+        shader_location: 0,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x2,
+        offset: 12,
+        shader_location: 1,
+    },
+];
+
 /// Params block for `scene3d.wgsl` **and** `scene3d_image.wgsl` (the image
 /// pipeline binds the same buffer at group 0): the column-major, clip-corrected
 /// MVP plus the linear-fog datum. Bound as a read-only storage buffer like every
@@ -421,6 +467,8 @@ pub struct Scene3dGeometry {
     /// Textured arbitrary-triangle meshes (one texture each), drawn in the same
     /// alpha-blended textured pass as the image quads. Used by the cut plane.
     pub(crate) textured_meshes: Vec<Scene3dTexturedMesh>,
+    /// Text labels (silx `Text2D`), drawn depth-tested after the textured pass.
+    pub(crate) labels: Vec<Scene3dLabel>,
     /// Pick-only data-point anchors: positions that are hit-testable but draw
     /// nothing. Emitted by `Scatter2D` in LINES mode, where silx picks at the
     /// data points (5 px square) rather than along the segments
@@ -443,6 +491,7 @@ impl Scene3dGeometry {
             && self.meshes.is_empty()
             && self.images.is_empty()
             && self.textured_meshes.is_empty()
+            && self.labels.is_empty()
             && self.line_pick_anchors.is_empty()
     }
 
@@ -457,6 +506,7 @@ impl Scene3dGeometry {
         self.mesh_data_index.clear();
         self.images.clear();
         self.textured_meshes.clear();
+        self.labels.clear();
         self.line_pick_anchors.clear();
     }
 
@@ -486,6 +536,7 @@ impl Scene3dGeometry {
         self.images.extend_from_slice(&other.images);
         self.textured_meshes
             .extend_from_slice(&other.textured_meshes);
+        self.labels.extend_from_slice(&other.labels);
         self.line_pick_anchors
             .extend_from_slice(&other.line_pick_anchors);
     }
@@ -578,6 +629,9 @@ impl Scene3dGeometry {
         }
         for a in &mut self.line_pick_anchors {
             map(a);
+        }
+        for l in &mut self.labels {
+            map(&mut l.anchor);
         }
         let inverse = m.inverse();
         for v in &mut self.meshes {
@@ -706,6 +760,7 @@ impl Scene3dGeometry {
                 }),
                 (false, true) => wide.push(Scene3dWideLine {
                     a: cut(&w.b, &w.a, sb, sa),
+                    dash_t0: w.dash_t0 + (1.0 - w.dash_t0) * (sa / (sa - sb)),
                     ..*w
                 }),
             }
@@ -825,6 +880,32 @@ impl Scene3dGeometry {
         self.add_line_rgba(a, b, rgba);
     }
 
+    /// Append `text` (silx `Text2D`, centred on `anchor`) rasterized at `size`
+    /// points in `color`. An empty string adds nothing.
+    pub fn add_text(&mut self, anchor: [f32; 3], text: &str, size: f32, color: Color32) {
+        if let Some(bitmap) = crate::render::text_raster::rasterize_text(text, size, color) {
+            self.labels.push(Scene3dLabel {
+                anchor,
+                width: bitmap.width,
+                height: bitmap.height,
+                pixels: bitmap.pixels,
+            });
+        }
+    }
+
+    /// Append the text of a LabelledAxes `chrome` — axis names and tick values
+    /// — as `Text2D` billboards in `color` (silx `Font(size=10)`,
+    /// `scene/axes.py:48`).
+    pub fn add_axes_text(
+        &mut self,
+        chrome: &crate::core::scene3d::axes::AxesChrome,
+        color: Color32,
+    ) {
+        for label in chrome.axis_labels.iter().chain(&chrome.tick_labels) {
+            self.add_text(label.position.to_array(), &label.text, 10.0, color);
+        }
+    }
+
     /// Append a line segment `a→b` in one solid [`Color32`], `width` physical
     /// pixels across (GL `glLineWidth`).
     pub fn add_wide_line(&mut self, a: [f32; 3], b: [f32; 3], color: Color32, width: f32) {
@@ -886,6 +967,7 @@ impl Scene3dGeometry {
             },
             width,
             dash,
+            dash_t0: 0.0,
         });
     }
 
@@ -1157,6 +1239,8 @@ struct Scene3dPipeline {
     image_tex_bgl: wgpu::BindGroupLayout,
     /// Depth-tested, alpha-blended textured-quad pipeline (group 0 = scene MVP).
     image_pipeline: wgpu::RenderPipeline,
+    /// Depth-tested text-label billboard pipeline (group 0 = point params).
+    label_pipeline: wgpu::RenderPipeline,
     /// Nearest-filtering, clamp-to-edge sampler for crisp image pixels.
     image_sampler_nearest: wgpu::Sampler,
     /// Linear-filtering, clamp-to-edge sampler for smooth images.
@@ -1217,6 +1301,10 @@ impl Scene3dPipeline {
         let mesh_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot scene3d mesh"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/scene3d_mesh.wgsl").into()),
+        });
+        let text_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rsplot scene3d text"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/scene3d_text.wgsl").into()),
         });
         let image_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rsplot scene3d image"),
@@ -1566,6 +1654,54 @@ impl Scene3dPipeline {
             multiview_mask: None,
             cache: None,
         });
+        // Text labels: the point pipeline's params block (group 0, has the
+        // viewport) plus the label bitmap (group 1); one instance per label.
+        let label_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("rsplot scene3d text layout"),
+            bind_group_layouts: &[Some(&point_bgl), Some(&image_tex_bgl)],
+            immediate_size: 0,
+        });
+        let label_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rsplot scene3d text"),
+            layout: Some(&label_layout),
+            vertex: wgpu::VertexState {
+                module: &text_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Scene3dLabelInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &SCENE3D_LABEL_ATTRS,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &text_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: offscreen_format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            // Tested against the scene but never written, so a label does not
+            // hide what is drawn behind its transparent texels.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let image_sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("rsplot scene3d image sampler (nearest)"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1665,6 +1801,7 @@ impl Scene3dPipeline {
             mesh_pipeline,
             image_tex_bgl,
             image_pipeline,
+            label_pipeline,
             image_sampler_nearest,
             image_sampler_linear,
             blit_bgl,
@@ -1717,6 +1854,8 @@ struct Scene3dGpu {
     mesh_count: u32,
     /// Uploaded image layers (texture + quad), drawn in order after the meshes.
     images: Vec<Scene3dImageGpu>,
+    /// Uploaded text labels (bitmap + one instance each), drawn last.
+    labels: Vec<Scene3dImageGpu>,
     /// Pixel size of the current offscreen target (`[0, 0]` until first sized).
     size: [u32; 2],
     /// Offscreen color view (`Scene3dPipeline::offscreen_format`); the blit
@@ -1790,6 +1929,7 @@ impl Scene3dGpu {
             mesh_vbuf: None,
             mesh_count: 0,
             images: Vec::new(),
+            labels: Vec::new(),
             size: [0, 0],
             color_view: None,
             depth_view: None,
@@ -1837,6 +1977,11 @@ impl Scene3dGpu {
                     .iter()
                     .filter_map(|mesh| build_textured_mesh_gpu(device, queue, pipeline, mesh)),
             )
+            .collect();
+        self.labels = geometry
+            .labels
+            .iter()
+            .filter_map(|label| build_label_gpu(device, queue, pipeline, label))
             .collect();
     }
 
@@ -1987,6 +2132,16 @@ impl Scene3dGpu {
             rp.set_bind_group(0, &self.point_bind_group, &[]);
             rp.set_vertex_buffer(0, buf.slice(..));
             rp.draw(0..6, 0..self.point_count);
+        }
+        // Text labels after everything: depth-tested billboards, never writing depth.
+        if !self.labels.is_empty() {
+            rp.set_pipeline(&pipeline.label_pipeline);
+            rp.set_bind_group(0, &self.point_bind_group, &[]);
+            for label in &self.labels {
+                rp.set_bind_group(1, &label.bind_group, &[]);
+                rp.set_vertex_buffer(0, label.vbuf.slice(..));
+                rp.draw(0..6, 0..1);
+            }
         }
     }
 
@@ -2313,6 +2468,35 @@ fn build_image_gpu(
         v(ox, y1, 0.0, 1.0),
     ];
     let vbuf = make_vertex_buffer(device, queue, &verts, "rsplot scene3d image quad")?;
+    Some(Scene3dImageGpu {
+        vbuf,
+        bind_group,
+        vertex_count: 6,
+    })
+}
+
+/// Build the GPU state of one [`Scene3dLabel`]: its bitmap bind group and a
+/// one-instance buffer (anchor + pixel size). `None` for a bad bitmap.
+fn build_label_gpu(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    pipeline: &Scene3dPipeline,
+    label: &Scene3dLabel,
+) -> Option<Scene3dImageGpu> {
+    let bind_group = build_image_texture_bind_group(
+        device,
+        queue,
+        pipeline,
+        &label.pixels,
+        label.width,
+        label.height,
+        ImageInterpolation::Nearest,
+    )?;
+    let instance = Scene3dLabelInstance {
+        anchor: label.anchor,
+        size: [label.width as f32, label.height as f32],
+    };
+    let vbuf = make_vertex_buffer(device, queue, &[instance], "rsplot scene3d label")?;
     Some(Scene3dImageGpu {
         vbuf,
         bind_group,

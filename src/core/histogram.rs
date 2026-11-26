@@ -174,20 +174,29 @@ pub fn compute_histogram(
         std::mem::swap(&mut xmin, &mut xmax);
     }
 
+    // silx bins `data.astype(float32)` (after the log10), not the f64 samples.
     // silx: nbins = max(2, min(256, int(sqrt(N)))).
     let nbins = ((data.len() as f64).sqrt().floor() as usize).clamp(2, 256);
     let span = xmax - xmin;
     let mut counts = vec![0u64; nbins];
     for &v in data {
-        if let Some(idx) = bin_index(xform(v), xmin, xmax, span, nbins) {
+        if let Some(idx) = bin_index(f64::from(xform(v) as f32), xmin, xmax, span, nbins) {
             counts[idx] += 1;
         }
     }
 
     // Edges in the transformed space, mapped back to linear when log.
     let inv = |e: f64| if log { 10f64.powf(e) } else { e };
+    // `Histogramnd`: `g_min + i * (range / n_bins)`, the last edge `g_max`.
+    let step = span / nbins as f64;
     let edges: Vec<f64> = (0..=nbins)
-        .map(|i| inv(xmin + span * (i as f64) / nbins as f64))
+        .map(|i| {
+            inv(if i == nbins {
+                xmax
+            } else {
+                xmin + i as f64 * step
+            })
+        })
         .collect();
 
     Some((counts, edges))
@@ -196,6 +205,33 @@ pub fn compute_histogram(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Histogramnd` writes the edges as `g_min + i * (range / n_bins)` and
+    /// the last one as `g_max` (`histogramnd_template.c:112-119`); the
+    /// `span * i / n` form rounds differently for some bins.
+    #[test]
+    fn compute_histogram_edges_follow_histogramnd_rounding() {
+        let data = vec![0.5; 49]; // sqrt(49) = 7 bins
+        let (lo, hi) = (0.1, 0.9);
+        let (_, edges) = compute_histogram(&data, Some((lo, hi)), false).expect("histogram");
+        assert_eq!(edges.len(), 8);
+        let step = (hi - lo) / 7.0;
+        for (i, &e) in edges.iter().enumerate().take(7) {
+            assert_eq!(e, lo + i as f64 * step, "edge {i}");
+        }
+        assert_eq!(edges[7], hi);
+    }
+
+    /// `computeHistogram` bins `data.astype(float32)` (ColormapDialog.py:1286),
+    /// so a sample that rounds up to the range maximum in float32 is dropped
+    /// as being on the open upper edge.
+    #[test]
+    fn compute_histogram_bins_samples_rounded_to_float32() {
+        let just_below = 1.0 - 1e-12; // 1.0 as f32
+        let data = [0.25, 0.75, just_below, just_below];
+        let (counts, _) = compute_histogram(&data, Some((0.0, 1.0)), false).expect("histogram");
+        assert_eq!(counts.iter().sum::<u64>(), 2);
+    }
 
     #[test]
     fn compute_histogram_bin_count_follows_silx_sqrt_rule() {

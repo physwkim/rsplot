@@ -1042,8 +1042,8 @@ pub fn detect_regular_grid(x: &[f64], y: &[f64]) -> Option<RegularGrid> {
     let y_monotonic = is_monotonic(y) != 0;
     let x_monotonic = is_monotonic(x) != 0;
     if x_monotonic || y_monotonic {
-        let (x_min, x_max) = min_max(x);
-        let (y_min, y_max) = min_max(y);
+        let (x_min, x_max) = min_max_with_inf(x);
+        let (y_min, y_max) = min_max_with_inf(y);
         let shape = if !y_monotonic || (x_max - x_min) >= (y_max - y_min) {
             // line along X
             (1, x.len())
@@ -1158,7 +1158,18 @@ pub fn regular_grid_info(x: &[f64], y: &[f64], params: &GridParameters) -> Optio
     })
 }
 
-/// Min and max of `array`, ignoring non-finite values (silx `min_max`).
+/// Min and max of `array`, ignoring NaN but keeping infinities (silx
+/// `min_max(array)`, `finite=False`). `(NaN, NaN)` when no value is a number.
+fn min_max_with_inf(array: &[f64]) -> (f64, f64) {
+    let mut range: Option<(f64, f64)> = None;
+    for &v in array.iter().filter(|v| !v.is_nan()) {
+        range = Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+    }
+    range.unwrap_or((f64::NAN, f64::NAN))
+}
+
+/// Min and max of `array`, ignoring non-finite values (silx
+/// `min_max(array, finite=True)`).
 /// Returns `(NaN, NaN)` for an all-non-finite or empty array.
 fn min_max(array: &[f64]) -> (f64, f64) {
     let mut min = f64::INFINITY;
@@ -1310,8 +1321,9 @@ impl BinnedStatisticParams {
 /// axis: `scatter.py:499-501` calls `Histogramnd` without `last_bin_closed`, so
 /// a point on the upper edge — including the maximum point of either axis — is
 /// dropped, and an axis whose extent is degenerate admits nothing at all. See
-/// [`crate::core::histogram::bin_index`]. Points with a non-finite value are
-/// skipped.
+/// [`crate::core::histogram::bin_index`]. A non-finite value is not filtered
+/// (`Histogramnd` has no weight range): it counts its point and makes the bin
+/// sum and mean non-finite.
 ///
 /// `scale` is the bin size silx derives from the edge array,
 /// `span / n_bins` (`scatter.py:504-507`), which is `0.0` for a degenerate
@@ -1376,9 +1388,6 @@ pub fn binned_statistic_with_hint(
     let mut sum = vec![0.0f64; rows * cols];
 
     for ((&xi, &yi), &vi) in x.iter().zip(y).zip(values) {
-        if !vi.is_finite() {
-            continue;
-        }
         // Column from X, row from Y. `bin_index` rejects non-finite coordinates
         // and both open edges of the extent.
         let (Some(c), Some(r)) = (
@@ -1886,7 +1895,29 @@ mod tests {
         assert_eq!(grid.shape, (1, 6));
     }
 
+    /// `_guess_grid` calls `min_max(x)` without `finite=True` (scatter.py:173),
+    /// so an infinite coordinate widens the range it compares.
+    #[test]
+    fn detect_regular_grid_line_range_includes_infinite_coordinates() {
+        let x = [0.0, 1.0, f64::INFINITY];
+        let y = [0.0, 1.0, 2.0];
+        let grid = detect_regular_grid(&x, &y).expect("line detected");
+        assert_eq!(grid.shape, (1, 3), "x range is inf, wider than y");
+    }
+
     // --- BINNED_STATISTIC ---------------------------------------------------
+
+    /// `Histogramnd` filters weights only when `weight_min`/`weight_max` are
+    /// given, so a NaN value still counts its point and poisons the bin sum.
+    #[test]
+    fn binned_statistic_counts_points_with_non_finite_values() {
+        let x = [0.0, 0.1, 1.0];
+        let y = [0.0, 0.1, 1.0];
+        let v = [1.0, f64::NAN, 5.0];
+        let b = binned_statistic(&x, &y, &v, 1, 1).expect("binned");
+        assert_eq!(b.count, vec![2]);
+        assert!(b.sum[0].is_nan() && b.mean[0].is_nan());
+    }
 
     #[test]
     fn binned_statistic_2x2_mean_count_sum() {

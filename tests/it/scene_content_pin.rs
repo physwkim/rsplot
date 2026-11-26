@@ -6,9 +6,10 @@ use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    Box3D, ColormapMesh3D, ComplexField3D, Cylinder3D, HeightMapData, HeightMapRGBA, Hexagon3D,
-    ImageData3D, ImageRgba3D, Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D,
-    Scatter2DVisualization, Scatter3D, Scene3dGeometry, SceneWidget, Vec3,
+    Box3D, ColormapMesh3D, ComplexField3D, CutPlane, Cylinder3D, HeightMapData, HeightMapRGBA,
+    Hexagon3D, ImageData3D, ImageRgba3D, Isosurface, Mesh3D, MeshColor, MeshDrawMode,
+    ScalarField3D, Scatter2D, Scatter2DVisualization, Scatter3D, Scene3dGeometry, SceneWidget,
+    Vec3,
 };
 
 fn fnv(g: &Scene3dGeometry) -> u64 {
@@ -17,7 +18,8 @@ fn fnv(g: &Scene3dGeometry) -> u64 {
     // solid dash are not content.
     let text = format!("{g:?}")
         .replace(" wide_lines: [],", "")
-        .replace(", dash: [0.0, 0.0]", "");
+        .replace(", dash: [0.0, 0.0], dash_t0: 0.0", "")
+        .replace(" labels: [],", "");
     for b in text.bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
     }
@@ -138,17 +140,24 @@ fn scatter2d(g: &mut SceneWidget) {
 }
 
 fn volume(g: &mut SceneWidget) {
-    let mut f = ScalarField3D::new().with_data(&ramp(4 * 5 * 6), 4, 5, 6);
-    f.add_isosurface(2.0, Color32::from_rgb(200, 30, 30));
-    f.cut_plane_mut().set_visible(true);
-    f.cut_plane_mut().set_point(Vec3::new(3.0, 2.0, 1.0));
-    g.add_item(f);
+    let f = ScalarField3D::new().with_data(&ramp(4 * 5 * 6), 4, 5, 6);
+    let id = g.add_item(f);
+    g.tree_mut()
+        .add(id, Isosurface::new(2.0, Color32::from_rgb(200, 30, 30)))
+        .expect("iso-surface child");
+    let cut = g.tree().children(id)[0];
+    g.tree_mut().set_visible(cut, true);
+    g.tree_mut()
+        .item_mut::<CutPlane>(cut)
+        .expect("cut plane child")
+        .set_point(Vec3::new(3.0, 2.0, 1.0));
     let n = 3 * 3 * 3;
     let re: Vec<f32> = ramp(n);
     let im: Vec<f32> = ramp(n).iter().rev().copied().collect();
-    let mut c = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
-    c.field_mut().cut_plane_mut().set_visible(true);
-    g.add_item(c);
+    let c = ComplexField3D::new().with_data(&re, &im, 3, 3, 3);
+    let id = g.add_item(c);
+    let cut = g.tree().children(id)[0];
+    g.tree_mut().set_visible(cut, true);
 }
 
 type Scene = (&'static str, fn(&mut SceneWidget), u64);

@@ -5,7 +5,7 @@
 //! egui/AccessKit interactions, and rebuilds the view without error.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RenderState;
@@ -40,10 +40,7 @@ impl PanelApp {
         assert!(view.set_data(rs, &blob(), 5, 5, 5), "5³ blob is valid data");
         // Start the colormap at a non-default range so "Autoscale" visibly
         // changes it (the field data spans [0, 1]).
-        view.field_mut()
-            .cut_plane_mut()
-            .colormap_mut()
-            .set_vrange(5.0, 10.0);
+        view.cut_plane_mut().colormap_mut().set_vrange(5.0, 10.0);
         Self {
             view,
             panel: ScalarFieldProperties::new(),
@@ -72,7 +69,7 @@ fn scalar_field_properties_panel_drives_the_view() {
 
     // The cut plane is hidden by default.
     assert!(
-        !app.borrow().view.field().cut_plane().is_visible(),
+        !app.borrow().view.cut_plane_visible(),
         "cut plane starts hidden"
     );
 
@@ -80,7 +77,7 @@ fn scalar_field_properties_panel_drives_the_view() {
     harness.get_by_label("Visible").click();
     harness.run();
     assert!(
-        app.borrow().view.field().cut_plane().is_visible(),
+        app.borrow().view.cut_plane_visible(),
         "the Visible checkbox must show the cut plane"
     );
 
@@ -89,7 +86,7 @@ fn scalar_field_properties_panel_drives_the_view() {
     harness.run();
     {
         let borrow = app.borrow();
-        let cm = borrow.view.field().cut_plane().colormap();
+        let cm = borrow.view.cut_plane().colormap();
         assert!(
             (cm.vmin - 0.0).abs() < 1e-6 && (cm.vmax - 1.0).abs() < 1e-6,
             "Autoscale must fit the colormap to the data range [0, 1]; got [{}, {}]",
@@ -100,19 +97,19 @@ fn scalar_field_properties_panel_drives_the_view() {
 
     // Add an iso-surface.
     assert_eq!(
-        app.borrow().view.field().isosurfaces().len(),
+        app.borrow().view.isosurfaces().len(),
         0,
         "no iso-surfaces initially"
     );
     harness.get_by_label("Add iso-surface").click();
     harness.run();
     assert_eq!(
-        app.borrow().view.field().isosurfaces().len(),
+        app.borrow().view.isosurfaces().len(),
         1,
         "the Add button must append an iso-surface"
     );
     // Its level defaults to the middle of the data range [0, 1].
-    let level = app.borrow().view.field().isosurfaces()[0].level();
+    let level = app.borrow().view.isosurfaces()[0].level();
     assert!(
         (level - 0.5).abs() < 1e-6,
         "the new iso-surface level should default to the data-range midpoint; got {level}"
@@ -134,33 +131,21 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
 
     // silx PlaneInterpolationItem: checkable, linear by default.
     assert_eq!(
-        app.borrow().view.field().cut_plane().interpolation(),
+        app.borrow().view.cut_plane().interpolation(),
         rsplot::ImageInterpolation::Linear
     );
     harness.get_by_label("Linear interpolation").click();
     harness.run();
     assert_eq!(
-        app.borrow().view.field().cut_plane().interpolation(),
+        app.borrow().view.cut_plane().interpolation(),
         rsplot::ImageInterpolation::Nearest
     );
 
     // silx PlaneDisplayBelowMinItem: checkable, displayed by default.
-    assert!(
-        app.borrow()
-            .view
-            .field()
-            .cut_plane()
-            .display_values_below_min()
-    );
+    assert!(app.borrow().view.cut_plane().display_values_below_min());
     harness.get_by_label("Display values <= min").click();
     harness.run();
-    assert!(
-        !app.borrow()
-            .view
-            .field()
-            .cut_plane()
-            .display_values_below_min()
-    );
+    assert!(!app.borrow().view.cut_plane().display_values_below_min());
 
     // silx PlaneOrientationItem: "Plane 0/1/2" set the normal and recentre.
     harness.get_by_label("Plane 2").click();
@@ -168,7 +153,7 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
     harness.get_by_label("Plane 0").click();
     harness.run();
     let b = app.borrow();
-    let plane = b.view.field().cut_plane().plane();
+    let plane = b.view.cut_plane().plane();
     assert_eq!(plane.normal(), rsplot::Vec3::new(1.0, 0.0, 0.0));
     assert_eq!(plane.point(), rsplot::Vec3::new(2.5, 2.5, 2.5));
 }
@@ -193,4 +178,141 @@ fn panel_toggles_bounding_box_and_axes_indicator() {
     harness.get_by_label("Axes indicator").click();
     harness.run();
     assert!(!app.borrow().view.scene().is_orientation_indicator_visible());
+}
+
+/// silx `PlaneVisibleItem.leftClicked`: showing the cut plane also moves it to
+/// the centre of the data (`moveToCenter`); hiding it leaves it where it is.
+#[test]
+fn showing_the_cut_plane_from_the_panel_moves_it_to_the_data_centre() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let corner = rsplot::Vec3::new(0.5, 1.0, 1.5);
+    app.borrow_mut().view.cut_plane_mut().set_point(corner);
+
+    harness.get_by_label("Visible").click();
+    harness.run();
+    assert_eq!(
+        app.borrow().view.cut_plane().plane().point(),
+        rsplot::Vec3::new(2.5, 2.5, 2.5)
+    );
+
+    app.borrow_mut().view.cut_plane_mut().set_point(corner);
+    harness.get_by_label("Visible").click();
+    harness.run();
+    assert!(!app.borrow().view.cut_plane_visible());
+    assert_eq!(app.borrow().view.cut_plane().plane().point(), corner);
+}
+
+/// silx `ProxyRow(name="Azimuth", editorHint=(-90, 90))`: the azimuth editor
+/// stops at ±90 like the altitude one.
+#[test]
+fn light_azimuth_editor_is_limited_to_plus_minus_90() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    app.borrow_mut()
+        .view
+        .scene_mut()
+        .set_light_angles(90.0, 0.0);
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    harness.step();
+
+    let rect = harness
+        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|n| n.accesskit_node().numeric_value() == Some(90.0))
+        .expect("the azimuth drag-value shows 90")
+        .rect();
+    let start = rect.center();
+    let end = egui::pos2(start.x + 80.0, start.y);
+    harness.drag_at(start);
+    harness.step();
+    for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        harness.hover_at(start + (end - start) * t);
+        harness.step();
+    }
+    harness.drop_at(end);
+    harness.step();
+    harness.step();
+    assert_eq!(app.borrow().view.scene().light_angles().0, 90.0);
+}
+
+/// The colormap picker shows the cut plane's colormap, also after it was
+/// changed from outside the panel (silx reads `Colormap.getName`).
+#[test]
+fn colormap_picker_follows_the_cut_plane_colormap() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    app.borrow_mut()
+        .view
+        .cut_plane_mut()
+        .colormap_mut()
+        .set_name(rsplot::ColormapName::Viridis);
+    harness.step();
+    harness.step();
+    let shown: Vec<String> = harness
+        .get_all_by_role(egui::accesskit::Role::ComboBox)
+        .filter_map(|n| n.accesskit_node().value())
+        .collect();
+    assert!(shown.iter().any(|s| s == "Viridis"), "{shown:?}");
+}
+
+/// silx `NormalizationNode.__editorChanged` calls `setColormap(..., vmin=getVMin(),
+/// vmax=getVMax())`: an autoscaled colormap re-resolves its range under the
+/// new normalization (log ignores the zeros of the blob).
+#[test]
+fn normalization_change_recomputes_an_autoscaled_range() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    {
+        let mut a = app.borrow_mut();
+        let mut cm = a.view.cut_plane().colormap().clone();
+        cm.try_set_vrange(None, None).unwrap();
+        a.view.set_cut_plane_colormap(cm);
+        assert_eq!(a.view.cut_plane().colormap().vmin, 0.0);
+    }
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    harness
+        .get_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().value().as_deref() == Some("linear"))
+        .expect("normalization combo")
+        .click();
+    harness.run();
+    harness.get_by_label("log").click();
+    harness.run();
+    let cm = app.borrow().view.cut_plane().colormap().clone();
+    assert_eq!(cm.normalization, rsplot::Normalization::Log);
+    assert!(
+        cm.vmin > 0.0,
+        "log range must skip the zeros, vmin = {}",
+        cm.vmin
+    );
 }
