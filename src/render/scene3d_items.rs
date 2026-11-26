@@ -2683,6 +2683,16 @@ impl ScalarField3D {
         true
     }
 
+    /// Remove the field data (silx `setData(None)`): no samples, no data
+    /// range, no bounds. Iso-surfaces and the cut plane keep their settings.
+    pub fn clear_data(&mut self) {
+        self.data.clear();
+        self.depth = 0;
+        self.height = 0;
+        self.width = 0;
+        self.data_range = None;
+    }
+
     /// Builder form of [`set_data`](Self::set_data); inconsistent data leaves the
     /// field empty.
     pub fn with_data(mut self, data: &[f32], depth: usize, height: usize, width: usize) -> Self {

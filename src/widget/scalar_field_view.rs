@@ -199,6 +199,16 @@ impl ScalarFieldView {
         true
     }
 
+    /// Remove the data (silx `setData(None)`): the field empties, the scene
+    /// returns to its default unit bounds with the viewpoint reset, and the
+    /// next [`set_data`](Self::set_data) frames the camera again.
+    pub fn clear_data(&mut self, render_state: &RenderState) {
+        self.field_mut().clear_data();
+        self.had_data = false;
+        self.scene
+            .set_bounds(render_state, (Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0)));
+    }
+
     /// Read-only access to the underlying field.
     pub fn field(&self) -> &ScalarField3D {
         self.scene
@@ -528,5 +538,19 @@ mod tests {
             view.field().cut_plane().plane().point(),
             Vec3::new(5.0, 2.5, 2.5)
         );
+    }
+
+    #[test]
+    fn clear_data_empties_the_field_and_the_next_set_data_reframes() {
+        let (rs, mut view) = view_with_ramp(84);
+        view.clear_data(&rs);
+        assert!(view.field().is_empty());
+        assert_eq!(view.field().data_range(), None);
+        assert_eq!(view.field().bounds(), None);
+        assert_eq!(view.scene().center(), Vec3::new(0.5, 0.5, 0.5));
+        // `centerScene` runs again on the first data after a clear.
+        let data = vec![1.0f32; 4 * 4 * 4];
+        assert!(view.set_data(&rs, &data, 4, 4, 4));
+        assert_eq!(view.scene().center(), Vec3::new(2.0, 2.0, 2.0));
     }
 }
