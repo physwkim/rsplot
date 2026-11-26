@@ -49,6 +49,12 @@ pub struct ColormapDialog {
     /// mirroring silx's per-norm `_histogramData` cache instead of rebinning the
     /// whole image every frame.
     histogram_norm: Option<Normalization>,
+    /// Data set with [`Self::set_data`]; it replaces the plot's active image as
+    /// the source of the histogram and of the autoscale (silx `setData`).
+    data: Option<Vec<f64>>,
+    /// `[minimum, min_positive, maximum]` set with [`Self::set_data_range`]
+    /// (silx `setDataRange`); it replaces the range computed from the data.
+    data_range: Option<[f64; 3]>,
     /// Whether the dialog was open on the previous frame, to detect the
     /// open transition and refresh the auto histogram from current image data
     /// on (re)open (silx recomputes on `setData`).
@@ -149,6 +155,8 @@ impl Default for ColormapDialog {
             histogram_user_set: false,
             no_real_data: false,
             histogram_norm: None,
+            data: None,
+            data_range: None,
             was_open: false,
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new("colormap_dialog"),
@@ -304,6 +312,40 @@ impl ColormapDialog {
             .map(|(c, e)| (c.as_slice(), e.as_slice()))
     }
 
+    /// Use `data` instead of the plot's image for the histogram and the
+    /// autoscale; `None` goes back to the plot (silx `setData`). Drops the
+    /// histogram and the data range set before.
+    pub fn set_data(&mut self, data: Option<Vec<f64>>) {
+        self.data = data;
+        self.data_range = None;
+        self.clear_histogram();
+    }
+
+    /// The data set with [`Self::set_data`].
+    pub fn data(&self) -> Option<&[f64]> {
+        self.data.as_deref()
+    }
+
+    /// Fix the data range `[minimum, min_positive, maximum]` the histogram
+    /// spans instead of computing it (silx `setDataRange`); `None` computes it.
+    pub fn set_data_range(&mut self, range: Option<[f64; 3]>) {
+        self.data_range = range;
+        if !self.histogram_user_set {
+            self.histogram = None;
+        }
+    }
+
+    /// The range set with [`Self::set_data_range`].
+    pub fn data_range(&self) -> Option<[f64; 3]> {
+        self.data_range
+    }
+
+    /// The pixels the dialog works on: the data set with [`Self::set_data`],
+    /// else the plot's active image.
+    fn pixels(&self, plot: &Plot2D) -> Option<Vec<f64>> {
+        self.data.clone().or_else(|| plot.get_image_pixels_raw())
+    }
+
     /// Clear any user-set or auto-computed histogram (silx `setHistogram(None)`);
     /// the dialog then re-derives it from the active image when displayed.
     pub fn clear_histogram(&mut self) {
@@ -369,10 +411,13 @@ impl ColormapDialog {
                 // `computeHistogram(data, scale=norm, dataRange)`), then bins
                 // log-uniformly only for LOG.
                 let log = self.normalization == Normalization::Log;
-                let pixels = plot.get_image_pixels_raw();
+                let pixels = self.pixels(plot);
                 self.no_real_data = pixels.as_ref().is_some_and(|px| has_no_real_value(px));
                 self.histogram = pixels.and_then(|px| {
-                    let range = normalized_data_range(&px, self.normalization)?;
+                    let range = range_for_norm(
+                        self.data_range.unwrap_or_else(|| compute_data_range(&px)),
+                        self.normalization,
+                    )?;
                     compute_histogram(&px, Some(range), log)
                 });
                 self.histogram_norm = Some(self.normalization);
@@ -651,7 +696,7 @@ impl ColormapDialog {
     /// active item has no retained scalar pixels (e.g. an RGBA image), and to
     /// `[0, 1]` when there is no image at all.
     fn autoscale_from_plot(&self, plot: &mut Plot2D) -> (f64, f64) {
-        if let Some(pixels) = plot.get_image_pixels_raw() {
+        if let Some(pixels) = self.pixels(plot) {
             self.autoscale_range(&pixels)
         } else if let Some(&handle) = plot.get_all_images().first()
             && let Some(stats) = plot.image_stats(handle)
@@ -878,8 +923,12 @@ impl ColormapDialog {
 /// :1208-1214, indexed `[1], [2]` for both LOG and SQRT). Returns `None` when
 /// there is no finite value, or no positive one under `Log`/`Sqrt` (silx
 /// `_computeNormalizedHistogram` bails when the range has a `None` bound).
-fn normalized_data_range(data: &[f64], norm: Normalization) -> Option<(f64, f64)> {
-    let [min, min_positive, max] = compute_data_range(data);
+///
+/// `range` is `[minimum, min_positive, maximum]`: [`compute_data_range`] of the
+/// data, or the one set with [`ColormapDialog::set_data_range`] (silx
+/// `_getDataRange`).
+fn range_for_norm(range: [f64; 3], norm: Normalization) -> Option<(f64, f64)> {
+    let [min, min_positive, max] = range;
     match norm {
         Normalization::Log | Normalization::Sqrt => {
             if !min_positive.is_finite() {
@@ -1282,6 +1331,29 @@ mod tests {
         assert_eq!(dialog.vmin, 2.0);
     }
 
+    #[test]
+    fn set_data_and_set_data_range_replace_the_computed_source() {
+        let mut dialog = ColormapDialog::new();
+        dialog.set_histogram(vec![1], vec![0.0, 1.0]);
+        dialog.set_data(Some(vec![1.0, 4.0]));
+        assert_eq!(dialog.data(), Some(&[1.0, 4.0][..]));
+        assert!(dialog.histogram().is_none(), "set_data drops the histogram");
+
+        dialog.set_data_range(Some([-2.0, 0.5, 9.0]));
+        assert_eq!(dialog.data_range(), Some([-2.0, 0.5, 9.0]));
+        assert_eq!(
+            range_for_norm([-2.0, 0.5, 9.0], Normalization::Linear),
+            Some((-2.0, 9.0))
+        );
+        assert_eq!(
+            range_for_norm([-2.0, 0.5, 9.0], Normalization::Log),
+            Some((0.5, 9.0))
+        );
+
+        dialog.set_data(None);
+        assert!(dialog.data().is_none() && dialog.data_range().is_none());
+    }
+
     // ── R2-24: normalization-dependent histogram range & validity ────────────
 
     #[test]
@@ -1291,27 +1363,33 @@ mod tests {
         // the full finite (min, max).
         let data = [-4.0, -1.0, 0.0, 0.5, 2.0, 8.0, f64::NAN];
         assert_eq!(
-            normalized_data_range(&data, Normalization::Sqrt),
+            range_for_norm(compute_data_range(&data), Normalization::Sqrt),
             Some((0.5, 8.0))
         );
         assert_eq!(
-            normalized_data_range(&data, Normalization::Log),
+            range_for_norm(compute_data_range(&data), Normalization::Log),
             Some((0.5, 8.0))
         );
         assert_eq!(
-            normalized_data_range(&data, Normalization::Linear),
+            range_for_norm(compute_data_range(&data), Normalization::Linear),
             Some((-4.0, 8.0))
         );
         assert_eq!(
-            normalized_data_range(&data, Normalization::Gamma),
+            range_for_norm(compute_data_range(&data), Normalization::Gamma),
             Some((-4.0, 8.0))
         );
         // No positive value: LOG/SQRT have no range; LINEAR still does.
         let negatives = [-3.0, -1.0, 0.0];
-        assert_eq!(normalized_data_range(&negatives, Normalization::Sqrt), None);
-        assert_eq!(normalized_data_range(&negatives, Normalization::Log), None);
         assert_eq!(
-            normalized_data_range(&negatives, Normalization::Linear),
+            range_for_norm(compute_data_range(&negatives), Normalization::Sqrt),
+            None
+        );
+        assert_eq!(
+            range_for_norm(compute_data_range(&negatives), Normalization::Log),
+            None
+        );
+        assert_eq!(
+            range_for_norm(compute_data_range(&negatives), Normalization::Linear),
             Some((-3.0, 0.0))
         );
         // No finite value at all: silx computeDataRange falls back to
@@ -1323,7 +1401,7 @@ mod tests {
             Normalization::Gamma,
         ] {
             assert_eq!(
-                normalized_data_range(&[f64::NAN, f64::INFINITY], norm),
+                range_for_norm(compute_data_range(&[f64::NAN, f64::INFINITY]), norm),
                 Some((1.0, 10.0))
             );
         }
