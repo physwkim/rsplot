@@ -493,18 +493,18 @@ pub fn roi_description(roi: &Roi) -> String {
             f(center.1),
             f(*radius)
         ),
-        Roi::Ellipse {
-            center,
-            radii,
-            orientation,
-        } => format!(
-            "center: {} {}; major radius: {}: minor radius: {}; orientation: {}",
-            f(center.0),
-            f(center.1),
-            f(radii.0),
-            f(radii.1),
-            f(*orientation)
-        ),
+        Roi::Ellipse { center, .. } => {
+            // silx reports the major / minor radius and the major axis angle.
+            let (major, minor, orientation) = roi.ellipse_major_minor().unwrap_or_default();
+            format!(
+                "center: {} {}; major radius: {}: minor radius: {}; orientation: {}",
+                f(center.0),
+                f(center.1),
+                f(major),
+                f(minor),
+                f(orientation)
+            )
+        }
         Roi::Polygon { vertices } => vertices
             .iter()
             .map(|v| format!("{} {}", f(v.0), f(v.1)))
@@ -527,16 +527,51 @@ pub fn roi_description(roi: &Roi) -> String {
             f(*start_angle),
             f(*end_angle)
         ),
+        // silx `BandROI.__str__` formats with `%g`, not `%f`.
         Roi::Band { begin, end, width } => format!(
-            "begin: {} {}; end: {} {}; width: {}",
-            f(begin.0),
-            f(begin.1),
-            f(end.0),
-            f(end.1),
-            f(*width)
+            "begin=({}, {}), end=({}, {}), width={}",
+            fmt_g(begin.0),
+            fmt_g(begin.1),
+            fmt_g(end.0),
+            fmt_g(end.1),
+            fmt_g(*width)
         ),
     };
     title_case(&s)
+}
+
+/// Python `"%g"`: six significant digits, trailing zeros dropped, exponent
+/// form below 1e-4 and from 1e6.
+fn fmt_g(v: f64) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return if v == 0.0 { "0".into() } else { format!("{v}") };
+    }
+    let exp = format!("{v:.5e}")
+        .split('e')
+        .nth(1)
+        .and_then(|e| e.parse::<i32>().ok())
+        .unwrap_or(0);
+    if !(-4..6).contains(&exp) {
+        let sci = format!("{v:.5e}");
+        let (mantissa, _) = sci.split_once('e').unwrap_or((&sci, ""));
+        let mantissa = if mantissa.contains('.') {
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            mantissa
+        };
+        return format!(
+            "{mantissa}e{}{:02}",
+            if exp < 0 { '-' } else { '+' },
+            exp.abs()
+        );
+    }
+    let decimals = (5 - exp).max(0) as usize;
+    let fixed = format!("{v:.decimals$}");
+    if fixed.contains('.') {
+        fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        fixed
+    }
 }
 
 /// Python `str.title()`: the first letter of each alphabetic run upper-cased,
@@ -775,6 +810,29 @@ mod tests {
                 vertices: vec![(0.0, 1.0), (2.0, 3.0)]
             }),
             "0.000000 1.000000; 2.000000 3.000000"
+        );
+    }
+
+    #[test]
+    fn ellipse_and_band_descriptions_follow_silx_str() {
+        // silx `EllipseROI.__str__` reports major/minor radius and the major
+        // axis angle; `BandROI.__str__` formats with `%g`.
+        assert_eq!(
+            roi_description(&Roi::Ellipse {
+                center: (1.0, 2.0),
+                radii: (2.0, 5.0),
+                orientation: 0.0
+            }),
+            "Center: 1.000000 2.000000; Major Radius: 5.000000: Minor Radius: 2.000000; \
+             Orientation: 1.570796"
+        );
+        assert_eq!(
+            roi_description(&Roi::Band {
+                begin: (0.0, 1.5),
+                end: (2.0, 3.0),
+                width: 0.00001
+            }),
+            "Begin=(0, 1.5), End=(2, 3), Width=1E-05"
         );
     }
 }
