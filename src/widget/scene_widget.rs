@@ -26,7 +26,7 @@ use egui_wgpu::RenderState;
 
 use crate::core::scene3d::axes::{dash_segments, labelled_axes_chrome};
 use crate::core::scene3d::camera::{
-    Camera, CameraDirection, CameraFace, Orthographic, Perspective, Projection,
+    Camera, CameraDirection, CameraFace, CameraMove, Orthographic, Perspective, Projection,
 };
 use crate::core::scene3d::interaction::{OrbitDrag, PanDrag, window_to_ndc};
 use crate::core::scene3d::mat4::Vec3;
@@ -151,6 +151,41 @@ impl SceneInteractiveMode {
     fn wheel_zooms(self) -> bool {
         !matches!(self, SceneInteractiveMode::Disabled)
     }
+}
+
+/// What an arrow key does to the camera (silx `Plot3DWidget.keyPressEvent`):
+/// Ctrl rotates the camera in place, Shift moves it, no modifier orbits the scene
+/// centre. Qt compares `modifiers()` for equality, so any other combination
+/// (e.g. Ctrl+Shift) falls through to the orbit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameraKeyAction {
+    Rotate(CameraDirection),
+    Move(CameraMove),
+    Orbit(CameraDirection),
+}
+
+fn camera_key_action(key: egui::Key, mods: egui::Modifiers) -> Option<CameraKeyAction> {
+    let direction = match key {
+        egui::Key::ArrowLeft => CameraDirection::Left,
+        egui::Key::ArrowRight => CameraDirection::Right,
+        egui::Key::ArrowUp => CameraDirection::Up,
+        egui::Key::ArrowDown => CameraDirection::Down,
+        _ => return None,
+    };
+    let only_ctrl = mods.command && !mods.shift && !mods.alt;
+    let only_shift = mods.shift && !mods.command && !mods.alt;
+    Some(if only_ctrl {
+        CameraKeyAction::Rotate(direction)
+    } else if only_shift {
+        CameraKeyAction::Move(match direction {
+            CameraDirection::Up => CameraMove::Up,
+            CameraDirection::Down => CameraMove::Down,
+            CameraDirection::Left => CameraMove::Left,
+            CameraDirection::Right => CameraMove::Right,
+        })
+    } else {
+        CameraKeyAction::Orbit(direction)
+    })
 }
 
 /// Camera projection (silx `Plot3DWidget.setProjection`: `'perspective'` or
@@ -476,6 +511,52 @@ impl SceneWidget {
         }
     }
 
+    /// Rotate the camera around the scene centre by `angle` degrees (silx
+    /// `Viewport.orbitCamera`).
+    pub fn orbit_camera(&mut self, direction: CameraDirection, angle: f32) {
+        let center = self.center();
+        self.camera.extrinsic.orbit(direction, center, angle);
+    }
+
+    /// Move the camera relative to the image plane by `step` of the scene
+    /// extent in NDC (silx `Viewport.moveCamera`, default step 0.1): the scene
+    /// centre is shifted by `2 * step` in NDC and the camera moves the
+    /// resulting distance.
+    pub fn move_camera(&mut self, direction: CameraMove, step: f32) {
+        let center = self.center();
+        let view_center = self
+            .camera
+            .extrinsic
+            .matrix()
+            .transform_point(center, false);
+        let proj = self.camera.intrinsic.matrix();
+        let mut ndc = proj.transform_point(view_center, true);
+        let step = step * 2.0;
+        match direction {
+            CameraMove::Up => ndc.y -= step,
+            CameraMove::Down => ndc.y += step,
+            CameraMove::Right => ndc.x -= step,
+            CameraMove::Left => ndc.x += step,
+            CameraMove::Forward => ndc.z += step,
+            CameraMove::Backward => ndc.z -= step,
+        }
+        let Some(inv) = proj.inverse() else { return };
+        let moved = inv.transform_point(ndc, true);
+        let distance = (moved - view_center).length();
+        self.camera.extrinsic.move_to(direction, distance);
+    }
+
+    /// Apply one arrow-key press (silx `Plot3DWidget.keyPressEvent`).
+    fn apply_camera_key(&mut self, action: CameraKeyAction) {
+        match action {
+            CameraKeyAction::Rotate(d) => {
+                self.camera.extrinsic.rotate(d, 1.0);
+            }
+            CameraKeyAction::Move(d) => self.move_camera(d, 0.1),
+            CameraKeyAction::Orbit(d) => self.orbit_camera(d, 1.0),
+        }
+    }
+
     /// Change the camera projection and re-frame the scene (silx
     /// `Plot3DWidget.setProjection`: replaces `camera.intrinsic` with a fresh
     /// `Perspective(fovy=30)` / `Orthographic` of the viewport size, then
@@ -669,6 +750,27 @@ impl SceneWidget {
         // Keep the camera aspect in sync so interaction un-projection matches the
         // rendered frame (paint_scene3d uses the same physical pixel size).
         self.camera.set_size(size_px);
+        // Arrow keys drive the camera while the widget has focus (silx
+        // `Plot3DWidget.keyPressEvent`; the widget takes StrongFocus).
+        if response.has_focus() {
+            let actions: Vec<CameraKeyAction> = ui.ctx().input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } => camera_key_action(*key, *modifiers),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for a in actions {
+                self.apply_camera_key(a);
+            }
+        }
         let center = self.center();
 
         // Pointer position in physical pixels relative to the scene rect's origin.
@@ -1190,6 +1292,57 @@ mod tests {
             phase: TouchPhase::Move,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn arrow_keys_map_to_orbit_rotate_and_move_by_modifier() {
+        let none = Modifiers::NONE;
+        assert_eq!(
+            camera_key_action(egui::Key::ArrowLeft, none),
+            Some(CameraKeyAction::Orbit(CameraDirection::Left))
+        );
+        assert_eq!(
+            camera_key_action(egui::Key::ArrowUp, Modifiers::COMMAND),
+            Some(CameraKeyAction::Rotate(CameraDirection::Up))
+        );
+        assert_eq!(
+            camera_key_action(egui::Key::ArrowRight, Modifiers::SHIFT),
+            Some(CameraKeyAction::Move(CameraMove::Right))
+        );
+        assert_eq!(camera_key_action(egui::Key::A, none), None);
+    }
+
+    #[test]
+    fn orbit_and_move_camera_follow_silx_viewport() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 91);
+        w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
+        w.camera_mut().set_size((200.0, 200.0));
+        w.reset_camera();
+        let c = w.center();
+        let d0 = (w.camera().extrinsic.position() - c).length();
+        w.orbit_camera(CameraDirection::Left, 10.0);
+        let d1 = (w.camera().extrinsic.position() - c).length();
+        assert!(
+            (d0 - d1).abs() < 1e-3,
+            "orbit keeps the distance to the centre"
+        );
+        assert!(
+            w.camera().extrinsic.direction().x.abs() > 1e-3,
+            "direction rotated"
+        );
+        // Moving the camera right by 0.1 shifts the centre left by 0.2 NDC on screen.
+        let ndc = |w: &SceneWidget| w.camera().matrix().transform_point(w.center(), true);
+        let before = ndc(&w);
+        w.move_camera(CameraMove::Right, 0.1);
+        let after = ndc(&w);
+        assert!(
+            (before.x - after.x - 0.2).abs() < 1e-2,
+            "{before:?} {after:?}"
+        );
     }
 
     #[test]
