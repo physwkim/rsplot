@@ -482,6 +482,14 @@ pub enum PlotEvent {
         index: usize,
         mode: RoiInteractionMode,
     },
+    /// The interactive mode was set, via [`PlotWidget::set_interaction_mode`] or
+    /// [`PlotWidget::set_select_draw_mode`] (silx `sigInteractiveModeChanged`,
+    /// emitted on every `setInteractiveMode`, changed or not). Carries the mode
+    /// now in force and the armed `select-draw` shape, if any.
+    InteractiveModeChanged {
+        mode: PlotInteractionMode,
+        select_draw: Option<DrawMode>,
+    },
     /// A draggable marker was moved, either by an on-screen drag or by
     /// [`PlotWidget::set_marker_position`] (silx `markerMoving` /
     /// `markerMoved`). `handle` identifies the moved marker; read its new
@@ -3866,6 +3874,14 @@ impl PlotWidget {
         }
         self.interaction_mode = mode;
         self.select_draw = None;
+        self.push_interactive_mode_changed();
+    }
+
+    fn push_interactive_mode_changed(&mut self) {
+        self.events.push(PlotEvent::InteractiveModeChanged {
+            mode: self.interaction_mode,
+            select_draw: self.select_draw_mode(),
+        });
     }
 
     /// Arm (`Some`) or leave (`None`) the silx `select-draw` interactive mode:
@@ -3875,6 +3891,7 @@ impl PlotWidget {
     /// [`PlotEvent::DrawingFinished`]. [`Self::set_interaction_mode`] leaves it.
     pub fn set_select_draw_mode(&mut self, mode: Option<DrawMode>) {
         self.select_draw = mode.map(crate::widget::interaction::DrawState::new);
+        self.push_interactive_mode_changed();
     }
 
     /// The armed `select-draw` shape, if any.

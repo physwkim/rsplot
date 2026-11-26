@@ -95,3 +95,26 @@ fn setting_an_interaction_mode_leaves_select_draw() {
     plot.set_interaction_mode(PlotInteractionMode::Pan);
     assert_eq!(plot.select_draw_mode(), None);
 }
+
+#[test]
+fn setting_an_interactive_mode_emits_interactive_mode_changed() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.drain_events();
+    plot.set_interaction_mode(PlotInteractionMode::Pan);
+    plot.set_select_draw_mode(Some(DrawMode::Rectangle));
+    assert_eq!(
+        plot.drain_events(),
+        vec![
+            PlotEvent::InteractiveModeChanged {
+                mode: PlotInteractionMode::Pan,
+                select_draw: None,
+            },
+            PlotEvent::InteractiveModeChanged {
+                mode: PlotInteractionMode::Pan,
+                select_draw: Some(DrawMode::Rectangle),
+            },
+        ]
+    );
+}
