@@ -900,7 +900,7 @@ impl<'a> PlotView<'a> {
         // — an unfilled dashed rectangle, not a solid fill
         // (PlotInteraction.py:430). Routed through the same selection-overlay
         // renderer as the draw-mode preview so both stay identical.
-        if let Some(sel) = zoomed_area {
+        if let (Some(sel), Some(zoom_color)) = (zoomed_area, plot.zoom_color) {
             let corners = [
                 sel.left_top(),
                 sel.right_top(),
@@ -914,11 +914,11 @@ impl<'a> PlotView<'a> {
                 true,
                 interaction::SelectionStyle::new(
                     interaction::FillMode::None,
-                    crate::core::color::scale_alpha(style.axis, 0.25),
+                    crate::core::color::scale_alpha(zoom_color, 0.25),
                 ),
             );
         }
-        if let Some(sel) = selection {
+        if let (Some(sel), Some(zoom_color)) = (selection, plot.zoom_color) {
             let corners = [
                 sel.left_top(),
                 sel.right_top(),
@@ -930,7 +930,7 @@ impl<'a> PlotView<'a> {
                 response.rect,
                 &corners,
                 true,
-                interaction::SelectionStyle::new(interaction::FillMode::None, style.axis),
+                interaction::SelectionStyle::new(interaction::FillMode::None, zoom_color),
             );
         }
 
@@ -4624,9 +4624,39 @@ mod tests {
         let b = area.center() + egui::vec2(20.0, 20.0);
         let _ = run_mode_frame(&ctx, plot, mode, press_at(screen, a));
         let colors = frame_stroke_colors(&ctx, plot, mode, move_to(screen, b));
-        let text = ctx.global_style().visuals.text_color();
-        let quarter = crate::core::color::scale_alpha(text, 0.25);
+        let quarter = crate::core::color::scale_alpha(plot.zoom_color.expect("zoom colour"), 0.25);
         colors.iter().filter(|c| **c == quarter).count()
+    }
+
+    /// Stroke colours painted mid box-zoom drag.
+    fn rubber_band_colors(plot: &mut Plot) -> Vec<egui::Color32> {
+        let ctx = egui::Context::default();
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, plot, mode, press_at(screen, a));
+        frame_stroke_colors(&ctx, plot, mode, move_to(screen, b))
+    }
+
+    #[test]
+    fn box_zoom_rubber_band_uses_the_silx_zoom_colour() {
+        // silx `setInteractiveMode(color="black")`; `color=None` draws no area.
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        assert_eq!(plot.zoom_color, Some(egui::Color32::BLACK));
+        let colors = rubber_band_colors(&mut plot);
+        assert!(colors.contains(&egui::Color32::BLACK), "{colors:?}");
+
+        let red = egui::Color32::from_rgb(200, 0, 0);
+        plot.zoom_color = Some(red);
+        let colors = rubber_band_colors(&mut plot);
+        assert!(colors.contains(&red), "{colors:?}");
+
+        plot.zoom_color = None;
+        let colors = rubber_band_colors(&mut plot);
+        assert!(!colors.contains(&red) && !colors.contains(&egui::Color32::BLACK));
     }
 
     #[test]

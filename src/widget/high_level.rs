@@ -4489,6 +4489,17 @@ impl PlotWidget {
         }
     }
 
+    /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
+    /// color=)`); `None` draws no selection area. Black by default.
+    pub fn set_zoom_color(&mut self, color: Option<Color32>) {
+        self.backend.plot_mut().zoom_color = color;
+    }
+
+    /// The box-zoom rubber band colour set by [`Self::set_zoom_color`].
+    pub fn zoom_color(&self) -> Option<Color32> {
+        self.backend.plot().zoom_color
+    }
+
     /// Primary pointer interaction mode used by [`Self::show`].
     pub fn interaction_mode(&self) -> PlotInteractionMode {
         self.interaction_mode
