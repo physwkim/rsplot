@@ -1818,8 +1818,9 @@ mod tests {
         let mut w = SceneWidget::new(&rs, 95);
         w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
         let g = w.build_geometry();
-        assert!(!g.wide_lines.is_empty(), "tick lines are dashed lines");
-        assert!(g.wide_lines.iter().all(|l| l.dash == [5.0, 10.0]));
+        let dashed: Vec<_> = g.wide_lines.iter().filter(|l| l.dash != [0.0; 2]).collect();
+        assert!(!dashed.is_empty(), "tick lines are dashed lines");
+        assert!(dashed.iter().all(|l| l.dash == [5.0, 10.0]));
     }
 
     #[test]
@@ -2109,10 +2110,11 @@ mod tests {
         );
         let mut w = SceneWidget::new(&rs, 93);
         assert!(w.box_visible());
-        assert!(!w.build_geometry().lines.is_empty());
+        assert!(!w.build_geometry().wide_lines.is_empty());
         w.set_box_visible(&rs, false);
         assert!(!w.box_visible());
-        assert!(w.build_geometry().lines.is_empty());
+        let g = w.build_geometry();
+        assert!(g.lines.is_empty() && g.wide_lines.is_empty());
     }
 
     #[test]

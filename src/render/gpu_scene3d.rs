@@ -439,6 +439,9 @@ pub(crate) const NO_DATA_INDEX: u32 = u32::MAX;
 /// `_getPickingDistances` is `max(size / 2, 3)`.
 pub const PICK_POINT_MIN_PX: f32 = 3.0;
 
+/// silx `BoxWithAxes` line width (`width=2.0`).
+const BOX_LINE_WIDTH: f32 = 2.0;
+
 /// CPU-side geometry for one scene: a flat line-list and a flat triangle-list,
 /// each vertex carrying its own color. Build with [`Scene3dGeometry::add_line`]
 /// / [`Scene3dGeometry::add_triangle`], then upload via [`set_scene3d`].
@@ -1200,9 +1203,24 @@ impl Scene3dGeometry {
         ];
 
         // RGB axes (X red, Y green, Z blue).
-        self.add_line(verts[0], verts[1], Color32::from_rgb(255, 0, 0));
-        self.add_line(verts[2], verts[3], Color32::from_rgb(0, 255, 0));
-        self.add_line(verts[4], verts[5], Color32::from_rgb(0, 0, 255));
+        self.add_wide_line(
+            verts[0],
+            verts[1],
+            Color32::from_rgb(255, 0, 0),
+            BOX_LINE_WIDTH,
+        );
+        self.add_wide_line(
+            verts[2],
+            verts[3],
+            Color32::from_rgb(0, 255, 0),
+            BOX_LINE_WIDTH,
+        );
+        self.add_wide_line(
+            verts[4],
+            verts[5],
+            Color32::from_rgb(0, 0, 255),
+            BOX_LINE_WIDTH,
+        );
 
         // The remaining nine box edges (silx `_lineIndices` minus the three axes).
         const BOX_EDGES: [(usize, usize); 9] = [
@@ -1217,7 +1235,7 @@ impl Scene3dGeometry {
             (12, 9),
         ];
         for &(a, b) in &BOX_EDGES {
-            self.add_line(verts[a], verts[b], box_color);
+            self.add_wide_line(verts[a], verts[b], box_color, BOX_LINE_WIDTH);
         }
     }
 }
@@ -3387,28 +3405,28 @@ mod tests {
             Color32::from_rgb(200, 200, 200),
         );
 
-        // 3 axes + 9 box edges = 12 lines = 24 line vertices; no triangles.
-        assert_eq!(g.lines.len(), 24);
-        assert!(g.triangles.is_empty());
+        // 3 axes + 9 box edges = 12 lines, each 2 px wide (silx
+        // `BoxWithAxes` `width=2.0`); no triangles.
+        let w = &g.wide_lines;
+        assert_eq!(w.len(), 12);
+        assert!(g.lines.is_empty() && g.triangles.is_empty());
+        assert!(w.iter().all(|l| l.width == 2.0 && l.dash == [0.0, 0.0]));
 
         // X axis: origin → (2,0,0), red.
-        assert_eq!(g.lines[0].pos, [0.0, 0.0, 0.0]);
-        assert_eq!(g.lines[1].pos, [2.0, 0.0, 0.0]);
-        assert_eq!(g.lines[0].color, egui::Rgba::from(Color32::RED).to_array());
+        assert_eq!(w[0].a.pos, [0.0, 0.0, 0.0]);
+        assert_eq!(w[0].b.pos, [2.0, 0.0, 0.0]);
+        assert_eq!(w[0].a.color, egui::Rgba::from(Color32::RED).to_array());
         // Y axis tip (0,3,0) green; Z axis tip (0,0,4) blue.
-        assert_eq!(g.lines[3].pos, [0.0, 3.0, 0.0]);
-        assert_eq!(
-            g.lines[2].color,
-            egui::Rgba::from(Color32::GREEN).to_array()
-        );
-        assert_eq!(g.lines[5].pos, [0.0, 0.0, 4.0]);
-        assert_eq!(g.lines[4].color, egui::Rgba::from(Color32::BLUE).to_array());
+        assert_eq!(w[1].b.pos, [0.0, 3.0, 0.0]);
+        assert_eq!(w[1].a.color, egui::Rgba::from(Color32::GREEN).to_array());
+        assert_eq!(w[2].b.pos, [0.0, 0.0, 4.0]);
+        assert_eq!(w[2].a.color, egui::Rgba::from(Color32::BLUE).to_array());
 
         // Box edges carry the box color, and the far top corner (2,3,4) appears.
         let box_rgba = egui::Rgba::from(Color32::from_rgb(200, 200, 200)).to_array();
-        assert_eq!(g.lines[6].color, box_rgba);
+        assert_eq!(w[3].a.color, box_rgba);
         assert!(
-            g.lines.iter().any(|v| v.pos == [2.0, 3.0, 4.0]),
+            w.iter().any(|l| l.b.pos == [2.0, 3.0, 4.0]),
             "the far corner (max) should be a box-edge endpoint"
         );
     }
