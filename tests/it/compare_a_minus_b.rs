@@ -102,3 +102,59 @@ fn the_plot_hides_its_axes_and_labels_columns_and_rows() {
     assert_eq!(v.graph_x_label(), Some("Columns"));
     assert_eq!(v.graph_y_label(rsplot::YAxis::Left), Some("Rows"));
 }
+
+/// silx `CompareImages.getColormap` is the shared, editable colormap the
+/// toolbar's colormap action modifies: an edit changes what is displayed.
+#[test]
+fn an_in_place_colormap_edit_changes_the_displayed_image() {
+    use rsplot::{Colormap, ColormapName};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 1), &[0.0, 1.0]).unwrap();
+    v.set_image2((2, 1), &[0.0, 1.0]).unwrap();
+    v.set_mode(CompareMode::OnlyA);
+    let before = v.displayed_rgba().0;
+    assert_eq!(before[1], [255, 255, 255, 255]);
+    *v.colormap_mut() = Colormap::autoscale(ColormapName::Viridis);
+    let after = v.displayed_rgba().0;
+    assert_ne!(before, after);
+    assert_eq!(after[0], v.colormap().resolve(&[0.0, 1.0]).color_at(0.0));
+}
+
+/// The toolbar's colormap button opens the dialog on the shared colormap, and
+/// an edit there reaches `CompareImages::colormap`.
+#[test]
+fn the_colormap_dialog_edits_the_compare_colormap() {
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::{Harness, wgpu::WgpuTestRenderer};
+    use rsplot::Normalization;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
+    v.set_image2((2, 1), &[2.0, 20.0]).unwrap();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    h.step();
+    assert!(!v.borrow().colormap_dialog_open());
+    h.get_by_label("Change colormap").click();
+    h.run();
+    assert!(v.borrow().colormap_dialog_open());
+    h.get_by_value("Linear").click();
+    h.run();
+    h.get_by_label("Logarithmic").click();
+    h.run();
+    assert_eq!(v.borrow().colormap().normalization, Normalization::Log);
+}

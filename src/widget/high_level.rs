@@ -14097,6 +14097,9 @@ pub struct CompareImages {
     keypoint_overlay: Option<ItemHandle>,
     /// Changes since the last [`Self::drain_compare_events`].
     compare_events: Vec<CompareImagesEvent>,
+    /// The dialog the toolbar's colormap button opens; it edits `colormap`
+    /// (silx `ColormapAction` on the shared `CompareImages.getColormap()`).
+    colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
 }
 
 impl CompareImages {
@@ -14108,7 +14111,9 @@ impl CompareImages {
         inner.set_axes_displayed(false);
         inner.set_graph_x_label("Columns");
         inner.set_graph_y_label("Rows", YAxis::Left);
+        let dialog = crate::widget::colormap_dialog::ColormapDialog::for_plot(inner.plot().id);
         Self {
+            colormap_dialog: dialog,
             inner,
             width_a: 0,
             height_a: 0,
@@ -14282,6 +14287,27 @@ impl CompareImages {
         &self.colormap
     }
 
+    /// The colormap for in-place edits (silx `getColormap()` returns the live
+    /// shared object); the next [`Self::show`] redraws with it.
+    pub fn colormap_mut(&mut self) -> &mut Colormap {
+        self.dirty = true;
+        &mut self.colormap
+    }
+
+    /// The finite values of both images, or `A - B` in
+    /// [`CompareMode::Subtract`] (silx `_CompareImageItem.getColormappedData`).
+    fn colormapped_data(&self) -> Vec<f64> {
+        let (a, b, _, _) = self.placed_data();
+        if self.mode == CompareMode::Subtract {
+            return a.iter().zip(&b).map(|(&x, &y)| f64::from(x - y)).collect();
+        }
+        a.iter()
+            .chain(&b)
+            .filter(|v| v.is_finite())
+            .map(|&v| f64::from(v))
+            .collect()
+    }
+
     /// The affine transform applied to image B to align it onto image A, or
     /// `None` when no SIFT registration is in effect — silx
     /// `CompareImages.getTransformation`.
@@ -14395,7 +14421,11 @@ impl CompareImages {
         let mut split_changed = false;
         let mut keypoints = self.keypoints_visible;
         let has_data = !self.data_a.is_empty();
-        let _ = self.inner.show_toolbar_with(ui, |ui, _| {
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
+        let mut colormap_out = ToolbarResponse::default();
+        let _ = self.inner.show_toolbar_with(ui, |ui, plot| {
+            // silx `ImageToolBar` colormap action.
+            plot.show_toolbar_item(ui, ToolbarItem::Colormap, &mut colormap_out);
             for (label, tooltip, m) in [
                 ("A", "Show only image A", CompareMode::OnlyA),
                 ("B", "Show only image B", CompareMode::OnlyB),
@@ -14489,6 +14519,13 @@ impl CompareImages {
             ui.checkbox(&mut keypoints, "kp")
                 .on_hover_text("Show the alignment keypoints");
         });
+        if colormap_out.colormap_clicked {
+            self.colormap_dialog.open = !self.colormap_dialog.open;
+            if self.colormap_dialog.open {
+                self.colormap_dialog.set_colormap(&self.colormap);
+            }
+        }
+        self.show_colormap_dialog(ui);
         self.set_mode(mode);
         self.set_alignment(alignment);
         if split_changed {
@@ -14501,6 +14538,36 @@ impl CompareImages {
         }
 
         self.mode
+    }
+
+    /// The colormap dialog edits [`Self::colormap`] over the data it is
+    /// sealed on (silx `ColormapAction` on `getColormap()`).
+    fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.colormap_dialog.open {
+            return;
+        }
+        let pixels = self.colormapped_data();
+        let (cw, _) = {
+            let (_, _, cw, ch) = self.placed_data();
+            (cw, ch)
+        };
+        let source = crate::widget::colormap_dialog::ColormapSource {
+            pixels: Some(&pixels),
+            image_width: cw as usize,
+            stats_range: None,
+            visible_bounds: None,
+        };
+        let mut dialog = std::mem::take(&mut self.colormap_dialog);
+        let mut colormap = self.colormap.clone();
+        if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
+            *self.colormap_mut() = colormap;
+        }
+        self.colormap_dialog = dialog;
+    }
+
+    /// Whether the colormap dialog is open.
+    pub fn colormap_dialog_open(&self) -> bool {
+        self.colormap_dialog.open
     }
 
     /// Render the comparison image in `ui`.
@@ -14815,13 +14882,12 @@ impl CompareImages {
         self.keypoint_overlay = Some(handle);
     }
 
-    /// The RGBA pixels the plot shows for the current mode and split, with the
-    /// common-grid `(width, height)` (silx `getPlot().getImage(..)` data).
-    pub fn displayed_rgba(&self) -> (Vec<[u8; 4]>, u32, u32) {
+    /// Both images placed on the common grid: `(A, B, width, height)`.
+    fn placed_data(&self) -> (Vec<f32>, Vec<f32>, u32, u32) {
         // AUTO uses the cached SIFT result (B already warped onto the common
         // grid); A is padded top-left onto the same grid (silx pads to max before
         // SIFT). Every other mode places both images via `align_compare_images`.
-        let (data1, data2, cw, ch) = match (self.alignment, self.auto.as_ref()) {
+        match (self.alignment, self.auto.as_ref()) {
             (CompareAlignment::Auto, Some(al)) => {
                 let cw = al.width as u32;
                 let ch = al.height as u32;
@@ -14844,7 +14910,13 @@ impl CompareImages {
                 self.width_b,
                 self.height_b,
             ),
-        };
+        }
+    }
+
+    /// The RGBA pixels the plot shows for the current mode and split, with the
+    /// common-grid `(width, height)` (silx `getPlot().getImage(..)` data).
+    pub fn displayed_rgba(&self) -> (Vec<[u8; 4]>, u32, u32) {
+        let (data1, data2, cw, ch) = self.placed_data();
         let w = cw as usize;
         let h = ch as usize;
 
