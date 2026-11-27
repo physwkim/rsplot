@@ -896,7 +896,10 @@ impl ColormapDialog {
                 // "Fixed scale on:" (silx `_visibleAreaButton` /
                 // `_selectedAreaButton`, ColormapDialog.py:1009-1028), shown
                 // only with an item to scale to (`_syncScaleToButtonsEnabled`).
-                if source.visible_bounds.is_some() && source.pixels.is_some() {
+                if source.visible_bounds.is_some()
+                    && source.pixels.is_some()
+                    && self.colormap.editable
+                {
                     ui.horizontal(|ui| {
                         ui.label("Fixed scale on:");
                         if ui.button("Visible Area").clicked() {
@@ -2045,6 +2048,33 @@ mod tests {
             .hover();
         h.run();
         assert!(h.query_by_label("Use the data min/max").is_some());
+    }
+
+    /// silx `_syncScaleToButtonsEnabled`: the group needs an editable colormap.
+    #[test]
+    fn fixed_scale_row_needs_an_editable_colormap() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut locked = Colormap::autoscale(ColormapName::Gray);
+        locked.set_editable(false);
+        dialog.borrow_mut().set_colormap(&locked);
+        dialog.borrow_mut().open = true;
+        let mut cmap = locked.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .build_ui(move |ui| {
+                let source = ColormapSource {
+                    pixels: Some(&[1.0, 2.0, 3.0, 4.0]),
+                    image_width: 2,
+                    stats_range: None,
+                    visible_bounds: Some((0.0, 2.0, 0.0, 2.0)),
+                };
+                dialog
+                    .borrow_mut()
+                    .show_colormap(ui.ctx(), &mut cmap, &source);
+            });
+        h.run();
+        assert!(h.query_by_label("Visible Area").is_none());
     }
 
     /// silx `ColormapDialog` labels the first row "Colormap:".
