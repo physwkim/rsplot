@@ -1123,7 +1123,7 @@ fn curve_data_from_spec(spec: CurveSpec<'_>) -> CurveData {
         );
     }
     if let Some(gap_color) = spec.gap_color {
-        curve = curve.with_gap_color(apply_alpha(gap_color, spec.alpha));
+        curve = curve.with_gap_color(gap_color);
     }
     if let Some(symbol) = spec.symbol {
         curve = curve.with_symbol(symbol);
@@ -1893,12 +1893,11 @@ mod tests {
                 apply_alpha(colors[2], 0.5),
             ])
         );
+        // silx BackendOpenGL.addCurve scales the line and fill colors by alpha
+        // but passes `gapcolor` through unchanged.
         assert_eq!(
             curve.gap_color,
-            Some(apply_alpha(
-                Color32::from_rgba_unmultiplied(1, 2, 3, 200),
-                0.5
-            ))
+            Some(Color32::from_rgba_unmultiplied(1, 2, 3, 200))
         );
         assert_eq!(curve.symbol, Some(Symbol::Square));
         assert_eq!(curve.width, 4.0);
