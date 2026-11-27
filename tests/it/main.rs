@@ -40,6 +40,7 @@ mod complex_field3d_modes;
 mod complex_mode_menu;
 mod complex_one_implementation;
 mod complex_set_data_zoom;
+mod complex_view_api;
 mod current_item;
 mod curve_color_cycle;
 mod curve_draw_order_render;

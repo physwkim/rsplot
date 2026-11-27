@@ -509,7 +509,7 @@ pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> ModeToolbarEv
     let face = icons::icon_button(ui, mode_icon(current), false, true, &mode_tooltip(current));
     let mut event = ModeToolbarEvent::default();
     egui::Popup::menu(&face).show(|ui| {
-        for mode in ComplexMode::ALL {
+        for &mode in ComplexImageView::supported_complex_modes() {
             let clicked = ui
                 .horizontal(|ui| {
                     let (rect, _) =
@@ -614,6 +614,21 @@ impl ComplexImageView {
         Ok(())
     }
 
+    /// The modes the view displays (silx `supportedComplexModes`, in the menu
+    /// order). `ImageComplexData` has no scalar `log10(|z|)` mode: that one is
+    /// only for the 3D field, so [`Self::set_mode`] ignores it.
+    pub fn supported_complex_modes() -> &'static [ComplexMode] {
+        &[
+            ComplexMode::Absolute,
+            ComplexMode::SquareAmplitude,
+            ComplexMode::Phase,
+            ComplexMode::Real,
+            ComplexMode::Imaginary,
+            ComplexMode::AmplitudePhase,
+            ComplexMode::Log10AmplitudePhase,
+        ]
+    }
+
     /// The current visualization mode.
     pub fn mode(&self) -> ComplexMode {
         self.state.mode
@@ -622,7 +637,7 @@ impl ComplexImageView {
     /// Set the visualization mode, recomputing the displayed image on the next
     /// [`Self::show`] without resetting the zoom.
     pub fn set_mode(&mut self, mode: ComplexMode) {
-        if mode != self.state.mode {
+        if mode != self.state.mode && Self::supported_complex_modes().contains(&mode) {
             self.state.mode = mode;
             self.dirty = true;
             self.events
@@ -718,7 +733,7 @@ impl ComplexImageView {
         egui::ComboBox::from_label("Complex mode")
             .selected_text(self.state.mode.label())
             .show_ui(ui, |ui| {
-                for mode in ComplexMode::ALL {
+                for &mode in ComplexImageView::supported_complex_modes() {
                     if ui
                         .selectable_label(self.state.mode == mode, mode.label())
                         .clicked()
