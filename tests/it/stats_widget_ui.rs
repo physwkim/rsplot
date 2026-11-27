@@ -128,3 +128,16 @@ fn line_radio_buttons_are_hidden_until_requested() {
     h.run();
     assert_eq!(w.borrow().update_mode(), UpdateMode::Auto);
 }
+
+#[test]
+fn table_cells_are_centered_in_their_column() {
+    // silx StatsTable: AlignHCenter | AlignVCenter on every cell. The legend
+    // column is as wide as its header, so a centered "c" sits under it.
+    let w = Rc::new(RefCell::new(StatsWidget::new()));
+    let mut h = harness(w);
+    h.run();
+    h.run();
+    let header = h.get_by_label("Legend").rect().center().x;
+    let cell = h.get_by_label("c").rect().center().x;
+    assert!((header - cell).abs() < 2.0, "header {header} cell {cell}");
+}

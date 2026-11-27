@@ -616,12 +616,14 @@ impl StatsWidget {
                                 Some((c, false)) if c == n => " v",
                                 _ => "",
                             };
-                            let response = ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("{title}{arrow}")).strong(),
+                            let response = centered(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("{title}{arrow}")).strong(),
+                                    )
+                                    .sense(egui::Sense::click()),
                                 )
-                                .sense(egui::Sense::click()),
-                            );
+                            });
                             if response.clicked() {
                                 let ascending = !matches!(self.sort, Some((c, true)) if c == n);
                                 self.sort_by_column(Some((n, ascending)));
@@ -638,11 +640,13 @@ impl StatsWidget {
                             let selected = self.selected.as_deref() == Some(legend.as_str());
                             let mut clicked = false;
                             for (n, cell) in cells.iter().enumerate() {
-                                let response = if n == 0 {
-                                    ui.selectable_label(selected, cell)
-                                } else {
-                                    ui.add(egui::Label::new(cell).sense(egui::Sense::click()))
-                                };
+                                let response = centered(ui, |ui| {
+                                    if n == 0 {
+                                        ui.selectable_label(selected, cell)
+                                    } else {
+                                        ui.add(egui::Label::new(cell).sense(egui::Sense::click()))
+                                    }
+                                });
                                 clicked |= response.clicked();
                                 if let Some(tip) = self.cell_tooltip(n) {
                                     response.on_hover_text(tip);
@@ -656,6 +660,15 @@ impl StatsWidget {
                     });
             });
     }
+}
+
+/// silx `StatsTable` aligns every cell `AlignHCenter | AlignVCenter`.
+fn centered(
+    ui: &mut egui::Ui,
+    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), add)
+        .inner
 }
 
 /// The label / read-only value pairs shared by [`BasicLineStatsWidget`] and
