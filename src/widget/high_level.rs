@@ -21336,8 +21336,8 @@ mod tests {
         // colormap value limits (silx getColorBarWidget).
         let cmap = Colormap::viridis(-3.0, 9.5);
         let bar = image_view_colorbar(&cmap);
-        assert_eq!(bar.colormap.vmin, -3.0);
-        assert_eq!(bar.colormap.vmax, 9.5);
+        assert_eq!(bar.colormap.as_ref().unwrap().vmin, -3.0);
+        assert_eq!(bar.colormap.as_ref().unwrap().vmax, 9.5);
         assert_eq!(
             bar.orientation,
             crate::widget::colorbar::ColorBarOrientation::Vertical
@@ -21355,8 +21355,8 @@ mod tests {
         );
         let cmap = Colormap::viridis(2.5, 41.0);
         let bar = scatter_view_colorbar(Some(&cmap)).expect("colorbar after set_data");
-        assert_eq!(bar.colormap.vmin, 2.5);
-        assert_eq!(bar.colormap.vmax, 41.0);
+        assert_eq!(bar.colormap.as_ref().unwrap().vmin, 2.5);
+        assert_eq!(bar.colormap.as_ref().unwrap().vmax, 41.0);
         assert_eq!(
             bar.orientation,
             crate::widget::colorbar::ColorBarOrientation::Vertical
