@@ -1159,8 +1159,8 @@ pub fn render_plot_rgba(
     // Build the transform for a target-sized area. The ortho mapping is area
     // independent, but the viewport pixel size drives the line-width expansion.
     let area = Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32));
-    let transform = plot.transform(area);
-    let transform_right = plot.transform_y2(area);
+    let transform = plot.transform_fitted(area);
+    let transform_right = plot.transform_y2_fitted(area);
     let ortho_left = transform.ortho_matrix_f64();
     let axis_scale_left = transform.axis_scales();
     let (ortho_right, axis_scale_right) = match &transform_right {
@@ -1173,7 +1173,7 @@ pub fn render_plot_rgba(
     let mut ortho_extra = Vec::with_capacity(plot.extra.len());
     let mut axis_scale_extra = Vec::with_capacity(plot.extra.len());
     for i in 0..plot.extra.len() {
-        match plot.transform_extra(i, area) {
+        match plot.transform_extra_fitted(i, area) {
             Some(t) => {
                 ortho_extra.push(t.ortho_matrix_f64());
                 axis_scale_extra.push(t.axis_scales());

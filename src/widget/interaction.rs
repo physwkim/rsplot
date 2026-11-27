@@ -235,6 +235,29 @@ pub fn box_zoom(ax: f64, ay: f64, bx: f64, by: f64) -> Limits {
     (ax.min(bx), ax.max(bx), ay.min(by), ay.max(by))
 }
 
+/// Widen a box-zoom pixel selection to the plot's pixel aspect `w / h`, about
+/// its centre, as silx `Zoom._getAxesExtent` does under keep-aspect: the
+/// shorter side grows, nothing shrinks. A zero-extent side is left alone.
+pub fn extend_box_to_aspect(start: Pos2, end: Pos2, w: f32, h: f32) -> (Pos2, Pos2) {
+    if w == 0.0 || h == 0.0 {
+        return (start, end);
+    }
+    let ratio = w / h;
+    let (xe, ye) = ((end.x - start.x).abs(), (end.y - start.y).abs());
+    if xe == 0.0 || ye == 0.0 {
+        return (start, end);
+    }
+    let rect = Rect::from_two_pos(start, end);
+    let c = rect.center();
+    if xe / ye > ratio {
+        let half = 0.5 * xe / ratio;
+        (Pos2::new(start.x, c.y - half), Pos2::new(end.x, c.y + half))
+    } else {
+        let half = 0.5 * ye * ratio;
+        (Pos2::new(c.x - half, start.y), Pos2::new(c.x + half, end.y))
+    }
+}
+
 /// Constrain a box-zoom result to the axes enabled for zoom (silx
 /// `ZoomEnabledAxesMenu` / `Zoom._getAxesExtent`). A disabled axis keeps its
 /// `current` range while an enabled axis takes the `zoomed` range.

@@ -922,6 +922,7 @@ impl Backend for WgpuBackend {
     fn set_limits(&mut self, xmin: f64, xmax: f64, ymin: f64, ymax: f64, y2: Option<(f64, f64)>) {
         self.plot.limits = (xmin, xmax, ymin, ymax);
         self.plot.y2 = y2;
+        self.plot.refit_aspect();
     }
 
     fn x_limits(&self) -> (f64, f64) {
@@ -954,6 +955,7 @@ impl Backend for WgpuBackend {
 
     fn set_keep_data_aspect_ratio(&mut self, on: bool) {
         self.plot.keep_aspect = on;
+        self.plot.refit_aspect();
     }
 
     fn data_to_pixel(&self, x: f64, y: f64, axis: YAxis) -> Option<Pos2> {

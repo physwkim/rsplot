@@ -178,37 +178,71 @@ impl Axis {
     }
 }
 
-/// Expand limits so both axes share the same data-units-per-pixel, keeping
-/// data square on screen (silx `setKeepDataAspectRatio`). The axis that is too
-/// tight is widened symmetrically about its center; nothing is ever shrunk, so
-/// all originally-visible data stays visible. Linear-only — the caller must not
-/// apply this when either axis is log10. A no-op for a degenerate `area` or
-/// span.
-///
-/// This is a pure function of `(limits, area)`: the widget derives the display
-/// view from the stable requested limits every frame, so resizing never
-/// compounds the expansion (`doc/design.md` §13 A4).
-pub fn keep_aspect_limits(
-    (x_min, x_max, y_min, y_max): (f64, f64, f64, f64),
-    area: Rect,
-) -> (f64, f64, f64, f64) {
-    let (w, h) = (area.width() as f64, area.height() as f64);
-    let (x_span, y_span) = (x_max - x_min, y_max - y_min);
-    if w <= 0.0 || h <= 0.0 || x_span <= 0.0 || y_span <= 0.0 {
-        return (x_min, x_max, y_min, y_max);
+/// The dimension a keep-aspect fit leaves alone (silx `findDimToKeep`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepDim {
+    X,
+    Y,
+}
+
+/// silx `findDimToKeep`: keep X when the data is wider (in ratio) than the
+/// plot, else Y; X when either data range is unknown or degenerate.
+pub fn find_dim_to_keep(
+    width: f64,
+    height: f64,
+    x_range: Option<(f64, f64)>,
+    y_range: Option<(f64, f64)>,
+) -> KeepDim {
+    let (Some(x), Some(y)) = (x_range, y_range) else {
+        return KeepDim::X;
+    };
+    if y.1 - y.0 == 0.0 || height == 0.0 {
+        return KeepDim::X;
     }
-    // Data units per pixel on each axis; equalize to the larger (zoom out the
-    // tighter axis) so the common scale shows all data.
-    let scale_x = x_span / w;
-    let scale_y = y_span / h;
-    if scale_x > scale_y {
-        let new_span = scale_x * h;
-        let cy = 0.5 * (y_min + y_max);
-        (x_min, x_max, cy - new_span / 2.0, cy + new_span / 2.0)
+    if (x.1 - x.0) / (y.1 - y.0) > width / height {
+        KeepDim::X
     } else {
-        let new_span = scale_y * w;
-        let cx = 0.5 * (x_min + x_max);
-        (cx - new_span / 2.0, cx + new_span / 2.0, y_min, y_max)
+        KeepDim::Y
+    }
+}
+
+/// silx `ensureAspectRatio` (`backends/utils.py`): recompute the other
+/// dimension from `keep` so the data spans match the plot's pixel aspect,
+/// about the centre of the range being rewritten. Keeping X also resets the
+/// right axis to the same height; keeping Y leaves it. A plot of 2 px or less
+/// in a dimension is left alone.
+///
+/// `keep` comes from the data range, not the limits, so the result is a
+/// function of `(limits, area, keep)` that a resize can re-apply without the
+/// range drifting.
+/// `(x_min, x_max, y_min, y_max)` and the optional right-axis range.
+pub type AspectFit = ((f64, f64, f64, f64), Option<(f64, f64)>);
+
+pub fn ensure_aspect_ratio(
+    (x_min, x_max, y_min, y_max): (f64, f64, f64, f64),
+    y2: Option<(f64, f64)>,
+    area: Rect,
+    keep: KeepDim,
+) -> AspectFit {
+    let (w, h) = (area.width() as f64, area.height() as f64);
+    if w <= 2.0 || h <= 2.0 {
+        return ((x_min, x_max, y_min, y_max), y2);
+    }
+    match keep {
+        KeepDim::Y => {
+            let data_w = (y_max - y_min) * w / h;
+            let c = 0.5 * (x_min + x_max);
+            ((c - 0.5 * data_w, c + 0.5 * data_w, y_min, y_max), y2)
+        }
+        KeepDim::X => {
+            let data_h = (x_max - x_min) * h / w;
+            let c = 0.5 * (y_min + y_max);
+            let y2 = y2.map(|(lo, hi)| {
+                let c2 = 0.5 * (lo + hi);
+                (c2 - 0.5 * data_h, c2 + 0.5 * data_h)
+            });
+            ((x_min, x_max, c - 0.5 * data_h, c + 0.5 * data_h), y2)
+        }
     }
 }
 
@@ -699,46 +733,46 @@ mod tests {
     }
 
     #[test]
-    fn keep_aspect_equalizes_units_per_pixel() {
-        // Wide area (2:1), square data limits: x must widen so both axes share
-        // the same data-units-per-pixel; the y range is untouched.
+    fn ensure_aspect_ratio_rewrites_the_other_dimension_about_its_centre() {
+        // silx `ensureAspectRatio` on a 200x100 plot, square limits.
         let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
-        let (x0, x1, y0, y1) = keep_aspect_limits((0.0, 10.0, 0.0, 10.0), area);
-        // y unchanged.
-        assert!(close(y0, 0.0, 1e-12) && close(y1, 10.0, 1e-12));
-        // x widened to 20 units (0.1 units/px * 200 px), centered on 5.
-        assert!(close(x0, -5.0, 1e-9) && close(x1, 15.0, 1e-9), "{x0},{x1}");
-        // Units-per-pixel now equal on both axes.
-        let sx = (x1 - x0) / area.width() as f64;
-        let sy = (y1 - y0) / area.height() as f64;
-        assert!(close(sx, sy, 1e-9), "{sx} vs {sy}");
+        let (l, y2) =
+            ensure_aspect_ratio((0.0, 10.0, 0.0, 10.0), Some((0.0, 4.0)), area, KeepDim::Y);
+        assert_eq!((l, y2), ((-5.0, 15.0, 0.0, 10.0), Some((0.0, 4.0))));
+        let (l, y2) =
+            ensure_aspect_ratio((0.0, 10.0, 0.0, 10.0), Some((0.0, 4.0)), area, KeepDim::X);
+        assert_eq!((l, y2), ((0.0, 10.0, 2.5, 7.5), Some((-0.5, 4.5))));
     }
 
     #[test]
-    fn keep_aspect_is_idempotent_for_fixed_area() {
+    fn ensure_aspect_ratio_is_idempotent_and_skips_tiny_plots() {
         let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(150.0, 300.0));
-        let once = keep_aspect_limits((0.0, 4.0, -2.0, 2.0), area);
-        let twice = keep_aspect_limits(once, area);
-        assert!(
-            close(once.0, twice.0, 1e-9)
-                && close(once.1, twice.1, 1e-9)
-                && close(once.2, twice.2, 1e-9)
-                && close(once.3, twice.3, 1e-9),
-            "{once:?} vs {twice:?}"
-        );
-    }
-
-    #[test]
-    fn keep_aspect_noop_on_degenerate_inputs() {
-        let zero = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.0, 0.0));
+        let once = ensure_aspect_ratio((0.0, 4.0, -2.0, 2.0), None, area, KeepDim::X);
+        assert_eq!(ensure_aspect_ratio(once.0, None, area, KeepDim::X), once);
+        let tiny = Rect::from_min_max(pos2(0.0, 0.0), pos2(2.0, 100.0));
         assert_eq!(
-            keep_aspect_limits((0.0, 1.0, 0.0, 1.0), zero),
+            ensure_aspect_ratio((0.0, 1.0, 0.0, 1.0), None, tiny, KeepDim::X).0,
             (0.0, 1.0, 0.0, 1.0)
         );
-        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
+    }
+
+    #[test]
+    fn find_dim_to_keep_follows_the_data_ratio() {
         assert_eq!(
-            keep_aspect_limits((5.0, 5.0, 0.0, 1.0), area),
-            (5.0, 5.0, 0.0, 1.0)
+            find_dim_to_keep(450.0, 300.0, Some((0.0, 10.0)), Some((0.0, 1.0))),
+            KeepDim::X
+        );
+        assert_eq!(
+            find_dim_to_keep(450.0, 300.0, Some((0.0, 1.0)), Some((0.0, 10.0))),
+            KeepDim::Y
+        );
+        assert_eq!(
+            find_dim_to_keep(450.0, 300.0, None, Some((0.0, 1.0))),
+            KeepDim::X
+        );
+        assert_eq!(
+            find_dim_to_keep(450.0, 300.0, Some((0.0, 1.0)), Some((2.0, 2.0))),
+            KeepDim::X
         );
     }
 

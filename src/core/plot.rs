@@ -15,7 +15,8 @@ use crate::core::marker::Marker;
 use crate::core::roi::{DEFAULT_ROI_COLOR, ManagedRoi};
 use crate::core::shape::{DrawSeq, Line, Shape};
 use crate::core::transform::{
-    Axis, AxisSide, Margins, Scale, Transform, clamp_axis_limits, keep_aspect_limits,
+    AspectFit, Axis, AxisSide, KeepDim, Margins, Scale, Transform, clamp_axis_limits,
+    ensure_aspect_ratio, find_dim_to_keep,
 };
 use crate::core::triangles::Triangles;
 
@@ -508,11 +509,16 @@ pub struct Plot {
     pub x_inverted: bool,
     /// Reverse the Y-axis on-screen direction.
     pub y_inverted: bool,
-    /// Keep data square on screen by expanding the tighter axis' display range
-    /// (silx `setKeepDataAspectRatio`). Only a request: read
-    /// [`Plot::keeps_data_aspect`], which also needs both axes linear
-    /// (`doc/design.md` §13 A4).
+    /// Keep data square on screen (silx `setKeepDataAspectRatio`). Only a
+    /// request: read [`Plot::keeps_data_aspect`], which also needs both axes
+    /// linear. While it holds, [`Plot::fit_aspect`] keeps `limits` equal to
+    /// the displayed range.
     pub keep_aspect: bool,
+    /// The data area the aspect fit last used; lets limit writers inside
+    /// `Plot` refit without being handed the area.
+    aspect_area: Option<Rect>,
+    /// The dimension the last limits write kept; see [`Plot::fit_aspect`].
+    aspect_keep: Option<KeepDim>,
     /// Secondary right Y axis limits `(y2_min, y2_max)`, or `None` for no y2
     /// axis. Curves bound to [`crate::YAxis::Right`] are plotted against it and
     /// its ticks are drawn in the right gutter (linear, `doc/design.md` §13 A5).
@@ -799,6 +805,8 @@ impl Plot {
             x_inverted: false,
             y_inverted: false,
             keep_aspect: false,
+            aspect_area: None,
+            aspect_keep: None,
             y2: None,
             extra: Vec::new(),
             crosshair: false,
@@ -970,6 +978,7 @@ impl Plot {
         if let Some((limits, y2)) = self.limits_history.pop() {
             self.limits = limits;
             self.y2 = y2;
+            self.refit_aspect();
             self.reset_scroll_guard = true;
             true
         } else {
@@ -1461,6 +1470,7 @@ impl Plot {
         if self.y2.is_some() || data.y2.is_some() {
             self.y2 = Some((y2_min, y2_max));
         }
+        self.refit_aspect();
     }
 
     /// Which axes `reset_zoom` refits: `(x, y, y2)` autoscale flags, each
@@ -1511,18 +1521,92 @@ impl Plot {
         self.keep_aspect && self.x_scale == Scale::Linear && self.y_scale == Scale::Linear
     }
 
-    /// Build the data↔screen transform for the given data-area rect, honoring
-    /// the per-axis scale, inversion, and (linear-only) aspect-ratio lock.
+    /// Make `limits` (and `y2`) the displayed range under keep-aspect for a
+    /// plot whose data area is `area` (silx `_ensureAspectRatio`, called from
+    /// `resizeGL`). This and [`Self::refit_aspect`] are the only writers of the
+    /// aspect adjustment, so "while [`Self::keeps_data_aspect`] and the plot
+    /// has a size, `limits` is what is displayed" holds: the widget calls this
+    /// every frame, and every limits write inside the crate ends in
+    /// `refit_aspect`.
     ///
-    /// Aspect correction is derived here from the stable requested `limits`, so
-    /// it is the same view used for rendering, chrome, and pointer mapping —
-    /// and resizing never compounds the expansion (`doc/design.md` §13 A4).
+    /// A resize reuses the dimension the last write kept, so shrinking and
+    /// growing the window gives the range back instead of compounding.
+    pub fn fit_aspect(&mut self, area: Rect) {
+        self.aspect_area = Some(area);
+        let keep = self.aspect_keep;
+        let ((limits, y2), keep) = self.aspect_fitted_with(area, keep);
+        self.limits = limits;
+        self.y2 = y2;
+        self.aspect_keep = keep;
+    }
+
+    /// Fit after a limits write (silx `_setPlotBounds`): the dimension kept is
+    /// chosen afresh from the written limits — the one that is relatively wider
+    /// than the plot, so nothing the caller asked to see is cut — and
+    /// remembered for resizes. A no-op before the first frame, as silx's
+    /// `setLimits` is before the plot has a size.
+    pub fn refit_aspect(&mut self) {
+        self.aspect_keep = None;
+        if let Some(area) = self.aspect_area {
+            self.fit_aspect(area);
+        }
+    }
+
+    /// The `(limits, y2)` [`Self::fit_aspect`] would store for `area`, without
+    /// storing them: what an offscreen render of another size displays.
+    pub fn aspect_fitted(&self, area: Rect) -> AspectFit {
+        self.aspect_fitted_with(area, self.aspect_keep).0
+    }
+
+    fn aspect_fitted_with(
+        &self,
+        area: Rect,
+        keep: Option<KeepDim>,
+    ) -> (AspectFit, Option<KeepDim>) {
+        if !self.keeps_data_aspect() {
+            return ((self.limits, self.y2), keep);
+        }
+        let (x0, x1, y0, y1) = self.limits;
+        let keep = keep.unwrap_or_else(|| {
+            find_dim_to_keep(
+                area.width() as f64,
+                area.height() as f64,
+                Some((x0, x1)),
+                Some((y0, y1)),
+            )
+        });
+        (
+            ensure_aspect_ratio(self.limits, self.y2, area, keep),
+            Some(keep),
+        )
+    }
+
+    /// Build the data↔screen transform for the given data-area rect, honoring
+    /// the per-axis scale and inversion. Under keep-aspect the caller has
+    /// already run [`Self::fit_aspect`] for this `area`.
     pub fn transform(&self, area: Rect) -> Transform {
-        let (x_min, x_max, y_min, y_max) = if self.keeps_data_aspect() {
-            keep_aspect_limits(self.limits, area)
-        } else {
-            self.limits
-        };
+        self.transform_in(area, self.limits)
+    }
+
+    /// [`Self::transform`] as displayed at an `area` other than the one the
+    /// plot was last fitted to (offscreen renders).
+    pub fn transform_fitted(&self, area: Rect) -> Transform {
+        self.transform_in(area, self.aspect_fitted(area).0)
+    }
+
+    /// [`Self::transform_y2`] for [`Self::transform_fitted`].
+    pub fn transform_y2_fitted(&self, area: Rect) -> Option<Transform> {
+        let (_, y2) = self.aspect_fitted(area);
+        self.y2_in(self.transform_fitted(area), area, y2?)
+    }
+
+    /// [`Self::transform_extra`] for [`Self::transform_fitted`].
+    pub fn transform_extra_fitted(&self, index: usize, area: Rect) -> Option<Transform> {
+        self.extra_in(self.transform_fitted(area), index, area)
+    }
+
+    fn transform_in(&self, area: Rect, limits: (f64, f64, f64, f64)) -> Transform {
+        let (x_min, x_max, y_min, y_max) = limits;
         let x = Axis {
             min: x_min,
             max: x_max,
@@ -1544,8 +1628,15 @@ impl Plot {
     /// axis takes its scale and inversion from the left Y axis (silx
     /// `GLPlotFrame.isYAxisInverted`, `BackendOpenGL.setYAxisScale`).
     pub fn transform_y2(&self, area: Rect) -> Option<Transform> {
-        let (y2_min, y2_max) = self.y2?;
-        let left = self.transform(area);
+        self.y2_in(self.transform(area), area, self.y2?)
+    }
+
+    fn y2_in(
+        &self,
+        left: Transform,
+        area: Rect,
+        (y2_min, y2_max): (f64, f64),
+    ) -> Option<Transform> {
         let y2 = Axis {
             min: y2_min,
             max: y2_max,
@@ -1583,9 +1674,12 @@ impl Plot {
     /// `None` when the index is unknown or the axis has no range yet (the caller
     /// then falls back to the left transform, matching [`Self::transform_y2`]).
     pub fn transform_extra(&self, index: usize, area: Rect) -> Option<Transform> {
+        self.extra_in(self.transform(area), index, area)
+    }
+
+    fn extra_in(&self, left: Transform, index: usize, area: Rect) -> Option<Transform> {
         let ax = self.extra.get(index)?;
         let (min, max) = ax.range?;
-        let left = self.transform(area);
         let y = Axis {
             min,
             max,
@@ -2492,6 +2586,7 @@ mod tests {
             plot.x_scale = xs;
             plot.y_scale = ys;
             assert_eq!(plot.keeps_data_aspect(), on, "{xs:?} {ys:?}");
+            plot.fit_aspect(area());
             let t = plot.transform(area());
             assert_eq!(
                 (t.x.min, t.x.max) != (0.0, 10.0) || (t.y.min, t.y.max) != (0.0, 10.0),
@@ -2509,6 +2604,7 @@ mod tests {
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.keep_aspect = true;
         plot.y2 = Some((0.0, 5.0));
+        plot.fit_aspect(area());
         let left = plot.transform(area());
         let right = plot.transform_y2(area()).expect("y2 transform");
         assert_eq!(left.x, right.x);

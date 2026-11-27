@@ -596,6 +596,9 @@ impl<'a> PlotView<'a> {
         let chrome_layout = chrome::layout(rect, &chrome_request);
         let area = plot.margins.data_area(chrome_layout.data_area);
 
+        // A resize (or any write that bypassed the setters) re-fits the stored
+        // limits to the new area, as silx `resizeGL` does through `setLimits`.
+        plot.fit_aspect(area);
         // Map input through the transform the user currently sees, then update
         // limits; this frame re-renders with the new limits below.
         let view = plot.transform(area);
@@ -1813,8 +1816,15 @@ fn apply_interaction(
                     // Push the pre-zoom view before applying the box zoom (silx
                     // `Zoom._zoom` pushes to the limits history here).
                     plot.push_limits();
-                    let (ax, ay) = view.pixel_to_data(start);
-                    let (bx, by) = view.pixel_to_data(end);
+                    // silx `_getAxesExtent` widens the pixel box to the plot's
+                    // aspect first under keep-aspect (PlotInteraction.py:359-372).
+                    let (box_a, box_b) = if plot.keeps_data_aspect() {
+                        interaction::extend_box_to_aspect(start, end, area.width(), area.height())
+                    } else {
+                        (start, end)
+                    };
+                    let (ax, ay) = view.pixel_to_data(box_a);
+                    let (bx, by) = view.pixel_to_data(box_b);
                     // Constrain to the axes enabled for zoom (silx
                     // `ZoomEnabledAxesMenu`): a disabled axis keeps its current
                     // displayed range. silx `_getAxesExtent` applies this
@@ -2375,6 +2385,7 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: Option<(f64, f64)
         // the left-Y log flag drives its log lower bound as in silx.
         plot.y2 = next_y2
             .map(|(lo, hi)| interaction::clamp_axis_limits(lo, hi, plot.y_scale == Scale::Log10));
+        plot.refit_aspect();
     }
 }
 
@@ -4240,6 +4251,39 @@ mod tests {
             x1 - x0 < before.1 - before.0 && y1 - y0 < before.3 - before.2,
             "keep-aspect box zoom narrows both axes: {:?} -> {:?}",
             before,
+            plot.limits
+        );
+    }
+
+    #[test]
+    fn box_zoom_keep_aspect_extends_the_box_to_the_plot_ratio() {
+        // silx `Zoom._getAxesExtent` widens the pixel box to the plot's aspect
+        // before converting it, so a tall narrow box keeps its full height.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.keep_aspect = true;
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(300.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let view = plot.transform(area);
+        let a = area.center() - egui::vec2(10.0, 40.0);
+        let b = area.center() + egui::vec2(10.0, 40.0);
+        let (_, ya) = view.pixel_to_data(a);
+        let (_, yb) = view.pixel_to_data(b);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+        let (x0, x1, y0, y1) = plot.limits;
+        assert!(
+            ((y1 - y0) - (ya - yb).abs()).abs() < 1e-6,
+            "{:?}",
+            plot.limits
+        );
+        let ratio = area.width() as f64 / area.height() as f64;
+        assert!(
+            ((x1 - x0) / (y1 - y0) - ratio).abs() < 1e-6,
+            "{:?}",
             plot.limits
         );
     }
