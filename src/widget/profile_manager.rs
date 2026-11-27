@@ -964,8 +964,10 @@ impl ProfileManager {
 
     fn default_color(&self) -> [u8; 4] {
         const PINK: [u8; 4] = [255, 192, 203, 255];
+        // Without the cursor colour silx leaves the ROI's own colour, red.
+        const ROI_DEFAULT: [u8; 4] = [255, 0, 0, 255];
         if !self.color_from_cursor {
-            return PINK;
+            return ROI_DEFAULT;
         }
         self.cursor_color.unwrap_or(PINK)
     }
@@ -2508,6 +2510,19 @@ mod tests {
             ManagedGeometry::Position(1.0),
         );
         assert_eq!(m.params(h), Some(ProfileParams::default()));
+    }
+
+    #[test]
+    fn without_the_cursor_colour_a_new_roi_keeps_silx_roi_default_red() {
+        // silx `_updateRoiColor` returns early when the cursor colour is off, so
+        // the ROI keeps `RegionOfInterest._color = rgba("red")`.
+        let mut m = image_manager();
+        m.set_default_color_from_cursor_color(false);
+        let a = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        assert_eq!(m.color(a), Some([255, 0, 0, 255]));
     }
 
     #[test]
