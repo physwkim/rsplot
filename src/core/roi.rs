@@ -1837,14 +1837,16 @@ fn arc_contains(
 /// `silx.image.shapes.Polygon.c_is_inside` (a ray cast scanning by `x`, casting
 /// in `+y`). Returns `false` for polygons with fewer than 3 vertices.
 fn point_in_polygon(vertices: &[(f64, f64)], pos: (f64, f64)) -> bool {
+    // silx `Polygon.c_is_inside` keeps the vertices and the query in `float`.
     let n = vertices.len();
     if n < 3 {
         return false;
     }
-    let (px, py) = pos;
+    let (px, py) = (pos.0 as f32, pos.1 as f32);
     let mut inside = false;
-    let (mut ax, mut ay) = vertices[n - 1];
+    let (mut ax, mut ay) = (vertices[n - 1].0 as f32, vertices[n - 1].1 as f32);
     for &(bx, by) in vertices {
+        let (bx, by) = (bx as f32, by as f32);
         // Edge straddles the scan line at x = px (half-open in x), and the
         // short-circuit silx uses to skip edges entirely left of the point.
         if ((ax <= px && px < bx) || (bx <= px && px < ax)) && (py <= ay || py <= by) {
@@ -2833,6 +2835,30 @@ mod tests {
         // A circle's bounding box is orientation-invariant.
         let (hx, hy) = ellipse_aabb_half_extents((3.0, 3.0), FRAC_PI_4);
         assert!((hx - 3.0).abs() < 1e-9 && (hy - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn polygon_and_band_contains_use_silx_float32_arithmetic() {
+        // silx `Polygon.c_is_inside` casts vertices and the query to float32,
+        // so far from the origin the 1e6-sized coordinates land on the
+        // 0.0625 float32 grid. Expected values from silx `contains`.
+        let o = 1.0e6;
+        let polygon = Roi::Polygon {
+            vertices: vec![
+                (o - 4.0, o - 4.0),
+                (o + 4.0, o),
+                (o, o),
+                (o + 4.0, o + 4.0),
+                (o - 4.0, o + 2.0),
+            ],
+        };
+        assert!(!polygon.contains((999999.28, 1000002.81)));
+        let band = Roi::Band {
+            begin: (o - 3.0, o - 3.0),
+            end: (o + 3.0, o + 3.0),
+            width: 2.5,
+        };
+        assert!(band.contains((999999.28, 999997.48)));
     }
 
     #[test]
