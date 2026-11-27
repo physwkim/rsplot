@@ -6337,9 +6337,9 @@ impl PlotWidget {
         self.recompute_data_bounds();
     }
 
-    /// Remove all curve-like items.
+    /// Remove all `Curve` items (silx `clearCurves`); histograms and scatters stay.
     pub fn clear_curves(&mut self) {
-        self.remove_records_by_kinds(PlotItemKind::is_curve_like);
+        self.remove_records_by_kinds(|kind| kind == PlotItemKind::Curve);
     }
 
     /// Remove all image-like items.

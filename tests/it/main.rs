@@ -24,6 +24,7 @@ mod active_item_slots;
 mod alpha_slider_binding;
 mod asinh_scale_render;
 mod axis_scale_api;
+mod clear_curves_kind;
 mod click_selection_selectable;
 mod colorbar_gamma_drag;
 mod colormap_autoscale_render;

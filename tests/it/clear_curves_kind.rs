@@ -1,0 +1,27 @@
+//! silx `clearCurves` removes `items.Curve` only, and `getAllCurves` skips
+//! hidden curves (`withhidden=False`).
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::PlotWidget;
+use rsplot::egui::Color32;
+use rsplot::egui_wgpu::RendererOptions;
+
+fn plot() -> PlotWidget {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    PlotWidget::new(&rs, 0)
+}
+
+#[test]
+fn clear_curves_keeps_histograms_and_scatters() {
+    let mut p = plot();
+    let c = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
+    let h = p
+        .add_histogram(&[0.0, 1.0, 2.0], &[1.0, 2.0], Color32::GREEN)
+        .unwrap();
+    let s = p.add_scatter(&[0.0, 1.0], &[0.0, 1.0], Color32::BLUE);
+    p.clear_curves();
+    assert!(p.get_all_histograms().contains(&h));
+    assert!(p.get_all_scatters().contains(&s));
+    assert!(!p.get_all_curves().contains(&c));
+}
