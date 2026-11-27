@@ -9397,6 +9397,11 @@ impl PlotWidget {
     }
 
     pub fn set_default_colormap(&mut self, colormap: Colormap) {
+        // silx `ColorBarWidget._defaultColormapChanged`: the bar follows the
+        // default only while no image and no scatter is active.
+        if self.active.image.is_none() && self.active.scatter.is_none() {
+            self.backend.set_colorbar_default(colormap.clone());
+        }
         self.default_colormap = colormap;
     }
 
