@@ -416,6 +416,13 @@ impl ColormapDialog {
         self.scale_to_bounds(plot, bounds)
     }
 
+    /// The "Autoscale" button (silx `_AutoScaleButton`): both bounds
+    /// autoscale, or both are pinned at the values they showed.
+    pub(crate) fn set_all_auto(&mut self, auto: bool) {
+        self.vmin_auto = auto;
+        self.vmax_auto = auto;
+    }
+
     /// The percentile pair as silx's single saturation value
     /// (`fromPercentilesToSaturation`).
     pub(crate) fn saturation(&self) -> u8 {
@@ -791,6 +798,15 @@ impl ColormapDialog {
                     }
                 });
 
+                // silx `_AutoScaleButton`: checked when both bounds autoscale.
+                ui.horizontal(|ui| {
+                    crate::widget::form::label(ui, LABEL_W, "Scale:");
+                    let both = self.vmin_auto && self.vmax_auto;
+                    if ui.selectable_label(both, "Autoscale").clicked() {
+                        self.set_all_auto(!both);
+                        changed = true;
+                    }
+                });
                 // The autoscale mode/percentiles drive whichever bound(s)
                 // autoscale (silx `Colormap.setAutoscaleMode`).
                 if self.vmin_auto || self.vmax_auto {
@@ -1987,5 +2003,25 @@ mod tests {
         assert_eq!(d.saturation(), 90);
         d.colormap.autoscale_percentiles = (2.5, 99.0);
         assert_eq!(d.saturation(), 96, "int(96.5), as silx truncates");
+    }
+
+    /// silx `_AutoScaleButton`: "Autoscale" is checked when both bounds
+    /// autoscale; toggling it sets both, and un-checking pins what was shown.
+    #[test]
+    fn autoscale_button_toggles_both_bounds() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        h.get_by_label("Autoscale").click();
+        h.run();
+        {
+            let d = dialog.borrow();
+            assert!(!d.vmin_auto && !d.vmax_auto);
+            assert_eq!((d.vmin, d.vmax), (1.0, 4.0));
+        }
+        h.get_by_label("Autoscale").click();
+        h.run();
+        let d = dialog.borrow();
+        assert!(d.vmin_auto && d.vmax_auto);
     }
 }
