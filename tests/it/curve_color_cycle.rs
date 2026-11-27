@@ -88,3 +88,13 @@ fn new_curve_takes_the_default_symbol_when_points_are_on() {
     let h = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], rgb(COLORS[0]));
     assert_eq!(p.curve_data(h).unwrap().symbol, None);
 }
+
+#[test]
+fn explicit_colour_curve_takes_the_current_cycle_style() {
+    let mut p = plot();
+    for _ in 0..COLORS.len() {
+        next(&mut p);
+    }
+    let h = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], rgb(COLORS[0]));
+    assert_eq!(p.curve_data(h).unwrap().line_style, LineStyle::Dashed);
+}

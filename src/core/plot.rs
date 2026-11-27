@@ -398,6 +398,12 @@ impl CurveColorCycle {
         self.style_index = 0;
     }
 
+    /// The style the cycle is on, without advancing it (silx
+    /// `_styleList[_styleIndex]`, used for curves added with a colour).
+    pub fn current_style(&self) -> LineStyle {
+        CURVE_CYCLE_STYLES[self.style_index].clone()
+    }
+
     /// The next colour and style. Colours are looped first, then styles. A colour
     /// equal to `skip` (silx: the active-curve colour) is passed over for the
     /// next one; `plot_lines == false` gives [`LineStyle::None`].

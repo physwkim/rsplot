@@ -5318,7 +5318,9 @@ impl PlotWidget {
 
     /// Add a curve with default silx-like styling.
     pub fn add_curve(&mut self, x: &[f64], y: &[f64], color: Color32) -> ItemHandle {
-        self.add_curve_spec(CurveSpec::new(x, y, color))
+        let mut spec = CurveSpec::new(x, y, color);
+        spec.line_style = self.backend.plot().curve_cycle.current_style();
+        self.add_curve_spec(spec)
     }
 
     /// The colours curves added without one cycle through (silx
