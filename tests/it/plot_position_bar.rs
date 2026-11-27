@@ -89,3 +89,27 @@ fn plot2d_bar_reads_the_pixel_under_the_cursor_and_the_dims() {
     assert!(h.query_by_label("45").is_some(), "pixel value 4*10+5");
     assert!(h.query_by_label("10x10").is_some(), "Dims value");
 }
+
+#[test]
+fn image_view_draws_no_position_bar() {
+    use rsplot::ImageView;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image(2, 2, &[0.0, 1.0, 2.0, 3.0], Colormap::viridis(0.0, 3.0))
+        .unwrap();
+    let app = Rc::new(RefCell::new(view));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(600.0, 500.0))
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui, None, None);
+        });
+    h.step();
+    h.step();
+    assert!(
+        h.query_by_label("X:").is_none(),
+        "silx ImageView position=False"
+    );
+}

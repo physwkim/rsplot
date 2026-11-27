@@ -15187,9 +15187,6 @@ pub struct ImageView {
     /// items/image.py: max / mean / min).
     aggregation: AggregationMode,
     events: Vec<ImageViewEvent>,
-    /// Cursor-coordinate readout fed by the live pointer (silx
-    /// `tools/PositionInfo.PositionInfo`, bound to the plot `sigMouseMoved`).
-    position_info: crate::widget::position_info::PositionInfo,
     /// Last cursor data coordinates `(x, y)` from a pointer move/click over the
     /// image plot, or `None` when no pointer event landed on the data area.
     cursor: Option<[f64; 2]>,
@@ -15423,7 +15420,6 @@ impl ImageView {
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
             events: Vec::new(),
-            position_info: crate::widget::position_info::PositionInfo::with_xy(),
             cursor: None,
             radar: crate::widget::radar_view::RadarView::default(),
             show_colorbar: true,
@@ -15982,12 +15978,10 @@ impl ImageView {
             self.upload_image();
         }
 
-        // Feed the live cursor (silx sigMouseMoved) into the PositionInfo
-        // readout, then render it below the image.
+        // Track the live cursor (silx sigMouseMoved) for `value_changed`.
         if let Some(cursor) = cursor_from_pointer_event(plot_response.pointer_event.as_ref()) {
             self.cursor = Some(cursor);
         }
-        self.position_info.ui(ui, self.cursor);
     }
 
     /// The active profile-extraction mode of the profile tool (silx
@@ -16090,29 +16084,10 @@ impl ImageView {
         &self.radar
     }
 
-    /// The last cursor data coordinates `(x, y)` fed into the PositionInfo
-    /// readout from a pointer move/click, or `None`.
+    /// The last cursor data coordinates `(x, y)` from a pointer move/click,
+    /// or `None`.
     pub fn cursor(&self) -> Option<[f64; 2]> {
         self.cursor
-    }
-
-    /// The position-info readout bound to the live cursor (silx
-    /// `tools/PositionInfo.PositionInfo`).
-    pub fn position_info(&self) -> &crate::widget::position_info::PositionInfo {
-        &self.position_info
-    }
-
-    /// Mutable access to the position-info readout, to add converter columns
-    /// (silx `PositionInfo(converters=...)`).
-    pub fn position_info_mut(&mut self) -> &mut crate::widget::position_info::PositionInfo {
-        &mut self.position_info
-    }
-
-    /// The PositionInfo readout strings at the current live cursor (silx
-    /// `PositionInfo` value fields). One string per converter column;
-    /// `"------"` when no cursor has been seen.
-    pub fn position_info_values(&self) -> Vec<String> {
-        self.position_info.values(self.cursor)
     }
 
     /// Set the foreground and grid colors of the image plot and both side
