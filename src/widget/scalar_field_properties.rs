@@ -143,6 +143,10 @@ fn data_rows(ui: &mut egui::Ui, view: &ScalarFieldView) {
 pub struct ScalarFieldProperties {
     /// The iso-surface a "Remove" click asked about, until OK or Cancel.
     confirm_remove: Option<usize>,
+    /// The row last clicked, the target of the Delete key.
+    selected: Option<usize>,
+    /// Show silx's "Select an iso-surface to remove it" notice.
+    select_notice: bool,
 }
 
 impl Default for ScalarFieldProperties {
@@ -157,6 +161,8 @@ impl ScalarFieldProperties {
     pub fn new() -> Self {
         Self {
             confirm_remove: None,
+            selected: None,
+            select_notice: false,
         }
     }
 
@@ -360,9 +366,15 @@ impl ScalarFieldProperties {
         let mut level_edits: Vec<(usize, f32)> = Vec::new();
         let mut color_edits: Vec<(usize, Color32)> = Vec::new();
         let mut visible_edits: Vec<(usize, bool)> = Vec::new();
+        let mut clicked_row: Option<usize> = None;
         for (i, (level, color, visible, auto_level)) in isos.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(format!("#{i}"));
+                if ui
+                    .selectable_label(self.selected == Some(i), format!("#{i}"))
+                    .clicked()
+                {
+                    clicked_row = Some(i);
+                }
                 let mut vis = *visible;
                 if ui.checkbox(&mut vis, "").on_hover_text("Visible").changed() {
                     visible_edits.push((i, vis));
@@ -419,6 +431,34 @@ impl ScalarFieldProperties {
             });
         }
 
+        if clicked_row.is_some() {
+            self.selected = clicked_row;
+        }
+        // silx `ParamTreeView.keyReleaseEvent`: Delete without modifiers asks
+        // to remove the selected iso-surface, or says to select one.
+        let delete = !ui.ctx().egui_wants_keyboard_input()
+            && self.confirm_remove.is_none()
+            && !self.select_notice
+            && ui.input(|i| i.key_pressed(egui::Key::Delete) && i.modifiers.is_none());
+        if delete {
+            match self.selected.filter(|&i| i < isos.len()) {
+                Some(i) => self.confirm_remove = Some(i),
+                None => self.select_notice = true,
+            }
+        }
+        if self.select_notice {
+            egui::Window::new("Remove isosurface")
+                .id(egui::Id::new("select_isosurface_notice"))
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Select an iso-surface to remove it");
+                    if ui.button("OK").clicked() {
+                        self.select_notice = false;
+                    }
+                });
+        }
+
         for (i, lvl) in level_edits {
             if let Some(iso) = view.isosurface_mut(i) {
                 iso.set_level(lvl);
@@ -455,6 +495,7 @@ impl ScalarFieldProperties {
             if let Some(ok) = answer {
                 self.confirm_remove = None;
                 if ok {
+                    self.selected = None;
                     view.remove_isosurface(i);
                     changed = true;
                 }
