@@ -130,24 +130,26 @@ pub fn scene_settings(ui: &mut Ui, widget: &mut SceneWidget) {
             LightMode::None
         });
     }
-    // silx `ProxyRow(editorHint=(-90, 90))`: integer sliders.
-    let (azimuth, altitude) = widget.light_angles();
-    let (mut az, mut alt) = (azimuth.round() as i32, altitude.round() as i32);
-    let az_changed = ui
-        .horizontal(|ui| {
-            ui.label("Azimuth");
-            ui.add(egui::Slider::new(&mut az, -90..=90)).changed()
-        })
-        .inner;
-    let alt_changed = ui
-        .horizontal(|ui| {
-            ui.label("Altitude");
-            ui.add(egui::Slider::new(&mut alt, -90..=90)).changed()
-        })
-        .inner;
-    if az_changed || alt_changed {
-        widget.set_light_angles(az as f32, alt as f32);
-    }
+    // silx `ProxyRow(editorHint=(-90, 90))`: integer sliders, children of the Light row.
+    ui.indent("light_angles", |ui| {
+        let (azimuth, altitude) = widget.light_angles();
+        let (mut az, mut alt) = (azimuth.round() as i32, altitude.round() as i32);
+        let az_changed = ui
+            .horizontal(|ui| {
+                ui.label("Azimuth");
+                ui.add(egui::Slider::new(&mut az, -90..=90)).changed()
+            })
+            .inner;
+        let alt_changed = ui
+            .horizontal(|ui| {
+                ui.label("Altitude");
+                ui.add(egui::Slider::new(&mut alt, -90..=90)).changed()
+            })
+            .inner;
+        if az_changed || alt_changed {
+            widget.set_light_angles(az as f32, alt as f32);
+        }
+    });
     let mut fog = widget.fog_mode() == FogMode::Linear;
     if ui.checkbox(&mut fog, "Fog").changed() {
         widget.set_fog_mode(if fog { FogMode::Linear } else { FogMode::None });
