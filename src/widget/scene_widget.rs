@@ -1745,12 +1745,23 @@ const VIEWPOINT_PRESETS: [(CameraFace, &str, &str); 7] = [
 /// Rotate / Pan mode buttons — silx `InteractiveModeToolBar`'s
 /// `RotateArcballAction` and `PanAction`. Returns `true` when the mode changed.
 pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
+    interactive_mode_buttons_with(ui, scene, |_| {})
+}
+
+/// [`interactive_mode_buttons`] with `between` drawn after "Pan" and before
+/// "Pan plane", where silx `SceneWindow` inserts its "Selection" toggle.
+pub fn interactive_mode_buttons_with(
+    ui: &mut Ui,
+    scene: &mut SceneWidget,
+    between: impl FnOnce(&mut Ui),
+) -> bool {
     let before = scene.interactive_mode();
     let mut mode = before;
     ui.selectable_value(&mut mode, SceneInteractiveMode::Rotate, "Rotate")
         .on_hover_text("Rotate the view. Press Ctrl to pan.");
     ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
         .on_hover_text("Pan the view. Press Ctrl to rotate.");
+    between(ui);
     // silx always lists the action and disables it without a plane to move.
     let tip = scene.plane_pan_tooltip;
     ui.add_enabled_ui(scene.plane_pan_enabled(), |ui| {

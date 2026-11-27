@@ -109,6 +109,13 @@ impl ScenePositionInfo {
         self.last.as_ref()
     }
 
+    /// The "Selection" toggle (silx `toggleAction`, which `SceneWindow` places
+    /// in the interactive-mode toolbar, not in the readout).
+    pub fn toggle_ui(&mut self, ui: &mut Ui) -> egui::Response {
+        ui.checkbox(&mut self.picking, "Selection")
+            .on_hover_text("Toggle selection information update with left button click")
+    }
+
     /// Draw the X / Y / Z / Data / Item fields in one row (silx layout order,
     /// `PositionInfoWidget.py:56-60`), showing `-` for any field without a value
     /// (silx lays them out as `label: value` pairs).
@@ -124,8 +131,6 @@ impl ScenePositionInfo {
         // The Item field: the picked item's label, or `-` when nothing is picked.
         let item = self.last.as_ref().map_or_else(dash, |p| p.item.clone());
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.picking, "Selection")
-                .on_hover_text("Toggle selection information update with left button click");
             let fields = ui.add_enabled_ui(self.picking, |ui| {
                 ui.label(format!("X: {x}"));
                 ui.separator();

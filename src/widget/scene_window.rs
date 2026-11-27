@@ -33,7 +33,7 @@ use crate::widget::scene_param_tree::{
 };
 use crate::widget::scene_position_info::ScenePositionInfo;
 use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
-use crate::widget::scene_widget::{interactive_mode_buttons, viewpoint_menu};
+use crate::widget::scene_widget::{interactive_mode_buttons_with, viewpoint_menu};
 
 /// Default width (points) of the properties side column.
 const PROPERTIES_WIDTH: f32 = 200.0;
@@ -367,7 +367,10 @@ impl SceneWindow {
         // Toolbar (top): viewpoint presets + a properties-panel toggle.
         egui::Panel::top(ui.id().with("scene_window_toolbar")).show(ui, |ui| {
             ui.horizontal(|ui| {
-                interactive_mode_buttons(ui, self.view.scene_mut());
+                let info = &mut self.position_info;
+                interactive_mode_buttons_with(ui, self.view.scene_mut(), |ui| {
+                    info.toggle_ui(ui);
+                });
                 viewpoint_menu(ui, self.view.scene_mut());
                 ui.toggle_value(&mut self.rotating, "Rotate scene")
                     .on_hover_text("Rotate the 3D scene around the vertical axis");
