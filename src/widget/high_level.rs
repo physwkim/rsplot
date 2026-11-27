@@ -469,9 +469,12 @@ pub enum PlotEvent {
         kind: PlotItemKind,
     },
     /// The selected item changed (via legend click or [`PlotWidget::set_active_item`]).
+    /// `updated` is `false` when `current` was already active (silx
+    /// `activeCurveChanged`'s `updated`).
     ActiveItemChanged {
         previous: Option<ItemHandle>,
         current: Option<ItemHandle>,
+        updated: bool,
     },
     /// The current item changed (silx `sigCurrentItemChanged`).
     CurrentItemChanged {
@@ -5249,6 +5252,15 @@ impl PlotWidget {
         }
         let previous = self.active.slot(kind);
         if previous == item {
+            // silx `_setActiveItem` still notifies, with `updated=False`,
+            // unless the slot was and stays empty.
+            if item.is_some() {
+                self.events.push(PlotEvent::ActiveItemChanged {
+                    previous,
+                    current: item,
+                    updated: false,
+                });
+            }
             return true;
         }
         *self.active.slot_mut(kind) = item;
@@ -5276,6 +5288,7 @@ impl PlotWidget {
         self.events.push(PlotEvent::ActiveItemChanged {
             previous,
             current: item,
+            updated: true,
         });
         true
     }

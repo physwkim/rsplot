@@ -20,6 +20,7 @@ mod common {
     pub mod marker_cov;
 }
 
+mod active_item_events;
 mod active_item_slots;
 mod alpha_slider_binding;
 mod asinh_scale_render;
