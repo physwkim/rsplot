@@ -134,6 +134,7 @@ pub use crate::render::scene3d_items::{
     MeshDrawMode, ScalarField3D, Scatter2D, Scatter2DVisualization, Scatter3D, SelectedRegion,
     mean_plus_std,
 };
+pub use crate::render::scene3d_slice::{Scene3dSliceColormap, Scene3dSliceMesh, Scene3dVolume};
 pub use crate::render::scene3d_tree::{
     HighlightMode, ItemId, SceneItem, SceneSelection, SceneTree, TreeHit,
 };

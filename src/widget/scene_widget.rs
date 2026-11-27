@@ -1575,6 +1575,28 @@ fn pick_content(
         }
     }
 
+    // Volume slices (the cut plane): same depth-buffer reasoning as the
+    // textured meshes above; the hit carries the voxel-frame position.
+    for (slice, sm) in content.slices.iter().enumerate() {
+        let tris: Vec<[Vec3; 3]> = sm
+            .vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| t.map(Vec3::from_array))
+            .collect();
+        if let Some(hit) = segment_triangles_intersection(segment, &tris).first() {
+            let position = hit.position(segment.0, segment.1);
+            let tc_of = |corner: usize| sm.tex_coords[hit.triangle * 3 + corner];
+            let voxel = [0, 1, 2].map(|k| (0..3).map(|c| hit.barycentric[c] * tc_of(c)[k]).sum());
+            consider(ScenePick {
+                position,
+                ndc_depth: mvp.transform_point(position, true).z,
+                kind: ScenePickKind::VolumeSlice { slice, voxel },
+            });
+        }
+    }
+
     best
 }
 
@@ -1614,6 +1636,10 @@ pub enum ScenePickKind {
     /// this channel keeps orbit/pan/zoom anchored on the slice.
     /// `uv` is the texture coordinate of the hit.
     TexturedSurface { mesh: usize, uv: [f32; 2] },
+    /// A volume slice (the cut plane), with its index in the slices channel and
+    /// the hit's position in the volume's voxel frame. Keeps orbit/pan/zoom
+    /// anchored on the slice like silx's depth-buffer read.
+    VolumeSlice { slice: usize, voxel: [f32; 3] },
     /// A [`crate::ClipPlane`] crossed inside its group's bounds (only from
     /// [`SceneWidget::pick_items`]).
     ClipPlane,

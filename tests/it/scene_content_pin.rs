@@ -14,12 +14,13 @@ use rsplot::{
 
 fn fnv(g: &Scene3dGeometry) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
-    // `wide_lines` and their `dash` postdate the pins; an empty channel and a
+    // `wide_lines`, `slices` and their `dash` postdate the pins; an empty channel and a
     // solid dash are not content.
     let text = format!("{g:?}")
         .replace(" wide_lines: [],", "")
         .replace(", dash: [0.0, 0.0], dash_t0: 0.0", "")
-        .replace(" labels: [],", "");
+        .replace(" labels: [],", "")
+        .replace(" slices: [],", "");
     // Pick-only channels are not drawn geometry.
     let text = ["point_pick_px", "mesh_data_index", "line_pick_anchors"]
         .iter()
@@ -193,7 +194,7 @@ const SCENES: [Scene; 5] = [
     ("solids", solids, 0x0281a9b3b84dc605),
     ("images", images, 0x87469997218a42ab),
     ("scatter2d", scatter2d, 0x2237286dea799477),
-    ("volume", volume, 0x3d2a223279e5a77d),
+    ("volume", volume, 0x6c53b92d271329b3),
 ];
 
 #[test]

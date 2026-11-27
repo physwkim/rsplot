@@ -757,12 +757,14 @@ impl ScalarFieldView {
         // Nearest data surface / cut plane, by NDC depth, tracking which item won
         // so the readout can name it (silx PositionInfoWidget Item field). The
         // scene channel holds the iso-surface triangles (`Surface`) and the cut
-        // plane's colormapped slice (`TexturedSurface`); everything else that
+        // plane's colormapped slice (`VolumeSlice`); everything else that
         // could appear is an iso-surface for a scalar field.
         let mut best: Option<(f32, Vec3, FieldPickItem)> = None;
         if let Some(hit) = scene_hit {
             let item = match hit.kind {
-                ScenePickKind::TexturedSurface { .. } => FieldPickItem::CutPlane,
+                ScenePickKind::TexturedSurface { .. } | ScenePickKind::VolumeSlice { .. } => {
+                    FieldPickItem::CutPlane
+                }
                 _ => FieldPickItem::Isosurface,
             };
             best = Some((hit.ndc_depth, hit.position, item));

@@ -148,6 +148,14 @@ fn scene3d_image_wgsl_is_valid() {
 }
 
 #[test]
+fn scene3d_slice_wgsl_is_valid() {
+    validate_wgsl(
+        "scene3d_slice.wgsl",
+        include_str!("shaders/scene3d_slice.wgsl"),
+    );
+}
+
+#[test]
 fn volume_raycaster_wgsl_is_valid() {
     validate_wgsl(
         "volume_raycaster.wgsl",

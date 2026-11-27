@@ -7,10 +7,11 @@
 //! (color mapping + bounds), unit-tested without a GPU.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use egui::Color32;
 
-use crate::core::colormap::{Colormap, ColormapName, Normalization};
+use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::complex::ComplexMode;
 use crate::core::scatter_viz::delaunay;
 use crate::core::scene3d::marching_cubes::isosurface as marching_cubes_isosurface;
@@ -19,8 +20,9 @@ use crate::core::scene3d::plane::{Plane, box_plane_intersect, segment_plane_inte
 use crate::core::scene3d::transform::Item3DTransform;
 use crate::render::gpu_scene3d::{
     ImageInterpolation, PLANE_OUTLINE_WIDTH_PX, PointMarker, Scene3dGeometry, Scene3dImageLayer,
-    Scene3dTexturedMesh, flat_normal,
+    flat_normal,
 };
+use crate::render::scene3d_slice::{Scene3dSliceColormap, Scene3dSliceMesh, Scene3dVolume};
 use crate::render::scene3d_tree::SceneItem;
 
 /// silx's default plot symbol size in pixels (`_config.DEFAULT_PLOT_SYMBOL_SIZE`).
@@ -2781,20 +2783,6 @@ impl CutPlane {
     }
 }
 
-/// An orthonormal in-plane basis `(e1, e2)` for the plane with unit `normal`:
-/// `e1 ⟂ normal`, `e2 = normal × e1`. The seed axis is whichever of x/y is least
-/// aligned with `normal`, so the cross product never collapses.
-fn plane_basis(normal: Vec3) -> (Vec3, Vec3) {
-    let seed = if normal.x.abs() < 0.9 {
-        Vec3::new(1.0, 0.0, 0.0)
-    } else {
-        Vec3::new(0.0, 1.0, 0.0)
-    };
-    let e1 = normal.cross(seed).normalized();
-    let e2 = normal.cross(e1).normalized();
-    (e1, e2)
-}
-
 /// Sample the `(depth, height, width)` field (`zyx`, `width` contiguous) at world
 /// point `p`, following silx's texture convention: voxel centre `(ix,iy,iz)` is
 /// at world `(ix+0.5, iy+0.5, iz+0.5)`, and coordinates clamp to the edge voxel
@@ -2838,103 +2826,85 @@ fn sample_field_value(
     }
 }
 
-/// Build the cut-plane textured mesh for `cut_plane` over the `(depth, height,
-/// width)` field, or `None` when the plane does not slice the volume (fewer than
-/// three contour vertices) or the field is empty. The single owner of the
-/// cut-plane geometry, called from [`ScalarField3D::append_to`].
+/// The colormap of a cut-plane slice in shader form: the 256-entry LUT
+/// (`n_colors(256)`, as silx's GL texture) and nan colour premultiplied-linear,
+/// plus the normalization uniforms.
+fn slice_colormap(colormap: &Colormap) -> Scene3dSliceColormap {
+    let premul =
+        |c: [u8; 4]| premul_linear_rgba8(Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]));
+    let (cmap_min, cmap_one_over_range) = colormap.norm_bounds();
+    Scene3dSliceColormap {
+        lut: colormap.n_colors(256).into_iter().map(premul).collect(),
+        nan_color: premul(colormap.nan_color),
+        normalization: colormap.normalization.code(),
+        cmap_min,
+        cmap_one_over_range,
+        gamma: colormap.gamma,
+    }
+}
+
+/// Build the cut-plane slice for `cut_plane` over the `(depth, height, width)`
+/// field, or `None` when the plane does not slice the volume (fewer than three
+/// contour vertices) or the field is empty. The single owner of the cut-plane
+/// geometry, called from [`append_cut_plane`]. The contour polygon is
+/// fan-triangulated; each vertex carries its voxel-frame position as texture
+/// coordinate and the fragment shader samples the volume there (silx
+/// `ColormapMesh3D`).
 fn build_cut_plane_mesh(
-    data: &[f32],
+    data: &Arc<Vec<f32>>,
     depth: usize,
     height: usize,
     width: usize,
     cut_plane: &CutPlane,
-) -> Option<Scene3dTexturedMesh> {
+) -> Option<Scene3dSliceMesh> {
     if data.is_empty() {
         return None;
     }
     let normal = cut_plane.plane.normal();
+    let point = cut_plane.plane.point();
     let bounds = (
         Vec3::new(0.0, 0.0, 0.0),
         Vec3::new(width as f32, height as f32, depth as f32),
     );
-    let contour = box_plane_intersect(bounds, normal, cut_plane.plane.point());
+    let contour = box_plane_intersect(bounds, normal, point);
     if contour.len() < 3 {
         return None;
     }
-
-    // Plane-space coordinates (s along e1, t along e2) of every contour vertex,
-    // measured from the first vertex.
-    let (e1, e2) = plane_basis(normal);
-    let origin = contour[0];
-    let st: Vec<(f32, f32)> = contour
-        .iter()
-        .map(|&v| {
-            let d = v - origin;
-            (d.dot(e1), d.dot(e2))
-        })
-        .collect();
-    let (mut smin, mut smax) = (f32::INFINITY, f32::NEG_INFINITY);
-    let (mut tmin, mut tmax) = (f32::INFINITY, f32::NEG_INFINITY);
-    for &(s, t) in &st {
-        smin = smin.min(s);
-        smax = smax.max(s);
-        tmin = tmin.min(t);
-        tmax = tmax.max(t);
-    }
-    let sspan = (smax - smin).max(f32::MIN_POSITIVE);
-    let tspan = (tmax - tmin).max(f32::MIN_POSITIVE);
-
-    // Rasterise the slice onto a res×res grid (row-major, row 0 = t at tmin),
-    // colouring each sample through the colormap → premultiplied-linear RGBA8.
-    let res = cut_plane.resolution.max(1);
-    let mut pixels = Vec::with_capacity(res * res * 4);
-    for j in 0..res {
-        let t = tmin + (j as f32 + 0.5) / res as f32 * tspan;
-        for i in 0..res {
-            let s = smin + (i as f32 + 0.5) / res as f32 * sspan;
-            let p = origin + e1 * s + e2 * t;
-            let value = sample_field_value(data, depth, height, width, p, cut_plane.interpolation);
-            // silx's colormap GLSL discards texels whose *normalized* value clamps
-            // to 0 (raw ≤ vmin) when displayValuesBelowMin is off — the discard
-            // runs after normalization but before the isnan test. Linear NaN
-            // stays NaN and takes nancolor; log and sqrt turn NaN into 0.0, so
-            // it is discarded (`function.py:462-520`).
-            let color = if !cut_plane.display_values_below_min
-                && if value.is_nan() {
-                    matches!(
-                        cut_plane.colormap.normalization,
-                        Normalization::Log | Normalization::Sqrt
-                    )
-                } else {
-                    cut_plane.colormap.normalize(value as f64) == 0.0
-                } {
-                Color32::TRANSPARENT
-            } else {
-                let [r, g, b, a] = cut_plane.colormap.color_at(value as f64);
-                Color32::from_rgba_unmultiplied(r, g, b, a)
-            };
-            pixels.extend_from_slice(&premul_linear_rgba8(color));
-        }
-    }
-
-    // Fan-triangulate the contour; each vertex's UV is its plane coordinate
-    // normalised to the grid's bounding rect.
-    let uv = |k: usize| [(st[k].0 - smin) / sspan, (st[k].1 - tmin) / tspan];
     let mut vertices = Vec::with_capacity((contour.len() - 2) * 3);
-    let mut uvs = Vec::with_capacity((contour.len() - 2) * 3);
     for k in 1..contour.len() - 1 {
         for &idx in &[0usize, k, k + 1] {
             vertices.push(contour[idx].to_array());
-            uvs.push(uv(idx));
         }
     }
-    Some(Scene3dTexturedMesh {
-        pixels,
-        width: res as u32,
-        height: res as u32,
+    // silx cutplane.py: a nearest-sampled plane lying exactly on a voxel edge
+    // (axis normal, integer plane point) is nudged by `normal * 1e-6` so it
+    // lands in the voxel on the normal's side.
+    let on_voxel_edge = cut_plane.interpolation == ImageInterpolation::Nearest
+        && [
+            (Vec3::new(1.0, 0.0, 0.0), point.x),
+            (Vec3::new(0.0, 1.0, 0.0), point.y),
+            (Vec3::new(0.0, 0.0, 1.0), point.z),
+        ]
+        .iter()
+        .any(|&(axis, c)| normal == axis && c.trunc() == c);
+    let tex_offset = if on_voxel_edge {
+        (normal * 1e-6).to_array()
+    } else {
+        [0.0; 3]
+    };
+    Some(Scene3dSliceMesh {
+        volume: Scene3dVolume {
+            data: data.clone(),
+            depth,
+            height,
+            width,
+        },
+        tex_coords: vertices.clone(),
         vertices,
-        uvs,
         interpolation: cut_plane.interpolation,
+        colormap: slice_colormap(&cut_plane.colormap),
+        display_values_below_min: cut_plane.display_values_below_min,
+        tex_offset,
     })
 }
 
@@ -2953,7 +2923,7 @@ fn resolve_cut_plane_colormap(cut_plane: &mut CutPlane, data: &[f32]) {
 /// and the current projection of a [`ComplexField3D`].
 #[derive(Clone, Debug, Default)]
 struct Volume {
-    data: Vec<f32>,
+    data: Arc<Vec<f32>>,
     depth: usize,
     height: usize,
     width: usize,
@@ -2968,7 +2938,7 @@ impl Volume {
         if depth < 2 || height < 2 || width < 2 || data.len() != depth * height * width {
             return false;
         }
-        self.data = data.to_vec();
+        self.data = Arc::new(data.to_vec());
         self.depth = depth;
         self.height = height;
         self.width = width;
@@ -3386,7 +3356,7 @@ fn append_colormapped_isosurface(
 /// `ComplexCutPlane._syncDataWithParent`).
 fn append_cut_plane(
     geometry: &mut Scene3dGeometry,
-    data: &[f32],
+    data: &Arc<Vec<f32>>,
     depth: usize,
     height: usize,
     width: usize,
@@ -3394,7 +3364,7 @@ fn append_cut_plane(
     raw_bounds: Option<(Vec3, Vec3)>,
 ) {
     if let Some(mesh) = build_cut_plane_mesh(data, depth, height, width, cut_plane) {
-        geometry.add_textured_mesh(mesh);
+        geometry.add_slice_mesh(mesh);
     }
     // Border stroke: the plane/box intersection contour as a closed line loop
     // (silx PlaneInGroup.contourVertices, primitives.py:1082-1101
@@ -3831,12 +3801,10 @@ impl ComplexCutPlane {
     /// The samples this plane slices: its own mode's projection, or the field's
     /// current one (silx `_syncDataWithParent`: `getData(mode)` and
     /// `getDataRange(mode)`).
-    fn data_of<'a>(&self, field: &'a ComplexField3D) -> std::borrow::Cow<'a, [f32]> {
+    fn data_of(&self, field: &ComplexField3D) -> Arc<Vec<f32>> {
         match self.mode {
-            Some(m) if m != field.mode => {
-                std::borrow::Cow::Owned(field.projected_data(m).unwrap_or_default())
-            }
-            _ => std::borrow::Cow::Borrowed(&field.volume.data),
+            Some(m) if m != field.mode => Arc::new(field.projected_data(m).unwrap_or_default()),
+            _ => field.volume.data.clone(),
         }
     }
 }
@@ -3862,7 +3830,7 @@ impl SceneItem for ComplexCutPlane {
     }
     fn parent_changed(&mut self, parent: &dyn SceneItem) {
         if let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() {
-            let data = self.data_of(field).into_owned();
+            let data = self.data_of(field);
             resolve_cut_plane_colormap(&mut self.cut, &data);
         }
     }
@@ -5964,7 +5932,7 @@ mod tests {
         let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         assert!(!rig.tree.is_visible(rig.cut), "cut plane hidden by default");
         let g = rig.geometry();
-        assert!(g.textured_meshes.is_empty(), "hidden cut plane → no mesh");
+        assert!(g.slices.is_empty(), "hidden cut plane → no slice");
     }
 
     #[test]
@@ -5979,23 +5947,6 @@ mod tests {
         assert_eq!(sf.cut().plane().normal().to_array(), [0.0, 0.0, 1.0]);
         assert_eq!(sf.cut().interpolation(), ImageInterpolation::Nearest);
         assert_eq!(sf.cut().resolution(), 1);
-    }
-
-    #[test]
-    fn plane_basis_is_orthonormal() {
-        for n in [
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(0.0, 1.0, 0.0),
-            Vec3::new(1.0, 0.0, 0.0),
-            Vec3::new(1.0, 2.0, 3.0).normalized(),
-        ] {
-            let (e1, e2) = plane_basis(n);
-            assert!((e1.length() - 1.0).abs() < 1e-5, "e1 unit");
-            assert!((e2.length() - 1.0).abs() < 1e-5, "e2 unit");
-            assert!(e1.dot(n).abs() < 1e-5, "e1 ⟂ n");
-            assert!(e2.dot(n).abs() < 1e-5, "e2 ⟂ n");
-            assert!(e1.dot(e2).abs() < 1e-5, "e1 ⟂ e2");
-        }
     }
 
     #[test]
@@ -6048,14 +5999,17 @@ mod tests {
         }
         sf.show(true);
         let g = sf.geometry();
-        assert_eq!(g.textured_meshes.len(), 1, "one cut-plane mesh");
-        let m = &g.textured_meshes[0];
+        assert_eq!(g.slices.len(), 1, "one cut-plane slice");
+        let m = &g.slices[0];
         // The z=2.5 plane ∩ the box is a square (4 contour verts) → fan = 2
         // triangles = 6 vertices.
         assert_eq!(m.vertices.len(), 6);
-        assert_eq!(m.uvs.len(), 6);
-        assert_eq!((m.width, m.height), (16, 16));
-        assert_eq!(m.pixels.len(), 16 * 16 * 4, "res×res premultiplied RGBA8");
+        assert_eq!(
+            m.tex_coords, m.vertices,
+            "texture coordinate = voxel-frame position"
+        );
+        assert_eq!((m.volume.width, m.volume.height, m.volume.depth), (5, 5, 5));
+        assert_eq!(m.volume.data.len(), 125);
         // Every vertex lies on z=2.5 and the contour spans the full box face.
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for v in &m.vertices {
@@ -6070,86 +6024,35 @@ mod tests {
     }
 
     #[test]
-    fn cut_plane_discards_below_min_texels_when_display_off() {
-        // R2-51: silx CutPlane.setDisplayValuesBelowMin(False) runs `if (value ==
-        // 0.) { discard; }` on the normalized value, punching texels whose raw
-        // value clamps to vmin (or below) out of the slice.
-        let (data, d, h, w) = blob_field(); // background 0.0, central block 1.0
+    fn cut_plane_slice_carries_the_below_min_flag() {
+        // The discard itself runs in the slice shader; see
+        // `tests/it/scene3d_cutplane_texture.rs` for the rendered behaviour.
+        let (data, d, h, w) = blob_field();
         let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
-        {
-            let cp = sf.cut_mut();
-            // vmin 0.5 → the 0.0 background (and the block/background trilinear
-            // fringe below 0.5) normalizes to 0.
-            cp.set_colormap(Colormap::new(ColormapName::Gray, 0.5, 1.0));
-            cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
-            cp.set_point(Vec3::new(2.5, 2.5, 2.5)); // z=2.5 slices the block
-            cp.set_resolution(16);
-        }
+        sf.cut_mut().set_normal(Vec3::new(0.0, 0.0, 1.0));
+        sf.cut_mut().set_point(Vec3::new(2.5, 2.5, 2.5));
         sf.show(true);
-        let transparent = |sf: &mut Rig| -> usize {
-            let g = sf.geometry();
-            g.textured_meshes[0]
-                .pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .filter(|c| c[3] == 0)
-                .count()
-        };
-        // Default (display on): below-min texels are drawn opaque, none discarded.
-        assert_eq!(
-            transparent(&mut sf),
-            0,
-            "default draws below-min texels opaque"
-        );
+        assert!(sf.geometry().slices[0].display_values_below_min);
         sf.cut_mut().set_display_values_below_min(false);
-        let holes = transparent(&mut sf);
-        assert!(holes > 0, "below-min discard punches transparent texels");
-        // The above-vmin block core stays opaque (not everything discarded).
-        let g = sf.geometry();
-        let opaque = g.textured_meshes[0]
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|c| c[3] == 255)
-            .count();
-        assert!(opaque > 0, "above-min block texels stay opaque");
+        assert!(!sf.geometry().slices[0].display_values_below_min);
     }
 
     #[test]
-    fn cut_plane_discards_nan_under_log_and_sqrt_when_below_min_is_hidden() {
-        // silx colormap GLSL: log and sqrt set `value = 0.0` for any input that
-        // is not > 0 (NaN included), and the discard runs before the isnan test,
-        // so NaN is dropped rather than drawn in nancolor.
-        for norm in [Normalization::Log, Normalization::Sqrt] {
-            let mut sf = Rig::new(ScalarField3D::new().with_data(&[f32::NAN; 64], 4, 4, 4));
-            {
-                let cp = sf.cut_mut();
-                cp.set_colormap(
-                    Colormap::new(ColormapName::Gray, 1.0, 10.0)
-                        .with_normalization(norm)
-                        .with_nan_color([255, 0, 0, 255]),
-                );
-                cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
-                cp.set_point(Vec3::new(2.0, 2.0, 2.0));
-                cp.set_resolution(8);
-            }
-            sf.show(true);
-            let drawn = |sf: &mut Rig| {
-                let g = sf.geometry();
-                g.textured_meshes[0]
-                    .pixels
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter(|c| c[3] != 0)
-                    .count()
-            };
-            assert_eq!(drawn(&mut sf), 64, "{norm:?}: nancolor drawn by default");
-            sf.cut_mut().set_display_values_below_min(false);
-            assert_eq!(drawn(&mut sf), 0, "{norm:?}: NaN discarded like silx");
-        }
+    fn cut_plane_nearest_on_a_voxel_edge_is_nudged_like_silx() {
+        // cutplane.py:318-333: nearest + axis normal + integer plane point →
+        // textureOffset = normal * 1e-6; otherwise zero.
+        let (data, d, h, w) = blob_field();
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        sf.cut_mut().set_normal(Vec3::new(0.0, 0.0, 1.0));
+        sf.cut_mut().set_interpolation(ImageInterpolation::Nearest);
+        sf.show(true);
+        sf.cut_mut().set_point(Vec3::new(2.5, 2.5, 2.0));
+        assert_eq!(sf.geometry().slices[0].tex_offset, [0.0, 0.0, 1e-6]);
+        sf.cut_mut().set_point(Vec3::new(2.5, 2.5, 2.5));
+        assert_eq!(sf.geometry().slices[0].tex_offset, [0.0; 3]);
+        sf.cut_mut().set_interpolation(ImageInterpolation::Linear);
+        sf.cut_mut().set_point(Vec3::new(2.5, 2.5, 2.0));
+        assert_eq!(sf.geometry().slices[0].tex_offset, [0.0; 3]);
     }
 
     #[test]
@@ -6179,10 +6082,7 @@ mod tests {
         }
         sf.show(true);
         let g = sf.geometry();
-        assert!(
-            g.textured_meshes.is_empty(),
-            "plane misses the volume → no mesh"
-        );
+        assert!(g.slices.is_empty(), "plane misses the volume → no slice");
         assert!(g.lines.is_empty(), "plane misses the volume → no stroke");
     }
 
@@ -6282,13 +6182,13 @@ mod tests {
         sf.cut_mut().set_stroke_visible(false);
         let g2 = sf.geometry();
         assert!(outline(&g2).is_empty(), "stroke hidden → no loop");
-        assert_eq!(g2.textured_meshes.len(), 1, "slice still drawn");
+        assert_eq!(g2.slices.len(), 1, "slice still drawn");
 
         // Hidden plane: neither slice nor stroke.
         sf.cut_mut().set_stroke_visible(true);
         sf.show(false);
         let g3 = sf.geometry();
-        assert!(outline(&g3).is_empty() && g3.textured_meshes.is_empty());
+        assert!(outline(&g3).is_empty() && g3.slices.is_empty());
     }
 
     /// A 2×2×2 complex field with one distinctive sample (`3 + 4i`) so each
@@ -6661,13 +6561,13 @@ mod tests {
             .set_point(Vec3::new(0.0, 1.5, 0.0));
 
         let g_default = rig.geometry();
-        assert_eq!(g_default.textured_meshes.len(), 1, "field-mode slice");
+        assert_eq!(g_default.slices.len(), 1, "field-mode slice");
 
         rig.cut_mut().set_complex_mode(Some(ComplexMode::Real));
         let g_real = rig.geometry();
-        assert_eq!(g_real.textured_meshes.len(), 1);
+        assert_eq!(g_real.slices.len(), 1);
         assert_ne!(
-            g_default.textured_meshes[0].pixels, g_real.textured_meshes[0].pixels,
+            g_default.slices[0].volume.data, g_real.slices[0].volume.data,
             "own-mode slice differs from the field-mode slice"
         );
 
@@ -6675,7 +6575,7 @@ mod tests {
         rig.cut_mut().set_complex_mode(Some(ComplexMode::Absolute));
         let g_same = rig.geometry();
         assert_eq!(
-            g_same.textured_meshes[0].pixels, g_default.textured_meshes[0].pixels,
+            g_same.slices[0].volume.data, g_default.slices[0].volume.data,
             "own mode equal to the field mode uses the field slice"
         );
     }

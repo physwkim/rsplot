@@ -113,6 +113,7 @@ mod scatter_view_mask_panel;
 mod scatter_view_selection_mask;
 mod scene3d_blend_render;
 mod scene3d_cutplane_render;
+mod scene3d_cutplane_texture;
 mod scene3d_fog_render;
 mod scene3d_image_render;
 mod scene3d_isosurface_render;

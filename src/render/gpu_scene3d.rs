@@ -28,6 +28,9 @@ use egui_wgpu::{RenderState, wgpu};
 
 use crate::core::scene3d::camera::Camera;
 use crate::core::scene3d::mat4::{Mat4, Vec3};
+use crate::render::scene3d_slice::{
+    Scene3dSliceMesh, SliceGpu, SlicePipeline, VolumeTexture, build_slices,
+};
 
 /// Scene identity key (mirrors [`crate::core::plot::PlotId`]); lets several
 /// independent 3D scenes coexist in one egui app without sharing GPU state.
@@ -505,6 +508,9 @@ pub struct Scene3dGeometry {
     /// Textured arbitrary-triangle meshes (one texture each), drawn in the same
     /// alpha-blended textured pass as the image quads. Used by the cut plane.
     pub(crate) textured_meshes: Vec<Scene3dTexturedMesh>,
+    /// Slices of a scalar volume sampled per fragment from a 3D texture (the
+    /// cut plane), drawn right after the textured pass.
+    pub(crate) slices: Vec<Scene3dSliceMesh>,
     /// Text labels (silx `Text2D`), drawn depth-tested after the textured pass.
     pub(crate) labels: Vec<Scene3dLabel>,
     /// Pick-only data-point anchors: positions that are hit-testable but draw
@@ -529,6 +535,7 @@ impl Scene3dGeometry {
             && self.meshes.is_empty()
             && self.images.is_empty()
             && self.textured_meshes.is_empty()
+            && self.slices.is_empty()
             && self.labels.is_empty()
             && self.line_pick_anchors.is_empty()
     }
@@ -544,6 +551,7 @@ impl Scene3dGeometry {
         self.mesh_data_index.clear();
         self.images.clear();
         self.textured_meshes.clear();
+        self.slices.clear();
         self.labels.clear();
         self.line_pick_anchors.clear();
     }
@@ -556,6 +564,11 @@ impl Scene3dGeometry {
     /// Append a textured arbitrary-triangle mesh (see [`Scene3dTexturedMesh`]).
     pub fn add_textured_mesh(&mut self, mesh: Scene3dTexturedMesh) {
         self.textured_meshes.push(mesh);
+    }
+
+    /// Append a volume slice (see [`Scene3dSliceMesh`]).
+    pub fn add_slice_mesh(&mut self, mesh: Scene3dSliceMesh) {
+        self.slices.push(mesh);
     }
 
     /// Append all of `other`'s primitives onto this geometry, every channel
@@ -574,6 +587,7 @@ impl Scene3dGeometry {
         self.images.extend_from_slice(&other.images);
         self.textured_meshes
             .extend_from_slice(&other.textured_meshes);
+        self.slices.extend_from_slice(&other.slices);
         self.labels.extend_from_slice(&other.labels);
         self.line_pick_anchors
             .extend_from_slice(&other.line_pick_anchors);
@@ -690,6 +704,12 @@ impl Scene3dGeometry {
                 map(v);
             }
         }
+        // Slice texture coordinates stay in the volume's own voxel frame.
+        for mesh in &mut self.slices {
+            for v in &mut mesh.vertices {
+                map(v);
+            }
+        }
         // Image layers: only a translation + positive per-axis scale keeps the
         // axis-aligned origin/scale representation (and with it the image
         // row/column pick); anything else becomes a textured quad.
@@ -734,6 +754,9 @@ impl Scene3dGeometry {
         self.meshes.iter().for_each(|v| grow(v.pos));
         self.line_pick_anchors.iter().for_each(|&p| grow(p));
         for mesh in &self.textured_meshes {
+            mesh.vertices.iter().for_each(|&p| grow(p));
+        }
+        for mesh in &self.slices {
             mesh.vertices.iter().for_each(|&p| grow(p));
         }
         for layer in &self.images {
@@ -903,6 +926,35 @@ impl Scene3dGeometry {
                 mesh.vertices = vertices;
                 mesh.uvs = uvs;
                 self.textured_meshes.push(mesh);
+            }
+        }
+
+        let slice_vertex = |a: &([f32; 3], [f32; 3]), b: &([f32; 3], [f32; 3]), t: f32| {
+            (mix(a.0, b.0, t), mix(a.1, b.1, t))
+        };
+        for mut mesh in std::mem::take(&mut self.slices) {
+            let mut vertices = Vec::new();
+            let mut tex_coords = Vec::new();
+            for (tri, tc) in mesh
+                .vertices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(mesh.tex_coords.as_chunks::<3>().0)
+            {
+                let tri: [([f32; 3], [f32; 3]); 3] = std::array::from_fn(|i| (tri[i], tc[i]));
+                let poly = clip_polygon(&tri, |v| side(v.0), slice_vertex);
+                let mut out = Vec::new();
+                fan_triangulate(&poly, &mut out);
+                for (p, tc) in out {
+                    vertices.push(p);
+                    tex_coords.push(tc);
+                }
+            }
+            if !vertices.is_empty() {
+                mesh.vertices = vertices;
+                mesh.tex_coords = tex_coords;
+                self.slices.push(mesh);
             }
         }
     }
@@ -1325,6 +1377,8 @@ struct Scene3dPipeline {
     image_tex_bgl: wgpu::BindGroupLayout,
     /// Depth-tested, alpha-blended textured-quad pipeline (group 0 = scene MVP).
     image_pipeline: wgpu::RenderPipeline,
+    /// Volume-slice pipeline (3D texture sampled per fragment).
+    slice_pipeline: SlicePipeline,
     /// Depth-tested text-label billboard pipeline (group 0 = point params).
     label_pipeline: wgpu::RenderPipeline,
     /// Nearest-filtering, clamp-to-edge sampler for crisp image pixels.
@@ -1740,6 +1794,7 @@ impl Scene3dPipeline {
             multiview_mask: None,
             cache: None,
         });
+        let slice_pipeline = SlicePipeline::new(device, &scene_bgl, offscreen_format, DEPTH_FORMAT);
         // Text labels: the point pipeline's params block (group 0, has the
         // viewport) plus the label bitmap (group 1); one instance per label.
         let label_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1887,6 +1942,7 @@ impl Scene3dPipeline {
             mesh_pipeline,
             image_tex_bgl,
             image_pipeline,
+            slice_pipeline,
             label_pipeline,
             image_sampler_nearest,
             image_sampler_linear,
@@ -1942,6 +1998,11 @@ struct Scene3dGpu {
     images: Vec<Scene3dImageGpu>,
     /// Uploaded text labels (bitmap + one instance each), drawn last.
     labels: Vec<Scene3dImageGpu>,
+    /// Uploaded volume slices, drawn after the textured pass.
+    slices: Vec<SliceGpu>,
+    /// Volume textures of the last upload, reused while the sample allocation
+    /// is unchanged.
+    volume_textures: Vec<VolumeTexture>,
     /// Pixel size of the current offscreen target (`[0, 0]` until first sized).
     size: [u32; 2],
     /// Offscreen color view (`Scene3dPipeline::offscreen_format`); the blit
@@ -2016,6 +2077,8 @@ impl Scene3dGpu {
             mesh_count: 0,
             images: Vec::new(),
             labels: Vec::new(),
+            slices: Vec::new(),
+            volume_textures: Vec::new(),
             size: [0, 0],
             color_view: None,
             depth_view: None,
@@ -2064,6 +2127,15 @@ impl Scene3dGpu {
                     .filter_map(|mesh| build_textured_mesh_gpu(device, queue, pipeline, mesh)),
             )
             .collect();
+        let (slices, volume_textures) = build_slices(
+            device,
+            queue,
+            &pipeline.slice_pipeline,
+            &geometry.slices,
+            &self.volume_textures,
+        );
+        self.slices = slices;
+        self.volume_textures = volume_textures;
         self.labels = geometry
             .labels
             .iter()
@@ -2209,6 +2281,16 @@ impl Scene3dGpu {
                 rp.set_bind_group(1, &image.bind_group, &[]);
                 rp.set_vertex_buffer(0, image.vbuf.slice(..));
                 rp.draw(0..image.vertex_count, 0..1);
+            }
+        }
+        // Volume slices (cut planes): same blend and depth state as the quads.
+        if !self.slices.is_empty() {
+            rp.set_pipeline(pipeline.slice_pipeline.render_pipeline());
+            rp.set_bind_group(0, &self.scene_bind_group, &[]);
+            for slice in &self.slices {
+                rp.set_bind_group(1, &slice.bind_group, &[]);
+                rp.set_vertex_buffer(0, slice.vbuf.slice(..));
+                rp.draw(0..slice.vertex_count, 0..1);
             }
         }
         // Point sprites last: alpha-blended billboards over the opaque geometry.
