@@ -510,26 +510,36 @@ fn navigation_toolbar_ui(ui: &mut egui::Ui, current: usize, len: usize) -> Optio
     }
     let mut action = None;
     ui.horizontal(|ui| {
-        if nav_icon_button(ui, "first", "First frame").clicked() {
-            action = Some(NavAction::First);
-        }
-        if nav_icon_button(ui, "previous", "Previous frame").clicked() {
-            action = Some(NavAction::Previous);
-        }
+        // silx `HorizontalSliderWithBrowser`: the slider, then the
+        // `FrameBrowser` (first, previous, 0-based index edit, limits label,
+        // next, last).
         let mut idx = current;
         if ui
-            .add(egui::Slider::new(&mut idx, 0..=len - 1).text("frame"))
+            .add(egui::Slider::new(&mut idx, 0..=len - 1).show_value(false))
             .changed()
         {
             action = Some(NavAction::Goto(idx));
         }
-        if nav_icon_button(ui, "next", "Next frame").clicked() {
+        if nav_icon_button(ui, "first", "").clicked() {
+            action = Some(NavAction::First);
+        }
+        if nav_icon_button(ui, "previous", "").clicked() {
+            action = Some(NavAction::Previous);
+        }
+        let mut edited = current;
+        if ui
+            .add(egui::DragValue::new(&mut edited).range(0..=len - 1))
+            .changed()
+        {
+            action = Some(NavAction::Goto(edited));
+        }
+        ui.label(format!(" limits: 0, {} ", len - 1));
+        if nav_icon_button(ui, "next", "").clicked() {
             action = Some(NavAction::Next);
         }
-        if nav_icon_button(ui, "last", "Last frame").clicked() {
+        if nav_icon_button(ui, "last", "").clicked() {
             action = Some(NavAction::Last);
         }
-        ui.label(format!("{}/{}", current + 1, len));
     });
     action
 }
@@ -1665,13 +1675,15 @@ mod tests {
         let mut last = egui::Rect::NOTHING;
         let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             ui.horizontal(|ui| {
-                first = nav_icon_button(ui, "first", "First frame").rect;
-                prev = nav_icon_button(ui, "previous", "Previous frame").rect;
                 let mut idx = current;
-                let _ = ui.add(egui::Slider::new(&mut idx, 0..=len - 1).text("frame"));
-                next = nav_icon_button(ui, "next", "Next frame").rect;
-                last = nav_icon_button(ui, "last", "Last frame").rect;
-                let _ = ui.label(format!("{}/{}", current + 1, len));
+                let _ = ui.add(egui::Slider::new(&mut idx, 0..=len - 1).show_value(false));
+                first = nav_icon_button(ui, "first", "").rect;
+                prev = nav_icon_button(ui, "previous", "").rect;
+                let mut edited = current;
+                let _ = ui.add(egui::DragValue::new(&mut edited).range(0..=len - 1));
+                let _ = ui.label(format!(" limits: 0, {} ", len - 1));
+                next = nav_icon_button(ui, "next", "").rect;
+                last = nav_icon_button(ui, "last", "").rect;
             });
         });
         (first, prev, next, last)
@@ -1813,5 +1825,17 @@ mod tests {
         assert!(!s.needs_load(1));
         s.mark_unloaded(1);
         assert!(s.needs_load(1));
+    }
+
+    /// silx `HorizontalSliderWithBrowser`: a slider, then a browser with a
+    /// 0-based index edit and the label " limits: first, last ".
+    #[test]
+    fn browser_shows_a_zero_based_index_and_the_limits() {
+        use egui_kittest::kittest::Queryable;
+        let h = egui_kittest::Harness::new_ui(|ui| {
+            let _ = navigation_toolbar_ui(ui, 1, 5);
+        });
+        assert!(h.query_by_label_contains("limits: 0, 4").is_some());
+        assert!(h.query_by_label("2/5").is_none());
     }
 }
