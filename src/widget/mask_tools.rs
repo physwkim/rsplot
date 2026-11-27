@@ -2358,8 +2358,11 @@ impl MaskToolsWidget {
         self.load_h5(path)
     }
 
-    fn mask_dialog(&self) -> rfd::FileDialog {
-        rfd::FileDialog::new().set_directory(self.mask_file_directory())
+    fn mask_dialog(&self, filters: &[MaskFilter]) -> rfd::FileDialog {
+        filters.iter().fold(
+            rfd::FileDialog::new().set_directory(self.mask_file_directory()),
+            |dialog, (name, exts)| dialog.add_filter(*name, exts),
+        )
     }
 
     /// Remember the directory of a path the user just picked (silx
@@ -2381,15 +2384,7 @@ impl MaskToolsWidget {
     /// native shim; the codecs and the extension dispatch
     /// (`resolve_mask_save_format`) are unit-tested.
     pub fn save_mask_dialog(&mut self) -> io::Result<bool> {
-        let Some(path) = self
-            .mask_dialog()
-            .add_filter("NumPy mask", &["npy"])
-            .add_filter("EDF mask", &["edf"])
-            .add_filter("TIFF mask", &["tif", "tiff"])
-            .add_filter("HDF5 mask", &["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"])
-            .add_filter("Fit2D mask", &["msk"])
-            .save_file()
-        else {
+        let Some(path) = self.mask_dialog(&mask_save_filters()).save_file() else {
             return Ok(false);
         };
         self.remember_dir(&path);
@@ -2419,15 +2414,7 @@ impl MaskToolsWidget {
     /// unknown extension). Native shim; the codecs and the extension dispatch
     /// (`resolve_mask_load_format`) are unit-tested.
     pub fn load_mask_dialog(&mut self) -> io::Result<Option<bool>> {
-        let Some(path) = self
-            .mask_dialog()
-            .add_filter("NumPy mask", &["npy"])
-            .add_filter("EDF mask", &["edf"])
-            .add_filter("TIFF mask", &["tif", "tiff"])
-            .add_filter("HDF5 mask", &["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"])
-            .add_filter("Fit2D mask", &["msk"])
-            .pick_file()
-        else {
+        let Some(path) = self.mask_dialog(&mask_load_filters()).pick_file() else {
             return Ok(None);
         };
         self.remember_dir(&path);
@@ -2445,6 +2432,39 @@ impl MaskToolsWidget {
         };
         Ok(Some(resized))
     }
+}
+
+/// A file-dialog filter: its caption and the extensions it lists.
+type MaskFilter = (&'static str, Vec<&'static str>);
+
+/// silx `_HDF5_EXT_STR` / `NEXUS_HDF5_EXT`.
+const HDF5_EXTENSIONS: [&str; 6] = ["h5", "nx5", "nxs", "hdf", "hdf5", "cxi"];
+
+/// The Save dialog filters, in silx `_saveMask` order.
+fn mask_save_filters() -> Vec<MaskFilter> {
+    vec![
+        ("EDF", vec!["edf"]),
+        ("TIFF", vec!["tif"]),
+        ("NumPy binary file", vec!["npy"]),
+        ("HDF5", HDF5_EXTENSIONS.to_vec()),
+        ("Fit2D mask", vec!["msk"]),
+    ]
+}
+
+/// The Load dialog filters, in silx `_loadMask` order ("All files" is the
+/// native dialog's own fallback).
+fn mask_load_filters() -> Vec<MaskFilter> {
+    let named = vec![
+        ("EDF files", vec!["edf"]),
+        ("TIFF files", vec!["tif", "tiff"]),
+        ("NumPy binary files", vec!["npy"]),
+        ("HDF5 files", HDF5_EXTENSIONS.to_vec()),
+        ("Fit2D mask files", vec!["msk"]),
+    ];
+    let all = named.iter().flat_map(|(_, e)| e.iter().copied()).collect();
+    std::iter::once(("All supported files", all))
+        .chain(named)
+        .collect()
 }
 
 /// The mask file formats rsplot can encode/decode — the full silx
@@ -2947,6 +2967,34 @@ mod tests {
             .map(|t| h.get_by_label(t).rect().left())
             .collect();
         assert!(xs.windows(2).all(|p| p[0] < p[1]), "tool order: {xs:?}");
+    }
+
+    /// silx `_saveMask` / `_loadMask` dialog filters.
+    #[test]
+    fn dialog_filters_follow_silx() {
+        let names = |f: Vec<MaskFilter>| f.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(
+            names(mask_save_filters()),
+            ["EDF", "TIFF", "NumPy binary file", "HDF5", "Fit2D mask"]
+        );
+        let load = mask_load_filters();
+        assert_eq!(
+            names(load.clone()),
+            [
+                "All supported files",
+                "EDF files",
+                "TIFF files",
+                "NumPy binary files",
+                "HDF5 files",
+                "Fit2D mask files",
+            ]
+        );
+        assert_eq!(
+            load[0].1,
+            [
+                "edf", "tif", "tiff", "npy", "h5", "nx5", "nxs", "hdf", "hdf5", "cxi", "msk"
+            ]
+        );
     }
 
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
