@@ -82,8 +82,7 @@ fn background_row(ui: &mut egui::Ui, background: &mut Background) -> bool {
                     ui.selectable_value(background, bg, label);
                 }
             });
-        let configurable = matches!(*background, Background::Strip | Background::Snip);
-        ui.add_enabled(configurable, egui::Button::new("Configure…"))
+        ui.button("Configure…")
             .on_hover_text("Open a configuration dialog for the selected background")
             .clicked()
     })
@@ -1578,7 +1577,13 @@ impl FitWidget {
                 // to the iterative peak models; the analytical Linear /
                 // Gaussian-estimate choices ignore it.
                 if background_row(ui, &mut self.background) {
-                    self.open_background_dialog();
+                    // silx: Strip and Snip have the BackgroundDialog, every
+                    // other theory the FitConfig dialog.
+                    if matches!(self.background, Background::Strip | Background::Snip) {
+                        self.open_background_dialog();
+                    } else {
+                        self.open_config_dialog(ConfigTab::Background);
+                    }
                 }
 
                 // silx `FitConfig` WeightFlag: weight by sqrt(y) uncertainties.
@@ -1795,6 +1800,17 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    /// silx `BgConfigureButton` is never disabled, whatever the background.
+    #[test]
+    fn background_configure_is_enabled_for_every_background() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut bg = Background::None;
+        let h = row_harness(move |ui| {
+            background_row(ui, &mut bg);
+        });
+        assert!(!h.get_by_label("Configure…").accesskit_node().is_disabled());
     }
 
     fn labels_of(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {
