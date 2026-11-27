@@ -177,6 +177,15 @@ const NORMALIZATIONS: [(Normalization, &str); 5] = [
     (Normalization::Sqrt, "Square root"),
 ];
 
+/// The autoscale mode combo labels (silx `_AutoscaleModeComboBox.DATA`).
+fn autoscale_mode_label(mode: AutoscaleMode) -> &'static str {
+    match mode {
+        AutoscaleMode::MinMax => "Min/max",
+        AutoscaleMode::Stddev3 => "Mean±3std",
+        AutoscaleMode::Percentile => "Percentile",
+    }
+}
+
 fn normalization_label(norm: Normalization) -> &'static str {
     NORMALIZATIONS
         .iter()
@@ -771,14 +780,14 @@ impl ColormapDialog {
                         crate::widget::form::label(ui, LABEL_W, "Mode:");
                         let prev_mode = self.colormap.autoscale_mode;
                         egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                            .selected_text(self.colormap.autoscale_mode.label())
+                            .selected_text(autoscale_mode_label(self.colormap.autoscale_mode))
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
                                 for mode in AutoscaleMode::ALL {
                                     ui.selectable_value(
                                         &mut self.colormap.autoscale_mode,
                                         mode,
-                                        mode.label(),
+                                        autoscale_mode_label(mode),
                                     );
                                 }
                             });
@@ -1936,5 +1945,21 @@ mod tests {
         })
         .collect();
         assert!(ys.windows(2).all(|w| w[0] < w[1]), "order: {ys:?}");
+    }
+
+    /// silx `_AutoscaleModeComboBox.DATA`: Min/max, Mean±3std, Percentile.
+    #[test]
+    fn autoscale_mode_combo_uses_the_silx_labels() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0]);
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .nth(2)
+            .expect("autoscale mode combo")
+            .click();
+        h.run();
+        assert!(h.query_by_label("Min/max").is_some());
+        assert!(h.query_by_label("Mean±3std").is_some());
+        assert!(h.query_by_label("Percentile").is_some());
     }
 }
