@@ -11389,6 +11389,7 @@ pub struct Plot1D {
     curves_roi: crate::widget::curves_roi_widget::CurvesRoiWidget,
     curves_roi_open: bool,
     legends_open: bool,
+    legend_selector: crate::widget::legend_selector::LegendSelector,
     stats_open: bool,
     stats: crate::widget::stats_widget::StatsWidget,
     fit: crate::widget::fit_widget::FitWidget,
@@ -11429,6 +11430,7 @@ impl Plot1D {
             curves_roi: Default::default(),
             curves_roi_open: false,
             legends_open: false,
+            legend_selector: Default::default(),
             stats_open: false,
             stats: crate::widget::stats_widget::StatsWidget::new(),
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
@@ -12011,6 +12013,7 @@ impl Plot1D {
         if self.legends_open {
             let id = egui::Id::new(self.inner.plot().id).with("legends_window");
             let inner = &mut self.inner;
+            let selector = &mut self.legend_selector;
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
                 id,
@@ -12018,7 +12021,7 @@ impl Plot1D {
                 egui::vec2(220.0, 200.0),
                 None,
                 |ui| {
-                    inner.show_legend(ui);
+                    inner.show_legend_selector(ui, selector);
                 },
             );
             if signals.close_requested {
