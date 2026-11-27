@@ -547,7 +547,10 @@ impl Camera {
                 self.intrinsic.set_depth_extent(near, far);
             }
             Projection::Orthographic(_) => {
-                let border = zmin.abs().max(zmax.abs());
+                // silx takes the bare max and collapses near = far = 0 for a
+                // scene flat in camera space; floor it like the Perspective
+                // branch's 0.0001 extent.
+                let border = zmin.abs().max(zmax.abs()).max(0.0001);
                 self.intrinsic.set_depth_extent(-border, border);
             }
         }
@@ -779,6 +782,33 @@ mod tests {
         let m = o.matrix();
         approx(m.transform_point(Vec3::new(2.0, 0.0, 0.0), false).x, 1.0);
         approx(m.transform_point(Vec3::new(0.0, 1.0, 0.0), false).y, 1.0);
+    }
+
+    #[test]
+    fn adjust_depth_extent_orthographic_keeps_a_flat_scene_drawable() {
+        // Every point at camera-space z = 0 (a face-on image): silx's border
+        // is 0 and the depth extent collapses to near = far = 0.
+        let mut cam = Camera {
+            intrinsic: Projection::Orthographic(Orthographic::new(
+                [-1.0, 1.0, -1.0, 1.0],
+                -1.0,
+                1.0,
+                (100.0, 100.0),
+                true,
+            )),
+            extrinsic: CameraExtrinsic::default(),
+        };
+        cam.adjust_depth_extent((Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)));
+        let ndc = cam.matrix().transform_point(Vec3::new(0.5, 0.5, 0.0), true);
+        assert!(
+            ndc.x.is_finite() && ndc.y.is_finite() && ndc.z.is_finite(),
+            "flat scene projects to {ndc:?}"
+        );
+        assert!(
+            (-1.0..=1.0).contains(&ndc.z),
+            "flat scene inside the depth range: {}",
+            ndc.z
+        );
     }
 
     #[test]
