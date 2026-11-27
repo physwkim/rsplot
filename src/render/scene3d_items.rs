@@ -4489,6 +4489,68 @@ impl SceneItem for ComplexField3D {
 
 #[cfg(test)]
 mod tests {
+    /// Column sums and sample vertices of silx `Box`/`Cylinder`/`Hexagon`
+    /// meshes for two volumes rotated 30° about (1, 1, 0).
+    #[test]
+    fn cylindrical_volumes_match_silx_vertices_and_normals() {
+        fn check(
+            mesh: &Mesh3D,
+            n: usize,
+            psum: [f64; 3],
+            nsum: [f64; 3],
+            p5: [f32; 3],
+            n5: [f32; 3],
+        ) {
+            let p = mesh.position_data();
+            let nr = mesh.normal_data().expect("normals");
+            assert_eq!(p.len(), n);
+            let sum = |v: &[[f32; 3]]| {
+                (0..3)
+                    .map(|k| v.iter().map(|r| f64::from(r[k])).sum::<f64>())
+                    .collect::<Vec<_>>()
+            };
+            for k in 0..3 {
+                assert!((sum(p)[k] - psum[k]).abs() < 1e-3, "psum {k}");
+                assert!((sum(nr)[k] - nsum[k]).abs() < 1e-3, "nsum {k}");
+                assert!((p[5][k] - p5[k]).abs() < 1e-4, "p5 {k}");
+                assert!((nr[5][k] - n5[k]).abs() < 1e-4, "n5 {k}");
+            }
+        }
+        let pos = [[0.0, 0.0, 0.0], [2.0, 3.0, 4.0]];
+        let red = [Color32::RED];
+        let rot = (30.0, [1.0, 1.0, 0.0]);
+        let mut b = Box3D::new();
+        assert!(b.set_data([2.0, 1.0, 3.0], &red, &pos, rot));
+        check(
+            &b.mesh,
+            96,
+            [96.0, 144.0, 192.0],
+            [-2.828_427, 2.828_427, -6.928_204],
+            [1.429_849_1, -0.929_849_1, 0.768_708],
+            [2.799_038_2, 0.200_961_86, -1.060_660_2],
+        );
+        let mut c = Cylinder3D::new();
+        assert!(c.set_data(1.5, 2.0, &red, 7, &pos, rot));
+        check(
+            &c.mesh,
+            168,
+            [168.0, 252.0, 336.0],
+            [-8.707_203, 8.707_205, -21.328_207],
+            [1.753_072_5, -0.253_072_44, 0.335_695_33],
+            [1.399_519_1, 0.100_480_95, -0.530_330_1],
+        );
+        let mut h = Hexagon3D::new();
+        assert!(h.set_data(1.5, 2.0, &red, &pos, rot));
+        check(
+            &h.mesh,
+            144,
+            [144.0, 216.0, 288.0],
+            [-8.267_027, 8.267_027, -20.25],
+            [1.753_072_5, -0.253_072_44, 0.335_695_33],
+            [2.524_519, 1.573_557_1, -0.388_228_53],
+        );
+    }
+
     /// silx `Scatter2D.setLineWidth` asserts `width >= 1`, so a smaller (or
     /// NaN) width raises and the previous width stays.
     #[test]
