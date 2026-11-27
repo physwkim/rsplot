@@ -249,7 +249,7 @@ impl ScatterMaskWidget {
     }
 
     /// Set the multiple-mask mode (silx `setMultipleMasks`): `Single` hides
-    /// the level slider and Clear All, `Exclusive` shows them.
+    /// the level slider and Clear all, `Exclusive` shows them.
     pub fn set_multiple_masks(&mut self, mode: MultipleMasks) {
         self.multiple_masks = mode;
     }
@@ -701,7 +701,7 @@ impl ScatterMaskWidget {
                     self.commit();
                 }
                 if self.multiple_masks == MultipleMasks::Exclusive
-                    && ui.button("Clear All").clicked()
+                    && ui.button("Clear all").clicked()
                 {
                     self.clear_all();
                     self.commit();
@@ -1889,12 +1889,12 @@ mod tests {
         let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
         {
             let h = panel_harness(&m);
-            assert!(h.query_by_label("Clear All").is_some());
+            assert!(h.query_by_label("Clear all").is_some());
             assert!(h.query_all_by_label_contains("Mask level").next().is_some());
         }
         m.borrow_mut().set_multiple_masks(MultipleMasks::Single);
         let h = panel_harness(&m);
-        assert!(h.query_by_label("Clear All").is_none());
+        assert!(h.query_by_label("Clear all").is_none());
         assert!(h.query_all_by_label_contains("Mask level").next().is_none());
         assert!(
             h.query_by_label("Clear").is_some(),

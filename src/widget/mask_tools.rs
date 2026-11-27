@@ -271,7 +271,7 @@ pub enum MultipleMasks {
     /// Up to 255 non-overlapping levels (silx `'exclusive'`, the default).
     #[default]
     Exclusive,
-    /// One binary level; the level slider and Clear All are hidden (`'single'`).
+    /// One binary level; the level slider and Clear all are hidden (`'single'`).
     Single,
 }
 
@@ -1042,7 +1042,7 @@ impl MaskToolsWidget {
                 self.clear();
                 self.commit();
             }
-            if self.multiple_masks == MultipleMasks::Exclusive && ui.button("Clear All").clicked() {
+            if self.multiple_masks == MultipleMasks::Exclusive && ui.button("Clear all").clicked() {
                 self.clear_all();
                 self.commit();
             }
