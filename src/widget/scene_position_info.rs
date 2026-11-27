@@ -126,7 +126,7 @@ impl ScenePositionInfo {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.picking, "Selection")
                 .on_hover_text("Toggle selection information update with left button click");
-            ui.add_enabled_ui(self.picking, |ui| {
+            let fields = ui.add_enabled_ui(self.picking, |ui| {
                 ui.label(format!("X: {x}"));
                 ui.separator();
                 ui.label(format!("Y: {y}"));
@@ -137,6 +137,13 @@ impl ScenePositionInfo {
                 ui.separator();
                 ui.label(format!("Item: {item}"));
             });
+            // silx sets this tooltip on the whole widget, enabled or not.
+            ui.interact(
+                fields.response.rect,
+                ui.id().with("fields_tooltip"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text("Double-click on a data point to show its value");
         });
     }
 }
