@@ -14,7 +14,7 @@ use crate::core::colormap::Colormap;
 use crate::core::items::{Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol};
 use crate::core::marker::MarkerConstraint;
 use crate::core::shape::ShapeKind;
-use crate::core::transform::{Margins, Scale, YAxis};
+use crate::core::transform::{KeepDim, Margins, Scale, YAxis};
 use crate::render::gpu_image::{AggregationMode, InterpolationMode};
 use crate::render::save::SaveFormat;
 
@@ -219,6 +219,8 @@ pub struct MarkerSpec<'a> {
     pub line_width: f32,
     pub y_axis: YAxis,
     pub bg_color: Option<Color32>,
+    /// Label font (silx `addMarker` `font`); `None` is the plot font.
+    pub font: Option<crate::core::marker::MarkerFont>,
     /// Whether the user may drag the marker (silx `addMarker` `draggable`).
     pub is_draggable: bool,
     /// Drag-time position filter (silx `addMarker` `constraint`, the
@@ -227,7 +229,7 @@ pub struct MarkerSpec<'a> {
 }
 
 /// Result of backend item picking.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PickResult {
     /// A curve vertex was picked.
     CurvePoint {
@@ -238,6 +240,12 @@ pub enum PickResult {
     },
     /// An image pixel was picked: `(column, row)`.
     ImagePixel { col: u32, row: u32 },
+    /// Triangles were picked: the vertex indices of the triangles under the
+    /// cursor, furthest to closest (silx `GLPlotTriangles.pick`).
+    TrianglePoints {
+        handle: ItemHandle,
+        points: Vec<usize>,
+    },
     /// A non-indexed overlay item was picked.
     Item { handle: ItemHandle },
 }
@@ -253,7 +261,17 @@ pub trait Backend {
     fn add_marker(&mut self, marker: MarkerSpec<'_>) -> ItemHandle;
     fn remove(&mut self, item: ItemHandle) -> bool;
 
-    fn set_limits(&mut self, xmin: f64, xmax: f64, ymin: f64, ymax: f64, y2: Option<(f64, f64)>);
+    /// `keep` is the dimension a keep-aspect fit leaves alone (silx
+    /// `_setPlotBounds(keepDim)`); `None` picks it from the data range.
+    fn set_limits(
+        &mut self,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+        y2: Option<(f64, f64)>,
+        keep: Option<KeepDim>,
+    );
     fn x_limits(&self) -> (f64, f64);
     fn y_limits(&self, axis: YAxis) -> Option<(f64, f64)>;
     fn set_x_scale(&mut self, scale: Scale);
@@ -278,7 +296,7 @@ pub trait Backend {
 
     fn replot(&mut self);
     fn save_graph(&self, path: &Path, size: (u32, u32)) -> Result<(), Self::SaveError>;
-    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi`.
+    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi` (`None` = unspecified).
     ///
     /// Generalizes [`Self::save_graph`] (PNG-only) over silx's raster save
     /// formats (PNG/PPM/SVG/TIFF) plus the raster-embedding EPS/PDF, faithful to
@@ -288,7 +306,7 @@ pub trait Backend {
         path: &Path,
         size: (u32, u32),
         format: SaveFormat,
-        dpi: u32,
+        dpi: Option<u32>,
     ) -> Result<(), Self::SaveError>;
 }
 

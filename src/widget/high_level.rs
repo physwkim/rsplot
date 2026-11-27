@@ -21,7 +21,7 @@ use crate::core::backend::{
 use crate::core::calibration::Calibration;
 use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol, points_to_px};
-use crate::core::marker::{Marker, MarkerConstraint, MarkerKind};
+use crate::core::marker::{Marker, MarkerConstraint, MarkerFont, MarkerKind};
 use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId};
 use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode, RoiLineStyle};
 use crate::core::scatter_viz::GridImage;
@@ -29,7 +29,9 @@ use crate::core::shape::{Shape, ShapeKind};
 use crate::core::sift_align::{
     AffineTransformation, MatchedKeypoint, SiftAlignment, sift_auto_align,
 };
-use crate::core::transform::{AxisSide, Margins, Scale, Transform, YAxis, clamp_axis_limits};
+use crate::core::transform::{
+    AxisSide, KeepDim, Margins, Scale, Transform, YAxis, clamp_axis_limits,
+};
 use crate::core::triangles::Triangles;
 use crate::render::backend_wgpu::WgpuBackend;
 use crate::render::gpu_curve::CurveData;
@@ -51,7 +53,7 @@ use crate::widget::profile_manager::{
     ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows, ScatterItem,
     StackItem,
 };
-use crate::widget::tool_buttons::AxisScaleToolButton;
+use crate::widget::tool_buttons::{AxisScaleToolButton, ProfileOptionToolButton};
 
 /// Live profile extraction mode (silx profile toolbar).
 ///
@@ -95,9 +97,9 @@ pub struct MedianFilterParams {
 
 impl Default for MedianFilterParams {
     fn default() -> Self {
-        // silx MedianFilterDialog defaults to a 3x3 kernel, conditional off.
+        // silx MedianFilterDialog: spinbox value 1, conditional off.
         Self {
-            kernel_width: 3,
+            kernel_width: 1,
             conditional: false,
         }
     }
@@ -372,6 +374,29 @@ impl PlotItemKind {
         matches!(self, Self::Curve | Self::Histogram | Self::Scatter)
     }
 
+    /// `true` for silx's `item` kind (shapes, bounding rect, axis extents) plus
+    /// triangle overlays: what `clear_items` removes.
+    pub fn is_overlay_item(self) -> bool {
+        matches!(
+            self,
+            Self::Shape
+                | Self::Triangles
+                | Self::XAxisExtent
+                | Self::YAxisExtent
+                | Self::BoundingRect
+        )
+    }
+
+    /// `true` when silx's `_getItem(kind, legend)` treats the two as one
+    /// kind: Shape, BoundingRect and the axis extents all share `"item"`.
+    fn shares_legend_namespace(self, other: Self) -> bool {
+        let group = |k: Self| match k {
+            Self::Shape | Self::XAxisExtent | Self::YAxisExtent | Self::BoundingRect => Self::Shape,
+            k => k,
+        };
+        group(self) == group(other)
+    }
+
     /// `true` for item families that live on the image layer (Image, Mask).
     pub fn is_image_like(self) -> bool {
         matches!(self, Self::Image | Self::Mask)
@@ -411,6 +436,7 @@ pub enum ItemChangedType {
     VisualizationMode,
     ComplexMode,
     BackgroundColor,
+    Font,
     Name,
     Selectable,
 }
@@ -445,9 +471,12 @@ pub enum PlotEvent {
         kind: PlotItemKind,
     },
     /// The selected item changed (via legend click or [`PlotWidget::set_active_item`]).
+    /// `updated` is `false` when `current` was already active (silx
+    /// `activeCurveChanged`'s `updated`).
     ActiveItemChanged {
         previous: Option<ItemHandle>,
         current: Option<ItemHandle>,
+        updated: bool,
     },
     /// The current item changed (silx `sigCurrentItemChanged`).
     CurrentItemChanged {
@@ -601,7 +630,7 @@ pub enum PlotEvent {
         handle: ItemHandle,
         button: MouseButton,
     },
-    /// The cursor hovered over an item with no button held (silx `hover` signal,
+    /// The cursor hovered over a marker with no button held (silx `hover` signal,
     /// `prepareHoverSignal`). Mirrors silx's payload: `kind` is the item type,
     /// `label` its name, `x`/`y` the data-space cursor position, `xpixel`/`ypixel`
     /// the pixel cursor position, and `draggable` whether the item can be dragged
@@ -747,12 +776,6 @@ pub type PlotWindow = PlotWidget;
 /// data-area handle here, so it uses a fixed default).
 const DEFAULT_SAVE_SIZE: (u32, u32) = (1024, 768);
 
-/// Default figure resolution (dots per inch) recorded in formats that carry it
-/// (TIFF resolution tags). Mirrors silx's matplotlib-backend default of 90 dpi;
-/// 96 is the common screen value used here as a sensible default for the raster
-/// snapshot. PNG/PPM/SVG ignore it (px-sized containers).
-const DEFAULT_SAVE_DPI: u32 = 96;
-
 /// Order two axis bounds so the result is `(min, max)`, mirroring silx
 /// `LimitsToolBar._xFloatEditChanged`'s swap when the user types `max < min`.
 /// Pure so the [`PlotWidget::show_limits_toolbar`] swap is unit-testable without
@@ -806,7 +829,7 @@ impl Default for ToolChecks {
             profile_chosen: ProfileMode::Horizontal,
             profile_clearable: false,
             profile_width: 1,
-            profile_method: ProfileMethod::Mean,
+            profile_method: ProfileOptionToolButton::new(),
         }
     }
 }
@@ -825,7 +848,7 @@ struct ToolChecks {
     /// Whether there is a profile to clear.
     profile_clearable: bool,
     profile_width: u32,
-    profile_method: ProfileMethod,
+    profile_method: ProfileOptionToolButton,
 }
 
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
@@ -917,6 +940,45 @@ impl ToolbarIcon {
             _ => return None,
         };
         Some(button.icon_name(scale))
+    }
+
+    /// Tooltip of the silx action this button stands for (`actions/control.py`,
+    /// `mode.py`, `io.py`, `histogram.py`, `medfilt.py`); the text of the
+    /// rsplot-only buttons where silx has none.
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Home => "Auto-scale the graph",
+            Self::Select => "Select items and edit handles",
+            Self::Pan => "Pan the view",
+            Self::Zoom => "Zoom-in on mouse selection",
+            Self::Cursor => "Enable crosshair cursor when checked",
+            Self::Grid => "Toggle grid (on/off)",
+            Self::MinorGrid => "Toggle minor grid",
+            Self::LogX => "Logarithmic x-axis when checked",
+            Self::LogY => "Logarithmic y-axis when checked",
+            Self::ScaleX | Self::ScaleY => "",
+            Self::ShowAxis => "Show plot axis when checked, otherwise hide them",
+            Self::Colorbar => "Show/Hide the colorbar",
+            Self::Colormap => "Change colormap",
+            Self::Mask => "Display/hide mask tools",
+            Self::Roi => "Regions Of Interest",
+            Self::Fit => "Open a fit dialog",
+            Self::CurveStyle => "Change curve line and markers style",
+            Self::ZoomIn => "Zoom in the plot",
+            Self::ZoomOut => "Zoom out the plot",
+            Self::ZoomBack => "Zoom back the plot",
+            Self::Save => "Save curve/image/plot snapshot dialog",
+            Self::Copy => "Copy a snapshot of the plot into the clipboard",
+            Self::Print => "Open print dialog",
+            Self::AutoscaleX => {
+                "Enable x-axis auto-scale when checked.\nIf unchecked, x-axis does not change when reseting zoom."
+            }
+            Self::AutoscaleY => {
+                "Enable y-axis auto-scale when checked.\nIf unchecked, y-axis does not change when reseting zoom."
+            }
+            Self::MedianFilter => "Apply a median filter on the image",
+            Self::PixelHistogram => "Compute image intensity distribution",
+        }
     }
 
     /// The silx icon the matching silx action uses. `None` for the variant
@@ -1090,6 +1152,37 @@ fn profile_mode_icon(mode: ProfileMode) -> &'static str {
         ProfileMode::DirectedLine => "shape-diagonal-directed",
         ProfileMode::Rectangle => "shape-rectangle",
     }
+}
+
+/// The action text and tooltip silx `ProfileManager.createProfileAction` gives
+/// the image profile action of `mode`: `"Define <article> <NAME>"` and
+/// `"Enables <NAME> selection mode"`, NAME being the profile ROI's name and the
+/// article `an` before a vowel or an `h` + vowel (so silx says "an horizontal").
+/// `None` for modes the image profile menu does not offer.
+fn profile_mode_texts(mode: ProfileMode) -> Option<(&'static str, &'static str)> {
+    Some(match mode {
+        ProfileMode::Horizontal => (
+            "Define an horizontal line profile",
+            "Enables horizontal line profile selection mode",
+        ),
+        ProfileMode::Vertical => (
+            "Define a vertical line profile",
+            "Enables vertical line profile selection mode",
+        ),
+        ProfileMode::Line => (
+            "Define a line profile",
+            "Enables line profile selection mode",
+        ),
+        ProfileMode::DirectedLine => (
+            "Define a directed line profile",
+            "Enables directed line profile selection mode",
+        ),
+        ProfileMode::Cross => (
+            "Define a cross profile",
+            "Enables cross profile selection mode",
+        ),
+        ProfileMode::None | ProfileMode::Rectangle => return None,
+    })
 }
 
 /// The wrapped row every plot toolbar lives in; Qt Fusion's `QToolBar` puts
@@ -1697,9 +1790,10 @@ pub fn free_line_profile(
     }
     let (w, h) = (width as usize, height as usize);
     // silx coords = arange(len) + startCoord in the profiled axis' data coords
-    // (`core.py:540-550`): the start column for a row-aligned line, the start row
-    // for a column-aligned line.
-    let (profile, start_coord) = if s.0 == e.0 {
+    // (`core.py:535-551`): the start row when the columns match (tested first,
+    // so a one-pixel line is positioned by its row), else the start column.
+    let start_coord = if s.1 == e.1 { s.0 } else { s.1 };
+    let profile = if s.0 == e.0 {
         // Row aligned: the band spans `roi_width` rows around the shared row and
         // the profile runs along the columns.
         let row_range = (
@@ -1707,10 +1801,7 @@ pub fn free_line_profile(
             (s.0 as f64 + 0.5 + 0.5 * roi_width).trunc() as i64,
         );
         let col_range = (s.1, e.1 + 1);
-        (
-            aligned_partial_profile(w, h, data, row_range, col_range, 0, method),
-            s.1,
-        )
+        aligned_partial_profile(w, h, data, row_range, col_range, 0, method)
     } else {
         // Column aligned.
         let row_range = (s.0, e.0 + 1);
@@ -1718,10 +1809,7 @@ pub fn free_line_profile(
             (s.1 as f64 + 0.5 - 0.5 * roi_width).trunc() as i64,
             (s.1 as f64 + 0.5 + 0.5 * roi_width).trunc() as i64,
         );
-        (
-            aligned_partial_profile(w, h, data, row_range, col_range, 1, method),
-            s.0,
-        )
+        aligned_partial_profile(w, h, data, row_range, col_range, 1, method)
     };
     let x = (0..profile.len())
         .map(|i| (start_coord + i as i64) as f64)
@@ -1958,6 +2046,169 @@ fn raw_data_range_from_bounds(bounds: &DataBounds) -> DataRange {
         y: bounds.y_left.map(|b| (b.min, b.max)),
         y2: bounds.y_right.map(|b| (b.min, b.max)),
     }
+}
+
+/// Limits of the axes a reset keeps (silx `AxisInfo.auto == False`); an
+/// auto axis is `None`.
+#[derive(Clone, Copy, Debug, Default)]
+struct FixedAxes {
+    x: Option<(f64, f64)>,
+    y_left: Option<(f64, f64)>,
+    y_right: Option<(f64, f64)>,
+}
+
+impl FixedAxes {
+    fn any(&self) -> bool {
+        self.x.is_some() || self.y_left.is_some() || self.y_right.is_some()
+    }
+
+    fn y(&self, axis: YAxis) -> Option<(f64, f64)> {
+        match axis {
+            YAxis::Left => self.y_left,
+            YAxis::Right => self.y_right,
+            YAxis::Extra(_) => None,
+        }
+    }
+}
+
+fn within(v: f64, limits: Option<(f64, f64)>) -> bool {
+    limits.is_none_or(|(lo, hi)| v >= lo && v <= hi)
+}
+
+/// silx `Item._getResetBounds` tail: a fixed axis reports its own limits.
+fn reset_bounds(
+    x: Option<Bounds1D>,
+    y: Option<Bounds1D>,
+    axis: YAxis,
+    fixed: &FixedAxes,
+) -> Option<DataBounds> {
+    let pick = |limits: Option<(f64, f64)>, auto: Option<Bounds1D>| match limits {
+        Some((lo, hi)) => Bounds1D::new(lo, hi),
+        None => auto,
+    };
+    let (x, y) = (pick(fixed.x, x)?, pick(fixed.y(axis), y)?);
+    let mut bounds = DataBounds::default();
+    bounds.include(x, y, axis);
+    Some(bounds)
+}
+
+/// [`error_adjusted_bounds`] over the masked points, keeping only values
+/// `> 0` on a log axis (silx `__minMaxDataWithError(positiveOnly)`).
+fn masked_error_bounds(
+    values: &[f64],
+    error: Option<&ErrorBars>,
+    mask: &[bool],
+    positive_only: bool,
+) -> Option<Bounds1D> {
+    let mut min_ = f64::INFINITY;
+    let mut max_ = f64::NEG_INFINITY;
+    for (i, &v) in values.iter().enumerate().filter(|&(i, _)| mask[i]) {
+        let (lower, upper) = error.map_or((0.0, 0.0), |e| e.magnitudes(i));
+        let low = if lower.is_nan() { v } else { v - lower };
+        if low.is_finite() && (!positive_only || low > 0.0) {
+            min_ = min_.min(low);
+        }
+        let high = if upper.is_nan() { v } else { v + upper };
+        if high.is_finite() && (!positive_only || high > 0.0) {
+            max_ = max_.max(high);
+        }
+    }
+    Bounds1D::new(min_, max_)
+}
+
+/// silx `PointsBase._computeResetBounds`: the points inside the fixed limits
+/// set the range of the auto axes.
+fn points_reset_bounds(
+    x: &[f64],
+    y: &[f64],
+    x_error: Option<&ErrorBars>,
+    y_error: Option<&ErrorBars>,
+    axis: YAxis,
+    fixed: &FixedAxes,
+    (x_log, y_log): (bool, bool),
+) -> Option<DataBounds> {
+    let mask: Vec<bool> = x
+        .iter()
+        .zip(y)
+        .map(|(&xv, &yv)| {
+            xv.is_finite() && yv.is_finite() && within(xv, fixed.x) && within(yv, fixed.y(axis))
+        })
+        .collect();
+    if !mask.contains(&true) {
+        return None;
+    }
+    reset_bounds(
+        masked_error_bounds(x, x_error, &mask, x_log),
+        masked_error_bounds(y, y_error, &mask, y_log),
+        axis,
+        fixed,
+    )
+}
+
+/// silx `Histogram._computeResetBounds`: a bin counts only when both its
+/// edges and its value are inside the fixed limits.
+fn histogram_reset_bounds(
+    edges: &[f64],
+    counts: &[f64],
+    axis: YAxis,
+    fixed: &FixedAxes,
+) -> Option<DataBounds> {
+    let values_ok: Vec<bool> = counts
+        .iter()
+        .map(|&v| v.is_finite() && within(v, fixed.y(axis)))
+        .collect();
+    let edges_ok: Vec<bool> = edges
+        .iter()
+        .map(|&e| e.is_finite() && within(e, fixed.x))
+        .collect();
+    let edge_mask: Vec<bool> = (0..edges.len())
+        .map(|i| {
+            let left = i.checked_sub(1).is_none_or(|j| values_ok[j]);
+            let right = values_ok.get(i).is_none_or(|&ok| ok);
+            edges_ok[i] && left && right
+        })
+        .collect();
+    let value_mask: Vec<bool> = (0..counts.len())
+        .map(|i| values_ok[i] && edges_ok[i] && edges_ok[i + 1])
+        .collect();
+    let edge_bounds = finite_bounds(
+        &edges
+            .iter()
+            .zip(&edge_mask)
+            .filter_map(|(&e, &ok)| ok.then_some(e))
+            .collect::<Vec<_>>(),
+    );
+    let value_bounds = finite_bounds(
+        &counts
+            .iter()
+            .zip(&value_mask)
+            .filter_map(|(&v, &ok)| ok.then_some(v))
+            .collect::<Vec<_>>(),
+    );
+    reset_bounds(edge_bounds?.into(), value_bounds?.into(), axis, fixed)
+}
+
+/// Any other item: dropped when a fixed axis excludes its bounds, otherwise
+/// its bounds with the fixed axes replaced by their limits (silx
+/// `bounds_outside_fixed_limits`).
+fn clip_bounds_to_fixed(bounds: &DataBounds, fixed: &FixedAxes) -> Option<DataBounds> {
+    let outside = |b: Bounds1D, limits: Option<(f64, f64)>| {
+        limits.is_some_and(|(lo, hi)| b.min > hi || b.max < lo)
+    };
+    let slots = [(bounds.y_left, YAxis::Left), (bounds.y_right, YAxis::Right)];
+    let x = bounds.x?;
+    if outside(x, fixed.x) {
+        return None;
+    }
+    let mut out = DataBounds::default();
+    for (slot, axis) in slots {
+        let Some(y) = slot else { continue };
+        if outside(y, fixed.y(axis)) {
+            return None;
+        }
+        out.include_bounds(&reset_bounds(Some(x), Some(y), axis, fixed)?);
+    }
+    Some(out)
 }
 
 /// Keep only the points a silx log-filtered curve keeps (`_logFilterData`,
@@ -2217,6 +2468,16 @@ fn clamp_alpha(mut alpha: Vec<f64>) -> Vec<f64> {
         *a = a.clamp(0.0, 1.0);
     }
     alpha
+}
+
+/// Colour of a curve's legend icon (silx `LegendIcon`): the curve colour with
+/// its alpha applied; a curve coloured per point is drawn transparent.
+fn curve_legend_icon_color(data: &CurveData) -> Color32 {
+    if data.colors.is_some() {
+        Color32::TRANSPARENT
+    } else {
+        data.color
+    }
 }
 
 /// Build a [`CurveData`] from a [`CurveSpec`], mirroring the backend's
@@ -2736,6 +2997,7 @@ fn marker_spec_from_data(marker: &Marker) -> MarkerSpec<'_> {
         line_width: marker.line_width,
         y_axis: marker.y_axis,
         bg_color: marker.bgcolor,
+        font: marker.font,
         is_draggable: marker.is_draggable,
         constraint: marker.constraint,
     }
@@ -3597,6 +3859,9 @@ pub struct PlotWidget {
     /// state).
     roi_manager: crate::widget::roi_manager::RoiManagerWidget,
     interaction_mode: PlotInteractionMode,
+    /// The data-area background set explicitly (silx `_dataBackgroundColor`);
+    /// `None` makes it follow the background colour.
+    data_background_override: Option<Color32>,
     /// The last `Zoom`/`Pan` mode set (silx `_previousDefaultMode`).
     previous_default_mode: PlotInteractionMode,
     /// Limits of the on-plot ROI creation session (silx `setMaxRois` /
@@ -3689,6 +3954,49 @@ pub struct PlotWidget {
     tool_checked: ToolChecks,
 }
 
+/// An error as the values silx `getYErrorData` returns and whether they are
+/// the row-major `(2, N)` asymmetric pair. A scalar is broadcast to `(N,)`
+/// (silx writes the scalar, which its own NXdata parser rejects).
+fn nx_error_values(e: &crate::core::items::ErrorBars, n: usize) -> (Vec<f64>, bool) {
+    use crate::core::items::ErrorBars;
+    match e {
+        ErrorBars::Symmetric(v) => (vec![*v; n], false),
+        ErrorBars::PerPoint(v) => (v.clone(), false),
+        ErrorBars::Asymmetric { lower, upper } => {
+            (lower.iter().chain(upper).copied().collect(), true)
+        }
+    }
+}
+
+/// A scatter error as it is written: a broadcast scalar is `float32` (silx
+/// `_saveScatter`), anything else keeps its values.
+enum ScatterErrors {
+    Broadcast(Vec<f32>),
+    Values((Vec<f64>, bool)),
+}
+
+impl ScatterErrors {
+    fn as_nx(&self) -> crate::widget::actions::io::NxErrors<'_> {
+        use crate::widget::actions::io::NxErrors;
+        match self {
+            ScatterErrors::Broadcast(v) => NxErrors::Symmetric32(v),
+            ScatterErrors::Values((v, true)) => NxErrors::Asymmetric(v),
+            ScatterErrors::Values((v, false)) => NxErrors::Symmetric(v),
+        }
+    }
+}
+
+fn as_nx_errors(e: &Option<(Vec<f64>, bool)>) -> Option<crate::widget::actions::io::NxErrors<'_>> {
+    use crate::widget::actions::io::NxErrors;
+    e.as_ref().map(|(v, asym)| {
+        if *asym {
+            NxErrors::Asymmetric(v)
+        } else {
+            NxErrors::Symmetric(v)
+        }
+    })
+}
+
 fn is_nexus_hdf5_ext(ext: &str) -> bool {
     crate::widget::actions::io::NEXUS_HDF5_EXT
         .iter()
@@ -3714,6 +4022,7 @@ impl PlotWidget {
             default_colormap: Colormap::new(ColormapName::Gray, 0.0, 1.0),
             auto_reset_zoom: true,
             interaction_mode: PlotInteractionMode::Zoom,
+            data_background_override: None,
             previous_default_mode: PlotInteractionMode::Zoom,
             roi_limits: Default::default(),
             active: ActiveItems::default(),
@@ -3747,6 +4056,50 @@ impl PlotWidget {
             axes_menu_enabled: false,
             file_filters: Default::default(),
             tool_checked: ToolChecks::default(),
+        }
+    }
+
+    /// silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-` (window
+    /// context); Save `Ctrl+S`, Print `Ctrl+P`, Copy `Ctrl+C` are
+    /// `WidgetShortcut` actions, so they fire only while the plot has focus.
+    fn handle_action_shortcuts(&mut self, ui: &mut egui::Ui, plot_focused: bool) {
+        use egui::{Key, Modifiers};
+        if ui.ctx().egui_wants_keyboard_input() && !plot_focused {
+            return;
+        }
+        let (zoom_in, zoom_out, save, print, copy) = ui.input_mut(|i| {
+            let m = Modifiers::COMMAND;
+            let zoom_in = i.consume_key(m, Key::Plus) || i.consume_key(m, Key::Equals);
+            let zoom_out = i.consume_key(m, Key::Minus);
+            if !plot_focused {
+                return (zoom_in, zoom_out, false, false, false);
+            }
+            let copy_event = i.events.iter().position(|e| matches!(e, egui::Event::Copy));
+            if let Some(at) = copy_event {
+                i.events.remove(at);
+            }
+            (
+                zoom_in,
+                zoom_out,
+                i.consume_key(m, Key::S),
+                i.consume_key(m, Key::P),
+                copy_event.is_some() || i.consume_key(m, Key::C),
+            )
+        });
+        if zoom_in {
+            crate::widget::actions::control::zoom_in(self);
+        }
+        if zoom_out {
+            crate::widget::actions::control::zoom_out(self);
+        }
+        if save {
+            let _ = self.save_dialog(DEFAULT_SAVE_SIZE);
+        }
+        if print {
+            self.print_dialog.open_with_system_printers();
+        }
+        if copy {
+            let _ = self.copy_to_clipboard(DEFAULT_SAVE_SIZE);
         }
     }
 
@@ -3818,6 +4171,7 @@ impl PlotWidget {
         };
         self.backend
             .set_plot_bounds_in_pixels(response.transform.area);
+        self.handle_action_shortcuts(ui, response.response.has_focus());
         if let Some(step) = response.item_drag {
             self.translate_image(
                 step.handle,
@@ -3902,16 +4256,17 @@ impl PlotWidget {
         // Draw-state events (silx drawingProgress / drawingFinished) from an
         // on-plot RoiCreate draw. DrawingFinished fires on the same frame as the
         // RoiCreated above (the ROI is built on top of the finished draw).
-        match response.draw_event.clone() {
-            Some(DrawEvent::InProgress { mode, points, .. }) => {
-                self.events
-                    .push(PlotEvent::DrawingProgress { mode, points });
+        for event in response.draw_events.iter().cloned() {
+            match event {
+                DrawEvent::InProgress { mode, points, .. } => {
+                    self.events
+                        .push(PlotEvent::DrawingProgress { mode, points });
+                }
+                DrawEvent::Finished { mode, params } => {
+                    self.events
+                        .push(PlotEvent::DrawingFinished { mode, params });
+                }
             }
-            Some(DrawEvent::Finished { mode, params }) => {
-                self.events
-                    .push(PlotEvent::DrawingFinished { mode, params });
-            }
-            None => {}
         }
         // Marker drag lifecycle (silx beginDrag/drag/endDrag):
         // MarkerDragStarted → MarkerMoved×N → MarkerDragFinished. The start fires
@@ -3974,6 +4329,16 @@ impl PlotWidget {
         plot.active_x_label = x;
         plot.active_y_label = y;
         plot.active_y2_label = y2;
+    }
+
+    /// Data bounds of the visible items (silx `getDataRange`).
+    pub fn data_range(&self) -> crate::core::plot::DataRange {
+        self.backend.plot().data_range()
+    }
+
+    /// Show or hide the axes (silx `setAxesDisplayed`).
+    pub fn set_axes_displayed(&mut self, displayed: bool) {
+        self.backend.plot_mut().set_axes_displayed(displayed);
     }
 
     /// Access the underlying plot model.
@@ -4510,14 +4875,18 @@ impl PlotWidget {
         self.update_image_spec(handle, spec)
     }
 
-    /// Pick the front-most item under `pos`, returning its handle and the
-    /// [`PickResult`] describing what was hit (silx `_pickTopMost`). Single
-    /// owner for both legend/active-item selection and the item-click/hover
-    /// signals.
-    fn pick_topmost(&self, pos: egui::Pos2) -> Option<(ItemHandle, PickResult)> {
-        self.pick_items_where(pos.x, pos.y, |_| true)
-            .into_iter()
-            .next()
+    /// The most interactive marker at `pos` (silx `_getMarkerAt`): the
+    /// top-most draggable one, else selectable, else any.
+    fn marker_at(&self, pos: egui::Pos2) -> Option<ItemHandle> {
+        let pick = |keep: &dyn Fn(&Marker) -> bool| {
+            self.pick_items_where(pos.x, pos.y, |h| self.backend.marker(h).is_some_and(keep))
+                .into_iter()
+                .next()
+                .map(|(handle, _)| handle)
+        };
+        pick(&|m| m.is_draggable)
+            .or_else(|| pick(&|m| m.is_selectable))
+            .or_else(|| pick(&|_| true))
     }
 
     /// Item hits at the pixels the pointer interacts at this frame (hover, press
@@ -4615,24 +4984,28 @@ impl PlotWidget {
                 row,
                 button,
             },
-            PickResult::Item { .. } => PlotEvent::ItemClicked { handle, button },
+            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => {
+                PlotEvent::ItemClicked { handle, button }
+            }
         }
     }
 
     /// Translate this frame's low-level [`PlotPointerEvent`] into item-identified
     /// [`PlotEvent`]s (silx `curveClicked`/`imageClicked`/`markerClicked` and the
-    /// hover signal). A primary/secondary/middle click on an item queues the
-    /// matching click event; a bare hover (no button held) over an item queues
-    /// [`PlotEvent::ItemHovered`]. The pointer pixel is already gated to the data
-    /// area by `detect_pointer_event`, so the only filter here is whether the
-    /// pixel actually picks an item.
+    /// hover signal). A primary-button click on an item queues the
+    /// matching click event; a bare hover (no button held) over a marker queues
+    /// [`PlotEvent::ItemHovered`] (silx announces markers only). The pointer
+    /// pixel is already gated to the data area by `detect_pointer_event`.
     fn emit_item_pointer_events(&mut self, response: &PlotResponse) {
         use crate::widget::interaction::PlotPointerEvent;
         let Some(event) = response.pointer_event.as_ref() else {
             return;
         };
         match *event {
-            PlotPointerEvent::Clicked { button, pixel, .. } => {
+            // silx `ItemsInteraction._handleClick` runs for `LEFT_BTN` only.
+            PlotPointerEvent::Clicked { button, pixel, .. }
+                if button == crate::widget::interaction::MouseButton::Left =>
+            {
                 let pos = egui::pos2(pixel.0, pixel.1);
                 // silx `_pickTopMost(x, y, lambda i: i.isSelectable())`.
                 if let Some((handle, pick)) = self
@@ -4650,7 +5023,7 @@ impl PlotWidget {
                 pixel,
             } => {
                 let pos = egui::pos2(pixel.0, pixel.1);
-                if let Some((handle, _)) = self.pick_topmost(pos)
+                if let Some(handle) = self.marker_at(pos)
                     && let Some(kind) = self.item_kind(handle)
                 {
                     // Assemble the silx prepareHoverSignal payload: label from the
@@ -4684,21 +5057,39 @@ impl PlotWidget {
     /// `_utils/panzoom.py:49-75`).
     fn set_limits_internal(
         &mut self,
-        xmin: f64,
-        xmax: f64,
-        ymin: f64,
-        ymax: f64,
+        (xmin, xmax, ymin, ymax): (f64, f64, f64, f64),
         y2: Option<(f64, f64)>,
+        keep: Option<KeepDim>,
+        margins: Option<DataMargins>,
     ) {
         let x_log = self.backend.plot().x_scale == Scale::Log10;
         let y_log = self.backend.plot().y_scale == Scale::Log10;
         let (xmin, xmax) = clamp_axis_limits(xmin, xmax, x_log);
         let (ymin, ymax) = clamp_axis_limits(ymin, ymax, y_log);
+        let y2 = y2.map(|(lo, hi)| clamp_axis_limits(lo, hi, y_log));
+        // silx `setLimits` adds the margins after `_checkLimits`
+        // (`addMarginsToLimits`); y2 reuses the Y ratios and left-Y scale.
+        let (xmin, xmax, ymin, ymax, y2) = match margins {
+            None => (xmin, xmax, ymin, ymax, y2),
+            Some(m) => {
+                let (x_scale, y_scale) = {
+                    let p = self.backend.plot();
+                    (p.x_scale, p.y_scale)
+                };
+                let (xmin, xmax) = DataMargins::expand_axis(xmin, xmax, m.x_min, m.x_max, x_scale);
+                let (ymin, ymax) = DataMargins::expand_axis(ymin, ymax, m.y_min, m.y_max, y_scale);
+                let y2 =
+                    y2.map(|(lo, hi)| DataMargins::expand_axis(lo, hi, m.y_min, m.y_max, y_scale));
+                (xmin, xmax, ymin, ymax, y2)
+            }
+        };
+        // silx `setLimits` ends with `_viewConstrains.normalize` (x and y only).
+        let (xmin, xmax) = self.backend.plot().x_constraints.apply(xmin, xmax);
+        let (ymin, ymax) = self.backend.plot().y_constraints.apply(ymin, ymax);
         // silx scales the right axis with the left Y log state (`setLimits`
         // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
-        let y2 = y2.map(|(lo, hi)| clamp_axis_limits(lo, hi, y_log));
         let before = self.limits_snapshot();
-        self.backend.set_limits(xmin, xmax, ymin, ymax, y2);
+        self.backend.set_limits(xmin, xmax, ymin, ymax, y2, keep);
         self.push_limits_changed_if(before);
     }
 
@@ -4739,6 +5130,9 @@ impl PlotWidget {
         }
     }
 
+    /// Registers the item and refreshes the data bounds. It does not refit the
+    /// view: the caller attaches the item's retained data first (the reset reads
+    /// it) and then calls [`Self::apply_auto_limits`].
     fn record_item(
         &mut self,
         handle: ItemHandle,
@@ -4771,7 +5165,6 @@ impl PlotWidget {
         self.events.push(PlotEvent::ItemAdded { handle, kind });
         self.auto_activate(handle, kind);
         self.recompute_data_bounds();
-        self.apply_auto_limits();
     }
 
     fn update_item_record(
@@ -4820,7 +5213,6 @@ impl PlotWidget {
             self.events.push(PlotEvent::ItemAdded { handle, kind });
         }
         self.recompute_data_bounds();
-        self.apply_auto_limits();
     }
 
     fn recompute_data_bounds(&mut self) {
@@ -4828,12 +5220,12 @@ impl PlotWidget {
         let y_log = self.is_y_logarithmic();
         let x_log = self.is_x_logarithmic();
         for record in &self.item_records {
-            // Invisible bounds items count only while visible (silx: a hidden
-            // item's bounds are ignored by the autoscale).
+            // A hidden item's bounds are ignored (silx `_computeDataRange`).
+            if !self.backend.is_item_visible(record.handle) {
+                continue;
+            }
             if let Some(invisible) = &record.invisible {
-                if self.backend.is_item_visible(record.handle) {
-                    bounds.include_bounds(&invisible.data_bounds(x_log, y_log));
-                }
+                bounds.include_bounds(&invisible.data_bounds(x_log, y_log));
                 continue;
             }
             // silx Histogram._getBounds (items/histogram.py:239-246): a linear
@@ -4859,26 +5251,45 @@ impl PlotWidget {
 
     /// silx removes an item between `sigItemAboutToBeRemoved` and
     /// `sigItemRemoved`; the queue keeps that pair together, in that order.
-    fn push_item_removed(&mut self, handle: ItemHandle, kind: PlotItemKind) {
+    /// Remove one item the way silx `removeItem` does: about-to-be-removed,
+    /// then the active slot it holds is emptied, then the item goes and
+    /// `ItemRemoved` follows. `false` when `handle` is not in the plot.
+    fn drop_item(&mut self, handle: ItemHandle) -> bool {
+        let Some(kind) = self.item_kind(handle) else {
+            return false;
+        };
         self.events
             .push(PlotEvent::ItemAboutToBeRemoved { handle, kind });
+        if let Some(active) = kind.active_kind()
+            && self.active.slot(active) == Some(handle)
+        {
+            self.set_active_slot(active, None);
+        }
+        self.backend.remove(handle);
+        self.item_records.retain(|record| record.handle != handle);
+        // Drop a median-filter original captured for the removed item
+        // (handles are never reused; this only frees the buffer early).
+        if self
+            .median_filter_original
+            .as_ref()
+            .is_some_and(|(h, _)| *h == handle)
+        {
+            self.median_filter_original = None;
+        }
         self.events.push(PlotEvent::ItemRemoved { handle, kind });
+        true
     }
 
     fn remove_records_by_kinds(&mut self, predicate: impl Fn(PlotItemKind) -> bool) {
-        let removed: Vec<(ItemHandle, PlotItemKind)> = self
+        let removed: Vec<ItemHandle> = self
             .item_records
             .iter()
-            .filter_map(|record| predicate(record.kind).then_some((record.handle, record.kind)))
+            .filter_map(|record| predicate(record.kind).then_some(record.handle))
             .collect();
-        for (handle, _) in &removed {
-            self.backend.remove(*handle);
+        for handle in removed {
+            self.drop_item(handle);
         }
-        self.item_records.retain(|record| !predicate(record.kind));
-        for (handle, kind) in removed {
-            self.push_item_removed(handle, kind);
-        }
-        self.clear_active_if_missing();
+        self.clear_current_if_missing();
         self.reset_curve_cycle_if_no_curves();
         self.recompute_data_bounds();
         self.apply_auto_limits();
@@ -4992,18 +5403,8 @@ impl PlotWidget {
             .update_curve(handle, curve_spec_from_data(&effective));
     }
 
-    /// Empty the slot of every active item that is no longer in the plot
-    /// (silx `removeItem`, PlotWidget.py:1052).
-    fn clear_active_if_missing(&mut self) {
-        for kind in [ActiveKind::Curve, ActiveKind::Image, ActiveKind::Scatter] {
-            if self
-                .active
-                .slot(kind)
-                .is_some_and(|handle| !self.has_item(handle))
-            {
-                self.set_active_slot(kind, None);
-            }
-        }
+    /// Drop a current item that is no longer in the plot.
+    fn clear_current_if_missing(&mut self) {
         if self.current.is_some_and(|handle| !self.has_item(handle)) {
             let before = self.selected_items();
             self.set_current(None, before);
@@ -5058,9 +5459,21 @@ impl PlotWidget {
         }
         let previous = self.active.slot(kind);
         if previous == item {
+            // silx `_setActiveItem` still notifies, with `updated=False`,
+            // unless the slot was and stays empty.
+            if item.is_some() {
+                self.events.push(PlotEvent::ActiveItemChanged {
+                    previous,
+                    current: item,
+                    updated: false,
+                });
+            }
             return true;
         }
         *self.active.slot_mut(kind) = item;
+        if kind == ActiveKind::Image {
+            self.backend.set_colorbar_item(item);
+        }
         // Re-apply the highlight through the single owner (silx
         // `_setActiveItem`: setHighlighted(False) on the old curve, True on
         // the new); `sync_curve_highlight` no-ops on non-curve handles.
@@ -5085,6 +5498,7 @@ impl PlotWidget {
         self.events.push(PlotEvent::ActiveItemChanged {
             previous,
             current: item,
+            updated: true,
         });
         true
     }
@@ -5153,7 +5567,9 @@ impl PlotWidget {
 
     /// Add a curve with default silx-like styling.
     pub fn add_curve(&mut self, x: &[f64], y: &[f64], color: Color32) -> ItemHandle {
-        self.add_curve_spec(CurveSpec::new(x, y, color))
+        let mut spec = CurveSpec::new(x, y, color);
+        spec.line_style = self.backend.plot().curve_cycle.current_style();
+        self.add_curve_spec(spec)
     }
 
     /// The colours curves added without one cycle through (silx
@@ -5223,15 +5639,30 @@ impl PlotWidget {
     }
 
     /// Add a curve from the full backend spec.
-    pub fn add_curve_spec(&mut self, spec: CurveSpec<'_>) -> ItemHandle {
+    pub fn add_curve_spec(&mut self, mut spec: CurveSpec<'_>) -> ItemHandle {
+        // silx `addCurve`: a new curve starts from `_defaultPlotPoints`.
+        if spec.symbol.is_none() && self.default_plot_points {
+            spec.symbol = Some(Symbol::Circle);
+        }
         self.add_curve_spec_as_kind(spec, PlotItemKind::Curve)
     }
 
     fn add_curve_spec_as_kind(&mut self, spec: CurveSpec<'_>, kind: PlotItemKind) -> ItemHandle {
+        self.add_curve_spec_retaining(spec, kind, None)
+    }
+
+    /// Add a curve-like item, retaining `retained` instead of the plain curve
+    /// points when given, so the refit that ends the add already sees it.
+    fn add_curve_spec_retaining(
+        &mut self,
+        spec: CurveSpec<'_>,
+        kind: PlotItemKind,
+        retained: Option<RetainedItemData>,
+    ) -> ItemHandle {
         let bounds = curve_spec_bounds(&spec);
         let stats = Some(curve_spec_stats(&spec));
         let visual = curve_spec_legend_visual(&spec, kind);
-        let data = curve_spec_retained_data(&spec);
+        let data = retained.unwrap_or_else(|| curve_spec_retained_data(&spec));
         let curve_data = curve_data_from_spec_hl(&spec);
         // Per-curve axis labels (silx `addCurve(xlabel=, ylabel=)`): capture
         // before the spec is consumed, then store on the record alongside
@@ -5246,6 +5677,7 @@ impl PlotWidget {
             record.x_label = x_label;
             record.y_label = y_label;
         }
+        self.apply_auto_limits();
         handle
     }
 
@@ -5277,6 +5709,7 @@ impl PlotWidget {
             if self.is_highlighted_curve(handle) {
                 self.sync_curve_highlight(handle);
             }
+            self.apply_auto_limits();
             true
         } else {
             false
@@ -5358,11 +5791,9 @@ impl PlotWidget {
     ) -> Result<ItemHandle, PlotDataError> {
         let (x, y) = histogram_step_values(edges, counts)?;
         let mut spec = CurveSpec::new(&x, &y, color);
-        spec.fill = true;
         spec.baseline = Baseline::Scalar(0.0);
-        let handle = self.add_curve_spec_as_kind(spec, PlotItemKind::Histogram);
-        self.set_retained_data(handle, Some(histogram_retained_data(edges, counts, align)));
-        Ok(handle)
+        let retained = histogram_retained_data(edges, counts, align);
+        Ok(self.add_curve_spec_retaining(spec, PlotItemKind::Histogram, Some(retained)))
     }
 
     /// Add a histogram and assign a legend label.
@@ -5549,6 +5980,7 @@ impl PlotWidget {
         if let Some(record) = self.item_record_mut(handle) {
             record.rgba = rgba;
         }
+        self.apply_auto_limits();
         handle
     }
 
@@ -5599,6 +6031,7 @@ impl PlotWidget {
         if let Some(record) = self.item_record_mut(handle) {
             record.rgba = rgba;
         }
+        self.apply_auto_limits();
         Some(changes)
     }
 
@@ -5729,6 +6162,7 @@ impl PlotWidget {
         let visual = triangle_spec_legend_visual(&spec);
         let handle = self.backend.add_triangles(spec);
         self.record_item(handle, PlotItemKind::Triangles, bounds, None, visual);
+        self.apply_auto_limits();
         handle
     }
 
@@ -5754,6 +6188,7 @@ impl PlotWidget {
         let visual = shape_spec_legend_visual(&spec);
         let handle = self.backend.add_shape(spec);
         self.record_item(handle, PlotItemKind::Shape, bounds, None, visual);
+        self.apply_auto_limits();
         handle
     }
 
@@ -5941,6 +6376,7 @@ impl PlotWidget {
             None,
             visual,
         );
+        self.apply_auto_limits();
         handle
     }
 
@@ -5983,6 +6419,7 @@ impl PlotWidget {
             line_width: 1.0,
             y_axis: YAxis::Left,
             bg_color: None,
+            font: None,
             is_draggable: false,
             constraint: MarkerConstraint::None,
         })
@@ -6001,6 +6438,7 @@ impl PlotWidget {
             line_width: 1.0,
             y_axis: YAxis::Left,
             bg_color: None,
+            font: None,
             is_draggable: false,
             constraint: MarkerConstraint::None,
         })
@@ -6019,6 +6457,7 @@ impl PlotWidget {
             line_width: 1.0,
             y_axis: axis,
             bg_color: None,
+            font: None,
             is_draggable: false,
             constraint: MarkerConstraint::None,
         })
@@ -6063,6 +6502,12 @@ impl PlotWidget {
         self.edit_marker(handle, |m| m.bgcolor = color)
     }
 
+    /// Set the font of a marker's label, `None` for the plot font (silx
+    /// `MarkerBase.setFont`).
+    pub fn set_marker_font(&mut self, handle: ItemHandle, font: Option<MarkerFont>) -> bool {
+        self.edit_marker(handle, |m| m.font = font)
+    }
+
     /// Set the drag-time position filter of a marker (silx
     /// `MarkerBase._setConstraint`).
     pub fn set_marker_constraint(
@@ -6099,23 +6544,9 @@ impl PlotWidget {
 
     /// Remove an item by handle.
     pub fn remove(&mut self, handle: ItemHandle) -> bool {
-        let kind = self.item_record(handle).map(|record| record.kind);
-        let removed = self.backend.remove(handle);
+        let removed = self.drop_item(handle);
         if removed {
-            self.item_records.retain(|record| record.handle != handle);
-            // Drop a median-filter original captured for the removed item
-            // (handles are never reused; this only frees the buffer early).
-            if self
-                .median_filter_original
-                .as_ref()
-                .is_some_and(|(h, _)| *h == handle)
-            {
-                self.median_filter_original = None;
-            }
-            if let Some(kind) = kind {
-                self.push_item_removed(handle, kind);
-            }
-            self.clear_active_if_missing();
+            self.clear_current_if_missing();
             self.reset_curve_cycle_if_no_curves();
             self.recompute_data_bounds();
             self.apply_auto_limits();
@@ -6125,25 +6556,19 @@ impl PlotWidget {
 
     /// Remove all items.
     pub fn clear(&mut self) {
-        let removed: Vec<(ItemHandle, PlotItemKind)> = self
-            .item_records
-            .iter()
-            .map(|record| (record.handle, record.kind))
-            .collect();
-        self.backend.clear_items();
-        self.item_records.clear();
-        self.median_filter_original = None;
-        for (handle, kind) in removed {
-            self.push_item_removed(handle, kind);
+        let removed: Vec<ItemHandle> = self.item_records.iter().map(|r| r.handle).collect();
+        for handle in removed {
+            self.drop_item(handle);
         }
-        self.clear_active_if_missing();
+        self.backend.clear_items();
+        self.clear_current_if_missing();
         self.reset_curve_cycle_if_no_curves();
         self.recompute_data_bounds();
     }
 
-    /// Remove all curve-like items.
+    /// Remove all `Curve` items (silx `clearCurves`); histograms and scatters stay.
     pub fn clear_curves(&mut self) {
-        self.remove_records_by_kinds(PlotItemKind::is_curve_like);
+        self.remove_records_by_kinds(|kind| kind == PlotItemKind::Curve);
     }
 
     /// Remove all image-like items.
@@ -6151,11 +6576,10 @@ impl PlotWidget {
         self.remove_records_by_kinds(PlotItemKind::is_image_like);
     }
 
-    /// Remove all shape and triangle overlay items.
+    /// Remove all shape and triangle overlay items, and the invisible extent
+    /// and bounding-rect items (silx `clearItems` = `remove(kind='item')`).
     pub fn clear_items(&mut self) {
-        self.remove_records_by_kinds(|kind| {
-            matches!(kind, PlotItemKind::Shape | PlotItemKind::Triangles)
-        });
+        self.remove_records_by_kinds(PlotItemKind::is_overlay_item);
     }
 
     /// Remove all marker items.
@@ -6220,11 +6644,9 @@ impl PlotWidget {
         self.remove_if_kind(handle, |kind| kind == PlotItemKind::Marker)
     }
 
-    /// Remove a shape or triangle overlay item by handle.
+    /// Remove a shape, triangle, extent or bounding-rect item by handle.
     pub fn remove_overlay_item(&mut self, handle: ItemHandle) -> bool {
-        self.remove_if_kind(handle, |kind| {
-            matches!(kind, PlotItemKind::Shape | PlotItemKind::Triangles)
-        })
+        self.remove_if_kind(handle, PlotItemKind::is_overlay_item)
     }
 
     /// Return every backend item handle in draw order.
@@ -6232,9 +6654,12 @@ impl PlotWidget {
         self.backend.items_back_to_front()
     }
 
-    /// Return curve-like handles in draw order.
+    /// Return the visible `Curve` handles in draw order (silx `getAllCurves`).
     pub fn get_all_curves(&self) -> Vec<ItemHandle> {
-        self.handles_by_predicate(PlotItemKind::is_curve_like)
+        self.handles_by_kind(PlotItemKind::Curve)
+            .into_iter()
+            .filter(|&handle| self.backend.is_item_visible(handle))
+            .collect()
     }
 
     /// Return image-like handles in draw order.
@@ -6321,7 +6746,8 @@ impl PlotWidget {
 
     /// Attach or replace the legend label for an item.
     ///
-    /// A legend names one item per kind (silx `_getItem(kind, legend)`):
+    /// A legend names one item per silx kind (`_getItem(kind, legend)`; Shape,
+    /// BoundingRect and the axis extents are one kind):
     /// another item of the same kind already carrying `legend` is removed first, and its active state passes
     /// to `handle` (silx `addCurve` / `addImage` / `addShape` / `addMarker`
     /// replace the item of that legend).
@@ -6334,7 +6760,9 @@ impl PlotWidget {
             .item_records
             .iter()
             .filter(|r| {
-                r.handle != handle && r.kind == kind && r.legend.as_deref() == Some(legend.as_str())
+                r.handle != handle
+                    && r.kind.shares_legend_namespace(kind)
+                    && r.legend.as_deref() == Some(legend.as_str())
             })
             .map(|r| r.handle)
             .collect();
@@ -6502,10 +6930,7 @@ impl PlotWidget {
                 self.set_active_slot(ActiveKind::Curve, None);
             }
             ActiveCurveSelectionMode::Legacy if self.active.curve.is_none() => {
-                let curves = self.handles_by_kind(PlotItemKind::Curve);
-                if let [only] = curves.as_slice()
-                    && self.backend.is_item_visible(*only)
-                {
+                if let [only] = self.get_all_curves().as_slice() {
                     self.set_active_slot(ActiveKind::Curve, Some(*only));
                 }
             }
@@ -6874,14 +7299,16 @@ impl PlotWidget {
         if changed && was_visible != visible {
             self.emit_item_changes(handle, [ItemChangedType::Visible]);
         }
-        // Hiding an invisible bounds item changes the autoscale range.
-        if changed
-            && self
+        // Visibility changes the data range (silx `DataItem.setVisible`); only
+        // an invisible bounds item also refits the autoscale at once.
+        if changed {
+            self.recompute_data_bounds();
+            if self
                 .item_record(handle)
                 .is_some_and(|record| record.invisible.is_some())
-        {
-            self.recompute_data_bounds();
-            self.apply_auto_limits();
+            {
+                self.apply_auto_limits();
+            }
         }
         changed
     }
@@ -7001,8 +7428,9 @@ impl PlotWidget {
                 let data = record.curve_data.as_ref()?;
                 Some(crate::widget::legend_selector::LegendRow {
                     legend: self.legend_label(record),
-                    color: record.visual.color,
+                    color: curve_legend_icon_color(data),
                     line_style: data.line_style.clone(),
+                    line_width: data.width,
                     symbol: data.symbol,
                     visible: self.backend.is_item_visible(record.handle),
                     active: self.active.contains(record.handle),
@@ -7130,8 +7558,12 @@ impl PlotWidget {
                     record.handle,
                     crate::widget::curve_legends_widget::CurveLegendEntry {
                         legend: self.legend_label(record),
-                        color: record.visual.color,
+                        color: record
+                            .curve_data
+                            .as_ref()
+                            .map_or(record.visual.color, curve_legend_icon_color),
                         line_style: record.visual.line_style.clone(),
+                        line_width: record.curve_data.as_ref().map_or(1.0, |data| data.width),
                         symbol: record.visual.symbol,
                         visible: self.backend.is_item_visible(record.handle),
                         highlighted: self.active.contains(record.handle),
@@ -7330,19 +7762,9 @@ impl PlotWidget {
             .is_some_and(|handle| self.show_stats(ui, handle))
     }
 
-    /// Build a borrowed [`StatsInput`] for an item's retained raw data (silx
-    /// `StatsWidget` per-item data), or `None` when the item is unknown / has no
-    /// retained scalar data (e.g. an RGBA image).
-    fn stats_input(
-        &self,
-        handle: ItemHandle,
-    ) -> Option<crate::widget::stats_widget::StatsInput<'_>> {
-        self.retained_data(handle).map(retained_data_to_stats_input)
-    }
-
-    /// Feed the active item's retained data into a [`StatsWidget`](crate::StatsWidget), recomputing
-    /// its rows from the live data (silx `StatsWidget` bound to the active
-    /// item). The row is labelled with the item's legend.
+    /// Feed the active curve, scatter and image into a [`StatsWidget`](crate::StatsWidget), one
+    /// row each, recomputed from the live data (silx `StatsWidget` in active
+    /// mode). Rows are labelled with the item's legend.
     ///
     /// `viewport` is the visible data rectangle `((x0, x1), (y0, y1))`, used only
     /// when the widget's on-visible-data toggle is enabled. Returns `true` when
@@ -7353,24 +7775,13 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) -> bool {
-        let Some(handle) = self.current else {
-            stats.recompute(&[], viewport);
-            return false;
-        };
-        let label = self
-            .item_record(handle)
-            .map(|record| self.legend_label(record))
-            .unwrap_or_else(|| "item".to_owned());
-        match self.stats_input(handle) {
-            Some(input) => {
-                stats.recompute(&[(label.as_str(), input)], viewport);
-                true
-            }
-            None => {
-                stats.recompute(&[], viewport);
-                false
-            }
-        }
+        let labeled = self.stats_labeled_data(true);
+        let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
+            .iter()
+            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .collect();
+        stats.recompute(&inputs, viewport);
+        !inputs.is_empty()
     }
 
     /// Feed *every* plot item that has retained scalar data into a
@@ -7387,7 +7798,7 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) -> usize {
-        let labeled = self.all_stats_labeled_data();
+        let labeled = self.stats_labeled_data(false);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
             .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
@@ -7396,12 +7807,26 @@ impl PlotWidget {
         inputs.len()
     }
 
-    /// `(legend, retained data)` for every item with retained scalar data, in
-    /// item order — the shared selection behind [`Self::feed_all_stats`] /
-    /// [`Self::show_all_stats_widget`] (silx all-items `StatsWidget`).
-    fn all_stats_labeled_data(&self) -> Vec<(String, &RetainedItemData)> {
-        self.item_records
-            .iter()
+    /// `(legend, retained data)` of the items a silx `StatsWidget` lists: with
+    /// `active_only` the active curve, scatter and image (`getSelectedItems`
+    /// over `_ACTIVE_ITEM_KINDS`), else every visible item (`getItems`) in item
+    /// order; only those with retained scalar data.
+    fn stats_labeled_data(&self, active_only: bool) -> Vec<(String, &RetainedItemData)> {
+        let active = [self.active.curve, self.active.scatter, self.active.image];
+        let records: Vec<&ItemRecord> = if active_only {
+            active
+                .into_iter()
+                .flatten()
+                .filter_map(|h| self.item_record(h))
+                .collect()
+        } else {
+            self.item_records
+                .iter()
+                .filter(|r| self.backend.is_item_visible(r.handle))
+                .collect()
+        };
+        records
+            .into_iter()
             .filter_map(|record| {
                 record
                     .data
@@ -7596,22 +8021,12 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
-        match self.current.and_then(|handle| {
-            self.stats_input(handle).map(|input| {
-                let label = self
-                    .item_record(handle)
-                    .map(|record| self.legend_label(record))
-                    .unwrap_or_else(|| "item".to_owned());
-                (label, input)
-            })
-        }) {
-            Some((label, input)) => {
-                stats.ui(ui, &[(label.as_str(), input)], viewport);
-            }
-            None => {
-                stats.ui(ui, &[], viewport);
-            }
-        }
+        let labeled = self.stats_labeled_data(true);
+        let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
+            .iter()
+            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .collect();
+        stats.ui(ui, &inputs, viewport);
     }
 
     /// Feed *all* items with retained scalar data into a [`StatsWidget`](crate::StatsWidget) and
@@ -7626,7 +8041,7 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
-        let labeled = self.all_stats_labeled_data();
+        let labeled = self.stats_labeled_data(false);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
             .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
@@ -7788,6 +8203,15 @@ impl PlotWidget {
                     self.show_toolbar_item(ui, item, out);
                 }
             });
+            // silx `PanWithArrowKeysAction` (a control-menu entry).
+            let mut pan = self.pan_with_arrow_keys();
+            if ui
+                .checkbox(&mut pan, "Pan with arrow keys")
+                .on_hover_text("Enable pan with arrow keys when checked")
+                .changed()
+            {
+                crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
+            }
         })
         .response
         .on_hover_text("More plot controls");
@@ -7882,7 +8306,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::Zoom,
                     mode == PlotInteractionMode::Zoom,
-                    "Box zoom",
+                    ToolbarIcon::Zoom.tooltip(),
                 )
                 .clicked()
                 {
@@ -7896,7 +8320,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::Pan,
                     mode == PlotInteractionMode::Pan,
-                    "Pan",
+                    ToolbarIcon::Pan.tooltip(),
                 )
                 .clicked()
                 {
@@ -7905,19 +8329,40 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::ZoomIn => {
-                if toolbar_icon_button(ui, ToolbarIcon::ZoomIn, false, "Zoom in").clicked() {
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::ZoomIn,
+                    false,
+                    ToolbarIcon::ZoomIn.tooltip(),
+                )
+                .clicked()
+                {
                     crate::widget::actions::control::zoom_in(self);
                     out.zoom_in = true;
                 }
             }
             ToolbarItem::ZoomOut => {
-                if toolbar_icon_button(ui, ToolbarIcon::ZoomOut, false, "Zoom out").clicked() {
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::ZoomOut,
+                    false,
+                    ToolbarIcon::ZoomOut.tooltip(),
+                )
+                .clicked()
+                {
                     crate::widget::actions::control::zoom_out(self);
                     out.zoom_out = true;
                 }
             }
             ToolbarItem::ZoomBack => {
-                if toolbar_icon_button(ui, ToolbarIcon::ZoomBack, false, "Zoom back").clicked() {
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::ZoomBack,
+                    false,
+                    ToolbarIcon::ZoomBack.tooltip(),
+                )
+                .clicked()
+                {
                     crate::widget::actions::control::zoom_back(self);
                     out.zoom_back = true;
                 }
@@ -7928,7 +8373,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::Select,
                     mode == PlotInteractionMode::Select,
-                    "Select items and edit handles",
+                    ToolbarIcon::Select.tooltip(),
                 )
                 .clicked()
                 {
@@ -7946,7 +8391,7 @@ impl PlotWidget {
                     }
                 } else {
                     let mut x_log = self.is_x_logarithmic();
-                    if toolbar_icon_button(ui, icon, x_log, "Toggle X log scale").clicked() {
+                    if toolbar_icon_button(ui, icon, x_log, ToolbarIcon::LogX.tooltip()).clicked() {
                         x_log = !x_log;
                         self.set_x_log(x_log);
                         out.x_log_changed = true;
@@ -7962,7 +8407,7 @@ impl PlotWidget {
                     }
                 } else {
                     let mut y_log = self.is_y_logarithmic();
-                    if toolbar_icon_button(ui, icon, y_log, "Toggle Y log scale").clicked() {
+                    if toolbar_icon_button(ui, icon, y_log, ToolbarIcon::LogY.tooltip()).clicked() {
                         y_log = !y_log;
                         self.set_y_log(y_log);
                         out.y_log_changed = true;
@@ -7975,7 +8420,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::AutoscaleX,
                     x_auto,
-                    "Auto-scale X axis on reset zoom",
+                    ToolbarIcon::AutoscaleX.tooltip(),
                 )
                 .clicked()
                 {
@@ -7989,7 +8434,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::AutoscaleY,
                     y_auto,
-                    "Auto-scale Y axis on reset zoom",
+                    ToolbarIcon::AutoscaleY.tooltip(),
                 )
                 .clicked()
                 {
@@ -7999,7 +8444,9 @@ impl PlotWidget {
             }
             ToolbarItem::Grid => {
                 let mut grid = self.graph_grid();
-                if toolbar_icon_button(ui, ToolbarIcon::Grid, grid, "Toggle grid").clicked() {
+                if toolbar_icon_button(ui, ToolbarIcon::Grid, grid, ToolbarIcon::Grid.tooltip())
+                    .clicked()
+                {
                     grid = !grid;
                     // silx's deployed GridAction uses gridMode="both": toggling the grid
                     // on shows major AND minor lines, not major only
@@ -8029,8 +8476,13 @@ impl PlotWidget {
             }
             ToolbarItem::Cursor => {
                 let mut cursor = self.graph_cursor();
-                if toolbar_icon_button(ui, ToolbarIcon::Cursor, cursor, "Show cursor coordinates")
-                    .clicked()
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::Cursor,
+                    cursor,
+                    ToolbarIcon::Cursor.tooltip(),
+                )
+                .clicked()
                 {
                     cursor = !cursor;
                     // Toggle only; keep the look the caller configured.
@@ -8041,8 +8493,13 @@ impl PlotWidget {
             }
             ToolbarItem::ShowAxis => {
                 let show_axis = self.plot().axes_displayed();
-                if toolbar_icon_button(ui, ToolbarIcon::ShowAxis, show_axis, "Show/hide axes")
-                    .clicked()
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::ShowAxis,
+                    show_axis,
+                    ToolbarIcon::ShowAxis.tooltip(),
+                )
+                .clicked()
                 {
                     crate::widget::actions::control::show_axis_toggle(self);
                     out.show_axis_changed = true;
@@ -8050,8 +8507,13 @@ impl PlotWidget {
             }
             ToolbarItem::Colorbar => {
                 let shown = self.show_colorbar();
-                if toolbar_icon_button(ui, ToolbarIcon::Colorbar, shown, "Show/hide colorbar")
-                    .clicked()
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::Colorbar,
+                    shown,
+                    ToolbarIcon::Colorbar.tooltip(),
+                )
+                .clicked()
                 {
                     self.set_show_colorbar(!shown);
                     out.colorbar_changed = true;
@@ -8059,7 +8521,13 @@ impl PlotWidget {
             }
             ToolbarItem::Colormap => {
                 let open = self.tool_checked.colormap;
-                if toolbar_icon_button(ui, ToolbarIcon::Colormap, open, "Change colormap").clicked()
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::Colormap,
+                    open,
+                    ToolbarIcon::Colormap.tooltip(),
+                )
+                .clicked()
                 {
                     out.colormap_clicked = true;
                 }
@@ -8081,15 +8549,18 @@ impl PlotWidget {
                 );
                 egui::Popup::menu(&arrow).show(|ui| {
                     ui.horizontal(|ui| {
-                        for (mode, text) in [
-                            (ProfileMode::Horizontal, "Horizontal profile"),
-                            (ProfileMode::Vertical, "Vertical profile"),
-                            (ProfileMode::Line, "Line profile"),
-                            (ProfileMode::DirectedLine, "Directed line profile"),
-                            (ProfileMode::Cross, "Cross profile"),
+                        for mode in [
+                            ProfileMode::Horizontal,
+                            ProfileMode::Vertical,
+                            ProfileMode::Line,
+                            ProfileMode::DirectedLine,
+                            ProfileMode::Cross,
                         ] {
+                            let Some((text, tooltip)) = profile_mode_texts(mode) else {
+                                continue;
+                            };
                             let icon = Some(profile_mode_icon(mode));
-                            if icons::icon_or_text_button(ui, icon, text, current == mode, text)
+                            if icons::icon_or_text_button(ui, icon, text, current == mode, tooltip)
                                 .clicked()
                             {
                                 out.profile_mode = Some(mode);
@@ -8125,25 +8596,10 @@ impl PlotWidget {
                     {
                         out.profile_width = Some(width);
                     }
-                    let method = self.tool_checked.profile_method;
-                    let (icon, tip) = match method {
-                        ProfileMethod::Sum => ("math-sigma", "Compute profile sum"),
-                        ProfileMethod::Mean => ("math-mean", "Compute profile mean"),
-                    };
-                    let button = icons::icon_button(ui, icon, false, true, tip);
-                    egui::Popup::menu(&button).show(|ui| {
-                        for (m, icon, text) in [
-                            (ProfileMethod::Sum, "math-sigma", "Compute profile sum"),
-                            (ProfileMethod::Mean, "math-mean", "Compute profile mean"),
-                        ] {
-                            if icons::icon_or_text_button(ui, Some(icon), text, method == m, text)
-                                .clicked()
-                            {
-                                out.profile_method = Some(m);
-                                ui.close();
-                            }
-                        }
-                    });
+                    let mut button = self.tool_checked.profile_method;
+                    if let Some(method) = button.ui(ui) {
+                        out.profile_method = Some(method);
+                    }
                 });
             }
             ToolbarItem::Mask => {
@@ -8175,7 +8631,7 @@ impl PlotWidget {
                             ui,
                             ToolbarIcon::CurveStyle,
                             false,
-                            "Cycle active curve line style",
+                            ToolbarIcon::CurveStyle.tooltip(),
                         )
                     })
                     .inner;
@@ -8185,7 +8641,7 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::Save => {
-                if toolbar_icon_button(ui, ToolbarIcon::Save, false, "Save figure or curve data")
+                if toolbar_icon_button(ui, ToolbarIcon::Save, false, ToolbarIcon::Save.tooltip())
                     .clicked()
                 {
                     // The save dialog + GPU readback are native shims; ignore the
@@ -8195,7 +8651,7 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::Copy => {
-                if toolbar_icon_button(ui, ToolbarIcon::Copy, false, "Copy figure to clipboard")
+                if toolbar_icon_button(ui, ToolbarIcon::Copy, false, ToolbarIcon::Copy.tooltip())
                     .clicked()
                 {
                     // GPU readback + clipboard are native shims; ignore the result here.
@@ -8204,7 +8660,9 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::Print => {
-                if toolbar_icon_button(ui, ToolbarIcon::Print, false, "Print figure").clicked() {
+                if toolbar_icon_button(ui, ToolbarIcon::Print, false, ToolbarIcon::Print.tooltip())
+                    .clicked()
+                {
                     // silx `PrintAction` opens QPrintDialog; here the click opens the
                     // printer-selection dialog (printer list + "Save to file…"), and the
                     // dialog's choice is applied by `show_toolbar_controls`, which pumps
@@ -8226,7 +8684,21 @@ impl PlotWidget {
         ymax: f64,
         y2: Option<(f64, f64)>,
     ) {
-        self.set_limits_internal(xmin, xmax, ymin, ymax, y2);
+        self.set_limits_internal((xmin, xmax, ymin, ymax), y2, None, None);
+    }
+
+    /// [`Self::set_limits`] with data margins added around the limits (silx
+    /// `setLimits(margins=...)`; pass [`Self::data_margins`] for `margins=True`).
+    pub fn set_limits_with_margins(
+        &mut self,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+        y2: Option<(f64, f64)>,
+        margins: DataMargins,
+    ) {
+        self.set_limits_internal((xmin, xmax, ymin, ymax), y2, None, Some(margins));
     }
 
     /// Reset the displayed limits from accumulated data bounds.
@@ -8259,7 +8731,12 @@ impl PlotWidget {
     /// Set the X axis display limits.
     pub fn set_graph_x_limits(&mut self, xmin: f64, xmax: f64) {
         let (_, _, ymin, ymax) = self.backend.plot().limits;
-        self.set_limits_internal(xmin, xmax, ymin, ymax, self.backend.plot().y2);
+        self.set_limits_internal(
+            (xmin, xmax, ymin, ymax),
+            self.backend.plot().y2,
+            Some(KeepDim::X),
+            None,
+        );
     }
 
     /// Return the current Y axis limits `(min, max)` for `axis`, or `None` if
@@ -8278,13 +8755,23 @@ impl PlotWidget {
         match axis {
             YAxis::Left => {
                 let (xmin, xmax, _, _) = self.backend.plot().limits;
-                self.set_limits_internal(xmin, xmax, ymin, ymax, self.backend.plot().y2);
+                self.set_limits_internal(
+                    (xmin, xmax, ymin, ymax),
+                    self.backend.plot().y2,
+                    Some(KeepDim::Y),
+                    None,
+                );
             }
             YAxis::Right => {
                 // Route through the owner so y2 gets the same `_checkLimits`
                 // repair X and Y get; X/Y are re-committed unchanged.
                 let (xmin, xmax, cur_ymin, cur_ymax) = self.backend.plot().limits;
-                self.set_limits_internal(xmin, xmax, cur_ymin, cur_ymax, Some((ymin, ymax)));
+                self.set_limits_internal(
+                    (xmin, xmax, cur_ymin, cur_ymax),
+                    Some((ymin, ymax)),
+                    Some(KeepDim::Y),
+                    None,
+                );
             }
             YAxis::Extra(n) => {
                 // Extra axes carry their own scale, so they repair against it.
@@ -8676,8 +9163,48 @@ impl PlotWidget {
     }
 
     pub fn set_background_colors(&mut self, background: Color32, data_background: Color32) {
+        self.data_background_override = Some(data_background);
         self.backend
             .set_background_colors(background, data_background);
+    }
+
+    /// Set the chrome background (silx `setBackgroundColor`); the data area
+    /// follows it unless it was set on its own.
+    pub fn set_background_color(&mut self, color: Color32) {
+        self.backend.plot_mut().background = Some(color);
+        self.sync_data_background();
+    }
+
+    /// Set the data-area background, or `None` to follow the background
+    /// (silx `setDataBackgroundColor`).
+    pub fn set_data_background_color(&mut self, color: Option<Color32>) {
+        self.data_background_override = color;
+        self.sync_data_background();
+    }
+
+    fn sync_data_background(&mut self) {
+        let plot = self.backend.plot_mut();
+        plot.data_background = self
+            .data_background_override
+            .or(plot.background)
+            .unwrap_or(Color32::WHITE);
+    }
+
+    /// The chrome background, `None` while it follows the egui theme.
+    pub fn background_color(&self) -> Option<Color32> {
+        self.backend.plot().background
+    }
+
+    /// Set the foreground colour alone, keeping the grid colour (silx
+    /// `setForegroundColor`).
+    pub fn set_foreground_color(&mut self, color: Color32) {
+        self.backend.plot_mut().foreground = Some(color);
+    }
+
+    /// Set the grid colour, or `None` to follow the foreground (silx
+    /// `setGridColor`).
+    pub fn set_grid_color(&mut self, color: Option<Color32>) {
+        self.backend.plot_mut().grid_color = color;
     }
 
     pub fn data_background_color(&self) -> Color32 {
@@ -8772,6 +9299,32 @@ impl PlotWidget {
         self.backend.plot().grid.minor()
     }
 
+    /// What the active image lets the mask panel do (silx
+    /// `MaskToolsWidget.__imageUpdated`).
+    fn mask_panel_state(&self) -> crate::widget::mask_tools::MaskPanelState {
+        use crate::widget::mask_tools::{MaskImageInfo, MaskPanelState};
+        let info = self.active.image.and_then(|handle| {
+            let record = self.item_record(handle)?;
+            let visible = self.is_item_visible(handle);
+            match (&record.data, &record.rgba) {
+                (Some(RetainedItemData::Image { width, height, .. }), _) => Some(MaskImageInfo {
+                    visible,
+                    width: *width,
+                    height: *height,
+                    scalar: true,
+                }),
+                (_, Some(rgba)) => Some(MaskImageInfo {
+                    visible,
+                    width: rgba.width as usize,
+                    height: rgba.height as usize,
+                    scalar: false,
+                }),
+                _ => None,
+            }
+        });
+        MaskPanelState::for_image(info)
+    }
+
     /// The mask controls that read the active image's pixels (silx mask
     /// "not finite" button and threshold group box), shown in `Plot2D`'s mask
     /// window under the tool toolbar.
@@ -8779,8 +9332,8 @@ impl PlotWidget {
         &self,
         ui: &mut egui::Ui,
         mask: &mut crate::widget::mask_tools::MaskToolsWidget,
+        state: crate::widget::mask_tools::MaskPanelState,
     ) {
-        use crate::widget::mask_tools::ThresholdMode;
         let image = self
             .active_image_handle()
             .and_then(|h| self.retained_data(h))
@@ -8806,58 +9359,10 @@ impl PlotWidget {
             mask.mask_not_finite(&pixels);
             mask.commit();
         }
-        // silx threshold group box (`_initThresholdGroupBox` / `_maskBtnClicked`):
-        // the min edit shows for below/between, the max edit for between/above.
-        ui.horizontal_wrapped(|ui| {
-            ui.label("threshold:");
-            egui::ComboBox::from_id_salt("mask_threshold_mode")
-                .selected_text(match mask.threshold_mode {
-                    ThresholdMode::Below => "below",
-                    ThresholdMode::Between => "between",
-                    ThresholdMode::Above => "above",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut mask.threshold_mode, ThresholdMode::Below, "below");
-                    ui.selectable_value(
-                        &mut mask.threshold_mode,
-                        ThresholdMode::Between,
-                        "between",
-                    );
-                    ui.selectable_value(&mut mask.threshold_mode, ThresholdMode::Above, "above");
-                });
-            let mode = mask.threshold_mode;
-            if matches!(mode, ThresholdMode::Below | ThresholdMode::Between) {
-                ui.label("min");
-                ui.add(egui::DragValue::new(&mut mask.threshold_min).speed(0.1));
-            }
-            if matches!(mode, ThresholdMode::Between | ThresholdMode::Above) {
-                ui.label("max");
-                ui.add(egui::DragValue::new(&mut mask.threshold_max).speed(0.1));
-            }
-            let apply_label = match mode {
-                ThresholdMode::Below => "Mask below",
-                ThresholdMode::Between => "Mask between",
-                ThresholdMode::Above => "Mask above",
-            };
-            let (min, max) = (mask.threshold_min, mask.threshold_max);
-            if ui
-                .add_enabled(matches, egui::Button::new(apply_label))
-                .on_hover_text("Mask pixels matching the threshold at the current level")
-                .clicked()
-            {
-                mask.update_threshold(&pixels, mode, min, max);
-                mask.commit();
-            }
-            // silx "Set min-max from colormap" (MaskToolsWidget.py:883-892).
-            if ui
-                .button("Min-max from colormap")
-                .on_hover_text("Copy the colormap's value range into the threshold fields")
-                .clicked()
-            {
-                let cm = self.default_colormap();
-                mask.threshold_min = cm.vmin as f32;
-                mask.threshold_max = cm.vmax as f32;
-            }
+        // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
+        ui.add_enabled_ui(state.threshold_enabled(), |ui| {
+            let cm = self.default_colormap();
+            mask.show_threshold_group(ui, &pixels, matches, (cm.vmin as f32, cm.vmax as f32));
         });
     }
 
@@ -8962,6 +9467,21 @@ impl PlotWidget {
     /// bare `Plot2D`/`Plot1D` updates its contrast live. Returns `true` when a
     /// scalar image with retained data was updated, `false` otherwise.
     pub fn set_active_image_levels(&mut self, vmin: f64, vmax: f64) -> bool {
+        self.edit_active_image_colormap(|cm| cm.set_vrange(vmin, vmax))
+    }
+
+    /// Set the active image's colormap gamma exponent, re-uploading the image
+    /// like [`Self::set_active_image_levels`] (silx `ColormapDialog` gamma
+    /// marker drag -> `Colormap.setGammaNormalizationParameter`). Feed it
+    /// [`PlotResponse::colorbar_dragged_gamma`]. Returns `true` when a scalar
+    /// image with retained data was updated.
+    pub fn set_active_image_gamma(&mut self, gamma: f64) -> bool {
+        self.edit_active_image_colormap(|cm| cm.gamma = gamma as f32)
+    }
+
+    /// Re-upload the active scalar image with `edit` applied to its colormap,
+    /// preserving the pixels, geometry and display attributes.
+    fn edit_active_image_colormap(&mut self, edit: impl FnOnce(&mut Colormap)) -> bool {
         let Some(handle) = self.active.image else {
             return false;
         };
@@ -8983,7 +9503,7 @@ impl PlotWidget {
             ),
             _ => return false,
         };
-        cm.set_vrange(vmin, vmax);
+        edit(&mut cm);
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
         let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
         attrs.apply(&mut spec);
@@ -9816,7 +10336,7 @@ impl PlotWidget {
         self.backend.save_graph(path, size)
     }
 
-    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi`,
+    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi` (`None` = unspecified, like silx),
     /// generalizing [`Self::save_graph`] (PNG-only) over silx's raster save
     /// formats (PNG/PPM/SVG/TIFF) plus the raster-embedding EPS/PDF. Faithful to silx
     /// `BackendBase.saveGraph(fileName, fileFormat, dpi)`. The GPU readback +
@@ -9827,7 +10347,7 @@ impl PlotWidget {
         path: &Path,
         size: (u32, u32),
         format: SaveFormat,
-        dpi: u32,
+        dpi: Option<u32>,
     ) -> Result<(), SaveError> {
         self.backend.save_graph_with_format(path, size, format, dpi)
     }
@@ -9840,7 +10360,8 @@ impl PlotWidget {
     /// target or (for CSV) there is no active curve to save.
     ///
     /// All recognized figure formats are routed through
-    /// [`Self::save_graph_with_format`] at `DEFAULT_SAVE_DPI`; PNG remains
+    /// [`Self::save_graph_with_format`] with no dpi (silx `SaveAction` passes
+    /// none); PNG remains
     /// byte-identical to [`Self::save_graph`] (both go through
     /// [`crate::render::save::encode_png`]). The extension-to-target decision is
     /// the pure, unit-tested [`SaveTarget::from_path`](crate::SaveTarget::from_path).
@@ -9852,7 +10373,7 @@ impl PlotWidget {
         };
         match FileFilters::builtin_for_extension(ext) {
             Some(BuiltinFilter::Figure(format)) => {
-                self.save_graph_with_format(path, size, format, DEFAULT_SAVE_DPI)?;
+                self.save_graph_with_format(path, size, format, None)?;
                 Ok(true)
             }
             // silx picks curve or image by the chosen name filter; a bare path
@@ -9871,13 +10392,16 @@ impl PlotWidget {
                 if self.save_curve_nxdata(path)? {
                     return Ok(true);
                 }
-                self.save_image_to_path(path)
+                if self.save_image_to_path(path)? {
+                    return Ok(true);
+                }
+                self.save_scatter_nxdata(path)
             }
             None => Ok(false),
         }
     }
 
-    /// Save the active image (else the first one) to `path` by extension (silx
+    /// Save the active image to `path` by extension (silx
     /// `_saveImage`): `npy`, `dat`, `csv`, `edf`, `tif`/`tiff` (the `f32`
     /// data), `png` (the displayed RGB, alpha dropped) or NXdata for an HDF5
     /// extension. [`Self::save_to_path`] reads `png` and `tif` as figure
@@ -9919,18 +10443,13 @@ impl PlotWidget {
         Some((bytes, *width as u32, *height as u32))
     }
 
-    /// The active image (else the first one) as an NXdata group, as silx
+    /// The active image as an NXdata group, as silx
     /// `IMAGE_FILTER_NXDATA` writes it (actions/io.py:485-501): signal
     /// `image`, axes `y` then `x` built from the image origin and scale.
     fn save_image_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
         use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
 
-        let Some(handle) = self.active_image().or_else(|| {
-            self.item_records
-                .iter()
-                .find(|r| r.kind == PlotItemKind::Image && (r.data.is_some() || r.rgba.is_some()))
-                .map(|r| r.handle)
-        }) else {
+        let Some(handle) = self.active_image() else {
             return Ok(false);
         };
         let rgba = self.item_record(handle).and_then(|r| r.rgba.as_ref());
@@ -9964,16 +10483,8 @@ impl PlotWidget {
         }
         let xs: Vec<f64> = (0..width).map(|i| origin.0 + scale.0 * i as f64).collect();
         let ys: Vec<f64> = (0..height).map(|i| origin.1 + scale.1 * i as f64).collect();
-        let plot = self.backend.plot();
         let record = self.item_record(handle);
-        let xlabel = record
-            .and_then(|r| r.x_label.clone())
-            .or_else(|| plot.displayed_x_label())
-            .unwrap_or_default();
-        let ylabel = record
-            .and_then(|r| r.y_label.clone())
-            .or_else(|| plot.displayed_y_label())
-            .unwrap_or_default();
+        let (xlabel, ylabel) = self.save_axes_labels(record);
         let axes = [
             NxAxis {
                 name: "y",
@@ -10002,6 +10513,28 @@ impl PlotWidget {
         Ok(true)
     }
 
+    /// silx `SaveAction._getAxesLabels`: the item's label, else (also when it
+    /// is empty) the axis' displayed label.
+    fn save_axes_labels(&self, record: Option<&ItemRecord>) -> (String, String) {
+        let plot = self.backend.plot();
+        let pick = |own: Option<&String>, axis: Option<String>| {
+            own.filter(|l| !l.is_empty())
+                .cloned()
+                .or(axis)
+                .unwrap_or_default()
+        };
+        (
+            pick(
+                record.and_then(|r| r.x_label.as_ref()),
+                plot.displayed_x_label(),
+            ),
+            pick(
+                record.and_then(|r| r.y_label.as_ref()),
+                plot.displayed_y_label(),
+            ),
+        )
+    }
+
     /// The curve the Save action writes: the active one, else the first.
     fn curve_to_save(&self) -> Option<ItemHandle> {
         self.active_curve().or_else(|| {
@@ -10016,8 +10549,7 @@ impl PlotWidget {
     /// `_saveCurveAsNXdata` writes it (actions/io.py:310-329): signal `y`,
     /// axis `x`, the Y errors as `errors` and the X errors as `x_errors`.
     fn save_curve_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
-        use crate::core::items::ErrorBars;
-        use crate::widget::actions::io::{NxArray, NxAxis, NxData, NxErrors, save_nxdata};
+        use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
 
         let Some(handle) = self.curve_to_save() else {
             return Ok(false);
@@ -10026,51 +10558,92 @@ impl PlotWidget {
             return Ok(false);
         };
         let record = self.item_record(handle);
-        let plot = self.backend.plot();
-        let xlabel = record
-            .and_then(|r| r.x_label.clone())
-            .or_else(|| plot.displayed_x_label())
-            .unwrap_or_default();
-        let ylabel = record
-            .and_then(|r| r.y_label.clone())
-            .or_else(|| plot.displayed_y_label())
-            .unwrap_or_default();
-        // A scalar error is broadcast to (N,) (silx writes the scalar, which
-        // its own NXdata parser rejects); an asymmetric one is the row-major
-        // (2, N) `[lower.., upper..]` silx `getYErrorData` returns.
-        let errors = |e: &ErrorBars| -> (Vec<f64>, bool) {
-            match e {
-                ErrorBars::Symmetric(v) => (vec![*v; y.len()], false),
-                ErrorBars::PerPoint(v) => (v.clone(), false),
-                ErrorBars::Asymmetric { lower, upper } => {
-                    (lower.iter().chain(upper).copied().collect(), true)
-                }
-            }
-        };
+        let (xlabel, ylabel) = self.save_axes_labels(record);
         let curve_data = record.and_then(|r| r.curve_data.as_ref());
-        let yerr = curve_data.and_then(|c| c.y_error.as_ref()).map(errors);
-        let xerr = curve_data.and_then(|c| c.x_error.as_ref()).map(errors);
-        fn as_nx(e: &Option<(Vec<f64>, bool)>) -> Option<NxErrors<'_>> {
-            e.as_ref().map(|(v, asym)| {
-                if *asym {
-                    NxErrors::Asymmetric(v)
-                } else {
-                    NxErrors::Symmetric(v)
-                }
-            })
-        }
+        let yerr = curve_data
+            .and_then(|c| c.y_error.as_ref())
+            .map(|e| nx_error_values(e, y.len()));
+        let xerr = curve_data
+            .and_then(|c| c.x_error.as_ref())
+            .map(|e| nx_error_values(e, y.len()));
         let axes = [NxAxis {
             name: "x",
             data: x,
             long_name: Some(&xlabel),
-            errors: as_nx(&xerr),
+            errors: as_nx_errors(&xerr),
         }];
         let data = NxData {
             signal_name: "y",
             signal: NxArray::F64(y),
             shape: &[y.len()],
             signal_long_name: Some(&ylabel),
-            signal_errors: as_nx(&yerr),
+            signal_errors: as_nx_errors(&yerr),
+            axes: &axes,
+            title: self.graph_title(),
+            interpretation: None,
+        };
+        save_nxdata(path, "/entry", &data)?;
+        Ok(true)
+    }
+
+    /// The active scatter (else the first one) as an NXdata group, as silx
+    /// `_saveScatter` writes it (actions/io.py:550-586): signal `values`,
+    /// axes `x` and `y` with their errors.
+    fn save_scatter_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
+        use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
+
+        let scatter = |r: &&ItemRecord| {
+            matches!(
+                self.retained_data(r.handle),
+                Some(RetainedItemData::Scatter { .. })
+            )
+        };
+        let Some(record) = self
+            .active_scatter()
+            .and_then(|h| self.item_record(h))
+            .or_else(|| self.item_records.iter().find(scatter))
+        else {
+            return Ok(false);
+        };
+        let Some(RetainedItemData::Scatter { x, y, values }) = self.retained_data(record.handle)
+        else {
+            return Ok(false);
+        };
+        let (xlabel, ylabel) = self.save_axes_labels(Some(record));
+        let curve_data = record.curve_data.as_ref();
+        // silx broadcasts a scalar error into a float32 array here.
+        let scatter_errors = |e: &crate::core::items::ErrorBars| match e {
+            crate::core::items::ErrorBars::Symmetric(v) => {
+                ScatterErrors::Broadcast(vec![*v as f32; x.len()])
+            }
+            other => ScatterErrors::Values(nx_error_values(other, x.len())),
+        };
+        let xerr = curve_data
+            .and_then(|c| c.x_error.as_ref())
+            .map(scatter_errors);
+        let yerr = curve_data
+            .and_then(|c| c.y_error.as_ref())
+            .map(scatter_errors);
+        let axes = [
+            NxAxis {
+                name: "x",
+                data: x,
+                long_name: Some(&xlabel),
+                errors: xerr.as_ref().map(ScatterErrors::as_nx),
+            },
+            NxAxis {
+                name: "y",
+                data: y,
+                long_name: Some(&ylabel),
+                errors: yerr.as_ref().map(ScatterErrors::as_nx),
+            },
+        ];
+        let data = NxData {
+            signal_name: "values",
+            signal: NxArray::F64(values),
+            shape: &[values.len()],
+            signal_long_name: None,
+            signal_errors: None,
             axes: &axes,
             title: self.graph_title(),
             interpretation: None,
@@ -10087,15 +10660,7 @@ impl PlotWidget {
         // silx _getAxesLabels: the curve's own label, else the axis' currently
         // displayed label (actions/io.py:248-252).
         let record = self.item_record(handle);
-        let plot = self.backend.plot();
-        let xlabel = record
-            .and_then(|r| r.x_label.clone())
-            .or_else(|| plot.displayed_x_label())
-            .unwrap_or_default();
-        let ylabel = record
-            .and_then(|r| r.y_label.clone())
-            .or_else(|| plot.displayed_y_label())
-            .unwrap_or_default();
+        let (xlabel, ylabel) = self.save_axes_labels(record);
         let curve_data = record.and_then(|r| r.curve_data.as_ref());
         Some(crate::widget::actions::io::encode_curve(
             format,
@@ -10108,25 +10673,39 @@ impl PlotWidget {
         ))
     }
 
-    /// The active image (else the first one) as npy, ASCII/CSV, EDF, TIFF or
+    /// The active image as npy, ASCII/CSV, EDF, TIFF or
     /// RGB PNG bytes for `ext` (`_saveImage`, actions/io.py:443-540); `None`
     /// for another extension or without an image.
     fn image_file_bytes(&self, ext: &str) -> Result<Option<Vec<u8>>, SaveError> {
+        use crate::widget::actions::io::{DefaultFilter, ImageTextFormat};
+
+        let filter = match ext.to_ascii_lowercase().as_str() {
+            "png" => DefaultFilter::ImagePng,
+            "npy" => DefaultFilter::ImageNpy,
+            "edf" => DefaultFilter::ImageEdf,
+            "tif" | "tiff" => DefaultFilter::ImageTiff,
+            "dat" => DefaultFilter::ImageText(ImageTextFormat::Ascii),
+            "csv" => DefaultFilter::ImageText(ImageTextFormat::CsvComma),
+            _ => return Ok(None),
+        };
+        self.image_filter_bytes(filter)
+    }
+
+    /// The active image in the format of an image name filter
+    /// (`_saveImage`); `None` without an image or for another filter.
+    fn image_filter_bytes(
+        &self,
+        filter: crate::widget::actions::io::DefaultFilter,
+    ) -> Result<Option<Vec<u8>>, SaveError> {
         use crate::widget::actions::io::{
-            ImageTextFormat, encode_image_edf, encode_image_npy, encode_image_png,
-            encode_image_text, encode_image_tiff,
+            DefaultFilter, encode_image_edf, encode_image_npy, encode_image_png, encode_image_text,
+            encode_image_tiff,
         };
 
-        let ext = ext.to_ascii_lowercase();
-        let Some(handle) = self.active_image().or_else(|| {
-            self.item_records
-                .iter()
-                .find(|r| r.kind == PlotItemKind::Image && (r.data.is_some() || r.rgba.is_some()))
-                .map(|r| r.handle)
-        }) else {
+        let Some(handle) = self.active_image() else {
             return Ok(None);
         };
-        if ext == "png" {
+        if filter == DefaultFilter::ImagePng {
             let Some((rgba, width, height)) = self.displayed_image_rgba(handle) else {
                 return Ok(None);
             };
@@ -10142,18 +10721,98 @@ impl PlotWidget {
             return Ok(None);
         };
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
-        Ok(match ext.as_str() {
-            "npy" => Some(encode_image_npy(&pixels, *width, *height)),
-            "edf" => Some(encode_image_edf(&pixels, *width, *height)),
-            "tif" | "tiff" => Some(encode_image_tiff(&pixels, *width, *height)),
-            "dat" => Some(
-                encode_image_text(ImageTextFormat::Ascii, &pixels, *width, *height).into_bytes(),
-            ),
-            "csv" => Some(
-                encode_image_text(ImageTextFormat::CsvComma, &pixels, *width, *height).into_bytes(),
-            ),
+        Ok(match filter {
+            DefaultFilter::ImageNpy => Some(encode_image_npy(&pixels, *width, *height)),
+            DefaultFilter::ImageEdf => Some(encode_image_edf(&pixels, *width, *height)),
+            DefaultFilter::ImageTiff => Some(encode_image_tiff(&pixels, *width, *height)),
+            DefaultFilter::ImageText(format) => {
+                Some(encode_image_text(format, &pixels, *width, *height).into_bytes())
+            }
             _ => None,
         })
+    }
+
+    /// Every curve as one scan of a SpecFile, as silx `_saveCurves` writes
+    /// it; `false` when there is no curve.
+    fn save_all_curves_spec(&self, path: &Path) -> Result<bool, SaveError> {
+        use crate::widget::actions::io::{SpecCurve, encode_curves_spec};
+
+        let records: Vec<(&ItemRecord, &[f64], &[f64])> = self
+            .get_all_curves()
+            .into_iter()
+            .filter_map(|h| {
+                let record = self.item_record(h)?;
+                let (x, y) = self.retained_data(h).and_then(retained_curve_xy)?;
+                Some((record, x, y))
+            })
+            .collect();
+        if records.is_empty() {
+            return Ok(false);
+        }
+        let labels: Vec<(String, String)> = records
+            .iter()
+            .map(|(r, ..)| self.save_axes_labels(Some(r)))
+            .collect();
+        let curves: Vec<SpecCurve<'_>> = records
+            .iter()
+            .zip(&labels)
+            .map(|((r, x, y), (xlabel, ylabel))| {
+                let data = r.curve_data.as_ref();
+                SpecCurve {
+                    x,
+                    y,
+                    xlabel,
+                    ylabel,
+                    x_error: data.and_then(|c| c.x_error.as_ref()),
+                    y_error: data.and_then(|c| c.y_error.as_ref()),
+                }
+            })
+            .collect();
+        let name = path.to_string_lossy();
+        std::fs::write(path, encode_curves_spec(&name, &curves))?;
+        Ok(true)
+    }
+
+    /// Save to `path` as the name filter `name_filter` says (silx calls the
+    /// selected filter's function): a registered filter, a figure format, or
+    /// one of silx's default curve, image and scatter filters. `Ok(false)`
+    /// when the filter is unknown or there is nothing of its kind to save.
+    pub fn save_with_filter(
+        &self,
+        path: &Path,
+        name_filter: &str,
+        size: (u32, u32),
+    ) -> Result<bool, SaveError> {
+        use crate::widget::actions::io::{DefaultFilter, FileFilters, default_filter_named};
+
+        if let Some(saved) = self
+            .file_filters
+            .save(&self.save_filter_kinds(), name_filter, path)
+        {
+            return Ok(saved);
+        }
+        if let Some(format) = FileFilters::figure_format_named(name_filter) {
+            self.save_graph_with_format(path, size, format, None)?;
+            return Ok(true);
+        }
+        let write = |bytes: Option<Vec<u8>>| -> Result<bool, SaveError> {
+            match bytes {
+                Some(bytes) => {
+                    std::fs::write(path, bytes)?;
+                    Ok(true)
+                }
+                None => Ok(false),
+            }
+        };
+        match default_filter_named(name_filter) {
+            Some(DefaultFilter::Curve(format)) => write(self.curve_file_bytes(format)),
+            Some(DefaultFilter::CurveNxData) => self.save_curve_nxdata(path),
+            Some(DefaultFilter::AllCurvesSpec) => self.save_all_curves_spec(path),
+            Some(DefaultFilter::ImageNxData) => self.save_image_nxdata(path),
+            Some(DefaultFilter::ScatterNxData) => self.save_scatter_nxdata(path),
+            Some(image) => write(self.image_filter_bytes(image)?),
+            None => Ok(false),
+        }
     }
 
     /// The save dialog's registered name filters (silx
@@ -10382,6 +11041,22 @@ impl PlotWidget {
         self.apply_limits_from_data_bounds();
     }
 
+    /// [`Self::reset_zoom_to_data`] with the given margins in place of the
+    /// plot's data margins (silx `resetZoom(dataMargins=...)`).
+    pub fn reset_zoom_with_margins(&mut self, margins: DataMargins) {
+        self.refit_to_data_bounds(margins);
+    }
+
+    /// The plot's default data margins (silx `getDataMargins`).
+    pub fn data_margins(&self) -> DataMargins {
+        self.backend.plot().data_margins()
+    }
+
+    /// Set the default data margins used by reset-zoom (silx `setDataMargins`).
+    pub fn set_data_margins(&mut self, margins: DataMargins) {
+        self.backend.plot_mut().set_data_margins(margins);
+    }
+
     fn apply_auto_limits(&mut self) {
         // Content-change guard (rsplot's `auto_reset_zoom` extension — silx
         // has no refit-on-content-change): with no data at all, adding or
@@ -10403,6 +11078,9 @@ impl PlotWidget {
         let y_log = self.backend.plot().y_scale == Scale::Log10;
         let mut merged: Option<(f64, f64)> = None;
         for record in &self.item_records {
+            if !self.backend.is_item_visible(record.handle) {
+                continue;
+            }
             let range = match &record.invisible {
                 // Invisible bounds items carry their own log-aware bounds and
                 // count only while visible.
@@ -10433,12 +11111,81 @@ impl PlotWidget {
         if !extra.is_empty() {
             self.backend.plot_mut().reset_extra_axes_to(&extra);
         }
-        let range = raw_data_range_from_bounds(&self.data_bounds);
+        let range = self.reset_data_range();
         let before = self.limits_snapshot();
         self.backend
             .plot_mut()
             .force_reset_zoom_to_data_range(range);
         self.push_limits_changed_if(before);
+    }
+
+    /// The data range a reset fits, silx `_getResetDataRange`: with every axis
+    /// auto it is the whole data; otherwise each item contributes only what
+    /// lies inside the fixed axes' limits ([`FixedAxes`]), and a fixed axis
+    /// reads as its own limits.
+    fn reset_data_range(&self) -> DataRange {
+        let plot = self.backend.plot();
+        let (x_auto, y_auto, y2_auto) = plot.reset_axes_auto();
+        let fixed = FixedAxes {
+            x: (!x_auto).then_some((plot.limits.0, plot.limits.1)),
+            y_left: (!y_auto).then_some((plot.limits.2, plot.limits.3)),
+            y_right: plot.y2.filter(|_| !y2_auto),
+        };
+        if !fixed.any() {
+            let mut range = raw_data_range_from_bounds(&self.data_bounds);
+            // silx `getDataRange` drops points a log axis cannot show, from
+            // both coordinates of the point.
+            if self.is_x_logarithmic() || self.is_y_logarithmic() {
+                range.x = self.positive_data_range(true);
+                range.y = self.positive_data_range(false);
+            }
+            return range;
+        }
+        let logs = (self.is_x_logarithmic(), self.is_y_logarithmic());
+        let mut merged = DataBounds::default();
+        for record in &self.item_records {
+            if !self.backend.is_item_visible(record.handle) {
+                continue;
+            }
+            let item = match (&record.invisible, &record.data, &record.curve_data) {
+                (Some(invisible), _, _) => {
+                    clip_bounds_to_fixed(&invisible.data_bounds(logs.0, logs.1), &fixed)
+                }
+                (None, _, Some(c)) if record.kind != PlotItemKind::Histogram => {
+                    points_reset_bounds(
+                        &c.x,
+                        &c.y,
+                        c.x_error.as_ref(),
+                        c.y_error.as_ref(),
+                        c.y_axis,
+                        &fixed,
+                        logs,
+                    )
+                }
+                (None, Some(RetainedItemData::Scatter { x, y, .. }), _) => {
+                    points_reset_bounds(x, y, None, None, YAxis::Left, &fixed, logs)
+                }
+                (None, Some(RetainedItemData::Histogram { edges, counts, .. }), _) => {
+                    let axis = if record.bounds.y_right.is_some() {
+                        YAxis::Right
+                    } else {
+                        YAxis::Left
+                    };
+                    histogram_reset_bounds(edges, counts, axis, &fixed)
+                }
+                _ => clip_bounds_to_fixed(&record.bounds, &fixed),
+            };
+            if let Some(item) = item {
+                merged.include_bounds(&item);
+            }
+        }
+        // A fixed axis keeps its limits whatever lies inside them (silx
+        // `_resetZoom` docstring), including when no item has data there.
+        let mut range = raw_data_range_from_bounds(&merged);
+        range.x = fixed.x.or(range.x);
+        range.y = fixed.y_left.or(range.y);
+        range.y2 = fixed.y_right.or(range.y2);
+        range
     }
 
     /// Whether no axis has accumulated any data bounds.
@@ -10450,6 +11197,10 @@ impl PlotWidget {
     }
 
     fn apply_limits_from_data_bounds(&mut self) {
+        self.refit_to_data_bounds(self.backend.plot().data_margins());
+    }
+
+    fn refit_to_data_bounds(&mut self, margins: DataMargins) {
         // Refit the extra axes first: each autoscale-on extra axis fits its
         // own curves (the multi-axis sibling of the left/right refit). Extra
         // axes are not part of the limits-history snapshot (interactive
@@ -10469,9 +11220,11 @@ impl PlotWidget {
         // of being skipped (the old x/y_left early-return here). The raw
         // range goes in as-is; the owner repairs degenerate/out-of-float32
         // spans via silx `checkAxisLimits` before applying margins.
-        let range = raw_data_range_from_bounds(&self.data_bounds);
+        let range = self.reset_data_range();
         let before = self.limits_snapshot();
-        self.backend.plot_mut().reset_zoom_to_data_range(range);
+        self.backend
+            .plot_mut()
+            .reset_zoom_with_margins(range, margins);
         self.push_limits_changed_if(before);
     }
 }
@@ -11238,17 +11991,17 @@ impl HistogramWidget {
         self.statistics
     }
 
-    /// The controls, the stats line and the plot. Returns whether a control
-    /// changed, so the caller re-reads the item.
-    fn ui(&mut self, ui: &mut egui::Ui) -> bool {
+    /// The controls row, the statistic indicators and the plot, laid out as
+    /// silx `HistogramWidget` (the controls and indicators show even with no
+    /// histogram). Returns whether a control changed, so the caller re-reads
+    /// the item.
+    pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        let Some(resolved) = self.shown.as_ref().map(|(h, _)| h.n_bins) else {
-            ui.label("No image with finite pixels.");
-            return false;
-        };
         // Seeded with the resolved count so it shows the silx default.
-        let mut bins = self.n_bins.unwrap_or(resolved).max(2);
+        let resolved = self.shown.as_ref().map(|(h, _)| h.n_bins);
+        let mut bins = self.n_bins.or(resolved).unwrap_or(2).max(2);
         ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Histogram:").strong());
             ui.label("N. bins:");
             if ui
                 .add(egui::DragValue::new(&mut bins).range(2..=9999))
@@ -11259,19 +12012,23 @@ impl HistogramWidget {
             }
             changed |= ui.checkbox(&mut self.use_weights, "Use weights").changed();
         });
-        // Stats line (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
+        // Indicators (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
         // "inf"/"nan" spellings for the non-finite mean/std/sum).
         use crate::widget::stats_widget::format_g_python;
         let show = |v: Option<f64>| v.map_or("-".to_owned(), |v| format_g_python(v, 5));
         let s = self.statistics;
-        ui.label(format!(
-            "min {}  max {}  mean {}  std {}  sum {}",
-            show(s.min),
-            show(s.max),
-            show(s.mean),
-            show(s.std),
-            show(s.sum),
-        ));
+        ui.horizontal(|ui| {
+            for (name, value) in [
+                ("Min:", s.min),
+                ("Max:", s.max),
+                ("Mean:", s.mean),
+                ("Std:", s.std),
+                ("Sum:", s.sum),
+            ] {
+                ui.label(egui::RichText::new(name).strong());
+                ui.label(show(value));
+            }
+        });
         if let Some(plot) = &mut self.plot {
             plot.show(ui);
         }
@@ -11310,7 +12067,7 @@ impl PixelHistogramWindow {
                     ui,
                     ToolbarIcon::PixelHistogram,
                     self.open,
-                    "Pixel intensity",
+                    ToolbarIcon::PixelHistogram.tooltip(),
                 )
             })
             .inner;
@@ -11324,10 +12081,10 @@ impl PixelHistogramWindow {
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
                 egui::Id::new(widget.id).with("pixel_histogram_window"),
-                "Pixel intensity",
+                "Histogram",
                 egui::vec2(520.0, 480.0),
                 None,
-                |ui| changed = widget.ui(ui),
+                |ui| changed = widget.show(ui),
             );
             if changed {
                 feed(&mut self.widget);
@@ -11900,16 +12657,15 @@ impl Plot2D {
         }
         let response = self.inner.show(ui);
         if self.colormap_dialog.selecting
-            && let Some(DrawEvent::Finished {
-                params:
-                    DrawParams::Rectangle {
-                        x,
-                        y,
-                        width,
-                        height,
-                    },
-                ..
-            }) = response.draw_event
+            && let Some(DrawParams::Rectangle {
+                x,
+                y,
+                width,
+                height,
+            }) = response.draw_events.iter().find_map(|e| match e {
+                DrawEvent::Finished { params, .. } => Some(params.clone()),
+                DrawEvent::InProgress { .. } => None,
+            })
         {
             // The finished rectangle is a selection, not an ROI.
             if response.roi_created.is_some() {
@@ -12115,7 +12871,11 @@ impl Plot2D {
             profile_clearable: self.profile.mode != ProfileMode::None
                 || self.profile.host.has_profile(),
             profile_width: self.profile.host.params.line_width,
-            profile_method: self.profile.host.params.method,
+            profile_method: {
+                let mut button = ProfileOptionToolButton::new();
+                button.set_method(self.profile.host.params.method);
+                button
+            },
         }
     }
 
@@ -12152,8 +12912,12 @@ impl Plot2D {
                 egui::vec2(340.0, 300.0),
                 None,
                 |ui| {
-                    mask.show_toolbar(ui);
-                    self.inner.show_mask_data_controls(ui, &mut mask);
+                    let state = self.inner.mask_panel_state();
+                    mask.set_enabled(state.panel_enabled());
+                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
+                        mask.show_toolbar(ui);
+                        self.inner.show_mask_data_controls(ui, &mut mask, state);
+                    });
                 },
             );
             self.mask_tools = mask;
@@ -12312,19 +13076,14 @@ impl Plot2D {
         }
     }
 
-    /// Draw the median-filter controls (silx `MedianFilterDialog`): an odd
-    /// kernel-width drag, a conditional checkbox, and an Apply button.
+    /// Draw the median-filter controls (silx `MedianFilterDialog`): a
+    /// "filter width:" spinbox (min 1, step 2) and a "conditional" checkbox.
+    /// As in silx there is no Apply button: every change of an option with an
+    /// odd width refilters the original active image (`MedianFilter2DAction`,
+    /// square `(width, width)` kernel) in place, and an even width is ignored.
     ///
     /// `params` holds the popup state (held by the caller, e.g. in egui
-    /// temp-memory); the widgets mutate it. On Apply this runs
-    /// [`PlotWidget::apply_median_filter`] on the active image (square
-    /// `(width, width)` kernel, silx `MedianFilter2DAction`, default
-    /// `mode='nearest'`), replacing it in place, and returns `true`. Returns
-    /// `false` on any frame Apply was not clicked or no scalar image was active.
-    ///
-    /// Render it into any `Ui`; the toolbar shows it in a detachable native
-    /// window via [`crate::widget::detached::show_detached`] for the silx popup
-    /// feel:
+    /// temp-memory). Returns `true` on a frame the image was refiltered.
     ///
     /// ```ignore
     /// plot.show_median_filter(ui, &mut params);
@@ -12334,40 +13093,38 @@ impl Plot2D {
         ui: &mut egui::Ui,
         params: &mut MedianFilterParams,
     ) -> bool {
+        let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("Kernel width:");
-            // silx MedianFilterDialog spinbox: min 1, step 2.
+            ui.label("filter width:");
             let mut width = params.kernel_width.max(1);
             if ui
                 .add(egui::DragValue::new(&mut width).range(1..=99).speed(2.0))
+                .on_hover_text("radius width of the pixel including in the filter\nfor each pixel")
                 .changed()
             {
                 params.kernel_width = width;
+                changed = true;
             }
+            changed |= ui
+                .checkbox(&mut params.conditional, "conditional")
+                .changed();
         });
-        ui.checkbox(&mut params.conditional, "Conditional")
-            .on_hover_text("Replace a pixel only if it is the window min or max");
-
-        let mut applied = false;
-        let has_image = self.get_image_pixels_raw().is_some();
-        if ui
-            .add_enabled(has_image, egui::Button::new("Apply"))
-            .on_hover_text("Replace the active image with its median-filtered copy")
-            .clicked()
-        {
-            applied = self.apply_median_filter(params.kernel_width, params.conditional);
+        if !changed {
+            return false;
         }
-        applied
+        // silx only warns for an even width and leaves the image alone.
+        params.kernel_width % 2 == 1
+            && self.apply_median_filter(params.kernel_width, params.conditional)
     }
 
     /// Draw a median-filter toolbar button that toggles a popup window with the
-    /// kernel/conditional/Apply controls (silx `MedianFilterAction`, a checkable
+    /// filter width and conditional controls (silx `MedianFilterAction`, a checkable
     /// toolbar action opening `MedianFilterDialog`).
     ///
     /// The popup open-state and [`MedianFilterParams`] are stored in egui
     /// temp-memory keyed by this plot's id, so the button is self-contained:
-    /// callers can drop it into any toolbar row. Returns `true` on a frame the
-    /// Apply button replaced the active image.
+    /// callers can drop it into any toolbar row. Returns `true` on a frame an
+    /// option change refiltered the active image.
     ///
     /// Place it inside [`PlotWidget::show_toolbar_with`] to share the standard
     /// toolbar row:
@@ -12387,7 +13144,12 @@ impl Plot2D {
 
         let button = ui
             .add_enabled_ui(has_image, |ui| {
-                toolbar_icon_button(ui, ToolbarIcon::MedianFilter, open, "Median filter")
+                toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::MedianFilter,
+                    open,
+                    ToolbarIcon::MedianFilter.tooltip(),
+                )
             })
             .inner;
         if button.clicked() {
@@ -12402,8 +13164,8 @@ impl Plot2D {
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
                 open_id.with("window"),
-                "Median filter",
-                egui::vec2(320.0, 220.0),
+                "Median filter options",
+                egui::vec2(320.0, 120.0),
                 None,
                 |ui| {
                     applied = self.show_median_filter(ui, &mut params);
@@ -14978,6 +15740,7 @@ impl ImageView {
         // applied to the image after the row is laid out (single-owner pattern,
         // mirroring the radar drag above).
         let mut dragged_levels: Option<(f64, f64)> = None;
+        let mut dragged_gamma: Option<f64> = None;
         let response = ui.horizontal(|ui| {
             let response = ui
                 .allocate_ui(egui::vec2(img_w, img_h), |ui| self.image_plot.show(ui))
@@ -15003,7 +15766,9 @@ impl ImageView {
                     .with_histogram(self.value_histogram.clone())
                     .with_levels(self.colormap.vmin, self.colormap.vmax)
                     .with_bar_bounds(guides.top(), guides.bottom());
-                    dragged_levels = bar.ui(ui, egui::vec2(colorbar_w, img_h)).dragged_levels;
+                    let dragged = bar.ui(ui, egui::vec2(colorbar_w, img_h));
+                    dragged_levels = dragged.dragged_levels;
+                    dragged_gamma = dragged.dragged_gamma;
                 } else {
                     self.colorbar().ui(ui, egui::vec2(colorbar_w, img_h));
                 }
@@ -15016,6 +15781,12 @@ impl ImageView {
         // re-upload, not a recompute of the pixel data.
         if let Some((vmin, vmax)) = dragged_levels {
             self.colormap.set_vrange(vmin, vmax);
+            self.image_plot.set_default_colormap(self.colormap.clone());
+            self.upload_image();
+        }
+        // The Gamma marker drag (silx ColormapDialog) sets the exponent the same way.
+        if let Some(gamma) = dragged_gamma {
+            self.colormap.gamma = gamma as f32;
             self.image_plot.set_default_colormap(self.colormap.clone());
             self.upload_image();
         }
@@ -15875,6 +16646,7 @@ impl ScatterView {
         self.yerror = yerror;
         self.colormap = Some(colormap);
         self.rebuild_visualization();
+        self.sync_profile_colormap();
         Ok(())
     }
 
@@ -15899,6 +16671,7 @@ impl ScatterView {
         self.yerror = None;
         self.colormap = None;
         self.irregular_grid_mesh = None;
+        self.sync_profile_colormap();
         self.mask.reset_len(0);
         self.blank_scatter_item();
         for handle in [self.grid_handle.take(), self.triangles_handle.take()]
@@ -15936,8 +16709,15 @@ impl ScatterView {
     pub fn set_colormap(&mut self, colormap: Colormap) {
         self.colormap = Some(colormap);
         self.rebuild_visualization();
+        self.sync_profile_colormap();
         self.inner
             .emit_item_changes(self.scatter_handle, [ItemChangedType::Colormap]);
+    }
+
+    /// Give the profile manager the scatter's colormap, which colours its ROIs
+    /// (silx `ProfileManager.__itemChanged` on a colormap change).
+    fn sync_profile_colormap(&mut self) {
+        self.profile.manager.set_colormap(self.colormap.as_ref());
     }
 
     /// The active scatter visualization mode (silx `Scatter.getVisualization`).
@@ -18051,11 +18831,88 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
     if old.bgcolor != new.bgcolor {
         out.push(ItemChangedType::BackgroundColor);
     }
+    if old.font != new.font {
+        out.push(ItemChangedType::Font);
+    }
     out
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn toolbar_tooltips_are_silx_action_tooltips() {
+        use super::ToolbarIcon as I;
+        // silx actions/control.py, mode.py, io.py, histogram.py, medfilt.py.
+        for (icon, want) in [
+            (I::Zoom, "Zoom-in on mouse selection"),
+            (I::Pan, "Pan the view"),
+            (I::ZoomIn, "Zoom in the plot"),
+            (I::ZoomOut, "Zoom out the plot"),
+            (I::ZoomBack, "Zoom back the plot"),
+            (
+                I::AutoscaleX,
+                "Enable x-axis auto-scale when checked.\nIf unchecked, x-axis does not change when reseting zoom.",
+            ),
+            (
+                I::AutoscaleY,
+                "Enable y-axis auto-scale when checked.\nIf unchecked, y-axis does not change when reseting zoom.",
+            ),
+            (I::LogX, "Logarithmic x-axis when checked"),
+            (I::LogY, "Logarithmic y-axis when checked"),
+            (I::Grid, "Toggle grid (on/off)"),
+            (I::CurveStyle, "Change curve line and markers style"),
+            (I::Colormap, "Change colormap"),
+            (I::Colorbar, "Show/Hide the colorbar"),
+            (I::Cursor, "Enable crosshair cursor when checked"),
+            (
+                I::ShowAxis,
+                "Show plot axis when checked, otherwise hide them",
+            ),
+            (I::Save, "Save curve/image/plot snapshot dialog"),
+            (I::Print, "Open print dialog"),
+            (I::Copy, "Copy a snapshot of the plot into the clipboard"),
+            (I::MedianFilter, "Apply a median filter on the image"),
+            (I::PixelHistogram, "Compute image intensity distribution"),
+        ] {
+            assert_eq!(icon.tooltip(), want, "{icon:?}");
+        }
+    }
+
+    #[test]
+    fn profile_menu_uses_silx_action_text_and_tooltips() {
+        use super::{ProfileMode as M, profile_mode_texts};
+        let want = [
+            (
+                M::Horizontal,
+                "Define an horizontal line profile",
+                "Enables horizontal line profile selection mode",
+            ),
+            (
+                M::Vertical,
+                "Define a vertical line profile",
+                "Enables vertical line profile selection mode",
+            ),
+            (
+                M::Line,
+                "Define a line profile",
+                "Enables line profile selection mode",
+            ),
+            (
+                M::DirectedLine,
+                "Define a directed line profile",
+                "Enables directed line profile selection mode",
+            ),
+            (
+                M::Cross,
+                "Define a cross profile",
+                "Enables cross profile selection mode",
+            ),
+        ];
+        for (mode, text, tip) in want {
+            assert_eq!(profile_mode_texts(mode), Some((text, tip)), "{mode:?}");
+        }
+    }
+
     #[test]
     fn log_toggles_use_silx_scale_icons_outside_plot_window() {
         // silx's X/Y scale buttons swap xscale-linear/-log with the scale;
@@ -18958,7 +19815,7 @@ mod tests {
         plot.limits = (0.0, 1.0, 0.0, 1.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(true);
-        apply_widget_reset(&mut plot, data_bounds((10.0, 20.0), (-5.0, 5.0), None));
+        apply_widget_reset(&mut plot, data_bounds((0.0, 1.0), (-5.0, 5.0), None));
         assert_eq!(plot.limits, (0.0, 1.0, -5.0, 5.0));
     }
 
@@ -18988,7 +19845,7 @@ mod tests {
         plot.limits = (0.0, 1.0, 0.0, 1.0);
         plot.set_x_autoscale(true);
         plot.set_y_autoscale(false);
-        apply_widget_reset(&mut plot, data_bounds((10.0, 20.0), (-5.0, 5.0), None));
+        apply_widget_reset(&mut plot, data_bounds((10.0, 20.0), (0.0, 1.0), None));
         assert_eq!(plot.limits, (10.0, 20.0, 0.0, 1.0));
     }
 
@@ -19144,9 +20001,13 @@ mod tests {
             SaveTarget::from_path(Path::new("/tmp/fig.jpeg")),
             Some(SaveTarget::Figure(SaveFormat::Jpeg))
         );
-        // Still-unsupported (ps) / extensionless paths are not save targets,
-        // so save_to_path returns Ok(false) for them.
-        assert_eq!(SaveTarget::from_path(Path::new("/tmp/fig.ps")), None);
+        // ps is a figure format (matplotlib's `ps` backend); extensionless
+        // paths are not save targets, so save_to_path returns Ok(false) for
+        // them.
+        assert_eq!(
+            SaveTarget::from_path(Path::new("/tmp/fig.ps")),
+            Some(SaveTarget::Figure(SaveFormat::Ps))
+        );
         assert_eq!(SaveTarget::from_path(Path::new("/tmp/noext")), None);
     }
 
@@ -19424,6 +20285,15 @@ mod tests {
             histogram_step_values(&[0.0, 1.0], &[2.0, 4.0]).unwrap_err(),
             PlotDataError::HistogramLength { bins: 2, edges: 2 }
         );
+    }
+
+    #[test]
+    fn legend_icon_colour_carries_alpha_and_hides_per_point_colours() {
+        let red = Color32::from_rgb(200, 0, 0);
+        let half = CurveData::new(vec![0.0], vec![0.0], apply_curve_alpha(red, 0.5));
+        assert_eq!(curve_legend_icon_color(&half), apply_curve_alpha(red, 0.5));
+        let per_point = CurveData::new(vec![0.0], vec![0.0], red).with_colors(vec![red]);
+        assert_eq!(curve_legend_icon_color(&per_point), Color32::TRANSPARENT);
     }
 
     #[test]
@@ -19801,6 +20671,17 @@ mod tests {
         let (_, ys) =
             free_line_profile(3, 3, &data, (0.0, 1.0), (2.0, 1.0), 3, ProfileMethod::Sum).unwrap();
         assert_eq!(ys, vec![30.0, 33.0, 36.0]);
+    }
+
+    #[test]
+    fn free_line_profile_single_pixel_starts_at_the_row_like_silx() {
+        // silx `core.py:535-551` tests `startPt[1] == endPt[1]` first, so a
+        // one-pixel line (both tests true) is positioned by its row.
+        let data = [0.0, 1.0, 2.0, 10.0, 11.0, 12.0, 20.0, 21.0, 22.0];
+        let (x, y) =
+            free_line_profile(3, 3, &data, (2.0, 1.0), (2.0, 1.0), 1, ProfileMethod::Mean).unwrap();
+        assert_eq!(x, vec![1.0]);
+        assert_eq!(y, vec![12.0]);
     }
 
     #[test]

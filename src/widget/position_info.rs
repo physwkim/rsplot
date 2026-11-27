@@ -241,9 +241,6 @@ pub fn format_value(value: f64) -> String {
             "inf".to_owned()
         };
     }
-    if value == 0.0 && value.is_sign_negative() {
-        return "-0".to_owned();
-    }
     crate::widget::stats_widget::format_significant(value, 7)
 }
 

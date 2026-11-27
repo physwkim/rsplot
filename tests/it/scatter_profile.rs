@@ -233,3 +233,26 @@ fn the_manager_shares_the_view_s_scatter_arrays() {
     assert_eq!(item.y.as_ptr(), data.y.as_ptr());
     assert_eq!(item.values.as_ptr(), data.values.as_ptr());
 }
+
+#[test]
+fn profile_rois_take_the_scatter_colormap_cursor_colour() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+
+    let mut view = ScatterView::new(&rs, 0);
+    let (x, y, values) = affine_scatter();
+    view.set_data(&x, &y, &values, Colormap::viridis(0.0, 12.0))
+        .expect("equal-length scatter data");
+    let id = line(&mut view, (0.5, 0.5), (3.5, 3.5));
+    assert_eq!(
+        view.profile_manager().color(id),
+        Some(rsplot::ColormapName::Viridis.cursor_color())
+    );
+
+    // A colormap change recolours the existing ROI (silx `__itemChanged`).
+    view.set_colormap(Colormap::new(rsplot::ColormapName::Magma, 0.0, 12.0));
+    assert_eq!(
+        view.profile_manager().color(id),
+        Some(rsplot::ColormapName::Magma.cursor_color())
+    );
+}

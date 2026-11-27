@@ -258,6 +258,8 @@ pub enum SymbolToolChange {
 pub struct SymbolToolButton {
     symbol: Option<Symbol>,
     size: f32,
+    /// Slider value shown while the handle is dragged, not yet applied.
+    pending_size: Option<f32>,
 }
 
 impl Default for SymbolToolButton {
@@ -265,6 +267,7 @@ impl Default for SymbolToolButton {
         Self {
             symbol: Some(Symbol::Circle),
             size: Self::DEFAULT_SIZE,
+            pending_size: None,
         }
     }
 }
@@ -312,30 +315,62 @@ impl SymbolToolButton {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
         let face = icons::icon_button(ui, "plot-symbols", false, true, Self::TOOLTIP);
         let mut change = None;
-        egui::Popup::menu(&face).show(|ui| {
-            // Size slider (silx `_addSizeSliderToMenu`, range 1..=20).
-            let mut size = self.size;
-            if ui
-                .add(egui::Slider::new(&mut size, Self::MIN_SIZE..=Self::MAX_SIZE).text("Size"))
-                .changed()
-            {
-                self.set_size(size);
-                change = Some(SymbolToolChange::Size(self.size));
-            }
-            ui.separator();
-            // Symbol list (silx `_addSymbolsToMenu`).
-            for symbol in Symbol::MENU {
-                if ui
-                    .selectable_label(self.symbol == symbol, Symbol::menu_name(symbol))
-                    .clicked()
-                {
-                    self.set_symbol(symbol);
-                    change = Some(SymbolToolChange::Symbol(symbol));
-                    ui.close();
-                }
-            }
-        });
+        egui::Popup::menu(&face).show(|ui| change = self.menu_ui(ui));
         change
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<SymbolToolChange> {
+        let mut change = None;
+        // Size slider (silx `_addSizeSliderToMenu`, range 1..=20).
+        if let Some(size) = deferred_slider(
+            ui,
+            self.size,
+            &mut self.pending_size,
+            Self::MIN_SIZE..=Self::MAX_SIZE,
+            "Size",
+        ) {
+            self.set_size(size);
+            change = Some(SymbolToolChange::Size(self.size));
+        }
+        ui.separator();
+        // Symbol list (silx `_addSymbolsToMenu`).
+        for symbol in Symbol::MENU {
+            if ui
+                .selectable_label(self.symbol == symbol, Symbol::menu_name(symbol))
+                .clicked()
+            {
+                self.set_symbol(symbol);
+                change = Some(SymbolToolChange::Symbol(symbol));
+                ui.close();
+            }
+        }
+        change
+    }
+}
+
+/// A slider with qt's `setTracking(False)`: the handle follows the drag but the
+/// value is only returned on release; a click or key press (no drag in
+/// progress) returns it at once. `pending` holds the value shown mid-drag.
+fn deferred_slider<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: T,
+    pending: &mut Option<T>,
+    range: std::ops::RangeInclusive<T>,
+    text: &str,
+) -> Option<T> {
+    let mut shown = pending.unwrap_or(value);
+    // silx sliders are `QSlider`s, which step by whole numbers.
+    let mut slider = egui::Slider::new(&mut shown, range).integer();
+    if !text.is_empty() {
+        slider = slider.text(text);
+    }
+    let response = ui.add(slider);
+    if response.drag_stopped() || (response.changed() && !response.dragged()) {
+        *pending = None;
+        Some(shown)
+    } else {
+        *pending = response.dragged().then_some(shown);
+        None
     }
 }
 
@@ -568,6 +603,8 @@ pub enum ScatterToolChange {
 pub struct ScatterVisualizationToolButton {
     bins: usize,
     size: f32,
+    pending_bins: Option<usize>,
+    pending_size: Option<f32>,
 }
 
 impl Default for ScatterVisualizationToolButton {
@@ -575,6 +612,8 @@ impl Default for ScatterVisualizationToolButton {
         Self {
             bins: Self::DEFAULT_BINS,
             size: SymbolToolButton::DEFAULT_SIZE,
+            pending_bins: None,
+            pending_size: None,
         }
     }
 }
@@ -658,10 +697,8 @@ impl ScatterVisualizationToolButton {
             }
             ui.separator();
             ui.menu_button("N Bins", |ui| {
-                let mut bins = self.bins;
-                if ui
-                    .add(egui::Slider::new(&mut bins, Self::BINS_RANGE))
-                    .drag_stopped()
+                if let Some(bins) =
+                    deferred_slider(ui, self.bins, &mut self.pending_bins, Self::BINS_RANGE, "")
                 {
                     self.set_bins(bins);
                     change = Some(ScatterToolChange::Bins(self.bins));
@@ -678,14 +715,13 @@ impl ScatterVisualizationToolButton {
             }
         });
         ui.menu_button("Symbol Size", |ui| {
-            let mut size = self.size;
-            if ui
-                .add(egui::Slider::new(
-                    &mut size,
-                    SymbolToolButton::MIN_SIZE..=SymbolToolButton::MAX_SIZE,
-                ))
-                .changed()
-            {
+            if let Some(size) = deferred_slider(
+                ui,
+                self.size,
+                &mut self.pending_size,
+                SymbolToolButton::MIN_SIZE..=SymbolToolButton::MAX_SIZE,
+                "",
+            ) {
                 self.size = size.clamp(SymbolToolButton::MIN_SIZE, SymbolToolButton::MAX_SIZE);
                 change = Some(ScatterToolChange::Size(self.size));
             }
@@ -896,6 +932,47 @@ impl RulerToolButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// silx slider `setTracking(False)`: the symbol size applies on release,
+    /// not while the handle is dragged.
+    #[test]
+    fn symbol_size_slider_applies_on_release() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut button = SymbolToolButton::new();
+        let changes = std::cell::RefCell::new(Vec::<SymbolToolChange>::new());
+        let mut harness = Harness::new_ui(|ui| {
+            changes.borrow_mut().extend(button.menu_ui(ui));
+        });
+        harness.run();
+        let rect = harness.get_by_role(egui::accesskit::Role::Slider).rect();
+        let y = rect.center().y;
+        let press = rect.left() + 2.0;
+        harness.hover_at(egui::pos2(press, y));
+        harness.event(egui::Event::PointerButton {
+            pos: egui::pos2(press, y),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        harness.run();
+        harness.hover_at(egui::pos2(press + 33.0, y));
+        harness.run();
+        assert!(changes.borrow().is_empty(), "still dragging");
+        harness.event(egui::Event::PointerButton {
+            pos: egui::pos2(press + 33.0, y),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        harness.run();
+        let changes = changes.borrow();
+        assert!(
+            matches!(changes.as_slice(), [SymbolToolChange::Size(s)]
+                if *s > SymbolToolButton::MIN_SIZE && s.fract() == 0.0),
+            "one change on release: {changes:?}"
+        );
+    }
 
     #[test]
     fn profile_option_button_follows_silx_states() {

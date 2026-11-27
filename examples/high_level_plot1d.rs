@@ -179,7 +179,9 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::ItemUpdated { handle, kind } => format!("updated {kind:?} #{handle}"),
         PlotEvent::ItemRemoved { handle, kind } => format!("removed {kind:?} #{handle}"),
         PlotEvent::ItemChanged { handle, change } => format!("changed {change:?} #{handle}"),
-        PlotEvent::ActiveItemChanged { previous, current } => {
+        PlotEvent::ActiveItemChanged {
+            previous, current, ..
+        } => {
             format!("active {previous:?} -> {current:?}")
         }
         PlotEvent::CurrentItemChanged { previous, current } => {

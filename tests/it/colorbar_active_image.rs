@@ -1,0 +1,50 @@
+//! silx `ColorBarWidget._activeImageChanged`: the colorbar shows the colormap
+//! of the active image, not of whichever image is drawn on top. Needs a GPU.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Colormap, ColormapName, PlotWidget};
+
+fn shown() -> (Harness<'static>, Rc<RefCell<PlotWidget>>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let plot = Rc::new(RefCell::new(PlotWidget::new(&rs, 0)));
+    let app = plot.clone();
+    let harness = Harness::builder()
+        .with_size(egui::vec2(400.0, 300.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app.borrow_mut().show(ui);
+        });
+    (harness, plot)
+}
+
+#[test]
+fn colorbar_follows_the_active_image_not_the_top_one() {
+    let (mut h, plot) = shown();
+    let (a, b) = {
+        let mut p = plot.borrow_mut();
+        let px = [0.0_f32, 1.0, 2.0, 3.0];
+        let a = p.add_image(2, 2, &px, Colormap::new(ColormapName::Viridis, 0.0, 3.0));
+        let b = p.add_image(2, 2, &px, Colormap::new(ColormapName::Gray, 0.0, 3.0));
+        (a, b)
+    };
+    h.run();
+    assert_eq!(
+        plot.borrow().colorbar_colormap().unwrap().name(),
+        Some("viridis".to_owned())
+    );
+    plot.borrow_mut().set_active_image(Some(b));
+    h.run();
+    assert_eq!(
+        plot.borrow().colorbar_colormap().unwrap().name(),
+        Some("gray".to_owned())
+    );
+    let _ = a;
+}

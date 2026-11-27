@@ -5,12 +5,17 @@ use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use crate::core::items::{LineStyle, Symbol};
 use crate::widget::legend_symbol::legend_symbol_shapes;
 
+/// Icon size (silx `LegendIconWidget.sizeHint`: 50 x 15).
+const ICON_SIZE: (f32, f32) = (50.0, 15.0);
+
 /// One curve as the legends row shows it (silx `_LegendWidget`).
 #[derive(Clone, Debug)]
 pub struct CurveLegendEntry {
     pub legend: String,
     pub color: Color32,
     pub line_style: LineStyle,
+    /// The curve's current line width; the icon line is drawn this thick.
+    pub line_width: f32,
     pub symbol: Option<Symbol>,
     /// An invisible curve's legend is drawn disabled.
     pub visible: bool,
@@ -25,8 +30,8 @@ pub fn legend_icon_shapes(entry: &CurveLegendEntry, rect: Rect) -> Vec<Shape> {
     let color = entry.color;
     let c = rect.center();
     if entry.line_style.draws_line() {
-        let stroke = Stroke::new(2.0, color);
-        let (a, b) = (pos2(rect.left() + 2.0, c.y), pos2(rect.right() - 2.0, c.y));
+        let stroke = Stroke::new(entry.line_width, color);
+        let (a, b) = (pos2(rect.left(), c.y), pos2(rect.right(), c.y));
         match entry.line_style.painter_dashes(stroke.width) {
             None => shapes.push(Shape::line_segment([a, b], stroke)),
             Some((dashes, gaps, offset)) => {
@@ -76,8 +81,10 @@ impl CurveLegendsWidget {
                     .scope(|ui| {
                         ui.add_enabled_ui(e.visible, |ui| {
                             ui.add_space(10.0);
-                            let (rect, _) =
-                                ui.allocate_exact_size(vec2(30.0, 16.0), egui::Sense::hover());
+                            let (rect, _) = ui.allocate_exact_size(
+                                vec2(ICON_SIZE.0, ICON_SIZE.1),
+                                egui::Sense::hover(),
+                            );
                             ui.painter().extend(legend_icon_shapes(e, rect));
                             // Not selectable: a selectable label would take the click that
                             // makes the curve active.
@@ -115,10 +122,26 @@ mod tests {
             legend: name.into(),
             color: Color32::RED,
             line_style: LineStyle::Solid,
+            line_width: 2.0,
             symbol: None,
             visible: true,
             highlighted: false,
         }
+    }
+
+    #[test]
+    fn icon_line_spans_the_icon_and_has_the_curve_width() {
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(30.0, 16.0));
+        let thick = CurveLegendEntry {
+            line_width: 5.0,
+            ..entry("a")
+        };
+        let shapes = legend_icon_shapes(&thick, r);
+        let Shape::LineSegment { points, stroke } = &shapes[0] else {
+            panic!("expected one line segment, got {shapes:?}");
+        };
+        assert_eq!(stroke.width, 5.0);
+        assert_eq!((points[0].x, points[1].x), (r.left(), r.right()));
     }
 
     #[test]
@@ -159,6 +182,17 @@ mod tests {
             ..entry("a")
         };
         assert!(legend_icon_shapes(&none, r).is_empty());
+    }
+
+    #[test]
+    fn legend_icon_is_50_by_15() {
+        let ctx = egui::Context::default();
+        let mut w = CurveLegendsWidget::new();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show(ui, &[entry("")]);
+        });
+        // 10 px leading padding plus the icon; an empty label adds no width.
+        assert_eq!(w.rects[0].width(), 10.0 + 50.0);
     }
 
     #[test]

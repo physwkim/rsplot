@@ -48,3 +48,16 @@ fn histogram_reports_its_alignment() {
     let curve = plot.add_curve_spec(CurveSpec::new(&[0.0], &[0.0], Color32::RED));
     assert_eq!(plot.histogram_alignment(curve), None);
 }
+
+#[test]
+fn new_shape_is_drawn_on_silx_default_layer_two() {
+    let mut p = {
+        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        rsplot::install(&rs);
+        PlotWidget::new(&rs, 0)
+    };
+    let c = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
+    let r = p.add_rectangle(0.0, 0.0, 1.0, 1.0, Color32::BLUE, true);
+    assert_eq!(p.item_z_value(c), 1.0);
+    assert_eq!(p.item_z_value(r), 2.0);
+}

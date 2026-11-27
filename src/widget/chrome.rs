@@ -12,7 +12,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Visuals, pos2, 
 use crate::core::colormap::{Colormap, Normalization};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
 use crate::core::items::{LineStyle, Symbol, points_to_px};
-use crate::core::marker::{Marker, MarkerKind, TextAnchor};
+use crate::core::marker::{Marker, MarkerFont, MarkerKind, TextAnchor};
 use crate::core::plot::GraphCursor;
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
@@ -898,7 +898,7 @@ pub fn draw_axes_with_x_tick_mode(
         let half_w = galley.size().x * 0.5;
         if x_cull.admit(px - half_w, px + half_w) {
             painter.galley(
-                pos2(px - half_w, area.bottom() + tick_len),
+                pos2(px - half_w, area.bottom() + tick_len + 0.5 / ppp),
                 galley,
                 style.text,
             );
@@ -941,7 +941,10 @@ pub fn draw_axes_with_x_tick_mode(
         let size = galley.size();
         if y_cull.admit(py - size.y * 0.5, py + size.y * 0.5) {
             painter.galley(
-                pos2(area.left() - tick_len - size.x, py - size.y * 0.5),
+                pos2(
+                    area.left() - tick_len - 0.5 / ppp - size.x,
+                    py - size.y * 0.5,
+                ),
                 galley,
                 style.text,
             );
@@ -989,7 +992,7 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
         let half_h = galley.size().y * 0.5;
         if cull.admit(py - half_h, py + half_h) {
             painter.galley(
-                pos2(area.right() + tick_len, py - half_h),
+                pos2(area.right() + tick_len + 0.5 / ppp, py - half_h),
                 galley,
                 style.text,
             );
@@ -1141,7 +1144,7 @@ pub fn draw_labels(
         let galley = elided_singleline(painter, t, title_font, style.text, h_max);
         let size = galley.size();
         painter.galley(
-            pos2(area.center().x - size.x * 0.5, full.top() + 2.0),
+            pos2(area.center().x - size.x * 0.5, area.top() - 5.0 - size.y),
             galley,
             style.text,
         );
@@ -1705,12 +1708,15 @@ fn draw_roi_with_handles(
     if let (Some(name), Some(anchor)) = (appearance.name.filter(|s| !s.is_empty()), label_anchor) {
         draw_marker_label(
             painter,
-            anchor,
-            TextAnchor::Bottom,
+            &MarkerLabel {
+                attach: anchor,
+                anchor: TextAnchor::Bottom,
+                text: name,
+                color,
+                bg: Some(style.readout_bg),
+                font: None,
+            },
             (0.0, 3.0),
-            name,
-            color,
-            Some(style.readout_bg),
         );
     }
 }
@@ -1893,18 +1899,24 @@ fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, col
 /// silx `BackendOpenGL._TEXT_MARKER_PADDING`: the marker-label quad's padding.
 const MARKER_TEXT_PADDING: f32 = 4.0;
 
-fn draw_marker_label(
-    painter: &Painter,
-    attach: Pos2,
-    anchor: TextAnchor,
-    pixel_padding: (f32, f32),
-    text: &str,
-    color: Color32,
-    bg: Option<Color32>,
-) {
+fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: (f32, f32)) {
+    let MarkerLabel {
+        attach,
+        anchor,
+        text,
+        color,
+        bg,
+        font: marker_font,
+    } = *label;
     // silx's default `QFont` is 10 pt (BackendOpenGL.py:1196).
-    let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
-    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+    let text_px = marker_font.map_or_else(plot_font::text_px, |f| points_to_px(f.size_pt));
+    let mut font = plot_font::font_id(painter.ctx(), text_px);
+    if marker_font.is_some_and(|f| f.monospace) {
+        font.family = egui::FontFamily::Monospace;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.sections[0].format.italics = marker_font.is_some_and(|f| f.italic);
+    let galley = painter.layout_job(job);
     let size = galley.size();
     // silx's offsets are device px (BackendOpenGL.py:491). Its `Text2D` quad is
     // the rasterised image plus `int(4 * dpr)` device px of padding on every
@@ -1914,7 +1926,7 @@ fn draw_marker_label(
     // top (`1.2 * ` the 0.81 em height of "lp"), independent of the text.
     let ppp = painter.ctx().pixels_per_point();
     let pad = (MARKER_TEXT_PADDING * ppp).trunc() / ppp;
-    let em_dev = plot_font::text_px() * ppp;
+    let em_dev = text_px * ppp;
     let image_h = ((0.972 * em_dev).ceil() + 2.0) / ppp;
     let baseline = (0.972 * em_dev).round() / ppp;
     let quad = vec2(size.x + 2.0 * pad, image_h + 2.0 * pad);
@@ -1981,19 +1993,12 @@ struct MarkerLabel<'a> {
     text: &'a str,
     color: Color32,
     bg: Option<Color32>,
+    font: Option<MarkerFont>,
 }
 
 fn draw_marker_labels(painter: &Painter, labels: &[MarkerLabel<'_>]) {
     for l in labels {
-        draw_marker_label(
-            painter,
-            l.attach,
-            l.anchor,
-            (3.0, 3.0),
-            l.text,
-            l.color,
-            l.bg,
-        );
+        draw_marker_label(painter, l, (3.0, 3.0));
     }
 }
 
@@ -2030,6 +2035,7 @@ fn draw_marker<'a>(
                         text,
                         color: m.color,
                         bg: m.bgcolor,
+                        font: m.font,
                     });
                 }
             }
@@ -2052,12 +2058,15 @@ fn draw_marker<'a>(
                     // va="top", pixel_offset (5, 3).
                     draw_marker_label(
                         painter,
-                        pos2(px, area.top()),
-                        m.text_anchor,
+                        &MarkerLabel {
+                            attach: pos2(px, area.top()),
+                            anchor: m.text_anchor,
+                            text,
+                            color: m.color,
+                            bg: m.bgcolor,
+                            font: m.font,
+                        },
                         (3.0, 3.0),
-                        text,
-                        m.color,
-                        m.bgcolor,
                     );
                 }
             }
@@ -2080,12 +2089,15 @@ fn draw_marker<'a>(
                     // right-aligned above it, pixelOffset 3.
                     draw_marker_label(
                         painter,
-                        pos2(area.right(), py),
-                        m.text_anchor,
+                        &MarkerLabel {
+                            attach: pos2(area.right(), py),
+                            anchor: m.text_anchor,
+                            text,
+                            color: m.color,
+                            bg: m.bgcolor,
+                            font: m.font,
+                        },
                         (3.0, 3.0),
-                        text,
-                        m.color,
-                        m.bgcolor,
                     );
                 }
             }
@@ -2809,12 +2821,15 @@ mod tests {
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             draw_marker_label(
                 ui.painter(),
-                pos2(100.0, 100.0),
-                TextAnchor::default(),
+                &MarkerLabel {
+                    attach: pos2(100.0, 100.0),
+                    anchor: TextAnchor::default(),
+                    text: "hline",
+                    color: Color32::BLUE,
+                    bg: None,
+                    font: None,
+                },
                 (0.0, 0.0),
-                "hline",
-                Color32::BLUE,
-                None,
             );
         });
         let size = out
@@ -2826,6 +2841,42 @@ mod tests {
             })
             .expect("label text drawn");
         assert_eq!(size, points_to_px(10.0));
+    }
+
+    /// silx `Marker.setFont`: the label takes the marker font's size, family
+    /// and slant instead of the 10 pt plot font.
+    #[test]
+    fn marker_label_uses_the_marker_font() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_marker_label(
+                ui.painter(),
+                &MarkerLabel {
+                    attach: pos2(100.0, 100.0),
+                    anchor: TextAnchor::default(),
+                    text: "peak",
+                    color: Color32::BLUE,
+                    bg: None,
+                    font: Some(MarkerFont {
+                        size_pt: 18.0,
+                        monospace: true,
+                        italic: true,
+                    }),
+                },
+                (0.0, 0.0),
+            );
+        });
+        let format = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.sections[0].format.clone()),
+                _ => None,
+            })
+            .expect("label text drawn");
+        assert_eq!(format.font_id.size, points_to_px(18.0));
+        assert_eq!(format.font_id.family, egui::FontFamily::Monospace);
+        assert!(format.italics);
     }
 
     /// The text drawn by the axes, y2 and extra ticks, labels and a marker label,
@@ -2860,12 +2911,15 @@ mod tests {
                 draw_labels(p, area.expand(50.0), area, &labels, true, &style);
                 draw_marker_label(
                     p,
-                    pos2(100.0, 100.0),
-                    TextAnchor::default(),
+                    &MarkerLabel {
+                        attach: pos2(100.0, 100.0),
+                        anchor: TextAnchor::default(),
+                        text: "m",
+                        color: Color32::BLUE,
+                        bg: None,
+                        font: None,
+                    },
                     (0.0, 0.0),
-                    "m",
-                    Color32::BLUE,
-                    None,
                 );
             });
             shapes = out.shapes;
@@ -2879,6 +2933,41 @@ mod tests {
             .collect();
         assert!(texts.len() >= 10, "{} texts", texts.len());
         texts
+    }
+
+    /// silx puts the main title bottom-aligned 5 px above the plot area, centred
+    /// on it (`GLPlotFrame2D._renderTitle`-equivalent: y = top margin - 5).
+    #[test]
+    fn title_bottom_sits_five_px_above_the_plot_area() {
+        let area = Rect::from_min_max(pos2(120.0, 60.0), pos2(720.0, 510.0));
+        let ctx = egui::Context::default();
+        let style = Style::from_visuals(&egui::Visuals::dark());
+        let labels = Labels {
+            title: Some("T"),
+            x: None,
+            y: None,
+            y2: None,
+        };
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_labels(
+                ui.painter(),
+                area.expand(60.0),
+                area,
+                &labels,
+                false,
+                &style,
+            );
+        });
+        let (pos, size) = out
+            .shapes
+            .into_iter()
+            .find_map(|s| match s.shape {
+                egui::epaint::Shape::Text(t) => Some((t.pos, t.galley.size())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(pos.y + size.y, area.top() - 5.0);
+        assert_eq!(pos.x + size.x * 0.5, area.center().x);
     }
 
     /// silx skips a marker whose coordinate is invalid on its axis scale
@@ -2985,6 +3074,10 @@ mod tests {
     /// alignment, no padding).
     #[test]
     fn tick_labels_start_at_the_tick_end() {
+        // silx measures the 5 px from the frame line, half a device px outside
+        // the data area (ppp 1 here): x label y 515.5, y label right 114.5 for
+        // an area spanning 120..720 x 60..510.
+        const FRAME_HALF: f32 = 0.5;
         let area = Rect::from_min_max(pos2(100.0, 20.0), pos2(460.0, 320.0));
         let texts = |draw: &dyn Fn(&Painter, &Transform, &Style)| {
             let ctx = egui::Context::default();
@@ -3006,15 +3099,15 @@ mod tests {
         let y_labels: Vec<_> = all.iter().filter(|(p, _)| p.y <= area.bottom()).collect();
         assert!(!x_labels.is_empty() && !y_labels.is_empty());
         for (p, _) in &x_labels {
-            assert_eq!(p.y, area.bottom() + TICK_LENGTH);
+            assert_eq!(p.y, area.bottom() + FRAME_HALF + TICK_LENGTH);
         }
         for (p, sz) in &y_labels {
-            assert_eq!(p.x + sz.x, area.left() - TICK_LENGTH);
+            assert_eq!(p.x + sz.x, area.left() - FRAME_HALF - TICK_LENGTH);
         }
         let y2 = texts(&|p, t, s| draw_y2_ticks(p, t, s, None));
         assert!(!y2.is_empty());
         for (p, _) in &y2 {
-            assert_eq!(p.x, area.right() + TICK_LENGTH);
+            assert_eq!(p.x, area.right() + FRAME_HALF + TICK_LENGTH);
         }
         for (side, base) in [(AxisSide::Right, 480.0), (AxisSide::Left, 80.0)] {
             let e = texts(&|p, t, s| draw_extra_y_ticks(p, t, side, base, base, None, s, None));

@@ -85,6 +85,10 @@ fn double_click_over_empty_space_is_a_double_click() {
 
 /// Whether a single click on the curve vertex at (5, 5) queues `CurveClicked`.
 fn click_reports_curve(selectable: bool) -> bool {
+    click_with(selectable, egui::PointerButton::Primary)
+}
+
+fn click_with(selectable: bool, button: egui::PointerButton) -> bool {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
@@ -107,7 +111,7 @@ fn click_reports_curve(selectable: bool) -> bool {
         raw.events.push(egui::Event::PointerMoved(px));
         raw.events.push(egui::Event::PointerButton {
             pos: px,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
             modifiers: egui::Modifiers::default(),
         });
@@ -124,4 +128,12 @@ fn click_reports_curve(selectable: bool) -> bool {
 fn click_event_is_only_reported_for_selectable_items() {
     assert!(click_reports_curve(true));
     assert!(!click_reports_curve(false));
+}
+
+/// silx `ItemsInteraction._handleClick` picks only for the left button; a
+/// right click still reaches `mouseClicked` but names no item.
+#[test]
+fn a_right_click_on_a_selectable_curve_reports_no_item() {
+    assert!(click_with(true, egui::PointerButton::Primary));
+    assert!(!click_with(true, egui::PointerButton::Secondary));
 }

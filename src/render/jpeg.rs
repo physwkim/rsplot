@@ -210,8 +210,8 @@ fn push_segment(out: &mut Vec<u8>, marker: u8, payload: &[u8]) {
 
 /// Encode an RGBA image (alpha ignored — JPEG has no alpha; the figure is
 /// rendered over an opaque background) as a baseline JFIF JPEG at
-/// [`JPEG_QUALITY`], recording `dpi` in the JFIF density fields.
-pub fn encode_jpeg(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Vec<u8> {
+/// [`JPEG_QUALITY`], with a neutral JFIF density (no units, 1:1).
+pub fn encode_jpeg(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     assert_eq!(rgba.len(), (width * height * 4) as usize);
     let (w, h) = (width as usize, height as usize);
 
@@ -224,11 +224,11 @@ pub fn encode_jpeg(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Vec<u8> {
 
     // ── Headers ─────────────────────────────────────────────────────────
     let mut out = vec![0xFF, 0xD8]; // SOI
-    // APP0 / JFIF 1.01, density in dots-per-inch.
-    let density = (dpi.clamp(1, u32::from(u16::MAX)) as u16).to_be_bytes();
+    // APP0 / JFIF 1.01; units 0 and 1:1 density carry no resolution.
+    let density = 1u16.to_be_bytes();
     let mut app0 = Vec::new();
     app0.extend_from_slice(b"JFIF\0");
-    app0.extend_from_slice(&[1, 1, 1]); // version 1.01, units = dpi
+    app0.extend_from_slice(&[1, 1, 0]); // version 1.01, units = none
     app0.extend_from_slice(&density);
     app0.extend_from_slice(&density);
     app0.extend_from_slice(&[0, 0]); // no thumbnail
@@ -480,14 +480,16 @@ mod tests {
                 rgba.extend_from_slice(&[(x * 12) as u8, (y * 20) as u8, 90, 255]);
             }
         }
-        let jpeg = encode_jpeg(&rgba, w, h, 150);
+        let jpeg = encode_jpeg(&rgba, w, h);
         let segs = parse_segments(&jpeg);
 
         let app0 = &segs[0];
         assert_eq!(app0.0, 0xE0);
         assert_eq!(&app0.1[..5], b"JFIF\0");
-        assert_eq!(app0.1[7], 1, "density units must be dpi");
-        assert_eq!(u16::from_be_bytes([app0.1[8], app0.1[9]]), 150);
+        // No resolution is recorded: units 0 (aspect ratio only), 1:1.
+        assert_eq!(app0.1[7], 0, "density units must be none");
+        assert_eq!(u16::from_be_bytes([app0.1[8], app0.1[9]]), 1);
+        assert_eq!(u16::from_be_bytes([app0.1[10], app0.1[11]]), 1);
 
         let dqts: Vec<_> = segs.iter().filter(|(m, _)| *m == 0xDB).collect();
         assert_eq!(dqts.len(), 2);
@@ -515,7 +517,7 @@ mod tests {
             let v = (i.wrapping_mul(2654435761) >> 8) as u8;
             rgba.extend_from_slice(&[v, v.wrapping_add(85), v.wrapping_add(170), 255]);
         }
-        let jpeg = encode_jpeg(&rgba, w, h, 96);
+        let jpeg = encode_jpeg(&rgba, w, h);
         // Locate the scan: just past the SOS segment.
         let sos_at = jpeg
             .windows(2)
@@ -542,7 +544,7 @@ mod tests {
         let rgba: Vec<u8> = std::iter::repeat_n([128, 128, 128, 255], (w * h) as usize)
             .flatten()
             .collect();
-        let jpeg = encode_jpeg(&rgba, w, h, 96);
+        let jpeg = encode_jpeg(&rgba, w, h);
         let sos_at = jpeg
             .windows(2)
             .position(|p| p == [0xFF, 0xDA])

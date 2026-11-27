@@ -43,3 +43,12 @@ fn leaving_log_y_restores_zero_in_histogram_bounds() {
     p.reset_zoom();
     assert_eq!(p.y_limits(YAxis::Left).unwrap(), (0.0, 9.0));
 }
+
+#[test]
+fn histogram_is_not_filled_by_default() {
+    let mut p = plot();
+    let h = p.add_histogram(&EDGES, &COUNTS, Color32::GREEN).unwrap();
+    assert!(!p.curve_data(h).unwrap().fill);
+    assert!(p.set_curve_fill(h, true));
+    assert!(p.curve_data(h).unwrap().fill);
+}

@@ -1,0 +1,70 @@
+//! silx `ItemsInteraction.Idle.onMove` emits the `hover` signal for markers
+//! only (`_getMarkerAt`); a curve under the cursor is not announced.
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui::{self, Pos2};
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{PlotEvent, PlotWidget, YAxis};
+
+fn run_frame(ctx: &egui::Context, raw: egui::RawInput, f: impl FnMut(&mut egui::Ui)) {
+    let mut out = ctx.run_ui(raw, f);
+    out.textures_delta.clear();
+}
+
+fn screen_input(time: f64) -> egui::RawInput {
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            Pos2::ZERO,
+            egui::vec2(300.0, 300.0),
+        )),
+        ..Default::default()
+    };
+    raw.time = Some(time);
+    raw
+}
+
+/// Hover events queued while the pointer rests on data point (5, 5), where a
+/// diagonal curve passes and, if `marker`, a vertical marker line stands.
+fn hovers_at_centre(marker: bool) -> Vec<PlotEvent> {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.add_curve(&[0.0, 5.0, 10.0], &[0.0, 5.0, 10.0], egui::Color32::RED);
+    if marker {
+        plot.add_x_marker(5.0, egui::Color32::BLUE);
+    }
+    plot.set_graph_x_limits(0.0, 10.0);
+    plot.set_graph_y_limits(0.0, 10.0, YAxis::Left);
+    let ctx = egui::Context::default();
+    for t in [0.0, 0.05] {
+        run_frame(&ctx, screen_input(t), |ui| {
+            plot.show(ui);
+        });
+    }
+    plot.drain_events();
+    let px = plot
+        .data_to_pixel(5.0, 5.0, YAxis::Left)
+        .expect("transform");
+    for (pos, time) in [(px + egui::vec2(30.0, 0.0), 0.10), (px, 0.12)] {
+        let mut raw = screen_input(time);
+        raw.events.push(egui::Event::PointerMoved(pos));
+        run_frame(&ctx, raw, |ui| {
+            plot.show(ui);
+        });
+    }
+    plot.drain_events()
+        .into_iter()
+        .filter(|e| matches!(e, PlotEvent::ItemHovered { .. }))
+        .collect()
+}
+
+#[test]
+fn hovering_a_marker_reports_it() {
+    assert!(!hovers_at_centre(true).is_empty());
+}
+
+#[test]
+fn hovering_a_curve_alone_reports_nothing() {
+    let hovers = hovers_at_centre(false);
+    assert!(hovers.is_empty(), "{hovers:?}");
+}

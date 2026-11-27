@@ -54,7 +54,7 @@ pub enum BuiltinFilter {
 /// and by `PlotWidget::save_to_path` ([`FileFilters::builtin_for_extension`]).
 const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
     (
-        "PNG figure",
+        "View Snapshot as PNG (*.png)",
         &["png"],
         BuiltinFilter::Figure(SaveFormat::Png),
     ),
@@ -64,7 +64,7 @@ const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
         BuiltinFilter::Figure(SaveFormat::Ppm),
     ),
     (
-        "SVG figure",
+        "Plot Snapshot as SVG (*.svg)",
         &["svg"],
         BuiltinFilter::Figure(SaveFormat::Svg),
     ),
@@ -83,6 +83,7 @@ const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
         &["eps"],
         BuiltinFilter::Figure(SaveFormat::Eps),
     ),
+    ("PS figure", &["ps"], BuiltinFilter::Figure(SaveFormat::Ps)),
     (
         "PDF figure",
         &["pdf"],
@@ -95,6 +96,140 @@ const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
     ),
     ("NXdata (HDF5)", NEXUS_HDF5_EXT, BuiltinFilter::NxData),
 ];
+
+/// What a silx default name filter writes (`SaveAction.DEFAULT_*_FILTERS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultFilter {
+    /// The active curve in a text, SpecFile or NumPy format.
+    Curve(CurveFormat),
+    CurveNxData,
+    /// Every curve as one scan of a SpecFile (`DEFAULT_ALL_CURVES_FILTERS`).
+    AllCurvesSpec,
+    /// The active image as text.
+    ImageText(ImageTextFormat),
+    ImageEdf,
+    ImageTiff,
+    ImageNpy,
+    ImagePng,
+    ImageNxData,
+    ScatterNxData,
+}
+
+/// silx's default name filters in dialog order (io.py:100-161), the single
+/// table behind [`default_filters`] and `PlotWidget::save_with_filter`.
+const DEFAULT_FILTERS: &[(FilterKind, &str, DefaultFilter)] = &[
+    (
+        FilterKind::Curve,
+        "Curve as Raw ASCII (*.txt)",
+        DefaultFilter::Curve(CurveFormat::Txt),
+    ),
+    (
+        FilterKind::Curve,
+        "Curve as \";\"-separated CSV (*.csv)",
+        DefaultFilter::Curve(CurveFormat::Csv(';')),
+    ),
+    (
+        FilterKind::Curve,
+        "Curve as \",\"-separated CSV (*.csv)",
+        DefaultFilter::Curve(CurveFormat::Csv(',')),
+    ),
+    (
+        FilterKind::Curve,
+        "Curve as tab-separated CSV (*.csv)",
+        DefaultFilter::Curve(CurveFormat::Csv('\t')),
+    ),
+    (
+        FilterKind::Curve,
+        "Curve as OMNIC CSV (*.csv)",
+        DefaultFilter::Curve(CurveFormat::CsvNoHeader),
+    ),
+    (
+        FilterKind::Curve,
+        "Curve as SpecFile (*.dat)",
+        DefaultFilter::Curve(CurveFormat::Spec),
+    ),
+    (
+        FilterKind::Curve,
+        "Curve as NumPy binary file (*.npy)",
+        DefaultFilter::Curve(CurveFormat::Npy),
+    ),
+    (
+        FilterKind::Curve,
+        "Curve as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)",
+        DefaultFilter::CurveNxData,
+    ),
+    (
+        FilterKind::Curves,
+        "All curves as SpecFile (*.dat)",
+        DefaultFilter::AllCurvesSpec,
+    ),
+    (
+        FilterKind::Image,
+        "Image data as TIFF (*.tif)",
+        DefaultFilter::ImageTiff,
+    ),
+    (
+        FilterKind::Image,
+        "Image data as EDF (*.edf)",
+        DefaultFilter::ImageEdf,
+    ),
+    (
+        FilterKind::Image,
+        "Image data as NumPy binary file (*.npy)",
+        DefaultFilter::ImageNpy,
+    ),
+    (
+        FilterKind::Image,
+        "Image data as ASCII (*.dat)",
+        DefaultFilter::ImageText(ImageTextFormat::Ascii),
+    ),
+    (
+        FilterKind::Image,
+        "Image data as ,-separated CSV (*.csv)",
+        DefaultFilter::ImageText(ImageTextFormat::CsvComma),
+    ),
+    (
+        FilterKind::Image,
+        "Image data as ;-separated CSV (*.csv)",
+        DefaultFilter::ImageText(ImageTextFormat::CsvSemicolon),
+    ),
+    (
+        FilterKind::Image,
+        "Image data as tab-separated CSV (*.csv)",
+        DefaultFilter::ImageText(ImageTextFormat::CsvTab),
+    ),
+    (
+        FilterKind::Image,
+        "Image as PNG (*.png)",
+        DefaultFilter::ImagePng,
+    ),
+    (
+        FilterKind::Image,
+        "Image as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)",
+        DefaultFilter::ImageNxData,
+    ),
+    (
+        FilterKind::Scatter,
+        "Scatter as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)",
+        DefaultFilter::ScatterNxData,
+    ),
+];
+
+/// silx's default name filters of `kind`, in order.
+pub fn default_filters(kind: FilterKind) -> impl Iterator<Item = (&'static str, DefaultFilter)> {
+    DEFAULT_FILTERS
+        .iter()
+        .filter(move |(k, _, _)| *k == kind)
+        .map(|(_, name, filter)| (*name, *filter))
+}
+
+/// The default filter named `name_filter`, if it is one of silx's.
+pub fn default_filter_named(name_filter: &str) -> Option<DefaultFilter> {
+    DEFAULT_FILTERS
+        .iter()
+        .find(|(_, name, _)| *name == name_filter)
+        .map(|(_, _, filter)| *filter)
+}
 
 /// Saves the plot to `path` for the chosen name filter; `true` on success
 /// (silx `func(plot, filename, nameFilter)`).
@@ -159,26 +294,41 @@ impl FileFilters {
     /// `add_filter`.
     pub fn dialog_filters(&self, kinds: &[FilterKind]) -> Vec<(String, Vec<String>)> {
         let mut names: Vec<&str> = Vec::new();
-        let builtin = BUILTIN_FILTERS.iter().map(|(name, exts, _)| {
-            (
-                (*name).to_owned(),
-                exts.iter().map(|e| (*e).to_owned()).collect(),
-            )
-        });
+        let figures = BUILTIN_FILTERS
+            .iter()
+            .filter(|(_, _, filter)| matches!(filter, BuiltinFilter::Figure(_)))
+            .map(|(name, exts, _)| {
+                (
+                    (*name).to_owned(),
+                    exts.iter().map(|e| (*e).to_owned()).collect(),
+                )
+            });
         for kind in kinds {
-            for (name, _) in self.file_filters(*kind) {
-                if !names.contains(&name.as_str()) {
+            let defaults = default_filters(*kind).map(|(name, _)| name);
+            let registered = self.file_filters(*kind).iter().map(|(n, _)| n.as_str());
+            for name in defaults.chain(registered) {
+                if !names.contains(&name) {
                     names.push(name);
                 }
             }
         }
-        builtin
+        figures
             .chain(
                 names
                     .into_iter()
                     .map(|n| (n.to_owned(), filter_extensions(n))),
             )
             .collect()
+    }
+
+    /// The figure format of the built-in filter named `name`.
+    pub fn figure_format_named(name: &str) -> Option<SaveFormat> {
+        BUILTIN_FILTERS
+            .iter()
+            .find_map(|(n, _, filter)| match filter {
+                BuiltinFilter::Figure(format) if *n == name => Some(*format),
+                _ => None,
+            })
     }
 
     /// The built-in filter that saves files with extension `ext`
@@ -205,6 +355,14 @@ impl FileFilters {
     /// Whether saving with `name_filter` appends to the chosen file.
     pub fn appends_to_file(&self, name_filter: &str) -> bool {
         self.append.iter().any(|n| n == name_filter)
+            || matches!(
+                default_filter_named(name_filter),
+                Some(
+                    DefaultFilter::CurveNxData
+                        | DefaultFilter::ImageNxData
+                        | DefaultFilter::ScatterNxData
+                )
+            )
     }
 }
 
@@ -246,9 +404,7 @@ impl SaveTarget {
 
     /// Resolve a path's extension to a save target via [`Self::from_extension`].
     pub fn from_path(path: &Path) -> Option<Self> {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .and_then(Self::from_extension)
+        crate::render::save::path_extension(path).and_then(Self::from_extension)
     }
 }
 
@@ -374,6 +530,86 @@ impl CurveFormat {
     }
 }
 
+/// The columns of a curve file as silx `_get1dData` orders them: x, y, the
+/// x-error column(s), then the y-error column(s), with their labels. All
+/// per-point columns must have equal length; the shortest is followed.
+fn curve_table(
+    x: &[f64],
+    y: &[f64],
+    xlabel: &str,
+    ylabel: &str,
+    x_error: Option<&ErrorBars>,
+    y_error: Option<&ErrorBars>,
+) -> (Vec<String>, Vec<Vec<f64>>) {
+    let mut labels: Vec<String> = vec![ylabel.to_string()];
+    let mut columns: Vec<CsvColumn<'_>> = vec![CsvColumn::Values(y)];
+    if let Some(error) = x_error {
+        push_error_columns(error, xlabel, &mut labels, &mut columns);
+    }
+    if let Some(error) = y_error {
+        push_error_columns(error, ylabel, &mut labels, &mut columns);
+    }
+    let rows = columns
+        .iter()
+        .filter_map(|c| match c {
+            CsvColumn::Values(v) => Some(v.len()),
+            CsvColumn::Broadcast(_) => None,
+        })
+        .fold(x.len(), usize::min);
+    let cell = |c: &CsvColumn<'_>, i: usize| match c {
+        CsvColumn::Values(vals) => vals[i],
+        CsvColumn::Broadcast(e) => *e,
+    };
+    let table = (0..rows)
+        .map(|i| {
+            std::iter::once(x[i])
+                .chain(columns.iter().map(|c| cell(c, i)))
+                .collect()
+        })
+        .collect();
+    let all = std::iter::once(xlabel.to_string()).chain(labels).collect();
+    (all, table)
+}
+
+/// One curve of [`encode_curves_spec`].
+#[derive(Clone, Copy, Debug)]
+pub struct SpecCurve<'a> {
+    pub x: &'a [f64],
+    pub y: &'a [f64],
+    pub xlabel: &'a str,
+    pub ylabel: &'a str,
+    pub x_error: Option<&'a ErrorBars>,
+    pub y_error: Option<&'a ErrorBars>,
+}
+
+/// silx `SaveAction._saveCurves`: every curve as one scan of a SpecFile, the
+/// first with the `#F`/`#D` file header, written with `savespec(fmt="%.7g")`.
+pub fn encode_curves_spec(file_name: &str, curves: &[SpecCurve<'_>]) -> Vec<u8> {
+    let date = ctime_now();
+    let mut lines: Vec<String> = Vec::new();
+    for (i, c) in curves.iter().enumerate() {
+        let (labels, table) = curve_table(c.x, c.y, c.xlabel, c.ylabel, c.x_error, c.y_error);
+        if i == 0 {
+            lines.extend([format!("#F {file_name}"), format!("#D {date}")]);
+        }
+        lines.extend([
+            String::new(),
+            format!("#S {} {}", i + 1, labels[1]),
+            format!("#D {date}"),
+            format!("#N {}", labels.len()),
+            format!("#L {}", labels.join("  ")),
+        ]);
+        lines.extend(table.iter().map(|row| {
+            row.iter()
+                .map(|v| format_g7(*v))
+                .collect::<Vec<_>>()
+                .join("  ")
+        }));
+    }
+    lines.push(String::new());
+    lines.join("\n").into_bytes()
+}
+
 /// Serialize a curve in any silx curve format (`SaveAction._saveCurve` →
 /// `save1D`, `fmt="%.18e"`). Columns and labels are those of
 /// [`curve_to_csv`]; the bytes are what the file holds.
@@ -386,33 +622,11 @@ pub fn encode_curve(
     x_error: Option<&ErrorBars>,
     y_error: Option<&ErrorBars>,
 ) -> Vec<u8> {
-    // Column order is silx `_get1dData`: y, then x-errors, then y-errors.
-    let mut labels: Vec<String> = vec![ylabel.to_string()];
-    let mut columns: Vec<CsvColumn<'_>> = vec![CsvColumn::Values(y)];
-    if let Some(error) = x_error {
-        push_error_columns(error, xlabel, &mut labels, &mut columns);
-    }
-    if let Some(error) = y_error {
-        push_error_columns(error, ylabel, &mut labels, &mut columns);
-    }
-
-    let rows = columns
-        .iter()
-        .filter_map(|c| match c {
-            CsvColumn::Values(v) => Some(v.len()),
-            CsvColumn::Broadcast(_) => None,
-        })
-        .fold(x.len(), usize::min);
-    let cell = |c: &CsvColumn<'_>, i: usize| match c {
-        CsvColumn::Values(vals) => vals[i],
-        CsvColumn::Broadcast(e) => *e,
-    };
-    let row = |i: usize| -> Vec<f64> {
-        std::iter::once(x[i])
-            .chain(columns.iter().map(|c| cell(c, i)))
-            .collect()
-    };
-    let all_labels = || std::iter::once(xlabel.to_string()).chain(labels.iter().cloned());
+    let (all_labels, table) = curve_table(x, y, xlabel, ylabel, x_error, y_error);
+    let labels = &all_labels[1..];
+    let rows = table.len();
+    let row = |i: usize| -> Vec<f64> { table[i].clone() };
+    let all_labels = || all_labels.iter().cloned();
 
     match format {
         CurveFormat::Txt | CurveFormat::Csv(_) | CurveFormat::CsvNoHeader => {
@@ -712,6 +926,9 @@ pub enum NxErrors<'a> {
     Scalar(f64),
     /// One error per point, shape `(N,)`.
     Symmetric(&'a [f64]),
+    /// One `float32` error per point: the `numpy.ones(shape, float32) * scalar`
+    /// silx's scatter save broadcasts a scalar error into.
+    Symmetric32(&'a [f32]),
     /// Row-major `(2, N)`: below then above.
     Asymmetric(&'a [f64]),
 }
@@ -721,6 +938,9 @@ impl NxErrors<'_> {
         match *self {
             NxErrors::Scalar(v) => Ok((vec![], vec![v])),
             NxErrors::Symmetric(v) => Ok((vec![v.len()], v.to_vec())),
+            NxErrors::Symmetric32(v) => {
+                Ok((vec![v.len()], v.iter().map(|&e| f64::from(e)).collect()))
+            }
             NxErrors::Asymmetric(v) if v.len() % 2 == 0 => Ok((vec![2, v.len() / 2], v.to_vec())),
             NxErrors::Asymmetric(_) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -894,14 +1114,24 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
             set_str_attr(&ds, "long_name", long)?;
         }
     }
-    if let Some(errors) = data.signal_errors {
+    let write_errors = |name: &str, errors: NxErrors<'_>| {
+        if let NxErrors::Symmetric32(v) = errors {
+            let ds = group
+                .new_dataset::<f32>()
+                .shape([v.len()])
+                .create(name)
+                .map_err(to_io)?;
+            return ds.write_raw(v).map_err(to_io);
+        }
         let (shape, values) = errors.shape_and_values()?;
-        write_f64("errors", &values, &shape)?;
+        write_f64(name, &values, &shape).map(|_| ())
+    };
+    if let Some(errors) = data.signal_errors {
+        write_errors("errors", errors)?;
     }
     for axis in data.axes {
         if let Some(errors) = axis.errors {
-            let (shape, values) = errors.shape_and_values()?;
-            write_f64(&format!("{}_errors", axis.name), &values, &shape)?;
+            write_errors(&format!("{}_errors", axis.name), errors)?;
         }
     }
     if !entry_attrs.iter().any(|a| a == "default") {
@@ -1243,8 +1473,11 @@ mod tests {
             SaveTarget::from_extension("jpeg"),
             Some(SaveTarget::Figure(SaveFormat::Jpeg))
         );
-        // Still-unsupported / unknown extensions are rejected.
-        assert_eq!(SaveTarget::from_extension("ps"), None);
+        assert_eq!(
+            SaveTarget::from_extension("ps"),
+            Some(SaveTarget::Figure(SaveFormat::Ps))
+        );
+        // Unknown extensions are rejected.
         assert_eq!(SaveTarget::from_extension("xyz"), None);
     }
 
@@ -1557,8 +1790,18 @@ mod tests {
         f.set_file_filter(FilterKind::Image, "Image (*.npy)", hit(true), None, false);
         let kinds = [FilterKind::Curve, FilterKind::All];
         let dialog = f.dialog_filters(&kinds);
-        let (builtin, registered) = dialog.split_at(BUILTIN_FILTERS.len());
-        assert_eq!(builtin[0].0, "PNG figure", "built-ins come first");
+        let figures = BUILTIN_FILTERS
+            .iter()
+            .filter(|(_, _, f)| matches!(f, BuiltinFilter::Figure(_)))
+            .count();
+        let (builtin, rest) = dialog.split_at(figures);
+        assert_eq!(
+            builtin[0].0, "View Snapshot as PNG (*.png)",
+            "built-ins come first"
+        );
+        // silx's own curve filters precede the registered ones of that kind.
+        let (defaults, registered) = rest.split_at(default_filters(FilterKind::Curve).count());
+        assert_eq!(defaults[0].0, "Curve as Raw ASCII (*.txt)");
         assert_eq!(
             registered,
             [
@@ -1603,5 +1846,62 @@ mod tests {
         assert_eq!((10 + hl) % 64, 0);
         assert_eq!(&out[10 + hl..10 + hl + 4], &1.0f32.to_le_bytes());
         assert_eq!(out.len(), 10 + hl + 24);
+    }
+    #[test]
+    fn default_filters_are_silx_names_in_silx_order() {
+        let names = |k| default_filters(k).map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(
+            names(FilterKind::Curve),
+            [
+                "Curve as Raw ASCII (*.txt)",
+                "Curve as \";\"-separated CSV (*.csv)",
+                "Curve as \",\"-separated CSV (*.csv)",
+                "Curve as tab-separated CSV (*.csv)",
+                "Curve as OMNIC CSV (*.csv)",
+                "Curve as SpecFile (*.dat)",
+                "Curve as NumPy binary file (*.npy)",
+                "Curve as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)",
+            ]
+        );
+        assert_eq!(
+            names(FilterKind::Curves),
+            ["All curves as SpecFile (*.dat)"]
+        );
+        assert_eq!(
+            names(FilterKind::Scatter),
+            ["Scatter as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)"]
+        );
+        assert_eq!(names(FilterKind::Image).len(), 9);
+        assert!(names(FilterKind::All).is_empty());
+        let f = FileFilters::default();
+        assert!(f.appends_to_file("Scatter as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)"));
+        assert!(!f.appends_to_file("Curve as SpecFile (*.dat)"));
+    }
+
+    #[test]
+    fn all_curves_spec_is_one_scan_per_curve_with_one_file_header() {
+        let (x, y) = sample();
+        let curve = |ylabel| SpecCurve {
+            x: &x,
+            y: &y,
+            xlabel: "x",
+            ylabel,
+            x_error: None,
+            y_error: None,
+        };
+        let out =
+            String::from_utf8(encode_curves_spec("f.dat", &[curve("a"), curve("b")])).unwrap();
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert_eq!(lines[0], "#F f.dat");
+        assert_eq!(lines.iter().filter(|l| l.starts_with("#F")).count(), 1);
+        let scans: Vec<&&str> = lines.iter().filter(|l| l.starts_with("#S")).collect();
+        assert_eq!(scans, [&"#S 1 a", &"#S 2 b"]);
+        let second = lines.iter().position(|l| *l == "#S 2 b").unwrap();
+        assert_eq!(lines[second - 1], "", "a blank line separates scans");
+        assert_eq!(
+            lines[second + 4],
+            format!("{}  {}", format_g7(x[0]), format_g7(y[0]))
+        );
+        assert_eq!(lines.last(), Some(&""));
     }
 }

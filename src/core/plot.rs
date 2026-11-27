@@ -15,7 +15,8 @@ use crate::core::marker::Marker;
 use crate::core::roi::{DEFAULT_ROI_COLOR, ManagedRoi};
 use crate::core::shape::{DrawSeq, Line, Shape};
 use crate::core::transform::{
-    Axis, AxisSide, Margins, Scale, Transform, clamp_axis_limits, keep_aspect_limits,
+    AspectFit, Axis, AxisSide, KeepDim, Margins, Scale, Transform, clamp_axis_limits,
+    ensure_aspect_ratio, find_dim_to_keep,
 };
 use crate::core::triangles::Triangles;
 
@@ -84,10 +85,14 @@ impl AxisConstraints {
             span = max;
         }
 
-        // 3. Re-center the clamped span on the original midpoint.
-        let mid = (lo + hi) * 0.5;
-        let mut new_lo = mid - span * 0.5;
-        let mut new_hi = mid + span * 0.5;
+        // 3. Re-center the clamped span on the original midpoint, only when
+        //    the span changed (silx edits bounds only to satisfy a constraint).
+        let (mut new_lo, mut new_hi) = if span == hi - lo {
+            (lo, hi)
+        } else {
+            let mid = (lo + hi) * 0.5;
+            (mid - span * 0.5, mid + span * 0.5)
+        };
 
         // 4. Clamp the position window (silx ViewConstraints.normalize,
         //    panzoom.py:337-363). Both ends out -> snap to the window so the
@@ -317,7 +322,13 @@ impl DataMargins {
     /// scale space, mirroring silx `_addMargins` (`_utils/__init__.py`): limits
     /// invalid on the scale (a non-positive log bound) and results outside its
     /// safe range leave the limits unchanged.
-    fn expand_axis(lo: f64, hi: f64, low_ratio: f64, high_ratio: f64, scale: Scale) -> (f64, f64) {
+    pub(crate) fn expand_axis(
+        lo: f64,
+        hi: f64,
+        low_ratio: f64,
+        high_ratio: f64,
+        scale: Scale,
+    ) -> (f64, f64) {
         if !scale.is_valid(lo) || !scale.is_valid(hi) {
             return (lo, hi);
         }
@@ -396,6 +407,12 @@ impl CurveColorCycle {
     pub fn reset(&mut self) {
         self.color_index = 0;
         self.style_index = 0;
+    }
+
+    /// The style the cycle is on, without advancing it (silx
+    /// `_styleList[_styleIndex]`, used for curves added with a colour).
+    pub fn current_style(&self) -> LineStyle {
+        CURVE_CYCLE_STYLES[self.style_index].clone()
     }
 
     /// The next colour and style. Colours are looped first, then styles. A colour
@@ -502,11 +519,16 @@ pub struct Plot {
     pub x_inverted: bool,
     /// Reverse the Y-axis on-screen direction.
     pub y_inverted: bool,
-    /// Keep data square on screen by expanding the tighter axis' display range
-    /// (silx `setKeepDataAspectRatio`). Only a request: read
-    /// [`Plot::keeps_data_aspect`], which also needs both axes linear
-    /// (`doc/design.md` §13 A4).
+    /// Keep data square on screen (silx `setKeepDataAspectRatio`). Only a
+    /// request: read [`Plot::keeps_data_aspect`], which also needs both axes
+    /// linear. While it holds, [`Plot::fit_aspect`] keeps `limits` equal to
+    /// the displayed range.
     pub keep_aspect: bool,
+    /// The data area the aspect fit last used; lets limit writers inside
+    /// `Plot` refit without being handed the area.
+    aspect_area: Option<Rect>,
+    /// The dimension the last limits write kept; see [`Plot::fit_aspect`].
+    aspect_keep: Option<KeepDim>,
     /// Secondary right Y axis limits `(y2_min, y2_max)`, or `None` for no y2
     /// axis. Curves bound to [`crate::YAxis::Right`] are plotted against it and
     /// its ticks are drawn in the right gutter (linear, `doc/design.md` §13 A5).
@@ -793,6 +815,8 @@ impl Plot {
             x_inverted: false,
             y_inverted: false,
             keep_aspect: false,
+            aspect_area: None,
+            aspect_keep: None,
             y2: None,
             extra: Vec::new(),
             crosshair: false,
@@ -964,6 +988,7 @@ impl Plot {
         if let Some((limits, y2)) = self.limits_history.pop() {
             self.limits = limits;
             self.y2 = y2;
+            self.refit_aspect();
             self.reset_scroll_guard = true;
             true
         } else {
@@ -1417,6 +1442,12 @@ impl Plot {
     /// or right-axis data is present; a `None` y2 on a y2-less plot stays
     /// `None` rather than conjuring an axis.
     pub fn force_reset_zoom_to_data_range(&mut self, data: DataRange) {
+        self.force_reset_zoom_with_margins(data, self.data_margins);
+    }
+
+    /// [`Self::force_reset_zoom_to_data_range`] with explicit margins instead
+    /// of the stored ones (silx `resetZoom(dataMargins=...)`).
+    pub fn force_reset_zoom_with_margins(&mut self, data: DataRange, m: DataMargins) {
         // Cross-axis defaults (silx _forceResetZoom, PlotWidget.py:3326-3335).
         let (mut x_min, mut x_max) = data.x.unwrap_or((1.0, 100.0));
         let (mut y_min, mut y_max) = data.y.unwrap_or((1.0, 100.0));
@@ -1430,7 +1461,6 @@ impl Plot {
             }
         };
 
-        let m = self.data_margins;
         let x_is_log = self.x_scale == Scale::Log10;
         let y_is_log = self.y_scale == Scale::Log10;
 
@@ -1455,62 +1485,49 @@ impl Plot {
         if self.y2.is_some() || data.y2.is_some() {
             self.y2 = Some((y2_min, y2_max));
         }
+        self.refit_aspect();
     }
 
-    /// Refit the view to `data` honoring the per-axis autoscale flags,
-    /// mirroring silx `PlotWidget.resetZoom` (`PlotWidget.py:3347-3399`): run
-    /// the forced refit ([`Self::force_reset_zoom_to_data_range`], with its
-    /// cross-axis defaults), then restore the saved range on every axis whose
-    /// autoscale flag is off. Restored values pass through the silx
-    /// `checkAxisLimits` repair (silx restores via `Axis.setLimits` →
-    /// `_checkLimits`, `PlotWidget.py:3385-3395`) but get no data margins.
+    /// Which axes `reset_zoom` refits: `(x, y, y2)` autoscale flags, each
+    /// forced on for a log axis whose lower limit is `<= 0` (silx
+    /// `__getAxesLimitState`). The axes that are off keep their limits.
+    pub(crate) fn reset_axes_auto(&self) -> (bool, bool, bool) {
+        let (x_lo, _, y_lo, _) = self.limits;
+        let x_auto = self.x_autoscale || (self.x_scale == Scale::Log10 && x_lo <= 0.0);
+        let y_log_force = self.y_scale == Scale::Log10
+            && (y_lo <= 0.0 || self.y2.map(|(lo, _)| lo <= 0.0).unwrap_or(false));
+        (
+            x_auto,
+            self.y_autoscale || y_log_force,
+            self.y2_autoscale || y_log_force,
+        )
+    }
+
+    /// Refit the view to `data`, mirroring silx `PlotWidget.resetZoom`
+    /// (`_resetZoom`): returns untouched when no axis is auto
+    /// ([`Self::reset_axes_auto`], silx "No reset required"); otherwise
+    /// [`Self::force_reset_zoom_to_data_range`] with its cross-axis defaults
+    /// and margins on every axis.
     ///
-    /// silx also forces autoscale on a log axis whose current lower limit is
-    /// `<= 0` (so toggling to log re-fits to positive data); that rule is
-    /// applied here per axis via the [`Scale::Log10`] check (matches
-    /// `PlotWidget.resetZoom`:3372-3379). With every axis pinned this returns
-    /// without touching anything (silx "Nothing to autoscale", `:3380-3383`).
+    /// `data` is the silx reset range: the caller already restricts it to the
+    /// fixed axes' limits and gives a fixed axis its own limits, so a fixed
+    /// axis comes back unchanged apart from the margins.
     ///
     /// This is the pure model operation; the high-level widget owns the actual
     /// `data` accumulation (its `DataBounds`) and calls this with the current
     /// range.
     pub fn reset_zoom_to_data_range(&mut self, data: DataRange) {
-        let saved = self.limits;
-        let saved_y2 = self.y2;
+        self.reset_zoom_with_margins(data, self.data_margins);
+    }
 
-        // Force autoscale on a log axis whose lower limit is <= 0 (silx
-        // resetZoom:3372-3379).
-        let x_auto = self.x_autoscale || (self.x_scale == Scale::Log10 && saved.0 <= 0.0);
-        let y_log_force = self.y_scale == Scale::Log10
-            && (saved.2 <= 0.0 || saved_y2.map(|(lo, _)| lo <= 0.0).unwrap_or(false));
-        let y_auto = self.y_autoscale || y_log_force;
-        let y2_auto = self.y2_autoscale || y_log_force;
-
-        // Nothing to autoscale: silx `resetZoom` returns without touching any
-        // axis (PlotWidget.py:3380-3383), so the pinned view is not even
-        // re-checked here.
+    /// [`Self::reset_zoom_to_data_range`] with explicit margins (silx
+    /// `resetZoom(dataMargins=...)`).
+    pub fn reset_zoom_with_margins(&mut self, data: DataRange, m: DataMargins) {
+        let (x_auto, y_auto, y2_auto) = self.reset_axes_auto();
         if !(x_auto || y_auto || y2_auto) {
             return;
         }
-
-        self.force_reset_zoom_to_data_range(data);
-
-        // Restore the saved range on pinned axes (silx resetZoom:3385-3395;
-        // silx's y2 restore rides the left-Y autoscale flag, and rsplot's
-        // separate `y2_autoscale` extension generalizes that per axis).
-        // Restored values are `_checkLimits`-repaired but get no margins,
-        // matching silx restoring through `Axis.setLimits`.
-        let x_is_log = self.x_scale == Scale::Log10;
-        let y_is_log = self.y_scale == Scale::Log10;
-        if !x_auto {
-            (self.limits.0, self.limits.1) = clamp_axis_limits(saved.0, saved.1, x_is_log);
-        }
-        if !y_auto {
-            (self.limits.2, self.limits.3) = clamp_axis_limits(saved.2, saved.3, y_is_log);
-        }
-        if !y2_auto {
-            self.y2 = saved_y2.map(|(lo, hi)| clamp_axis_limits(lo, hi, y_is_log));
-        }
+        self.force_reset_zoom_with_margins(data, m);
         // NB: this low-level refit deliberately does NOT arm `reset_scroll_guard`.
         // It is the shared path for the widget's autoscale-refit-on-content-change
         // (every add/clear/remove), which is not a user gesture and must not
@@ -1525,18 +1542,97 @@ impl Plot {
         self.keep_aspect && self.x_scale == Scale::Linear && self.y_scale == Scale::Linear
     }
 
-    /// Build the data↔screen transform for the given data-area rect, honoring
-    /// the per-axis scale, inversion, and (linear-only) aspect-ratio lock.
+    /// Make `limits` (and `y2`) the displayed range under keep-aspect for a
+    /// plot whose data area is `area` (silx `_ensureAspectRatio`, called from
+    /// `resizeGL`). This and [`Self::refit_aspect`] are the only writers of the
+    /// aspect adjustment, so "while [`Self::keeps_data_aspect`] and the plot
+    /// has a size, `limits` is what is displayed" holds: the widget calls this
+    /// every frame, and every limits write inside the crate ends in
+    /// `refit_aspect`.
     ///
-    /// Aspect correction is derived here from the stable requested `limits`, so
-    /// it is the same view used for rendering, chrome, and pointer mapping —
-    /// and resizing never compounds the expansion (`doc/design.md` §13 A4).
+    /// A resize re-derives the dimension from the data range (silx `resizeGL`
+    /// → `_ensureAspectRatio(None)`); an unchanged area reuses the one the
+    /// last write kept.
+    pub fn fit_aspect(&mut self, area: Rect) {
+        if self.aspect_area != Some(area) {
+            self.aspect_keep = None;
+        }
+        self.aspect_area = Some(area);
+        let keep = self.aspect_keep;
+        let ((limits, y2), keep) = self.aspect_fitted_with(area, keep);
+        self.limits = limits;
+        self.y2 = y2;
+        self.aspect_keep = keep;
+    }
+
+    /// Fit after a limits write (silx `_setPlotBounds(keepDim)`): `keep` is the
+    /// dimension the caller pins (`set_graph_x_limits` X, `set_graph_y_limits`
+    /// Y); `None` picks it from the data range like `setLimits` and the
+    /// keep-aspect toggle. Remembered for the frames until the next resize. A
+    /// no-op before the first frame, as silx's `setLimits` is before the plot
+    /// has a size.
+    pub fn refit_aspect_keeping(&mut self, keep: Option<KeepDim>) {
+        self.aspect_keep = keep;
+        if let Some(area) = self.aspect_area {
+            self.fit_aspect(area);
+        }
+    }
+
+    /// [`Self::refit_aspect_keeping`] with the dimension picked from the data range.
+    pub fn refit_aspect(&mut self) {
+        self.refit_aspect_keeping(None);
+    }
+
+    /// The `(limits, y2)` [`Self::fit_aspect`] would store for `area`, without
+    /// storing them: what an offscreen render of another size displays.
+    pub fn aspect_fitted(&self, area: Rect) -> AspectFit {
+        self.aspect_fitted_with(area, self.aspect_keep).0
+    }
+
+    fn aspect_fitted_with(
+        &self,
+        area: Rect,
+        keep: Option<KeepDim>,
+    ) -> (AspectFit, Option<KeepDim>) {
+        if !self.keeps_data_aspect() {
+            return ((self.limits, self.y2), keep);
+        }
+        let keep = keep.unwrap_or_else(|| {
+            let data = self.data_range();
+            find_dim_to_keep(area.width() as f64, area.height() as f64, data.x, data.y)
+        });
+        (
+            ensure_aspect_ratio(self.limits, self.y2, area, keep),
+            Some(keep),
+        )
+    }
+
+    /// Build the data↔screen transform for the given data-area rect, honoring
+    /// the per-axis scale and inversion. Under keep-aspect the caller has
+    /// already run [`Self::fit_aspect`] for this `area`.
     pub fn transform(&self, area: Rect) -> Transform {
-        let (x_min, x_max, y_min, y_max) = if self.keeps_data_aspect() {
-            keep_aspect_limits(self.limits, area)
-        } else {
-            self.limits
-        };
+        self.transform_in(area, self.limits)
+    }
+
+    /// [`Self::transform`] as displayed at an `area` other than the one the
+    /// plot was last fitted to (offscreen renders).
+    pub fn transform_fitted(&self, area: Rect) -> Transform {
+        self.transform_in(area, self.aspect_fitted(area).0)
+    }
+
+    /// [`Self::transform_y2`] for [`Self::transform_fitted`].
+    pub fn transform_y2_fitted(&self, area: Rect) -> Option<Transform> {
+        let (_, y2) = self.aspect_fitted(area);
+        self.y2_in(self.transform_fitted(area), area, y2?)
+    }
+
+    /// [`Self::transform_extra`] for [`Self::transform_fitted`].
+    pub fn transform_extra_fitted(&self, index: usize, area: Rect) -> Option<Transform> {
+        self.extra_in(self.transform_fitted(area), index, area)
+    }
+
+    fn transform_in(&self, area: Rect, limits: (f64, f64, f64, f64)) -> Transform {
+        let (x_min, x_max, y_min, y_max) = limits;
         let x = Axis {
             min: x_min,
             max: x_max,
@@ -1558,8 +1654,15 @@ impl Plot {
     /// axis takes its scale and inversion from the left Y axis (silx
     /// `GLPlotFrame.isYAxisInverted`, `BackendOpenGL.setYAxisScale`).
     pub fn transform_y2(&self, area: Rect) -> Option<Transform> {
-        let (y2_min, y2_max) = self.y2?;
-        let left = self.transform(area);
+        self.y2_in(self.transform(area), area, self.y2?)
+    }
+
+    fn y2_in(
+        &self,
+        left: Transform,
+        area: Rect,
+        (y2_min, y2_max): (f64, f64),
+    ) -> Option<Transform> {
         let y2 = Axis {
             min: y2_min,
             max: y2_max,
@@ -1597,9 +1700,12 @@ impl Plot {
     /// `None` when the index is unknown or the axis has no range yet (the caller
     /// then falls back to the left transform, matching [`Self::transform_y2`]).
     pub fn transform_extra(&self, index: usize, area: Rect) -> Option<Transform> {
+        self.extra_in(self.transform(area), index, area)
+    }
+
+    fn extra_in(&self, left: Transform, index: usize, area: Rect) -> Option<Transform> {
         let ax = self.extra.get(index)?;
         let (min, max) = ax.range?;
-        let left = self.transform(area);
         let y = Axis {
             min,
             max,
@@ -1650,6 +1756,19 @@ mod tests {
         let c = AxisConstraints::default();
         assert_eq!(c.apply(0.0, 10.0), (0.0, 10.0));
         assert!(c.is_unconstrained());
+    }
+
+    #[test]
+    fn axis_constraints_leave_a_satisfying_range_bit_exact() {
+        // silx `normalize` only edits a bound that violates a constraint; a
+        // re-centred midpoint would turn (1.17e-38, 10) into (0, 10).
+        let tiny = 1.1754943508222875e-38;
+        assert_eq!(AxisConstraints::default().apply(tiny, 10.0), (tiny, 10.0));
+        let c = AxisConstraints {
+            min_pos: Some(-1.0e9),
+            ..AxisConstraints::default()
+        };
+        assert_eq!(c.apply(tiny, 10.0), (tiny, 10.0));
     }
 
     #[test]
@@ -1942,8 +2061,9 @@ mod tests {
         plot.limits = (0.0, 1.0, 0.0, 1.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(true);
+        // The caller gives the fixed X axis as its own limits.
         plot.reset_zoom_to_data_range(DataRange {
-            x: Some((10.0, 20.0)),
+            x: Some((0.0, 1.0)),
             y: Some((-5.0, 5.0)),
             y2: None,
         });
@@ -1959,7 +2079,7 @@ mod tests {
         plot.set_y_autoscale(false);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((10.0, 20.0)),
-            y: Some((-5.0, 5.0)),
+            y: Some((0.0, 1.0)),
             y2: None,
         });
         // X refit, Y preserved.
@@ -2072,7 +2192,7 @@ mod tests {
         plot.set_y_autoscale(false);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((1.0, 1000.0)),
-            y: Some((-5.0, 5.0)),
+            y: Some((0.0, 1.0)),
             y2: None,
         });
         // X refit despite autoscale off (forced by log + nonpositive lower).
@@ -2430,9 +2550,9 @@ mod tests {
     }
 
     #[test]
-    fn data_margins_only_applied_to_refit_axes() {
-        // X autoscale off -> X keeps its range and gets NO margin even though a
-        // left margin is set; Y refit and margined.
+    fn data_margins_apply_to_a_fixed_axis_too() {
+        // silx `_resetZoom` ends in `setLimits(margins=True)` for every axis,
+        // so the fixed X (given as its own limits) is margined as well.
         let mut plot = Plot::new(0);
         plot.limits = (5.0, 6.0, 0.0, 0.0);
         plot.set_x_autoscale(false);
@@ -2441,20 +2561,13 @@ mod tests {
             y_min: 0.1,
             ..Default::default()
         });
-        plot.set_data_range(DataRange {
-            x: Some((0.0, 10.0)),
+        plot.reset_zoom_to_data_range(DataRange {
+            x: Some((5.0, 6.0)),
             y: Some((0.0, 10.0)),
             y2: None,
         });
-        plot.reset_zoom();
-        // X pinned, no margin applied.
-        assert_eq!((plot.limits.0, plot.limits.1), (5.0, 6.0));
-        // Y refit with 0.1 bottom margin: ymin = 0 - 0.1*10 = -1.
-        assert!(
-            (plot.limits.2 - (-1.0)).abs() < 1e-9,
-            "ymin={}",
-            plot.limits.2
-        );
+        assert!((plot.limits.0 - 4.5).abs() < 1e-9, "xmin={}", plot.limits.0);
+        assert!((plot.limits.2 + 1.0).abs() < 1e-9, "ymin={}", plot.limits.2);
     }
 
     #[test]
@@ -2487,8 +2600,8 @@ mod tests {
         plot.set_y_autoscale(false);
         plot.set_y2_autoscale(true);
         plot.reset_zoom_to_data_range(DataRange {
-            x: Some((10.0, 20.0)),
-            y: Some((-5.0, 5.0)),
+            x: Some((0.0, 1.0)),
+            y: Some((0.0, 1.0)),
             y2: Some((100.0, 200.0)),
         });
         // Only y2 refit.
@@ -2512,6 +2625,7 @@ mod tests {
             plot.x_scale = xs;
             plot.y_scale = ys;
             assert_eq!(plot.keeps_data_aspect(), on, "{xs:?} {ys:?}");
+            plot.fit_aspect(area());
             let t = plot.transform(area());
             assert_eq!(
                 (t.x.min, t.x.max) != (0.0, 10.0) || (t.y.min, t.y.max) != (0.0, 10.0),
@@ -2529,6 +2643,13 @@ mod tests {
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.keep_aspect = true;
         plot.y2 = Some((0.0, 5.0));
+        // Tall data: the Y dimension is kept, so X is the one expanded.
+        plot.set_data_range(DataRange {
+            x: Some((0.0, 1.0)),
+            y: Some((0.0, 100.0)),
+            y2: None,
+        });
+        plot.fit_aspect(area());
         let left = plot.transform(area());
         let right = plot.transform_y2(area()).expect("y2 transform");
         assert_eq!(left.x, right.x);

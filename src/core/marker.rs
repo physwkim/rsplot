@@ -202,14 +202,28 @@ impl TextAnchor {
     }
 }
 
+/// The font of a marker's label (silx `MarkerBase.setFont` / `getFont`, a
+/// `QFont`). egui text has no per-label family choice beyond its font
+/// families and no bold, so only the point size, a monospace family and
+/// italics are carried; `None` on the marker keeps the plot font (DejaVu
+/// Sans, 10 pt).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkerFont {
+    /// Point size (`QFont.pointSizeF`), 96 dpi like the plot font.
+    pub size_pt: f32,
+    /// Draw in egui's monospace family instead of DejaVu Sans.
+    pub monospace: bool,
+    /// Slant the glyphs (`QFont.italic`).
+    pub italic: bool,
+}
+
 /// A point / vertical-line / horizontal-line marker drawn over the data area
 /// (silx `BackendBase.addMarker`).
 ///
 /// `line_style`/`line_width` apply to the line kinds only (silx: "Only relevant
 /// for line markers where X or Y is None"); a point ignores them. The silx
-/// `constraint` (drag filter) and `font` (a `QFont`) parameters are interaction /
-/// Qt-specific and not part of the marker's drawn geometry, so they are not
-/// modeled here.
+/// `constraint` (drag filter) parameter is an interaction filter, not part of
+/// the marker's drawn geometry; it is kept in [`Marker::constraint`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Marker {
     /// What the marker is and where it sits.
@@ -220,6 +234,8 @@ pub struct Marker {
     pub text: Option<String>,
     /// Background fill behind the label text (silx `bgcolor`); `None` draws no box.
     pub bgcolor: Option<Color32>,
+    /// Label font (silx `setFont`); `None` is the plot font.
+    pub font: Option<MarkerFont>,
     /// Stroke style for the line kinds (silx `linestyle`); ignored for points.
     pub line_style: LineStyle,
     /// Stroke width in logical points for the line kinds (silx `linewidth`);
@@ -249,13 +265,13 @@ pub struct Marker {
 }
 
 impl Marker {
-    /// A point marker at data `(x, y)`: a filled circle at the default size, white,
+    /// A point marker at data `(x, y)`: a `+` at the default size, black (silx defaults),
     /// no text, bound to the left axis.
     pub fn point(x: f64, y: f64) -> Self {
         Self::with_kind(MarkerKind::Point {
             x,
             y,
-            symbol: Some(Symbol::Circle),
+            symbol: Some(Symbol::Plus),
             size: DEFAULT_MARKER_SIZE,
         })
     }
@@ -279,9 +295,10 @@ impl Marker {
     fn with_kind(kind: MarkerKind) -> Self {
         Self {
             kind,
-            color: Color32::WHITE,
+            color: Color32::BLACK,
             text: None,
             bgcolor: None,
+            font: None,
             line_style: LineStyle::Solid,
             line_width: 1.0,
             y_axis: YAxis::Left,
@@ -302,6 +319,12 @@ impl Marker {
     /// Attach label text.
     pub fn with_text(mut self, text: impl Into<String>) -> Self {
         self.text = Some(text.into());
+        self
+    }
+
+    /// Set the label font.
+    pub fn with_font(mut self, font: MarkerFont) -> Self {
+        self.font = Some(font);
         self
     }
 
@@ -532,6 +555,22 @@ mod tests {
     use super::*;
     use egui::{Rect, pos2};
 
+    #[test]
+    fn defaults_follow_silx_marker_base_and_marker() {
+        // silx `MarkerBase._DEFAULT_COLOR` is black, `Marker._DEFAULT_SYMBOL` is '+'.
+        for m in [
+            Marker::point(0.0, 0.0),
+            Marker::vline(0.0),
+            Marker::hline(0.0),
+        ] {
+            assert_eq!(m.color, Color32::BLACK);
+        }
+        match Marker::point(0.0, 0.0).kind {
+            MarkerKind::Point { symbol, .. } => assert_eq!(symbol, Some(Symbol::Plus)),
+            _ => unreachable!(),
+        }
+    }
+
     // 100×100 px area mapping data [0,10]×[0,10]; 1 data unit = 10 px, y flipped.
     fn t() -> Transform {
         Transform::new(
@@ -544,18 +583,18 @@ mod tests {
     }
 
     #[test]
-    fn point_defaults_are_circle_white_left_axis() {
+    fn point_defaults_are_plus_black_left_axis() {
         let m = Marker::point(1.0, 2.0);
         assert_eq!(
             m.kind,
             MarkerKind::Point {
                 x: 1.0,
                 y: 2.0,
-                symbol: Some(Symbol::Circle),
+                symbol: Some(Symbol::Plus),
                 size: DEFAULT_MARKER_SIZE,
             }
         );
-        assert_eq!(m.color, Color32::WHITE);
+        assert_eq!(m.color, Color32::BLACK);
         assert_eq!(m.y_axis, YAxis::Left);
         assert_eq!(m.line_style, LineStyle::Solid);
         assert!(m.text.is_none() && m.bgcolor.is_none());
@@ -590,11 +629,11 @@ mod tests {
         // silx `addMarker(symbol="")`: a point marker that draws only its text.
         let m = Marker::point(1.0, 2.0).with_symbol(None);
         assert!(matches!(m.kind, MarkerKind::Point { symbol: None, .. }));
-        // The default stays the circle, and a symbol can be set again.
+        // The default is the plus, and a symbol can be set again.
         assert!(matches!(
             Marker::point(1.0, 2.0).kind,
             MarkerKind::Point {
-                symbol: Some(Symbol::Circle),
+                symbol: Some(Symbol::Plus),
                 ..
             }
         ));
@@ -822,7 +861,9 @@ mod tests {
     #[test]
     fn pick_point_radius_converts_points_to_pixels() {
         // 12 pt circle -> 16 px extent -> radius 8 + tolerance 5 = 13 px.
-        let m = Marker::point(5.0, 5.0).with_symbol_size(12.0);
+        let m = Marker::point(5.0, 5.0)
+            .with_symbol(Symbol::Circle)
+            .with_symbol_size(12.0);
         assert!(m.pick(&t(), pos2(50.0 + 12.5, 50.0)));
         assert!(!m.pick(&t(), pos2(50.0 + 13.5, 50.0)));
         // A `.` point shrinks to ceil(6)+1 = 7 pt -> 9.33 px -> radius 4.67 + 5.

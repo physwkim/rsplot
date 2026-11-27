@@ -125,3 +125,40 @@ fn filtered_image_is_none_until_a_filter_is_applied() {
     let expected: Vec<f64> = direct_filter(&original, 5);
     assert_eq!(plot.median_filtered_image(), Some(expected.as_slice()));
 }
+
+/// silx `MedianFilterDialog` has a "filter width:" spinbox and a
+/// "conditional" checkbox and no Apply button: every option change refilters
+/// the original (medfilt.py `_updateFilter`).
+#[test]
+fn dialog_applies_on_every_option_change_without_an_apply_button() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use rsplot::{MedianFilterParams, Plot2D};
+
+    let original = hot_pixel_data();
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = Plot2D::new(&rs, 0);
+    let pixels: Vec<f32> = original.iter().map(|&v| v as f32).collect();
+    let spec = ImageSpec::scalar(W as u32, H as u32, &pixels, Colormap::viridis(0.0, 100.0));
+    let handle = plot.add_image_spec(spec);
+    plot.set_active_image(Some(handle));
+    let mut harness = Harness::new_ui_state(
+        |ui, state: &mut (Plot2D, MedianFilterParams)| {
+            let (plot, params) = state;
+            plot.show_median_filter(ui, params);
+        },
+        (plot, MedianFilterParams::default()),
+    );
+    harness.run();
+    assert!(harness.query_by_label("filter width:").is_some());
+    assert!(harness.query_by_label("Apply").is_none());
+
+    harness.get_by_label("conditional").click();
+    harness.run();
+    assert_eq!(
+        retained_pixels(&harness.state().0),
+        median_filter_2d(&original, W, H, 1, 1, true),
+        "ticking conditional refilters the original at once"
+    );
+}

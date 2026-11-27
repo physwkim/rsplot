@@ -13,6 +13,8 @@ pub struct LegendRow {
     pub legend: String,
     pub color: Color32,
     pub line_style: LineStyle,
+    /// The curve's current line width (silx `LegendIcon` pen width).
+    pub line_width: f32,
     pub symbol: Option<Symbol>,
     /// The row's check box: whether the curve is shown.
     pub visible: bool,
@@ -42,25 +44,6 @@ pub enum LegendSelectorAction {
     },
 }
 
-/// silx `toggleLinesAction`: a drawn line is hidden, a hidden one comes back
-/// solid (the model gives a line-less curve `"-"` to restore).
-pub fn toggled_line_style(current: &LineStyle) -> LineStyle {
-    if current.draws_line() {
-        LineStyle::None
-    } else {
-        LineStyle::Solid
-    }
-}
-
-/// silx `togglePointsAction`: markers on are hidden, hidden ones come back as
-/// circles (`"o"`).
-pub fn toggled_symbol(current: Option<Symbol>) -> Option<Symbol> {
-    match current {
-        Some(_) => None,
-        None => Some(Symbol::Circle),
-    }
-}
-
 /// silx `RenameCurveDialog.preAccept`: the error shown for a rejected name.
 pub fn validate_rename(text: &str, existing: &[String]) -> Result<(), String> {
     if text.is_empty() {
@@ -73,7 +56,16 @@ pub fn validate_rename(text: &str, existing: &[String]) -> Result<(), String> {
 }
 
 const ROW_HEIGHT: f32 = 22.0;
-const ICON_WIDTH: f32 = 36.0;
+/// `LegendIconWidget.sizeHint()`: 50x15.
+const ICON_SIZE: egui::Vec2 = vec2(50.0, 15.0);
+
+/// `LegendListItemWidget.paint`: the icon sits 2 px from the left, centred
+/// vertically; the label starts 10 px after the icon width.
+fn row_icon_rect_and_label_x(rect: Rect) -> (Rect, f32) {
+    let y = rect.top() + ((rect.height() - ICON_SIZE.y) * 0.5).floor();
+    let icon = Rect::from_min_size(pos2(rect.left() + 2.0, y), ICON_SIZE);
+    (icon, rect.left() + ICON_SIZE.x + 10.0)
+}
 
 struct RenameState {
     old: String,
@@ -87,6 +79,9 @@ struct RenameState {
 #[derive(Default)]
 pub struct LegendSelector {
     rename: Option<RenameState>,
+    /// Last drawn line style and symbol of each legend, which the "Lines" and
+    /// "Points" toggles restore (silx `LegendModel` keeps the icon's style).
+    remembered: std::collections::HashMap<String, (LineStyle, Symbol)>,
     /// Row rectangles of the last frame, in row order.
     rects: Vec<Rect>,
 }
@@ -96,12 +91,57 @@ impl LegendSelector {
         Self::default()
     }
 
+    /// Remember the style of every row that draws a line or a symbol.
+    fn remember(&mut self, rows: &[LegendRow]) {
+        for row in rows {
+            let entry = self
+                .remembered
+                .entry(row.legend.clone())
+                .or_insert((LineStyle::Solid, Symbol::Circle));
+            if row.line_style.draws_line() {
+                entry.0 = row.line_style.clone();
+            }
+            if let Some(symbol) = row.symbol {
+                entry.1 = symbol;
+            }
+        }
+    }
+
+    /// silx `toggleLinesAction`: a drawn line is hidden; a hidden one comes
+    /// back in its previous style, solid when none was seen (silx gives a
+    /// line-less curve `"-"`).
+    pub fn toggled_line_style(&self, row: &LegendRow) -> LineStyle {
+        if row.line_style.draws_line() {
+            LineStyle::None
+        } else {
+            self.remembered
+                .get(&row.legend)
+                .map_or(LineStyle::Solid, |m| m.0.clone())
+        }
+    }
+
+    /// silx `togglePointsAction`: markers are hidden, or restored to their
+    /// previous symbol, a circle (`"o"`) when none was seen.
+    pub fn toggled_symbol(&self, row: &LegendRow) -> Option<Symbol> {
+        match row.symbol {
+            Some(_) => None,
+            None => Some(
+                self.remembered
+                    .get(&row.legend)
+                    .map_or(Symbol::Circle, |m| m.1),
+            ),
+        }
+    }
+
     /// Draw `rows` and return what the user asked for this frame.
     pub fn show(&mut self, ui: &mut egui::Ui, rows: &[LegendRow]) -> Vec<LegendSelectorAction> {
         let mut actions = Vec::new();
         self.rects.clear();
+        self.remember(rows);
         let names: Vec<String> = rows.iter().map(|r| r.legend.clone()).collect();
         for (i, row) in rows.iter().enumerate() {
+            let line_toggle = self.toggled_line_style(row);
+            let symbol_toggle = self.toggled_symbol(row);
             let (rect, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
             self.rects.push(rect);
@@ -119,12 +159,12 @@ impl LegendSelector {
             };
             let painter = ui.painter();
             painter.rect_filled(rect, 0.0, bg);
-            let icon_rect =
-                Rect::from_min_size(rect.min + vec2(2.0, 0.0), vec2(ICON_WIDTH, ROW_HEIGHT));
+            let (icon_rect, label_x) = row_icon_rect_and_label_x(rect);
             let entry = CurveLegendEntry {
                 legend: row.legend.clone(),
                 color: row.color,
                 line_style: row.line_style.clone(),
+                line_width: row.line_width,
                 symbol: row.symbol,
                 visible: row.visible,
                 highlighted: row.active,
@@ -133,7 +173,7 @@ impl LegendSelector {
                 painter.add(shape);
             }
             painter.text(
-                pos2(icon_rect.right() + 8.0, rect.center().y),
+                pos2(label_x, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 &row.legend,
                 egui::FontId::proportional(13.0),
@@ -172,10 +212,7 @@ impl LegendSelector {
                 }
                 ui.separator();
                 if ui.checkbox(&mut row.symbol.is_some(), "Points").clicked() {
-                    actions.push(LegendSelectorAction::SetSymbol(
-                        name.clone(),
-                        toggled_symbol(row.symbol),
-                    ));
+                    actions.push(LegendSelectorAction::SetSymbol(name.clone(), symbol_toggle));
                     ui.close();
                 }
                 if ui
@@ -184,7 +221,7 @@ impl LegendSelector {
                 {
                     actions.push(LegendSelectorAction::SetLineStyle(
                         name.clone(),
-                        toggled_line_style(&row.line_style),
+                        line_toggle.clone(),
                     ));
                     ui.close();
                 }
@@ -257,6 +294,16 @@ impl LegendSelector {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn row_icon_is_the_silx_50x15_hint_centred_with_the_label_after_it() {
+        let row = Rect::from_min_size(pos2(10.0, 100.0), vec2(200.0, ROW_HEIGHT));
+        let (icon, label_x) = row_icon_rect_and_label_x(row);
+        assert_eq!(icon.size(), vec2(50.0, 15.0));
+        assert_eq!(icon.min, pos2(12.0, 103.0));
+        assert_eq!(label_x, 70.0);
+        assert!(icon.bottom() <= row.bottom() && label_x > icon.right());
+    }
+
     use super::*;
 
     fn row(name: &str) -> LegendRow {
@@ -264,6 +311,7 @@ mod tests {
             legend: name.into(),
             color: Color32::BLUE,
             line_style: LineStyle::Solid,
+            line_width: 2.0,
             symbol: None,
             visible: true,
             active: false,
@@ -331,15 +379,32 @@ mod tests {
     }
 
     #[test]
-    fn line_toggle_hides_a_line_and_restores_solid() {
-        assert_eq!(toggled_line_style(&LineStyle::Dashed), LineStyle::None);
-        assert_eq!(toggled_line_style(&LineStyle::None), LineStyle::Solid);
+    fn line_toggle_hides_a_line_and_restores_the_previous_style() {
+        let mut w = LegendSelector::new();
+        let mut r = row("a");
+        r.line_style = LineStyle::Dashed;
+        w.remember(&[r.clone()]);
+        assert_eq!(w.toggled_line_style(&r), LineStyle::None);
+        r.line_style = LineStyle::None;
+        w.remember(&[r.clone()]);
+        assert_eq!(w.toggled_line_style(&r), LineStyle::Dashed);
+        // A curve never seen with a line comes back solid.
+        let mut fresh = row("b");
+        fresh.line_style = LineStyle::None;
+        assert_eq!(w.toggled_line_style(&fresh), LineStyle::Solid);
     }
 
     #[test]
-    fn points_toggle_hides_markers_and_restores_a_circle() {
-        assert_eq!(toggled_symbol(Some(Symbol::Square)), None);
-        assert_eq!(toggled_symbol(None), Some(Symbol::Circle));
+    fn points_toggle_hides_markers_and_restores_the_previous_symbol() {
+        let mut w = LegendSelector::new();
+        let mut r = row("a");
+        r.symbol = Some(Symbol::Square);
+        w.remember(&[r.clone()]);
+        assert_eq!(w.toggled_symbol(&r), None);
+        r.symbol = None;
+        w.remember(&[r.clone()]);
+        assert_eq!(w.toggled_symbol(&r), Some(Symbol::Square));
+        assert_eq!(w.toggled_symbol(&row("b")), Some(Symbol::Circle));
     }
 
     #[test]

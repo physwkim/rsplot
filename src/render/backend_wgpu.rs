@@ -19,7 +19,7 @@ use crate::core::backend::{
 use crate::core::marker::Marker;
 use crate::core::plot::{Plot, PlotId};
 use crate::core::shape::{DrawSeq, Shape, ShapeKind};
-use crate::core::transform::{Margins, OrthoMatrix, Scale, Transform, YAxis};
+use crate::core::transform::{KeepDim, Margins, OrthoMatrix, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
 use crate::render::gpu_curve::{CurveData, CurvePipeline, GpuCurve, gpu_color};
 use crate::render::gpu_image::{
@@ -452,6 +452,10 @@ impl BackendItem {
 /// silx `Curve._DEFAULT_Z_LAYER` (also histograms and scatters); images,
 /// shapes and markers default to 0.
 const CURVE_DEFAULT_Z: f32 = 1.0;
+/// silx `BackendOpenGL._PICK_OFFSET`.
+const CURVE_PICK_OFFSET_PX: f32 = 3.0;
+/// silx `addShape` default layer.
+const SHAPE_DEFAULT_Z: f32 = 2.0;
 
 /// Retained wgpu implementation of the backend-facing API.
 ///
@@ -465,6 +469,8 @@ pub struct WgpuBackend {
     next_handle: ItemHandle,
     items: Vec<BackendItem>,
     last_data_area: Option<Rect>,
+    /// The image whose colormap the colorbar shows (silx: the active image).
+    colorbar_item: Option<ItemHandle>,
     /// Visibility state per item. Default `true`. Invisible items are excluded
     /// from every draw pass and from overlay lists, but their handles remain live.
     item_visible: HashMap<ItemHandle, bool>,
@@ -498,6 +504,7 @@ impl WgpuBackend {
             next_handle: 1,
             items: Vec::new(),
             last_data_area: None,
+            colorbar_item: None,
             item_visible: HashMap::new(),
             item_z: HashMap::new(),
             item_seq: HashMap::new(),
@@ -567,6 +574,14 @@ impl WgpuBackend {
         &mut self.plot
     }
 
+    /// Choose the image the colorbar follows.
+    pub fn set_colorbar_item(&mut self, item: Option<ItemHandle>) {
+        if self.colorbar_item != item {
+            self.colorbar_item = item;
+            self.sync_plot_items();
+        }
+    }
+
     /// Record the data-area rect returned by the widget's transform. This
     /// enables [`Backend::data_to_pixel`], [`Backend::pixel_to_data`], and
     /// [`Backend::plot_bounds_in_pixels`] between frames.
@@ -575,7 +590,7 @@ impl WgpuBackend {
     }
 
     /// Allocate a handle with silx's default z for the item kind (`z` is 1 for
-    /// curves, histograms and scatters, 0 for everything else) and stamp its
+    /// curves, histograms and scatters, 2 for shapes, 0 for everything else) and stamp its
     /// insertion order.
     fn alloc_handle(&mut self, z: f32) -> ItemHandle {
         let handle = self.next_handle;
@@ -735,13 +750,12 @@ impl WgpuBackend {
                 BackendItem::Image { .. } | BackendItem::Curve { .. } => gpu_stack.push(key),
             }
         }
-        for item in visible.iter().rev() {
-            if let BackendItem::Image { data, .. } = item
-                && let Some(cm) = data.source.colormap()
-            {
-                colormap = Some(cm.clone());
-                break;
-            }
+        // silx `ColorBarWidget._activeImageChanged`: the colorbar shows the
+        // active image's colormap (none for an RGBA image), hidden or not.
+        if let Some(handle) = self.colorbar_item
+            && let Some(BackendItem::Image { data, .. }) = self.find_item(handle)
+        {
+            colormap = data.source.colormap().cloned();
         }
 
         self.plot.triangles = triangles;
@@ -884,7 +898,7 @@ impl Backend for WgpuBackend {
     }
 
     fn add_shape(&mut self, shape: ShapeSpec<'_>) -> ItemHandle {
-        let handle = self.alloc_handle(0.0);
+        let handle = self.alloc_handle(SHAPE_DEFAULT_Z);
         let mut data = shape_from_spec(shape);
         data.seq = self.stack_key(handle);
         self.items.push(BackendItem::Shape { handle, data });
@@ -915,9 +929,18 @@ impl Backend for WgpuBackend {
         removed
     }
 
-    fn set_limits(&mut self, xmin: f64, xmax: f64, ymin: f64, ymax: f64, y2: Option<(f64, f64)>) {
+    fn set_limits(
+        &mut self,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+        y2: Option<(f64, f64)>,
+        keep: Option<KeepDim>,
+    ) {
         self.plot.limits = (xmin, xmax, ymin, ymax);
         self.plot.y2 = y2;
+        self.plot.refit_aspect_keeping(keep);
     }
 
     fn x_limits(&self) -> (f64, f64) {
@@ -950,6 +973,7 @@ impl Backend for WgpuBackend {
 
     fn set_keep_data_aspect_ratio(&mut self, on: bool) {
         self.plot.keep_aspect = on;
+        self.plot.refit_aspect();
     }
 
     fn data_to_pixel(&self, x: f64, y: f64, axis: YAxis) -> Option<Pos2> {
@@ -1004,7 +1028,7 @@ impl Backend for WgpuBackend {
                 let transform = self
                     .transform_for(data.y_axis)
                     .or_else(|| self.transform_for(YAxis::Left))?;
-                nearest_curve_point(data, &transform, p, 3.0)
+                pick_curve(data, &transform, p)
             }
             BackendItem::Image { data, .. } => {
                 let transform = self.transform_for(YAxis::Left)?;
@@ -1013,7 +1037,11 @@ impl Backend for WgpuBackend {
             }
             BackendItem::Triangles { handle, data } => {
                 let transform = self.transform_for(YAxis::Left)?;
-                pick_triangles(data, &transform, p).then_some(PickResult::Item { handle: *handle })
+                let points = pick_triangles(data, &transform, p);
+                (!points.is_empty()).then_some(PickResult::TrianglePoints {
+                    handle: *handle,
+                    points,
+                })
             }
             BackendItem::Shape { handle, data } => {
                 let transform = self.transform_for(YAxis::Left)?;
@@ -1049,7 +1077,7 @@ impl Backend for WgpuBackend {
         path: &std::path::Path,
         size: (u32, u32),
         format: crate::render::save::SaveFormat,
-        dpi: u32,
+        dpi: Option<u32>,
     ) -> Result<(), Self::SaveError> {
         self.flush_scene();
         crate::render::save::save_graph_with_format(
@@ -1095,7 +1123,7 @@ fn curve_data_from_spec(spec: CurveSpec<'_>) -> CurveData {
         );
     }
     if let Some(gap_color) = spec.gap_color {
-        curve = curve.with_gap_color(apply_alpha(gap_color, spec.alpha));
+        curve = curve.with_gap_color(gap_color);
     }
     if let Some(symbol) = spec.symbol {
         curve = curve.with_symbol(symbol);
@@ -1211,28 +1239,105 @@ fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
     if let Some(bg_color) = spec.bg_color {
         marker = marker.with_bgcolor(bg_color);
     }
+    if let Some(font) = spec.font {
+        marker = marker.with_font(font);
+    }
     marker
 }
 
-fn nearest_curve_point(
-    data: &CurveData,
-    transform: &Transform,
-    cursor: Pos2,
-    threshold_px: f32,
-) -> Option<PickResult> {
-    let mut best: Option<(usize, f64, f64, f32)> = None;
-    for (index, (&x, &y)) in data.x.iter().zip(&data.y).enumerate() {
-        let dist_px = transform.data_to_pixel(x, y).distance(cursor);
-        if dist_px <= threshold_px && best.is_none_or(|(_, _, _, best_dist)| dist_px < best_dist) {
-            best = Some((index, x, y, dist_px));
+/// silx `__pickCurves` + `GLPlotCurve2D.pick`: the pick box is the cursor ±
+/// `max(3 px, symbol size / 2, line width / 2)`, clipped to the data area. A
+/// vertex inside it is picked; with a line, so is the lower vertex of a segment
+/// crossing it. A curve with neither line nor symbol is never picked. Of the
+/// picked indices the one closest to the cursor is returned.
+fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<PickResult> {
+    let has_line = data.line_style != crate::core::items::LineStyle::None;
+    let has_symbol = data.symbol.is_some();
+    if !has_line && !has_symbol {
+        return None;
+    }
+    let mut offset = CURVE_PICK_OFFSET_PX;
+    if has_symbol {
+        offset = offset.max(data.marker_size / 2.0);
+    }
+    if has_line {
+        offset = offset.max(data.width / 2.0);
+    }
+    let area = transform.area;
+    let pick = Rect::from_min_max(
+        Pos2::new(
+            (cursor.x - offset).max(area.left()).min(area.right()),
+            (cursor.y - offset).max(area.top()).min(area.bottom()),
+        ),
+        Pos2::new(
+            (cursor.x + offset).max(area.left()).min(area.right()),
+            (cursor.y + offset).max(area.top()).min(area.bottom()),
+        ),
+    );
+    let pixels: Vec<Option<Pos2>> = data
+        .x
+        .iter()
+        .zip(&data.y)
+        .map(|(&x, &y)| {
+            let p = transform.data_to_pixel(x, y);
+            (p.x.is_finite() && p.y.is_finite()).then_some(p)
+        })
+        .collect();
+    let mut best: Option<(usize, f32)> = None;
+    let mut consider = |index: usize, dist: f32| {
+        if best.is_none_or(|(_, d)| dist < d) {
+            best = Some((index, dist));
+        }
+    };
+    for (index, p) in pixels.iter().enumerate() {
+        if let Some(p) = p
+            && pick.contains(*p)
+        {
+            consider(index, p.distance(cursor));
         }
     }
-    best.map(|(index, x, y, distance_px)| PickResult::CurvePoint {
+    if has_line {
+        for (index, pair) in pixels.windows(2).enumerate() {
+            let (Some(a), Some(b)) = (pair[0], pair[1]) else {
+                continue;
+            };
+            if !pick.contains(a) && !pick.contains(b) && segment_crosses_rect(a, b, pick) {
+                consider(index, distance_to_segment(cursor, a, b));
+            }
+        }
+    }
+    best.map(|(index, distance_px)| PickResult::CurvePoint {
         index,
-        x,
-        y,
+        x: data.x[index],
+        y: data.y[index],
         distance_px,
     })
+}
+
+/// Whether the segment `a`-`b` meets `rect` (Liang-Barsky clip).
+fn segment_crosses_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    let d = b - a;
+    for (p, q) in [
+        (-d.x, a.x - rect.left()),
+        (d.x, rect.right() - a.x),
+        (-d.y, a.y - rect.top()),
+        (d.y, rect.bottom() - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    t0 <= t1
 }
 
 fn pick_image_pixel(data: &ImageData, transform: &Transform, cursor: Pos2) -> Option<(u32, u32)> {
@@ -1255,28 +1360,37 @@ fn image_pixel_pickable(data: &ImageData, col: u32, row: u32) -> bool {
     }
 }
 
-fn pick_triangles(data: &Triangles, transform: &Transform, cursor: Pos2) -> bool {
-    data.indices.iter().any(|tri| {
-        let [a, b, c] = *tri;
-        let a = a as usize;
-        let b = b as usize;
-        let c = c as usize;
-        let Some((&ax, &ay)) = data.x.get(a).zip(data.y.get(a)) else {
-            return false;
+/// silx `GLPlotTriangles.pick`: the unique vertex indices of the triangles
+/// containing the cursor, ordered from furthest to closest (data distance).
+fn pick_triangles(data: &Triangles, transform: &Transform, cursor: Pos2) -> Vec<usize> {
+    let (cx, cy) = transform.pixel_to_data(cursor);
+    let vertex = |i: u32| {
+        let i = i as usize;
+        data.x.get(i).zip(data.y.get(i)).map(|(&x, &y)| (x, y))
+    };
+    let mut points: Vec<usize> = Vec::new();
+    for &[a, b, c] in &data.indices {
+        let (Some(pa), Some(pb), Some(pc)) = (vertex(a), vertex(b), vertex(c)) else {
+            continue;
         };
-        let Some((&bx, &by)) = data.x.get(b).zip(data.y.get(b)) else {
-            return false;
-        };
-        let Some((&cx, &cy)) = data.x.get(c).zip(data.y.get(c)) else {
-            return false;
-        };
-        point_in_triangle(
+        let inside = point_in_triangle(
             cursor,
-            transform.data_to_pixel(ax, ay),
-            transform.data_to_pixel(bx, by),
-            transform.data_to_pixel(cx, cy),
-        )
-    })
+            transform.data_to_pixel(pa.0, pa.1),
+            transform.data_to_pixel(pb.0, pb.1),
+            transform.data_to_pixel(pc.0, pc.1),
+        );
+        if inside {
+            points.extend([a, b, c].map(|i| i as usize));
+        }
+    }
+    points.sort_unstable();
+    points.dedup();
+    let dist = |i: usize| {
+        let (x, y) = vertex(i as u32).unwrap_or((cx, cy));
+        (x - cx).powi(2) + (y - cy).powi(2)
+    };
+    points.sort_by(|&a, &b| dist(b).total_cmp(&dist(a)));
+    points
 }
 
 fn pick_shape(shape: &Shape, transform: &Transform, cursor: Pos2) -> bool {
@@ -1779,12 +1893,11 @@ mod tests {
                 apply_alpha(colors[2], 0.5),
             ])
         );
+        // silx BackendOpenGL.addCurve scales the line and fill colors by alpha
+        // but passes `gapcolor` through unchanged.
         assert_eq!(
             curve.gap_color,
-            Some(apply_alpha(
-                Color32::from_rgba_unmultiplied(1, 2, 3, 200),
-                0.5
-            ))
+            Some(Color32::from_rgba_unmultiplied(1, 2, 3, 200))
         );
         assert_eq!(curve.symbol, Some(Symbol::Square));
         assert_eq!(curve.width, 4.0);
@@ -1859,6 +1972,7 @@ mod tests {
             line_width: 3.0,
             y_axis: YAxis::Right,
             bg_color: Some(Color32::BLACK),
+            font: None,
             is_draggable: true,
             constraint: MarkerConstraint::Vertical,
         });
@@ -1898,6 +2012,7 @@ mod tests {
             line_width: 1.0,
             y_axis: YAxis::Left,
             bg_color: None,
+            font: None,
             is_draggable: false,
             constraint: MarkerConstraint::None,
         });
@@ -1985,7 +2100,35 @@ mod tests {
             vec![[0, 1, 2]],
             vec![Color32::RED, Color32::GREEN, Color32::BLUE],
         );
-        assert!(pick_triangles(&tris, &transform, pos2(25.0, 75.0)));
-        assert!(!pick_triangles(&tris, &transform, pos2(90.0, 10.0)));
+        // Inside: all three corners, furthest first (data (2.5, 2.5)).
+        assert_eq!(
+            pick_triangles(&tris, &transform, pos2(25.0, 75.0)),
+            vec![1, 2, 0]
+        );
+        assert!(pick_triangles(&tris, &transform, pos2(90.0, 10.0)).is_empty());
+    }
+
+    #[test]
+    fn pick_triangles_sorts_unique_points_furthest_to_closest() {
+        let transform = Transform::new(
+            0.0,
+            10.0,
+            0.0,
+            10.0,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)),
+        );
+        // Two triangles sharing the edge 1-2; the cursor at data (5, 1) is in
+        // the first only. Vertex 3 belongs to the unpicked triangle.
+        let tris = Triangles::new(
+            vec![0.0, 8.0, 0.0, 8.0],
+            vec![0.0, 0.0, 8.0, 8.0],
+            vec![[0, 1, 2], [1, 3, 2]],
+            vec![Color32::RED; 4],
+        );
+        // Distances from (5, 1): v1 = 3.16, v0 = 5.10, v2 = 8.54.
+        assert_eq!(
+            pick_triangles(&tris, &transform, pos2(50.0, 90.0)),
+            vec![2, 0, 1]
+        );
     }
 }

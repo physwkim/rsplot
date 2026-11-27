@@ -87,7 +87,8 @@ fn plot2d_profile_button_and_menu_select_the_mode() {
     assert_eq!(p.borrow().profile_mode(), ProfileMode::None);
     h.get_by_label("Profile modes").click();
     h.run();
-    h.get_by_label("Line profile").click();
+    h.get_by_label("Enables line profile selection mode")
+        .click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::Line);
     // The button toggles the tool off, and back on to the chosen mode.
@@ -124,7 +125,8 @@ fn plot2d_profile_menu_offers_the_cross() {
     h.run();
     h.get_by_label("Profile modes").click();
     h.run();
-    h.get_by_label("Cross profile").click();
+    h.get_by_label("Enables cross profile selection mode")
+        .click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::Cross);
 }
@@ -137,7 +139,8 @@ fn plot2d_directed_line_profile_keeps_the_drawn_direction() {
     h.run();
     h.get_by_label("Profile modes").click();
     h.run();
-    h.get_by_label("Directed line profile").click();
+    h.get_by_label("Enables directed line profile selection mode")
+        .click();
     h.run();
     assert_eq!(p.borrow().profile_mode(), ProfileMode::DirectedLine);
     let first_profile = |h: &mut Harness<'static>, kind: ProfileRoiKind| -> Vec<f64> {
@@ -465,4 +468,67 @@ fn colormap_dialog_gamma_box_is_disabled_unless_the_normalization_is_gamma() {
     h.run();
     assert!(h.query_by_label("Gamma:").is_some());
     assert_eq!(disabled_boxes(&h) + 1, linear, "the gamma box is enabled");
+}
+
+/// silx `MaskToolsWidget.__imageUpdated`: the panel is enabled only for a
+/// visible, non-empty active image, and its threshold group only for 2D data.
+#[test]
+fn plot2d_mask_panel_enable_state_follows_the_active_image() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut().set_mask_tools_open(true);
+    h.run();
+    assert!(!p.borrow().mask().is_enabled(), "no image");
+
+    let img = p
+        .borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    h.run();
+    assert!(p.borrow().mask().is_enabled(), "visible image");
+    assert!(!h.get_by_label("Mask below").accesskit_node().is_disabled());
+
+    p.borrow_mut().set_item_visible(img, false);
+    h.run();
+    assert!(!p.borrow().mask().is_enabled(), "hidden image");
+
+    p.borrow_mut().set_item_visible(img, true);
+    let rgba = p.borrow_mut().add_rgba_image(2, 2, &[[255, 0, 0, 255]; 4]);
+    assert!(p.borrow_mut().set_active_image(Some(rgba)));
+    h.run();
+    h.run();
+    assert!(p.borrow().mask().is_enabled(), "rgba image");
+    assert!(
+        h.get_by_label("Mask below").accesskit_node().is_disabled(),
+        "no threshold for 3D data"
+    );
+}
+
+/// silx `_initThresholdGroupBox`: Below / Between / Above buttons, the Min and
+/// Max fields of the chosen mode, and an apply button named after it.
+#[test]
+fn plot2d_mask_threshold_group_has_mode_buttons() {
+    let (p, mut h) = plot2d_harness();
+    h.set_size(egui::vec2(1400.0, 800.0));
+    p.borrow_mut().set_mask_tools_open(true);
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    h.run();
+    for b in ["Below", "Between", "Above", "Mask below", "Min:"] {
+        assert!(h.query_by_label(b).is_some(), "{b}");
+    }
+    assert!(h.query_by_label("Max:").is_none());
+    h.get_by_label("Between").click();
+    h.run();
+    h.run();
+
+    assert!(h.query_by_label("Mask between").is_some());
+    assert!(h.query_by_label("Max:").is_some());
+    h.get_by_label("Above").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Mask above").is_some());
+    assert!(h.query_by_label("Min:").is_none());
 }

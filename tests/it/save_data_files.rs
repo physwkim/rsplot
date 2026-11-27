@@ -248,3 +248,159 @@ fn the_nxdata_writer_types_are_exported_from_the_crate_root() {
         "data0"
     );
 }
+
+/// silx `_saveImage` saves `plot.getActiveImage()` only; with none active it
+/// warns "No image to be saved" and writes nothing.
+#[test]
+fn an_image_is_not_saved_when_none_is_active() {
+    let mut p = plot(false, true);
+    p.set_active_image(None);
+    let path =
+        std::env::temp_dir().join(format!("rsplot-save-noactive-{}.npy", std::process::id()));
+    assert!(!p.save_to_path(&path, (64, 64)).unwrap());
+    assert!(!path.exists());
+}
+
+/// silx `_getAxesLabels`: `item.getXLabel() or axis.getLabel()`, so an empty
+/// curve label falls back to the axis label.
+#[test]
+fn an_empty_curve_label_falls_back_to_the_axis_label() {
+    let mut p = plot(false, false);
+    let h = p.add_curve(&X, &Y, Color32::RED);
+    p.set_curve_x_label(h, "");
+    assert_eq!(saved(&p, "empty-label.csv"), curve(CurveFormat::Csv(',')));
+}
+
+/// silx `_saveScatter` (io.py:550): signal `values` over axes `x`, `y`, the
+/// axis labels as long names, the scatter's errors as `<axis>_errors` (a
+/// scalar broadcast to the point count) and the plot title.
+#[test]
+fn a_scatter_is_saved_as_nxdata_with_its_errors() {
+    use rsplot::{ErrorBars, ScatterView};
+    use rust_hdf5::H5File;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = ScatterView::new(&rs, 0);
+    v.set_graph_x_label("xs");
+    v.set_graph_y_label("ys", YAxis::Left);
+    v.set_graph_title("T");
+    v.set_data_with_errors(
+        &[0.0, 1.0, 2.0],
+        &[5.0, 6.0, 7.0],
+        &[0.25, 0.5, 0.75],
+        Colormap::viridis(0.0, 1.0),
+        Some(ErrorBars::Symmetric(0.5)),
+        Some(ErrorBars::PerPoint(vec![0.1, 0.2, 0.3])),
+    )
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("rsplot-nxs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.h5");
+    let _ = std::fs::remove_file(&path);
+    assert!(v.save_to_path(&path, (64, 64)).unwrap());
+    let f = H5File::open(&path).unwrap();
+    let g = f
+        .root_group()
+        .group("entry")
+        .unwrap()
+        .group("data0")
+        .unwrap();
+    assert_eq!(g.attr_string("signal").unwrap(), "values");
+    assert_eq!(g.attr_string("title").unwrap(), "T");
+    let read = |name: &str| {
+        f.dataset(&format!("entry/data0/{name}"))
+            .unwrap()
+            .read_raw::<f64>()
+            .unwrap()
+    };
+    assert_eq!(read("values"), [0.25, 0.5, 0.75]);
+    assert_eq!(read("x"), [0.0, 1.0, 2.0]);
+    assert_eq!(read("y"), [5.0, 6.0, 7.0]);
+    // silx broadcasts the scalar into numpy.ones(..., float32).
+    let xe = f.dataset("entry/data0/x_errors").unwrap();
+    assert_eq!(xe.read_raw::<f32>().unwrap(), [0.5f32; 3]);
+    assert_eq!(read("y_errors"), [0.1, 0.2, 0.3]);
+    let x = f.dataset("entry/data0/x").unwrap();
+    assert_eq!(x.attr("long_name").unwrap().read_string().unwrap(), "xs");
+}
+
+fn out(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("rsplot-filter-{}-{name}", std::process::id()))
+}
+
+/// The chosen name filter, not the extension, picks the format (silx calls
+/// the selected filter's function): three filters share `.csv`.
+#[test]
+fn a_curve_name_filter_picks_its_delimiter() {
+    let p = plot(true, false);
+    let path = out("semi.csv");
+    assert!(
+        p.save_with_filter(&path, "Curve as \";\"-separated CSV (*.csv)", (64, 64))
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        encode_curve(CurveFormat::Csv(';'), &X, &Y, "xs", "ys", None, None)
+    );
+    let tab = out("tab.csv");
+    assert!(
+        p.save_with_filter(&tab, "Curve as tab-separated CSV (*.csv)", (64, 64))
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read(&tab).unwrap(),
+        encode_curve(CurveFormat::Csv('\t'), &X, &Y, "xs", "ys", None, None)
+    );
+}
+
+/// silx `_saveCurves`: every curve is one scan of one SpecFile.
+#[test]
+fn all_curves_as_specfile_writes_one_scan_per_curve() {
+    let mut p = plot(true, false);
+    p.add_curve(&X, &[1.0, 2.0, 3.0], Color32::BLUE);
+    let path = out("all.dat");
+    assert!(
+        p.save_with_filter(&path, "All curves as SpecFile (*.dat)", (64, 64))
+            .unwrap()
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("\n#S ").count(), 2);
+    assert!(text.contains("#S 1 ys\n") && text.contains("#S 2 ys\n"));
+    assert!(text.starts_with(&format!("#F {}\n", path.display())));
+    assert!(text.contains("\n1  10\n2  20\n3  30\n"));
+}
+
+#[test]
+fn all_curves_as_specfile_without_a_curve_writes_nothing() {
+    let p = plot(false, false);
+    let path = out("none.dat");
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        !p.save_with_filter(&path, "All curves as SpecFile (*.dat)", (64, 64))
+            .unwrap()
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_image_name_filter_picks_its_delimiter() {
+    use rsplot::ImageTextFormat;
+    let p = plot(false, true);
+    let path = out("img-tab.csv");
+    assert!(
+        p.save_with_filter(&path, "Image data as tab-separated CSV (*.csv)", (64, 64))
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        encode_image_text(ImageTextFormat::CsvTab, &IMG, 3, 2).into_bytes()
+    );
+}
+
+#[test]
+fn an_unknown_name_filter_saves_nothing() {
+    let p = plot(true, false);
+    let path = out("unknown.xyz");
+    assert!(!p.save_with_filter(&path, "Nope (*.xyz)", (64, 64)).unwrap());
+    assert!(!path.exists());
+}

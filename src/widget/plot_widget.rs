@@ -120,15 +120,11 @@ struct Interaction {
     /// caller via `set_roi_interaction_mode` so the `RoiInteractionModeChanged`
     /// event fires; the menu only signals intent.
     roi_set_interaction_mode: Option<(usize, RoiInteractionMode)>,
-    /// In-progress ROI-creation preview this frame: the draw mode plus the
-    /// data-space preview vertices, painted by the caller via `draw_overlay`
-    /// (the same overlay the box-zoom selection uses). `None` when no
-    /// `RoiCreate` draw is active.
-    roi_preview: Option<(interaction::DrawMode, Vec<(f64, f64)>)>,
-    /// This frame's draw-state event in `RoiCreate` mode (silx `drawingProgress`
-    /// / `drawingFinished`), or `None`. Surfaced on `PlotResponse.draw_event` so
-    /// `high_level.rs` can emit the corresponding `PlotEvent`.
-    draw_event: Option<interaction::DrawEvent>,
+    /// This frame's draw-state events in `RoiCreate` mode (silx
+    /// `drawingProgress` / `drawingFinished`), oldest first. Surfaced on
+    /// `PlotResponse.draw_events` so `high_level.rs` can emit the
+    /// corresponding `PlotEvent`s.
+    draw_events: Vec<interaction::DrawEvent>,
     /// Handle of the marker a drag moved this frame (silx `markerMoving`), or
     /// `None`. Set only on the frame the marker actually moved.
     marker_moved: Option<crate::core::backend::ItemHandle>,
@@ -391,12 +387,13 @@ pub struct PlotResponse {
     /// data coordinates are projected through the display [`Transform`]. A
     /// click/double-click takes precedence over a bare move in the same frame.
     pub pointer_event: Option<interaction::PlotPointerEvent>,
-    /// The latest draw-mode event produced this frame (silx `drawingProgress` /
-    /// `drawingFinished`), or `None`. Populated only by
-    /// [`PlotView::show_with_draw`]; the plain [`PlotView::show`] /
-    /// [`PlotView::show_with_interaction`] paths leave it `None` (they run no
-    /// draw state machine).
-    pub draw_event: Option<interaction::DrawEvent>,
+    /// Every draw-mode event produced this frame, oldest first (silx
+    /// `drawingProgress` / `drawingFinished`). Filled by
+    /// [`PlotView::show_with_draw`] and, in [`PlotInteractionMode::RoiCreate`],
+    /// by the ROI draw; empty on the plain [`PlotView::show`] /
+    /// [`PlotView::show_with_interaction`] paths. A freehand drag's first frame
+    /// carries two, as silx notifies `beginDrag` and `drag` separately.
+    pub draw_events: Vec<interaction::DrawEvent>,
     /// The active primary-pointer interaction mode this frame (silx's current
     /// `Interaction.StateMachine` mode), surfaced read-only for status-bar UIs.
     pub interaction_mode: PlotInteractionMode,
@@ -406,17 +403,17 @@ pub struct PlotResponse {
     /// single-owner pattern as [`Self::marker_moved`]. The colorbar handles
     /// already paint at the dragged level, so there is no visual lag.
     pub colorbar_dragged_levels: Option<(f64, f64)>,
+    /// New colormap gamma when the interactive colorbar's Gamma marker was
+    /// dragged this frame, clipped to silx's spin-box `[0.01, 100]`; applied by
+    /// the caller like [`Self::colorbar_dragged_levels`].
+    pub colorbar_dragged_gamma: Option<f64>,
 }
 
-/// What [`PlotView::show_with_draw`] returns: the [`PlotResponse`] plus the
-/// draw-mode event (if any) produced this frame.
+/// What [`PlotView::show_with_draw`] returns: the [`PlotResponse`], whose
+/// [`PlotResponse::draw_events`] carries the draw-mode events of this frame.
 pub struct DrawResponse {
     /// The underlying plot response (egui response + display transform).
     pub plot: PlotResponse,
-    /// The [`DrawEvent`](interaction::DrawEvent) produced this frame: an
-    /// `InProgress` preview while drawing, or `Finished` when the shape
-    /// completes. `None` when nothing changed this frame.
-    pub event: Option<interaction::DrawEvent>,
 }
 
 /// The caller-supplied callbacks [`apply_interaction`] consults.
@@ -592,6 +589,9 @@ impl<'a> PlotView<'a> {
         let chrome_layout = chrome::layout(rect, &chrome_request);
         let area = plot.margins.data_area(chrome_layout.data_area);
 
+        // A resize (or any write that bypassed the setters) re-fits the stored
+        // limits to the new area, as silx `resizeGL` does through `setLimits`.
+        plot.fit_aspect(area);
         // Map input through the transform the user currently sees, then update
         // limits; this frame re-renders with the new limits below.
         let view = plot.transform(area);
@@ -608,11 +608,10 @@ impl<'a> PlotView<'a> {
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
-            roi_preview,
             marker_moved,
             marker_drag_started,
             marker_drag_finished,
-            draw_event,
+            draw_events,
             pointer_event,
         } = apply_interaction(ui, &response, plot, area, &view, interaction_mode, hooks);
 
@@ -814,6 +813,7 @@ impl<'a> PlotView<'a> {
         // to the data-area guides so it aligns with the frame (`with_bar_bounds`).
         // The drag is surfaced for the caller to apply (single-owner).
         let mut colorbar_dragged_levels = None;
+        let mut colorbar_dragged_gamma = None;
         if let (Some(cbar), Some(cmap)) = (chrome_layout.colorbar, plot.colormap.as_ref()) {
             if plot.colorbar_interactive {
                 let range = plot.colorbar_value_range.unwrap_or((cmap.vmin, cmap.vmax));
@@ -822,7 +822,9 @@ impl<'a> PlotView<'a> {
                     .with_histogram(plot.colorbar_histogram.clone())
                     .with_levels(cmap.vmin, cmap.vmax)
                     .with_bar_bounds(cbar.top(), cbar.bottom());
-                colorbar_dragged_levels = bar.ui_at(ui, cbar).dragged_levels;
+                let dragged = bar.ui_at(ui, cbar);
+                colorbar_dragged_levels = dragged.dragged_levels;
+                colorbar_dragged_gamma = dragged.dragged_gamma;
             } else {
                 chrome::draw_colorbar(painter, cbar, cmap, &style);
             }
@@ -903,32 +905,11 @@ impl<'a> PlotView<'a> {
             ];
             draw_selection_polygon(
                 painter,
+                response.rect,
                 &corners,
                 true,
                 interaction::SelectionStyle::new(interaction::FillMode::None, style.axis),
             );
-        }
-
-        // In-progress ROI-creation rubber band (drawn last, like the box-zoom
-        // selection). Uses the default selection style; the draw overlay renders
-        // the per-mode preview shape (silx `setSelectionArea`).
-        if let Some((mode, points)) = &roi_preview {
-            let sel_style = interaction::SelectionStyle::default();
-            draw_overlay(ui.painter(), &transform, *mode, points, sel_style);
-            // Polygon close target around the first vertex (silx updateFirstPoint).
-            // RoiCreate runs the default-threshold DrawState, so the box is sized
-            // by DRAW_CLOSE_THRESHOLD_PX.
-            if *mode == interaction::DrawMode::Polygon
-                && let Some(&first) = points.first()
-            {
-                draw_polygon_first_point(
-                    ui.painter(),
-                    &transform,
-                    first,
-                    interaction::DRAW_CLOSE_THRESHOLD_PX,
-                    sel_style.color,
-                );
-            }
         }
 
         PlotResponse {
@@ -950,11 +931,12 @@ impl<'a> PlotView<'a> {
             item_drag,
             pointer_event,
             // Set in `RoiCreate` mode from the draw state machine (silx
-            // drawingProgress / drawingFinished); `None` in other modes.
-            // `show_with_draw` overwrites it with its own draw-state event.
-            draw_event,
+            // drawingProgress / drawingFinished); empty in other modes.
+            // `show_with_draw` overwrites it with its own draw-state events.
+            draw_events,
             interaction_mode,
             colorbar_dragged_levels,
+            colorbar_dragged_gamma,
         }
     }
 
@@ -1004,24 +986,28 @@ impl<'a> PlotView<'a> {
                 || marker_selectable.is_some_and(|f| f(p))
                 || draggable_item.is_some_and(|f| f(p).is_some())
         };
-        let event = feed_draw_state_yielding(
+        let events = feed_draw_state_yielding(
             draw,
             response,
             &transform,
             select_draw.then_some(&on_item as &dyn Fn(Pos2) -> bool),
         );
+        let event = events.last().cloned();
 
         // Paint the in-progress preview overlay (the rubber band).
-        paint_draw_preview(ui.painter(), &transform, draw, event.as_ref(), style);
+        paint_draw_preview(
+            ui.painter(),
+            response.rect,
+            &transform,
+            draw,
+            event.as_ref(),
+            style,
+        );
 
-        // Surface this frame's draw event through PlotResponse too, so consumers
-        // reading the embedded plot response (not only DrawResponse.event) see
-        // the latest draw event on this path.
-        plot_response.draw_event = event.clone();
+        plot_response.draw_events = events;
 
         DrawResponse {
             plot: plot_response,
-            event,
         }
     }
 }
@@ -1031,6 +1017,7 @@ impl<'a> PlotView<'a> {
 /// `points` are data-space vertices (already in the preview shape for the mode).
 fn draw_overlay(
     painter: &egui::Painter,
+    frame: Rect,
     transform: &Transform,
     mode: interaction::DrawMode,
     points: &[(f64, f64)],
@@ -1048,7 +1035,7 @@ fn draw_overlay(
 
     // FreeHand / Line are open polylines; the rest are closed areas.
     let closed = !matches!(mode, DrawMode::FreeHand | DrawMode::Line);
-    draw_selection_polygon(painter, &pix, closed, style);
+    draw_selection_polygon(painter, frame, &pix, closed, style);
 }
 
 /// Paint a selection-area overlay from screen-space polygon vertices `pix`:
@@ -1057,8 +1044,12 @@ fn draw_overlay(
 /// marks an area (filled, outline wraps back to the first vertex) vs. an open
 /// polyline. Shared by the box-zoom rubber band and the draw-mode preview so
 /// both render identically.
+/// silx `FilledShape2D._HATCH_STEP`, in framebuffer pixels.
+const HATCH_STEP_PX: f32 = 20.0;
+
 fn draw_selection_polygon(
     painter: &egui::Painter,
+    frame: Rect,
     pix: &[Pos2],
     closed: bool,
     style: interaction::SelectionStyle,
@@ -1070,25 +1061,19 @@ fn draw_selection_polygon(
     }
 
     if closed && pix.len() >= 3 {
-        let bb = Rect::from_points(pix);
-        match style.fill {
-            FillMode::Solid => {
-                let fill = crate::core::color::with_alpha(style.color, style.color.a() / 2);
-                painter.add(egui::Shape::convex_polygon(
-                    pix.to_vec(),
-                    fill,
-                    Stroke::NONE,
-                ));
+        // silx maps every `fill != "none"` to its hatch shader: 1 px "/"
+        // diagonals, 20 framebuffer px apart, exactly inside the polygon.
+        if style.fill != FillMode::None {
+            let ppp = painter.ctx().pixels_per_point();
+            // `mod(gl_FragCoord.x - gl_FragCoord.y, 20) == 0` with y up from
+            // the widget's bottom-left: in y-down px from its top-left the
+            // lit diagonals satisfy x + y = height (mod 20).
+            let step = HATCH_STEP_PX / ppp;
+            let height = (frame.height() * ppp).round() / ppp;
+            let phase = (frame.min.x + frame.min.y + height).rem_euclid(step);
+            for (a, b) in interaction::hatch_segments(pix, step, phase) {
+                painter.line_segment([a, b], Stroke::new(1.0 / ppp, style.color));
             }
-            FillMode::Hatch => {
-                // Diagonal hatch over the bounding box (the box-clipped
-                // approximation silx renders for the hatch fill).
-                let clipped = painter.with_clip_rect(bb);
-                for (a, b) in interaction::hatch_lines(bb, 6.0) {
-                    clipped.line_segment([a, b], Stroke::new(1.0_f32, style.color));
-                }
-            }
-            FillMode::None => {}
         }
     }
 
@@ -1127,44 +1112,24 @@ pub(crate) fn preview_outline_shapes(path: &[Pos2], color: egui::Color32) -> Vec
     shapes
 }
 
-/// Paint silx's polygon "first_point" close target: an unfilled dashed box of
-/// half-size `threshold_px` (the snap radius) centered on the first vertex
-/// `first` (data space), marking where to click to close the polygon (silx
-/// `SelectPolygon.updateFirstPoint`, `PlotInteraction.py:505-522`, `fill=None`).
-/// Shown throughout the polygon draw, like silx (drawn from `enterState` on).
+/// Paint silx's polygon "first_point" marker (`SelectPolygon.updateFirstPoint`,
+/// `PlotInteraction.py:510-518`), shown from the first vertex on.
 fn draw_polygon_first_point(
     painter: &egui::Painter,
     transform: &Transform,
     first: (f64, f64),
-    threshold_px: f32,
     color: egui::Color32,
 ) {
-    let corners = polygon_first_point_box(transform, first, threshold_px);
-    draw_selection_polygon(
-        painter,
-        &corners,
-        true,
-        interaction::SelectionStyle::new(interaction::FillMode::None, color),
-    );
-}
-
-/// The four pixel-space corners of the polygon first-point close target: a
-/// square of half-size `threshold_px` centered on the first vertex `first`
-/// (silx `updateFirstPoint` builds `(x±offset, y±offset)`,
-/// `PlotInteraction.py:510-515`, with `offset = dragThreshold`).
-fn polygon_first_point_box(
-    transform: &Transform,
-    first: (f64, f64),
-    threshold_px: f32,
-) -> [Pos2; 4] {
-    let c = transform.data_to_pixel(first.0, first.1);
-    let off = threshold_px;
-    [
-        Pos2::new(c.x - off, c.y - off),
-        Pos2::new(c.x - off, c.y + off),
-        Pos2::new(c.x + off, c.y + off),
-        Pos2::new(c.x + off, c.y - off),
-    ]
+    // silx `updateFirstPoint`: an "o" marker of the default marker size at
+    // the first vertex, colour (r, g, b, 0.5).
+    let ppp = painter.ctx().pixels_per_point();
+    let radius = crate::core::items::Symbol::Circle.render_size_px(15.0, ppp) / ppp / 2.0;
+    let fill = crate::core::color::with_alpha(color, 128);
+    painter.add(egui::Shape::circle_filled(
+        transform.data_to_pixel(first.0, first.1),
+        radius,
+        fill,
+    ));
 }
 
 /// Paint the in-progress draw preview (rubber band) for a [`DrawState`]: the
@@ -1176,27 +1141,22 @@ fn polygon_first_point_box(
 /// path so every draw preview renders identically (silx `setSelectionArea`).
 pub(crate) fn paint_draw_preview(
     painter: &egui::Painter,
+    frame: Rect,
     transform: &Transform,
     draw: &interaction::DrawState,
     event: Option<&interaction::DrawEvent>,
     style: interaction::SelectionStyle,
 ) {
     if let Some(points) = draw.preview() {
-        draw_overlay(painter, transform, draw.mode(), &points, style);
+        draw_overlay(painter, frame, transform, draw.mode(), &points, style);
         // Polygon close target around the first vertex (silx updateFirstPoint).
         if draw.mode() == interaction::DrawMode::Polygon
             && let Some(&first) = points.first()
         {
-            draw_polygon_first_point(
-                painter,
-                transform,
-                first,
-                draw.close_threshold_px(),
-                style.color,
-            );
+            draw_polygon_first_point(painter, transform, first, style.color);
         }
     } else if let Some(interaction::DrawEvent::InProgress { mode, points, .. }) = event {
-        draw_overlay(painter, transform, *mode, points, style);
+        draw_overlay(painter, frame, transform, *mode, points, style);
     }
 }
 
@@ -1252,12 +1212,6 @@ impl GestureFrame {
         self.events
             .iter()
             .any(|e| matches!(*e, interaction::GestureEvent::EndDrag { button, .. } if button == b))
-    }
-
-    pub(crate) fn drag_started(&self) -> bool {
-        self.events
-            .iter()
-            .any(|e| matches!(e, interaction::GestureEvent::BeginDrag { .. }))
     }
 }
 
@@ -1353,15 +1307,15 @@ pub(crate) fn pointer_gesture(response: &egui::Response) -> GestureFrame {
 
 /// Feed this frame's primary-pointer press / move / release / bare-hover from
 /// `response` into the draw state machine `draw`, projecting each cursor pixel to
-/// data through `transform`, and return the latest [`DrawEvent`](interaction::DrawEvent)
-/// it produced (silx `Select*` `onPress` / `onMove` / `onRelease`). Shared by
+/// data through `transform`, and return every [`DrawEvent`](interaction::DrawEvent)
+/// it produced, oldest first (silx `Select*` `onPress` / `onMove` / `onRelease`). Shared by
 /// [`PlotView::show_with_draw`] and the [`PlotInteractionMode::RoiCreate`] block
 /// in [`apply_interaction`] so both drive the state machine identically.
 pub(crate) fn feed_draw_state(
     draw: &mut interaction::DrawState,
     response: &egui::Response,
     transform: &Transform,
-) -> Option<interaction::DrawEvent> {
+) -> Vec<interaction::DrawEvent> {
     feed_draw_state_yielding(draw, response, transform, None)
 }
 
@@ -1372,10 +1326,16 @@ fn feed_draw_state_yielding(
     response: &egui::Response,
     transform: &Transform,
     on_item: Option<&dyn Fn(Pos2) -> bool>,
-) -> Option<interaction::DrawEvent> {
+) -> Vec<interaction::DrawEvent> {
     use interaction::MouseButton::Left;
     let gesture = pointer_gesture(response);
-    let mut event = None;
+    let mut events = Vec::new();
+    // Every event a call produced, oldest first (silx notifies once per
+    // `ClickOrDrag` callback; a call can carry more than one).
+    let mut push = |draw: &mut interaction::DrawState, e: Option<interaction::DrawEvent>| {
+        events.extend(draw.take_preceding());
+        events.extend(e);
+    };
     // silx `ItemsInteractionForCombo.Idle.onPress`: a left press on an item takes
     // the whole gesture (to its release) away from the draw.
     let blocked_id = response.id.with("draw-blocked");
@@ -1396,23 +1356,25 @@ fn feed_draw_state_yielding(
         .ctx
         .data_mut(|d| d.insert_temp(blocked_id, blocked && !ends));
     if blocked {
-        return None;
+        return Vec::new();
     }
     if let Some(p) = response.interact_pointer_pos() {
         let input = interaction::DrawInput::from_pixel(transform, p);
         let click = gesture.clicked_by(Left);
         if let Some(init) = gesture.drag_started_by(Left) {
-            event = draw
-                .on_press(interaction::DrawInput::from_pixel(transform, init))
-                .or(event);
+            let e = draw.on_press(interaction::DrawInput::from_pixel(transform, init));
+            push(draw, e);
         } else if click.is_some() {
-            event = draw.on_press(input).or(event);
+            let e = draw.on_press(input);
+            push(draw, e);
         }
         if gesture.dragged_by(Left) {
-            event = draw.on_move(input).or(event);
+            let e = draw.on_move(input);
+            push(draw, e);
         }
         if gesture.drag_stopped_by(Left) || click.is_some() {
-            event = draw.on_release(input).or(event);
+            let e = draw.on_release(input);
+            push(draw, e);
         }
     }
     // A bare hover (no button) still drives polygon snap / preview.
@@ -1421,9 +1383,10 @@ fn feed_draw_state_yielding(
         && draw.is_active()
     {
         let input = interaction::DrawInput::from_pixel(transform, p);
-        event = draw.on_move(input).or(event);
+        let e = draw.on_move(input);
+        push(draw, e);
     }
-    event
+    events
 }
 
 /// Whether `mode` may grab an ROI edge/body on a primary drag (and show the
@@ -1805,8 +1768,15 @@ fn apply_interaction(
                     // Push the pre-zoom view before applying the box zoom (silx
                     // `Zoom._zoom` pushes to the limits history here).
                     plot.push_limits();
-                    let (ax, ay) = view.pixel_to_data(start);
-                    let (bx, by) = view.pixel_to_data(end);
+                    // silx `_getAxesExtent` widens the pixel box to the plot's
+                    // aspect first under keep-aspect (PlotInteraction.py:359-372).
+                    let (box_a, box_b) = if plot.keeps_data_aspect() {
+                        interaction::extend_box_to_aspect(start, end, area.width(), area.height())
+                    } else {
+                        (start, end)
+                    };
+                    let (ax, ay) = view.pixel_to_data(box_a);
+                    let (bx, by) = view.pixel_to_data(box_b);
                     // Constrain to the axes enabled for zoom (silx
                     // `ZoomEnabledAxesMenu`): a disabled axis keeps its current
                     // displayed range. silx `_getAxesExtent` applies this
@@ -1825,9 +1795,18 @@ fn apply_interaction(
                             plot.zoom_y_enabled(),
                         )
                     };
-                    // Box zoom is left-axes-only by recorded scope decision
-                    // (roadmap row 1583); y2 threads through unchanged.
-                    commit(plot, next, plot.y2);
+                    // silx `Zoom._zoom` also sets the right axis from the same
+                    // pixel span (y2_0/y2_1, PlotInteraction.py:410-433); the y
+                    // flag governs y2 and applies only when keep-aspect is off.
+                    let next_y2 = match plot.transform_y2(area) {
+                        Some(t) if plot.keeps_data_aspect() || plot.zoom_y_enabled() => {
+                            let (_, ya) = t.pixel_to_data(start);
+                            let (_, yb) = t.pixel_to_data(end);
+                            Some((ya.min(yb), ya.max(yb)))
+                        }
+                        _ => plot.y2,
+                    };
+                    commit(plot, next, next_y2);
                 }
             }
         }
@@ -1856,13 +1835,6 @@ fn apply_interaction(
         && !roi_dragging
         && gesture.dragged_by(Btn::Left);
     if gesture.dragged_by(Btn::Middle) || gesture.dragged_by(Btn::Right) || primary_pan {
-        // Push the pre-pan view once, at the start of the pan gesture, so
-        // zoom-back can restore it (silx pushes on box-zoom; here the limits
-        // history also captures pan gestures — push on drag-start, not every
-        // frame).
-        if gesture.drag_started() {
-            plot.push_limits();
-        }
         let delta = gesture.drag_delta;
         if delta != egui::Vec2::ZERO {
             // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND y2 in
@@ -1883,8 +1855,7 @@ fn apply_interaction(
     let mut roi_creation_started = None;
     let mut roi_session_finished = false;
     let mut roi_redo_removals = Vec::new();
-    let mut roi_preview = None;
-    let mut draw_event = None;
+    let mut draw_events = Vec::new();
     // ROI keyboard shortcut for this frame (silx
     // `InteractiveRegionOfInterestManager.eventFilter`): scan the key events,
     // consuming the first one `roi_key_action` recognizes so it does not leak to
@@ -1922,12 +1893,18 @@ fn apply_interaction(
         // Close-polygon action (silx `ClosePolygonInteractionAction` →
         // `interaction()._validate()`): Enter finishes the polygon at its
         // committed vertices without snapping back to the first point.
-        let event = if roi_key == Some(interaction::RoiKeyAction::Validate) {
+        // The context menu's "Close the polygon" entry asks for the same
+        // validation on the next frame (the menu is drawn after this point).
+        let close_polygon = ui
+            .data_mut(|d| d.remove_temp::<bool>(id.with("close-polygon")))
+            .unwrap_or(false);
+        let enter = roi_key == Some(interaction::RoiKeyAction::Validate);
+        let events = if enter || close_polygon {
             let closed = draw.validate();
             // Enter with no polygon to close is silx's `quit()` in the
             // `ENTER` / `AUTO_ENTER` validation modes.
-            roi_session_finished = closed.is_none() && roi_limits.enter_ends();
-            closed
+            roi_session_finished = enter && closed.is_none() && roi_limits.enter_ends();
+            closed.into_iter().collect()
         } else {
             feed_draw_state(&mut draw, response, view)
         };
@@ -1935,17 +1912,19 @@ fn apply_interaction(
         // silx `RegionOfInterestManager._handleInteraction`: the ROI is created
         // by the draw's first event, follows every later one through
         // `setFirstShapePoints`, and is finalized by `drawingFinished`.
-        let built = match &event {
-            Some(interaction::DrawEvent::InProgress { shape, .. }) => {
-                interaction::roi_from_first_shape(kind, shape)
-            }
-            Some(interaction::DrawEvent::Finished { params, .. }) => {
-                interaction::roi_from_draw(kind, params)
-            }
-            None => None,
-        };
-        let finished = matches!(event, Some(interaction::DrawEvent::Finished { .. }));
-        if let Some(roi) = built {
+        let mut finished = false;
+        for event in &events {
+            let built = match event {
+                interaction::DrawEvent::InProgress { shape, .. } => {
+                    interaction::roi_from_first_shape(kind, shape)
+                }
+                interaction::DrawEvent::Finished { params, .. } => {
+                    interaction::roi_from_draw(kind, params)
+                }
+            };
+            let event_finished = matches!(event, interaction::DrawEvent::Finished { .. });
+            finished |= event_finished;
+            let Some(roi) = built else { continue };
             let index = match plot.drawn_roi() {
                 Some(index) => {
                     plot.rois[index].roi = roi;
@@ -1966,7 +1945,7 @@ fn apply_interaction(
                     index
                 }
             };
-            if finished {
+            if event_finished {
                 plot.rois[index].set_being_created(false);
                 roi_created = Some(index);
                 // The redo removals named on the first event leave at most `max`.
@@ -1979,20 +1958,13 @@ fn apply_interaction(
         if finished {
             // Re-arm a fresh DrawState for the next shape (continuous creation).
             draw = interaction::DrawState::new(interaction::roi_draw_mode(kind));
-        } else if let Some(points) = draw.preview() {
-            roi_preview = Some((draw.mode(), points));
-        } else if let Some(interaction::DrawEvent::InProgress {
-            mode: m, points, ..
-        }) = &event
-        {
-            roi_preview = Some((*m, points.clone()));
         }
 
         ui.data_mut(|d| d.insert_temp(draw_id, draw));
         // Surface this frame's draw event (silx drawingProgress / drawingFinished)
         // so `show` can route it onto PlotResponse for high-level consumption,
-        // alongside the roi_created/roi_preview derived from it.
-        draw_event = event;
+        // alongside the roi_created derived from it.
+        draw_events = events;
     }
 
     // Marker cursor (silx size cursor over a draggable marker), taking
@@ -2090,6 +2062,7 @@ fn apply_interaction(
             Some((i, modes[(at + 1) % modes.len()]))
         });
     let roi_menu_id = response.id.with("roi_context_target");
+    let close_polygon_id = response.id.with("close-polygon");
     if response.secondary_clicked()
         && let Some(p) = response.interact_pointer_pos()
     {
@@ -2164,6 +2137,16 @@ fn apply_interaction(
             }
             ui.close();
         }
+        // silx `ClosePolygonInteractionAction`, offered in polygon draw mode.
+        if matches!(mode, PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon))
+            && ui
+                .button("Close the polygon")
+                .on_hover_text("Close the current polygon drawn")
+                .clicked()
+        {
+            ui.data_mut(|d| d.insert_temp(close_polygon_id, true));
+            ui.close();
+        }
         // Reset Zoom: refit to the current data range (silx `resetZoom`), matching
         // the toolbar Home button. `reset_zoom` refits the autoscale-on axes to
         // the live data bounds and arms `reset_scroll_guard`. The limits history
@@ -2210,11 +2193,10 @@ fn apply_interaction(
         roi_removed,
         roi_make_current,
         roi_set_interaction_mode,
-        roi_preview,
         marker_moved,
         marker_drag_started,
         marker_drag_finished,
-        draw_event,
+        draw_events,
         pointer_event,
     }
 }
@@ -2358,6 +2340,7 @@ fn commit(plot: &mut Plot, next: interaction::Limits, next_y2: Option<(f64, f64)
         // the left-Y log flag drives its log lower bound as in silx.
         plot.y2 = next_y2
             .map(|(lo, hi)| interaction::clamp_axis_limits(lo, hi, plot.y_scale == Scale::Log10));
+        plot.refit_aspect();
     }
 }
 
@@ -2489,6 +2472,54 @@ mod tests {
     }
 
     #[test]
+    fn dragging_the_colorbar_gamma_marker_reports_dragged_gamma() {
+        use crate::core::colormap::Normalization;
+        use crate::widget::histogram_colorbar::{axis_range, gamma_marker_value, value_to_frac};
+        let ctx = egui::Context::default();
+        let screen = egui::vec2(400.0, 300.0);
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut cm = crate::core::colormap::Colormap::viridis(0.0, 1.0);
+        cm.normalization = Normalization::Gamma;
+        cm.gamma = 1.0;
+        plot.colormap = Some(cm);
+        plot.colorbar_interactive = true;
+        plot.colorbar_value_range = Some((0.0, 1.0));
+        let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+
+        let (lo, hi) = axis_range((0.0, 1.0), Normalization::Gamma);
+        let marker = gamma_marker_value(0.0, 1.0, 1.0);
+        let frac = value_to_frac(marker, lo, hi, Normalization::Gamma) as f32;
+        let x = area.right() + 30.0;
+        let y_of = |f: f32| area.bottom() - f * area.height();
+        let from = egui::pos2(x, y_of(frac));
+        let to = egui::pos2(x, y_of(0.25));
+        let mut last = None;
+        for events in [
+            vec![egui::Event::PointerMoved(from)],
+            vec![egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+            vec![egui::Event::PointerMoved(egui::pos2(x, y_of(0.4)))],
+            vec![egui::Event::PointerMoved(to)],
+        ] {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            last = run_frame(&ctx, &mut plot, raw).0.colorbar_dragged_gamma;
+        }
+        let v = lo + 0.25 * (hi - lo);
+        let want = 0.5_f64.ln() / v.ln();
+        let got = last.expect("gamma drag reported");
+        assert!((got - want).abs() < 1e-3 * want, "{got} vs {want}");
+    }
+
+    #[test]
     fn interactive_colorbar_renders_and_reserves_wider_gutter() {
         let ctx = egui::Context::default();
         let screen = egui::vec2(400.0, 300.0);
@@ -2585,6 +2616,121 @@ mod tests {
             texts.iter().any(|t| t == "Reset Zoom"),
             "built-in menu item missing; menu texts: {texts:?}"
         );
+    }
+
+    /// Frames of a headless `RoiCreate(kind)` plot, with the pointer helpers the
+    /// polygon-close tests share.
+    fn roi_frame(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        kind: RoiDrawKind,
+        events: Vec<egui::Event>,
+    ) -> PlotResponse {
+        let raw = egui::RawInput {
+            events,
+            ..screen_input(egui::vec2(400.0, 300.0))
+        };
+        let mut out = None;
+        let _ = ctx.run_headless(raw, |ui| {
+            out = Some(PlotView::new().show_with_interaction(
+                ui,
+                plot,
+                PlotInteractionMode::RoiCreate(kind),
+            ));
+        });
+        out.expect("ui ran")
+    }
+
+    fn click_events(pos: Pos2) -> [Vec<egui::Event>; 2] {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        [
+            vec![egui::Event::PointerMoved(pos), button(true)],
+            vec![button(false)],
+        ]
+    }
+
+    #[test]
+    fn close_the_polygon_action_finishes_the_polygon_in_progress() {
+        // silx `ClosePolygonInteractionAction` -> `interaction()._validate()`:
+        // the polygon in progress finishes at its committed vertices.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let kind = RoiDrawKind::Polygon;
+        let _ = roi_frame(&ctx, &mut plot, kind, Vec::new());
+        for pos in [
+            egui::pos2(100.0, 100.0),
+            egui::pos2(250.0, 100.0),
+            egui::pos2(250.0, 200.0),
+        ] {
+            for events in click_events(pos) {
+                let _ = roi_frame(&ctx, &mut plot, kind, events);
+            }
+        }
+        let id = roi_frame(&ctx, &mut plot, kind, Vec::new()).response.id;
+        ctx.data_mut(|d| d.insert_temp(id.with("close-polygon"), true));
+        let resp = roi_frame(&ctx, &mut plot, kind, Vec::new());
+        assert!(
+            resp.draw_events
+                .iter()
+                .any(|e| matches!(e, interaction::DrawEvent::Finished { .. })),
+            "{:?}",
+            resp.draw_events
+        );
+        assert!(resp.roi_created.is_some(), "the polygon became a ROI");
+        assert!(
+            !resp.roi_session_finished,
+            "closing is not the Enter `quit()`"
+        );
+    }
+
+    #[test]
+    fn context_menu_offers_close_the_polygon_only_in_polygon_draw_mode() {
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect_texts(s, out)),
+                _ => {}
+            }
+        }
+        for (kind, expected) in [(RoiDrawKind::Polygon, true), (RoiDrawKind::Rect, false)] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let pos = egui::pos2(200.0, 150.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = roi_frame(&ctx, &mut plot, kind, vec![egui::Event::PointerMoved(pos)]);
+            let _ = roi_frame(&ctx, &mut plot, kind, vec![button(true)]);
+            let _ = roi_frame(&ctx, &mut plot, kind, vec![button(false)]);
+            let raw = screen_input(egui::vec2(400.0, 300.0));
+            let output = ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show_with_interaction(
+                    ui,
+                    &mut plot,
+                    PlotInteractionMode::RoiCreate(kind),
+                );
+            });
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            assert!(texts.iter().any(|t| t == "Zoom Back"), "{texts:?}");
+            assert_eq!(
+                texts.iter().any(|t| t == "Close the polygon"),
+                expected,
+                "{kind:?}: {texts:?}"
+            );
+        }
     }
 
     /// Run a headless frame with `show_with_draw`, returning the [`DrawResponse`]
@@ -2956,6 +3102,26 @@ mod tests {
                 "{mode:?}: rightward middle drag must move the X window left, got {x0}"
             );
         }
+    }
+
+    #[test]
+    fn pan_drag_pushes_no_limits_history() {
+        // silx pushes the limits history only from `Zoom._zoom`
+        // (PlotInteraction.py:440); `Pan` never does, so Zoom Back after a
+        // pan must not step through pan positions.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::Pan;
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let start = area.center();
+        let end = start + egui::vec2(20.0, 0.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, start));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, end));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, end));
+        assert!(plot.limits.0 < -1e-9, "the pan moved the view");
+        assert_eq!(plot.limits_history_len(), 0);
     }
 
     #[test]
@@ -3556,9 +3722,46 @@ mod tests {
     }
 
     #[test]
+    fn freehand_first_drag_frame_surfaces_two_draw_events() {
+        // silx notifies beginDrag then drag when a freehand drag starts; the
+        // frame carries both, oldest first.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut draw = interaction::DrawState::new(interaction::DrawMode::FreeHand);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_d0, area) = run_draw_frame(&ctx, &mut plot, &mut draw, screen_input(screen));
+        let p0 = area.center();
+        let p1 = p0 + egui::vec2(30.0, 10.0);
+        let btn = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let mut f1 = screen_input(screen);
+        f1.events.push(egui::Event::PointerMoved(p0));
+        f1.events.push(btn(p0, true));
+        let _ = run_draw_frame(&ctx, &mut plot, &mut draw, f1);
+        let mut f2 = screen_input(screen);
+        f2.events.push(egui::Event::PointerMoved(p1));
+        let (resp, _) = run_draw_frame(&ctx, &mut plot, &mut draw, f2);
+        let lens: Vec<usize> = resp
+            .plot
+            .draw_events
+            .iter()
+            .map(|e| match e {
+                interaction::DrawEvent::InProgress { points, .. } => points.len(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(lens, vec![1, 2]);
+    }
+
+    #[test]
     fn show_with_draw_surfaces_finished_draw_event_through_plot_response() {
         // A Line draw: press at one point, release at another -> Finished event,
-        // surfaced both via DrawResponse.event AND PlotResponse.draw_event.
+        // surfaced through PlotResponse.draw_events.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
@@ -3596,25 +3799,25 @@ mod tests {
         });
         let (resp, _a) = run_draw_frame(&ctx, &mut plot, &mut draw, f4);
 
-        // The same event is surfaced on both channels.
-        assert_eq!(resp.event, resp.plot.draw_event);
-        match resp.plot.draw_event {
-            Some(interaction::DrawEvent::Finished {
-                mode: interaction::DrawMode::Line,
-                ..
-            }) => {}
-            other => panic!("expected Finished Line draw event, got {other:?}"),
+        match resp.plot.draw_events.as_slice() {
+            [
+                interaction::DrawEvent::Finished {
+                    mode: interaction::DrawMode::Line,
+                    ..
+                },
+            ] => {}
+            other => panic!("expected one Finished Line draw event, got {other:?}"),
         }
     }
 
     #[test]
     fn plain_show_leaves_draw_event_none_and_surfaces_mode() {
-        // The plain show path runs no draw state machine -> draw_event is None,
+        // The plain show path runs no draw state machine -> draw_events is empty,
         // and the interaction mode is surfaced read-only.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         let (resp, _area) = run_frame(&ctx, &mut plot, screen_input(egui::vec2(200.0, 200.0)));
-        assert!(resp.draw_event.is_none());
+        assert!(resp.draw_events.is_empty());
         assert_eq!(resp.interaction_mode, PlotInteractionMode::Zoom);
     }
 
@@ -3670,6 +3873,37 @@ mod tests {
             captured = Some((resp, area));
         });
         captured.expect("ui ran")
+    }
+
+    /// Every stroke colour in `shape` (recursing through `Shape::Vec`).
+    fn stroke_colors(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| stroke_colors(s, out)),
+            egui::Shape::LineSegment { stroke, .. } => out.push(stroke.color),
+            egui::Shape::Path(p) => {
+                if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                    out.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Stroke colours painted in one frame of `mode`.
+    fn frame_stroke_colors(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        mode: PlotInteractionMode,
+        raw: egui::RawInput,
+    ) -> Vec<egui::Color32> {
+        let out = ctx.run_headless(raw, |ui| {
+            PlotView::new().show_with_interaction(ui, plot, mode);
+        });
+        let mut colors = Vec::new();
+        for clipped in &out.shapes {
+            stroke_colors(&clipped.shape, &mut colors);
+        }
+        colors
     }
 
     fn press_at(screen: egui::Vec2, p: Pos2) -> egui::RawInput {
@@ -3797,6 +4031,29 @@ mod tests {
         // Other modes still allow marker drag.
         assert!(mode_allows_marker_drag(PlotInteractionMode::Select));
         assert!(mode_allows_marker_drag(PlotInteractionMode::Zoom));
+    }
+
+    #[test]
+    fn roi_create_draws_no_first_interaction_rubber_band() {
+        // silx `RegionOfInterest.showFirstInteractionShape()` is False for every
+        // ROI class, so `setInteractiveMode(color=None)` hides the draw preview:
+        // only the ROI being created is shown, never the selection area.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(30.0, 30.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, a));
+        let b = area.center() + egui::vec2(30.0, 10.0);
+        let colors = frame_stroke_colors(&ctx, &mut plot, mode, move_to(screen, b));
+        let selection = interaction::SelectionStyle::default().color;
+        assert!(
+            !colors.contains(&selection),
+            "selection-area outline painted: {colors:?}"
+        );
     }
 
     #[test]
@@ -4077,7 +4334,7 @@ mod tests {
     #[test]
     fn roi_create_surfaces_draw_event_progress_then_finished() {
         // RoiCreate routes the draw state machine's events onto
-        // PlotResponse.draw_event: InProgress while dragging (silx
+        // PlotResponse.draw_events: InProgress while dragging (silx
         // drawingProgress), Finished on release (silx drawingFinished), the
         // latter on the same frame as roi_created.
         let ctx = egui::Context::default();
@@ -4094,24 +4351,47 @@ mod tests {
         let (mid, _) = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
         assert!(
             matches!(
-                mid.draw_event,
+                mid.draw_events.last(),
                 Some(interaction::DrawEvent::InProgress { .. })
             ),
             "drawingProgress surfaced mid-drag: {:?}",
-            mid.draw_event
+            mid.draw_events
         );
 
         let (end, _) = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
         assert!(
             matches!(
-                end.draw_event,
+                end.draw_events.last(),
                 Some(interaction::DrawEvent::Finished { .. })
             ),
             "drawingFinished surfaced on release: {:?}",
-            end.draw_event
+            end.draw_events
         );
         // The finished draw also created the ROI on the same frame.
         assert_eq!(end.roi_created, Some(0));
+    }
+
+    #[test]
+    fn roi_create_surfaces_every_draw_event_of_a_frame() {
+        // A polygon click is one egui gesture carrying press and release, and
+        // the draw state answers each with an event. RoiCreate must surface
+        // both on `draw_events` (it used to keep only the last).
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center();
+        let mut raw = press_at(screen, a);
+        raw.events.push(egui::Event::PointerButton {
+            pos: a,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, raw);
+        assert_eq!(resp.draw_events.len(), 2, "{:?}", resp.draw_events);
     }
 
     #[test]
@@ -4180,6 +4460,39 @@ mod tests {
     }
 
     #[test]
+    fn box_zoom_keep_aspect_extends_the_box_to_the_plot_ratio() {
+        // silx `Zoom._getAxesExtent` widens the pixel box to the plot's aspect
+        // before converting it, so a tall narrow box keeps its full height.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.keep_aspect = true;
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(300.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let view = plot.transform(area);
+        let a = area.center() - egui::vec2(10.0, 40.0);
+        let b = area.center() + egui::vec2(10.0, 40.0);
+        let (_, ya) = view.pixel_to_data(a);
+        let (_, yb) = view.pixel_to_data(b);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+        let (x0, x1, y0, y1) = plot.limits;
+        assert!(
+            ((y1 - y0) - (ya - yb).abs()).abs() < 1e-6,
+            "{:?}",
+            plot.limits
+        );
+        let ratio = area.width() as f64 / area.height() as f64;
+        assert!(
+            ((x1 - x0) / (y1 - y0) - ratio).abs() < 1e-6,
+            "{:?}",
+            plot.limits
+        );
+    }
+
+    #[test]
     fn box_zoom_log_axis_with_aspect_flag_keeps_disabled_axis() {
         // The aspect lock is off on a log axis (silx isKeepDataAspectRatio),
         // so the disabled-axes substitution applies despite the raw flag.
@@ -4238,6 +4551,35 @@ mod tests {
     }
 
     #[test]
+    fn box_zoom_zooms_right_axis_over_the_same_pixel_span() {
+        // silx `Zoom._zoom` calls setLimits with y2min/y2max taken from the
+        // same pixel span (PlotInteraction.py:418-433): the right axis follows.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.y2 = Some((0.0, 100.0));
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+
+        let (_, _, y0, y1) = plot.limits;
+        let (r0, r1) = plot.y2.unwrap();
+        // y2 spans 10x the left range, so the zoomed ranges keep that ratio.
+        assert!(
+            (r0 - 10.0 * y0).abs() < 1e-6 && (r1 - 10.0 * y1).abs() < 1e-6,
+            "left {:?} right {:?}",
+            (y0, y1),
+            (r0, r1)
+        );
+    }
+
+    #[test]
     fn box_zoom_rejects_drag_below_surface_threshold() {
         // silx Zoom.endDrag accepts only when the dragged rectangle's pixel
         // area reaches SURFACE_THRESHOLD = 5 (PlotInteraction.py:363,
@@ -4261,11 +4603,118 @@ mod tests {
         assert_eq!(plot.limits_history_len(), 0, "no history push either");
     }
 
+    /// Interior hatch segments (not on the outline) painted for `fill`.
+    fn hatch_segments_painted(
+        fill: interaction::FillMode,
+        ppp: f32,
+        frame: Rect,
+    ) -> Vec<[Pos2; 2]> {
+        let ctx = egui::Context::default();
+        let mut raw = screen_input(egui::vec2(300.0, 300.0));
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(ppp);
+        let d = frame.min.to_vec2();
+        let tri = [
+            Pos2::new(50.0, 50.0) + d,
+            Pos2::new(250.0, 50.0) + d,
+            Pos2::new(50.0, 250.0) + d,
+        ];
+        let color = egui::Color32::from_rgb(10, 20, 30);
+        let out = ctx.run_headless(raw, |ui| {
+            draw_selection_polygon(
+                ui.painter(),
+                frame,
+                &tri,
+                true,
+                interaction::SelectionStyle::new(fill, color),
+            );
+        });
+        fn walk(s: &egui::Shape, out: &mut Vec<[Pos2; 2]>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::LineSegment { points, stroke } if stroke.color.r() == 10 => {
+                    out.push(*points)
+                }
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        for c in &out.shapes {
+            walk(&c.shape, &mut all);
+        }
+        // Outline pieces lie on a triangle edge; hatch pieces cross the interior.
+        all.into_iter()
+            .filter(|[a, b]| {
+                let m = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0) - d;
+                m.x > 51.0 && m.y > 51.0 && m.x + m.y < 299.0
+            })
+            .collect()
+    }
+
+    fn hatch_frame(at: Pos2) -> Rect {
+        Rect::from_min_size(at, egui::vec2(300.0, 295.0))
+    }
+
     #[test]
-    fn polygon_first_point_box_is_centered_on_first_vertex() {
-        // silx's polygon close target (updateFirstPoint) is a box of half-size
-        // dragThreshold centered on the first vertex's pixel. Verify the corner
-        // geometry: centered on data_to_pixel(first), side = 2 * threshold.
+    fn hatch_fill_is_step_20_px_and_clipped_to_the_polygon() {
+        // silx hatch keeps `mod(gl_FragCoord.x - gl_FragCoord.y, 20) == 0`: "/"
+        // diagonals every 20 framebuffer px, only inside the shape, with the
+        // phase fixed by the widget's height (y up from its bottom-left).
+        for ppp in [1.0_f32, 2.0] {
+            let frame = hatch_frame(Pos2::ZERO);
+            let height_px = (frame.height() * ppp).round();
+            let segs = hatch_segments_painted(interaction::FillMode::Hatch, ppp, frame);
+            assert!(!segs.is_empty(), "ppp {ppp}");
+            for [a, b] in &segs {
+                for p in [a, b] {
+                    let c = ((p.x + p.y) * ppp - height_px) / 20.0;
+                    assert!((c - c.round()).abs() < 1e-3, "{p:?} ppp {ppp}");
+                    assert!(p.x >= 49.9 && p.y >= 49.9 && p.x + p.y <= 300.1, "{p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hatch_is_anchored_to_the_widget_not_the_screen() {
+        // The same plot at two screen offsets hatches the same pixels
+        // relative to the plot.
+        for ppp in [1.0_f32, 2.0] {
+            let at = |o: Pos2| {
+                let frame = hatch_frame(o);
+                let mut segs = hatch_segments_painted(interaction::FillMode::Hatch, ppp, frame);
+                for [a, b] in &mut segs {
+                    *a -= o.to_vec2();
+                    *b -= o.to_vec2();
+                }
+                segs
+            };
+            let (a, b) = (at(Pos2::ZERO), at(Pos2::new(7.0, 12.0)));
+            assert_eq!(a.len(), b.len(), "ppp {ppp}");
+            for (s, t) in a.iter().zip(&b) {
+                for i in 0..2 {
+                    assert!((s[i] - t[i]).length() < 1e-3, "{s:?} vs {t:?} ppp {ppp}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn solid_fill_renders_as_hatch_like_silx() {
+        // silx maps every `fill != "none"` to hatch, so "solid" is hatched too.
+        let f = hatch_frame(Pos2::ZERO);
+        let solid = hatch_segments_painted(interaction::FillMode::Solid, 1.0, f);
+        let hatch = hatch_segments_painted(interaction::FillMode::Hatch, 1.0, f);
+        assert!(!solid.is_empty());
+        assert_eq!(solid, hatch);
+    }
+
+    #[test]
+    fn polygon_first_point_is_a_translucent_circle_marker() {
+        // silx `updateFirstPoint`: an "o" marker (15 pt = 20 px at 96 dpi) at
+        // the first vertex, colour (r, g, b, 0.5).
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
@@ -4276,14 +4725,38 @@ mod tests {
             screen_input(egui::vec2(200.0, 200.0)),
         );
         let t = r0.transform;
-        let first = (3.0, 4.0);
-        let off = 4.0_f32;
-        let bb = Rect::from_points(&polygon_first_point_box(&t, first, off));
-        let c = t.data_to_pixel(first.0, first.1);
-        assert!((bb.center().x - c.x).abs() < 1e-3, "cx {bb:?} vs {c:?}");
-        assert!((bb.center().y - c.y).abs() < 1e-3, "cy {bb:?} vs {c:?}");
-        assert!((bb.width() - 2.0 * off).abs() < 1e-3, "w {}", bb.width());
-        assert!((bb.height() - 2.0 * off).abs() < 1e-3, "h {}", bb.height());
+        let mut draw = interaction::DrawState::new(interaction::DrawMode::Polygon);
+        let first = Pos2::new(60.0, 70.0);
+        let input = interaction::DrawInput::from_pixel(&t, first);
+        draw.on_press(input);
+        draw.on_release(input);
+        let style = interaction::SelectionStyle::new(
+            interaction::FillMode::Hatch,
+            egui::Color32::from_rgb(200, 0, 0),
+        );
+        let out = ctx.run_headless(screen_input(egui::vec2(200.0, 200.0)), |ui| {
+            paint_draw_preview(ui.painter(), Rect::NOTHING, &t, &draw, None, style);
+        });
+        fn circles(s: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| circles(s, out)),
+                egui::Shape::Circle(c) => out.push(*c),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for c in &out.shapes {
+            circles(&c.shape, &mut found);
+        }
+        assert_eq!(found.len(), 1, "{found:?}");
+        let c = &found[0];
+        let centre = t.data_to_pixel(input.data.0, input.data.1);
+        assert!((c.center - centre).length() < 1e-3);
+        assert!((c.radius - 10.0).abs() < 1e-3, "radius {}", c.radius);
+        assert_eq!(
+            c.fill,
+            egui::Color32::from_rgba_unmultiplied(200, 0, 0, 128)
+        );
     }
 
     #[test]

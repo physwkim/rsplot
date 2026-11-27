@@ -38,7 +38,7 @@ fn every_group_starts_with_silx_grip_dots() {
     buttons.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
     let img = h.render().unwrap();
     let bg = img.get_pixel(2, 2).0[0];
-    let pan = buttons.iter().position(|b| b.0 == "Pan").unwrap();
+    let pan = buttons.iter().position(|b| b.0 == "Pan the view").unwrap();
     // (next button, distance from its left edge to the first dot column's cell start)
     for (name, rect, back) in [
         ("leading", buttons[0].1, 13.0),

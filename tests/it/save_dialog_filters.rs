@@ -86,10 +86,11 @@ fn the_built_in_formats_are_file_filters_and_the_dialog_lists_exactly_those() {
     assert!(
         from_filters
             .iter()
-            .any(|(n, e)| n == "PNG figure" && e == &["png".to_owned()]),
+            .any(|(n, e)| n == "View Snapshot as PNG (*.png)" && e == &["png".to_owned()]),
         "{from_filters:?}"
     );
-    assert!(from_filters.iter().any(|(n, _)| n == "NXdata (HDF5)"));
+    // The data formats are silx's per-kind name filters, not built-ins.
+    assert!(!from_filters.iter().any(|(n, _)| n.contains("NXdata")));
     // One source: a plot with no extra data offers what FileFilters offers.
     assert_eq!(p.save_dialog_filters(), from_filters);
 }
@@ -107,4 +108,22 @@ fn a_registered_filter_claims_an_extension_before_the_built_in_one() {
         .set_file_filter(FilterKind::All, "Mine (*.csv)", func, None, false);
     assert!(p.save_chosen(&PathBuf::from("a.csv"), (8, 8)).unwrap());
     assert_eq!(*calls.borrow(), [PathBuf::from("a.csv")]);
+}
+
+#[test]
+fn the_dialog_lists_silx_default_filters_per_data_kind() {
+    let mut p = plot();
+    assert!(!names(&p).iter().any(|n| n.starts_with("Curve as")));
+    let c = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
+    p.set_active_curve(Some(c));
+    let n = names(&p);
+    let at = |name: &str| n.iter().position(|x| x == name).unwrap();
+    assert!(at("Curve as Raw ASCII (*.txt)") < at("Curve as \";\"-separated CSV (*.csv)"));
+    assert!(at("Curve as \";\"-separated CSV (*.csv)") < at("Curve as SpecFile (*.dat)"));
+    assert!(n.contains(&"All curves as SpecFile (*.dat)".to_owned()));
+    assert!(n.contains(&"Curve as NXdata (*.h5 *.nx5 *.nxs *.hdf *.hdf5 *.cxi)".to_owned()));
+    assert!(
+        !n.iter()
+            .any(|x| x.starts_with("Image") || x.starts_with("Scatter"))
+    );
 }

@@ -80,6 +80,100 @@ pub enum ThresholdMode {
     Above,
 }
 
+impl ThresholdMode {
+    /// The modes in silx's button order.
+    pub const ALL: [ThresholdMode; 3] = [
+        ThresholdMode::Below,
+        ThresholdMode::Between,
+        ThresholdMode::Above,
+    ];
+
+    /// Text of the mode's selector button (silx `_initThresholdGroupBox`).
+    pub fn button_label(self) -> &'static str {
+        match self {
+            ThresholdMode::Below => "Below",
+            ThresholdMode::Between => "Between",
+            ThresholdMode::Above => "Above",
+        }
+    }
+
+    /// Text of the apply button (silx `applyMaskBtn.setText` in
+    /// `_thresholdActionGroupTriggered`).
+    pub fn apply_label(self) -> &'static str {
+        match self {
+            ThresholdMode::Below => "Mask below",
+            ThresholdMode::Between => "Mask between",
+            ThresholdMode::Above => "Mask above",
+        }
+    }
+
+    /// Tooltip of the mode's action, also the apply button's tooltip (silx
+    /// `_initThresholdGroupBox`).
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            ThresholdMode::Below => "Mask image where values are below given threshold",
+            ThresholdMode::Between => "Mask image where values are within given range",
+            ThresholdMode::Above => "Mask image where values are above given threshold",
+        }
+    }
+
+    /// Whether the Min field is shown (`minLineEdit.setVisible`).
+    pub fn shows_min(self) -> bool {
+        self != ThresholdMode::Above
+    }
+
+    /// Whether the Max field is shown (`maxLineEdit.setVisible`).
+    pub fn shows_max(self) -> bool {
+        self != ThresholdMode::Below
+    }
+}
+
+/// The active image as the mask panel sees it (silx `__imageUpdated`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaskImageInfo {
+    pub visible: bool,
+    pub width: usize,
+    pub height: usize,
+    /// A 2D scalar image; an RGB(A) image is 3D data.
+    pub scalar: bool,
+}
+
+/// What the active image lets the mask panel do, as silx
+/// `MaskToolsWidget._setMaskedImage` / `__imageUpdated` decide it:
+/// `setEnabled(image.isVisible() and data.size != 0)` for the whole panel and
+/// `thresholdGroup.setEnabled(data.ndim == 2)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskPanelState {
+    /// No active image, or it is hidden or empty.
+    Disabled,
+    /// Enabled, but the threshold group is not (non-2D data).
+    NoThreshold,
+    Full,
+}
+
+impl MaskPanelState {
+    pub fn for_image(image: Option<MaskImageInfo>) -> Self {
+        match image {
+            Some(i) if i.visible && i.width * i.height != 0 => {
+                if i.scalar {
+                    MaskPanelState::Full
+                } else {
+                    MaskPanelState::NoThreshold
+                }
+            }
+            _ => MaskPanelState::Disabled,
+        }
+    }
+
+    pub fn panel_enabled(self) -> bool {
+        self != MaskPanelState::Disabled
+    }
+
+    pub fn threshold_enabled(self) -> bool {
+        self == MaskPanelState::Full
+    }
+}
+
 /// Default maximum number of mask snapshots kept for undo, matching silx
 /// `BaseMask.historyDepth`.
 const DEFAULT_HISTORY_DEPTH: usize = 10;
@@ -872,6 +966,55 @@ impl MaskToolsWidget {
         }
     }
 
+    /// The "Threshold" group box (silx `_initThresholdGroupBox`): Below /
+    /// Between / Above buttons, the Min / Max fields the mode uses, the apply
+    /// button, and "Set min-max from colormap". `pixels` are the active
+    /// image's values, `applicable` whether they match the mask size.
+    pub fn show_threshold_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        pixels: &[f32],
+        applicable: bool,
+        colormap_range: (f32, f32),
+    ) {
+        ui.label("Threshold");
+        ui.horizontal(|ui| {
+            for mode in ThresholdMode::ALL {
+                ui.selectable_value(&mut self.threshold_mode, mode, mode.button_label())
+                    .on_hover_text(mode.tooltip());
+            }
+            if ui
+                .button("Set min-max from colormap")
+                .on_hover_text("Set min and max values from current colormap range")
+                .clicked()
+            {
+                self.threshold_min = colormap_range.0;
+                self.threshold_max = colormap_range.1;
+            }
+        });
+        let mode = self.threshold_mode;
+        if mode.shows_min() {
+            ui.horizontal(|ui| {
+                ui.label("Min:");
+                ui.add(egui::DragValue::new(&mut self.threshold_min).speed(0.1));
+            });
+        }
+        if mode.shows_max() {
+            ui.horizontal(|ui| {
+                ui.label("Max:");
+                ui.add(egui::DragValue::new(&mut self.threshold_max).speed(0.1));
+            });
+        }
+        if ui
+            .add_enabled(applicable, egui::Button::new(mode.apply_label()))
+            .on_hover_text(mode.tooltip())
+            .clicked()
+        {
+            self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
+            self.commit();
+        }
+    }
+
     /// Show the masking tools toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) {
         let enabled = self.enabled;
@@ -1196,10 +1339,10 @@ impl MaskToolsWidget {
     /// [`DrawEvent`] so the caller can paint the rubber-band preview. A no-op
     /// returning `None` when the active tool is not a shape draw
     /// ([`MaskTool::draw_mode`]).
-    pub(crate) fn handle_shape_draw(&mut self, plot_response: &PlotResponse) -> Option<DrawEvent> {
+    pub(crate) fn handle_shape_draw(&mut self, plot_response: &PlotResponse) -> Vec<DrawEvent> {
         let Some(mode) = self.active_tool.draw_mode() else {
             self.shape_draw = None;
-            return None;
+            return Vec::new();
         };
         // (Re)arm the machine for the active shape; reset if the tool changed
         // mode mid-draw so the preview/finish matches the current tool.
@@ -1207,8 +1350,11 @@ impl MaskToolsWidget {
             self.shape_draw = Some(DrawState::new(mode));
         }
         let draw = self.shape_draw.as_mut().expect("armed above");
-        let event = feed_draw_state(draw, &plot_response.response, &plot_response.transform);
-        if let Some(DrawEvent::Finished { params, .. }) = &event {
+        let events = feed_draw_state(draw, &plot_response.response, &plot_response.transform);
+        for event in &events {
+            let DrawEvent::Finished { params, .. } = event else {
+                continue;
+            };
             // Shape draws follow the Mask/Unmask state, inverted while Ctrl is
             // held at the finish (silx `_isMasking()`). `command` is Ctrl on
             // Windows/Linux and Cmd on macOS, matching Qt's `Qt.ControlModifier`.
@@ -1219,7 +1365,7 @@ impl MaskToolsWidget {
             // is left).
             self.shape_draw = Some(DrawState::new(mode));
         }
-        event
+        events
     }
 
     /// Drive the active drawing tool from the plot pointer and paint its live
@@ -1247,8 +1393,8 @@ impl MaskToolsWidget {
                 self.paint_brush_preview(ui, plot_response);
             }
             MaskTool::Rectangle | MaskTool::Polygon | MaskTool::Ellipse => {
-                let event = self.handle_shape_draw(plot_response);
-                self.paint_shape_preview(ui, plot_response, event.as_ref());
+                let events = self.handle_shape_draw(plot_response);
+                self.paint_shape_preview(ui, plot_response, events.last());
             }
             MaskTool::None => {
                 // No tool: end any in-progress brush stroke (handle_interaction
@@ -1332,7 +1478,14 @@ impl MaskToolsWidget {
                 egui::Id::new("mask-shape-preview"),
             ))
             .with_clip_rect(plot_response.transform.area);
-        paint_draw_preview(&painter, &plot_response.transform, draw, event, style);
+        paint_draw_preview(
+            &painter,
+            plot_response.response.rect,
+            &plot_response.transform,
+            draw,
+            event,
+            style,
+        );
     }
 
     /// Apply a finished draw shape to the current level, converting its
@@ -3490,6 +3643,89 @@ mod tests {
         let mut between = MaskToolsWidget::new(4, 1);
         between.update_threshold(&data, ThresholdMode::Between, 1.0, 2.0);
         assert_eq!(between.mask, vec![0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn threshold_modes_follow_silx_group_box_texts_and_fields() {
+        // silx _thresholdActionGroupTriggered: the apply button text, and the
+        // Min / Max edits shown per mode.
+        for (mode, label, min, max) in [
+            (ThresholdMode::Below, "Mask below", true, false),
+            (ThresholdMode::Between, "Mask between", true, true),
+            (ThresholdMode::Above, "Mask above", false, true),
+        ] {
+            assert_eq!(mode.apply_label(), label);
+            assert_eq!((mode.shows_min(), mode.shows_max()), (min, max), "{label}");
+        }
+    }
+
+    #[test]
+    fn threshold_group_shows_mode_buttons_and_only_the_mode_fields() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        for (mode, apply, min, max) in [
+            (ThresholdMode::Below, "Mask below", true, false),
+            (ThresholdMode::Between, "Mask between", true, true),
+            (ThresholdMode::Above, "Mask above", false, true),
+        ] {
+            m.borrow_mut().threshold_mode = mode;
+            let m2 = m.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(400.0, 300.0))
+                .build_ui(move |ui| {
+                    m2.borrow_mut()
+                        .show_threshold_group(ui, &[0.0; 4], true, (0.0, 1.0));
+                });
+            h.run();
+            for b in ["Below", "Between", "Above", apply] {
+                assert!(h.query_by_label(b).is_some(), "{apply}: {b}");
+            }
+            assert_eq!(h.query_by_label("Min:").is_some(), min, "{apply}: Min");
+            assert_eq!(h.query_by_label("Max:").is_some(), max, "{apply}: Max");
+        }
+    }
+
+    #[test]
+    fn threshold_buttons_select_the_mode() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        let m2 = m.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .build_ui(move |ui| {
+                m2.borrow_mut()
+                    .show_threshold_group(ui, &[0.0; 4], true, (0.0, 1.0));
+            });
+        h.run();
+        h.get_by_label("Above").click();
+        h.run();
+        assert_eq!(m.borrow().threshold_mode, ThresholdMode::Above);
+    }
+
+    #[test]
+    fn mask_panel_state_follows_the_active_image() {
+        // silx __imageUpdated: enabled iff the image is visible and non-empty;
+        // the threshold group only for 2D data.
+        let img = |visible, w, h, scalar| {
+            Some(MaskImageInfo {
+                visible,
+                width: w,
+                height: h,
+                scalar,
+            })
+        };
+        use MaskPanelState::*;
+        assert_eq!(MaskPanelState::for_image(None), Disabled);
+        assert_eq!(MaskPanelState::for_image(img(false, 2, 2, true)), Disabled);
+        assert_eq!(MaskPanelState::for_image(img(true, 0, 2, true)), Disabled);
+        assert_eq!(MaskPanelState::for_image(img(true, 2, 0, true)), Disabled);
+        assert_eq!(MaskPanelState::for_image(img(true, 2, 2, true)), Full);
+        assert_eq!(
+            MaskPanelState::for_image(img(true, 2, 2, false)),
+            NoThreshold
+        );
+        assert!(NoThreshold.panel_enabled() && !NoThreshold.threshold_enabled());
+        assert!(!Disabled.panel_enabled() && Full.threshold_enabled());
     }
 
     #[test]

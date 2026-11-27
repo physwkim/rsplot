@@ -63,7 +63,8 @@ pub use crate::core::fitting::{
 };
 pub use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
 pub use crate::core::marker::{
-    DEFAULT_MARKER_SIZE, Marker, MarkerConstraint, MarkerKind, TextAnchor, apply_constraint,
+    DEFAULT_MARKER_SIZE, Marker, MarkerConstraint, MarkerFont, MarkerKind, TextAnchor,
+    apply_constraint,
 };
 pub use crate::core::peaks::{
     DEFAULT_PEAK_SENSITIVITY, Peak, YScaling, guess_fwhm, guess_yscaling, padded_peak_search,
@@ -139,9 +140,10 @@ pub use crate::render::scene3d_tree::{
 };
 pub use crate::widget::actions;
 pub use crate::widget::actions::io::{
-    CurveFormat, FileFilters, FilterKind, ImageTextFormat, NxArray, NxAxis, NxData, NxErrors,
-    SaveFunc, SaveTarget, curve_to_csv, encode_curve, encode_image_edf, encode_image_npy,
-    encode_image_png, encode_image_text, encode_image_tiff, save_nxdata,
+    CurveFormat, DefaultFilter, FileFilters, FilterKind, ImageTextFormat, NxArray, NxAxis, NxData,
+    NxErrors, SaveFunc, SaveTarget, SpecCurve, curve_to_csv, default_filters, encode_curve,
+    encode_curves_spec, encode_image_edf, encode_image_npy, encode_image_png, encode_image_text,
+    encode_image_tiff, save_nxdata,
 };
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{
@@ -168,9 +170,9 @@ pub use crate::widget::high_level::{
     ActiveCurveSelectionMode, CompareAlignment, CompareImages, CompareImagesEvent, CompareMode,
     CurveStats, CurveStyle, HistogramAlign, HistogramStatistics, HistogramWidget, ImageGeometry,
     ImageHistogramAxis, ImageProfileHistogram, ImageStats, ImageView, ImageViewEvent,
-    ItemChangedType, ItemStats, LegendAction, LegendResponse, Plot1D, Plot2D, PlotDataError,
-    PlotEvent, PlotItemKind, PlotWidget, PlotWindow, PlotWithToolbarResponse, ProfileMethod,
-    ProfileMode, ProfileWindowBehavior, ScatterData, ScatterPick, ScatterView,
+    ItemChangedType, ItemStats, LegendAction, LegendResponse, MedianFilterParams, Plot1D, Plot2D,
+    PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow, PlotWithToolbarResponse,
+    ProfileMethod, ProfileMode, ProfileWindowBehavior, ScatterData, ScatterPick, ScatterView,
     ScatterVisualization, StackPerspective, StackProfile, StackProfileDimension, StackView,
     StackViewEvent, ToolbarResponse, ValueStats, aligned_profile_values, compare_pixel_at,
     default_dimension_label, dimension_axis_labels, histogram_edges, histogram_step_values,
@@ -188,15 +190,14 @@ pub use crate::widget::interaction::{
     DrawState, FillMode, MouseButton, PanDirection, PlotPointerEvent, PointPick, RoiDrawKind,
     RoiGrab, RoiKeyAction, SelectionStyle, arc_control_points, arc_from_three_points,
     arc_from_two_points, arc_three_point_drag, constrain_zoom_axes, cursor_for_edge,
-    cursor_for_grab, ellipse_semi_axes, hatch_lines, image_index, nearest_point, roi_draw_mode,
+    cursor_for_grab, ellipse_semi_axes, hatch_segments, image_index, nearest_point, roi_draw_mode,
     roi_from_draw, roi_grab_at, roi_key_action, set_first_shape_points,
 };
 pub use crate::widget::items_selection_dialog::{
     ItemsSelectionDialog, SelectableItem, SelectionMode,
 };
 pub use crate::widget::legend_selector::{
-    LegendRow, LegendSelector, LegendSelectorAction, toggled_line_style, toggled_symbol,
-    validate_rename,
+    LegendRow, LegendSelector, LegendSelectorAction, validate_rename,
 };
 pub use crate::widget::limits_widget::LimitsWidget;
 pub use crate::widget::mask_tools::{MaskTool, MaskToolsWidget, ThresholdMode};

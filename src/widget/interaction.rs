@@ -11,7 +11,7 @@
 
 use egui::{Pos2, Rect, Vec2};
 
-use crate::core::marker::{Marker, MarkerConstraint, MarkerKind};
+use crate::core::marker::{Marker, MarkerKind};
 use crate::core::roi::{HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
 // The float32-safe window and the silx `checkAxisLimits` repair live in the
@@ -233,6 +233,29 @@ pub enum PanDirection {
 /// Limits covering the data-space box defined by two corners, in any order.
 pub fn box_zoom(ax: f64, ay: f64, bx: f64, by: f64) -> Limits {
     (ax.min(bx), ax.max(bx), ay.min(by), ay.max(by))
+}
+
+/// Widen a box-zoom pixel selection to the plot's pixel aspect `w / h`, about
+/// its centre, as silx `Zoom._getAxesExtent` does under keep-aspect: the
+/// shorter side grows, nothing shrinks. A zero-extent side is left alone.
+pub fn extend_box_to_aspect(start: Pos2, end: Pos2, w: f32, h: f32) -> (Pos2, Pos2) {
+    if w == 0.0 || h == 0.0 {
+        return (start, end);
+    }
+    let ratio = w / h;
+    let (xe, ye) = ((end.x - start.x).abs(), (end.y - start.y).abs());
+    if xe == 0.0 || ye == 0.0 {
+        return (start, end);
+    }
+    let rect = Rect::from_two_pos(start, end);
+    let c = rect.center();
+    if xe / ye > ratio {
+        let half = 0.5 * xe / ratio;
+        (Pos2::new(start.x, c.y - half), Pos2::new(end.x, c.y + half))
+    } else {
+        let half = 0.5 * ye * ratio;
+        (Pos2::new(c.x - half, start.y), Pos2::new(c.x + half, end.y))
+    }
 }
 
 /// Constrain a box-zoom result to the axes enabled for zoom (silx
@@ -457,9 +480,14 @@ pub enum DrawEvent {
     Finished { mode: DrawMode, params: DrawParams },
 }
 
-/// Default polygon close / first-point snap threshold in pixels, mirroring silx
-/// `SelectPolygon.DRAG_THRESHOLD_DIST` (`PlotInteraction.py:488`).
-pub const DRAW_CLOSE_THRESHOLD_PX: f32 = 4.0;
+/// Default polygon close / first-point snap threshold in pixels: silx tests the
+/// first-point marker with `insideMarker`, i.e. `BackendOpenGL._PICK_OFFSET`.
+pub const DRAW_CLOSE_THRESHOLD_PX: f32 = 3.0;
+
+/// A release closer than this on both axes to the previous vertex replaces it
+/// instead of appending: silx `SelectPolygon.DRAG_THRESHOLD_DIST`
+/// (`PlotInteraction.py:488`, appended when `dx >= threshold or dy >= threshold`).
+const DRAW_VERTEX_APPEND_THRESHOLD_PX: f32 = 4.0;
 
 /// Number of preview vertices silx samples for the ellipse/circle rubber band
 /// (`PlotInteraction.py:729`).
@@ -485,9 +513,18 @@ enum Phase {
         first: DrawInput,
         points: Vec<DrawInput>,
     },
-    /// A freehand draw in progress: accumulated data-space vertices.
-    FreeHand { points: Vec<(f64, f64)> },
+    /// A freehand draw in progress: accumulated data-space vertices, and
+    /// whether the drag has begun (silx `ClickOrDrag` `beginDrag` was sent).
+    FreeHand {
+        points: Vec<(f64, f64)>,
+        /// Pixel position of the press (the `ClickOrDrag` threshold origin).
+        press_px: (f32, f32),
+        dragging: bool,
+    },
 }
+
+/// silx `ClickOrDrag.DRAG_THRESHOLD_SQUARE_DIST` (`Interaction.py:228`).
+const CLICK_OR_DRAG_THRESHOLD_SQUARE_DIST: f32 = 5.0 * 5.0;
 
 /// A pure draw-mode state machine over data-space coordinates, mirroring silx's
 /// `Select*` / `DrawFreeHand` interactions (`PlotInteraction.py:485-1110`).
@@ -502,6 +539,8 @@ pub struct DrawState {
     mode: DrawMode,
     phase: Phase,
     close_threshold_px: f32,
+    /// Events a call produced before the one it returned, oldest first.
+    preceding: Vec<DrawEvent>,
 }
 
 impl DrawState {
@@ -511,7 +550,16 @@ impl DrawState {
             mode,
             phase: Phase::Idle,
             close_threshold_px: DRAW_CLOSE_THRESHOLD_PX,
+            preceding: Vec::new(),
         }
+    }
+
+    /// The events the last press / move / release produced *before* the one it
+    /// returned, oldest first (empty for almost every call). silx notifies
+    /// twice when a freehand drag starts: `beginDrag` at the press point, then
+    /// `drag` at the cursor.
+    pub fn take_preceding(&mut self) -> Vec<DrawEvent> {
+        std::mem::take(&mut self.preceding)
     }
 
     /// Override the polygon close / first-point snap threshold (pixels).
@@ -544,7 +592,7 @@ impl DrawState {
             Phase::Idle => None,
             Phase::TwoPoint { .. } | Phase::OnePoint => None,
             Phase::Polygon { points, .. } => Some(points.iter().map(|p| p.data).collect()),
-            Phase::FreeHand { points } => Some(points.clone()),
+            Phase::FreeHand { points, .. } => Some(points.clone()),
         }
     }
 
@@ -553,6 +601,7 @@ impl DrawState {
     /// polygon on the first press and is a no-op on later presses (vertices are
     /// added on release, mirroring silx `SelectPolygon`).
     pub fn on_press(&mut self, input: DrawInput) -> Option<DrawEvent> {
+        self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => {
                 if matches!(self.phase, Phase::Idle) {
@@ -575,17 +624,18 @@ impl DrawState {
                         first: input,
                         points: vec![input, input],
                     };
-                    Some(self.polygon_progress())
-                } else {
-                    None
                 }
+                None
             }
             DrawMode::FreeHand => {
-                // silx SelectFreeLine seeds the first vertex on press (beginDrag).
+                // silx SelectFreeLine notifies only once a drag or the final
+                // event arrives, never for the press itself.
                 self.phase = Phase::FreeHand {
                     points: vec![input.data],
+                    press_px: input.pixel,
+                    dragging: false,
                 };
-                Some(self.freehand_progress())
+                None
             }
             DrawMode::Point => {
                 // silx `_plotShape = "point"`: a single click finishes at once.
@@ -605,6 +655,7 @@ impl DrawState {
     /// Handle a pointer *move*. Emits an `InProgress` preview while a draw is
     /// active, or `None` when idle.
     pub fn on_move(&mut self, input: DrawInput) -> Option<DrawEvent> {
+        self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
                 Phase::TwoPoint { start, selecting } => {
@@ -641,16 +692,45 @@ impl DrawState {
                 }
             }
             DrawMode::FreeHand => {
-                if let Phase::FreeHand { points } = &mut self.phase {
-                    // Accumulate, skipping a repeated identical point (silx
-                    // SelectFreeLine._processEvent isNewPoint check).
-                    if points.last() != Some(&input.data) {
-                        points.push(input.data);
+                let Phase::FreeHand {
+                    points,
+                    press_px,
+                    dragging,
+                } = &mut self.phase
+                else {
+                    return None;
+                };
+                // silx ClickOrDrag: nothing until the cursor is
+                // `DRAG_THRESHOLD_SQUARE_DIST` (5 px) from the press, then
+                // `beginDrag` at the press point and `drag` at the cursor; each
+                // only when the point is new (`SelectFreeLine._processEvent`).
+                if !*dragging {
+                    let dx = input.pixel.0 - press_px.0;
+                    let dy = input.pixel.1 - press_px.1;
+                    if dx * dx + dy * dy < CLICK_OR_DRAG_THRESHOLD_SQUARE_DIST {
+                        return None;
                     }
-                    Some(self.freehand_progress())
-                } else {
-                    None
                 }
+                let began = !std::mem::replace(dragging, true);
+                let new_point = points.last() != Some(&input.data);
+                if new_point {
+                    points.push(input.data);
+                }
+                let mut events = Vec::new();
+                if began {
+                    let first = DrawEvent::InProgress {
+                        mode: DrawMode::FreeHand,
+                        shape: vec![points[0]],
+                        points: vec![points[0]],
+                    };
+                    events.push(first);
+                }
+                if new_point {
+                    events.push(self.freehand_progress());
+                }
+                let last = events.pop();
+                self.preceding = events;
+                last
             }
             // Point finishes on press; a move is a no-op.
             DrawMode::Point => None,
@@ -662,11 +742,14 @@ impl DrawState {
     /// near the first point with more than two vertices), mirroring silx
     /// `SelectPolygon.onRelease`.
     pub fn on_release(&mut self, input: DrawInput) -> Option<DrawEvent> {
+        self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
-                Phase::TwoPoint { selecting, .. } if !*selecting => {
+                Phase::TwoPoint { start, selecting } if !*selecting => {
+                    // silx Start.onRelease -> Select.enterState -> select().
                     *selecting = true;
-                    None
+                    let start = *start;
+                    Some(self.two_point_progress(start, input))
                 }
                 Phase::TwoPoint { start, .. } => {
                     let start = *start;
@@ -685,7 +768,7 @@ impl DrawState {
             }
             DrawMode::Polygon => self.polygon_on_release(input),
             DrawMode::FreeHand => {
-                if let Phase::FreeHand { points } = &mut self.phase {
+                if let Phase::FreeHand { points, .. } = &mut self.phase {
                     if points.last() != Some(&input.data) {
                         points.push(input.data);
                     }
@@ -849,9 +932,17 @@ impl DrawState {
         // Compare the release pixel to the *previous* committed vertex's pixel
         // (points[-2]); append only if it is far enough, else replace the tracked
         // last vertex (silx PlotInteraction.py:581-588).
+        // silx notifies (updateSelectionArea) before it touches the points.
+        let progress = self.polygon_progress();
+        let Phase::Polygon { points, .. } = &mut self.phase else {
+            unreachable!("checked above")
+        };
         let prev = points.get(points.len().wrapping_sub(2)).map(|p| p.pixel);
         let near_prev = prev
-            .map(|pp| Self::within_threshold(pp, input.pixel, self.close_threshold_px))
+            .map(|pp| {
+                (pp.0 - input.pixel.0).abs() < DRAW_VERTEX_APPEND_THRESHOLD_PX
+                    && (pp.1 - input.pixel.1).abs() < DRAW_VERTEX_APPEND_THRESHOLD_PX
+            })
             .unwrap_or(false);
         if let Some(last) = points.last_mut() {
             *last = input;
@@ -859,7 +950,7 @@ impl DrawState {
         if !near_prev {
             points.push(input);
         }
-        Some(self.polygon_progress())
+        Some(progress)
     }
 
     fn close_polygon(&mut self) -> DrawEvent {
@@ -884,7 +975,7 @@ impl DrawState {
 
     fn freehand_progress(&self) -> DrawEvent {
         let points = match &self.phase {
-            Phase::FreeHand { points } => points.clone(),
+            Phase::FreeHand { points, .. } => points.clone(),
             _ => Vec::new(),
         };
         DrawEvent::InProgress {
@@ -925,11 +1016,10 @@ pub struct SelectionStyle {
 
 impl Default for SelectionStyle {
     fn default() -> Self {
-        // silx default selection color is a translucent black; the widget can
-        // override per draw session.
+        // silx `setInteractiveMode(color="black")`: opaque.
         Self {
             fill: FillMode::Hatch,
-            color: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+            color: egui::Color32::BLACK,
         }
     }
 }
@@ -941,56 +1031,42 @@ impl SelectionStyle {
     }
 }
 
-/// Diagonal (45°) hatch line endpoints covering `rect`, spaced `spacing` pixels
-/// apart, mirroring the visual of silx's `fill="hatch"`
-/// (`PlotInteraction.py:98-141`). Each returned pair `(a, b)` is a line segment
-/// (in `rect`'s coordinate space) clipped to the rectangle. Pure so the line
-/// layout is unit-testable without a painter. A non-positive `spacing` or
-/// degenerate `rect` yields no lines.
-pub fn hatch_lines(rect: Rect, spacing: f32) -> Vec<(Pos2, Pos2)> {
-    if spacing <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+/// Hatch segments filling `polygon` (even-odd), `step` apart along x + y: the
+/// "/" diagonals silx's hatch shader keeps (`mod(gl_FragCoord.x -
+/// gl_FragCoord.y, step) == 0`, `FilledShape2D._HATCH_STEP`, with y up).
+/// Lines sit at `phase` plus multiples of `step` along x + y, so the pattern
+/// is fixed by the caller's frame, not by the polygon. A non-positive `step` or
+/// fewer than three vertices yield no segments.
+pub fn hatch_segments(polygon: &[Pos2], step: f32, phase: f32) -> Vec<(Pos2, Pos2)> {
+    if step <= 0.0 || polygon.len() < 3 {
         return Vec::new();
     }
-    let mut lines = Vec::new();
-    // Lines of slope +1 (going down-right): x - y = c. c ranges so the line
-    // crosses the rect. For a line x = y + c, it intersects the rect when
-    // c ∈ [left - bottom, right - top].
-    let (left, right, top, bottom) = (rect.left(), rect.right(), rect.top(), rect.bottom());
-    // Start c at the first multiple of spacing at or below the min, so the
-    // pattern is stable regardless of rect offset.
-    let c_min = left - bottom;
-    let c_max = right - top;
-    let mut c = (c_min / spacing).floor() * spacing;
-    while c <= c_max {
-        // Clip the infinite line x = y + c to the rect, collecting entry/exit.
-        let mut pts: Vec<Pos2> = Vec::new();
-        // Intersection with the four edges; keep those within the rect.
-        // Top edge y = top: x = top + c.
-        let xt = top + c;
-        if xt >= left && xt <= right {
-            pts.push(egui::pos2(xt, top));
+    let sums = polygon.iter().map(|p| p.x + p.y - phase);
+    let lo = sums.clone().fold(f32::INFINITY, f32::min);
+    let hi = sums.fold(f32::NEG_INFINITY, f32::max);
+    let mut segments = Vec::new();
+    let mut k = (lo / step).ceil();
+    while k * step <= hi {
+        let c = k * step + phase;
+        let mut xs: Vec<f32> = Vec::new();
+        for (i, a) in polygon.iter().enumerate() {
+            let b = polygon[(i + 1) % polygon.len()];
+            let (sa, sb) = (a.x + a.y - c, b.x + b.y - c);
+            // Half-open crossing rule: a vertex on the line counts once.
+            if (sa < 0.0) != (sb < 0.0) {
+                xs.push(a.x + (b.x - a.x) * sa / (sa - sb));
+            }
         }
-        // Bottom edge y = bottom: x = bottom + c.
-        let xb = bottom + c;
-        if xb >= left && xb <= right {
-            pts.push(egui::pos2(xb, bottom));
+        xs.sort_by(f32::total_cmp);
+        for pair in xs.as_chunks::<2>().0 {
+            segments.push((
+                Pos2::new(pair[0], c - pair[0]),
+                Pos2::new(pair[1], c - pair[1]),
+            ));
         }
-        // Left edge x = left: y = left - c.
-        let yl = left - c;
-        if yl >= top && yl <= bottom {
-            pts.push(egui::pos2(left, yl));
-        }
-        // Right edge x = right: y = right - c.
-        let yr = right - c;
-        if yr >= top && yr <= bottom {
-            pts.push(egui::pos2(right, yr));
-        }
-        if pts.len() >= 2 {
-            lines.push((pts[0], pts[1]));
-        }
-        c += spacing;
+        k += 1.0;
     }
-    lines
+    segments
 }
 
 /// Semi-axes `(a, b)` of the ellipse centered at `center` passing through
@@ -1129,30 +1205,17 @@ pub fn cursor_for_grab(edge: Option<RoiEdge>, t: &Transform) -> CursorShape {
     edge.map(|e| cursor_for_edge(e, t)).unwrap_or_default()
 }
 
-/// Cursor shape for a draggable marker, reflecting its drag degrees of freedom,
-/// mirroring silx's per-marker size cursor (`PlotInteraction.py`
-/// `_handleMarkerCursor`, `CURSOR_SIZE_*`):
-///
-/// - [`MarkerKind::VLine`] moves only in X → [`CursorShape::SizeHor`].
-/// - [`MarkerKind::HLine`] moves only in Y → [`CursorShape::SizeVer`].
-/// - [`MarkerKind::Point`] with [`MarkerConstraint::None`] moves freely →
-///   [`CursorShape::SizeAll`]; with [`MarkerConstraint::Horizontal`] (pins X,
-///   leaves Y free) it moves only in Y → [`CursorShape::SizeVer`]; with
-///   [`MarkerConstraint::Vertical`] (pins Y, leaves X free) only in X →
-///   [`CursorShape::SizeHor`].
+/// Cursor shape for a draggable marker, mirroring silx `_setCursorForMarker`
+/// (`PlotInteraction.py:1165-1184`): a vertical line shows
+/// [`CursorShape::SizeHor`], a horizontal line [`CursorShape::SizeVer`], any
+/// point [`CursorShape::SizeAll`] (its drag constraint is not consulted).
 ///
 /// Pure, so the mapping is unit-testable without a `Ui`.
 pub fn marker_cursor(marker: &Marker) -> CursorShape {
     match marker.kind {
         MarkerKind::VLine { .. } => CursorShape::SizeHor,
         MarkerKind::HLine { .. } => CursorShape::SizeVer,
-        MarkerKind::Point { .. } => match marker.constraint {
-            MarkerConstraint::None => CursorShape::SizeAll,
-            // Horizontal pins X, leaving Y free: vertical motion only.
-            MarkerConstraint::Horizontal => CursorShape::SizeVer,
-            // Vertical pins Y, leaving X free: horizontal motion only.
-            MarkerConstraint::Vertical => CursorShape::SizeHor,
-        },
+        MarkerKind::Point { .. } => CursorShape::SizeAll,
     }
 }
 
@@ -2998,6 +3061,33 @@ mod tests {
     }
 
     #[test]
+    fn polygon_close_uses_marker_pick_offset_and_append_uses_drag_threshold() {
+        // silx closes when the release picks the first-point marker
+        // (BackendOpenGL._PICK_OFFSET = 3 px, inclusive), and appends a vertex
+        // when either axis is >= DRAG_THRESHOLD_DIST (4 px) from the previous.
+        let build = || {
+            let mut s = DrawState::new(DrawMode::Polygon);
+            s.on_press(di((0.0, 0.0), (0.0, 0.0)));
+            s.on_release(di((1.0, 0.0), (100.0, 0.0)));
+            s.on_release(di((2.0, 0.0), (200.0, 50.0)));
+            s
+        };
+        // 3 px from the first point: picked -> closes.
+        let mut s = build();
+        let ev = s.on_release(di((0.0, 0.0), (3.0, 3.0))).expect("event");
+        assert!(matches!(ev, DrawEvent::Finished { .. }), "{ev:?}");
+        // 4 px from the first point: not picked -> keeps drawing.
+        let mut s = build();
+        let ev = s.on_release(di((0.0, 0.0), (4.0, 0.0))).expect("event");
+        assert!(matches!(ev, DrawEvent::InProgress { .. }), "{ev:?}");
+        // Exactly 4 px from the previous vertex appends (>= threshold).
+        let mut s = build();
+        let n = s.preview().unwrap().len();
+        s.on_release(di((2.5, 0.0), (204.0, 50.0)));
+        assert_eq!(s.preview().unwrap().len(), n + 1);
+    }
+
+    #[test]
     fn polygon_replaces_near_previous_vertex() {
         // A release within threshold of the previous committed vertex replaces
         // the tracked last vertex instead of appending (silx 581-588).
@@ -3021,14 +3111,8 @@ mod tests {
     #[test]
     fn freehand_accumulates_and_dedups() {
         let mut s = DrawState::new(DrawMode::FreeHand);
-        // Press seeds the first vertex.
-        assert!(matches!(
-            s.on_press(di((0.0, 0.0), (0.0, 0.0))),
-            Some(DrawEvent::InProgress {
-                mode: DrawMode::FreeHand,
-                ..
-            })
-        ));
+        // Press seeds the first vertex silently.
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
         s.on_move(di((1.0, 1.0), (10.0, 10.0)));
         // Repeated identical point is skipped.
         s.on_move(di((1.0, 1.0), (10.0, 10.0)));
@@ -3070,6 +3154,96 @@ mod tests {
     }
 
     #[test]
+    fn polygon_press_emits_nothing_and_release_reports_the_state_before_it_commits() {
+        // silx SelectPolygon: enterState (first press) notifies nothing; onRelease
+        // notifies via updateSelectionArea *before* it mutates self.points, so
+        // the event still carries the cursor tail from the last move.
+        let mut s = DrawState::new(DrawMode::Polygon);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        s.on_move(di((5.0, 5.0), (50.0, 50.0)));
+        match s.on_release(di((6.0, 6.0), (60.0, 60.0))) {
+            Some(DrawEvent::InProgress { points, .. }) => {
+                assert_eq!(points, vec![(0.0, 0.0), (5.0, 5.0)]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // The release still committed its own vertex.
+        match s.on_move(di((7.0, 7.0), (70.0, 70.0))) {
+            Some(DrawEvent::InProgress { points, .. }) => {
+                assert_eq!(points, vec![(0.0, 0.0), (6.0, 6.0), (7.0, 7.0)]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn two_point_release_in_the_start_state_reports_progress() {
+        // silx Select2Points: Start.onRelease goes to Select, whose enterState
+        // calls select() -> drawingProgress; the shape is not finished yet.
+        for mode in [DrawMode::Rectangle, DrawMode::Line, DrawMode::Ellipse] {
+            let mut s = DrawState::new(mode);
+            let a = di((2.0, 2.0), (20.0, 80.0));
+            assert!(s.on_press(a).is_none());
+            assert!(
+                matches!(s.on_release(a), Some(DrawEvent::InProgress { .. })),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn freehand_repeated_point_emits_nothing_and_press_alone_is_silent() {
+        // silx SelectFreeLine._processEvent notifies only for a new point (or the
+        // last event); a click is a single finished event, no progress first.
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        assert!(s.on_move(di((1.0, 1.0), (10.0, 10.0))).is_some());
+        assert!(s.on_move(di((1.0, 1.0), (10.0, 10.0))).is_none());
+    }
+
+    #[test]
+    fn freehand_first_drag_emits_two_events_like_silx() {
+        // silx ClickOrDrag: beginDrag(press point) then drag(cursor), each a
+        // drawingProgress for a new point.
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        let last = s.on_move(di((1.0, 1.0), (10.0, 10.0))).expect("progress");
+        let pts = |e: &DrawEvent| match e {
+            DrawEvent::InProgress { points, .. } => points.clone(),
+            other => panic!("{other:?}"),
+        };
+        let before = s.take_preceding();
+        assert_eq!(
+            before.iter().map(pts).collect::<Vec<_>>(),
+            vec![vec![(0.0, 0.0)]]
+        );
+        assert_eq!(pts(&last), vec![(0.0, 0.0), (1.0, 1.0)]);
+        // Later moves carry one event.
+        assert!(s.on_move(di((2.0, 0.0), (20.0, 0.0))).is_some());
+        assert!(s.take_preceding().is_empty());
+    }
+
+    #[test]
+    fn freehand_waits_for_the_five_pixel_drag_threshold() {
+        // silx ClickOrDrag: moves under 5 px from the press are silent and add
+        // no vertex; the first move at >= 5 px begins the drag.
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        assert!(s.on_move(di((0.1, 0.0), (4.0, 2.0))).is_none());
+        assert!(s.take_preceding().is_empty());
+        let last = s.on_move(di((0.2, 0.0), (5.0, 0.0))).expect("progress");
+        assert_eq!(s.take_preceding().len(), 1);
+        match last {
+            DrawEvent::InProgress { points, .. } => {
+                assert_eq!(points, vec![(0.0, 0.0), (0.2, 0.0)]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Once begun, a move that returns inside the 5 px circle still counts.
+        assert!(s.on_move(di((0.05, 0.0), (1.0, 0.0))).is_some());
+    }
+
+    #[test]
     fn cancel_drops_in_progress_draw() {
         let mut s = DrawState::new(DrawMode::Polygon);
         s.on_press(di((0.0, 0.0), (0.0, 0.0)));
@@ -3092,36 +3266,89 @@ mod tests {
         assert_eq!(FillMode::default(), FillMode::Hatch);
         let s = SelectionStyle::default();
         assert_eq!(s.fill, FillMode::Hatch);
+        // silx setInteractiveMode(color="black"): opaque.
+        assert_eq!(s.color, egui::Color32::BLACK);
         let s = SelectionStyle::new(FillMode::Solid, egui::Color32::RED);
         assert_eq!(s.fill, FillMode::Solid);
         assert_eq!(s.color, egui::Color32::RED);
     }
 
     #[test]
-    fn hatch_lines_cover_rect() {
-        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(40.0, 40.0));
-        let lines = hatch_lines(rect, 10.0);
-        // Diagonal lines spanning a 40x40 box at 10px spacing produce several
-        // segments, each with both endpoints on the rect boundary.
-        assert!(!lines.is_empty());
-        for (a, b) in &lines {
-            assert!(rect.contains(*a) && rect.contains(*b), "{a:?} {b:?}");
-            // Slope +1 within tolerance (segment is a 45-degree line).
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            assert!((dx.abs() - dy.abs()).abs() <= 1e-3, "dx={dx} dy={dy}");
+    fn hatch_segments_are_slash_lines_on_the_step_grid() {
+        // silx `FilledShape2D` hatch: fragments with mod(x - y_up, step) == 0,
+        // i.e. "/" diagonals; in y-down coordinates x + y is a step multiple.
+        let sq = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        let segs = hatch_segments(&sq, 10.0, 0.0);
+        assert!(!segs.is_empty());
+        for (a, b) in &segs {
+            for p in [a, b] {
+                let c = (p.x + p.y) / 10.0;
+                assert!((c - c.round()).abs() < 1e-4, "{p:?} off the grid");
+                assert!(p.x >= -1e-4 && p.x <= 40.0001 && p.y >= -1e-4 && p.y <= 40.0001);
+            }
+            assert!(
+                (b.x - a.x + b.y - a.y).abs() < 1e-4,
+                "{a:?} {b:?} not a '/'"
+            );
         }
     }
 
     #[test]
-    fn hatch_lines_degenerate_inputs_empty() {
-        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(40.0, 40.0));
-        // Non-positive spacing -> no lines.
-        assert!(hatch_lines(rect, 0.0).is_empty());
-        assert!(hatch_lines(rect, -5.0).is_empty());
-        // Degenerate rect -> no lines.
-        let zero = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.0, 0.0));
-        assert!(hatch_lines(zero, 10.0).is_empty());
+    fn hatch_segments_follow_the_polygon_not_its_bbox() {
+        // An L: the notch (x > 20 and y > 20) must stay unhatched.
+        let l = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 20.0),
+            pos2(20.0, 20.0),
+            pos2(20.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        let segs = hatch_segments(&l, 4.0, 0.0);
+        assert!(!segs.is_empty());
+        for (a, b) in &segs {
+            let m = pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            assert!(
+                !(m.x > 20.0 + 1e-3 && m.y > 20.0 + 1e-3),
+                "{m:?} in the notch"
+            );
+        }
+    }
+
+    #[test]
+    fn hatch_segments_lines_sit_at_the_phase() {
+        let sq = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(40.0, 0.0),
+            Pos2::new(40.0, 40.0),
+            Pos2::new(0.0, 40.0),
+        ];
+        let segs = hatch_segments(&sq, 10.0, 3.0);
+        assert!(!segs.is_empty());
+        for (a, b) in segs {
+            for p in [a, b] {
+                let c = (p.x + p.y - 3.0) / 10.0;
+                assert!((c - c.round()).abs() < 1e-4, "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hatch_segments_degenerate_inputs_empty() {
+        let sq = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        assert!(hatch_segments(&sq, 0.0, 0.0).is_empty());
+        assert!(hatch_segments(&sq, -5.0, 0.0).is_empty());
+        assert!(hatch_segments(&sq[..2], 10.0, 0.0).is_empty());
     }
 
     #[test]
@@ -3432,12 +3659,15 @@ mod tests {
         // Free point moves in both -> SizeAll.
         let p = Marker::point(1.0, 2.0);
         assert_eq!(marker_cursor(&p), CursorShape::SizeAll);
-        // Point + Horizontal constraint pins X, leaving Y free -> SizeVer.
-        let ph = Marker::point(1.0, 2.0).with_constraint(MarkerConstraint::Horizontal);
-        assert_eq!(marker_cursor(&ph), CursorShape::SizeVer);
-        // Point + Vertical constraint pins Y, leaving X free -> SizeHor.
-        let pv = Marker::point(1.0, 2.0).with_constraint(MarkerConstraint::Vertical);
-        assert_eq!(marker_cursor(&pv), CursorShape::SizeHor);
+        // silx `_setCursorForMarker` looks at the marker class only, so a
+        // constrained point keeps the all-direction cursor.
+        for c in [
+            crate::core::marker::MarkerConstraint::Horizontal,
+            crate::core::marker::MarkerConstraint::Vertical,
+        ] {
+            let m = Marker::point(1.0, 2.0).with_constraint(c);
+            assert_eq!(marker_cursor(&m), CursorShape::SizeAll, "{c:?}");
+        }
     }
 
     #[test]

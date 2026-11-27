@@ -83,3 +83,15 @@ fn a_legend_is_replaced_only_within_its_kind() {
     assert_eq!(count(&p, PlotItemKind::Histogram), 1);
     assert_eq!(p.curve_by_legend("a"), Some(curve));
 }
+
+#[test]
+fn plot_widget_exposes_data_range_and_axes_displayed() {
+    let mut p = plot();
+    p.add_curve_with_legend(&[1.0, 3.0], &[10.0, 20.0], Color32::RED, "c");
+    let r = p.data_range();
+    assert_eq!(r.x, Some((1.0, 3.0)));
+    assert_eq!(r.y, Some((10.0, 20.0)));
+    assert!(p.plot().axes_displayed());
+    p.set_axes_displayed(false);
+    assert!(!p.plot().axes_displayed());
+}

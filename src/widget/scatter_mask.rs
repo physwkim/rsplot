@@ -487,16 +487,6 @@ impl ScatterMaskWidget {
         self.threshold.mode = mode;
     }
 
-    /// Text of the apply button for the selected mode (silx
-    /// `applyMaskBtn.setText` in `_thresholdActionGroupTriggered`).
-    pub fn apply_threshold_label(&self) -> &'static str {
-        match self.threshold.mode {
-            ThresholdMode::Below => "Mask below",
-            ThresholdMode::Between => "Mask between",
-            ThresholdMode::Above => "Mask above",
-        }
-    }
-
     /// "Apply mask" (silx `_maskBtnClicked`): Below needs Min, Above needs
     /// Max, Between both; an empty field does nothing. Returns whether the
     /// mask was updated (and committed).
@@ -732,12 +722,10 @@ impl ScatterMaskWidget {
     fn show_threshold(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         ui.collapsing("Threshold", |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.threshold.mode, ThresholdMode::Below, "Below")
-                    .on_hover_text("Mask image where values are below given threshold");
-                ui.selectable_value(&mut self.threshold.mode, ThresholdMode::Between, "Within")
-                    .on_hover_text("Mask image where values are within given range");
-                ui.selectable_value(&mut self.threshold.mode, ThresholdMode::Above, "Above")
-                    .on_hover_text("Mask image where values are above given threshold");
+                for mode in ThresholdMode::ALL {
+                    ui.selectable_value(&mut self.threshold.mode, mode, mode.button_label())
+                        .on_hover_text(mode.tooltip());
+                }
                 if ui
                     .button("Set min-max from colormap")
                     .on_hover_text("Set min and max values from current colormap range")
@@ -761,7 +749,7 @@ impl ScatterMaskWidget {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.button(self.apply_threshold_label()).clicked() {
+                if ui.button(self.threshold.mode.apply_label()).clicked() {
                     self.apply_threshold(points.values);
                 }
                 if ui
@@ -837,9 +825,12 @@ impl ScatterMaskWidget {
                     self.shape_draw = Some(DrawState::new(mode));
                 }
                 let draw = self.shape_draw.as_mut().expect("armed above");
-                let event =
+                let events =
                     feed_draw_state(draw, &plot_response.response, &plot_response.transform);
-                if let Some(DrawEvent::Finished { params, .. }) = &event {
+                for event in &events {
+                    let DrawEvent::Finished { params, .. } = event else {
+                        continue;
+                    };
                     let ctrl = ui.input(|i| i.modifiers.command);
                     let do_mask = self.mask_state ^ ctrl;
                     self.apply_shape(params, points.x, points.y, do_mask);
@@ -856,9 +847,10 @@ impl ScatterMaskWidget {
                     let style = SelectionStyle::new(FillMode::Hatch, self.color);
                     paint_draw_preview(
                         &painter,
+                        plot_response.response.rect,
                         &plot_response.transform,
                         draw,
-                        event.as_ref(),
+                        events.last(),
                         style,
                     );
                 }
@@ -1900,6 +1892,23 @@ mod tests {
             h.query_by_label("Clear").is_some(),
             "the per-level Clear stays"
         );
+    }
+
+    #[test]
+    fn threshold_buttons_use_the_shared_silx_labels() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = panel_harness(&m);
+        h.get_by_label("Threshold").click();
+        h.run();
+        for mode in ThresholdMode::ALL {
+            assert!(
+                h.query_by_label(mode.button_label()).is_some(),
+                "{mode:?} button"
+            );
+        }
+        assert!(h.query_by_label("Within").is_none());
+        assert!(h.query_by_label("Mask below").is_some());
     }
 
     #[test]

@@ -20,7 +20,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{Frame, FrameLoader, ImageStack};
+use rsplot::{Frame, FrameLoader, ImageStack, YAxis};
 
 /// Synthesise a `width×height` ramp frame from a `"WxH"` source string, or
 /// `None` if the source does not parse (the loader's failure path).
@@ -308,8 +308,13 @@ fn enabling_auto_reset_zoom_resets_the_view_at_once() {
         .plot_mut()
         .set_limits(2.0, 3.0, 2.0, 3.0, None);
     harness.step();
-    assert_eq!(app.borrow().plot().x_limits(), (2.0, 3.0));
+    // Keep-aspect widens the tighter axis about its centre (silx `setLimits`).
+    let (x0, x1) = app.borrow().plot().x_limits();
+    assert!((0.5 * (x0 + x1) - 2.5).abs() < 1e-9);
+    assert_eq!(app.borrow().plot().y_limits(YAxis::Left), Some((2.0, 3.0)));
 
     app.borrow_mut().set_auto_reset_zoom(true);
-    assert_eq!(app.borrow().plot().x_limits(), (0.0, 8.0));
+    let (x0, x1) = app.borrow().plot().x_limits();
+    assert!((0.5 * (x0 + x1) - 4.0).abs() < 1e-9);
+    assert_eq!(app.borrow().plot().y_limits(YAxis::Left), Some((0.0, 8.0)));
 }
