@@ -1511,7 +1511,7 @@ impl FitWidget {
                         if let Some(ir) = &self.iterative_result {
                             ui.separator();
                             ui.horizontal(|ui| {
-                                ui.label("Reduced chi-square:");
+                                ui.label("Reduced chisq:");
                                 ui.label(format_reduced_chisq(ir.reduced_chisq()));
                             });
                         }
