@@ -692,7 +692,7 @@ impl ColormapDialog {
         let size = self.win.size();
 
         let signals =
-            crate::widget::detached::show_detached(ctx, id, "Colormap", size, pos, |ui| {
+            crate::widget::detached::show_detached(ctx, id, "Colormap Dialog", size, pos, |ui| {
                 // Form rows (silx ColormapDialog is a QFormLayout): fixed
                 // label column, combos stretching to the dialog width.
                 const LABEL_W: f32 = 100.0;
