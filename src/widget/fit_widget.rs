@@ -84,6 +84,74 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
     );
 }
 
+/// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
+/// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
+fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut FitConstraintFlags) {
+    ui.group(|ui| {
+        let mut manual = !c.auto_fwhm;
+        if ui
+            .checkbox(&mut manual, "Define FWHM manually")
+            .on_hover_text(
+                "If disabled, the FWHM parameter used for peak search is estimated based on \
+                 the highest peak in the data",
+            )
+            .changed()
+        {
+            c.auto_fwhm = !manual;
+        }
+        ui.add_enabled_ui(manual, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Fwhm Points");
+                ui.add(egui::DragValue::new(&mut c.fwhm_points).range(0..=999_999))
+                    .on_hover_text("Typical peak fwhm (number of data points)");
+            });
+        });
+    });
+    ui.group(|ui| {
+        let mut manual = matches!(flags.yscaling, YScaling::Fixed(_));
+        if ui
+            .checkbox(&mut manual, "Define scaling manually")
+            .on_hover_text(
+                "If disabled, the Y scaling used for peak search is estimated automatically",
+            )
+            .changed()
+        {
+            flags.yscaling = if manual {
+                YScaling::default()
+            } else {
+                YScaling::Auto
+            };
+        }
+        ui.add_enabled_ui(manual, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Y Scaling");
+                if let YScaling::Fixed(f) = &mut flags.yscaling {
+                    ui.add(egui::DragValue::new(f).speed(0.1)).on_hover_text(
+                        "Data values will be multiplied by this value prior to peak search",
+                    );
+                }
+            });
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.label("Sensitivity");
+        ui.add(
+            egui::DragValue::new(&mut c.sensitivity)
+                .range(1.0..=f64::MAX)
+                .speed(0.1),
+        )
+        .on_hover_text(
+            "Peak search sensitivity threshold, expressed as a multiple of the standard \
+                 deviation of the noise.\nMinimum value is 1 (to be detected, peak must be \
+                 higher than the estimated noise)",
+        );
+    });
+    ui.checkbox(&mut flags.force_peak_presence, "Force peak presence")
+        .on_hover_text(
+            "If peak search algorithm is unsuccessful, place one peak at the maximum of the curve",
+        );
+}
+
 /// silx `ConstraintsPage`: the checkable "Set constraints" group box; its
 /// force-checkboxes stay visible but disabled while it is unchecked.
 fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
@@ -1313,39 +1381,12 @@ impl FitWidget {
                 }
 
                 if self.selected_choice == FitModelChoice::MultiGaussian {
-                    ui.collapsing("Peak search", |ui| {
-                        let c = &mut self.peak_search;
-                        ui.checkbox(&mut c.auto_fwhm, "Automatic FWHM");
-                        ui.add_enabled(
-                            !c.auto_fwhm,
-                            egui::DragValue::new(&mut c.fwhm_points)
-                                .range(3..=1000)
-                                .prefix("FWHM points "),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut c.sensitivity)
-                                .range(1.0..=100.0)
-                                .speed(0.1)
-                                .prefix("Sensitivity "),
-                        );
-                        let y = &mut self.fit_flags.yscaling;
-                        let mut auto = matches!(y, YScaling::Auto);
-                        if ui.checkbox(&mut auto, "Automatic Y scaling").changed() {
-                            *y = if auto {
-                                YScaling::Auto
-                            } else {
-                                YScaling::default()
-                            };
-                        }
-                        if let YScaling::Fixed(f) = y {
-                            ui.add(egui::DragValue::new(f).speed(0.1).prefix("Y scaling "));
-                        }
-                        ui.checkbox(
-                            &mut self.fit_flags.strip.enabled,
-                            "Subtract strip background before seeding",
-                        )
-                        .on_hover_text("Strip/smoothing widths are the Background settings below");
-                    });
+                    peak_search_group(ui, &mut self.peak_search, &mut self.fit_flags);
+                    ui.checkbox(
+                        &mut self.fit_flags.strip.enabled,
+                        "Subtract strip background before seeding",
+                    )
+                    .on_hover_text("Strip/smoothing widths are the Background settings below");
                     constraints_group(ui, &mut self.fit_flags);
                     ui.checkbox(
                         &mut self.fit_flags.force_peak_presence,
@@ -1618,6 +1659,36 @@ mod tests {
             h.get_by_label("Force positive FWHM")
                 .accesskit_node()
                 .is_disabled()
+        );
+    }
+
+    /// silx `SearchPage`: "Define FWHM manually" and "Define scaling manually"
+    /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
+    #[test]
+    fn peak_search_group_is_the_silx_search_page() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut search = PeakSearchConfig::default();
+        let mut flags = FitConstraintFlags::default();
+        let h = labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags));
+        for label in [
+            "Define FWHM manually",
+            "Fwhm Points",
+            "Define scaling manually",
+            "Sensitivity",
+            "Force peak presence",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+        // silx defaults: AutoFwhm True (manual unchecked), AutoScaling False
+        // (manual checked).
+        let toggled = |l: &str| h.get_by_label(l).accesskit_node().toggled();
+        assert_eq!(
+            toggled("Define FWHM manually"),
+            Some(egui::accesskit::Toggled::False)
+        );
+        assert_eq!(
+            toggled("Define scaling manually"),
+            Some(egui::accesskit::Toggled::True)
         );
     }
 
