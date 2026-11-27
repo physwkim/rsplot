@@ -653,13 +653,14 @@ impl Roi {
                 }
             }
             Roi::HRange { y } => match edge {
-                RoiEdge::Bottom => *y = (dy.min(y.1), dy.max(y.1)),
-                RoiEdge::Top => *y = (dy.min(y.0), dy.max(y.0)),
+                // silx limit markers are constrained not to cross each other.
+                RoiEdge::Bottom => y.0 = dy.min(y.1),
+                RoiEdge::Top => y.1 = dy.max(y.0),
                 _ => {}
             },
             Roi::VRange { x } => match edge {
-                RoiEdge::Left => *x = (dx.min(x.1), dx.max(x.1)),
-                RoiEdge::Right => *x = (dx.min(x.0), dx.max(x.0)),
+                RoiEdge::Left => x.0 = dx.min(x.1),
+                RoiEdge::Right => x.1 = dx.max(x.0),
                 _ => {}
             },
             // Single line: the sole edge sets the line's scalar position (silx
@@ -2209,11 +2210,24 @@ mod tests {
     }
 
     #[test]
-    fn hrange_edge_crosses_opposite_instead_of_collapsing() {
-        // The HRange Bottom edge dragged above the Top edge flips the range.
+    fn range_limit_stops_at_the_opposite_limit() {
+        // silx `__positionMinConstraint` / `__positionMaxConstraint`: a limit
+        // marker cannot cross the other one.
         let mut roi = Roi::HRange { y: (3.0, 7.0) };
         roi.move_edge(RoiEdge::Bottom, (0.0, 9.0));
-        assert_eq!(roi, Roi::HRange { y: (7.0, 9.0) });
+        assert_eq!(roi, Roi::HRange { y: (7.0, 7.0) });
+        let mut roi = Roi::HRange { y: (3.0, 7.0) };
+        roi.move_edge(RoiEdge::Top, (0.0, 1.0));
+        assert_eq!(roi, Roi::HRange { y: (3.0, 3.0) });
+        let mut roi = Roi::VRange { x: (2.0, 8.0) };
+        roi.move_edge(RoiEdge::Left, (9.0, 0.0));
+        assert_eq!(roi, Roi::VRange { x: (8.0, 8.0) });
+        let mut roi = Roi::VRange { x: (2.0, 8.0) };
+        roi.move_edge(RoiEdge::Right, (1.0, 0.0));
+        assert_eq!(roi, Roi::VRange { x: (2.0, 2.0) });
+        // Inside the range the limit follows the cursor.
+        roi.move_edge(RoiEdge::Right, (5.0, 0.0));
+        assert_eq!(roi, Roi::VRange { x: (2.0, 5.0) });
     }
 
     #[test]
