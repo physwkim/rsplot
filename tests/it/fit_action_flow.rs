@@ -446,3 +446,83 @@ fn fit_widget_returns_the_data_it_fits() {
     assert_eq!(x.len(), 101);
     assert_eq!((x[10], y[10]), (10.0, 21.0));
 }
+
+fn open_fit_window(
+    fit: std::rc::Rc<std::cell::RefCell<FitWidget>>,
+) -> egui_kittest::Harness<'static> {
+    fit.borrow_mut().set_open(true);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(rsplot::egui::vec2(700.0, 900.0))
+        .build_ui(move |ui| fit.borrow_mut().show(ui.ctx()));
+    harness.run();
+    harness
+}
+
+fn gaussian_curve() -> (Vec<f64>, Vec<f64>) {
+    let x: Vec<f64> = (0..100).map(f64::from).collect();
+    let y = x
+        .iter()
+        .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 1.0)
+        .collect();
+    (x, y)
+}
+
+/// silx `FitActionsButtons`: Estimate and Start Fit stay disabled until data
+/// is set (`FitWidget.setData`), Dismiss closes the window.
+#[test]
+fn estimate_start_fit_and_dismiss_follow_the_silx_enable_rules() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let mut h = open_fit_window(fit.clone());
+    let disabled =
+        |h: &egui_kittest::Harness<'_>, l: &str| h.get_by_label(l).accesskit_node().is_disabled();
+    assert!(disabled(&h, "Estimate"));
+    assert!(disabled(&h, "Start Fit"));
+    assert!(!disabled(&h, "Dismiss"));
+
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    h.run();
+    assert!(!disabled(&h, "Estimate"));
+    assert!(!disabled(&h, "Start Fit"));
+
+    h.get_by_label("Dismiss").click();
+    h.run();
+    assert!(!fit.borrow().is_open());
+}
+
+/// Estimate fills the estimation column and stops (silx `FitWidget.estimate`);
+/// Start Fit fits and the status line shows "Reduced chisq:".
+#[test]
+fn estimate_fills_the_table_then_start_fit_reports_chisq() {
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    fit.borrow_mut()
+        .set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    let mut h = open_fit_window(fit.clone());
+    assert!(h.query_by_label("Status:").is_some());
+    assert!(h.query_by_label("Ready").is_some());
+    assert!(h.query_by_label("Reduced chisq:").is_some());
+
+    h.get_by_label("Estimate").click();
+    h.run();
+    assert!(fit.borrow().initial_params().is_some(), "estimation filled");
+    assert!(fit.borrow().fit_curve().is_none(), "estimate does not fit");
+    assert!(h.query_by_label("Ready to Fit").is_some());
+
+    h.get_by_label("Start Fit").click();
+    h.run();
+    assert!(fit.borrow().fit_curve().is_some(), "fit ran");
+    let chisq = fit.borrow().iterative_result().unwrap().reduced_chisq();
+    let text = rsplot::format_reduced_chisq(chisq);
+    assert!(h.query_all_by_label(&text).next().is_some(), "{text:?}");
+    assert!(h.query_by_label("Ready").is_some());
+}

@@ -40,16 +40,9 @@ pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
     }
 }
 
-/// What was clicked in the "Function" row.
-#[derive(Default)]
-struct FunctionRowClicks {
-    fit: bool,
-    configure: bool,
-}
-
-/// silx `FitConfigWidget` "Function" row: the combo, the always-enabled
-/// Configure button and the Fit button.
-fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> FunctionRowClicks {
+/// silx `FitConfigWidget` "Function" row: the combo and the always-enabled
+/// Configure button; true when Configure was clicked.
+fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> bool {
     ui.horizontal(|ui| {
         ui.label("Function");
         egui::ComboBox::from_id_salt("fit_function_combo")
@@ -59,14 +52,42 @@ fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> FunctionRowCl
                     ui.selectable_value(choice, c, c.label());
                 }
             });
-        let configure = ui
-            .button("Configure…")
+        ui.button("Configure…")
             .on_hover_text("Open a configuration dialog for the selected function")
-            .clicked();
-        FunctionRowClicks {
-            fit: ui.button("Fit").clicked(),
-            configure,
-        }
+            .clicked()
+    })
+    .inner
+}
+
+/// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" lines.
+fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
+    ui.horizontal(|ui| {
+        ui.label("Status:");
+        ui.label(status);
+        ui.label("Reduced chisq:");
+        ui.label(chisq);
+    });
+}
+
+/// What was clicked among silx `FitActionsButtons`.
+#[derive(Default)]
+struct ActionClicks {
+    estimate: bool,
+    start_fit: bool,
+    dismiss: bool,
+}
+
+/// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
+/// always enabled.
+fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
+    ui.horizontal(|ui| ActionClicks {
+        estimate: ui
+            .add_enabled(has_data, egui::Button::new("Estimate"))
+            .clicked(),
+        start_fit: ui
+            .add_enabled(has_data, egui::Button::new("Start Fit"))
+            .clicked(),
+        dismiss: ui.button("Dismiss").clicked(),
     })
     .inner
 }
@@ -930,6 +951,8 @@ pub struct FitWidget {
     background: Background,
     /// Strip/Snip parameter dialog opened by the Background "Configure" button.
     background_dialog: crate::widget::background_widget::BackgroundDialog,
+    /// The text of silx's "Status:" line (`FitManager.state`).
+    status: &'static str,
     /// silx `FitConfig` dialog while open (`Some`); edits a draft until OK.
     config_dialog: Option<ConfigDialogState>,
     /// Per-parameter constraints for the current single-peak model (silx
@@ -985,6 +1008,7 @@ impl FitWidget {
             background: Background::None,
             background_dialog: Default::default(),
             config_dialog: None,
+            status: "Ready",
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
             initial_params: None,
@@ -1245,6 +1269,27 @@ impl FitWidget {
         )
     }
 
+    /// silx `FitWidget.estimate`: fill the estimation column and the
+    /// constraints from the single-peak model's estimator, without fitting.
+    pub fn estimate(&mut self) {
+        let Some(model) = self.selected_choice.peak_model() else {
+            self.status = "Function does not define a way to estimate the initial parameters";
+            return;
+        };
+        if self.x_data.is_empty() {
+            return;
+        }
+        self.ensure_constraints_len(model);
+        let (xs, ys) = self.ranged_data();
+        match model.estimate(&xs, &ys, &self.estimator_flags()) {
+            Some(p0) => {
+                self.initial_params = Some(p0);
+                self.status = "Ready to Fit";
+            }
+            None => self.status = "Estimate failed",
+        }
+    }
+
     /// Perform the fit using the currently selected [`FitModelChoice`].
     ///
     /// Iterative peak models are refined with Levenberg-Marquardt and populate
@@ -1257,6 +1302,7 @@ impl FitWidget {
         }
         let (xs, ys) = self.ranged_data();
         let Ok(sigma) = self.ranged_sigma() else {
+            self.status = "Fit failed";
             self.iterative_result = None;
             self.fit_result = None;
             self.fit_points = None;
@@ -1425,8 +1471,10 @@ impl FitWidget {
                 }
                 self.fit_points = Some((cx, cy));
                 self.fit_result = Some(result);
+                self.status = "Ready";
             }
             None => {
+                self.status = "Fit failed";
                 self.fit_result = None;
                 self.fit_points = None;
                 self.iterative_result = None;
@@ -1565,11 +1613,7 @@ impl FitWidget {
         let size = self.win.size();
         let signals =
             crate::widget::detached::show_detached(ctx, id, "Fit Widget", size, pos, |ui| {
-                let clicks = function_row(ui, &mut self.selected_choice);
-                if clicks.fit {
-                    self.perform_fit_choice();
-                }
-                if clicks.configure {
+                if function_row(ui, &mut self.selected_choice) {
                     self.open_config_dialog(ConfigTab::Constraints);
                 }
 
@@ -1752,6 +1796,23 @@ impl FitWidget {
                         }
                     });
                     ui.separator();
+                }
+
+                let chisq = format_reduced_chisq(
+                    self.iterative_result
+                        .as_ref()
+                        .and_then(IterativeFitResult::reduced_chisq),
+                );
+                status_row(ui, self.status, &chisq);
+                let clicks = action_buttons(ui, !self.x_data.is_empty());
+                if clicks.estimate {
+                    self.estimate();
+                }
+                if clicks.start_fit {
+                    self.perform_fit_choice();
+                }
+                if clicks.dismiss {
+                    self.open = false;
                 }
 
                 // Show the plot
