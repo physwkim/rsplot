@@ -1168,7 +1168,7 @@ impl ImageStack {
         }
     }
 
-    /// Paint a centred spinner with a "Loading…" caption over `rect`,
+    /// Paint a centred spinner over `rect`,
     /// reproducing silx `WaitingOverlay` (a processing wheel centred on the
     /// plot). No real threading is involved.
     fn paint_waiting_overlay(ui: &egui::Ui, rect: egui::Rect) {
@@ -1180,27 +1180,18 @@ impl ImageStack {
         let spinner_size = 30.0;
         let plate = egui::Rect::from_center_size(
             rect.center(),
-            egui::vec2(spinner_size + 24.0, spinner_size + 36.0),
+            egui::vec2(spinner_size + 24.0, spinner_size + 24.0),
         );
         painter.rect_filled(
             plate,
             10.0,
             egui::Color32::from_rgba_unmultiplied(150, 150, 150, 40),
         );
-        let spinner_rect = egui::Rect::from_center_size(
-            rect.center() - egui::vec2(0.0, 8.0),
-            egui::vec2(spinner_size, spinner_size),
-        );
+        let spinner_rect =
+            egui::Rect::from_center_size(rect.center(), egui::vec2(spinner_size, spinner_size));
         egui::Spinner::new()
             .size(spinner_size)
             .paint_at(ui, spinner_rect);
-        painter.text(
-            rect.center() + egui::vec2(0.0, spinner_size / 2.0),
-            egui::Align2::CENTER_CENTER,
-            "Loading…",
-            egui::FontId::proportional(12.0),
-            ui.visuals().strong_text_color(),
-        );
     }
 }
 
@@ -1837,5 +1828,29 @@ mod tests {
         });
         assert!(h.query_by_label_contains("limits: 0, 4").is_some());
         assert!(h.query_by_label("2/5").is_none());
+    }
+
+    /// silx `WaitingOverlay` is a bare processing wheel: its text is empty.
+    #[test]
+    fn waiting_overlay_has_no_caption() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let rect = ui.max_rect();
+            ImageStack::paint_waiting_overlay(ui, rect);
+        });
+        out.textures_delta.clear();
+        let texts = out
+            .shapes
+            .iter()
+            .filter(|c| matches!(c.shape, egui::Shape::Text(_)))
+            .count();
+        assert_eq!(texts, 0);
     }
 }
