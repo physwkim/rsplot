@@ -856,6 +856,7 @@ impl ScatterMaskWidget {
                     let style = SelectionStyle::new(FillMode::Hatch, self.color);
                     paint_draw_preview(
                         &painter,
+                        plot_response.response.rect,
                         &plot_response.transform,
                         draw,
                         event.as_ref(),

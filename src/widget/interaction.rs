@@ -981,20 +981,20 @@ impl SelectionStyle {
 /// Hatch segments filling `polygon` (even-odd), `step` apart along x + y: the
 /// "/" diagonals silx's hatch shader keeps (`mod(gl_FragCoord.x -
 /// gl_FragCoord.y, step) == 0`, `FilledShape2D._HATCH_STEP`, with y up).
-/// Lines sit on multiples of `step` in the polygon's own coordinate space, so
-/// the pattern does not shift with the polygon. A non-positive `step` or fewer
-/// than three vertices yield no segments.
-pub fn hatch_segments(polygon: &[Pos2], step: f32) -> Vec<(Pos2, Pos2)> {
+/// Lines sit at `phase` plus multiples of `step` along x + y, so the pattern
+/// is fixed by the caller's frame, not by the polygon. A non-positive `step` or
+/// fewer than three vertices yield no segments.
+pub fn hatch_segments(polygon: &[Pos2], step: f32, phase: f32) -> Vec<(Pos2, Pos2)> {
     if step <= 0.0 || polygon.len() < 3 {
         return Vec::new();
     }
-    let sums = polygon.iter().map(|p| p.x + p.y);
+    let sums = polygon.iter().map(|p| p.x + p.y - phase);
     let lo = sums.clone().fold(f32::INFINITY, f32::min);
     let hi = sums.fold(f32::NEG_INFINITY, f32::max);
     let mut segments = Vec::new();
     let mut k = (lo / step).ceil();
     while k * step <= hi {
-        let c = k * step;
+        let c = k * step + phase;
         let mut xs: Vec<f32> = Vec::new();
         for (i, a) in polygon.iter().enumerate() {
             let b = polygon[(i + 1) % polygon.len()];
@@ -3188,7 +3188,7 @@ mod tests {
             pos2(40.0, 40.0),
             pos2(0.0, 40.0),
         ];
-        let segs = hatch_segments(&sq, 10.0);
+        let segs = hatch_segments(&sq, 10.0, 0.0);
         assert!(!segs.is_empty());
         for (a, b) in &segs {
             for p in [a, b] {
@@ -3214,7 +3214,7 @@ mod tests {
             pos2(20.0, 40.0),
             pos2(0.0, 40.0),
         ];
-        let segs = hatch_segments(&l, 4.0);
+        let segs = hatch_segments(&l, 4.0, 0.0);
         assert!(!segs.is_empty());
         for (a, b) in &segs {
             let m = pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
@@ -3226,6 +3226,24 @@ mod tests {
     }
 
     #[test]
+    fn hatch_segments_lines_sit_at_the_phase() {
+        let sq = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(40.0, 0.0),
+            Pos2::new(40.0, 40.0),
+            Pos2::new(0.0, 40.0),
+        ];
+        let segs = hatch_segments(&sq, 10.0, 3.0);
+        assert!(!segs.is_empty());
+        for (a, b) in segs {
+            for p in [a, b] {
+                let c = (p.x + p.y - 3.0) / 10.0;
+                assert!((c - c.round()).abs() < 1e-4, "{p:?}");
+            }
+        }
+    }
+
+    #[test]
     fn hatch_segments_degenerate_inputs_empty() {
         let sq = [
             pos2(0.0, 0.0),
@@ -3233,9 +3251,9 @@ mod tests {
             pos2(40.0, 40.0),
             pos2(0.0, 40.0),
         ];
-        assert!(hatch_segments(&sq, 0.0).is_empty());
-        assert!(hatch_segments(&sq, -5.0).is_empty());
-        assert!(hatch_segments(&sq[..2], 10.0).is_empty());
+        assert!(hatch_segments(&sq, 0.0, 0.0).is_empty());
+        assert!(hatch_segments(&sq, -5.0, 0.0).is_empty());
+        assert!(hatch_segments(&sq[..2], 10.0, 0.0).is_empty());
     }
 
     #[test]

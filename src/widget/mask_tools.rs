@@ -1332,7 +1332,14 @@ impl MaskToolsWidget {
                 egui::Id::new("mask-shape-preview"),
             ))
             .with_clip_rect(plot_response.transform.area);
-        paint_draw_preview(&painter, &plot_response.transform, draw, event, style);
+        paint_draw_preview(
+            &painter,
+            plot_response.response.rect,
+            &plot_response.transform,
+            draw,
+            event,
+            style,
+        );
     }
 
     /// Apply a finished draw shape to the current level, converting its

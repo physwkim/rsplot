@@ -907,6 +907,7 @@ impl<'a> PlotView<'a> {
             ];
             draw_selection_polygon(
                 painter,
+                response.rect,
                 &corners,
                 true,
                 interaction::SelectionStyle::new(interaction::FillMode::None, style.axis),
@@ -995,7 +996,14 @@ impl<'a> PlotView<'a> {
         );
 
         // Paint the in-progress preview overlay (the rubber band).
-        paint_draw_preview(ui.painter(), &transform, draw, event.as_ref(), style);
+        paint_draw_preview(
+            ui.painter(),
+            response.rect,
+            &transform,
+            draw,
+            event.as_ref(),
+            style,
+        );
 
         // Surface this frame's draw event through PlotResponse too, so consumers
         // reading the embedded plot response (not only DrawResponse.event) see
@@ -1014,6 +1022,7 @@ impl<'a> PlotView<'a> {
 /// `points` are data-space vertices (already in the preview shape for the mode).
 fn draw_overlay(
     painter: &egui::Painter,
+    frame: Rect,
     transform: &Transform,
     mode: interaction::DrawMode,
     points: &[(f64, f64)],
@@ -1031,7 +1040,7 @@ fn draw_overlay(
 
     // FreeHand / Line are open polylines; the rest are closed areas.
     let closed = !matches!(mode, DrawMode::FreeHand | DrawMode::Line);
-    draw_selection_polygon(painter, &pix, closed, style);
+    draw_selection_polygon(painter, frame, &pix, closed, style);
 }
 
 /// Paint a selection-area overlay from screen-space polygon vertices `pix`:
@@ -1045,6 +1054,7 @@ const HATCH_STEP_PX: f32 = 20.0;
 
 fn draw_selection_polygon(
     painter: &egui::Painter,
+    frame: Rect,
     pix: &[Pos2],
     closed: bool,
     style: interaction::SelectionStyle,
@@ -1060,7 +1070,13 @@ fn draw_selection_polygon(
         // diagonals, 20 framebuffer px apart, exactly inside the polygon.
         if style.fill != FillMode::None {
             let ppp = painter.ctx().pixels_per_point();
-            for (a, b) in interaction::hatch_segments(pix, HATCH_STEP_PX / ppp) {
+            // `mod(gl_FragCoord.x - gl_FragCoord.y, 20) == 0` with y up from
+            // the widget's bottom-left: in y-down px from its top-left the
+            // lit diagonals satisfy x + y = height (mod 20).
+            let step = HATCH_STEP_PX / ppp;
+            let height = (frame.height() * ppp).round() / ppp;
+            let phase = (frame.min.x + frame.min.y + height).rem_euclid(step);
+            for (a, b) in interaction::hatch_segments(pix, step, phase) {
                 painter.line_segment([a, b], Stroke::new(1.0 / ppp, style.color));
             }
         }
@@ -1130,13 +1146,14 @@ fn draw_polygon_first_point(
 /// path so every draw preview renders identically (silx `setSelectionArea`).
 pub(crate) fn paint_draw_preview(
     painter: &egui::Painter,
+    frame: Rect,
     transform: &Transform,
     draw: &interaction::DrawState,
     event: Option<&interaction::DrawEvent>,
     style: interaction::SelectionStyle,
 ) {
     if let Some(points) = draw.preview() {
-        draw_overlay(painter, transform, draw.mode(), &points, style);
+        draw_overlay(painter, frame, transform, draw.mode(), &points, style);
         // Polygon close target around the first vertex (silx updateFirstPoint).
         if draw.mode() == interaction::DrawMode::Polygon
             && let Some(&first) = points.first()
@@ -1144,7 +1161,7 @@ pub(crate) fn paint_draw_preview(
             draw_polygon_first_point(painter, transform, first, style.color);
         }
     } else if let Some(interaction::DrawEvent::InProgress { mode, points, .. }) = event {
-        draw_overlay(painter, transform, *mode, points, style);
+        draw_overlay(painter, frame, transform, *mode, points, style);
     }
 }
 
@@ -4389,22 +4406,28 @@ mod tests {
     }
 
     /// Interior hatch segments (not on the outline) painted for `fill`.
-    fn hatch_segments_painted(fill: interaction::FillMode, ppp: f32) -> Vec<[Pos2; 2]> {
+    fn hatch_segments_painted(
+        fill: interaction::FillMode,
+        ppp: f32,
+        frame: Rect,
+    ) -> Vec<[Pos2; 2]> {
         let ctx = egui::Context::default();
         let mut raw = screen_input(egui::vec2(300.0, 300.0));
         raw.viewports
             .get_mut(&egui::ViewportId::ROOT)
             .unwrap()
             .native_pixels_per_point = Some(ppp);
+        let d = frame.min.to_vec2();
         let tri = [
-            Pos2::new(50.0, 50.0),
-            Pos2::new(250.0, 50.0),
-            Pos2::new(50.0, 250.0),
+            Pos2::new(50.0, 50.0) + d,
+            Pos2::new(250.0, 50.0) + d,
+            Pos2::new(50.0, 250.0) + d,
         ];
         let color = egui::Color32::from_rgb(10, 20, 30);
         let out = ctx.run_headless(raw, |ui| {
             draw_selection_polygon(
                 ui.painter(),
+                frame,
                 &tri,
                 true,
                 interaction::SelectionStyle::new(fill, color),
@@ -4426,21 +4449,29 @@ mod tests {
         // Outline pieces lie on a triangle edge; hatch pieces cross the interior.
         all.into_iter()
             .filter(|[a, b]| {
-                let m = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                let m = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0) - d;
                 m.x > 51.0 && m.y > 51.0 && m.x + m.y < 299.0
             })
             .collect()
     }
 
+    fn hatch_frame(at: Pos2) -> Rect {
+        Rect::from_min_size(at, egui::vec2(300.0, 295.0))
+    }
+
     #[test]
     fn hatch_fill_is_step_20_px_and_clipped_to_the_polygon() {
-        // silx hatch: "/" diagonals every 20 framebuffer px, only inside the shape.
+        // silx hatch keeps `mod(gl_FragCoord.x - gl_FragCoord.y, 20) == 0`: "/"
+        // diagonals every 20 framebuffer px, only inside the shape, with the
+        // phase fixed by the widget's height (y up from its bottom-left).
         for ppp in [1.0_f32, 2.0] {
-            let segs = hatch_segments_painted(interaction::FillMode::Hatch, ppp);
+            let frame = hatch_frame(Pos2::ZERO);
+            let height_px = (frame.height() * ppp).round();
+            let segs = hatch_segments_painted(interaction::FillMode::Hatch, ppp, frame);
             assert!(!segs.is_empty(), "ppp {ppp}");
             for [a, b] in &segs {
                 for p in [a, b] {
-                    let c = (p.x + p.y) * ppp / 20.0;
+                    let c = ((p.x + p.y) * ppp - height_px) / 20.0;
                     assert!((c - c.round()).abs() < 1e-3, "{p:?} ppp {ppp}");
                     assert!(p.x >= 49.9 && p.y >= 49.9 && p.x + p.y <= 300.1, "{p:?}");
                 }
@@ -4449,10 +4480,35 @@ mod tests {
     }
 
     #[test]
+    fn hatch_is_anchored_to_the_widget_not_the_screen() {
+        // The same plot at two screen offsets hatches the same pixels
+        // relative to the plot.
+        for ppp in [1.0_f32, 2.0] {
+            let at = |o: Pos2| {
+                let frame = hatch_frame(o);
+                let mut segs = hatch_segments_painted(interaction::FillMode::Hatch, ppp, frame);
+                for [a, b] in &mut segs {
+                    *a -= o.to_vec2();
+                    *b -= o.to_vec2();
+                }
+                segs
+            };
+            let (a, b) = (at(Pos2::ZERO), at(Pos2::new(7.0, 12.0)));
+            assert_eq!(a.len(), b.len(), "ppp {ppp}");
+            for (s, t) in a.iter().zip(&b) {
+                for i in 0..2 {
+                    assert!((s[i] - t[i]).length() < 1e-3, "{s:?} vs {t:?} ppp {ppp}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn solid_fill_renders_as_hatch_like_silx() {
         // silx maps every `fill != "none"` to hatch, so "solid" is hatched too.
-        let solid = hatch_segments_painted(interaction::FillMode::Solid, 1.0);
-        let hatch = hatch_segments_painted(interaction::FillMode::Hatch, 1.0);
+        let f = hatch_frame(Pos2::ZERO);
+        let solid = hatch_segments_painted(interaction::FillMode::Solid, 1.0, f);
+        let hatch = hatch_segments_painted(interaction::FillMode::Hatch, 1.0, f);
         assert!(!solid.is_empty());
         assert_eq!(solid, hatch);
     }
@@ -4481,7 +4537,7 @@ mod tests {
             egui::Color32::from_rgb(200, 0, 0),
         );
         let out = ctx.run_headless(screen_input(egui::vec2(200.0, 200.0)), |ui| {
-            paint_draw_preview(ui.painter(), &t, &draw, None, style);
+            paint_draw_preview(ui.painter(), Rect::NOTHING, &t, &draw, None, style);
         });
         fn circles(s: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
             match s {
