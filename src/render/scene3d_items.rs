@@ -2481,9 +2481,11 @@ impl Isosurface {
         self.auto = None;
     }
 
-    /// Set the auto-level function (silx `setAutoLevelFunction`); takes effect on
-    /// the next parent data update.
-    pub fn set_auto_level(&mut self, auto: fn(&[f32]) -> f32) {
+    /// Set the auto-level function (silx `setAutoLevelFunction`). Crate-private:
+    /// silx recomputes the level at once, which needs the parent's data, so
+    /// outside callers go through [`Self::new_auto`] or
+    /// `ScalarFieldView::set_isosurface_auto_level`.
+    pub(crate) fn set_auto_level(&mut self, auto: fn(&[f32]) -> f32) {
         self.auto = Some(auto);
     }
 
@@ -3601,11 +3603,6 @@ impl ComplexIsosurface {
     /// Set a fixed iso-level, clearing any auto-level function (silx `setLevel`).
     pub fn set_level(&mut self, level: f32) {
         self.iso.set_level(level);
-    }
-
-    /// Set the auto-level function (silx `setAutoLevelFunction`).
-    pub fn set_auto_level(&mut self, auto: fn(&[f32]) -> f32) {
-        self.iso.set_auto_level(auto);
     }
 
     /// True when the level is computed by an auto-level function.
