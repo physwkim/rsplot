@@ -465,7 +465,7 @@ pub fn encode_curve(
                 descr.join(", "),
                 rows
             );
-            let mut out = npy_preamble_v1(&header, rows);
+            let mut out = crate::render::save::npy_preamble_v1(&header, rows);
             for i in 0..rows {
                 for v in row(i) {
                     out.extend_from_slice(&v.to_le_bytes());
@@ -593,29 +593,11 @@ pub fn encode_image_text(
     out
 }
 
-/// The `.npy` v1.0 preamble (magic, version, length, header) as numpy's
-/// `_wrap_header` writes it: the dict is first padded for a first-axis length
-/// of up to 21 digits (`GROWTH_AXIS_MAX_DIGITS`, room to append along that
-/// axis), then spaces and a newline bring the preamble to a multiple of 64 --
-/// a full extra 64 bytes when it already is one.
-pub(crate) fn npy_preamble_v1(dict: &str, first_axis_len: usize) -> Vec<u8> {
-    const GROWTH_AXIS_MAX_DIGITS: usize = 21;
-    let growth = GROWTH_AXIS_MAX_DIGITS.saturating_sub(first_axis_len.to_string().len());
-    let hlen = dict.len() + growth + 1;
-    let padlen = 64 - (10 + hlen) % 64;
-    let mut out = b"\x93NUMPY\x01\x00".to_vec();
-    out.extend_from_slice(&((hlen + padlen) as u16).to_le_bytes());
-    out.extend_from_slice(dict.as_bytes());
-    out.extend(std::iter::repeat_n(b' ', growth + padlen));
-    out.push(b'\n');
-    out
-}
-
 /// An image as a 2D `float32` `.npy` (silx `numpy.save(filename, data)`).
 pub fn encode_image_npy(data: &[f32], width: usize, height: usize) -> Vec<u8> {
     let header =
         format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({height}, {width}), }}");
-    let mut out = npy_preamble_v1(&header, height);
+    let mut out = crate::render::save::npy_preamble_v1(&header, height);
     for v in data.iter().take(width * height) {
         out.extend_from_slice(&v.to_le_bytes());
     }

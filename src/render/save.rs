@@ -174,6 +174,24 @@ pub fn encode_ppm(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// The `.npy` v1.0 preamble (magic, version, length, header) as numpy's
+/// `_wrap_header` writes it: the dict is first padded for a first-axis length
+/// of up to 21 digits (`GROWTH_AXIS_MAX_DIGITS`, room to append along that
+/// axis), then spaces and a newline bring the preamble to a multiple of 64 --
+/// a full extra 64 bytes when it already is one.
+pub(crate) fn npy_preamble_v1(dict: &str, first_axis_len: usize) -> Vec<u8> {
+    const GROWTH_AXIS_MAX_DIGITS: usize = 21;
+    let growth = GROWTH_AXIS_MAX_DIGITS.saturating_sub(first_axis_len.to_string().len());
+    let hlen = dict.len() + growth + 1;
+    let padlen = 64 - (10 + hlen) % 64;
+    let mut out = b"\x93NUMPY\x01\x00".to_vec();
+    out.extend_from_slice(&((hlen + padlen) as u16).to_le_bytes());
+    out.extend_from_slice(dict.as_bytes());
+    out.extend(std::iter::repeat_n(b' ', growth + padlen));
+    out.push(b'\n');
+    out
+}
+
 /// Encode a 2D `uint8` array `(height, width)` (row-major / C-order) as a NumPy
 /// `.npy` v1.0 byte stream.
 ///
@@ -181,27 +199,13 @@ pub fn encode_ppm(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
 /// "npy")`): a `\x93NUMPY` magic, a `\x01\x00` version, a little-endian `u16`
 /// header length, then the ASCII header dict
 /// `{'descr': '|u1', 'fortran_order': False, 'shape': (h, w), }` padded with
-/// spaces so the whole preamble length is a multiple of 64 and terminated by a
+/// spaces (numpy's layout, see [`npy_preamble_v1`]) and terminated by a
 /// newline, then the raw C-order bytes. Pure (no GPU / filesystem) so it is
 /// directly unit-testable; `data` is expected to be `height * width` bytes long.
 pub fn encode_mask_npy(height: u32, width: u32, data: &[u8]) -> Vec<u8> {
-    const MAGIC: &[u8] = b"\x93NUMPY";
     let header =
         format!("{{'descr': '|u1', 'fortran_order': False, 'shape': ({height}, {width}), }}");
-    // Preamble = magic(6) + version(2) + header-len(2) + header + '\n',
-    // padded with spaces so the whole preamble length is a multiple of 64.
-    let unpadded = MAGIC.len() + 2 + 2 + header.len() + 1;
-    let pad = (64 - (unpadded % 64)) % 64;
-    let header_len = header.len() + pad + 1; // padding + trailing newline
-    debug_assert!(header_len <= u16::MAX as usize);
-
-    let mut out = Vec::with_capacity(unpadded + pad + data.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&[1u8, 0u8]); // version 1.0
-    out.extend_from_slice(&(header_len as u16).to_le_bytes());
-    out.extend_from_slice(header.as_bytes());
-    out.extend(std::iter::repeat_n(b' ', pad));
-    out.push(b'\n');
+    let mut out = npy_preamble_v1(&header, height as usize);
     out.extend_from_slice(data);
     out
 }
@@ -1597,6 +1601,19 @@ mod tests {
         let (h, w, out) = decode_mask_npy(&bytes).expect("decode");
         assert_eq!((h, w), (2, 3));
         assert_eq!(out, data);
+    }
+
+    /// numpy pads the dict for a 21-digit first axis, then to a multiple of 64
+    /// (a full extra block when already aligned); values from `numpy.save`.
+    #[test]
+    fn mask_npy_preamble_matches_numpy_layout() {
+        for (h, w) in [(1u32, 1u32), (7, 5), (1000, 3), (123456, 99999)] {
+            let bytes = encode_mask_npy(h, w, &[]);
+            let hlen = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+            assert_eq!(bytes.len(), 10 + hlen);
+            assert_eq!(bytes.len(), 128, "shape ({h}, {w})");
+            assert_eq!(bytes[bytes.len() - 1], b'\n');
+        }
     }
 
     #[test]

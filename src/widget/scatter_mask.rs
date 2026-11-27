@@ -358,7 +358,7 @@ impl ScatterMaskWidget {
                     "{{'descr': '|u1', 'fortran_order': False, 'shape': ({},), }}",
                     self.mask.len()
                 );
-                let mut out = crate::widget::actions::io::npy_preamble_v1(&header, self.mask.len());
+                let mut out = crate::render::save::npy_preamble_v1(&header, self.mask.len());
                 out.extend_from_slice(&self.mask);
                 out
             }
