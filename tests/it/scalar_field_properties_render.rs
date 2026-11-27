@@ -275,7 +275,52 @@ fn colormap_picker_follows_the_cut_plane_colormap() {
         .get_all_by_role(egui::accesskit::Role::ComboBox)
         .filter_map(|n| n.accesskit_node().value())
         .collect();
-    assert!(shown.iter().any(|s| s == "Viridis"), "{shown:?}");
+    assert!(shown.iter().any(|s| s == "viridis"), "{shown:?}");
+}
+
+/// silx `PlaneColormapItem.listValues`: the combo offers those twelve names
+/// only, including "reversed gray".
+#[test]
+fn colormap_combo_offers_only_silx_cut_plane_names() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    harness
+        .get_all_by_role(egui::accesskit::Role::ComboBox)
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("jet").is_none());
+    assert!(harness.query_by_label("Jet").is_none());
+    for name in [
+        "gray",
+        "temperature",
+        "red",
+        "green",
+        "blue",
+        "viridis",
+        "magma",
+        "inferno",
+        "plasma",
+        "twilight",
+        "twilight_shifted",
+    ] {
+        harness.get_by_label(name);
+    }
+    harness.get_by_label("reversed gray").click();
+    harness.run();
+    let b = app.borrow();
+    let cm = b.view.cut_plane().colormap();
+    assert_eq!(cm.name().as_deref(), Some("reversed gray"));
+    assert_eq!((cm.vmin, cm.vmax), (5.0, 10.0), "the range is kept");
 }
 
 /// silx `NormalizationNode.__editorChanged` calls `setColormap(..., vmin=getVMin(),

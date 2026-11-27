@@ -25,7 +25,7 @@ use crate::core::scene3d::mat4::Vec3;
 use crate::render::gpu_scene3d::ImageInterpolation;
 use egui::Color32;
 
-use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
+use crate::core::colormap::{AutoscaleMode, Colormap, Normalization};
 use crate::widget::colorbar::ColorBarWidget;
 use crate::widget::scalar_field_view::ScalarFieldView;
 
@@ -34,6 +34,22 @@ use crate::widget::scalar_field_view::ScalarFieldView;
 const DEFAULT_NEW_ISO_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
 
 /// silx `IsoSurfaceLevelSlider.nTicks`.
+/// silx `PlaneColormapItem.listValues`.
+const CUT_PLANE_COLORMAPS: [&str; 12] = [
+    "gray",
+    "reversed gray",
+    "temperature",
+    "red",
+    "green",
+    "blue",
+    "viridis",
+    "magma",
+    "inferno",
+    "plasma",
+    "twilight",
+    "twilight_shifted",
+];
+
 const LEVEL_TICKS: i32 = 1000;
 
 /// silx `NORMALIZATIONS` order, as listed by the Normalization combo.
@@ -259,30 +275,31 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
-        // Colormap name (silx Colormap.setName: rebuild the LUT, keep the range).
-        // The picker reads the colormap itself (silx `Colormap.getName`), so
-        // it also follows changes made outside the panel.
-        let current = {
-            let cm = view.cut_plane().colormap();
-            ColormapName::ALL
-                .into_iter()
-                .find(|n| Colormap::new(*n, 0.0, 1.0).lut == cm.lut)
-        };
-        let mut picked = None;
+        // silx `PlaneColormapItem`: the combo lists `CUT_PLANE_COLORMAPS` and
+        // `Colormap.setName` rebuilds the LUT, keeping the range. The picker
+        // reads the colormap itself (`Colormap.getName`), so it follows
+        // changes made outside the panel.
+        let current = view.cut_plane().colormap().name();
+        let mut picked: Option<&str> = None;
         egui::ComboBox::from_id_salt("scalar_field_cmap")
-            .selected_text(match current {
-                Some(n) => n.label().to_owned(),
-                None => view.cut_plane().colormap().name().unwrap_or_default(),
-            })
+            .selected_text(current.clone().unwrap_or_default())
             .show_ui(ui, |ui| {
-                for n in ColormapName::ALL {
-                    if ui.selectable_label(current == Some(n), n.label()).clicked() {
+                for n in CUT_PLANE_COLORMAPS {
+                    if ui
+                        .selectable_label(current.as_deref() == Some(n), n)
+                        .clicked()
+                    {
                         picked = Some(n);
                     }
                 }
             });
-        if let Some(name) = picked.filter(|n| Some(*n) != current) {
-            view.cut_plane_mut().colormap_mut().set_name(name);
+        if let Some(named) = picked
+            .filter(|n| current.as_deref() != Some(*n))
+            .and_then(|n| Colormap::from_name(n, 0.0, 1.0))
+        {
+            let cm = view.cut_plane_mut().colormap_mut();
+            cm.lut = named.lut;
+            cm.cursor_color = named.cursor_color;
             changed = true;
         }
 
@@ -633,6 +650,7 @@ impl ScalarFieldProperties {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::colormap::ColormapName;
 
     #[test]
     fn cut_plane_defaults_to_the_gray_colormap() {
