@@ -11629,7 +11629,29 @@ impl Plot1D {
         };
         let mut roi = ManagedRoi::new(Roi::VRange { x: (from, to) });
         roi.name = name;
-        self.inner.add_managed_roi(roi)
+        let index = self.inner.add_managed_roi(roi);
+        // silx `ROITable.addRoi` makes the new ROI the active one.
+        self.curves_roi.select(Some(index));
+        index
+    }
+
+    /// Draw the curve ROIs as silx `_RoiMarkerHandler` does: markers only for
+    /// the selected ROI (every ROI with "show all ROI"), black and not
+    /// draggable for `ICR`, blue and draggable for the others.
+    fn style_curves_roi_markers(&mut self) {
+        let selected = self.curves_roi.selected();
+        let show_all = self.curves_roi.show_all_markers();
+        for index in self.curves_roi_indices() {
+            let managed = &mut self.inner.rois_mut()[index];
+            let icr = managed.name == "ICR";
+            managed.visible = show_all || selected == Some(index);
+            managed.editable = !icr;
+            managed.color = Some(if icr {
+                egui::Color32::BLACK
+            } else {
+                egui::Color32::BLUE
+            });
+        }
     }
 
     /// Set the `ICR` ROI to the X range of the active curve (silx
@@ -11743,7 +11765,8 @@ impl Plot1D {
             self.inner.remove_roi(index);
         }
         for roi in loaded {
-            self.inner.add_managed_roi(roi);
+            let index = self.inner.add_managed_roi(roi);
+            self.curves_roi.select(Some(index));
         }
         Ok(())
     }
@@ -11757,7 +11780,11 @@ impl Plot1D {
             A::Add => {
                 self.add_curves_roi();
             }
-            A::Delete(index) => self.inner.remove_roi(index),
+            A::Delete(index) => {
+                self.inner.remove_roi(index);
+                // silx `deleteActiveRoi` ends with `setActiveRoi(None)`.
+                self.curves_roi.select(None);
+            }
             A::Reset => self.reset_curves_rois(),
             A::Load => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -12002,6 +12029,7 @@ impl Plot1D {
         if self.curves_roi_open {
             self.follow_icr_to_active_curve();
             self.inner.feed_curves_roi_stats(&mut self.curves_roi);
+            self.style_curves_roi_markers();
             let id = egui::Id::new(self.inner.plot().id).with("curves_roi_window");
             let curves_roi = &mut self.curves_roi;
             let mut action = None;

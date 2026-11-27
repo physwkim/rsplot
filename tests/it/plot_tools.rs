@@ -323,13 +323,24 @@ fn plot1d_roi_window_buttons_add_delete_reset_save_load() {
     h.get_by_label("Add ROI").click();
     h.run();
     assert_eq!(roi_names(&p), ["ICR", "newroi 1"]);
-    // Delete removes the selected row; with none selected it does nothing.
+    // Delete removes the selected row; a new ROI is the selected one (silx
+    // `ROITable.addRoi`), and with none selected it does nothing.
+    h.get_by_label("ICR").click();
+    h.run();
     h.get_by_label("Delete ROI").click();
     h.run();
-    assert_eq!(roi_names(&p).len(), 2);
+    assert_eq!(roi_names(&p), ["newroi 1"]);
+    h.get_by_label("Delete ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["newroi 1"]);
+    h.get_by_label("Add ROI").click();
+    h.run();
     h.get_by_label("newroi 1").click();
     h.run();
     h.get_by_label("Delete ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["newroi 2"]);
+    p.borrow_mut().reset_curves_rois();
     h.run();
     assert_eq!(roi_names(&p), ["ICR"]);
 
@@ -618,4 +629,40 @@ fn plot1d_icr_roi_follows_the_active_curve() {
     p.borrow_mut().set_active_item(Some(b));
     h.run();
     assert_eq!(span(&p), (0.0, 100.0));
+}
+
+/// silx `_RoiMarkerHandler`: only the selected ROI shows its markers (all of
+/// them with "show all ROI"); the ICR markers are black and not draggable,
+/// the others blue.
+#[test]
+fn plot1d_roi_markers_follow_the_selection_and_the_icr_rules() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+        p.add_curves_roi();
+        p.add_curves_roi();
+        p.set_curves_roi_open(true);
+    }
+    h.run();
+    let visible = |p: &Rc<RefCell<rsplot::Plot1D>>| -> Vec<bool> {
+        p.borrow().rois().iter().map(|r| r.visible).collect()
+    };
+    // A new ROI becomes the selected one.
+    assert_eq!(visible(&p), [false, true]);
+    {
+        let p = p.borrow();
+        assert!(!p.rois()[0].editable);
+        assert!(p.rois()[1].editable);
+        assert_eq!(p.rois()[0].color, Some(egui::Color32::BLACK));
+        assert_eq!(p.rois()[1].color, Some(egui::Color32::BLUE));
+    }
+    h.get_by_label("ICR").click();
+    h.run();
+    assert_eq!(visible(&p), [true, false]);
+    h.get_by_label("show all ROI").click();
+    h.run();
+    assert_eq!(visible(&p), [true, true]);
 }
