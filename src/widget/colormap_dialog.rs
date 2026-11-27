@@ -181,6 +181,15 @@ const NORMALIZATIONS: [(Normalization, &str); 5] = [
     (Normalization::Sqrt, "Square root"),
 ];
 
+/// silx `_AutoscaleModeComboBox.DATA` tooltips.
+fn autoscale_mode_tooltip(mode: AutoscaleMode) -> &'static str {
+    match mode {
+        AutoscaleMode::MinMax => "Use the data min/max",
+        AutoscaleMode::Stddev3 => "Use the data mean ± 3 × standard deviation",
+        AutoscaleMode::Percentile => "Use n'st to (100-n)'th percentile of data",
+    }
+}
+
 fn normalization_label(norm: Normalization) -> &'static str {
     NORMALIZATIONS
         .iter()
@@ -837,7 +846,11 @@ impl ColormapDialog {
                     ui.horizontal(|ui| {
                         crate::widget::form::label(ui, LABEL_W, "Scale:");
                         let both = self.vmin_auto && self.vmax_auto;
-                        if ui.selectable_label(both, "Autoscale").clicked() {
+                        if ui
+                            .selectable_label(both, "Autoscale")
+                            .on_hover_text("Enable/disable the autoscale for both min and max")
+                            .clicked()
+                        {
                             self.set_all_auto(!both);
                             changed = true;
                         }
@@ -853,7 +866,9 @@ impl ColormapDialog {
                                         mode.label(),
                                     );
                                 }
-                            });
+                            })
+                            .response
+                            .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
                         if self.colormap.autoscale_mode != prev_mode {
                             changed = true;
                         }
@@ -2010,6 +2025,26 @@ mod tests {
         assert!(y("Histogram") < y("Min"), "histogram above the bounds");
         assert_eq!(y("Min"), y("Max"));
         assert!(y("Max") < y("Scale:"));
+    }
+
+    /// silx `_AutoScaleButton` and `_AutoscaleModeComboBox` tooltips.
+    #[test]
+    fn autoscale_controls_carry_the_silx_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        h.get_by_label("Autoscale").hover();
+        h.run();
+        assert!(
+            h.query_by_label("Enable/disable the autoscale for both min and max")
+                .is_some()
+        );
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .last()
+            .unwrap()
+            .hover();
+        h.run();
+        assert!(h.query_by_label("Use the data min/max").is_some());
     }
 
     /// silx `ColormapDialog` labels the first row "Colormap:".
