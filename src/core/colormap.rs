@@ -971,8 +971,17 @@ impl Colormap {
     }
 
     /// Set the value-to-LUT normalization (silx `Colormap.normalization`).
+    ///
+    /// Like the silx constructor, a negative pinned bound under log
+    /// normalization unpins both bounds (`Colormap.__init__`, colors.py:365).
     pub fn with_normalization(mut self, normalization: Normalization) -> Self {
         self.normalization = normalization;
+        if normalization == Normalization::Log
+            && ((!self.vmin_auto && self.vmin < 0.0) || (!self.vmax_auto && self.vmax < 0.0))
+        {
+            self.vmin_auto = true;
+            self.vmax_auto = true;
+        }
         self
     }
 
@@ -2325,10 +2334,21 @@ mod tests {
     /// normalization cannot take (`vmin <= 0` under log, `< 0` under sqrt) as
     /// autoscale. Values dumped from silx 3 over data `[2, 5, 10]`.
     #[test]
+    fn set_normalization_keeps_a_negative_pin_that_only_that_bound_loses() {
+        // Only the constructor drops both bounds; `setNormalization` leaves the
+        // pins, and `getColormapRange` then unpins just the invalid one.
+        let mut cm = Colormap::new(ColormapName::Gray, -1.0, 8.0);
+        cm.set_normalization(Normalization::Log).unwrap();
+        let r = cm.resolved(&[2.0, 5.0, 10.0]);
+        assert_eq!((r.vmin, r.vmax), (2.0, 8.0));
+    }
+
+    #[test]
     fn resolved_treats_invalid_pinned_bounds_as_autoscale() {
         let data = [2.0, 5.0, 10.0];
         let cases = [
-            (-1.0, 8.0, Normalization::Log, (2.0, 8.0)),
+            // The silx constructor unpins BOTH bounds when one is negative under log.
+            (-1.0, 8.0, Normalization::Log, (2.0, 10.0)),
             (-1.0, -1.0, Normalization::Log, (2.0, 10.0)),
             (0.0, 6.0, Normalization::Log, (2.0, 6.0)),
             (-4.0, 8.0, Normalization::Sqrt, (2.0, 8.0)),
