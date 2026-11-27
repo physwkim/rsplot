@@ -168,7 +168,7 @@ impl Shape {
             kind,
             x,
             y,
-            color: Color32::WHITE,
+            color: Color32::BLACK,
             fill: false,
             line_style: LineStyle::Solid,
             line_width: 1.0,
@@ -284,7 +284,7 @@ impl Line {
         Self {
             slope,
             intercept,
-            color: Color32::WHITE,
+            color: Color32::BLACK,
             line_style: LineStyle::Solid,
             line_width: 1.0,
             gap_color: None,
@@ -543,7 +543,7 @@ mod tests {
     fn constructors_set_kind_and_defaults() {
         let p = Shape::polygon(vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 0.0]);
         assert_eq!(p.kind, ShapeKind::Polygon);
-        assert_eq!(p.color, Color32::WHITE);
+        assert_eq!(p.color, Color32::BLACK);
         assert!(!p.fill);
         assert_eq!(p.line_style, LineStyle::Solid);
         assert_eq!(p.line_width, 1.0);
@@ -636,7 +636,7 @@ mod tests {
         let l = Line::new(2.0, 1.0);
         assert_eq!(l.slope, 2.0);
         assert_eq!(l.intercept, 1.0);
-        assert_eq!(l.color, Color32::WHITE);
+        assert_eq!(l.color, Color32::BLACK);
         assert_eq!(l.line_style, LineStyle::Solid);
         assert!(l.is_overlay);
         assert!(!Line::new(0.0, 0.0).with_overlay(false).is_overlay);
