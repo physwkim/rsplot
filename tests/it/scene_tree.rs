@@ -224,3 +224,48 @@ fn the_drawn_item_box_of_a_rotated_item_is_the_rotated_box() {
         "{h:?}"
     );
 }
+
+fn max_of(data: &[f32]) -> f32 {
+    data.iter().copied().fold(f32::MIN, f32::max)
+}
+
+#[test]
+fn an_isosurface_follows_an_auto_level_function_set_after_it_joined() {
+    use rsplot::egui::Color32;
+    use rsplot::{Isosurface, ScalarField3D};
+    let mut t = SceneTree::new();
+    let data: Vec<f32> = (0..27).map(|i| i as f32).collect();
+    let field = t.add_to_root(ScalarField3D::new().with_data(&data, 3, 3, 3));
+    let iso = t.add(field, Isosurface::new(5.0, Color32::RED)).unwrap();
+    assert!(!t.item::<Isosurface>(iso).unwrap().is_auto_level());
+
+    // silx `setAutoLevelFunction` recomputes the level from the volume at once.
+    assert!(t.set_isosurface_auto_level(iso, max_of));
+    let item = t.item::<Isosurface>(iso).unwrap();
+    assert!(item.is_auto_level());
+    assert_eq!(item.level(), 26.0);
+
+    // A node that is not an iso-surface is refused.
+    assert!(!t.set_isosurface_auto_level(field, max_of));
+}
+
+#[test]
+fn a_complex_isosurface_follows_an_auto_level_function_set_after_it_joined() {
+    use rsplot::egui::Color32;
+    use rsplot::{Colormap, ColormapName, ComplexField3D, ComplexIsosurface, ComplexMode};
+    let mut t = SceneTree::new();
+    let re: Vec<f32> = (0..27).map(|i| i as f32).collect();
+    let im = vec![0.0; 27];
+    let field = t.add_to_root(ComplexField3D::new().with_data(&re, &im, 3, 3, 3));
+    let cm = Colormap::new(ColormapName::Gray, 0.0, 1.0);
+    let iso = t
+        .add(
+            field,
+            ComplexIsosurface::new(5.0, ComplexMode::Absolute, cm, Color32::BLUE),
+        )
+        .unwrap();
+    assert!(t.set_isosurface_auto_level(iso, max_of));
+    let item = t.item::<ComplexIsosurface>(iso).unwrap();
+    assert!(item.is_auto_level());
+    assert_eq!(item.level(), 26.0);
+}

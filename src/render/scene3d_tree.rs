@@ -710,6 +710,25 @@ impl SceneTree {
         changed
     }
 
+    /// Make the iso-surface `iso` (plain or complex) follow `auto` and recompute
+    /// its level from its field's data at once (silx
+    /// `Isosurface.setAutoLevelFunction`). `false` when `iso` is not an
+    /// iso-surface of this tree.
+    pub fn set_isosurface_auto_level(&mut self, iso: ItemId, auto: fn(&[f32]) -> f32) -> bool {
+        if let Some(i) = self.item_mut::<Isosurface>(iso) {
+            i.set_auto_level(auto);
+        } else if let Some(i) = self.item_mut::<ComplexIsosurface>(iso) {
+            i.set_auto_level(auto);
+        } else {
+            return false;
+        }
+        if let Some(parent) = self.parent(iso) {
+            self.mark_dirty(parent);
+            self.sync_children();
+        }
+        true
+    }
+
     /// Set the marker of every scatter under `group` (silx
     /// `GroupPropertiesWidget` marker). Returns how many items changed.
     pub fn set_group_marker(&mut self, group: ItemId, marker: PointMarker) -> usize {

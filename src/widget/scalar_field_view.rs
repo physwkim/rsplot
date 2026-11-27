@@ -691,16 +691,7 @@ impl ScalarFieldView {
         let Some(&id) = self.isosurface_ids().get(index) else {
             return false;
         };
-        let Some((iso, field)) = self
-            .scene
-            .tree_mut()
-            .child_with_parent_mut::<Isosurface, ScalarField3D>(id)
-        else {
-            return false;
-        };
-        iso.set_auto_level(auto);
-        iso.resolve(field.data());
-        true
+        self.scene.tree_mut().set_isosurface_auto_level(id, auto)
     }
 
     /// Mutable access to one iso-surface (level, colour…).

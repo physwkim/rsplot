@@ -2531,7 +2531,7 @@ impl Isosurface {
     /// Set the auto-level function (silx `setAutoLevelFunction`). Crate-private:
     /// silx recomputes the level at once, which needs the parent's data, so
     /// outside callers go through [`Self::new_auto`] or
-    /// `ScalarFieldView::set_isosurface_auto_level`.
+    /// [`SceneTree::set_isosurface_auto_level`](crate::SceneTree::set_isosurface_auto_level).
     pub(crate) fn set_auto_level(&mut self, auto: fn(&[f32]) -> f32) {
         self.auto = Some(auto);
     }
@@ -3612,6 +3612,11 @@ impl ComplexIsosurface {
     /// The auto-level function, if any (silx `getAutoLevelFunction`).
     pub fn auto_level_function(&self) -> Option<fn(&[f32]) -> f32> {
         self.iso.auto_level_function()
+    }
+
+    /// Crate-private for the reason of [`Isosurface::set_auto_level`].
+    pub(crate) fn set_auto_level(&mut self, auto: fn(&[f32]) -> f32) {
+        self.iso.set_auto_level(auto);
     }
 
     /// The colour mode used to colour the surface.
