@@ -11,13 +11,16 @@
 use egui::collapsing_header::CollapsingState;
 use egui::{Color32, ComboBox, DragValue, Ui};
 
-use crate::core::colormap::{Colormap, ColormapName};
+use crate::core::colormap::{
+    AutoscaleMode, Colormap, ColormapName, Normalization, preferred_colormaps,
+};
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
 use crate::render::gpu_scene3d::{ImageInterpolation, PointMarker};
 use crate::render::scene3d_items::{
-    ClipPlane, ComplexCutPlane, ComplexIsosurface, CutPlane, ImageData3D, ImageRgba3D, Isosurface,
-    ScalarField3D, Scatter2D, Scatter2DVisualization,
+    ClipPlane, ColormapMesh3D, ComplexCutPlane, ComplexIsosurface, CutPlane, HeightMapData,
+    ImageData3D, ImageRgba3D, Isosurface, ScalarField3D, Scatter2D, Scatter2DVisualization,
+    Scatter3D,
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
@@ -230,6 +233,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                 transform_rows(ui, tree, id);
             }
             clip_plane_rows(ui, tree, id);
+            colormap_rows(ui, tree, id);
             if let IsosurfaceEdit::Delete = isosurface_rows(ui, tree, id) {
                 removed = true;
                 return;
@@ -645,6 +649,174 @@ fn complex_isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         tree.item_mut::<ComplexIsosurface>(id)
             .expect("iso-surface")
             .set_level(level);
+    }
+}
+
+/// A copy of the colormap of a `ColormapMixIn` item (silx `item.getColormap()`).
+fn colormap_of(tree: &SceneTree, id: ItemId) -> Option<Colormap> {
+    macro_rules! each {
+        ($($t:ty),*) => {
+            $(if let Some(i) = tree.item::<$t>(id) { return Some(i.colormap().clone()); })*
+        };
+    }
+    each!(
+        Scatter3D,
+        Scatter2D,
+        ColormapMesh3D,
+        ImageData3D,
+        HeightMapData,
+        CutPlane
+    );
+    tree.item::<ComplexCutPlane>(id)
+        .map(|c| c.cut_plane().colormap().clone())
+}
+
+/// Replace the colormap of a `ColormapMixIn` item (silx `item.setColormap`).
+fn set_colormap_of(tree: &mut SceneTree, id: ItemId, cm: Colormap) {
+    macro_rules! each {
+        ($($t:ty),*) => {
+            $(if let Some(i) = tree.item_mut::<$t>(id) { i.set_colormap(cm); return; })*
+        };
+    }
+    each!(
+        Scatter3D,
+        Scatter2D,
+        ColormapMesh3D,
+        ImageData3D,
+        HeightMapData,
+        CutPlane
+    );
+    if let Some(c) = tree.item_mut::<ComplexCutPlane>(id) {
+        c.cut_plane_mut().set_colormap(cm);
+    }
+}
+
+/// Python `str.title()`.
+fn py_title(s: &str) -> String {
+    let mut out = String::new();
+    let mut start = true;
+    for c in s.chars() {
+        if c.is_alphabetic() {
+            out.extend(if start {
+                c.to_uppercase().collect::<Vec<_>>()
+            } else {
+                c.to_lowercase().collect()
+            });
+            start = false;
+        } else {
+            out.push(c);
+            start = true;
+        }
+    }
+    out
+}
+
+const NORMALIZATIONS: [(Normalization, &str); 5] = [
+    (Normalization::Linear, "linear"),
+    (Normalization::Log, "log"),
+    (Normalization::Sqrt, "sqrt"),
+    (Normalization::Gamma, "gamma"),
+    (Normalization::Arcsinh, "arcsinh"),
+];
+
+/// silx `ColormapRow`: Name, Normalization, Gamma, Autoscale Mode and the
+/// Min./Max. bounds (checked: set by hand, unchecked: autoscale).
+fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(before) = colormap_of(tree, id) else {
+        return;
+    };
+    let mut cm = before.clone();
+    ui.collapsing("Colormap", |ui| {
+        let current = cm.name();
+        let preferred = preferred_colormaps();
+        let mut picked: Option<String> = None;
+        ComboBox::from_label("Name")
+            .selected_text(current.as_deref().map(py_title).unwrap_or_default())
+            .show_ui(ui, |ui| {
+                for n in &preferred {
+                    if ui
+                        .selectable_label(current.as_deref() == Some(n), py_title(n))
+                        .clicked()
+                    {
+                        picked = Some(n.clone());
+                    }
+                }
+            });
+        if let Some(named) = picked
+            .filter(|n| current.as_deref() != Some(n))
+            .and_then(|n| Colormap::from_name(&n, cm.vmin, cm.vmax))
+        {
+            cm.lut = named.lut;
+            cm.cursor_color = named.cursor_color;
+        }
+
+        let norm = cm.normalization;
+        let mut chosen = norm;
+        ComboBox::from_label("Normalization")
+            .selected_text(
+                NORMALIZATIONS
+                    .iter()
+                    .find(|(n, _)| *n == norm)
+                    .map_or(String::new(), |(_, l)| py_title(l)),
+            )
+            .show_ui(ui, |ui| {
+                for (n, l) in NORMALIZATIONS {
+                    ui.selectable_value(&mut chosen, n, py_title(l));
+                }
+            });
+        if chosen != norm {
+            let _ = cm.set_normalization(chosen);
+        }
+
+        ui.add_enabled_ui(cm.normalization == Normalization::Gamma, |ui| {
+            let mut gamma = cm.gamma;
+            ui.horizontal(|ui| {
+                ui.label("Gamma");
+                ui.add(DragValue::new(&mut gamma).speed(0.01));
+            });
+            if gamma != cm.gamma {
+                let _ = cm.set_gamma(gamma);
+            }
+        });
+
+        let mode = cm.autoscale_mode();
+        let mut chosen = mode;
+        ComboBox::from_label("Autoscale Mode")
+            .selected_text(py_title(mode.name()))
+            .show_ui(ui, |ui| {
+                for m in AutoscaleMode::ALL {
+                    ui.selectable_value(&mut chosen, m, py_title(m.name()));
+                }
+            });
+        if chosen != mode {
+            cm.set_autoscale_mode(chosen);
+        }
+
+        let (mut lo, mut hi) = (cm.vmin, cm.vmax);
+        let (mut lo_set, mut hi_set) = (!cm.vmin_auto, !cm.vmax_auto);
+        for (name, value, set) in [
+            ("Min.", &mut lo, &mut lo_set),
+            ("Max.", &mut hi, &mut hi_set),
+        ] {
+            ui.horizontal(|ui| {
+                ui.checkbox(set, name).on_hover_text(format!(
+                    "Colormap {} bound:\nCheck to set bound manually, uncheck for autoscale",
+                    name.to_lowercase()
+                ));
+                ui.add_enabled(*set, DragValue::new(value).speed(0.01));
+            });
+        }
+        let bounds = (lo_set.then_some(lo), hi_set.then_some(hi));
+        let swapped = match bounds {
+            (Some(a), Some(b)) if a > b => (Some(b), Some(a)),
+            other => other,
+        };
+        if (lo, hi, lo_set, hi_set) != (cm.vmin, cm.vmax, !cm.vmin_auto, !cm.vmax_auto) {
+            let _ = cm.try_set_vrange(swapped.0, swapped.1);
+        }
+    });
+    if cm != before {
+        set_colormap_of(tree, id, cm);
     }
 }
 

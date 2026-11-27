@@ -431,3 +431,82 @@ fn transform_rows_nest_angle_axis_and_center_under_rotation() {
     h.get_by_label("Center");
     h.get_by_label("Scale");
 }
+
+/// silx `ColormapRow`: Name, Normalization, Gamma, Autoscale Mode and the
+/// Min./Max. bounds (checked = set by hand) under a colormapped item.
+#[test]
+fn a_colormapped_item_shows_silx_colormap_rows() {
+    use rsplot::{AutoscaleMode, Normalization};
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(scatter());
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Colormap").click();
+    h.run();
+    for row in [
+        "Name",
+        "Normalization",
+        "Gamma",
+        "Autoscale Mode",
+        "Min.",
+        "Max.",
+    ] {
+        h.get_by_label(row);
+    }
+    let norm = |tree: &Rc<RefCell<SceneTree>>| {
+        tree.borrow()
+            .item::<Scatter3D>(id)
+            .unwrap()
+            .colormap()
+            .normalization
+    };
+    assert_eq!(norm(&tree), Normalization::Linear);
+    h.get_by_role_and_label(Role::ComboBox, "Normalization")
+        .click();
+    h.run();
+    h.get_by_label("Sqrt").click();
+    h.run();
+    assert_eq!(norm(&tree), Normalization::Sqrt);
+
+    h.get_by_role_and_label(Role::ComboBox, "Autoscale Mode")
+        .click();
+    h.run();
+    h.get_by_label("Percentile").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<Scatter3D>(id)
+            .unwrap()
+            .colormap()
+            .autoscale_mode(),
+        AutoscaleMode::Percentile
+    );
+
+    h.get_by_role_and_label(Role::ComboBox, "Name").click();
+    h.run();
+    h.get_by_label("Reversed Gray").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<Scatter3D>(id)
+            .unwrap()
+            .colormap()
+            .name()
+            .as_deref(),
+        Some("reversed gray")
+    );
+
+    // Unchecking "Min." returns that bound to autoscale.
+    let pinned = |tree: &Rc<RefCell<SceneTree>>| {
+        !tree
+            .borrow()
+            .item::<Scatter3D>(id)
+            .unwrap()
+            .colormap()
+            .vmin_auto
+    };
+    let before = pinned(&tree);
+    h.get_by_role_and_label(Role::CheckBox, "Min.").click();
+    h.run();
+    assert_ne!(pinned(&tree), before);
+}
