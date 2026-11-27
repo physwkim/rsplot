@@ -564,6 +564,8 @@ pub struct ComplexImageView {
     /// resets the zoom exactly then).
     reset_zoom: bool,
     range_dialog: Option<AmplitudeRangeDialog>,
+    /// The last pointer position in data coordinates (silx `PositionInfo`).
+    cursor: Option<[f64; 2]>,
 }
 
 impl ComplexImageView {
@@ -585,6 +587,7 @@ impl ComplexImageView {
             dirty: false,
             reset_zoom: false,
             range_dialog: None,
+            cursor: None,
         }
     }
 
@@ -734,7 +737,60 @@ impl ComplexImageView {
                 self.plot.reset_zoom();
             }
         }
-        self.plot.show(ui)
+        let response = self.plot.show(ui);
+        use crate::widget::interaction::PlotPointerEvent;
+        if let Some(
+            PlotPointerEvent::Moved { data, .. }
+            | PlotPointerEvent::Clicked { data, .. }
+            | PlotPointerEvent::DoubleClicked { data, .. },
+        ) = response.pointer_event
+        {
+            self.cursor = Some([data.0, data.1]);
+        }
+        response
+    }
+
+    /// The readout of silx `Plot2D`'s position bar at `cursor`: `X`, `Y`,
+    /// `Data` (the displayed mode's value under it, `-` off the image; the
+    /// colour modes show the amplitude) and `Dims` (`<width>x<height>`).
+    fn position_info(
+        &self,
+        cursor: Option<[f64; 2]>,
+    ) -> crate::widget::position_info::PositionInfo {
+        use crate::widget::position_info::{PositionInfo, format_value};
+        let (width, height) = (i64::from(self.state.width), i64::from(self.state.height));
+        let data = cursor.map_or_else(String::new, |[x, y]| {
+            let column = ((x - self.origin.0) / self.scale.0).floor();
+            let row = ((y - self.origin.1) / self.scale.1).floor();
+            if (0.0..width as f64).contains(&column) && (0.0..height as f64).contains(&row) {
+                let (re, im) = self.state.data[row as usize * width as usize + column as usize];
+                let mode = match self.state.mode {
+                    ComplexMode::AmplitudePhase | ComplexMode::Log10AmplitudePhase => {
+                        ComplexMode::Absolute
+                    }
+                    mode => mode,
+                };
+                format_value(f64::from(mode.to_scalar(re, im)))
+            } else {
+                "-".to_owned()
+            }
+        });
+        let mut info = PositionInfo::with_xy();
+        info.push("Data", Box::new(move |_, _| data.clone()));
+        info.push("Dims", Box::new(move |_, _| format!("{width}x{height}")));
+        info
+    }
+
+    /// The position bar's strings at the last pointer position (`------`
+    /// before the pointer has moved over the plot).
+    pub fn position_info_values(&self) -> Vec<String> {
+        self.position_info(self.cursor).values(self.cursor)
+    }
+
+    /// Draw silx `Plot2D`'s position bar below the plot. Call after
+    /// [`Self::show`], which tracks the pointer.
+    pub fn show_position_info(&self, ui: &mut egui::Ui) {
+        self.position_info(self.cursor).ui(ui, self.cursor);
     }
 
     /// A combo box to pick the visualization mode. Returns the current mode.
