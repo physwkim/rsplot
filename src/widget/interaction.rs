@@ -971,56 +971,42 @@ impl SelectionStyle {
     }
 }
 
-/// Diagonal (45°) hatch line endpoints covering `rect`, spaced `spacing` pixels
-/// apart, mirroring the visual of silx's `fill="hatch"`
-/// (`PlotInteraction.py:98-141`). Each returned pair `(a, b)` is a line segment
-/// (in `rect`'s coordinate space) clipped to the rectangle. Pure so the line
-/// layout is unit-testable without a painter. A non-positive `spacing` or
-/// degenerate `rect` yields no lines.
-pub fn hatch_lines(rect: Rect, spacing: f32) -> Vec<(Pos2, Pos2)> {
-    if spacing <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+/// Hatch segments filling `polygon` (even-odd), `step` apart along x + y: the
+/// "/" diagonals silx's hatch shader keeps (`mod(gl_FragCoord.x -
+/// gl_FragCoord.y, step) == 0`, `FilledShape2D._HATCH_STEP`, with y up).
+/// Lines sit on multiples of `step` in the polygon's own coordinate space, so
+/// the pattern does not shift with the polygon. A non-positive `step` or fewer
+/// than three vertices yield no segments.
+pub fn hatch_segments(polygon: &[Pos2], step: f32) -> Vec<(Pos2, Pos2)> {
+    if step <= 0.0 || polygon.len() < 3 {
         return Vec::new();
     }
-    let mut lines = Vec::new();
-    // Lines of slope +1 (going down-right): x - y = c. c ranges so the line
-    // crosses the rect. For a line x = y + c, it intersects the rect when
-    // c ∈ [left - bottom, right - top].
-    let (left, right, top, bottom) = (rect.left(), rect.right(), rect.top(), rect.bottom());
-    // Start c at the first multiple of spacing at or below the min, so the
-    // pattern is stable regardless of rect offset.
-    let c_min = left - bottom;
-    let c_max = right - top;
-    let mut c = (c_min / spacing).floor() * spacing;
-    while c <= c_max {
-        // Clip the infinite line x = y + c to the rect, collecting entry/exit.
-        let mut pts: Vec<Pos2> = Vec::new();
-        // Intersection with the four edges; keep those within the rect.
-        // Top edge y = top: x = top + c.
-        let xt = top + c;
-        if xt >= left && xt <= right {
-            pts.push(egui::pos2(xt, top));
+    let sums = polygon.iter().map(|p| p.x + p.y);
+    let lo = sums.clone().fold(f32::INFINITY, f32::min);
+    let hi = sums.fold(f32::NEG_INFINITY, f32::max);
+    let mut segments = Vec::new();
+    let mut k = (lo / step).ceil();
+    while k * step <= hi {
+        let c = k * step;
+        let mut xs: Vec<f32> = Vec::new();
+        for (i, a) in polygon.iter().enumerate() {
+            let b = polygon[(i + 1) % polygon.len()];
+            let (sa, sb) = (a.x + a.y - c, b.x + b.y - c);
+            // Half-open crossing rule: a vertex on the line counts once.
+            if (sa < 0.0) != (sb < 0.0) {
+                xs.push(a.x + (b.x - a.x) * sa / (sa - sb));
+            }
         }
-        // Bottom edge y = bottom: x = bottom + c.
-        let xb = bottom + c;
-        if xb >= left && xb <= right {
-            pts.push(egui::pos2(xb, bottom));
+        xs.sort_by(f32::total_cmp);
+        for pair in xs.as_chunks::<2>().0 {
+            segments.push((
+                Pos2::new(pair[0], c - pair[0]),
+                Pos2::new(pair[1], c - pair[1]),
+            ));
         }
-        // Left edge x = left: y = left - c.
-        let yl = left - c;
-        if yl >= top && yl <= bottom {
-            pts.push(egui::pos2(left, yl));
-        }
-        // Right edge x = right: y = right - c.
-        let yr = right - c;
-        if yr >= top && yr <= bottom {
-            pts.push(egui::pos2(right, yr));
-        }
-        if pts.len() >= 2 {
-            lines.push((pts[0], pts[1]));
-        }
-        c += spacing;
+        k += 1.0;
     }
-    lines
+    segments
 }
 
 /// Semi-axes `(a, b)` of the ellipse centered at `center` passing through
@@ -3157,30 +3143,63 @@ mod tests {
     }
 
     #[test]
-    fn hatch_lines_cover_rect() {
-        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(40.0, 40.0));
-        let lines = hatch_lines(rect, 10.0);
-        // Diagonal lines spanning a 40x40 box at 10px spacing produce several
-        // segments, each with both endpoints on the rect boundary.
-        assert!(!lines.is_empty());
-        for (a, b) in &lines {
-            assert!(rect.contains(*a) && rect.contains(*b), "{a:?} {b:?}");
-            // Slope +1 within tolerance (segment is a 45-degree line).
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            assert!((dx.abs() - dy.abs()).abs() <= 1e-3, "dx={dx} dy={dy}");
+    fn hatch_segments_are_slash_lines_on_the_step_grid() {
+        // silx `FilledShape2D` hatch: fragments with mod(x - y_up, step) == 0,
+        // i.e. "/" diagonals; in y-down coordinates x + y is a step multiple.
+        let sq = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        let segs = hatch_segments(&sq, 10.0);
+        assert!(!segs.is_empty());
+        for (a, b) in &segs {
+            for p in [a, b] {
+                let c = (p.x + p.y) / 10.0;
+                assert!((c - c.round()).abs() < 1e-4, "{p:?} off the grid");
+                assert!(p.x >= -1e-4 && p.x <= 40.0001 && p.y >= -1e-4 && p.y <= 40.0001);
+            }
+            assert!(
+                (b.x - a.x + b.y - a.y).abs() < 1e-4,
+                "{a:?} {b:?} not a '/'"
+            );
         }
     }
 
     #[test]
-    fn hatch_lines_degenerate_inputs_empty() {
-        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(40.0, 40.0));
-        // Non-positive spacing -> no lines.
-        assert!(hatch_lines(rect, 0.0).is_empty());
-        assert!(hatch_lines(rect, -5.0).is_empty());
-        // Degenerate rect -> no lines.
-        let zero = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.0, 0.0));
-        assert!(hatch_lines(zero, 10.0).is_empty());
+    fn hatch_segments_follow_the_polygon_not_its_bbox() {
+        // An L: the notch (x > 20 and y > 20) must stay unhatched.
+        let l = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 20.0),
+            pos2(20.0, 20.0),
+            pos2(20.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        let segs = hatch_segments(&l, 4.0);
+        assert!(!segs.is_empty());
+        for (a, b) in &segs {
+            let m = pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            assert!(
+                !(m.x > 20.0 + 1e-3 && m.y > 20.0 + 1e-3),
+                "{m:?} in the notch"
+            );
+        }
+    }
+
+    #[test]
+    fn hatch_segments_degenerate_inputs_empty() {
+        let sq = [
+            pos2(0.0, 0.0),
+            pos2(40.0, 0.0),
+            pos2(40.0, 40.0),
+            pos2(0.0, 40.0),
+        ];
+        assert!(hatch_segments(&sq, 0.0).is_empty());
+        assert!(hatch_segments(&sq, -5.0).is_empty());
+        assert!(hatch_segments(&sq[..2], 10.0).is_empty());
     }
 
     #[test]

@@ -1040,6 +1040,9 @@ fn draw_overlay(
 /// marks an area (filled, outline wraps back to the first vertex) vs. an open
 /// polyline. Shared by the box-zoom rubber band and the draw-mode preview so
 /// both render identically.
+/// silx `FilledShape2D._HATCH_STEP`, in framebuffer pixels.
+const HATCH_STEP_PX: f32 = 20.0;
+
 fn draw_selection_polygon(
     painter: &egui::Painter,
     pix: &[Pos2],
@@ -1053,25 +1056,13 @@ fn draw_selection_polygon(
     }
 
     if closed && pix.len() >= 3 {
-        let bb = Rect::from_points(pix);
-        match style.fill {
-            FillMode::Solid => {
-                let fill = crate::core::color::with_alpha(style.color, style.color.a() / 2);
-                painter.add(egui::Shape::convex_polygon(
-                    pix.to_vec(),
-                    fill,
-                    Stroke::NONE,
-                ));
+        // silx maps every `fill != "none"` to its hatch shader: 1 px "/"
+        // diagonals, 20 framebuffer px apart, exactly inside the polygon.
+        if style.fill != FillMode::None {
+            let ppp = painter.ctx().pixels_per_point();
+            for (a, b) in interaction::hatch_segments(pix, HATCH_STEP_PX / ppp) {
+                painter.line_segment([a, b], Stroke::new(1.0 / ppp, style.color));
             }
-            FillMode::Hatch => {
-                // Diagonal hatch over the bounding box (the box-clipped
-                // approximation silx renders for the hatch fill).
-                let clipped = painter.with_clip_rect(bb);
-                for (a, b) in interaction::hatch_lines(bb, 6.0) {
-                    clipped.line_segment([a, b], Stroke::new(1.0_f32, style.color));
-                }
-            }
-            FillMode::None => {}
         }
     }
 
@@ -4395,6 +4386,75 @@ mod tests {
 
         assert_eq!(plot.limits, before, "zero-area drag must be rejected");
         assert_eq!(plot.limits_history_len(), 0, "no history push either");
+    }
+
+    /// Interior hatch segments (not on the outline) painted for `fill`.
+    fn hatch_segments_painted(fill: interaction::FillMode, ppp: f32) -> Vec<[Pos2; 2]> {
+        let ctx = egui::Context::default();
+        let mut raw = screen_input(egui::vec2(300.0, 300.0));
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(ppp);
+        let tri = [
+            Pos2::new(50.0, 50.0),
+            Pos2::new(250.0, 50.0),
+            Pos2::new(50.0, 250.0),
+        ];
+        let color = egui::Color32::from_rgb(10, 20, 30);
+        let out = ctx.run_headless(raw, |ui| {
+            draw_selection_polygon(
+                ui.painter(),
+                &tri,
+                true,
+                interaction::SelectionStyle::new(fill, color),
+            );
+        });
+        fn walk(s: &egui::Shape, out: &mut Vec<[Pos2; 2]>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::LineSegment { points, stroke } if stroke.color.r() == 10 => {
+                    out.push(*points)
+                }
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        for c in &out.shapes {
+            walk(&c.shape, &mut all);
+        }
+        // Outline pieces lie on a triangle edge; hatch pieces cross the interior.
+        all.into_iter()
+            .filter(|[a, b]| {
+                let m = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                m.x > 51.0 && m.y > 51.0 && m.x + m.y < 299.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hatch_fill_is_step_20_px_and_clipped_to_the_polygon() {
+        // silx hatch: "/" diagonals every 20 framebuffer px, only inside the shape.
+        for ppp in [1.0_f32, 2.0] {
+            let segs = hatch_segments_painted(interaction::FillMode::Hatch, ppp);
+            assert!(!segs.is_empty(), "ppp {ppp}");
+            for [a, b] in &segs {
+                for p in [a, b] {
+                    let c = (p.x + p.y) * ppp / 20.0;
+                    assert!((c - c.round()).abs() < 1e-3, "{p:?} ppp {ppp}");
+                    assert!(p.x >= 49.9 && p.y >= 49.9 && p.x + p.y <= 300.1, "{p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn solid_fill_renders_as_hatch_like_silx() {
+        // silx maps every `fill != "none"` to hatch, so "solid" is hatched too.
+        let solid = hatch_segments_painted(interaction::FillMode::Solid, 1.0);
+        let hatch = hatch_segments_painted(interaction::FillMode::Hatch, 1.0);
+        assert!(!solid.is_empty());
+        assert_eq!(solid, hatch);
     }
 
     #[test]
