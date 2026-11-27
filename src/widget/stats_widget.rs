@@ -230,6 +230,7 @@ pub struct StatsWidget {
     /// `roi` of the stats contexts); ignored while `on_visible_data` is set.
     x_range_roi: Option<(f64, f64)>,
     /// Sort column and direction (`true` ascending); `None` keeps item order.
+    /// Starts at the legend column descending, as a Qt6 sorting-enabled table.
     sort: Option<(usize, bool)>,
     /// Pending recompute flag for manual mode.
     needs_update: bool,
@@ -261,7 +262,7 @@ impl StatsWidget {
             update_mode: UpdateMode::Auto,
             on_visible_data: false,
             x_range_roi: None,
-            sort: None,
+            sort: Some((0, false)),
             needs_update: true,
             rows: Vec::new(),
             kinds: Vec::new(),
@@ -1429,6 +1430,7 @@ mod tests {
     #[test]
     fn x_range_roi_reaches_curve_and_scatter_stats() {
         let mut w = StatsWidget::new();
+        w.sort_by_column(None); // these cases read rows in item order
         w.set_x_range_roi(Some((1.0, 2.0)));
         let xs = [0.0, 1.0, 2.0, 3.0, f64::NAN];
         let ys = [9.0, 1.0, 2.0, 9.0, 9.0];
@@ -1482,6 +1484,7 @@ mod tests {
         // drops the row, whatever the update mode (StatsWidget.py:780-856);
         // only the rows already shown go stale.
         let mut w = StatsWidget::new();
+        w.sort_by_column(None); // these cases read rows in item order
         w.set_update_mode(UpdateMode::Manual);
         let a = |ys: &'static [f64]| StatsInput::Curve {
             xs: &[0.0, 1.0],
@@ -1515,7 +1518,7 @@ mod tests {
                 .collect()
         };
         w.recompute(&inputs, None);
-        assert_eq!(legends(&w), ["b", "a", "c"]);
+        assert_eq!(legends(&w), ["c", "b", "a"], "starts legend descending");
         w.sort_by_column(Some((4, true)));
         assert_eq!(legends(&w), ["a", "b", "c"]);
         w.sort_by_column(Some((4, false)));
@@ -1524,6 +1527,27 @@ mod tests {
         w.sort_by_column(Some((0, true)));
         w.recompute(&inputs, None);
         assert_eq!(legends(&w), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_new_table_starts_sorted_by_legend_descending() {
+        // StatsTable.__init__ `setSortingEnabled(True)`: on Qt6 the header
+        // starts at section 0, DescendingOrder, and enabling sorts at once.
+        let mut w = StatsWidget::new();
+        let a = |ys: &'static [f64]| StatsInput::Curve {
+            xs: &[0.0, 1.0],
+            ys,
+        };
+        let inputs = [
+            ("b", a(&[0.0, 1.0])),
+            ("a", a(&[0.0, 1.0])),
+            ("c", a(&[0.0, 1.0])),
+        ];
+        w.recompute(&inputs, None);
+        let legends: Vec<String> = (0..w.rows().len())
+            .map(|i| w.row_texts(i)[0].clone())
+            .collect();
+        assert_eq!(legends, ["c", "b", "a"]);
     }
 
     #[test]
@@ -1609,6 +1633,7 @@ mod table_tests {
     #[test]
     fn legend_and_kind_columns_lead_the_table() {
         let mut w = StatsWidget::new();
+        w.sort_by_column(None); // these cases read rows in item order
         w.recompute(&items(), None);
         let cols = w.columns();
         assert_eq!(&cols[..3], ["Legend", "Kind", "Min"]);
@@ -1637,6 +1662,7 @@ mod table_tests {
         // `_PlotWidgetWrapper.getSelectedItems` returns the active curve,
         // image and scatter together (StatsWidget.py:185-193).
         let mut w = StatsWidget::new();
+        w.sort_by_column(None); // these cases read rows in item order
         w.set_display_only_active_item(true);
         w.set_active_items(&["c", "i"]);
         w.recompute(&items(), None);
@@ -1744,6 +1770,7 @@ mod table_tests {
     #[test]
     fn custom_stat_without_formatter_prints_python_str() {
         let mut w = StatsWidget::new();
+        w.sort_by_column(None); // these cases read rows in item order
         w.add_custom_stat(CustomStat::new("twice max", |input, scope| match input {
             StatsInput::Curve { xs, ys } => Stats::for_curve(xs, ys, scope).max.map(|m| 2.0 * m),
             _ => None,
@@ -1760,6 +1787,7 @@ mod table_tests {
         // Stats.calculate stores None for a kind outside
         // `stat.compatibleKinds` (stats.py:92-96) without calling it.
         let mut w = StatsWidget::new();
+        w.sort_by_column(None); // these cases read rows in item order
         w.add_custom_stat(
             CustomStat::new("one", |_, _| Some(1.0))
                 .with_kinds(&["image", "scatter"])
@@ -1775,6 +1803,7 @@ mod table_tests {
         // `StatFormatter()` is "{0:.3f}" and renders None as "--"
         // (statshandler.py:71-84).
         let mut w = StatsWidget::new();
+        w.sort_by_column(None); // these cases read rows in item order
         w.add_custom_stat(
             CustomStat::new("twice max", |input, scope| match input {
                 StatsInput::Curve { xs, ys } => {

@@ -140,7 +140,7 @@ fn table_cells_are_centered_in_their_column() {
     let mut h = harness(w);
     h.run();
     h.run();
-    let header = h.get_by_label("Legend").rect().center().x;
+    let header = h.get_by_label("Legend v").rect().center().x;
     let cell = h.get_by_label("c").rect().center().x;
     assert!((header - cell).abs() < 2.0, "header {header} cell {cell}");
 }

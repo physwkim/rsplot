@@ -119,6 +119,8 @@ pub enum PlotDataError {
     /// An extent or bounding box needs finite bounds with `min <= max` (silx
     /// `_BaseExtent.setRange` / `BoundingRect.setBounds`).
     InvalidRange { min: f64, max: f64 },
+    /// An RGB(A) image has 3 or 4 channels (silx `ImageRgba.setData`).
+    ImageChannels { channels: usize },
 }
 
 impl fmt::Display for PlotDataError {
@@ -146,6 +148,9 @@ impl fmt::Display for PlotDataError {
             }
             Self::InvalidRange { min, max } => {
                 write!(f, "range [{min}, {max}] is not finite with min <= max")
+            }
+            Self::ImageChannels { channels } => {
+                write!(f, "an RGB(A) image has 3 or 4 channels, got {channels}")
             }
         }
     }
@@ -3257,6 +3262,10 @@ struct ItemRecord {
     y_label: Option<String>,
     stats: Option<ItemStats>,
     visual: LegendVisual,
+    /// The colormap a [`PlotWidget::add_scatter`] scatter is drawn with, as
+    /// resolved over its values (silx `Scatter.getColormap`); the side
+    /// colorbar shows it while the scatter is active and no image is.
+    scatter_colormap: Option<Colormap>,
     /// Retained raw data for live stats/fit consumers; `None` for items whose
     /// data is not retained (RGBA images, triangles, shapes, markers).
     data: Option<RetainedItemData>,
@@ -5203,6 +5212,7 @@ impl PlotWidget {
             y_label: None,
             stats,
             visual,
+            scatter_colormap: None,
             data: None,
             data_revision: 0,
             rgba: None,
@@ -5251,6 +5261,7 @@ impl PlotWidget {
                 y_label: None,
                 stats,
                 visual,
+                scatter_colormap: None,
                 data: None,
                 data_revision: 0,
                 rgba: None,
@@ -5524,8 +5535,8 @@ impl PlotWidget {
             return true;
         }
         *self.active.slot_mut(kind) = item;
-        if kind == ActiveKind::Image {
-            self.backend.set_colorbar_item(item);
+        if kind != ActiveKind::Curve {
+            self.sync_colorbar_source();
         }
         // Re-apply the highlight through the single owner (silx
         // `_setActiveItem`: setHighlighted(False) on the old curve, True on
@@ -5835,7 +5846,26 @@ impl PlotWidget {
             y: y.into(),
             values: values.into(),
         };
-        self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained))
+        let handle = self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained));
+        if let Some(record) = self.item_record_mut(handle) {
+            record.scatter_colormap = Some(rendering);
+        }
+        self.sync_colorbar_source();
+        handle
+    }
+
+    /// Point the side colorbar at what silx `ColorBarWidget` follows: the
+    /// active image; with none, the active scatter's colormap; with neither,
+    /// no colormap (`_activeImageChanged` / `_activeScatterChanged`).
+    fn sync_colorbar_source(&mut self) {
+        let scatter_colormap = match (self.active.image, self.active.scatter) {
+            (None, Some(scatter)) => self
+                .item_record(scatter)
+                .and_then(|record| record.scatter_colormap.clone()),
+            _ => None,
+        };
+        self.backend
+            .set_colorbar_source(self.active.image, scatter_colormap);
     }
 
     /// Add a histogram from bin edges and bin counts.
@@ -9624,7 +9654,8 @@ impl PlotWidget {
         // silx `ColorBarWidget._defaultColormapChanged`: the bar follows the
         // default only while no image and no scatter is active.
         if self.active.image.is_none() && self.active.scatter.is_none() {
-            self.backend.set_colorbar_default(colormap.clone());
+            self.backend
+                .set_colorbar_source(None, Some(colormap.clone()));
         }
         self.default_colormap = colormap;
     }
@@ -15601,6 +15632,10 @@ pub struct ImageView {
     sync_x: crate::widget::sync::SyncAxes,
     sync_y: crate::widget::sync::SyncAxes,
     image_handle: Option<ItemHandle>,
+    /// The image at `image_handle` is an RGB(A) one ([`ImageView::set_image_rgb`]).
+    image_is_rgba: bool,
+    /// The pixels of the RGB(A) image, kept to re-upload it when its alpha changes.
+    rgba_pixels: Vec<[u8; 4]>,
     histo_h_curve: Option<ItemHandle>,
     /// The profile curves shown in the side plots when
     /// [`ProfileWindowBehavior::Embedded`].
@@ -15608,6 +15643,8 @@ pub struct ImageView {
     histo_v_profile: Option<ItemHandle>,
     profile_behavior: ProfileWindowBehavior,
     histo_v_curve: Option<ItemHandle>,
+    /// Side sums over the visible range (silx `ImageView._cache`).
+    profile_sum: Option<ProfileSum>,
     width: u32,
     height: u32,
     pixels: Vec<f32>,
@@ -15730,22 +15767,6 @@ pub struct ImageProfileHistogram {
     pub extent: (f64, f64),
 }
 
-/// Per-column sums of a row-major `w×h` image (silx `histoH`):
-/// `out[col] = Σ_row pixels[row*w + col]`. Empty when `w == 0`.
-fn image_column_sums(pixels: &[f32], w: usize, h: usize) -> Vec<f64> {
-    (0..w)
-        .map(|col| (0..h).map(|row| pixels[row * w + col] as f64).sum())
-        .collect()
-}
-
-/// Per-row sums of a row-major `w×h` image (silx `histoV`):
-/// `out[row] = Σ_col pixels[row*w + col]`. Empty when `h == 0`.
-fn image_row_sums(pixels: &[f32], w: usize, h: usize) -> Vec<f64> {
-    (0..h)
-        .map(|row| (0..w).map(|col| pixels[row * w + col] as f64).sum())
-        .collect()
-}
-
 /// The `(col, row, value)` triple silx `ImageView.valueChanged` emits for a
 /// cursor at data coordinates `(x, y)` over the active image
 /// (`ImageView._imagePlotCB`, ImageView.py:585-601). rsplot's ImageView uses
@@ -15795,6 +15816,10 @@ impl ImageView {
         // a second, built-in colorbar — suppress it so only the dedicated one
         // shows.
         image_plot.set_show_colorbar(false);
+        // silx `ColorBarWidget._connectPlot`: with no image the bar shows the
+        // plot's default colormap.
+        let colormap = image_plot.default_colormap().clone();
+        image_plot.set_default_colormap(colormap.clone());
 
         // Side profile plots mirror silx `_SideHistogram` (ImageView.py:168): a
         // bare plot with no graph title, no axis labels, and no grid so the full
@@ -15845,15 +15870,18 @@ impl ImageView {
             sync_x: crate::widget::sync::SyncAxes::new().with_sync_y(false),
             sync_y: crate::widget::sync::SyncAxes::new().with_sync_x(false),
             image_handle: None,
+            image_is_rgba: false,
+            rgba_pixels: Vec::new(),
             histo_h_curve: None,
             histo_v_curve: None,
+            profile_sum: None,
             histo_h_profile: None,
             histo_v_profile: None,
             profile_behavior: ProfileWindowBehavior::default(),
             width: 0,
             height: 0,
             pixels: Vec::new(),
-            colormap: Colormap::viridis(0.0, 1.0),
+            colormap,
             alpha: crate::widget::alpha_slider::AlphaSlider::default(),
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
@@ -15926,6 +15954,7 @@ impl ImageView {
                 actual: pixels.len(),
             });
         }
+        self.drop_rgba_image();
         self.width = width;
         self.height = height;
         self.pixels = pixels.to_vec();
@@ -15950,8 +15979,87 @@ impl ImageView {
             .set_overlay_color_for_colormap(&self.colormap);
 
         self.upload_image();
-        self.rebuild_histograms();
+        self.profile_sum = None;
+        self.update_histograms();
         Ok(())
+    }
+
+    /// Display an RGB (`channels == 3`, opaque) or RGBA (`channels == 4`)
+    /// image from row-major interleaved bytes (silx `ImageView.setImage` with
+    /// an `(h, w, 3|4)` array). It carries no colormap, so the colorbar goes
+    /// empty; the side sums run over its intensity.
+    pub fn set_image_rgb(
+        &mut self,
+        width: u32,
+        height: u32,
+        channels: usize,
+        data: &[u8],
+    ) -> Result<(), PlotDataError> {
+        if channels != 3 && channels != 4 {
+            return Err(PlotDataError::ImageChannels { channels });
+        }
+        let count = (width as usize).saturating_mul(height as usize);
+        let expected = count.saturating_mul(channels);
+        if data.len() != expected {
+            return Err(PlotDataError::ImageDataLength {
+                expected,
+                actual: data.len(),
+            });
+        }
+        // silx `_convertImageToRgba32`: RGB gets alpha 255.
+        let rgba: Vec<[u8; 4]> = data
+            .chunks_exact(channels)
+            .map(|px| [px[0], px[1], px[2], px.get(3).copied().unwrap_or(255)])
+            .collect();
+        let pixels = rgba.as_slice();
+        self.rgba_pixels.clone_from(&rgba);
+        if !self.image_is_rgba
+            && let Some(handle) = self.image_handle.take()
+        {
+            self.image_plot.remove(handle);
+        }
+        self.width = width;
+        self.height = height;
+        // silx `ImageRgba._getValueData`: the intensity (BT.601 luma scaled by
+        // alpha) is the image's value data, which the side sums run over.
+        self.pixels = pixels
+            .iter()
+            .map(|&[r, g, b, a]| {
+                (f32::from(r) * 0.299 + f32::from(g) * 0.587 + f32::from(b) * 0.114)
+                    * (f32::from(a) / 255.0)
+            })
+            .collect();
+        self.histogram_norm = None;
+        self.value_histogram = None;
+        self.image_is_rgba = true;
+        self.upload_rgba_image();
+        self.image_is_rgba = true;
+        self.profile_sum = None;
+        self.update_histograms();
+        Ok(())
+    }
+
+    /// Add or update the RGB(A) image with the slider's alpha (silx
+    /// `ImageRgba._addBackendRenderer` passes `alpha=self.getAlpha()`).
+    fn upload_rgba_image(&mut self) {
+        let mut spec = ImageSpec::rgba(self.width, self.height, &self.rgba_pixels);
+        spec.alpha = self.alpha.alpha();
+        match self.image_handle {
+            Some(handle) => {
+                self.image_plot.update_image_spec(handle, spec);
+            }
+            None => self.image_handle = Some(self.image_plot.add_image_spec(spec)),
+        }
+    }
+
+    /// Remove an RGB(A) image so a scalar one takes its place.
+    fn drop_rgba_image(&mut self) {
+        if self.image_is_rgba {
+            if let Some(handle) = self.image_handle.take() {
+                self.image_plot.remove(handle);
+            }
+            self.image_is_rgba = false;
+        }
     }
 
     /// Build the active image's [`ImageSpec`] from the retained colormap and
@@ -15959,6 +16067,10 @@ impl ImageView {
     /// through one spec keeps the alpha (silx `ActiveImageAlphaSlider`) in sync
     /// with the displayed image.
     fn upload_image(&mut self) {
+        if self.image_is_rgba {
+            self.upload_rgba_image();
+            return;
+        }
         if self.width == 0 || self.pixels.is_empty() {
             return;
         }
@@ -16269,7 +16381,13 @@ impl ImageView {
     /// `ImageView.getColorBarWidget`, ImageView.py:501). The bar's value limits
     /// track the colormap's `vmin`/`vmax`.
     pub fn colorbar(&self) -> crate::widget::colorbar::ColorBarWidget {
-        image_view_colorbar(&self.colormap)
+        use crate::widget::colorbar::ColorBarWidget;
+        // silx `ColorBarWidget._activeImageChanged`: the bar follows the plot's
+        // active image; an RGB(A) image or none leaves it without a colormap.
+        match self.image_plot.colorbar_colormap() {
+            Some(colormap) => image_view_colorbar(colormap),
+            None => ColorBarWidget::empty(),
+        }
     }
 
     /// Render the image + side histogram panels.
@@ -16283,6 +16401,7 @@ impl ImageView {
         // the profile curve plus the sum-axis tick labels. When the side
         // histograms are hidden (silx `setSideHistogramDisplayed(False)`), the
         // strips reserve no space and the image reclaims the freed width/height.
+        self.update_histograms();
         self.sync_embedded_profile();
         let show_histos = self.show_side_histograms;
         let histo_h_h = side_histogram_extent(show_histos, histo_height.unwrap_or(200.0));
@@ -16372,7 +16491,9 @@ impl ImageView {
             }
             // Colorbar column, synced to the active image's colormap limits.
             if colorbar_w > 0.0 {
-                if self.interactive_colorbar {
+                // silx `_activeImageChanged`: no colormap (RGB(A) image or no
+                // image) leaves the plain empty bar, interactive or not.
+                if self.interactive_colorbar && self.image_plot.colorbar_colormap().is_some() {
                     // pyqtgraph-style histogram colorbar with draggable levels.
                     // Pin the strip to the image's data-area guides (top/bottom of
                     // `transform.area`) so it lines up with the image rather than
@@ -16489,12 +16610,14 @@ impl ImageView {
             &mut self.histo_h_profile,
             h,
             Color32::RED,
+            "profile",
         );
         sync_profile_curve(
             &mut self.histo_v,
             &mut self.histo_v_profile,
             v,
             Color32::RED,
+            "profile",
         );
     }
 
@@ -16565,16 +16688,17 @@ impl ImageView {
     /// exclusive). Returns `None` before an image is set — silx returns `None`
     /// when no histogram has been computed.
     pub fn histogram(&self, axis: ImageHistogramAxis) -> Option<ImageProfileHistogram> {
-        if self.width == 0 || self.height == 0 || self.pixels.is_empty() {
-            return None;
-        }
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let (data, extent) = match axis {
-            ImageHistogramAxis::X => (image_column_sums(&self.pixels, w, h), (0.0, w as f64)),
-            ImageHistogramAxis::Y => (image_row_sums(&self.pixels, w, h), (0.0, h as f64)),
-        };
-        Some(ImageProfileHistogram { data, extent })
+        let sum = self.profile_sum.as_ref()?;
+        Some(match axis {
+            ImageHistogramAxis::X => ImageProfileHistogram {
+                data: sum.histo_h.clone(),
+                extent: (sum.x_range.0 as f64, sum.x_range.1 as f64),
+            },
+            ImageHistogramAxis::Y => ImageProfileHistogram {
+                data: sum.histo_v.clone(),
+                extent: (sum.y_range.0 as f64, sum.y_range.1 as f64),
+            },
+        })
     }
 
     /// The `(col, row, value)` under the live cursor, as silx
@@ -16585,6 +16709,10 @@ impl ImageView {
     /// The cursor is updated each frame by [`Self::show`] from the live pointer.
     pub fn value_changed(&self) -> Option<(f64, f64, f64)> {
         let [x, y] = self.cursor?;
+        // silx emits the RGB(A) tuple there; a single value cannot carry it.
+        if self.image_is_rgba {
+            return None;
+        }
         image_value_at(
             x,
             y,
@@ -16594,45 +16722,127 @@ impl ImageView {
         )
     }
 
-    fn rebuild_histograms(&mut self) {
-        if self.width == 0 || self.pixels.is_empty() {
+    /// silx `ImageView._updateHistograms`: sum the pixels inside the image
+    /// plot's current limits and show them as the side curves. Skipped while the
+    /// visible pixel range is unchanged.
+    fn update_histograms(&mut self) {
+        let (x0, x1) = self.image_plot.x_limits();
+        let (y0, y1) = self
+            .image_plot
+            .y_limits(YAxis::Left)
+            .unwrap_or((0.0, self.height as f64));
+        let sum = profile_sum_on_range(
+            &self.pixels,
+            self.width as usize,
+            self.height as usize,
+            (x0.min(x1), x0.max(x1)),
+            (y0.min(y1), y0.max(y1)),
+            self.profile_sum.as_ref(),
+        );
+        if sum == self.profile_sum {
             return;
         }
-        let w = self.width as usize;
-        let h = self.height as usize;
-
-        // Column sums: histo_h — x = column index, y = sum of that column.
-        // Row sums: histo_v — x = sum of that row, y = row index. Computed via
-        // the shared pure helpers (also serving `ImageView::histogram`); both
-        // sums are taken before any mutable `self.histo_*` borrow below.
-        let col_sums = image_column_sums(&self.pixels, w, h);
-        let row_sums = image_row_sums(&self.pixels, w, h);
-        let col_x: Vec<f64> = (0..w).map(|i| i as f64).collect();
-        let row_y: Vec<f64> = (0..h).map(|i| i as f64).collect();
-
-        if let Some(h) = self.histo_h_curve {
-            self.histo_h
-                .update_curve_data(h, &CurveData::new(col_x, col_sums, Color32::YELLOW));
-        } else {
-            let h =
-                self.histo_h
-                    .add_curve_with_legend(&col_x, &col_sums, Color32::YELLOW, "col sums");
-            self.histo_h_curve = Some(h);
-        }
-
-        if let Some(h) = self.histo_v_curve {
-            self.histo_v
-                .update_curve_data(h, &CurveData::new(row_sums, row_y, Color32::LIGHT_BLUE));
-        } else {
-            let h = self.histo_v.add_curve_with_legend(
-                &row_sums,
-                &row_y,
-                Color32::LIGHT_BLUE,
-                "row sums",
-            );
-            self.histo_v_curve = Some(h);
-        }
+        self.profile_sum = sum;
+        let (h_curve, v_curve) = match &self.profile_sum {
+            Some(sum) => (
+                Some((sum.x_coords.clone(), sum.x_data.clone())),
+                Some((sum.y_data.clone(), sum.y_coords.clone())),
+            ),
+            None => (None, None),
+        };
+        sync_profile_curve(
+            &mut self.histo_h,
+            &mut self.histo_h_curve,
+            h_curve,
+            Color32::YELLOW,
+            "profilesum",
+        );
+        sync_profile_curve(
+            &mut self.histo_v,
+            &mut self.histo_v_curve,
+            v_curve,
+            Color32::LIGHT_BLUE,
+            "profilesum",
+        );
     }
+}
+
+/// The side-histogram sums over the visible pixel range, silx
+/// `ProfileSumResult` (ImageView.py:65-88). `*_range` are the half-open pixel
+/// index subsets; `x_coords`/`x_data` and `y_coords`/`y_data` are the step
+/// curves drawn in the side plots.
+#[derive(Debug, Clone, PartialEq)]
+struct ProfileSum {
+    x_range: (usize, usize),
+    y_range: (usize, usize),
+    histo_h: Vec<f64>,
+    histo_v: Vec<f64>,
+    x_coords: Vec<f64>,
+    x_data: Vec<f64>,
+    y_coords: Vec<f64>,
+    y_data: Vec<f64>,
+}
+
+/// silx `computeProfileSumOnRange` for an image at origin `(0, 0)` and scale
+/// `(1, 1)`: limits truncate to pixel indices, the subset is
+/// `[max(min, 0), min(max, size) + 1)` clipped to the image, and `NaN`s sum as
+/// zero. `None` when the range misses the image. Returns `cache` unchanged
+/// when the subset equals the cached one.
+fn profile_sum_on_range(
+    pixels: &[f32],
+    w: usize,
+    h: usize,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    cache: Option<&ProfileSum>,
+) -> Option<ProfileSum> {
+    if w == 0 || h == 0 || pixels.len() < w * h {
+        return None;
+    }
+    let (x_min, x_max) = (x_range.0 as i64, x_range.1 as i64);
+    let (y_min, y_max) = (y_range.0 as i64, y_range.1 as i64);
+    if x_min >= w as i64 || x_max < 0 || y_min >= h as i64 || y_max < 0 {
+        return None;
+    }
+    let x_sub = (x_min.max(0) as usize, (x_max.min(w as i64) + 1) as usize);
+    let y_sub = (y_min.max(0) as usize, (y_max.min(h as i64) + 1) as usize);
+    // `[min, size + 1)` over-runs by one at the far edge; clip to the data.
+    let x_sub = (x_sub.0, x_sub.1.min(w));
+    let y_sub = (y_sub.0, y_sub.1.min(h));
+    if let Some(cache) = cache
+        && cache.x_range == x_sub
+        && cache.y_range == y_sub
+    {
+        return Some(cache.clone());
+    }
+    let value = |row: usize, col: usize| {
+        let v = pixels[row * w + col] as f64;
+        if v.is_nan() { 0.0 } else { v }
+    };
+    let histo_h: Vec<f64> = (x_sub.0..x_sub.1)
+        .map(|col| (y_sub.0..y_sub.1).map(|row| value(row, col)).sum())
+        .collect();
+    let histo_v: Vec<f64> = (y_sub.0..y_sub.1)
+        .map(|row| (x_sub.0..x_sub.1).map(|col| value(row, col)).sum())
+        .collect();
+    let steps = |origin: usize, n: usize| -> (Vec<f64>, Vec<usize>) {
+        let coords = (0..2 * n)
+            .map(|k| (k.div_ceil(2) + origin) as f64)
+            .collect();
+        (coords, (0..2 * n).map(|k| k / 2).collect())
+    };
+    let (x_coords, x_take) = steps(x_sub.0, histo_h.len());
+    let (y_coords, y_take) = steps(y_sub.0, histo_v.len());
+    Some(ProfileSum {
+        x_range: x_sub,
+        y_range: y_sub,
+        x_data: x_take.iter().map(|&k| histo_h[k]).collect(),
+        y_data: y_take.iter().map(|&k| histo_v[k]).collect(),
+        histo_h,
+        histo_v,
+        x_coords,
+        y_coords,
+    })
 }
 
 /// Show `data` as the side plot's profile curve, creating, updating or
@@ -16642,13 +16852,14 @@ fn sync_profile_curve(
     slot: &mut Option<ItemHandle>,
     data: Option<(Vec<f64>, Vec<f64>)>,
     color: Color32,
+    legend: &str,
 ) {
     match (data, *slot) {
         (Some((x, y)), Some(handle)) => {
             plot.update_curve_data(handle, &CurveData::new(x, y, color));
         }
         (Some((x, y)), None) => {
-            *slot = Some(plot.add_curve_with_legend(&x, &y, color, "profile"));
+            *slot = Some(plot.add_curve_with_legend(&x, &y, color, legend));
         }
         (None, Some(handle)) => {
             plot.remove(handle);
@@ -20812,33 +21023,37 @@ mod tests {
     // ── ImageView side-histogram profile sums (silx getHistogram data) ────────
 
     #[test]
-    fn image_column_and_row_sums_match_silx_profile() {
-        // 3×2 row-major image:
-        //   row 0: 1 2 3
-        //   row 1: 4 5 6
+    fn profile_sum_on_range_sums_the_visible_subset() {
+        // 3×2 row-major image: row 0 = 1 2 3, row 1 = 4 5 6.
         let pixels = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];
-        let (w, h) = (3usize, 2usize);
-        // histoH = per-column sums over rows: [1+4, 2+5, 3+6].
-        assert_eq!(image_column_sums(&pixels, w, h), vec![5.0, 7.0, 9.0]);
-        // histoV = per-row sums over columns: [1+2+3, 4+5+6].
-        assert_eq!(image_row_sums(&pixels, w, h), vec![6.0, 15.0]);
+        let all = profile_sum_on_range(&pixels, 3, 2, (-5.0, 9.0), (-5.0, 9.0), None).unwrap();
+        assert_eq!(all.histo_h, vec![5.0, 7.0, 9.0]);
+        assert_eq!(all.histo_v, vec![6.0, 15.0]);
+        assert_eq!((all.x_range, all.y_range), ((0, 3), (0, 2)));
+        // Step curve: each sum spans [i, i + 1].
+        assert_eq!(all.x_coords, vec![0.0, 1.0, 1.0, 2.0, 2.0, 3.0]);
+        assert_eq!(all.x_data, vec![5.0, 5.0, 7.0, 7.0, 9.0, 9.0]);
+        // Limits truncate toward zero: 1.9 → 1, so columns 1..=1, row 0..=0.
+        let part = profile_sum_on_range(&pixels, 3, 2, (1.2, 1.9), (0.0, 0.5), None).unwrap();
+        assert_eq!(part.histo_h, vec![2.0]);
+        assert_eq!(part.histo_v, vec![2.0]);
     }
 
     #[test]
-    fn image_profile_sums_have_one_entry_per_index() {
-        // The X profile has `width` entries, the Y profile `height` — matching
-        // the extent silx reports as (0, width) / (0, height).
-        let pixels = vec![1.0f32; 12]; // 4×3
-        let (w, h) = (4usize, 3usize);
-        assert_eq!(image_column_sums(&pixels, w, h).len(), w);
-        assert_eq!(image_row_sums(&pixels, w, h).len(), h);
-        // Uniform image: each column sums to h, each row to w.
-        assert!(
-            image_column_sums(&pixels, w, h)
-                .iter()
-                .all(|&s| s == h as f64)
-        );
-        assert!(image_row_sums(&pixels, w, h).iter().all(|&s| s == w as f64));
+    fn profile_sum_on_range_is_none_outside_the_image() {
+        let pixels = [1.0f32; 6];
+        // xMin >= width, xMax < 0 (truncation: -0.5 → 0 stays inside).
+        assert!(profile_sum_on_range(&pixels, 3, 2, (3.0, 4.0), (0.0, 1.0), None).is_none());
+        assert!(profile_sum_on_range(&pixels, 3, 2, (-2.0, -1.0), (0.0, 1.0), None).is_none());
+        assert!(profile_sum_on_range(&pixels, 3, 2, (0.0, 1.0), (2.0, 3.0), None).is_none());
+        assert!(profile_sum_on_range(&pixels, 3, 2, (-0.5, 1.0), (0.0, 1.0), None).is_some());
+    }
+
+    #[test]
+    fn profile_sum_on_range_treats_nan_as_zero() {
+        let pixels = [1.0f32, f32::NAN, 3.0, 4.0];
+        let sum = profile_sum_on_range(&pixels, 2, 2, (0.0, 1.0), (0.0, 1.0), None).unwrap();
+        assert_eq!(sum.histo_h, vec![4.0, 4.0]);
     }
 
     // ── ImageView valueChanged pixel-under-cursor (silx _imagePlotCB) ─────────
