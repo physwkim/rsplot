@@ -5732,6 +5732,31 @@ impl PlotWidget {
         )
     }
 
+    /// [`Self::add_scatter`] keeping the per-point `values` as silx
+    /// `Scatter.setData(x, y, value)` does (`getValueData`).
+    ///
+    /// # Panics
+    /// If `values` does not have one entry per point.
+    pub fn add_scatter_values(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        values: &[f64],
+        color: Color32,
+    ) -> ItemHandle {
+        assert_eq!(values.len(), x.len(), "one value per scatter point");
+        let handle = self.add_scatter(x, y, color);
+        self.set_retained_data(
+            handle,
+            Some(RetainedItemData::Scatter {
+                x: x.into(),
+                y: y.into(),
+                values: values.into(),
+            }),
+        );
+        handle
+    }
+
     /// Add a scatter item and assign a legend label.
     pub fn add_scatter_with_legend(
         &mut self,
@@ -22596,14 +22621,11 @@ mod tests {
             &pixels,
             crate::Colormap::viridis(0.0, 15.0),
         ));
-        let scatter = plot.add_scatter(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0], Color32::RED);
-        plot.set_retained_data(
-            scatter,
-            Some(RetainedItemData::Scatter {
-                x: Arc::from(vec![0.0, 1.0, 2.0]),
-                y: Arc::from(vec![0.0, 1.0, 2.0]),
-                values: Arc::from(vec![10.0, 20.0, 30.0]),
-            }),
+        let scatter = plot.add_scatter_values(
+            &[0.0, 1.0, 2.0],
+            &[0.0, 1.0, 2.0],
+            &[10.0, 20.0, 30.0],
+            Color32::RED,
         );
         plot.set_active_image(Some(image));
         plot.set_active_scatter(Some(scatter));
@@ -22619,5 +22641,14 @@ mod tests {
         plot.set_active_scatter(None);
         w.set_selected_item(&plot);
         assert_eq!(w.item(), None);
+    }
+
+    /// silx `Scatter.getValueData`: the scatter keeps the values it was given.
+    #[test]
+    fn plot_widget_scatter_keeps_its_values() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        let scatter = plot.add_scatter_values(&[0.0, 1.0], &[2.0, 3.0], &[5.0, 6.0], Color32::RED);
+        assert_eq!(plot.item_value_data(scatter), Some(vec![5.0, 6.0]));
     }
 }
