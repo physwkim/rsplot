@@ -118,6 +118,15 @@ const KIND_ORDER: [PlotItemKind; 8] = [
     PlotItemKind::Histogram,
 ];
 
+/// The kind name silx lists for `kind` (`PlotWidget.ITEM_KINDS`): its "item"
+/// kind holds the shapes.
+fn kind_label(kind: PlotItemKind) -> &'static str {
+    match kind {
+        PlotItemKind::Shape => "item",
+        other => other.as_str(),
+    }
+}
+
 /// The distinct kinds present in `items`, in [`KIND_ORDER`] order (the initial
 /// shown-kinds set: silx `KindsSelector.selectAll()` over the plot's kinds).
 fn distinct_kinds(items: &[SelectableItem]) -> Vec<PlotItemKind> {
@@ -429,7 +438,7 @@ impl ItemsSelectionDialog {
         ui.horizontal_wrapped(|ui| {
             for kind in self.available_kinds() {
                 let mut shown = self.is_kind_shown(kind);
-                if ui.checkbox(&mut shown, kind.as_str()).changed() {
+                if ui.checkbox(&mut shown, kind_label(kind)).changed() {
                     self.set_kind_shown(kind, shown);
                 }
             }
@@ -445,7 +454,7 @@ impl ItemsSelectionDialog {
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (kind, indices) in groups {
-                ui.strong(kind.as_str());
+                ui.strong(kind_label(kind));
                 for index in indices {
                     let mut selected = self.items[index].selected;
                     let label = self.items[index].label.clone();
@@ -797,5 +806,17 @@ mod tests {
         assert!(d.is_kind_shown(PlotItemKind::Curve));
         assert!(d.is_kind_shown(PlotItemKind::Image));
         assert!(!d.is_kind_shown(PlotItemKind::Scatter));
+    }
+
+    /// silx names the kind of a shape "item" in the filter and the table.
+    #[test]
+    fn shapes_are_listed_under_the_silx_kind_item() {
+        use egui_kittest::kittest::Queryable;
+        let mut dialog =
+            ItemsSelectionDialog::new(vec![SelectableItem::new("box", PlotItemKind::Shape, false)]);
+        let mut h = egui_kittest::Harness::new_ui(|ui| dialog.ui(ui));
+        h.run();
+        assert!(h.query_all_by_label("item").count() > 0);
+        assert_eq!(h.query_all_by_label("shape").count(), 0);
     }
 }
