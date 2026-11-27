@@ -9150,6 +9150,32 @@ impl PlotWidget {
         self.backend.plot().grid.minor()
     }
 
+    /// What the active image lets the mask panel do (silx
+    /// `MaskToolsWidget.__imageUpdated`).
+    fn mask_panel_state(&self) -> crate::widget::mask_tools::MaskPanelState {
+        use crate::widget::mask_tools::{MaskImageInfo, MaskPanelState};
+        let info = self.active.image.and_then(|handle| {
+            let record = self.item_record(handle)?;
+            let visible = self.is_item_visible(handle);
+            match (&record.data, &record.rgba) {
+                (Some(RetainedItemData::Image { width, height, .. }), _) => Some(MaskImageInfo {
+                    visible,
+                    width: *width,
+                    height: *height,
+                    scalar: true,
+                }),
+                (_, Some(rgba)) => Some(MaskImageInfo {
+                    visible,
+                    width: rgba.width as usize,
+                    height: rgba.height as usize,
+                    scalar: false,
+                }),
+                _ => None,
+            }
+        });
+        MaskPanelState::for_image(info)
+    }
+
     /// The mask controls that read the active image's pixels (silx mask
     /// "not finite" button and threshold group box), shown in `Plot2D`'s mask
     /// window under the tool toolbar.
@@ -9157,6 +9183,7 @@ impl PlotWidget {
         &self,
         ui: &mut egui::Ui,
         mask: &mut crate::widget::mask_tools::MaskToolsWidget,
+        state: crate::widget::mask_tools::MaskPanelState,
     ) {
         let image = self
             .active_image_handle()
@@ -9183,8 +9210,11 @@ impl PlotWidget {
             mask.mask_not_finite(&pixels);
             mask.commit();
         }
-        let cm = self.default_colormap();
-        mask.show_threshold_group(ui, &pixels, matches, (cm.vmin as f32, cm.vmax as f32));
+        // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
+        ui.add_enabled_ui(state.threshold_enabled(), |ui| {
+            let cm = self.default_colormap();
+            mask.show_threshold_group(ui, &pixels, matches, (cm.vmin as f32, cm.vmax as f32));
+        });
     }
 
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]
@@ -12729,8 +12759,12 @@ impl Plot2D {
                 egui::vec2(340.0, 300.0),
                 None,
                 |ui| {
-                    mask.show_toolbar(ui);
-                    self.inner.show_mask_data_controls(ui, &mut mask);
+                    let state = self.inner.mask_panel_state();
+                    mask.set_enabled(state.panel_enabled());
+                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
+                        mask.show_toolbar(ui);
+                        self.inner.show_mask_data_controls(ui, &mut mask, state);
+                    });
                 },
             );
             self.mask_tools = mask;

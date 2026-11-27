@@ -112,6 +112,52 @@ impl ThresholdMode {
     }
 }
 
+/// The active image as the mask panel sees it (silx `__imageUpdated`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaskImageInfo {
+    pub visible: bool,
+    pub width: usize,
+    pub height: usize,
+    /// A 2D scalar image; an RGB(A) image is 3D data.
+    pub scalar: bool,
+}
+
+/// What the active image lets the mask panel do, as silx
+/// `MaskToolsWidget._setMaskedImage` / `__imageUpdated` decide it:
+/// `setEnabled(image.isVisible() and data.size != 0)` for the whole panel and
+/// `thresholdGroup.setEnabled(data.ndim == 2)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskPanelState {
+    /// No active image, or it is hidden or empty.
+    Disabled,
+    /// Enabled, but the threshold group is not (non-2D data).
+    NoThreshold,
+    Full,
+}
+
+impl MaskPanelState {
+    pub fn for_image(image: Option<MaskImageInfo>) -> Self {
+        match image {
+            Some(i) if i.visible && i.width * i.height != 0 => {
+                if i.scalar {
+                    MaskPanelState::Full
+                } else {
+                    MaskPanelState::NoThreshold
+                }
+            }
+            _ => MaskPanelState::Disabled,
+        }
+    }
+
+    pub fn panel_enabled(self) -> bool {
+        self != MaskPanelState::Disabled
+    }
+
+    pub fn threshold_enabled(self) -> bool {
+        self == MaskPanelState::Full
+    }
+}
+
 /// Default maximum number of mask snapshots kept for undo, matching silx
 /// `BaseMask.historyDepth`.
 const DEFAULT_HISTORY_DEPTH: usize = 10;
@@ -3642,6 +3688,32 @@ mod tests {
         h.get_by_label("Above").click();
         h.run();
         assert_eq!(m.borrow().threshold_mode, ThresholdMode::Above);
+    }
+
+    #[test]
+    fn mask_panel_state_follows_the_active_image() {
+        // silx __imageUpdated: enabled iff the image is visible and non-empty;
+        // the threshold group only for 2D data.
+        let img = |visible, w, h, scalar| {
+            Some(MaskImageInfo {
+                visible,
+                width: w,
+                height: h,
+                scalar,
+            })
+        };
+        use MaskPanelState::*;
+        assert_eq!(MaskPanelState::for_image(None), Disabled);
+        assert_eq!(MaskPanelState::for_image(img(false, 2, 2, true)), Disabled);
+        assert_eq!(MaskPanelState::for_image(img(true, 0, 2, true)), Disabled);
+        assert_eq!(MaskPanelState::for_image(img(true, 2, 0, true)), Disabled);
+        assert_eq!(MaskPanelState::for_image(img(true, 2, 2, true)), Full);
+        assert_eq!(
+            MaskPanelState::for_image(img(true, 2, 2, false)),
+            NoThreshold
+        );
+        assert!(NoThreshold.panel_enabled() && !NoThreshold.threshold_enabled());
+        assert!(!Disabled.panel_enabled() && Full.threshold_enabled());
     }
 
     #[test]

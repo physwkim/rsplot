@@ -470,6 +470,40 @@ fn colormap_dialog_gamma_box_is_disabled_unless_the_normalization_is_gamma() {
     assert_eq!(disabled_boxes(&h) + 1, linear, "the gamma box is enabled");
 }
 
+/// silx `MaskToolsWidget.__imageUpdated`: the panel is enabled only for a
+/// visible, non-empty active image, and its threshold group only for 2D data.
+#[test]
+fn plot2d_mask_panel_enable_state_follows_the_active_image() {
+    let (p, mut h) = plot2d_harness();
+    p.borrow_mut().set_mask_tools_open(true);
+    h.run();
+    assert!(!p.borrow().mask().is_enabled(), "no image");
+
+    let img = p
+        .borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    h.run();
+    assert!(p.borrow().mask().is_enabled(), "visible image");
+    assert!(!h.get_by_label("Mask below").accesskit_node().is_disabled());
+
+    p.borrow_mut().set_item_visible(img, false);
+    h.run();
+    assert!(!p.borrow().mask().is_enabled(), "hidden image");
+
+    p.borrow_mut().set_item_visible(img, true);
+    let rgba = p.borrow_mut().add_rgba_image(2, 2, &[[255, 0, 0, 255]; 4]);
+    assert!(p.borrow_mut().set_active_image(Some(rgba)));
+    h.run();
+    h.run();
+    assert!(p.borrow().mask().is_enabled(), "rgba image");
+    assert!(
+        h.get_by_label("Mask below").accesskit_node().is_disabled(),
+        "no threshold for 3D data"
+    );
+}
+
 /// silx `_initThresholdGroupBox`: Below / Between / Above buttons, the Min and
 /// Max fields of the chosen mode, and an apply button named after it.
 #[test]
