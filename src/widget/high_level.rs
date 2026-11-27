@@ -51,7 +51,7 @@ use crate::widget::profile_manager::{
     ProfileManager, ProfileParams, ProfileRoiId, ProfileRoiKind, ProfileWindows, ScatterItem,
     StackItem,
 };
-use crate::widget::tool_buttons::AxisScaleToolButton;
+use crate::widget::tool_buttons::{AxisScaleToolButton, ProfileOptionToolButton};
 
 /// Live profile extraction mode (silx profile toolbar).
 ///
@@ -806,7 +806,7 @@ impl Default for ToolChecks {
             profile_chosen: ProfileMode::Horizontal,
             profile_clearable: false,
             profile_width: 1,
-            profile_method: ProfileMethod::Mean,
+            profile_method: ProfileOptionToolButton::new(),
         }
     }
 }
@@ -825,7 +825,7 @@ struct ToolChecks {
     /// Whether there is a profile to clear.
     profile_clearable: bool,
     profile_width: u32,
-    profile_method: ProfileMethod,
+    profile_method: ProfileOptionToolButton,
 }
 
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
@@ -8125,25 +8125,10 @@ impl PlotWidget {
                     {
                         out.profile_width = Some(width);
                     }
-                    let method = self.tool_checked.profile_method;
-                    let (icon, tip) = match method {
-                        ProfileMethod::Sum => ("math-sigma", "Compute profile sum"),
-                        ProfileMethod::Mean => ("math-mean", "Compute profile mean"),
-                    };
-                    let button = icons::icon_button(ui, icon, false, true, tip);
-                    egui::Popup::menu(&button).show(|ui| {
-                        for (m, icon, text) in [
-                            (ProfileMethod::Sum, "math-sigma", "Compute profile sum"),
-                            (ProfileMethod::Mean, "math-mean", "Compute profile mean"),
-                        ] {
-                            if icons::icon_or_text_button(ui, Some(icon), text, method == m, text)
-                                .clicked()
-                            {
-                                out.profile_method = Some(m);
-                                ui.close();
-                            }
-                        }
-                    });
+                    let mut button = self.tool_checked.profile_method;
+                    if let Some(method) = button.ui(ui) {
+                        out.profile_method = Some(method);
+                    }
                 });
             }
             ToolbarItem::Mask => {
@@ -12115,7 +12100,11 @@ impl Plot2D {
             profile_clearable: self.profile.mode != ProfileMode::None
                 || self.profile.host.has_profile(),
             profile_width: self.profile.host.params.line_width,
-            profile_method: self.profile.host.params.method,
+            profile_method: {
+                let mut button = ProfileOptionToolButton::new();
+                button.set_method(self.profile.host.params.method);
+                button
+            },
         }
     }
 
