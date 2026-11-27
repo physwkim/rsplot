@@ -9158,7 +9158,6 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         mask: &mut crate::widget::mask_tools::MaskToolsWidget,
     ) {
-        use crate::widget::mask_tools::ThresholdMode;
         let image = self
             .active_image_handle()
             .and_then(|h| self.retained_data(h))
@@ -9184,59 +9183,8 @@ impl PlotWidget {
             mask.mask_not_finite(&pixels);
             mask.commit();
         }
-        // silx threshold group box (`_initThresholdGroupBox` / `_maskBtnClicked`):
-        // the min edit shows for below/between, the max edit for between/above.
-        ui.horizontal_wrapped(|ui| {
-            ui.label("threshold:");
-            egui::ComboBox::from_id_salt("mask_threshold_mode")
-                .selected_text(match mask.threshold_mode {
-                    ThresholdMode::Below => "below",
-                    ThresholdMode::Between => "between",
-                    ThresholdMode::Above => "above",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut mask.threshold_mode, ThresholdMode::Below, "below");
-                    ui.selectable_value(
-                        &mut mask.threshold_mode,
-                        ThresholdMode::Between,
-                        "between",
-                    );
-                    ui.selectable_value(&mut mask.threshold_mode, ThresholdMode::Above, "above");
-                });
-            let mode = mask.threshold_mode;
-            if matches!(mode, ThresholdMode::Below | ThresholdMode::Between) {
-                ui.label("min");
-                ui.add(egui::DragValue::new(&mut mask.threshold_min).speed(0.1));
-            }
-            if matches!(mode, ThresholdMode::Between | ThresholdMode::Above) {
-                ui.label("max");
-                ui.add(egui::DragValue::new(&mut mask.threshold_max).speed(0.1));
-            }
-            let apply_label = match mode {
-                ThresholdMode::Below => "Mask below",
-                ThresholdMode::Between => "Mask between",
-                ThresholdMode::Above => "Mask above",
-            };
-            let (min, max) = (mask.threshold_min, mask.threshold_max);
-            if ui
-                .add_enabled(matches, egui::Button::new(apply_label))
-                .on_hover_text("Mask pixels matching the threshold at the current level")
-                .clicked()
-            {
-                mask.update_threshold(&pixels, mode, min, max);
-                mask.commit();
-            }
-            // silx "Set min-max from colormap" (MaskToolsWidget.py:883-892).
-            if ui
-                .button("Min-max from colormap")
-                .on_hover_text("Copy the colormap's value range into the threshold fields")
-                .clicked()
-            {
-                let cm = self.default_colormap();
-                mask.threshold_min = cm.vmin as f32;
-                mask.threshold_max = cm.vmax as f32;
-            }
-        });
+        let cm = self.default_colormap();
+        mask.show_threshold_group(ui, &pixels, matches, (cm.vmin as f32, cm.vmax as f32));
     }
 
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]

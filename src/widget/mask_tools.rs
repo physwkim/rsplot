@@ -80,6 +80,38 @@ pub enum ThresholdMode {
     Above,
 }
 
+impl ThresholdMode {
+    /// Text of the apply button (silx `applyMaskBtn.setText` in
+    /// `_thresholdActionGroupTriggered`).
+    pub fn apply_label(self) -> &'static str {
+        match self {
+            ThresholdMode::Below => "Mask below",
+            ThresholdMode::Between => "Mask between",
+            ThresholdMode::Above => "Mask above",
+        }
+    }
+
+    /// Tooltip of the mode's action, also the apply button's tooltip (silx
+    /// `_initThresholdGroupBox`).
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            ThresholdMode::Below => "Mask image where values are below given threshold",
+            ThresholdMode::Between => "Mask image where values are within given range",
+            ThresholdMode::Above => "Mask image where values are above given threshold",
+        }
+    }
+
+    /// Whether the Min field is shown (`minLineEdit.setVisible`).
+    pub fn shows_min(self) -> bool {
+        self != ThresholdMode::Above
+    }
+
+    /// Whether the Max field is shown (`maxLineEdit.setVisible`).
+    pub fn shows_max(self) -> bool {
+        self != ThresholdMode::Below
+    }
+}
+
 /// Default maximum number of mask snapshots kept for undo, matching silx
 /// `BaseMask.historyDepth`.
 const DEFAULT_HISTORY_DEPTH: usize = 10;
@@ -869,6 +901,59 @@ impl MaskToolsWidget {
         .clicked()
         {
             self.active_tool = tool;
+        }
+    }
+
+    /// The "Threshold" group box (silx `_initThresholdGroupBox`): Below /
+    /// Between / Above buttons, the Min / Max fields the mode uses, the apply
+    /// button, and "Set min-max from colormap". `pixels` are the active
+    /// image's values, `applicable` whether they match the mask size.
+    pub fn show_threshold_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        pixels: &[f32],
+        applicable: bool,
+        colormap_range: (f32, f32),
+    ) {
+        ui.label("Threshold");
+        ui.horizontal(|ui| {
+            for (mode, text) in [
+                (ThresholdMode::Below, "Below"),
+                (ThresholdMode::Between, "Between"),
+                (ThresholdMode::Above, "Above"),
+            ] {
+                ui.selectable_value(&mut self.threshold_mode, mode, text)
+                    .on_hover_text(mode.tooltip());
+            }
+            if ui
+                .button("Set min-max from colormap")
+                .on_hover_text("Set min and max values from current colormap range")
+                .clicked()
+            {
+                self.threshold_min = colormap_range.0;
+                self.threshold_max = colormap_range.1;
+            }
+        });
+        let mode = self.threshold_mode;
+        if mode.shows_min() {
+            ui.horizontal(|ui| {
+                ui.label("Min:");
+                ui.add(egui::DragValue::new(&mut self.threshold_min).speed(0.1));
+            });
+        }
+        if mode.shows_max() {
+            ui.horizontal(|ui| {
+                ui.label("Max:");
+                ui.add(egui::DragValue::new(&mut self.threshold_max).speed(0.1));
+            });
+        }
+        if ui
+            .add_enabled(applicable, egui::Button::new(mode.apply_label()))
+            .on_hover_text(mode.tooltip())
+            .clicked()
+        {
+            self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
+            self.commit();
         }
     }
 
@@ -3500,6 +3585,63 @@ mod tests {
         let mut between = MaskToolsWidget::new(4, 1);
         between.update_threshold(&data, ThresholdMode::Between, 1.0, 2.0);
         assert_eq!(between.mask, vec![0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn threshold_modes_follow_silx_group_box_texts_and_fields() {
+        // silx _thresholdActionGroupTriggered: the apply button text, and the
+        // Min / Max edits shown per mode.
+        for (mode, label, min, max) in [
+            (ThresholdMode::Below, "Mask below", true, false),
+            (ThresholdMode::Between, "Mask between", true, true),
+            (ThresholdMode::Above, "Mask above", false, true),
+        ] {
+            assert_eq!(mode.apply_label(), label);
+            assert_eq!((mode.shows_min(), mode.shows_max()), (min, max), "{label}");
+        }
+    }
+
+    #[test]
+    fn threshold_group_shows_mode_buttons_and_only_the_mode_fields() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        for (mode, apply, min, max) in [
+            (ThresholdMode::Below, "Mask below", true, false),
+            (ThresholdMode::Between, "Mask between", true, true),
+            (ThresholdMode::Above, "Mask above", false, true),
+        ] {
+            m.borrow_mut().threshold_mode = mode;
+            let m2 = m.clone();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(400.0, 300.0))
+                .build_ui(move |ui| {
+                    m2.borrow_mut()
+                        .show_threshold_group(ui, &[0.0; 4], true, (0.0, 1.0));
+                });
+            h.run();
+            for b in ["Below", "Between", "Above", apply] {
+                assert!(h.query_by_label(b).is_some(), "{apply}: {b}");
+            }
+            assert_eq!(h.query_by_label("Min:").is_some(), min, "{apply}: Min");
+            assert_eq!(h.query_by_label("Max:").is_some(), max, "{apply}: Max");
+        }
+    }
+
+    #[test]
+    fn threshold_buttons_select_the_mode() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(2, 2)));
+        let m2 = m.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .build_ui(move |ui| {
+                m2.borrow_mut()
+                    .show_threshold_group(ui, &[0.0; 4], true, (0.0, 1.0));
+            });
+        h.run();
+        h.get_by_label("Above").click();
+        h.run();
+        assert_eq!(m.borrow().threshold_mode, ThresholdMode::Above);
     }
 
     #[test]

@@ -469,3 +469,32 @@ fn colormap_dialog_gamma_box_is_disabled_unless_the_normalization_is_gamma() {
     assert!(h.query_by_label("Gamma:").is_some());
     assert_eq!(disabled_boxes(&h) + 1, linear, "the gamma box is enabled");
 }
+
+/// silx `_initThresholdGroupBox`: Below / Between / Above buttons, the Min and
+/// Max fields of the chosen mode, and an apply button named after it.
+#[test]
+fn plot2d_mask_threshold_group_has_mode_buttons() {
+    let (p, mut h) = plot2d_harness();
+    h.set_size(egui::vec2(1400.0, 800.0));
+    p.borrow_mut().set_mask_tools_open(true);
+    p.borrow_mut()
+        .try_add_default_image(4, 3, &[0.0; 12])
+        .unwrap();
+    h.run();
+    h.run();
+    for b in ["Below", "Between", "Above", "Mask below", "Min:"] {
+        assert!(h.query_by_label(b).is_some(), "{b}");
+    }
+    assert!(h.query_by_label("Max:").is_none());
+    h.get_by_label("Between").click();
+    h.run();
+    h.run();
+
+    assert!(h.query_by_label("Mask between").is_some());
+    assert!(h.query_by_label("Max:").is_some());
+    h.get_by_label("Above").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Mask above").is_some());
+    assert!(h.query_by_label("Min:").is_none());
+}
