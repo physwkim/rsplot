@@ -226,3 +226,14 @@ fn scatter_view_colorbar_has_a_white_background() {
     let at = (8 * W + 370) * 4;
     assert_eq!(&raw[at..at + 3], &[255, 255, 255]);
 }
+
+#[test]
+fn image_view_colorbar_before_any_image_shows_the_plot_default_colormap() {
+    // silx `ColorBarWidget._connectPlot`: no active image or scatter syncs the
+    // bar with the plot's default colormap (gray), not a private viridis.
+    let rs = new_render_state();
+    let view = ImageView::new(&rs, 0);
+    let cm = view.colorbar().colormap.expect("default colormap bar");
+    assert_eq!(cm.name(), view.image_plot().default_colormap().name());
+    assert_eq!(cm.name(), Some("gray".to_owned()));
+}

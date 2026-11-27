@@ -15808,6 +15808,10 @@ impl ImageView {
         // a second, built-in colorbar — suppress it so only the dedicated one
         // shows.
         image_plot.set_show_colorbar(false);
+        // silx `ColorBarWidget._connectPlot`: with no image the bar shows the
+        // plot's default colormap.
+        let colormap = image_plot.default_colormap().clone();
+        image_plot.set_default_colormap(colormap.clone());
 
         // Side profile plots mirror silx `_SideHistogram` (ImageView.py:168): a
         // bare plot with no graph title, no axis labels, and no grid so the full
@@ -15866,7 +15870,7 @@ impl ImageView {
             width: 0,
             height: 0,
             pixels: Vec::new(),
-            colormap: Colormap::viridis(0.0, 1.0),
+            colormap,
             alpha: crate::widget::alpha_slider::AlphaSlider::default(),
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
@@ -16287,8 +16291,7 @@ impl ImageView {
         // active image; an RGB(A) image or none leaves it without a colormap.
         match self.image_plot.colorbar_colormap() {
             Some(colormap) => image_view_colorbar(colormap),
-            None if self.image_plot.colorbar_is_empty() => ColorBarWidget::empty(),
-            None => image_view_colorbar(&self.colormap),
+            None => ColorBarWidget::empty(),
         }
     }
 
