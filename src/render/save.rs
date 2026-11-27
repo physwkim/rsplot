@@ -1103,18 +1103,12 @@ pub enum SaveFormat {
 impl SaveFormat {
     /// Map a file extension (case-insensitive, no leading dot) to a format.
     ///
-    /// Recognizes silx's raster extensions `png`, `ppm`, `svg`, `tif`/`tiff`,
-    /// `jpg`/`jpeg` plus `eps`/`pdf` (raster-embedding). Returns `None` for
-    /// still-unsupported extensions (`ps`).
+    /// Reads the one extension table, `BUILTIN_FILTERS` in
+    /// `widget::actions::io`; `None` for extensions it does not list as a
+    /// figure.
     pub fn from_extension(ext: &str) -> Option<Self> {
-        match ext.to_ascii_lowercase().as_str() {
-            "png" => Some(SaveFormat::Png),
-            "ppm" => Some(SaveFormat::Ppm),
-            "svg" => Some(SaveFormat::Svg),
-            "tif" | "tiff" => Some(SaveFormat::Tiff),
-            "jpg" | "jpeg" => Some(SaveFormat::Jpeg),
-            "eps" => Some(SaveFormat::Eps),
-            "pdf" => Some(SaveFormat::Pdf),
+        match crate::widget::actions::io::FileFilters::builtin_for_extension(ext) {
+            Some(crate::widget::actions::io::BuiltinFilter::Figure(format)) => Some(format),
             _ => None,
         }
     }
