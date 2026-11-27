@@ -1038,4 +1038,59 @@ mod tests {
         // silx: border = max |z| of the transformed bounds = 4, so (-4, 4).
         approx(ortho.intrinsic.matrix().rows[2][2], -2.0 / 8.0);
     }
+
+    fn step_camera(persp: bool) -> Camera {
+        let pos = Vec3::new(0.5, 0.25, 6.0);
+        let (dir, up) = (Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0));
+        let mut c = Camera::new(30.0, 0.1, 20.0, (200.0, 100.0), pos, dir, up);
+        if !persp {
+            c.intrinsic = Projection::Orthographic(Orthographic::new(
+                [-2.0, 2.0, -1.0, 1.0],
+                -10.0,
+                10.0,
+                (200.0, 100.0),
+                true,
+            ));
+        }
+        c
+    }
+
+    /// `CameraWheel._zoomToPosition` and `CameraSelectPan.drag`, evaluated
+    /// with silx's own `Camera` at the same NDC points (float32 numpy).
+    #[test]
+    fn zoom_and_pan_steps_match_silx_numbers() {
+        let mut c = step_camera(true);
+        c.zoom_at((0.3, -0.4), 0.5, true);
+        approx_vec(
+            c.extrinsic.position(),
+            Vec3::new(0.512_671_5, 0.241_552_3, 5.921_182),
+        );
+        let mut c = step_camera(true);
+        c.zoom_at((0.3, -0.4), 0.5, false);
+        approx_vec(
+            c.extrinsic.position(),
+            Vec3::new(0.487_328_5, 0.258_447_6, 6.078_818),
+        );
+
+        for (zoom_in, exp) in [
+            (true, [-1.48, 1.72, -0.88, 0.72]),
+            (false, [-2.52, 2.28, -1.12, 1.28]),
+        ] {
+            let mut c = step_camera(false);
+            c.zoom_at((0.3, -0.4), 0.5, zoom_in);
+            let Projection::Orthographic(o) = c.intrinsic else {
+                panic!()
+            };
+            for (g, e) in [o.left, o.right, o.bottom, o.top].into_iter().zip(exp) {
+                approx(g, e);
+            }
+        }
+
+        let mut c = step_camera(true);
+        c.pan(Vec3::new(0.1, 0.2, 0.6), Vec3::new(-0.3, 0.5, 0.6));
+        approx_vec(
+            c.extrinsic.position(),
+            Vec3::new(0.605_078_1, 0.210_595_7, 6.0),
+        );
+    }
 }

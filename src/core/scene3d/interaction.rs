@@ -294,4 +294,38 @@ mod tests {
             "off-centre pivot must not orbit the origin (radius stayed {centre_radius})"
         );
     }
+
+    /// `CameraSelectRotate.drag` run on silx's `Camera` (float32 numpy): drag
+    /// (100,50) -> (130,80) in a 200x100 viewport around (1, 2, 0.5).
+    #[test]
+    fn orbit_drag_matches_silx_numbers() {
+        let mut cam = Camera::new(
+            30.0,
+            0.1,
+            20.0,
+            (200.0, 100.0),
+            Vec3::new(0.5, 0.25, 6.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let drag = OrbitDrag::begin(&cam, (100.0, 50.0), Vec3::new(1.0, 2.0, 0.5));
+        drag.update(&mut cam, (130.0, 80.0), (200.0, 100.0));
+        let close = |g: Vec3, e: [f32; 3]| {
+            for (a, b) in g.to_array().into_iter().zip(e) {
+                assert!((a - b).abs() < 2e-5, "{g:?} vs silx {e:?}");
+            }
+        };
+        close(
+            cam.extrinsic.position(),
+            [-3.757_214_5, 4.507_214, 2.655_293],
+        );
+        close(
+            cam.extrinsic.direction(),
+            [0.687_185_9, -0.687_185_9, -0.235_692_86],
+        );
+        close(
+            cam.extrinsic.up(),
+            [0.382_153_66, 0.617_846_5, -0.687_185_9],
+        );
+    }
 }
