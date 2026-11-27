@@ -62,6 +62,9 @@ pub struct RoiStatsWidget {
     pub(crate) dialog: Option<RoiItemCoupleDialog>,
     /// Selected row (silx `setSelectionBehavior(SelectRows)`).
     selected: Option<usize>,
+    /// Header sort state (silx `setSortingEnabled(True)`): the column and
+    /// whether ascending. `None` until a header is clicked.
+    sort: Option<(usize, bool)>,
 }
 
 impl Default for RoiStatsWidget {
@@ -75,6 +78,7 @@ impl Default for RoiStatsWidget {
             roi_snapshot: Vec::new(),
             dialog: None,
             selected: None,
+            sort: None,
         }
     }
 }
@@ -319,24 +323,73 @@ impl RoiStatsWidget {
             .collect()
     }
 
+    /// Data-row indices in display order: insertion order until a header is
+    /// clicked, then sorted by the clicked column's cell text (silx
+    /// `QTableWidgetItem` comparison; stable).
+    pub fn display_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        if let Some((col, ascending)) = self.sort {
+            let texts: Vec<String> = (0..self.rows.len())
+                .map(|i| self.row_texts(i).swap_remove(col))
+                .collect();
+            order.sort_by(|&a, &b| {
+                let ord = texts[a].cmp(&texts[b]);
+                if ascending { ord } else { ord.reverse() }
+            });
+        }
+        order
+    }
+
+    /// A click on the header of column `col` (Qt `QHeaderView` sort indicator):
+    /// a new column sorts ascending, the sorted column flips its order.
+    pub fn sort_by_column(&mut self, col: usize) {
+        self.sort = match self.sort {
+            Some((c, ascending)) if c == col => Some((c, !ascending)),
+            _ => Some((col, true)),
+        };
+    }
+
+    /// The sorted column and whether it is ascending, once a header was clicked.
+    pub fn sort_indicator(&self) -> Option<(usize, bool)> {
+        self.sort
+    }
+
     /// Render the ROI-stats table with [`Self::columns`] (silx ROIStatsWidget
     /// stat columns incl. `StatCOM`/`StatCoordMin`/`StatCoordMax`); numeric cells use
     /// the shared [`format_stat`] formatting (silx-style significant digits, `-`
     /// for an empty selection), coordinate cells use `format_coord`.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let mut clicked = None;
+        let mut sort_clicked = None;
+        let order = self.display_order();
         egui::Grid::new("roi_stats_grid")
             .striped(true)
             .show(ui, |ui| {
                 for (col, title) in self.columns().into_iter().enumerate() {
-                    let header = ui.strong(title);
+                    let header = ui
+                        .horizontal(|ui| {
+                            let header = ui.add(
+                                egui::Label::new(egui::RichText::new(title).strong())
+                                    .sense(egui::Sense::click()),
+                            );
+                            if let Some((c, ascending)) = self.sort
+                                && c == col
+                            {
+                                ui.label(if ascending { "▲" } else { "▼" });
+                            }
+                            header
+                        })
+                        .inner;
+                    if header.clicked() {
+                        sort_clicked = Some(col);
+                    }
                     if let Some(tip) = self.header_tooltip(col) {
                         header.on_hover_text(tip);
                     }
                 }
                 ui.end_row();
 
-                for i in 0..self.rows.len() {
+                for i in order {
                     for (col, cell) in self.row_texts(i).into_iter().enumerate() {
                         let label = ui.selectable_label(self.selected == Some(i), cell);
                         if label.clicked() {
@@ -349,6 +402,9 @@ impl RoiStatsWidget {
                     ui.end_row();
                 }
             });
+        if let Some(col) = sort_clicked {
+            self.sort_by_column(col);
+        }
         if let Some(i) = clicked {
             self.select_row(i);
         }
@@ -565,6 +621,52 @@ mod tests {
             Some("Coordinates of the first maximum value of the data")
         );
         assert_eq!(w.cell_tooltip(col("Sum")), None);
+    }
+
+    #[test]
+    fn clicking_a_header_sorts_rows_ascending_then_descending() {
+        use egui_kittest::kittest::Queryable;
+        let row = |label: &str| RoiStatsRow {
+            legend: String::new(),
+            kind: String::new(),
+            label: label.to_owned(),
+            stats: RoiStats {
+                count: 1,
+                min: Some(1.0),
+                max: Some(1.0),
+                mean: Some(1.0),
+                sum: 1.0,
+                integral: 1.0,
+                com: ComCoord::NONE,
+                coord_min: ComCoord::NONE,
+                coord_max: ComCoord::NONE,
+            },
+        };
+        let mut w = RoiStatsWidget::new();
+        w.set_rows(vec![row("b"), row("c"), row("a")]);
+        assert_eq!(w.display_order(), [0, 1, 2], "unsorted until a click");
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
+        h.run();
+        h.get_by_label("Roi").click();
+        h.run();
+        assert_eq!(h.state().display_order(), [2, 0, 1]);
+        h.get_by_label("Roi").click();
+        h.run();
+        assert_eq!(h.state().display_order(), [1, 0, 2]);
+        h.get_by_label("N").click();
+        h.run();
+        assert_eq!(
+            h.state().display_order(),
+            [0, 1, 2],
+            "new column: ascending, stable"
+        );
+        h.get_by_label("b").click();
+        h.run();
+        assert_eq!(
+            h.state().selected_row(),
+            Some(0),
+            "selection follows the data row"
+        );
     }
 
     #[test]
