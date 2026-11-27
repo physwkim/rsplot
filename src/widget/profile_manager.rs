@@ -1364,8 +1364,9 @@ impl RoiWindow {
 /// `ProfileManager._profileWindow` per ROI, `initProfileWindow`).
 pub struct ProfileWindows {
     windows: std::collections::BTreeMap<ProfileRoiId, RoiWindow>,
-    /// Position of the last closed curve window, reused by the next one.
-    previous_position: Option<egui::Pos2>,
+    /// Positions of closed windows; a new window takes the last (silx
+    /// `_previousWindowGeometry`, popped when used).
+    previous_positions: Vec<egui::Pos2>,
     next_plot_id: PlotId,
 }
 
@@ -1374,7 +1375,7 @@ impl ProfileWindows {
     pub fn new(first_plot_id: PlotId) -> Self {
         Self {
             windows: Default::default(),
-            previous_position: None,
+            previous_positions: Vec::new(),
             next_plot_id: first_plot_id,
         }
     }
@@ -1388,14 +1389,39 @@ impl ProfileWindows {
         shown_elsewhere: Option<ProfileRoiId>,
     ) {
         let wanted = wanted_windows(manager, shown_elsewhere);
+        // A window outlives a profile that went away (no item, or an
+        // incompatible one): silx `setProfile(None)` empties it. It goes with
+        // its ROI.
+        let kept = |id: &ProfileRoiId| {
+            manager.rois().contains(id)
+                && !shown_elsewhere
+                    .is_some_and(|root| *id == root || manager.children(root).contains(id))
+        };
         let stale: Vec<_> = self
             .windows
             .iter()
-            .filter(|(id, w)| wanted.get(id) != Some(&w.kind()))
+            .filter(|(id, w)| match wanted.get(id) {
+                Some(kind) => *kind != w.kind(),
+                None => !kept(id),
+            })
             .map(|(id, _)| *id)
             .collect();
         for id in stale {
             self.close(id);
+        }
+        for (id, window) in &mut self.windows {
+            if wanted.contains_key(id) {
+                continue;
+            }
+            match window {
+                RoiWindow::Curve(w) => {
+                    // `clear` also closes; the position is remembered, so
+                    // reopening restores it.
+                    w.clear();
+                    w.set_open(true);
+                }
+                RoiWindow::Image(w) => w.clear(),
+            }
         }
         for (id, kind) in wanted {
             if !self.windows.contains_key(&id) {
@@ -1404,14 +1430,14 @@ impl ProfileWindows {
                 let window = match kind {
                     WindowKind::Curve => {
                         let mut w = ProfileWindow::new(render_state, plot_id);
-                        w.set_remembered_position(self.previous_position);
+                        w.set_remembered_position(self.previous_positions.pop());
                         w.set_options_shown(false);
                         w.set_open(true);
                         RoiWindow::Curve(Box::new(w))
                     }
                     WindowKind::Image => {
                         let mut w = StackProfileWindow::new(render_state, plot_id);
-                        w.set_remembered_position(self.previous_position);
+                        w.set_remembered_position(self.previous_positions.pop());
                         w.set_open(true);
                         RoiWindow::Image(Box::new(w))
                     }
@@ -1480,19 +1506,31 @@ impl ProfileWindows {
 
     fn close(&mut self, id: ProfileRoiId) {
         if let Some(pos) = self.windows.remove(&id).and_then(|w| w.position()) {
-            self.previous_position = Some(pos);
+            self.previous_positions.push(pos);
         }
     }
 
     /// Where the next window opens (silx `_previousWindowGeometry`): the last
     /// closed window's position.
     pub fn previous_position(&self) -> Option<egui::Pos2> {
-        self.previous_position
+        self.previous_positions.last().copied()
     }
 
-    /// Set where the next window opens.
+    /// Set where the next window opens; `None` forgets every remembered
+    /// position.
     pub fn set_previous_position(&mut self, pos: Option<egui::Pos2>) {
-        self.previous_position = pos;
+        match pos {
+            Some(p) => self.previous_positions.push(p),
+            None => self.previous_positions.clear(),
+        }
+    }
+
+    /// The profile a stack ROI's 2D window shows, `None` once emptied.
+    pub fn stack_profile(&self, id: ProfileRoiId) -> Option<&StackProfile> {
+        match self.windows.get(&id)? {
+            RoiWindow::Image(w) => w.profile(),
+            RoiWindow::Curve(_) => None,
+        }
     }
 
     /// Where a ROI's window was last seen.

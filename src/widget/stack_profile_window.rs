@@ -161,6 +161,16 @@ impl StackProfileWindow {
         }
     }
 
+    /// Remove the profile image and forget the profile, keeping the window
+    /// open (silx `ProfileWindow.setProfile(None)` -> `clear`).
+    pub fn clear(&mut self) {
+        if let Some(handle) = self.image_handle.take() {
+            self.plot.remove_image(handle);
+        }
+        self.last_dims = None;
+        self.last_profile = None;
+    }
+
     /// Mutable access to the backing plot (e.g. to change its colormap or fetch
     /// pick data in tests).
     pub fn plot_mut(&mut self) -> &mut Plot2D {

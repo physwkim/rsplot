@@ -79,15 +79,55 @@ fn a_new_window_opens_where_the_last_closed_one_was() {
     h.run();
     let lines = app.borrow().manager.children(cross);
     assert_eq!(lines.len(), 2);
-    for l in &lines {
-        assert_eq!(app.borrow().windows.window_position(*l), Some(at));
-    }
-    // Closing the ROI closes its windows and keeps their position.
-    app.borrow_mut().windows.set_previous_position(None);
+    // silx pops the remembered geometry: one window takes it, the next one is
+    // placed afresh.
+    let at_count = lines
+        .iter()
+        .filter(|l| app.borrow().windows.window_position(**l) == Some(at))
+        .count();
+    assert_eq!(at_count, 1);
+    assert_eq!(app.borrow().windows.previous_position(), None);
+    // Closing the ROI closes its windows and remembers their position.
     app.borrow_mut().manager.remove_roi(cross);
     h.run();
     assert!(app.borrow().windows.rois().is_empty());
     assert_eq!(app.borrow().windows.previous_position(), Some(at));
+}
+
+#[test]
+fn a_window_outlives_its_item_and_shows_the_profile_again() {
+    let (app, mut h) = harness();
+    let stack = ProfileItem::Stack(StackItem {
+        data: (0..189).map(|n| (n * 37 % 23) as f32).collect(),
+        shape: [3, 7, 9],
+        perspective: StackPerspective::Axis0,
+        index: 1,
+        origin: (10.0, 20.0),
+        scale: (2.0, 3.0),
+        colormap: Colormap::viridis(0.0, 30.0),
+    });
+    let id = {
+        let mut a = app.borrow_mut();
+        a.manager.set_item(Some(stack.clone()));
+        let id = a.manager.add_roi(
+            ManagedKind::Roi(ProfileRoiKind::StackHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        a.manager.set_profile_type(id, StackProfileDimension::TwoD);
+        id
+    };
+    h.run();
+    assert!(app.borrow().windows.stack_profile(id).is_some());
+    // silx `requestUpdateProfile` empties the window (`setProfile(None)`) and
+    // keeps it, for a removed item as for an incompatible one.
+    app.borrow_mut().manager.set_item(None);
+    h.run();
+    assert_eq!(app.borrow().windows.rois(), vec![id]);
+    assert!(app.borrow().windows.stack_profile(id).is_none());
+    assert!(app.borrow_mut().windows.take_closed().is_empty());
+    app.borrow_mut().manager.set_item(Some(stack));
+    h.run();
+    assert!(app.borrow().windows.stack_profile(id).is_some());
 }
 
 #[test]
