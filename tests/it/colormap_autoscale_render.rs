@@ -387,3 +387,52 @@ fn image_view_alpha_slider_applies_to_an_rgba_image() {
     assert!(solid > 100, "opaque image is solid red, got {solid}");
     assert_eq!(opaque_red_pixels(0.5), 0, "half alpha blends with the page");
 }
+
+/// Show `view` for two frames so `show` runs its per-frame updates.
+fn show_frames(view: ImageView, rs: egui_wgpu::RenderState) -> ImageView {
+    let app = Rc::new(RefCell::new(view));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui, None, None);
+        });
+    harness.step();
+    harness.step();
+    drop(harness);
+    Rc::try_unwrap(app).ok().expect("single owner").into_inner()
+}
+
+#[test]
+fn image_view_side_histograms_cover_the_visible_range() {
+    // silx `computeProfileSumOnRange`: limits become pixel indices with
+    // `int((lim - origin) / scale)`, the subset is `[min, min(max, size) + 1)`.
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    let data: Vec<f32> = (0..16).map(|i| i as f32).collect();
+    view.set_image(4, 4, &data, Colormap::autoscale(ColormapName::Gray))
+        .expect("image");
+    let full = view
+        .histogram(rsplot::ImageHistogramAxis::X)
+        .expect("histogram");
+    assert_eq!(full.extent, (0.0, 4.0));
+
+    view.image_plot_mut().set_graph_x_limits(1.2, 2.7);
+    view.image_plot_mut()
+        .set_graph_y_limits(0.0, 1.5, rsplot::YAxis::Left);
+    let view = show_frames(view, rs);
+    let cols = view
+        .histogram(rsplot::ImageHistogramAxis::X)
+        .expect("histogram");
+    assert_eq!(cols.extent, (1.0, 3.0));
+    // rows 0-1, columns 1-2: (1 + 5, 2 + 6)
+    assert_eq!(cols.data, vec![6.0, 8.0]);
+    let rows = view
+        .histogram(rsplot::ImageHistogramAxis::Y)
+        .expect("histogram");
+    assert_eq!(rows.extent, (0.0, 2.0));
+    // columns 1-2: (1 + 2, 5 + 6)
+    assert_eq!(rows.data, vec![3.0, 11.0]);
+}
