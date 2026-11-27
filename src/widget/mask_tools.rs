@@ -3795,20 +3795,19 @@ mod tests {
     }
 
     #[test]
-    fn npy_load_rejects_non_uint8_dtype() {
-        // A header advertising float64 ('<f8') is rejected: silx masks are u8.
+    fn npy_load_casts_float64_to_uint8_like_silx() {
+        // silx: numpy.asarray(mask, dtype=numpy.uint8) truncates 2.9 to 2.
         let header = b"{'descr': '<f8', 'fortran_order': False, 'shape': (1, 1), }";
         let mut buf = Vec::new();
         buf.extend_from_slice(b"\x93NUMPY");
         buf.extend_from_slice(&[1u8, 0u8]);
         buf.extend_from_slice(&(header.len() as u16).to_le_bytes());
         buf.extend_from_slice(header);
-        // 8 bytes of body (one f64), never reached because dtype check fails.
-        buf.extend_from_slice(&[0u8; 8]);
+        buf.extend_from_slice(&2.9f64.to_le_bytes());
 
         let mut w = MaskToolsWidget::new(1, 1);
-        let err = w.read_npy(buf.as_slice()).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        w.read_npy(buf.as_slice()).unwrap();
+        assert_eq!(w.mask, vec![2]);
     }
 
     #[test]
