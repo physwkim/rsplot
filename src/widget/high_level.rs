@@ -10678,7 +10678,13 @@ impl PlotWidget {
                 merged.include_bounds(&item);
             }
         }
-        raw_data_range_from_bounds(&merged)
+        // A fixed axis keeps its limits whatever lies inside them (silx
+        // `_resetZoom` docstring), including when no item has data there.
+        let mut range = raw_data_range_from_bounds(&merged);
+        range.x = fixed.x.or(range.x);
+        range.y = fixed.y_left.or(range.y);
+        range.y2 = fixed.y_right.or(range.y2);
+        range
     }
 
     /// Whether no axis has accumulated any data bounds.

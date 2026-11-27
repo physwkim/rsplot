@@ -53,14 +53,30 @@ fn fixed_x_fits_y_to_the_histogram_bins_inside_it() {
     p.reset_zoom();
     assert_eq!(p.y_limits(YAxis::Left).unwrap(), (7.0, 9.0));
 }
+
 #[test]
-fn curve_outside_the_fixed_limits_gives_the_default_range() {
+fn fixed_axis_keeps_its_limits_when_no_curve_point_is_inside() {
     let mut p = plot_with_curve();
     p.set_limits(20.0, 40.0, 0.0, 1.0, None);
     p.plot_mut().set_x_autoscale(false);
     p.reset_zoom();
-    assert_eq!(p.x_limits(), (1.0, 100.0));
+    assert_eq!(p.x_limits(), (20.0, 40.0));
     assert_eq!(p.y_limits(YAxis::Left).unwrap(), (1.0, 100.0));
+}
+
+#[test]
+fn fixed_axis_keeps_its_limits_when_only_some_points_are_inside() {
+    let mut p = plot_with_curve();
+    p.set_limits(8.5, 20.0, 0.0, 1.0, None);
+    p.plot_mut().set_x_autoscale(false);
+    p.reset_zoom();
+    assert_eq!(p.x_limits(), (8.5, 20.0));
+    let (y0, y1) = p.y_limits(YAxis::Left).unwrap();
+    // One point inside: silx widens the degenerate span by 10%.
+    assert!(
+        (y0 - 72.9).abs() < 1e-9 && (y1 - 89.1).abs() < 1e-9,
+        "{y0} {y1}"
+    );
 }
 
 #[test]
