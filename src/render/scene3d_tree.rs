@@ -1575,4 +1575,66 @@ mod tests {
         assert_eq!(got.nan_color, [1, 2, 3, 255]);
         assert_eq!(got.autoscale_percentiles, (10.0, 90.0));
     }
+
+    #[test]
+    fn nested_group_bounds_match_silx() {
+        use crate::core::scene3d::transform::RotationCenter as RC;
+        let sc = |x: &[f32], y: &[f32], z: &[f32]| {
+            Scatter3D::new().with_data(x, y, z, &vec![1.0; x.len()])
+        };
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let a = tree.add_group(root).unwrap();
+        let b = tree.add_group(a).unwrap();
+        let s1 = tree
+            .add(a, sc(&[0., 2., 1.], &[0., 1., 3.], &[0., 1., 2.]))
+            .unwrap();
+        let s2 = tree.add(a, sc(&[50.], &[50.], &[50.])).unwrap();
+        let s3 = tree.add(b, sc(&[-1., 4.], &[2., 2.], &[0., 5.])).unwrap();
+        tree.set_visible(s2, false);
+        {
+            let t = tree.transform_mut(s1).unwrap();
+            t.set_translation(1., 2., 3.);
+            t.set_scale(2., 1., 0.5);
+            t.set_rotation(30., Vec3::new(0., 1., 0.));
+            t.set_rotation_center(RC::Center, RC::Absolute(0.), RC::Upper);
+        }
+        {
+            let t = tree.transform_mut(b).unwrap();
+            t.set_matrix(Some([[1., 0.5, 0.], [0., 1., 0.], [0.2, 0., 2.]]));
+            t.set_translation(-3., 0., 1.);
+            t.set_rotation(40., Vec3::new(1., 2., 3.));
+            t.set_rotation_center(RC::Lower, RC::Center, RC::Absolute(1.5));
+        }
+        tree.transform_mut(s3).unwrap().set_scale(1., 3., 1.);
+        {
+            let t = tree.transform_mut(a).unwrap();
+            t.set_rotation(25., Vec3::new(1., 0., 1.));
+            t.set_rotation_center(RC::Center, RC::Center, RC::Center);
+            t.set_translation(0.5, 0.5, 0.);
+        }
+        let near = |got: Option<(Vec3, Vec3)>, lo: [f32; 3], hi: [f32; 3]| {
+            let (l, h) = got.expect("bounds");
+            let (l, h) = (l.to_array(), h.to_array());
+            for k in 0..3 {
+                assert!((l[k] - lo[k]).abs() < 1e-4, "lo {l:?} vs {lo:?}");
+                assert!((h[k] - hi[k]).abs() < 1e-4, "hi {h:?} vs {hi:?}");
+            }
+        };
+        near(
+            tree.bounds(s1),
+            [0.76795, 2.0, 2.13397],
+            [4.73205, 5.0, 5.0],
+        );
+        near(
+            tree.bounds(b),
+            [-1.66932, 5.40634, 0.39123],
+            [6.57535, 8.79406, 10.10649],
+        );
+        near(
+            tree.bounds(a),
+            [-2.21892, 0.13474, -0.58948],
+            [8.12495, 11.65933, 11.0872],
+        );
+    }
 }
