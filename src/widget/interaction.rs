@@ -12,6 +12,7 @@
 use egui::{Pos2, Rect, Vec2};
 
 use crate::core::marker::{Marker, MarkerKind};
+use crate::core::plot::EnabledAxes;
 use crate::core::roi::{HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
 // The float32-safe window and the silx `checkAxisLimits` repair live in the
@@ -164,11 +165,10 @@ pub fn pan_view(
 /// the right axis too. A `None` `cy2` (no right-axis transform this frame)
 /// leaves y2 unchanged.
 ///
-/// `enabled = (x, y)` mirrors silx's `EnabledAxes` gating inside
+/// `enabled` mirrors silx's `EnabledAxes` gating inside
 /// `applyZoomToPlot` (`if enabled.xaxis: ...`): a disabled axis keeps its
-/// current range. The plot model tracks no separate y2 zoom flag (recorded
-/// scope decision on `Plot::zoom_y_enabled`), so silx's `y2axis` flag folds
-/// into the `y` flag here. `centre` is the left-axes data centre `(cx, cy)`.
+/// current range, with `y2` gated by its own flag. `centre` is the left-axes
+/// data centre `(cx, cy)`.
 pub fn zoom_view_about(
     view: ViewLimits,
     factor: f64,
@@ -176,26 +176,25 @@ pub fn zoom_view_about(
     cy2: Option<f64>,
     x_scale: Scale,
     y_scale: Scale,
-    enabled: (bool, bool),
+    enabled: EnabledAxes,
 ) -> ViewLimits {
     let ((x_min, x_max, y_min, y_max), y2) = view;
     let (cx, cy) = centre;
-    let (x_enabled, y_enabled) = enabled;
     // silx `scale` is the reciprocal of our span-shrink `factor` (see
     // [`zoom_about`]).
     let silx_scale = 1.0 / factor;
-    let (nx0, nx1) = if x_enabled {
+    let (nx0, nx1) = if enabled.x {
         scale_1d_range(x_scale, x_min, x_max, cx, silx_scale)
     } else {
         (x_min, x_max)
     };
-    let (ny0, ny1) = if y_enabled {
+    let (ny0, ny1) = if enabled.y {
         scale_1d_range(y_scale, y_min, y_max, cy, silx_scale)
     } else {
         (y_min, y_max)
     };
     let next_y2 = match (y2, cy2) {
-        (Some((lo, hi)), Some(c)) if y_enabled => {
+        (Some((lo, hi)), Some(c)) if enabled.y2 => {
             Some(scale_1d_range(y_scale, lo, hi, c, silx_scale))
         }
         (y2, _) => y2,
@@ -291,8 +290,8 @@ pub fn constrain_zoom_axes(
 /// how many frames it spans (`egui/src/input_state/wheel_state.rs`).
 const WHEEL_NOTCH_POINTS: f64 = 40.0;
 
-/// Which axes a wheel zoom moves, as `(x, y)` — `y` also governs y2, exactly as
-/// silx's `EnabledAxes(…, yaxis=shiftPressed, y2axis=shiftPressed)` does.
+/// Which axes a wheel zoom moves — Shift enables both Y axes, as silx's
+/// `EnabledAxes(…, yaxis=shiftPressed, y2axis=shiftPressed)` does.
 ///
 /// silx `_onWheel` (`PlotInteraction.py:1905-1917`): keep-aspect zooms every
 /// axis and ignores both the flags and the modifiers. Otherwise Shift or Alt
@@ -301,22 +300,21 @@ const WHEEL_NOTCH_POINTS: f64 = 40.0;
 /// labels advertise the chords ("X axis (Alt+Wheel)", "Y left axis
 /// (Shift+Wheel)", `tools/menus.py:55-57`).
 ///
-/// `(false, false)` means the wheel does not zoom at all (silx
+/// A disabled result means the wheel does not zoom at all (silx
 /// `enabledAxes.isDisabled()`).
 #[must_use]
 pub fn wheel_enabled_axes(
     keep_aspect: bool,
     shift: bool,
     alt: bool,
-    zoom_x: bool,
-    zoom_y: bool,
-) -> (bool, bool) {
+    flags: EnabledAxes,
+) -> EnabledAxes {
     if keep_aspect {
-        (true, true)
+        EnabledAxes::default()
     } else if shift || alt {
-        (alt, shift)
+        EnabledAxes::new(alt, shift, shift)
     } else {
-        (zoom_x, zoom_y)
+        flags
     }
 }
 
@@ -2410,7 +2408,7 @@ mod tests {
             Some(50.0),
             Scale::Linear,
             Scale::Linear,
-            (true, true),
+            EnabledAxes::default(),
         );
         assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
         let (lo, hi) = y2.expect("y2 present");
@@ -2422,34 +2420,29 @@ mod tests {
 
     #[test]
     fn zoom_view_about_disabled_axis_keeps_its_range() {
-        // silx `applyZoomToPlot` skips a disabled axis (`if enabled.xaxis:`,
-        // _utils/panzoom.py:150-166); the y2 axis follows the Y flag (silx's
-        // separate y2axis flag folds into it, see `Plot::zoom_y_enabled`).
+        // silx `applyZoomToPlot` skips each disabled axis independently
+        // (`if enabled.xaxis:` / `yaxis` / `y2axis`, _utils/panzoom.py:150-166).
         let view = ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0)));
-        // X disabled: X kept, Y and y2 scaled.
-        let (out, y2) = zoom_view_about(
-            view,
-            0.5,
-            (5.0, 5.0),
-            Some(50.0),
-            Scale::Linear,
-            Scale::Linear,
-            (false, true),
-        );
+        let zoom = |enabled| {
+            zoom_view_about(
+                view,
+                0.5,
+                (5.0, 5.0),
+                Some(50.0),
+                Scale::Linear,
+                Scale::Linear,
+                enabled,
+            )
+        };
+        let (out, y2) = zoom(EnabledAxes::new(false, true, true));
         assert!(close(out, (0.0, 10.0, 2.5, 7.5)), "{out:?}");
         assert_eq!(y2, Some((25.0, 75.0)));
-        // Y disabled: Y and y2 kept, X scaled.
-        let (out, y2) = zoom_view_about(
-            view,
-            0.5,
-            (5.0, 5.0),
-            Some(50.0),
-            Scale::Linear,
-            Scale::Linear,
-            (true, false),
-        );
+        let (out, y2) = zoom(EnabledAxes::new(true, false, true));
         assert!(close(out, (2.5, 7.5, 0.0, 10.0)), "{out:?}");
-        assert_eq!(y2, Some((0.0, 100.0)));
+        assert_eq!(y2, Some((25.0, 75.0)), "left Y off leaves y2 zooming");
+        let (out, y2) = zoom(EnabledAxes::new(true, true, false));
+        assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
+        assert_eq!(y2, Some((0.0, 100.0)), "y2 off keeps y2 only");
     }
 
     #[test]
@@ -2465,7 +2458,7 @@ mod tests {
             Some(cy2),
             Scale::Linear,
             Scale::Linear,
-            (true, true),
+            EnabledAxes::default(),
         );
         let (lo, hi) = y2.expect("y2 present");
         let frac_before = (cy2 - y2_before.0) / (y2_before.1 - y2_before.0);
@@ -2483,7 +2476,7 @@ mod tests {
             None,
             Scale::Linear,
             Scale::Linear,
-            (true, true),
+            EnabledAxes::default(),
         );
         assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
         assert_eq!(y2, Some((0.0, 100.0)));
@@ -2706,46 +2699,29 @@ mod tests {
     /// user gesture.
     #[test]
     fn wheel_enabled_axes_follows_silx_modifier_override() {
+        let none = EnabledAxes::new(false, false, false);
+        let all = EnabledAxes::default();
         // Keep-aspect wins over every flag and every modifier.
-        assert_eq!(
-            wheel_enabled_axes(true, false, false, false, false),
-            (true, true)
-        );
-        assert_eq!(
-            wheel_enabled_axes(true, true, false, false, false),
-            (true, true)
-        );
+        assert_eq!(wheel_enabled_axes(true, false, false, none), all);
+        assert_eq!(wheel_enabled_axes(true, true, false, none), all);
 
         // No modifier: the per-axis zoom flags apply verbatim.
-        assert_eq!(
-            wheel_enabled_axes(false, false, false, true, true),
-            (true, true)
-        );
-        assert_eq!(
-            wheel_enabled_axes(false, false, false, true, false),
-            (true, false)
-        );
-        assert_eq!(
-            wheel_enabled_axes(false, false, false, false, false),
-            (false, false),
-            "both disabled: the wheel does not zoom"
-        );
+        assert_eq!(wheel_enabled_axes(false, false, false, all), all);
+        let flags = EnabledAxes::new(true, false, true);
+        assert_eq!(wheel_enabled_axes(false, false, false, flags), flags);
+        assert!(wheel_enabled_axes(false, false, false, none).is_disabled());
 
-        // Alt zooms X only, Shift zooms Y (and Y2) only — overriding the flags,
-        // so a disabled axis still zooms when its chord is held.
+        // Alt zooms X only, Shift zooms Y and Y2 only, overriding the flags.
         assert_eq!(
-            wheel_enabled_axes(false, false, true, false, true),
-            (true, false)
+            wheel_enabled_axes(false, false, true, EnabledAxes::new(false, true, true)),
+            EnabledAxes::new(true, false, false)
         );
         assert_eq!(
-            wheel_enabled_axes(false, true, false, true, false),
-            (false, true)
+            wheel_enabled_axes(false, true, false, EnabledAxes::new(true, false, false)),
+            EnabledAxes::new(false, true, true)
         );
-        // Both chords together zoom both axes.
-        assert_eq!(
-            wheel_enabled_axes(false, true, true, false, false),
-            (true, true)
-        );
+        // Both chords together zoom every axis.
+        assert_eq!(wheel_enabled_axes(false, true, true, none), all);
     }
 
     #[test]

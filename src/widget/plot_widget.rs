@@ -1624,10 +1624,9 @@ fn apply_interaction(
                 plot.keeps_data_aspect(),
                 shift,
                 alt,
-                plot.zoom_x_enabled(),
-                plot.zoom_y_enabled(),
+                plot.zoom_enabled_axes(),
             );
-            if enabled != (false, false) {
+            if !enabled.is_disabled() {
                 let centre = view.pixel_to_data(p);
                 // The y2 zoom centre is the same pixel mapped through the
                 // right-axis transform (silx `applyZoomToPlot`'s
@@ -1791,15 +1790,15 @@ fn apply_interaction(
                         interaction::constrain_zoom_axes(
                             boxed,
                             current,
-                            plot.zoom_x_enabled(),
-                            plot.zoom_y_enabled(),
+                            plot.zoom_enabled_axes().x,
+                            plot.zoom_enabled_axes().y,
                         )
                     };
                     // silx `Zoom._zoom` also sets the right axis from the same
-                    // pixel span (y2_0/y2_1, PlotInteraction.py:410-433); the y
-                    // flag governs y2 and applies only when keep-aspect is off.
+                    // pixel span (y2_0/y2_1, PlotInteraction.py:410-433); the y2
+                    // flag governs it and applies only when keep-aspect is off.
                     let next_y2 = match plot.transform_y2(area) {
-                        Some(t) if plot.keeps_data_aspect() || plot.zoom_y_enabled() => {
+                        Some(t) if plot.keeps_data_aspect() || plot.zoom_enabled_axes().y2 => {
                             let (_, ya) = t.pixel_to_data(start);
                             let (_, yb) = t.pixel_to_data(end);
                             Some((ya.min(yb), ya.max(yb)))
@@ -2385,7 +2384,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::core::plot::Plot;
+    use crate::core::plot::{EnabledAxes, Plot};
     use crate::test_util::HeadlessRun;
 
     /// Drive a headless egui frame with the given raw input, run `show`, and
@@ -2974,12 +2973,36 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.y2 = Some((0.0, 100.0));
-        plot.set_zoom_enabled_axes(true, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, false));
         drive_wheel_at_centre(&ctx, &mut plot, 7.0);
         let (x0, x1, y0, y1) = plot.limits;
         assert!(x1 - x0 < 10.0, "X zooms: {:?}", plot.limits);
         assert_eq!((y0, y1), (0.0, 10.0), "disabled Y keeps its range");
-        assert_eq!(plot.y2, Some((0.0, 100.0)), "y2 follows the Y flag");
+        assert_eq!(plot.y2, Some((0.0, 100.0)), "y2 flag is off too");
+    }
+
+    #[test]
+    fn wheel_zoom_y2_flag_is_independent_of_the_left_y_flag() {
+        // silx `applyZoomToPlot` gates `yaxis` and `y2axis` separately.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.y2 = Some((0.0, 100.0));
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, true));
+        drive_wheel_at_centre(&ctx, &mut plot, 7.0);
+        let (_, _, y0, y1) = plot.limits;
+        assert_eq!((y0, y1), (0.0, 10.0), "left Y off keeps its range");
+        let (lo, hi) = plot.y2.expect("y2");
+        assert!(hi - lo < 100.0, "y2 on zooms: {:?}", plot.y2);
+
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.y2 = Some((0.0, 100.0));
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, true, false));
+        drive_wheel_at_centre(&ctx, &mut plot, 7.0);
+        let (_, _, y0, y1) = plot.limits;
+        assert!(y1 - y0 < 10.0, "left Y on zooms: {:?}", plot.limits);
+        assert_eq!(plot.y2, Some((0.0, 100.0)), "y2 off keeps its range");
     }
 
     #[test]
@@ -2989,7 +3012,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.set_zoom_enabled_axes(false, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, false, false));
         drive_wheel_at_centre(&ctx, &mut plot, 7.0);
         assert_eq!(plot.limits, (0.0, 10.0, 0.0, 10.0));
         assert_eq!(plot.limits_history_len(), 0, "no history push either");
@@ -3002,7 +3025,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.set_zoom_enabled_axes(false, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, false, false));
         plot.keep_aspect = true;
         // Strong scroll: keep-aspect widens the base range of one axis to
         // equalise data-units-per-pixel, so the committed span only drops
@@ -4437,7 +4460,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.set_zoom_enabled_axes(false, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, false, false));
         plot.keep_aspect = true;
         let before = plot.limits;
         let mode = PlotInteractionMode::Zoom;
@@ -4500,7 +4523,7 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (1.0, 100.0, 1.0, 100.0);
         plot.x_scale = Scale::Log10;
-        plot.set_zoom_enabled_axes(true, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, false));
         plot.keep_aspect = true;
         let before = plot.limits;
         let mode = PlotInteractionMode::Zoom;
@@ -4523,13 +4546,41 @@ mod tests {
     }
 
     #[test]
+    fn box_zoom_y2_flag_is_independent_of_the_left_y_flag() {
+        // silx `_getAxesExtent` substitutes the full plot bounds per axis:
+        // `yaxis` for the left range, `y2axis` for the right range.
+        for (flags, left_zooms, right_zooms) in [
+            (EnabledAxes::new(true, false, true), false, true),
+            (EnabledAxes::new(true, true, false), true, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            plot.y2 = Some((0.0, 100.0));
+            plot.set_zoom_enabled_axes(flags);
+            let mode = PlotInteractionMode::Zoom;
+            let screen = egui::vec2(200.0, 200.0);
+            let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+            let a = area.center() - egui::vec2(20.0, 20.0);
+            let b = area.center() + egui::vec2(20.0, 20.0);
+            let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+            let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+            let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+            let (_, _, y0, y1) = plot.limits;
+            assert_eq!(y1 - y0 < 10.0, left_zooms, "{flags:?} {:?}", plot.limits);
+            let (lo, hi) = plot.y2.expect("y2");
+            assert_eq!(hi - lo < 100.0, right_zooms, "{flags:?} {:?}", plot.y2);
+        }
+    }
+
+    #[test]
     fn box_zoom_disabled_axis_keeps_current_range() {
         // With keep-aspect off the zoom-enabled flags apply to a box zoom
         // (silx `_getAxesExtent`): Y disabled keeps the current Y range.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
-        plot.set_zoom_enabled_axes(true, false);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, false, false));
         let before = plot.limits;
         let mode = PlotInteractionMode::Zoom;
         let screen = egui::vec2(200.0, 200.0);

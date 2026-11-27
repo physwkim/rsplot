@@ -8343,16 +8343,20 @@ impl PlotWidget {
         out: &mut ToolbarResponse,
         dropdown: bool,
     ) {
-        let mut zoom_x = self.plot().zoom_x_enabled();
-        let mut zoom_y = self.plot().zoom_y_enabled();
+        let mut axes = self.plot().zoom_enabled_axes();
         let tooltip = "Choose which axes a box zoom affects";
         let zoom = self.interaction_mode() == PlotInteractionMode::Zoom;
         let mut menu = |ui: &mut egui::Ui| {
             ui.label(egui::RichText::new("Enabled axes").weak());
-            let cx = ui.checkbox(&mut zoom_x, "X axis (Alt+Wheel)").changed();
-            let cy = ui.checkbox(&mut zoom_y, "Y axis (Shift+Wheel)").changed();
-            if cx || cy {
-                self.plot_mut().set_zoom_enabled_axes(zoom_x, zoom_y);
+            let cx = ui.checkbox(&mut axes.x, "X axis (Alt+Wheel)").changed();
+            let cy = ui
+                .checkbox(&mut axes.y, "Y left axis (Shift+Wheel)")
+                .changed();
+            let cy2 = ui
+                .checkbox(&mut axes.y2, "Y right axis (Shift+Wheel)")
+                .changed();
+            if cx || cy || cy2 {
+                self.plot_mut().set_zoom_enabled_axes(axes);
                 out.zoom_axes_changed = true;
             }
         };

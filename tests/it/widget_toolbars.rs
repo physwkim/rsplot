@@ -298,5 +298,6 @@ fn plot1d_zoom_axes_menu_has_the_silx_section_and_chord_labels() {
     h.run();
     assert!(h.query_by_label("Enabled axes").is_some());
     assert!(h.query_by_label("X axis (Alt+Wheel)").is_some());
-    assert!(h.query_by_label("Y axis (Shift+Wheel)").is_some());
+    assert!(h.query_by_label("Y left axis (Shift+Wheel)").is_some());
+    assert!(h.query_by_label("Y right axis (Shift+Wheel)").is_some());
 }
