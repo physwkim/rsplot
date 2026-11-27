@@ -1833,9 +1833,18 @@ fn apply_interaction(
                             plot.zoom_y_enabled(),
                         )
                     };
-                    // Box zoom is left-axes-only by recorded scope decision
-                    // (roadmap row 1583); y2 threads through unchanged.
-                    commit(plot, next, plot.y2);
+                    // silx `Zoom._zoom` also sets the right axis from the same
+                    // pixel span (y2_0/y2_1, PlotInteraction.py:410-433); the y
+                    // flag governs y2 and applies only when keep-aspect is off.
+                    let next_y2 = match plot.transform_y2(area) {
+                        Some(t) if plot.keeps_data_aspect() || plot.zoom_y_enabled() => {
+                            let (_, ya) = t.pixel_to_data(start);
+                            let (_, yb) = t.pixel_to_data(end);
+                            Some((ya.min(yb), ya.max(yb)))
+                        }
+                        _ => plot.y2,
+                    };
+                    commit(plot, next, next_y2);
                 }
             }
         }
@@ -4291,6 +4300,35 @@ mod tests {
             plot.limits
         );
         assert_eq!((y0, y1), (0.0, 10.0), "disabled Y keeps its range");
+    }
+
+    #[test]
+    fn box_zoom_zooms_right_axis_over_the_same_pixel_span() {
+        // silx `Zoom._zoom` calls setLimits with y2min/y2max taken from the
+        // same pixel span (PlotInteraction.py:418-433): the right axis follows.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.y2 = Some((0.0, 100.0));
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+
+        let (_, _, y0, y1) = plot.limits;
+        let (r0, r1) = plot.y2.unwrap();
+        // y2 spans 10x the left range, so the zoomed ranges keep that ratio.
+        assert!(
+            (r0 - 10.0 * y0).abs() < 1e-6 && (r1 - 10.0 * y1).abs() < 1e-6,
+            "left {:?} right {:?}",
+            (y0, y1),
+            (r0, r1)
+        );
     }
 
     #[test]
