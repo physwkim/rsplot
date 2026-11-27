@@ -56,7 +56,7 @@ pub struct Scene3dVertex {
 pub(crate) const PLANE_OUTLINE_WIDTH_PX: f32 = 2.0;
 
 /// One wide line segment (one instance): both endpoints and the width in
-/// physical pixels. `repr(C)` so the 76-byte stride matches
+/// physical pixels. `repr(C)` so the 88-byte stride matches
 /// `SCENE3D_WIDE_LINE_ATTRS` and `scene3d_wide_lines.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -67,13 +67,12 @@ pub(crate) struct Scene3dWideLine {
     /// Dash `[on, off]` lengths in physical pixels measured along the line on
     /// screen from `a`; `[0, 0]` is solid.
     pub dash: [f32; 2],
-    /// Fraction of the line as first drawn at which `a` now sits: clipping
-    /// moves `a` along the line, and the dash phase is still counted from where
-    /// the line started (silx discards clipped fragments instead of cutting).
-    pub dash_t0: f32,
     /// 1.0 for silx `GL_LINE_SMOOTH` lines (rectangle `width` across, perpendicular
     /// to the segment), 0.0 for aliased lines (`width` pixels along the minor axis).
     pub smooth: f32,
+    /// World-space half-space `(n, d)` kept by the line's fragments, as
+    /// [`Scene3dPoint::clip`]; [`NOT_CLIPPED`] keeps everything.
+    pub clip: [f32; 4],
 }
 
 const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 8] = [
@@ -113,7 +112,7 @@ const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 8] = [
         shader_location: 6,
     },
     wgpu::VertexAttribute {
-        format: wgpu::VertexFormat::Float32,
+        format: wgpu::VertexFormat::Float32x4,
         offset: 72,
         shader_location: 7,
     },
@@ -209,12 +208,12 @@ pub struct Scene3dPoint {
     pub marker: u32,
     /// World-space half-space `(n, d)`: a fragment is kept when
     /// `n·p + d >= 0` (silx clips each sprite fragment, not its centre).
-    /// [`POINT_NOT_CLIPPED`] keeps everything.
+    /// [`NOT_CLIPPED`] keeps everything.
     pub clip: [f32; 4],
 }
 
 /// `Scene3dPoint::clip` of a point no clip plane applies to.
-const POINT_NOT_CLIPPED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const NOT_CLIPPED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 impl Scene3dPoint {
     /// Whether the point's centre is on the kept side of its clip plane.
@@ -808,8 +807,9 @@ impl Scene3dGeometry {
     /// Keep only the part on the positive side of the plane `(point, normal)`,
     /// cutting lines and triangles at the plane and interpolating colour,
     /// normal and texture coordinate (silx `ClippingPlane`: a fragment is
-    /// discarded when `normal·(p − point) < 1e-4`). A point sprite is cut per
-    /// fragment by its shader and picked by its centre; pick anchors are kept
+    /// discarded when `normal·(p − point) < 1e-4`). A point sprite and a wide
+    /// line are cut per fragment by their shaders (a point is picked by its
+    /// centre); pick anchors are kept
     /// or dropped whole; an image layer the plane crosses becomes a
     /// textured mesh.
     pub fn clip_to_half_space(&mut self, point: Vec3, normal: Vec3) {
@@ -841,27 +841,17 @@ impl Scene3dGeometry {
         }
         self.lines = lines;
 
-        let mut wide = Vec::with_capacity(self.wide_lines.len());
-        for w in &self.wide_lines {
-            let (sa, sb) = (side(w.a.pos), side(w.b.pos));
-            let cut = |keep: &Scene3dVertex, drop: &Scene3dVertex, sk: f32, sd: f32| {
-                vertex(keep, drop, sk / (sk - sd))
-            };
-            match (sa >= 0.0, sb >= 0.0) {
-                (true, true) => wide.push(*w),
-                (false, false) => {}
-                (true, false) => wide.push(Scene3dWideLine {
-                    b: cut(&w.a, &w.b, sa, sb),
-                    ..*w
-                }),
-                (false, true) => wide.push(Scene3dWideLine {
-                    a: cut(&w.b, &w.a, sb, sa),
-                    dash_t0: w.dash_t0 + (1.0 - w.dash_t0) * (sa / (sa - sb)),
-                    ..*w
-                }),
-            }
+        // Points and wide lines are cut per fragment in their shaders, like
+        // silx; the plane travels with them.
+        let plane = [
+            normal.x,
+            normal.y,
+            normal.z,
+            -normal.dot(point) - CLIP_EPSILON,
+        ];
+        for w in &mut self.wide_lines {
+            w.clip = plane;
         }
-        self.wide_lines = wide;
 
         let mut triangles = Vec::with_capacity(self.triangles.len());
         for tri in self.triangles.as_chunks::<3>().0 {
@@ -904,14 +894,7 @@ impl Scene3dGeometry {
         self.meshes = meshes;
         self.mesh_data_index = mesh_data_index;
 
-        // A point sprite is cut per fragment in the shader, like silx; its
-        // centre alone decides the pick.
-        let plane = [
-            normal.x,
-            normal.y,
-            normal.z,
-            -normal.dot(point) - CLIP_EPSILON,
-        ];
+        // A point's centre alone decides the pick.
         for p in &mut self.points {
             p.clip = plane;
         }
@@ -1146,7 +1129,7 @@ impl Scene3dGeometry {
             b,
             width,
             dash,
-            dash_t0: 0.0,
+            clip: NOT_CLIPPED,
             smooth: f32::from(u8::from(smooth)),
         });
     }
@@ -1259,7 +1242,7 @@ impl Scene3dGeometry {
             color: rgba,
             size,
             marker: marker.id(),
-            clip: POINT_NOT_CLIPPED,
+            clip: NOT_CLIPPED,
         });
         self.point_pick_px.push(pick_px);
     }

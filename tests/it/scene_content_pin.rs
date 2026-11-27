@@ -18,7 +18,7 @@ fn fnv(g: &Scene3dGeometry) -> u64 {
     // channel, a solid dash and an unclipped point are not content.
     let text = format!("{g:?}")
         .replace(" wide_lines: [],", "")
-        .replace(", dash: [0.0, 0.0], dash_t0: 0.0", "")
+        .replace(", dash: [0.0, 0.0]", "")
         .replace(" labels: [],", "")
         .replace(" slices: [],", "")
         .replace(", clip: [0.0, 0.0, 0.0, 1.0]", "");

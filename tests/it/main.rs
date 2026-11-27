@@ -126,6 +126,7 @@ mod scene3d_render;
 mod scene3d_scatter2d_render;
 mod scene3d_target_encoding_render;
 mod scene3d_textured_mesh_render;
+mod scene3d_wide_line_clip;
 mod scene_clip;
 mod scene_content_pin;
 mod scene_param_tree;
