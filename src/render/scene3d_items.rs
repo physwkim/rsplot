@@ -436,17 +436,22 @@ impl Scatter2D {
         }
     }
 
-    /// Replace the point data (silx `Scatter2D.setData`). The three arrays must be
-    /// the same length; on a length mismatch the data is left unchanged and
-    /// `false` is returned (silx asserts equal lengths).
+    /// Replace the point data (silx `Scatter2D.setData`). `x` and `y` must be
+    /// the same length and `values` either that length or a single scalar,
+    /// which is broadcast to every point; on a length mismatch the data is
+    /// left unchanged and `false` is returned (silx asserts equal lengths).
     pub fn set_data(&mut self, x: &[f64], y: &[f64], values: &[f64]) -> bool {
         let n = x.len();
-        if y.len() != n || values.len() != n {
+        if y.len() != n || (values.len() != n && values.len() != 1) {
             return false;
         }
         self.x = x.to_vec();
         self.y = y.to_vec();
-        self.values = values.to_vec();
+        self.values = if values.len() == n {
+            values.to_vec()
+        } else {
+            vec![values[0]; n]
+        };
         self.resolve_colormap();
         true
     }
@@ -801,7 +806,8 @@ fn mesh_attrs_valid(
     // silx `Geometry.__init__`: a non-empty vertex stream (the indices when
     // given) needs at least 3 vertices, a multiple of 3 for `triangles`.
     let stream = indices.map_or(n, <[u32]>::len);
-    if stream != 0 && (stream < 3 || (mode == MeshDrawMode::Triangles && !stream.is_multiple_of(3))) {
+    if stream != 0 && (stream < 3 || (mode == MeshDrawMode::Triangles && !stream.is_multiple_of(3)))
+    {
         return false;
     }
     if let Some(ns) = normals
@@ -5022,6 +5028,17 @@ mod tests {
         assert!(s.is_empty(), "rejected data must not be partially stored");
         assert!(s.set_data(&[0.0, 1.0], &[2.0, 3.0], &[4.0, 5.0]));
         assert_eq!(s.len(), 2);
+    }
+
+    #[test]
+    fn scatter2d_single_value_is_broadcast_to_every_point() {
+        // silx `Scatter2D.setData`: a single scalar value is accepted.
+        let mut s = Scatter2D::new();
+        assert!(s.set_data(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0], &[7.0]));
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.value_data(), &[7.0, 7.0, 7.0]);
+        // A longer, wrong-length value array is still rejected.
+        assert!(!s.set_data(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0], &[1.0, 2.0]));
     }
 
     #[test]
