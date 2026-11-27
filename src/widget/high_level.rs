@@ -8707,18 +8707,15 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::CurveStyle => {
-                let has_curve = self.active_curve().is_some();
-                let curve_style_response = ui
-                    .add_enabled_ui(has_curve, |ui| {
-                        toolbar_icon_button(
-                            ui,
-                            ToolbarIcon::CurveStyle,
-                            false,
-                            ToolbarIcon::CurveStyle.tooltip(),
-                        )
-                    })
-                    .inner;
-                if curve_style_response.clicked() {
+                // silx CurveStyleAction is never disabled: it cycles the plot defaults.
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::CurveStyle,
+                    false,
+                    ToolbarIcon::CurveStyle.tooltip(),
+                )
+                .clicked()
+                {
                     crate::widget::actions::control::curve_style_cycle(self);
                     out.curve_style_changed = true;
                 }
