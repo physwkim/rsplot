@@ -2077,6 +2077,22 @@ mod tests {
         assert!(close(light_direction(0.0, 90.0), [0.0, -1.0, -1e-4]));
     }
 
+    /// Numbers from silx `_DirectionalLightProxy._updateLight` (`_model/items.py`).
+    #[test]
+    fn light_direction_matches_silx_numbers() {
+        let cases = [
+            ((30.0, 40.0), [-0.383_022_2, -0.642_787_6, -0.663_413_9]),
+            ((-120.0, 15.0), [0.836_516_3, -0.258_819_04, 0.482_962_9]),
+            ((200.0, -30.0), [0.296_198_16, 0.5, 0.813_797_7]),
+            ((45.0, 90.0), [-7.071_068e-5, -1.0, -7.071_068e-5]),
+        ];
+        for ((az, alt), want) in cases {
+            for (g, w) in light_direction(az, alt).into_iter().zip(want) {
+                assert!((g - w).abs() <= 1e-6, "({az}, {alt}): {g} vs {w}");
+            }
+        }
+    }
+
     #[test]
     fn zenith_light_keeps_an_azimuth_via_silx_epsilon() {
         // At altitude 90° silx nudges delta to 0.0001 so azimuth still steers.
