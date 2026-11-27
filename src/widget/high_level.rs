@@ -4812,11 +4812,31 @@ impl PlotWidget {
         mode: ComplexMode,
         colormap: Colormap,
     ) -> bool {
+        self.change_complex_colormap(handle, |state| state.colormaps.set(mode, colormap))
+    }
+
+    /// Edit the colormap a complex image uses for `mode` in place (silx
+    /// `getColormap(mode)` returns the live object): the modes sharing it see
+    /// the edit and the item is redrawn.
+    pub fn edit_complex_colormap(
+        &mut self,
+        handle: ItemHandle,
+        mode: ComplexMode,
+        edit: impl FnOnce(&mut Colormap),
+    ) -> bool {
+        self.change_complex_colormap(handle, |state| edit(state.colormaps.get_mut(mode)))
+    }
+
+    fn change_complex_colormap(
+        &mut self,
+        handle: ItemHandle,
+        change: impl FnOnce(&mut ComplexImageState),
+    ) -> bool {
         match self
             .item_record_mut(handle)
             .and_then(|r| r.complex.as_mut())
         {
-            Some(state) => state.colormaps.set(mode, colormap),
+            Some(state) => change(state),
             None => return false,
         }
         let Some(changes) = self.refresh_complex_image(handle) else {
