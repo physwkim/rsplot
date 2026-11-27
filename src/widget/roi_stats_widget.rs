@@ -115,6 +115,24 @@ impl RoiStat {
         }
     }
 
+    /// Header tooltip (silx `StatBase.description`; only COM has one).
+    fn header_tooltip(self) -> Option<&'static str> {
+        match self {
+            RoiStat::Com => Some("Center of mass"),
+            _ => None,
+        }
+    }
+
+    /// Cell tooltip (silx `StatBase.getToolTip`).
+    fn cell_tooltip(self) -> Option<&'static str> {
+        match self {
+            RoiStat::Com => Some("Compute the center of mass of the dataset"),
+            RoiStat::CoordMin => Some("Coordinates of the first minimum value of the data"),
+            RoiStat::CoordMax => Some("Coordinates of the first maximum value of the data"),
+            _ => None,
+        }
+    }
+
     fn cell(self, stats: &RoiStats) -> String {
         match self {
             RoiStat::N => stats.count.to_string(),
@@ -179,6 +197,21 @@ impl RoiStatsWidget {
             .collect()
     }
 
+    /// Tooltip of the header of column `col` of [`Self::columns`]: silx
+    /// `stat.description`; the Legend, Kind and Roi columns have none.
+    pub fn header_tooltip(&self, col: usize) -> Option<&'static str> {
+        col.checked_sub(3)
+            .and_then(|i| self.stats.get(i))
+            .and_then(|s| s.header_tooltip())
+    }
+
+    /// Tooltip of the cells of column `col` (silx `stat.getToolTip(kind)`).
+    pub fn cell_tooltip(&self, col: usize) -> Option<&'static str> {
+        col.checked_sub(3)
+            .and_then(|i| self.stats.get(i))
+            .and_then(|s| s.cell_tooltip())
+    }
+
     /// The cell texts of row `i` in [`Self::columns`] order.
     pub fn row_texts(&self, i: usize) -> Vec<String> {
         let row = &self.rows[i];
@@ -196,14 +229,20 @@ impl RoiStatsWidget {
         egui::Grid::new("roi_stats_grid")
             .striped(true)
             .show(ui, |ui| {
-                for title in self.columns() {
-                    ui.strong(title);
+                for (col, title) in self.columns().into_iter().enumerate() {
+                    let header = ui.strong(title);
+                    if let Some(tip) = self.header_tooltip(col) {
+                        header.on_hover_text(tip);
+                    }
                 }
                 ui.end_row();
 
                 for i in 0..self.rows.len() {
-                    for cell in self.row_texts(i) {
-                        ui.label(cell);
+                    for (col, cell) in self.row_texts(i).into_iter().enumerate() {
+                        let label = ui.label(cell);
+                        if let Some(tip) = self.cell_tooltip(col) {
+                            label.on_hover_text(tip);
+                        }
                     }
                     ui.end_row();
                 }
@@ -235,6 +274,30 @@ mod tests {
                 "Coords max"
             ]
         );
+    }
+
+    #[test]
+    fn tooltips_follow_silx_stat_description_and_get_tool_tip() {
+        let w = RoiStatsWidget::new();
+        let col = |name: &str| w.columns().iter().position(|c| *c == name).unwrap();
+        // Header: only COM has a `description` (stats.py:987).
+        assert_eq!(w.header_tooltip(col("Com")), Some("Center of mass"));
+        assert_eq!(w.header_tooltip(col("Min")), None);
+        assert_eq!(w.header_tooltip(col("Roi")), None);
+        // Cells: `getToolTip` of COM / coords min / coords max.
+        assert_eq!(
+            w.cell_tooltip(col("Com")),
+            Some("Compute the center of mass of the dataset")
+        );
+        assert_eq!(
+            w.cell_tooltip(col("Coords min")),
+            Some("Coordinates of the first minimum value of the data")
+        );
+        assert_eq!(
+            w.cell_tooltip(col("Coords max")),
+            Some("Coordinates of the first maximum value of the data")
+        );
+        assert_eq!(w.cell_tooltip(col("Sum")), None);
     }
 
     #[test]
