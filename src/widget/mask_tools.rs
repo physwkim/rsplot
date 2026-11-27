@@ -1001,7 +1001,7 @@ impl MaskToolsWidget {
                 self.set_transparency(alpha);
             }
 
-            if self.active_tool != MaskTool::None {
+            if matches!(self.active_tool, MaskTool::Pencil | MaskTool::Eraser) {
                 // silx pencil width: a 1-50 slider for quick adjust plus a 1-1024
                 // spin box for precise/large widths (_BaseMaskToolsWidget.py
                 // :822-846, synced via _pencilWidthChanged). Both edit the same
@@ -2712,6 +2712,14 @@ mod tests {
         assert!(!toolbar_shows(MaskTool::None, "Unmask"));
         assert!(toolbar_shows(MaskTool::Rectangle, "Unmask"));
         assert!(toolbar_shows(MaskTool::Pencil, "Unmask"));
+    }
+
+    /// silx `pencilSetting.setVisible(self._drawingMode == "pencil")`.
+    #[test]
+    fn pencil_width_shows_only_for_the_pencil() {
+        assert!(!toolbar_shows(MaskTool::None, "Pencil size"));
+        assert!(!toolbar_shows(MaskTool::Rectangle, "Pencil size"));
+        assert!(toolbar_shows(MaskTool::Pencil, "Pencil size"));
     }
 
     #[test]
