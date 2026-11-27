@@ -90,6 +90,49 @@ impl Normalization {
         }
     }
 
+    /// [`transform`](Self::transform) as silx's CPU `compute_cmap` evaluates it:
+    /// log goes through `LogarithmicNormalization.apply_double`, a 4096-entry
+    /// log2 table on the mantissa (`_colormap.pyx:196-235`), so a value near an
+    /// index boundary can land one step off the exact `log10`.
+    pub(crate) fn transform_cpu(self, v: f64) -> f64 {
+        if self != Normalization::Log {
+            return self.transform(v);
+        }
+        if v <= 0.0 || !v.is_finite() {
+            return if v == 0.0 {
+                f64::NEG_INFINITY
+            } else if v > 0.0 {
+                v
+            } else {
+                f64::NAN
+            };
+        }
+        const LUT_SIZE: usize = 4096;
+        static LUT: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+        let lut = LUT.get_or_init(|| {
+            let mut lut: Vec<f64> = (0..=LUT_SIZE)
+                .map(|i| (0.5 + i as f64 * (0.5 / LUT_SIZE as f64)).log2())
+                .collect();
+            // index_lut can overflow by one.
+            lut[LUT_SIZE] = lut[LUT_SIZE - 1];
+            lut
+        });
+        // C `frexp`: v = mantissa * 2^exponent with mantissa in [0.5, 1).
+        let (mantissa, exponent) = {
+            let (v, bias) = if v < f64::MIN_POSITIVE {
+                (v * 2f64.powi(64), -64)
+            } else {
+                (v, 0)
+            };
+            let bits = v.to_bits();
+            let exp = ((bits >> 52) & 0x7ff) as i32 - 1022;
+            let mant = f64::from_bits((bits & !(0x7ff << 52)) | (1022 << 52));
+            (mant, exp + bias)
+        };
+        let index = (LUT_SIZE as f64 * 2.0 * (mantissa - 0.5)).round_ties_even() as usize;
+        0.30102999566398114 * (f64::from(exponent) + lut[index])
+    }
+
     /// Inverse of [`transform`](Self::transform): map a value back from the
     /// transformed space to data space, so `inverse_transform(transform(v)) == v`
     /// for every `v` in the transform's domain (`v > 0` for log, `v >= 0` for
@@ -1375,8 +1418,8 @@ impl Colormap {
             Normalization::Sqrt if v < 0.0 => return 0,
             _ => {}
         }
-        let lo = self.normalization.transform(self.vmin);
-        let hi = self.normalization.transform(self.vmax);
+        let lo = self.normalization.transform_cpu(self.vmin);
+        let hi = self.normalization.transform_cpu(self.vmax);
         // silx `GammaNormalization.apply_double` maps every value to 0 when
         // vmin == vmax; the other normalizations keep `compute_cmap`'s
         // `<= vmin` / `>= vmax` split, which an empty range still makes.
@@ -1384,7 +1427,7 @@ impl Colormap {
         if !(lo.is_finite() && hi.is_finite() && hi >= lo) || degenerate_gamma {
             return 0;
         }
-        let value = self.normalization.transform(v);
+        let value = self.normalization.transform_cpu(v);
         // silx `compute_cmap` (_colormap.pyx:340-360), all in double.
         if value <= lo {
             0
@@ -2059,6 +2102,25 @@ mod tests {
     /// silx `preferredColormaps()` defaults, `setPreferredColormaps` dropping
     /// unavailable names and refusing an empty result, and `registerLUT`
     /// appending (colors.py:1076-1133).
+    /// silx `compute_cmap` normalizes log with a 4096-entry log2 table
+    /// (`LogarithmicNormalization.apply_double`), not `log10`; the expected
+    /// indices come from `Colormap.applyToData` on a gray LUT.
+    #[test]
+    fn log_lut_index_uses_the_silx_fast_log_approximation() {
+        let cm =
+            Colormap::new(ColormapName::Gray, 0.001, 100.0).with_normalization(Normalization::Log);
+        for (v, want) in [
+            (0.0015678766124898537, 10),
+            (0.6208145770603032, 143),
+            (0.6208023765475731, 143),
+            (0.010366005395829048, 52),
+            (0.017782540055116446, 64),
+            (7.365124476961529, 198),
+        ] {
+            assert_eq!(cm.lut_index(v), want, "{v}");
+        }
+    }
+
     #[test]
     fn equal_bounds_split_the_data_at_the_bound_like_silx_compute_cmap() {
         // silx `compute_cmap`: with normalized vmin == vmax, `value <= vmin`
