@@ -18,7 +18,7 @@ fn plot2d_harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = p.clone();
     let h = Harness::builder()
-        .with_size(egui::vec2(1400.0, 100.0))
+        .with_size(egui::vec2(1400.0, 130.0))
         .renderer(renderer)
         .build_ui(move |ui| {
             let mut p = pc.borrow_mut();

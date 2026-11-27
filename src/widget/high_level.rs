@@ -12649,6 +12649,8 @@ pub struct Plot2D {
     /// Interaction mode to restore once the colormap dialog's "Selection"
     /// rectangle draw ends.
     selection_prev_mode: Option<PlotInteractionMode>,
+    /// The X/Y/Data/Dims readout below the plot (silx `Plot2D` `posInfo`).
+    position: PositionBar,
 }
 
 impl Plot2D {
@@ -12670,7 +12672,75 @@ impl Plot2D {
             profile: ProfileTool::new(render_state, id),
             selection_prev_mode: None,
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
+            position: PositionBar::new(),
         }
+    }
+
+    /// Whether the position bar is shown (silx `position` argument).
+    pub fn position_visible(&self) -> bool {
+        self.position.visible
+    }
+
+    /// Show or hide the position bar.
+    pub fn set_position_visible(&mut self, visible: bool) {
+        self.position.visible = visible;
+    }
+
+    /// The `Data` and `Dims` columns for the bar's cursor (silx
+    /// `Plot2D._getImageValue` / `_getImageDims`): the value of the top-most
+    /// image pixel under it (`"<value>, Masked"` where the mask is set), `-`
+    /// off every image, and the active image's `WxH`.
+    fn position_extra(&self, shown: Option<[f64; 2]>) -> [(&'static str, String); 2] {
+        use crate::widget::position_info::{EMPTY_PLACEHOLDER, format_value};
+        let Some([x, y]) = shown else {
+            return [
+                ("Data", EMPTY_PLACEHOLDER.to_owned()),
+                ("Dims", EMPTY_PLACEHOLDER.to_owned()),
+            ];
+        };
+        let image = |handle| match self.inner.retained_data(handle) {
+            Some(RetainedItemData::Image {
+                data,
+                width,
+                height,
+                ..
+            }) => Some((data, *width, *height)),
+            _ => None,
+        };
+        let picks = self
+            .inner
+            .data_to_pixel(x, y, YAxis::Left)
+            .map(|px| {
+                self.inner
+                    .pick_items_where(px.x, px.y, |handle| image(handle).is_some())
+            })
+            .unwrap_or_default();
+        let data = picks
+            .iter()
+            .find_map(|(handle, pick)| match (pick, image(*handle)) {
+                (PickResult::ImagePixel { col, row }, Some((data, width, height))) => {
+                    let index = *row as usize * width + *col as usize;
+                    let masked = (
+                        self.mask_tools.width as usize,
+                        self.mask_tools.height as usize,
+                    ) == (width, height)
+                        && self.mask_tools.mask.get(index).is_some_and(|&m| m != 0);
+                    let value = format_value(*data.get(index)?);
+                    Some(if masked {
+                        format!("{value}, Masked")
+                    } else {
+                        value
+                    })
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| "-".to_owned());
+        let dims = self
+            .inner
+            .active_image_handle()
+            .and_then(image)
+            .map_or_else(|| "-".to_owned(), |(_, w, h)| format!("{w}x{h}"));
+        [("Data", data), ("Dims", dims)]
     }
 
     /// Route horizontal, vertical and cross profiles away from the window
@@ -12700,9 +12770,23 @@ impl Plot2D {
         &mut self.mask_tools
     }
 
-    /// Draw the plot, then drive the mask tool over it: resize the mask to the
-    /// active image, apply the active tool and upload the overlay.
+    /// Draw the plot with its position bar below (silx `PlotWindow`'s
+    /// `_positionWidget`), then drive the mask tool over it.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        if self.position.visible {
+            let (shown, snapped) = self.position.displayed(&self.inner);
+            let extra = self.position_extra(shown);
+            self.position
+                .show(ui, self.inner.plot().id, shown, snapped, &extra);
+        }
+        let response = self.show_plot(ui);
+        self.position.track(&response);
+        response
+    }
+
+    /// Resize the mask to the active image, apply the active tool, draw the
+    /// plot and upload the mask overlay.
+    fn show_plot(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         if let Some(handle) = self.inner.active_image_handle()
             && let Some(RetainedItemData::Image { width, height, .. }) =
                 self.inner.retained_data(handle)
@@ -15268,6 +15352,8 @@ impl ImageView {
         let mut image_plot = Plot2D::new(render_state, image_id);
         image_plot.set_graph_cursor(true);
         image_plot.set_keep_data_aspect_ratio(true);
+        // silx `ImageView` passes `position=False`; it shows the pixel itself.
+        image_plot.set_position_visible(false);
         // ImageView renders its own dedicated colorbar column (silx
         // `getColorBarWidget` at grid (0,2), ImageView.py:499). The image plot
         // still carries the active image's colormap, which would otherwise draw
@@ -18028,6 +18114,8 @@ impl StackView {
     /// from a separate high range.
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = Plot2D::new(render_state, id);
+        // silx `StackView` passes `position=None` to its `PlotWindow`.
+        inner.set_position_visible(false);
         inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
         Self {
