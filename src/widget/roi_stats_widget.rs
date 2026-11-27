@@ -273,6 +273,163 @@ impl RoiStatsWidget {
     }
 }
 
+/// What a ROI measures, deciding which item kinds it can be paired with (silx
+/// `_GetROIItemCoupleDialog._getCompatibleRois`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoupleRoiKind {
+    /// A 2D region (silx `RegionOfInterest`): pairs with image and scatter.
+    Area,
+    /// An x-span ROI (silx `CurvesROIWidget.ROI`): pairs with curve and
+    /// histogram.
+    Span,
+}
+
+/// The outcome of [`RoiItemCoupleDialog::ui`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoupleDialogResult {
+    /// OK: the chosen item legend and ROI name.
+    Accepted {
+        legend: String,
+        roi: String,
+    },
+    Cancelled,
+}
+
+/// The dialog asking which item and ROI to display stats for (silx
+/// `_GetROIItemCoupleDialog`): a kind, an item and a ROI combo box, with OK and
+/// Cancel.
+pub struct RoiItemCoupleDialog {
+    /// Kinds with at least one visible item and one compatible ROI, with
+    /// those items' legends and ROI names.
+    kinds: Vec<(&'static str, Vec<String>, Vec<String>)>,
+    kind: usize,
+    item: usize,
+    roi: usize,
+}
+
+impl RoiItemCoupleDialog {
+    /// The item kinds silx lists, in its order.
+    const KINDS: [&'static str; 4] = ["curve", "image", "scatter", "histogram"];
+
+    /// Build the dialog from the plot's visible `(kind, legend)` items and its
+    /// `(name, kind)` ROIs. `None` when no kind has both (silx logs
+    /// "no couple item/roi detected" and rejects).
+    pub fn new(items: &[(&str, String)], rois: &[(String, CoupleRoiKind)]) -> Option<Self> {
+        let kinds: Vec<_> = Self::KINDS
+            .into_iter()
+            .filter_map(|kind| {
+                let wanted = match kind {
+                    "image" | "scatter" => CoupleRoiKind::Area,
+                    _ => CoupleRoiKind::Span,
+                };
+                let legends: Vec<String> = items
+                    .iter()
+                    .filter(|(k, _)| *k == kind)
+                    .map(|(_, legend)| legend.clone())
+                    .collect();
+                let names: Vec<String> = rois
+                    .iter()
+                    .filter(|(_, k)| *k == wanted)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                (!legends.is_empty() && !names.is_empty()).then_some((kind, legends, names))
+            })
+            .collect();
+        (!kinds.is_empty()).then_some(Self {
+            kinds,
+            kind: 0,
+            item: 0,
+            roi: 0,
+        })
+    }
+
+    /// The kinds offered by the kind combo box.
+    pub fn kinds(&self) -> Vec<&'static str> {
+        self.kinds.iter().map(|(k, _, _)| *k).collect()
+    }
+
+    /// Select kind `i`; the item and ROI combo boxes are refilled and reset to
+    /// their first entry (silx `_updateValidItemAndRoi`).
+    pub fn select_kind(&mut self, i: usize) {
+        if i < self.kinds.len() {
+            self.kind = i;
+            self.item = 0;
+            self.roi = 0;
+        }
+    }
+
+    /// Legends in the item combo box for the selected kind.
+    pub fn items(&self) -> &[String] {
+        &self.kinds[self.kind].1
+    }
+
+    /// ROI names in the ROI combo box for the selected kind.
+    pub fn rois(&self) -> &[String] {
+        &self.kinds[self.kind].2
+    }
+
+    /// Select item `i` / ROI `j` of the current kind.
+    pub fn select(&mut self, item: usize, roi: usize) {
+        if item < self.items().len() && roi < self.rois().len() {
+            self.item = item;
+            self.roi = roi;
+        }
+    }
+
+    /// The chosen `(legend, roi name)` (silx `getItem` / `getROI`).
+    pub fn couple(&self) -> (&str, &str) {
+        (&self.items()[self.item], &self.rois()[self.roi])
+    }
+
+    /// Draw the three combo boxes and the OK / Cancel buttons.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CoupleDialogResult> {
+        let mut kind = self.kind;
+        let (mut item, mut roi) = (self.item, self.roi);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("couple_kind")
+                .selected_text(self.kinds[self.kind].0)
+                .show_ui(ui, |ui| {
+                    for (i, (name, _, _)) in self.kinds.iter().enumerate() {
+                        ui.selectable_value(&mut kind, i, *name);
+                    }
+                });
+            egui::ComboBox::from_id_salt("couple_item")
+                .selected_text(&self.items()[self.item])
+                .show_ui(ui, |ui| {
+                    for (i, legend) in self.items().iter().enumerate() {
+                        ui.selectable_value(&mut item, i, legend);
+                    }
+                });
+            egui::ComboBox::from_id_salt("couple_roi")
+                .selected_text(&self.rois()[self.roi])
+                .show_ui(ui, |ui| {
+                    for (i, name) in self.rois().iter().enumerate() {
+                        ui.selectable_value(&mut roi, i, name);
+                    }
+                });
+        });
+        if kind != self.kind {
+            self.select_kind(kind);
+        } else {
+            self.select(item, roi);
+        }
+        let mut result = None;
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                let (legend, roi) = self.couple();
+                result = Some(CoupleDialogResult::Accepted {
+                    legend: legend.to_owned(),
+                    roi: roi.to_owned(),
+                });
+            }
+            if ui.button("Cancel").clicked() {
+                result = Some(CoupleDialogResult::Cancelled);
+            }
+        });
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +507,80 @@ mod tests {
         assert_eq!(h.state().selected_row(), Some(1));
         h.state_mut().set_rows(vec![row("only")]);
         assert_eq!(h.state().selected_row(), None, "stale selection is dropped");
+    }
+
+    fn couple_fixture() -> RoiItemCoupleDialog {
+        RoiItemCoupleDialog::new(
+            &[
+                ("curve", "c1".to_owned()),
+                ("image", "i1".to_owned()),
+                ("image", "i2".to_owned()),
+                ("scatter", "s1".to_owned()),
+            ],
+            &[
+                ("area".to_owned(), CoupleRoiKind::Area),
+                ("span".to_owned(), CoupleRoiKind::Span),
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn couple_dialog_pairs_kinds_with_compatible_rois() {
+        let mut d = couple_fixture();
+        // histogram has no item -> not offered (silx filters empty kinds).
+        assert_eq!(d.kinds(), ["curve", "image", "scatter"]);
+        assert_eq!(
+            (d.items(), d.rois()),
+            (&["c1".to_owned()][..], &["span".to_owned()][..])
+        );
+        d.select_kind(1);
+        assert_eq!(d.items(), ["i1", "i2"]);
+        assert_eq!(d.rois(), ["area"]);
+        d.select(1, 0);
+        assert_eq!(d.couple(), ("i2", "area"));
+        d.select_kind(2);
+        assert_eq!(d.couple(), ("s1", "area"), "item resets on kind change");
+    }
+
+    #[test]
+    fn couple_dialog_is_rejected_without_a_valid_couple() {
+        // An image but only a span ROI: nothing pairs.
+        assert!(
+            RoiItemCoupleDialog::new(
+                &[("image", "i".to_owned())],
+                &[("span".to_owned(), CoupleRoiKind::Span)],
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn couple_dialog_ok_returns_the_choice_and_cancel_none() {
+        use egui_kittest::kittest::Queryable;
+        for (button, want) in [
+            (
+                "OK",
+                CoupleDialogResult::Accepted {
+                    legend: "c1".to_owned(),
+                    roi: "span".to_owned(),
+                },
+            ),
+            ("Cancel", CoupleDialogResult::Cancelled),
+        ] {
+            let mut h = egui_kittest::Harness::new_ui_state(
+                |ui, st: &mut (RoiItemCoupleDialog, Option<CoupleDialogResult>)| {
+                    if let Some(r) = st.0.ui(ui) {
+                        st.1 = Some(r);
+                    }
+                },
+                (couple_fixture(), None),
+            );
+            h.run();
+            h.get_by_label(button).click();
+            h.run();
+            assert_eq!(h.state().1, Some(want));
+        }
     }
 
     #[test]
