@@ -153,6 +153,10 @@ pub fn decode_colormap(text: &str) -> Result<Colormap, ColormapIoError> {
             "vmax_auto" => {
                 cm.vmax_auto = parse_bool(val).ok_or(ColormapIoError::BadValue("vmax_auto"))?
             }
+            "autoscale_mode" if val == "percentile_1_99" => {
+                cm.autoscale_mode = AutoscaleMode::Percentile;
+                cm.autoscale_percentiles = (1.0, 99.0);
+            }
             "autoscale_mode" => {
                 cm.autoscale_mode = AutoscaleMode::from_name(val)
                     .ok_or(ColormapIoError::BadValue("autoscale_mode"))?
@@ -475,5 +479,27 @@ mod tests {
             .replace("vmin 0\n", "vmin 5\n")
             .replace("vmin_auto false", "vmin_auto true");
         assert!(decode_colormap(&auto).is_ok());
+    }
+
+    // silx restoreState -> setAutoscaleMode: the deprecated "percentile_1_99"
+    // of old states means percentile mode with the (1, 99) percentiles
+    // (colors.py:571-579).
+    #[test]
+    fn restores_the_deprecated_percentile_1_99_autoscale_mode() {
+        let mut cm = Colormap::autoscale(ColormapName::Gray);
+        assert!(cm.set_autoscale_mode(AutoscaleMode::Percentile));
+        assert!(cm.set_autoscale_percentiles(5.0, 95.0));
+        let old = encode_colormap(&cm)
+            .replace(
+                "autoscale_mode percentile",
+                "autoscale_mode percentile_1_99",
+            )
+            .lines()
+            .filter(|l| !l.starts_with("percentiles"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let back = decode_colormap(&old).unwrap();
+        assert_eq!(back.autoscale_mode, AutoscaleMode::Percentile);
+        assert_eq!(back.autoscale_percentiles, (1.0, 99.0));
     }
 }

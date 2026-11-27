@@ -74,11 +74,11 @@ pub enum Roi {
     /// Circle with a movable center and a perimeter radius handle (silx
     /// `CircleROI`).
     Circle { center: (f64, f64), radius: f64 },
-    /// An oriented ellipse (silx `EllipseROI`): `center`, two perpendicular
-    /// semi-axes `radii`, and `orientation` in radians. `radii.0` is the
-    /// semi-axis along the `orientation` direction and `radii.1` the one
-    /// perpendicular to it (`orientation + π/2`); `orientation == 0.0` is the
-    /// axis-aligned case where `radii = (x_radius, y_radius)`. Movable center
+    /// An oriented ellipse (silx `EllipseROI`): `center`, the two semi-axes
+    /// `radii` of the two axis handles, and `orientation` in `[0, 2π)`, the
+    /// angle of the *major* axis. Axis 0 lies along `orientation` when
+    /// `radii.0 >= radii.1`, otherwise axis 1 does and axis 0 is at
+    /// `orientation − π/2` (silx `_radius` / `_orientation`). Movable center
     /// plus one perimeter handle per semi-axis, each of which also rotates the
     /// ellipse when dragged off-axis (silx axis anchors set radius + orientation).
     Ellipse {
@@ -247,7 +247,8 @@ impl Roi {
                 radii,
                 orientation,
             } => {
-                let (hx, hy) = ellipse_aabb_half_extents(*radii, *orientation);
+                let (hx, hy) =
+                    ellipse_aabb_half_extents(*radii, ellipse_axis0_angle(*radii, *orientation));
                 let a = t.data_to_pixel(center.0 - hx, center.1 - hy);
                 let b = t.data_to_pixel(center.0 + hx, center.1 + hy);
                 Rect::from_two_pos(a, b)
@@ -348,7 +349,7 @@ impl Roi {
                 radii,
                 orientation,
             } => {
-                let (c, s) = (orientation.cos(), orientation.sin());
+                let (s, c) = ellipse_axis0_angle(*radii, *orientation).sin_cos();
                 match index {
                     0 => *center,
                     // axis0 handle at center + radii.0·(cosθ, sinθ).
@@ -652,13 +653,14 @@ impl Roi {
                 }
             }
             Roi::HRange { y } => match edge {
-                RoiEdge::Bottom => *y = (dy.min(y.1), dy.max(y.1)),
-                RoiEdge::Top => *y = (dy.min(y.0), dy.max(y.0)),
+                // silx limit markers are constrained not to cross each other.
+                RoiEdge::Bottom => y.0 = dy.min(y.1),
+                RoiEdge::Top => y.1 = dy.max(y.0),
                 _ => {}
             },
             Roi::VRange { x } => match edge {
-                RoiEdge::Left => *x = (dx.min(x.1), dx.max(x.1)),
-                RoiEdge::Right => *x = (dx.min(x.0), dx.max(x.0)),
+                RoiEdge::Left => x.0 = dx.min(x.1),
+                RoiEdge::Right => x.1 = dx.max(x.0),
                 _ => {}
             },
             // Single line: the sole edge sets the line's scalar position (silx
@@ -714,20 +716,26 @@ impl Roi {
             } => match edge {
                 // Center handle translates the whole ellipse.
                 RoiEdge::Vertex(0) => *center = (dx, dy),
-                // axis0 handle: set semi-axis 0 to the cursor distance and rotate
-                // so axis0 points at the cursor (silx `EllipseROI.handleDragUpdated`
-                // axis anchors set both radius and orientation).
-                RoiEdge::Vertex(1) => {
+                // Axis handles (silx `EllipseROI.handleDragUpdated`): the dragged
+                // radius becomes the cursor distance and the orientation the
+                // cursor angle, turned by ∓π/2 when the dragged axis is not the
+                // major one.
+                RoiEdge::Vertex(i @ (1 | 2)) => {
                     let (ex, ey) = (dx - center.0, dy - center.1);
-                    radii.0 = ex.hypot(ey);
-                    *orientation = ey.atan2(ex);
-                }
-                // axis1 handle: set semi-axis 1; axis1 is perpendicular to
-                // orientation, so orientation is the cursor angle minus π/2.
-                RoiEdge::Vertex(2) => {
-                    let (ex, ey) = (dx - center.0, dy - center.1);
-                    radii.1 = ex.hypot(ey);
-                    *orientation = ey.atan2(ex) - std::f64::consts::FRAC_PI_2;
+                    let distance = ex.hypot(ey);
+                    let mut angle = if distance == 0.0 { 0.0 } else { ey.atan2(ex) };
+                    if i == 1 {
+                        if radii.1 > distance {
+                            angle += std::f64::consts::FRAC_PI_2;
+                        }
+                        radii.0 = distance;
+                    } else {
+                        if radii.0 > distance {
+                            angle -= std::f64::consts::FRAC_PI_2;
+                        }
+                        radii.1 = distance;
+                    }
+                    *orientation = angle.rem_euclid(std::f64::consts::TAU);
                 }
                 _ => {}
             },
@@ -753,12 +761,19 @@ impl Roi {
                     RoiEdge::Vertex(0) => {
                         *radius = (dx - cx).hypot(dy - cy);
                     }
-                    // Weight handle (Vertex 1) → thickness, symmetric about the
-                    // central radius (silx `_getWeightFromHandle`:
-                    // `weight = 2·|d − radius|`, `d = |center − handle|`).
+                    // Weight handle (Vertex 1): silx constrains the handle to the
+                    // mid direction (`_arcCurvatureMarkerConstraint`), at a
+                    // distance clipped to [radius, 2·radius], then takes
+                    // `weight = 2·|distance − radius|` (`_getWeightFromHandle`).
                     RoiEdge::Vertex(1) => {
-                        let d = (dx - cx).hypot(dy - cy);
-                        *weight = 2.0 * (d - *radius).abs();
+                        let mid = if arc_is_closed(*start_angle, *end_angle) {
+                            *start_angle + std::f64::consts::FRAC_PI_2
+                        } else {
+                            (*start_angle + *end_angle) * 0.5
+                        };
+                        let along = mid.cos() * (dx - cx) + mid.sin() * (dy - cy);
+                        let dist = along.max(*radius).min(*radius * 2.0);
+                        *weight = 2.0 * (dist - *radius).abs();
                     }
                     // Start / end handles (Vertex 2 / 3) → sweep angles (silx
                     // `withStartAngle` / `withEndAngle`), accumulated with the
@@ -879,10 +894,9 @@ impl Roi {
     ///   is `pos` (`LineROI._intersects_unit_square`).
     /// - `Polygon`: even-odd ray-cast crossing test (`Polygon.is_inside`).
     /// - `Circle`: `dist(pos, center) <= radius` (`CircleROI`).
-    /// - `Ellipse`: project `pos − center` onto the ellipse's own axes (rotate by
-    ///   `−orientation`) and test `(x'/radii.0)² + (y'/radii.1)² <= 1` — the
-    ///   oriented form of `EllipseROI.contains` (silx tests against the major-axis
-    ///   angle; here `radii.0`/`radii.1` already are the axis0/axis1 semi-axes).
+    /// - `Ellipse`: project `pos − center` onto the major axis (rotate by
+    ///   `−orientation`) and test `(x'/major)² + (y'/minor)² <= 1`
+    ///   (`EllipseROI.contains`).
     /// - `Arc`: inside the `[inner, outer]` radius ring AND within the angular
     ///   sweep (`ArcROI._arc_roi.py`).
     /// - `Band`: point-in-the-rotated-rectangle of the four band corners
@@ -929,14 +943,13 @@ impl Roi {
                 radii,
                 orientation,
             } => {
-                let (a, b) = *radii;
-                if a <= 0.0 || b <= 0.0 {
+                let (a, b) = (radii.0.max(radii.1), radii.0.min(radii.1));
+                if b <= 0.0 {
                     return false;
                 }
                 let (dx, dy) = (x - center.0, y - center.1);
                 let (c, s) = (orientation.cos(), orientation.sin());
-                // Rotate into the ellipse's own frame: x' along axis0 (radii.0),
-                // y' along axis1 (radii.1).
+                // Rotate into the ellipse's own frame: x' along the major axis.
                 let xr = dx * c + dy * s;
                 let yr = -dx * s + dy * c;
                 (xr * xr) / (a * a) + (yr * yr) / (b * b) <= 1.0
@@ -1002,9 +1015,8 @@ impl Roi {
     }
 
     /// `(major radius, minor radius, orientation)` of an [`Roi::Ellipse`] as
-    /// silx reports them (`getMajorRadius`, `getMinorRadius`, `getOrientation`):
-    /// the orientation is the angle of the major axis in `[0, 2π)`, whichever of
-    /// `radii.0` / `radii.1` that is. `None` for other kinds.
+    /// silx reports them (`getMajorRadius`, `getMinorRadius`, `getOrientation`).
+    /// `None` for other kinds.
     pub fn ellipse_major_minor(&self) -> Option<(f64, f64, f64)> {
         let Roi::Ellipse {
             radii, orientation, ..
@@ -1012,13 +1024,38 @@ impl Roi {
         else {
             return None;
         };
-        let turn = std::f64::consts::TAU;
-        if radii.0 >= radii.1 {
-            Some((radii.0, radii.1, orientation.rem_euclid(turn)))
-        } else {
-            let major_angle = orientation + std::f64::consts::FRAC_PI_2;
-            Some((radii.1, radii.0, major_angle.rem_euclid(turn)))
-        }
+        Some((
+            radii.0.max(radii.1),
+            radii.0.min(radii.1),
+            orientation.rem_euclid(std::f64::consts::TAU),
+        ))
+    }
+
+    /// The 27-point data-space outline of an [`Roi::Ellipse`], laid out as silx
+    /// `EllipseROI._updateGeometry` does (rotated by [`ellipse_axis0_angle`]).
+    /// `None` for other kinds.
+    pub fn ellipse_outline(&self) -> Option<Vec<(f64, f64)>> {
+        let Roi::Ellipse {
+            center,
+            radii,
+            orientation,
+        } = self
+        else {
+            return None;
+        };
+        let (sn, cs) = ellipse_axis0_angle(*radii, *orientation).sin_cos();
+        let n = 27usize;
+        Some(
+            (0..n)
+                .map(|i| {
+                    let (sa, ca) = (i as f64 * std::f64::consts::TAU / n as f64).sin_cos();
+                    (
+                        center.0 + radii.0 * ca * cs - radii.1 * sa * sn,
+                        center.1 + radii.0 * ca * sn + radii.1 * sa * cs,
+                    )
+                })
+                .collect(),
+        )
     }
 
     /// silx `HorizontalRangeROI.setRange`: set the range of an X ([`Roi::VRange`])
@@ -1037,58 +1074,35 @@ impl Roi {
         Ok(())
     }
 
-    /// silx `EllipseROI.setMajorRadius`: the radius of whichever axis is
-    /// currently the major one (`radii.1` when the radii are equal). The
-    /// major-axis angle silx reports is kept, so the stored orientation is
-    /// recomputed if the roles of the axes swap. No-op for other kinds.
+    /// silx `EllipseROI.setMajorRadius`: the radius of axis 0 when it is the
+    /// larger one, else of axis 1. No-op for other kinds.
     pub fn set_ellipse_major_radius(&mut self, radius: f64) {
         if let Roi::Ellipse { radii, .. } = self {
-            let new = if radii.0 > radii.1 {
-                (radius, radii.1)
+            if radii.0 > radii.1 {
+                radii.0 = radius;
             } else {
-                (radii.0, radius)
-            };
-            self.set_ellipse_radii_keeping_major_angle(new);
+                radii.1 = radius;
+            }
         }
     }
 
     /// silx `EllipseROI.setMinorRadius`; see [`Roi::set_ellipse_major_radius`].
     pub fn set_ellipse_minor_radius(&mut self, radius: f64) {
         if let Roi::Ellipse { radii, .. } = self {
-            let new = if radii.0 > radii.1 {
-                (radii.0, radius)
+            if radii.0 > radii.1 {
+                radii.1 = radius;
             } else {
-                (radius, radii.1)
-            };
-            self.set_ellipse_radii_keeping_major_angle(new);
+                radii.0 = radius;
+            }
         }
     }
 
     /// silx `EllipseROI.setOrientation`: `angle` is the major axis' angle,
     /// stored modulo 2π. No-op for other kinds.
     pub fn set_ellipse_orientation(&mut self, angle: f64) {
-        if let Roi::Ellipse {
-            radii, orientation, ..
-        } = self
-        {
-            let turn = std::f64::consts::TAU;
-            let shift = if radii.1 > radii.0 {
-                std::f64::consts::FRAC_PI_2
-            } else {
-                0.0
-            };
-            *orientation = angle.rem_euclid(turn) - shift;
+        if let Roi::Ellipse { orientation, .. } = self {
+            *orientation = angle.rem_euclid(std::f64::consts::TAU);
         }
-    }
-
-    fn set_ellipse_radii_keeping_major_angle(&mut self, new: (f64, f64)) {
-        let Some((_, _, major_angle)) = self.ellipse_major_minor() else {
-            return;
-        };
-        if let Roi::Ellipse { radii, .. } = self {
-            *radii = new;
-        }
-        self.set_ellipse_orientation(major_angle);
     }
 
     /// The draggable handles this ROI exposes, in data space (silx
@@ -1175,15 +1189,15 @@ impl Roi {
             Roi::Circle { center: c, radius } => {
                 vec![v((c.0 + radius, c.1)), translate(*c)]
             }
-            // EllipseROI: two axis vertices + a translate center. The axis
-            // vertices follow `orientation`: axis0 at radii.0·(cosθ, sinθ),
-            // axis1 (perpendicular) at radii.1·(−sinθ, cosθ).
+            // EllipseROI: two axis vertices + a translate center. axis0 sits at
+            // radii.0·(cosθ, sinθ), axis1 (perpendicular) at radii.1·(−sinθ, cosθ),
+            // θ being [`ellipse_axis0_angle`].
             Roi::Ellipse {
                 center: c,
                 radii,
                 orientation,
             } => {
-                let (cs, sn) = (orientation.cos(), orientation.sin());
+                let (sn, cs) = ellipse_axis0_angle(*radii, *orientation).sin_cos();
                 vec![
                     v((c.0 + radii.0 * cs, c.1 + radii.0 * sn)),
                     v((c.0 - radii.1 * sn, c.1 + radii.1 * cs)),
@@ -1648,8 +1662,7 @@ fn arc_shape_points(
     let at = |r: f64, a: f64| (center.0 + a.cos() * r, center.1 + a.sin() * r);
     let inner = radius - weight * 0.5;
     let outer = radius + weight * 0.5;
-    let closed = (end - start).abs() >= std::f64::consts::TAU;
-    if closed {
+    if arc_is_closed(start, end) {
         let angles: Vec<f64> = (0..50)
             .map(|i| i as f64 * std::f64::consts::TAU / 49.0)
             .collect();
@@ -1693,9 +1706,16 @@ fn arc_shape_points(
     }
 }
 
+/// silx `_ArcGeometry.isClosed`: the sweep is `numpy.isclose` to a full turn
+/// (`|Δ − 2π| <= 1e-8 + 1e-5·2π`).
+fn arc_is_closed(start: f64, end: f64) -> bool {
+    let turn = std::f64::consts::TAU;
+    ((end - start).abs() - turn).abs() <= 1e-8 + 1e-5 * turn
+}
+
 /// Data-space position of arc shape-vertex `index`, mirroring silx `ArcROI`'s
 /// handle layout: 0 = mid (at the central `radius`, mid angle), 1 = outer/weight
-/// (the outer radius at the mid angle), 2 = start point, 3 = end point. Returns
+/// (the outer radius at the mid angle; a quarter turn past the start when closed), 2 = start point, 3 = end point. Returns
 /// `None` for any other index or a non-arc ROI.
 fn arc_vertex_pos(roi: &Roi, index: usize) -> Option<(f64, f64)> {
     let Roi::Arc {
@@ -1708,11 +1728,21 @@ fn arc_vertex_pos(roi: &Roi, index: usize) -> Option<(f64, f64)> {
     else {
         return None;
     };
-    let mid_angle = (start_angle + end_angle) * 0.5;
+    // silx `_updateMidHandle` / `_updateWeightHandle`: a closed arc has its mid
+    // handle opposite the start and its weight handle a quarter turn past it.
+    let (mid_angle, weight_angle) = if arc_is_closed(*start_angle, *end_angle) {
+        (
+            start_angle + std::f64::consts::PI,
+            start_angle + std::f64::consts::FRAC_PI_2,
+        )
+    } else {
+        let mid = (start_angle + end_angle) * 0.5;
+        (mid, mid)
+    };
     let at = |r: f64, a: f64| (center.0 + r * a.cos(), center.1 + r * a.sin());
     Some(match index {
         0 => at(*radius, mid_angle),
-        1 => at(arc_outer_radius(*radius, *weight), mid_angle),
+        1 => at(arc_outer_radius(*radius, *weight), weight_angle),
         2 => at(*radius, *start_angle),
         3 => at(*radius, *end_angle),
         _ => return None,
@@ -1765,6 +1795,17 @@ fn band_normal(begin: (f64, f64), end: (f64, f64)) -> (f64, f64) {
         (0.0, 0.0)
     } else {
         (-vy / len, vx / len)
+    }
+}
+
+/// The direction of axis 0 (the first axis handle): the major-axis
+/// `orientation`, turned by −π/2 when axis 1 is the longer one (silx
+/// `EllipseROI._updateGeometry`).
+fn ellipse_axis0_angle(radii: (f64, f64), orientation: f64) -> f64 {
+    if radii.1 > radii.0 {
+        orientation - std::f64::consts::FRAC_PI_2
+    } else {
+        orientation
     }
 }
 
@@ -1837,14 +1878,16 @@ fn arc_contains(
 /// `silx.image.shapes.Polygon.c_is_inside` (a ray cast scanning by `x`, casting
 /// in `+y`). Returns `false` for polygons with fewer than 3 vertices.
 fn point_in_polygon(vertices: &[(f64, f64)], pos: (f64, f64)) -> bool {
+    // silx `Polygon.c_is_inside` keeps the vertices and the query in `float`.
     let n = vertices.len();
     if n < 3 {
         return false;
     }
-    let (px, py) = pos;
+    let (px, py) = (pos.0 as f32, pos.1 as f32);
     let mut inside = false;
-    let (mut ax, mut ay) = vertices[n - 1];
+    let (mut ax, mut ay) = (vertices[n - 1].0 as f32, vertices[n - 1].1 as f32);
     for &(bx, by) in vertices {
+        let (bx, by) = (bx as f32, by as f32);
         // Edge straddles the scan line at x = px (half-open in x), and the
         // short-circuit silx uses to skip edges entirely left of the point.
         if ((ax <= px && px < bx) || (bx <= px && px < ax)) && (py <= ay || py <= by) {
@@ -2167,11 +2210,24 @@ mod tests {
     }
 
     #[test]
-    fn hrange_edge_crosses_opposite_instead_of_collapsing() {
-        // The HRange Bottom edge dragged above the Top edge flips the range.
+    fn range_limit_stops_at_the_opposite_limit() {
+        // silx `__positionMinConstraint` / `__positionMaxConstraint`: a limit
+        // marker cannot cross the other one.
         let mut roi = Roi::HRange { y: (3.0, 7.0) };
         roi.move_edge(RoiEdge::Bottom, (0.0, 9.0));
-        assert_eq!(roi, Roi::HRange { y: (7.0, 9.0) });
+        assert_eq!(roi, Roi::HRange { y: (7.0, 7.0) });
+        let mut roi = Roi::HRange { y: (3.0, 7.0) };
+        roi.move_edge(RoiEdge::Top, (0.0, 1.0));
+        assert_eq!(roi, Roi::HRange { y: (3.0, 3.0) });
+        let mut roi = Roi::VRange { x: (2.0, 8.0) };
+        roi.move_edge(RoiEdge::Left, (9.0, 0.0));
+        assert_eq!(roi, Roi::VRange { x: (8.0, 8.0) });
+        let mut roi = Roi::VRange { x: (2.0, 8.0) };
+        roi.move_edge(RoiEdge::Right, (1.0, 0.0));
+        assert_eq!(roi, Roi::VRange { x: (2.0, 2.0) });
+        // Inside the range the limit follows the cursor.
+        roi.move_edge(RoiEdge::Right, (5.0, 0.0));
+        assert_eq!(roi, Roi::VRange { x: (2.0, 5.0) });
     }
 
     #[test]
@@ -2335,14 +2391,14 @@ mod tests {
 
     #[test]
     fn ellipse_handles_drag_center_and_each_semi_axis() {
-        // Vertex 0 translates the center; Vertex 1 sets the x semi-axis,
-        // Vertex 2 the y semi-axis (silx `EllipseROI`, axis-aligned).
+        // Vertex 0 translates the center; Vertex 1 sets semi-axis 0, Vertex 2
+        // semi-axis 1 (silx `EllipseROI`). Axis 1 outgrowing axis 0 makes it
+        // the major axis, so the orientation turns to π/2.
         let mut roi = Roi::Ellipse {
             center: (0.0, 0.0),
             radii: (3.0, 4.0),
             orientation: 0.0,
         };
-        // Axis-aligned drags (along +x, +y) keep orientation at 0.
         roi.move_edge(RoiEdge::Vertex(1), (5.0, 0.0)); // axis0 semi-axis -> 5
         roi.move_edge(RoiEdge::Vertex(2), (0.0, 7.0)); // axis1 semi-axis -> 7
         roi.move_edge(RoiEdge::Vertex(0), (2.0, 3.0)); // center
@@ -2351,7 +2407,7 @@ mod tests {
             Roi::Ellipse {
                 center: (2.0, 3.0),
                 radii: (5.0, 7.0),
-                orientation: 0.0,
+                orientation: std::f64::consts::FRAC_PI_2,
             }
         );
     }
@@ -2421,10 +2477,12 @@ mod tests {
             panic!("not an arc");
         }
 
-        // Weight handle → weight 2·|d − radius|. d = 6, radius = 3 → weight 6
-        // (radius unchanged); reported inner clamps to 0, outer 6.
+        // Weight handle → weight 2·|d − radius| with d the distance along the
+        // mid direction (π/4). d = 6, radius = 3 → weight 6 (radius unchanged);
+        // reported inner clamps to 0, outer 6.
         let mut roi = base.clone();
-        roi.move_edge(RoiEdge::Vertex(1), (6.0, 0.0));
+        let (s, c) = (PI / 4.0).sin_cos();
+        roi.move_edge(RoiEdge::Vertex(1), (6.0 * c, 6.0 * s));
         if let Roi::Arc { radius, weight, .. } = roi {
             approx(radius, 3.0, "weight keeps radius");
             approx(weight, 6.0, "weight");
@@ -2460,6 +2518,33 @@ mod tests {
     }
 
     #[test]
+    fn closed_arc_weight_handle_sits_a_quarter_turn_after_the_start() {
+        // silx `_updateWeightHandle`: a closed arc (sweep isclose 2π) puts the
+        // weight handle at `startAngle + π/2`, not at the mid angle.
+        let arc = Roi::Arc {
+            center: (1.0, 1.0),
+            radius: 2.0,
+            weight: 2.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU,
+        };
+        let weight = arc_vertex_pos(&arc, 1).unwrap();
+        assert!((weight.0 - 1.0).abs() < 1e-9 && (weight.1 - 4.0).abs() < 1e-9);
+        let mid = arc_vertex_pos(&arc, 0).unwrap();
+        assert!((mid.0 + 1.0).abs() < 1e-9 && (mid.1 - 1.0).abs() < 1e-9);
+        // numpy.isclose(delta, 2π): a sweep a hair under a full turn is closed too.
+        let almost = Roi::Arc {
+            center: (1.0, 1.0),
+            radius: 2.0,
+            weight: 2.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU - 1e-7,
+        };
+        let weight = arc_vertex_pos(&almost, 1).unwrap();
+        assert!((weight.0 - 1.0).abs() < 1e-6 && (weight.1 - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn arc_weight_survives_a_reported_inner_radius_clamp() {
         // R2-15: silx stores (radius, weight) and clamps only the REPORTED inner
         // radius (getInnerRadius, _arc_roi.py:856-865), so `weight > 2·radius`
@@ -2469,18 +2554,17 @@ mod tests {
         use std::f64::consts::FRAC_PI_2;
         let approx =
             |a: f64, b: f64, what: &str| assert!((a - b).abs() < 1e-9, "{what}: {a} vs {b}");
+        // A weight past 2·radius (set by `setGeometry`; the handle cannot drag
+        // there): the reported inner clamps to 0, the stored weight stays 14.
         let mut roi = Roi::Arc {
             center: (0.0, 0.0),
             radius: 3.0,
-            weight: 2.0,
+            weight: 14.0,
             start_angle: 0.0,
             end_angle: FRAC_PI_2,
         };
-        // Fatten past 2·radius: d = 10 → weight 2·|10 − 3| = 14. The reported inner
-        // clamps to 0, but the stored weight is the true 14 (not the clamped 10).
-        roi.move_edge(RoiEdge::Vertex(1), (10.0, 0.0));
         if let Roi::Arc { radius, weight, .. } = roi {
-            approx(radius, 3.0, "radius unchanged by the weight drag");
+            approx(radius, 3.0, "radius unchanged");
             approx(weight, 14.0, "true weight stored, not the clamped 10");
             approx(
                 arc_inner_radius(radius, weight),
@@ -2756,22 +2840,22 @@ mod tests {
     #[test]
     fn ellipse_axis1_handle_drag_sets_perpendicular_orientation() {
         use std::f64::consts::FRAC_PI_2;
-        // axis1 is perpendicular to orientation, so dragging it to +x (angle 0)
-        // makes orientation = 0 − π/2 = −π/2; the semi-axis becomes the distance.
+        // axis1 shorter than axis0 is the minor axis, so dragging it to +x
+        // (angle 0) makes the major-axis orientation 0 − π/2 (mod 2π).
         let mut roi = Roi::Ellipse {
             center: (0.0, 0.0),
             radii: (3.0, 2.0),
             orientation: 0.0,
         };
-        roi.move_edge(RoiEdge::Vertex(2), (4.0, 0.0));
+        roi.move_edge(RoiEdge::Vertex(2), (1.0, 0.0));
         match roi {
             Roi::Ellipse {
                 radii, orientation, ..
             } => {
-                assert!((radii.1 - 4.0).abs() < 1e-9, "axis1 = 4: {radii:?}");
+                assert!((radii.1 - 1.0).abs() < 1e-9, "axis1 = 1: {radii:?}");
                 assert!(
-                    (orientation + FRAC_PI_2).abs() < 1e-9,
-                    "axis1→+x ⟹ θ = −π/2: {orientation}"
+                    (orientation - 3.0 * FRAC_PI_2).abs() < 1e-9,
+                    "axis1→+x ⟹ θ = −π/2 mod 2π: {orientation}"
                 );
             }
             other => panic!("{other:?}"),
@@ -2822,6 +2906,88 @@ mod tests {
     }
 
     #[test]
+    fn ellipse_orientation_is_the_major_axis_angle_whichever_radius_is_larger() {
+        use std::f64::consts::FRAC_PI_2;
+        // silx `EllipseROI`: `_radius` keeps (axis0, axis1) and `_orientation`
+        // is always the major axis, so radii.1 > radii.0 puts axis0 at
+        // orientation − π/2 (silx `_updateGeometry`).
+        let roi = Roi::Ellipse {
+            center: (1.0, 2.0),
+            radii: (3.0, 5.0),
+            orientation: 0.3,
+        };
+        let hs = roi.handles();
+        assert!(
+            (hs[0].pos[0] - 1.886560619984019).abs() < 1e-12,
+            "{:?}",
+            hs[0]
+        );
+        assert!(
+            (hs[0].pos[1] + 0.8660094673768182).abs() < 1e-12,
+            "{:?}",
+            hs[0]
+        );
+        assert!(
+            (hs[1].pos[0] - 5.77668244562803).abs() < 1e-12,
+            "{:?}",
+            hs[1]
+        );
+        assert!(
+            (hs[1].pos[1] - 3.4776010333066982).abs() < 1e-12,
+            "{:?}",
+            hs[1]
+        );
+        assert!(roi.contains((1.0 + 4.9 * 0.3_f64.cos(), 2.0 + 4.9 * 0.3_f64.sin())));
+        assert!(!roi.contains((1.0 + 5.1 * 0.3_f64.cos(), 2.0 + 5.1 * 0.3_f64.sin())));
+        // Dragging axis1 of a circle beyond axis0 makes it the major axis.
+        let mut c = Roi::Ellipse {
+            center: (0.0, 0.0),
+            radii: (2.0, 3.0),
+            orientation: 0.0,
+        };
+        c.move_edge(RoiEdge::Vertex(2), (0.0, 10.0));
+        let Roi::Ellipse {
+            radii, orientation, ..
+        } = c
+        else {
+            unreachable!()
+        };
+        assert_eq!(radii, (2.0, 10.0));
+        assert!((orientation - FRAC_PI_2).abs() < 1e-12, "{orientation}");
+    }
+
+    #[test]
+    fn arc_weight_handle_is_projected_onto_the_mid_bisector_between_radius_and_twice_it() {
+        use std::f64::consts::{PI, TAU};
+        // silx `_arcCurvatureMarkerConstraint` clips the handle's distance along
+        // the mid direction to [radius, 2·radius]; the weight is twice the excess
+        // over the radius (values from silx `ArcROI.handleDragUpdated`).
+        let weight_after = |center, start_angle, end_angle, to| {
+            let mut roi = Roi::Arc {
+                center,
+                radius: 4.0,
+                weight: 2.0,
+                start_angle,
+                end_angle,
+            };
+            roi.move_edge(RoiEdge::Vertex(1), to);
+            let Roi::Arc { weight, .. } = roi else {
+                unreachable!()
+            };
+            weight
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} != {b}");
+        near(weight_after((0.0, 0.0), 0.0, PI, (3.0, 20.0)), 8.0);
+        near(weight_after((0.0, 0.0), 0.0, PI, (0.0, 1.0)), 0.0);
+        near(weight_after((0.0, 0.0), 0.0, PI, (1.0, 6.0)), 4.0);
+        near(weight_after((0.0, 0.0), 0.0, PI, (-2.0, 5.0)), 2.0);
+        near(weight_after((1.0, 2.0), 0.0, TAU, (3.0, 20.0)), 8.0);
+        near(weight_after((1.0, 2.0), 0.0, TAU, (0.0, 1.0)), 0.0);
+        near(weight_after((0.0, 0.0), 1.0, -2.0, (10.0, -3.0)), 8.0);
+        near(weight_after((0.0, 0.0), 1.0, -2.0, (3.0, 20.0)), 0.0);
+    }
+
+    #[test]
     fn ellipse_aabb_half_extents_axis_aligned_and_rotated() {
         use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
         // θ = 0: the bounding box half-extents are just the semi-axes.
@@ -2833,6 +2999,30 @@ mod tests {
         // A circle's bounding box is orientation-invariant.
         let (hx, hy) = ellipse_aabb_half_extents((3.0, 3.0), FRAC_PI_4);
         assert!((hx - 3.0).abs() < 1e-9 && (hy - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn polygon_and_band_contains_use_silx_float32_arithmetic() {
+        // silx `Polygon.c_is_inside` casts vertices and the query to float32,
+        // so far from the origin the 1e6-sized coordinates land on the
+        // 0.0625 float32 grid. Expected values from silx `contains`.
+        let o = 1.0e6;
+        let polygon = Roi::Polygon {
+            vertices: vec![
+                (o - 4.0, o - 4.0),
+                (o + 4.0, o),
+                (o, o),
+                (o + 4.0, o + 4.0),
+                (o - 4.0, o + 2.0),
+            ],
+        };
+        assert!(!polygon.contains((999999.28, 1000002.81)));
+        let band = Roi::Band {
+            begin: (o - 3.0, o - 3.0),
+            end: (o + 3.0, o + 3.0),
+            width: 2.5,
+        };
+        assert!(band.contains((999999.28, 999997.48)));
     }
 
     #[test]
@@ -3607,12 +3797,15 @@ mod tests {
             e((4.0, 2.0), -FRAC_PI_2).ellipse_major_minor(),
             Some((4.0, 2.0, TAU - FRAC_PI_2))
         );
-        // The second semi-axis is the major one: the major axis is 90° on.
-        let (major, minor, angle) = e((2.0, 5.0), 0.0).ellipse_major_minor().unwrap();
-        assert_eq!((major, minor), (5.0, 2.0));
-        assert!((angle - FRAC_PI_2).abs() < 1e-12);
-        let (_, _, angle) = e((2.0, 5.0), PI).ellipse_major_minor().unwrap();
-        assert!((angle - 1.5 * PI).abs() < 1e-12);
+        // The orientation is the major axis whichever radius is larger.
+        assert_eq!(
+            e((2.0, 5.0), FRAC_PI_2).ellipse_major_minor(),
+            Some((5.0, 2.0, FRAC_PI_2))
+        );
+        assert_eq!(
+            e((2.0, 5.0), PI).ellipse_major_minor(),
+            Some((5.0, 2.0, PI))
+        );
         assert_eq!(Roi::Point { x: 0.0, y: 0.0 }.ellipse_major_minor(), None);
     }
 

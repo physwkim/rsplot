@@ -1,4 +1,4 @@
-//! `ComplexImageView::show_amplitude_range_controls` UI (silx
+//! `ComplexImageView` amplitude range dialog (silx
 //! `ComplexImageView._AmplitudeRangeDialog`, ComplexImageView.py:50-155),
 //! verified through the egui_kittest + wgpu harness.
 //!
@@ -33,6 +33,7 @@ fn view_harness() -> (Rc<RefCell<ComplexImageView>>, Harness<'static>) {
     let data = [(3.0f32, 4.0f32), (1.0, 0.0), (0.0, 1.0), (2.0, 0.0)];
     view.set_data(2, 2, &data).expect("2x2 data");
     view.set_mode(ComplexMode::Log10AmplitudePhase);
+    view.open_amplitude_range_dialog();
 
     let view = Rc::new(RefCell::new(view));
     let view_ui = view.clone();
@@ -42,7 +43,7 @@ fn view_harness() -> (Rc<RefCell<ComplexImageView>>, Harness<'static>) {
         .with_pixels_per_point(1.0)
         .renderer(renderer)
         .build_ui(move |ui| {
-            view_ui.borrow_mut().show_amplitude_range_controls(ui);
+            view_ui.borrow_mut().show_amplitude_range_dialog(ui.ctx());
             view_ui.borrow_mut().show(ui);
         });
     (view, harness)
@@ -55,103 +56,61 @@ fn autoscale_checkbox_toggles_the_displayed_max() {
     harness.step();
     // Default: autoscale on (max = None), 2 log10 decades.
     assert_eq!(view.borrow().amplitude_range_info(), (None, 2.0));
+    harness.get_by_label("Data Amplitude Range: [1, 5]");
 
-    // Unchecking autoscale seeds the displayed max from the data's max amplitude
-    // (silx `_autoscaleCheckBoxToggled`), which is exactly 5.0 here.
+    // Unchecking autoscale applies the max the disabled field showed: the data
+    // max, exactly 5.0 here (silx `_autoscaleCheckBoxToggled`).
     harness.get_by_label("autoscale").click();
     harness.step();
     harness.step();
-    let (max, delta) = view.borrow().amplitude_range_info();
-    let max = max.expect("leaving autoscale seeds an explicit displayed max");
-    assert!(
-        (max - 5.0).abs() < 1e-4,
-        "displayed max must seed from the data max amplitude (5.0), got {max}"
-    );
-    assert_eq!(delta, 2.0, "delta is unchanged by the autoscale toggle");
+    assert_eq!(view.borrow().amplitude_range_info(), (Some(5.0), 2.0));
 
     // Re-checking autoscale clears the max back to None (autoscale to data).
     harness.get_by_label("autoscale").click();
     harness.step();
     harness.step();
-    assert_eq!(view.borrow().amplitude_range_info().0, None);
+    assert_eq!(view.borrow().amplitude_range_info(), (None, 2.0));
 }
 
 #[test]
-fn dragging_the_displayed_max_when_enabled_changes_the_range() {
+fn editing_the_delta_applies_when_editing_finishes() {
     let (view, mut harness) = view_harness();
     harness.step();
     harness.step();
+    harness
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .last()
+        .expect("the delta field")
+        .click();
+    harness.step();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    harness
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .last()
+        .unwrap()
+        .type_text("3");
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    harness.step();
+    assert_eq!(view.borrow().amplitude_range_info(), (None, 3.0));
+}
 
-    // Turn autoscale off so the "Displayed Max." drag-value (the first
-    // SpinButton-role node) becomes enabled and seeds to the data max of 5.0.
+#[test]
+fn cancel_restores_the_range_the_dialog_opened_with() {
+    let (view, mut harness) = view_harness();
+    harness.step();
+    harness.step();
     harness.get_by_label("autoscale").click();
     harness.step();
     harness.step();
-    assert!((view.borrow().amplitude_range_info().0.unwrap() - 5.0).abs() < 1e-4);
-
-    // Drag the (now enabled) max drag-value to the right to raise it above 5.0.
-    // It is the first SpinButton-role node (the delta drag-value follows it).
-    let max_rect = harness
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
-        .next()
-        .expect("the max drag-value is present")
-        .rect();
-    let start = max_rect.center();
-    let end = egui::pos2(start.x + 60.0, start.y);
-    harness.drag_at(start);
-    harness.step();
-    for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
-        harness.hover_at(start + (end - start) * t);
-        harness.step();
-    }
-    harness.drop_at(end);
+    assert_eq!(view.borrow().amplitude_range_info().0, Some(5.0));
+    harness.get_by_label("Cancel").click();
     harness.step();
     harness.step();
-
-    let max = view
-        .borrow()
-        .amplitude_range_info()
-        .0
-        .expect("max stays explicit");
-    assert!(
-        max > 5.0,
-        "dragging the enabled displayed-max drag-value right must raise it above \
-         the seeded 5.0, got {max}"
-    );
-}
-
-#[test]
-fn dragging_the_delta_changes_the_log_decades() {
-    let (view, mut harness) = view_harness();
-    harness.step();
-    harness.step();
-    assert_eq!(view.borrow().amplitude_range_info().1, 2.0);
-
-    // The delta drag-value is the last SpinButton-role node in the controls row
-    // (after the autoscale checkbox and the "Displayed Max." drag-value). Drag
-    // it to the right to raise the log-decade count.
-    let delta_rect = {
-        let nodes = harness.get_all_by_role(egui::accesskit::Role::SpinButton);
-        nodes.last().expect("a delta drag-value is present").rect()
-    };
-    let start = delta_rect.center();
-    let end = egui::pos2(start.x + 80.0, start.y);
-    harness.drag_at(start);
-    harness.step();
-    for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
-        harness.hover_at(start + (end - start) * t);
-        harness.step();
-    }
-    harness.drop_at(end);
-    harness.step();
-    harness.step();
-
-    let delta = view.borrow().amplitude_range_info().1;
-    assert!(
-        delta > 2.0,
-        "dragging the delta drag-value right must raise the log-decade count \
-         above the 2.0 default, got {delta}"
-    );
+    assert_eq!(view.borrow().amplitude_range_info(), (None, 2.0));
+    assert!(!view.borrow().amplitude_range_dialog_is_open());
 }
 
 #[test]

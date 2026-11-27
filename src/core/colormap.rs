@@ -1844,8 +1844,8 @@ impl AutoscaleMode {
     /// Human-readable label.
     pub fn label(self) -> &'static str {
         match self {
-            AutoscaleMode::MinMax => "Min/Max",
-            AutoscaleMode::Stddev3 => "Mean ± 3·std",
+            AutoscaleMode::MinMax => "Min/max",
+            AutoscaleMode::Stddev3 => "Mean±3std",
             AutoscaleMode::Percentile => "Percentile",
         }
     }
@@ -1994,7 +1994,7 @@ fn autoscale_mean3std(normalization: Normalization, data: &[f64]) -> (Option<f64
         data.iter().copied().filter(|v| v.is_finite()).collect()
     } else {
         data.iter()
-            .map(|&v| normalization.transform(v))
+            .map(|&v| normalization.transform_cpu(v))
             .filter(|t| t.is_finite())
             .collect()
     };
@@ -2099,6 +2099,12 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn autoscale_mode_labels_are_silx_combo_texts() {
+        let l: Vec<_> = AutoscaleMode::ALL.iter().map(|m| m.label()).collect();
+        assert_eq!(l, ["Min/max", "Mean±3std", "Percentile"]);
+    }
+
     /// silx `preferredColormaps()` defaults, `setPreferredColormaps` dropping
     /// unavailable names and refusing an empty result, and `registerLUT`
     /// appending (colors.py:1076-1133).
@@ -3303,6 +3309,22 @@ mod tests {
     }
 
     #[test]
+    fn log_stddev3_range_uses_silx_table_log_approximation() {
+        // silx `autoscale_mean3std` maps the data through
+        // `LogarithmicNormalization.apply` (the 4096-entry log2 table), so the
+        // range differs from the exact-log10 one at the 1e-5 level.
+        // Reference: `Colormap(normalization='log', autoscaleMode='stddev3')
+        // .getColormapRange(d)` for the data below.
+        let mut data: Vec<f64> = (0..100).map(|i| 10.0 + 0.1 * i as f64).collect();
+        data.extend([1e-3, 1e5]);
+        let (vmin, vmax) =
+            AutoscaleMode::Stddev3.range(Normalization::Log, &data, DEFAULT_PERCENTILES);
+        let (rmin, rmax) = (0.289645291210056, 731.3580133258056);
+        assert!((vmin - rmin).abs() / rmin < 1e-12, "vmin {vmin}");
+        assert!((vmax - rmax).abs() / rmax < 1e-12, "vmax {vmax}");
+    }
+
+    #[test]
     fn log_stddev3_runs_in_normalized_space() {
         // silx _NormalizationMixIn.autoscale_mean3std for non-linear
         // normalizations (math/colormap.py:313-340): mean ± 3·std over
@@ -3312,9 +3334,8 @@ mod tests {
         let mut data = vec![1.0; 20];
         data.push(1e6);
         let n = 21.0f64;
-        let mean = 6.0 / n;
-        let variance: f64 = (20.0 * mean * mean + (6.0 - mean) * (6.0 - mean)) / n;
-        let hi = 10f64.powf(mean + 3.0 * variance.sqrt()); // ~1.3e4 < dmax 1e6
+        // silx's table log gives 13150.873312642623 (exact log10: 13151.45).
+        let hi = 13150.873312642623;
         let (vmin, vmax) =
             AutoscaleMode::Stddev3.range(Normalization::Log, &data, DEFAULT_PERCENTILES);
         // vmin: revert(mean - 3·std) ~ 2.8e-4 is below min_positive = 1, so

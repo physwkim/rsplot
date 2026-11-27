@@ -373,28 +373,63 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
     assert!(fit.borrow().background_config().anchors.is_none());
     assert!(fit.borrow().background_config().estimate_poly_on_strip);
 
-    harness.get_by_label("Background settings").click();
+    // The settings live in silx's FitConfig dialog: edits apply on OK only.
+    harness
+        .query_all_by_label("Configure…")
+        .next()
+        .unwrap()
+        .click();
     harness.run();
-    harness.get_by_label("Smoothing").click();
+    harness
+        .query_all_by_label("Background")
+        .last()
+        .unwrap()
+        .click();
     harness.run();
-    assert!(fit.borrow().background_config().smoothing);
-
+    harness
+        .get_by_label("Apply smoothing prior to strip")
+        .click();
+    harness.run();
+    assert!(
+        !fit.borrow().background_config().smoothing,
+        "not applied before OK"
+    );
     harness.get_by_label("Anchors").click();
     harness.run();
-    assert_eq!(fit.borrow().background_config().anchors, Some(vec![]));
     harness.get_by_label("+ anchor").click();
     harness.run();
-    assert_eq!(fit.borrow().background_config().anchors, Some(vec![0.0]));
-
     harness
         .get_by_label("Fit polynomials on the strip background")
         .click();
     harness.run();
-    assert!(!fit.borrow().background_config().estimate_poly_on_strip);
-
-    harness.get_by_label("Smoothing").click();
+    harness.get_by_label("OK").click();
     harness.run();
-    assert!(!fit.borrow().background_config().smoothing);
+    let c = fit.borrow().background_config().clone();
+    assert!(c.smoothing);
+    assert_eq!(c.anchors, Some(vec![0.0]));
+    assert!(!c.estimate_poly_on_strip);
+
+    // Cancel drops the edits.
+    harness
+        .query_all_by_label("Configure…")
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    harness
+        .query_all_by_label("Background")
+        .last()
+        .unwrap()
+        .click();
+    harness.run();
+    harness
+        .get_by_label("Apply smoothing prior to strip")
+        .click();
+    harness.run();
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(fit.borrow().background_config().smoothing);
+    assert!(!fit.borrow().config_dialog_is_open());
 }
 
 #[test]
@@ -410,4 +445,271 @@ fn fit_widget_returns_the_data_it_fits() {
     let y = fit.y_data().expect("y set");
     assert_eq!(x.len(), 101);
     assert_eq!((x[10], y[10]), (10.0, 21.0));
+}
+
+fn open_fit_window(
+    fit: std::rc::Rc<std::cell::RefCell<FitWidget>>,
+) -> egui_kittest::Harness<'static> {
+    fit.borrow_mut().set_open(true);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(rsplot::egui::vec2(700.0, 900.0))
+        .build_ui(move |ui| fit.borrow_mut().show(ui.ctx()));
+    harness.run();
+    harness
+}
+
+fn gaussian_curve() -> (Vec<f64>, Vec<f64>) {
+    let x: Vec<f64> = (0..100).map(f64::from).collect();
+    let y = x
+        .iter()
+        .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 1.0)
+        .collect();
+    (x, y)
+}
+
+/// silx `FitActionsButtons`: Estimate and Start Fit stay disabled until data
+/// is set (`FitWidget.setData`), Dismiss closes the window.
+#[test]
+fn estimate_start_fit_and_dismiss_follow_the_silx_enable_rules() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let mut h = open_fit_window(fit.clone());
+    let disabled =
+        |h: &egui_kittest::Harness<'_>, l: &str| h.get_by_label(l).accesskit_node().is_disabled();
+    assert!(disabled(&h, "Estimate"));
+    assert!(disabled(&h, "Start Fit"));
+    assert!(!disabled(&h, "Dismiss"));
+
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    h.run();
+    assert!(!disabled(&h, "Estimate"));
+    assert!(!disabled(&h, "Start Fit"));
+
+    h.get_by_label("Dismiss").click();
+    h.run();
+    assert!(!fit.borrow().is_open());
+}
+
+/// Estimate fills the estimation column and stops (silx `FitWidget.estimate`);
+/// Start Fit fits and the status line shows "Reduced chisq:".
+#[test]
+fn estimate_fills_the_table_then_start_fit_reports_chisq() {
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    fit.borrow_mut()
+        .set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    let mut h = open_fit_window(fit.clone());
+    assert!(h.query_by_label("Status:").is_some());
+    assert!(h.query_by_label("Ready").is_some());
+    assert!(h.query_by_label("Reduced chisq:").is_some());
+
+    h.get_by_label("Estimate").click();
+    h.run();
+    assert!(fit.borrow().initial_params().is_some(), "estimation filled");
+    assert!(fit.borrow().fit_curve().is_none(), "estimate does not fit");
+    assert!(h.query_by_label("Ready to Fit").is_some());
+
+    h.get_by_label("Start Fit").click();
+    h.run();
+    assert!(fit.borrow().fit_curve().is_some(), "fit ran");
+    let chisq = fit.borrow().iterative_result().unwrap().reduced_chisq();
+    let text = rsplot::format_reduced_chisq(chisq);
+    assert!(h.query_all_by_label(&text).next().is_some(), "{text:?}");
+    assert!(h.query_by_label("Ready").is_some());
+}
+
+/// silx `Parameters` is one table: Parameter, Estimation, Fit Value, Sigma and
+/// Constraints share a single header row, visible without expanding anything.
+#[test]
+fn parameters_are_one_table_with_the_silx_columns() {
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    fit.borrow_mut()
+        .set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    let mut h = open_fit_window(fit.clone());
+    h.get_by_label("Start Fit").click();
+    h.run();
+    for header in [
+        "Parameter",
+        "Estimation",
+        "Fit Value",
+        "Sigma",
+        "Constraints",
+    ] {
+        assert_eq!(
+            h.query_all_by_label(header).count(),
+            1,
+            "{header} appears once"
+        );
+    }
+}
+
+/// silx `FitWidget.estimate`: every theory defines an estimate function, so
+/// Estimate fills the table for each choice (Linear and the Gaussians too)
+/// and does not fit.
+#[test]
+fn estimate_fills_the_table_for_every_choice() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    for choice in rsplot::FitModelChoice::ALL {
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(choice);
+        fit.estimate();
+        let table = fit.initial_params().unwrap_or_else(|| {
+            panic!("{}: Estimate left the table empty", choice.label());
+        });
+        assert!(!table.is_empty(), "{}", choice.label());
+        assert!(table.iter().all(|v| v.is_finite()), "{}", choice.label());
+        assert!(
+            fit.fit_curve().is_none(),
+            "{}: Estimate fitted",
+            choice.label()
+        );
+    }
+}
+
+fn fitted_center(fit: &FitWidget, index: usize) -> f64 {
+    fit.iterative_result().expect("fitted").fit.parameters[index]
+}
+
+/// silx `FitManager.runfit` writes `fitresult` and `sigma` only: the
+/// Estimation column keeps what Estimate produced.
+#[test]
+fn start_fit_leaves_the_estimation_column_alone() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&x, &y);
+    fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    fit.estimate();
+    let estimated = fit.initial_params().unwrap().to_vec();
+    fit.start_fit();
+    assert!(fit.iterative_result().is_some());
+    assert_eq!(fit.initial_params().unwrap(), estimated.as_slice());
+    assert_ne!(fitted_center(&fit, 2), estimated[2], "fit value differs");
+}
+
+/// silx `startFit` runs `runfit` on the table as it is: with no estimate
+/// there is nothing to start from and the fit fails.
+#[test]
+fn start_fit_without_a_table_fails() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&x, &y);
+    fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    fit.start_fit();
+    assert!(fit.fit_curve().is_none());
+}
+
+/// The table's values and constraints seed the fit, for every kind of
+/// function: pinning the center with a Fixed constraint at an edited
+/// estimation must give exactly that center.
+#[test]
+fn start_fit_seeds_from_the_edited_table() {
+    use rsplot::{Background, Constraint, FitModelChoice};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    for (choice, background) in [
+        (FitModelChoice::IterativeGaussian, Background::None),
+        (FitModelChoice::IterativeGaussian, Background::Constant),
+        (FitModelChoice::MultiGaussian, Background::None),
+        (FitModelChoice::MultiGaussian, Background::Constant),
+    ] {
+        let label = format!("{} over {background:?}", choice.label());
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(choice);
+        fit.set_fit_background(background);
+        fit.estimate();
+        let mut table = fit.initial_params().expect(&label).to_vec();
+        table[1] = 47.0;
+        let mut constraints = fit.param_constraints().to_vec();
+        constraints[1] = Constraint::Fixed;
+        fit.set_initial_params(Some(table));
+        fit.set_param_constraints(constraints);
+        fit.start_fit();
+        let nb = fit.iterative_result().expect(&label).fit.parameters.len()
+            - fit.initial_params().unwrap().len();
+        assert_eq!(fitted_center(&fit, nb + 1), 47.0, "{label}");
+    }
+}
+
+/// silx `FitManager.get_names`: the parameter names of the table, one per
+/// Estimation value, with a background theory too.
+#[test]
+fn parameter_names_match_the_estimation_column() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    for background in [rsplot::Background::None, rsplot::Background::Constant] {
+        for choice in rsplot::FitModelChoice::ALL {
+            let mut fit = FitWidget::new(&rs, 1);
+            fit.set_data(&x, &y);
+            fit.set_selected_choice(choice);
+            fit.set_fit_background(background);
+            fit.estimate();
+            let names = fit.parameter_names();
+            assert_eq!(
+                names.len(),
+                fit.initial_params().unwrap().len(),
+                "{}",
+                choice.label()
+            );
+        }
+    }
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&x, &y);
+    fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    assert_eq!(fit.parameter_names(), ["Height", "Position", "FWHM"]);
+}
+
+/// silx `FitManager.get_fitted_parameters`: the Fit Value column, one value
+/// per table row (not the background's), after a fit and nothing before.
+#[test]
+fn fitted_parameters_are_the_fit_value_column() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    for background in [rsplot::Background::None, rsplot::Background::Constant] {
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+        fit.set_fit_background(background);
+        assert!(fit.fitted_parameters().is_none());
+        fit.estimate();
+        assert!(fit.fitted_parameters().is_none());
+        fit.start_fit();
+        let all = fitted_all(&fit);
+        let values = fit.fitted_parameters().expect("fitted");
+        assert_eq!(values.len(), fit.parameter_names().len());
+        assert_eq!(values.as_slice(), &all[all.len() - values.len()..]);
+    }
+}
+
+fn fitted_all(fit: &FitWidget) -> Vec<f64> {
+    fit.iterative_result()
+        .expect("fitted")
+        .fit
+        .parameters
+        .clone()
 }

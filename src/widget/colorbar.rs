@@ -769,8 +769,10 @@ fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
         return out;
     }
     let n = n as i64;
+    // numpy fills from the first two values: delta = (start + step) - start.
+    let delta = (start + step) - start;
     for i in 0..n {
-        out.push(start + i as f64 * step);
+        out.push(start + i as f64 * delta);
     }
     out
 }
@@ -886,6 +888,22 @@ mod tests {
     }
 
     // --- arange ----------------------------------------------------------
+
+    /// numpy fills `start + i*((start+step)-start)`, so a tick next to zero
+    /// can be `-1.69e-21` and print `-0.000000` (silx reference output).
+    #[test]
+    fn linear_ticks_use_numpy_arange_delta() {
+        let t = tick_layout_with(
+            -5.943331463522456e-06,
+            3.468768710203249e-06,
+            Normalization::Linear,
+            11,
+            Some(TickDisplay::Standard),
+            &|_| 0.0,
+        );
+        let labels: Vec<String> = t.ticks.iter().map(|&v| t.format.format(v)).collect();
+        assert_eq!(labels[6], "-0.000000");
+    }
 
     #[test]
     fn arange_is_stop_exclusive() {

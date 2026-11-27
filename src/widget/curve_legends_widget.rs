@@ -174,8 +174,8 @@ mod tests {
         };
         assert_eq!(
             legend_icon_shapes(&sym_only, r).len(),
-            2,
-            "cross is two strokes"
+            4,
+            "cross is two white outline bars under two coloured bars"
         );
         let none = CurveLegendEntry {
             line_style: LineStyle::None,

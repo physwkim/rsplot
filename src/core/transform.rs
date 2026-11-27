@@ -467,8 +467,8 @@ pub const FLOAT32_MINPOS: f64 = 1.1754943508222875e-38;
 /// - `v < 0`  → `(max(v * 1.1, FLOAT32_SAFE_MIN), v * 0.9)`
 /// - `v > 0`  → `(v * 0.9, min(v * 1.1, FLOAT32_SAFE_MAX))`
 ///
-/// A `NaN` bound clamps to `lower` (matching `numpy.clip`'s NaN→bound on the
-/// platforms silx targets), so the result is always finite and ordered.
+/// A `NaN` bound clamps to `lower`, unlike silx where `numpy.clip` passes the
+/// NaN through (a broken window); this port keeps the result finite and ordered.
 pub fn clamp_axis_limits(min: f64, max: f64, is_log: bool) -> (f64, f64) {
     let lower = if is_log {
         FLOAT32_MINPOS

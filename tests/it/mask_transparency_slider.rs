@@ -4,7 +4,7 @@
 //!
 //! The value path (`set_transparency` → `mask_overlay_lut`) is unit-tested in
 //! `mask_tools.rs`; this exercises the live UI wiring: the rendered
-//! "Transparency" slider, when dragged, routes through `set_transparency` and
+//! "Display:" slider, when dragged, routes through `set_transparency` and
 //! lowers the widget's transparency. `show_toolbar` is pure egui (the overlay
 //! LUT upload is a separate GPU step), so no wgpu render state is needed.
 
@@ -32,14 +32,14 @@ fn dragging_the_transparency_slider_lowers_the_overlay_alpha() {
     harness.step();
     harness.step();
 
-    // Locate the rendered "Transparency" slider and drag its handle toward the
+    // Locate the rendered "Display:" slider and drag its handle toward the
     // left (low) end of its track. A horizontal egui slider maps the pointer x
     // proportionally across the track, so dragging to near the left edge sets a
-    // low value. The label text and the slider share the label "Transparency",
+    // low value. The label text and the slider share the label "Display:",
     // so disambiguate by the slider's accesskit role (egui renders a Slider as
     // a SpinButton node).
     let rect = harness
-        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Transparency")
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Display:")
         .rect();
     // Overshoot far past the left edge so the value clamps to the slider
     // minimum regardless of the track's interior insets.
@@ -58,7 +58,7 @@ fn dragging_the_transparency_slider_lowers_the_overlay_alpha() {
     // The wiring identity: the widget's transparency now equals what the slider
     // displays (so the rendered slider drove `set_transparency`), and it dropped
     // far below the 0.8 default to the slider minimum, 0.3 (silx slider 3..10 of 10).
-    let node = harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Transparency");
+    let node = harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Display:");
     let shown: f32 = node
         .value()
         .expect("slider exposes its value")

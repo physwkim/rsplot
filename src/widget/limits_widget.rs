@@ -18,8 +18,13 @@ pub struct LimitsWidget {
     y_log: bool,
     grid: bool,
 
-    initialized: bool,
+    /// Plot limits at the last frame this widget looked: staged values follow
+    /// the plot whenever it moves for another reason (silx
+    /// `LimitsToolBar._plotWidgetSlot` on `limitsChanged`).
+    seen: Option<PlotLimits>,
 }
+
+type PlotLimits = ((f64, f64), Option<(f64, f64)>);
 
 impl Default for LimitsWidget {
     fn default() -> Self {
@@ -36,7 +41,7 @@ impl Default for LimitsWidget {
             x_log: false,
             y_log: false,
             grid: true,
-            initialized: false,
+            seen: None,
         }
     }
 }
@@ -63,11 +68,23 @@ impl LimitsWidget {
         // just let the user toggle it. If they toggle it here, it pushes to plot.
     }
 
+    fn plot_limits(plot: &Plot2D) -> PlotLimits {
+        (
+            plot.get_graph_x_limits(),
+            plot.get_graph_y_limits(YAxis::Left),
+        )
+    }
+
+    /// Record the plot's current limits; `true` when they differ from the ones
+    /// last recorded (first call included), i.e. the staged values are stale.
+    fn observe(&mut self, current: PlotLimits) -> bool {
+        self.seen.replace(current) != Some(current)
+    }
+
     /// Show the Limits window.
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
-        if !self.initialized {
+        if self.observe(Self::plot_limits(plot)) {
             self.sync_from_plot(plot);
-            self.initialized = true;
         }
 
         if !self.open {
@@ -157,6 +174,25 @@ impl LimitsWidget {
             // Apply limits to plot
             plot.set_graph_x_limits(self.x_min, self.x_max);
             plot.set_graph_y_limits(self.y_min, self.y_max, YAxis::Left);
+            // Our own change is not an external one: keep the staged values.
+            self.seen = Some(Self::plot_limits(plot));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: PlotLimits = ((0.0, 1.0), Some((0.0, 1.0)));
+    const B: PlotLimits = ((2.0, 3.0), Some((0.0, 1.0)));
+
+    #[test]
+    fn staged_values_are_refreshed_only_when_the_plot_limits_move() {
+        let mut w = LimitsWidget::new();
+        assert!(w.observe(A), "first look syncs");
+        assert!(!w.observe(A), "unchanged plot keeps the user's edits");
+        assert!(w.observe(B), "a pan or zoom elsewhere refreshes the fields");
+        assert!(!w.observe(B));
     }
 }

@@ -44,6 +44,12 @@ pub struct RoiStatsRow {
 pub struct RoiStatsWidget {
     rows: Vec<RoiStatsRow>,
     stats: Vec<RoiStat>,
+    /// Legend and kind of the item the rows reduce (silx "Legend" and "Kind"
+    /// columns, `_plotWrapper.getLabel` / `getKind`).
+    legend: String,
+    kind: String,
+    /// Selected row (silx `setSelectionBehavior(SelectRows)`).
+    selected: Option<usize>,
 }
 
 impl Default for RoiStatsWidget {
@@ -51,6 +57,9 @@ impl Default for RoiStatsWidget {
         Self {
             rows: Vec::new(),
             stats: RoiStat::DEFAULT.to_vec(),
+            legend: String::new(),
+            kind: String::new(),
+            selected: None,
         }
     }
 }
@@ -109,6 +118,24 @@ impl RoiStat {
         }
     }
 
+    /// Header tooltip (silx `StatBase.description`; only COM has one).
+    fn header_tooltip(self) -> Option<&'static str> {
+        match self {
+            RoiStat::Com => Some("Center of mass"),
+            _ => None,
+        }
+    }
+
+    /// Cell tooltip (silx `StatBase.getToolTip`).
+    fn cell_tooltip(self) -> Option<&'static str> {
+        match self {
+            RoiStat::Com => Some("Compute the center of mass of the dataset"),
+            RoiStat::CoordMin => Some("Coordinates of the first minimum value of the data"),
+            RoiStat::CoordMax => Some("Coordinates of the first maximum value of the data"),
+            _ => None,
+        }
+    }
+
     fn cell(self, stats: &RoiStats) -> String {
         match self {
             RoiStat::N => stats.count.to_string(),
@@ -141,12 +168,33 @@ impl RoiStatsWidget {
     /// [`PlotWidget::feed_roi_stats`]: crate::widget::high_level::PlotWidget::feed_roi_stats
     pub fn set_rows(&mut self, rows: Vec<RoiStatsRow>) {
         self.rows = rows;
+        if self.selected.is_some_and(|i| i >= self.rows.len()) {
+            self.selected = None;
+        }
     }
 
-    /// Replace the stat columns (silx `ROIStatsWidget.setStats`); the `Roi`
-    /// column always comes first.
+    /// The selected row, if any.
+    pub fn selected_row(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// Select row `i` (the whole row, as silx `SelectRows`).
+    pub fn select_row(&mut self, i: usize) {
+        self.selected = (i < self.rows.len()).then_some(i);
+    }
+
+    /// Replace the stat columns (silx `ROIStatsWidget.setStats`); the `Legend`,
+    /// `Kind` and `Roi` columns always come first.
     pub fn set_stats(&mut self, stats: Vec<RoiStat>) {
         self.stats = stats;
+    }
+
+    /// Set the item the rows reduce: its legend and kind (`curve`, `image`,
+    /// `scatter` or `histogram`), shown in the leading "Legend" and "Kind"
+    /// columns.
+    pub fn set_item(&mut self, legend: impl Into<String>, kind: impl Into<String>) {
+        self.legend = legend.into();
+        self.kind = kind.into();
     }
 
     /// The stat columns, in display order.
@@ -154,19 +202,37 @@ impl RoiStatsWidget {
         &self.stats
     }
 
-    /// The column headers: `Roi` (silx `_ROI_HEADER_DATA.title()`), then each
+    /// The column headers: `Legend`, `Kind`, `Roi` (silx
+    /// `_LEGEND/_KIND/_ROI_HEADER_DATA.title()`), then each
     /// stat of [`Self::stats`] through Python `str.capitalize` as `setStats`
     /// titles them (ROIStatsWidget.py:378).
     pub fn columns(&self) -> Vec<&'static str> {
-        std::iter::once("Roi")
+        ["Legend", "Kind", "Roi"]
+            .into_iter()
             .chain(self.stats.iter().map(|s| s.title()))
             .collect()
+    }
+
+    /// Tooltip of the header of column `col` of [`Self::columns`]: silx
+    /// `stat.description`; the Legend, Kind and Roi columns have none.
+    pub fn header_tooltip(&self, col: usize) -> Option<&'static str> {
+        col.checked_sub(3)
+            .and_then(|i| self.stats.get(i))
+            .and_then(|s| s.header_tooltip())
+    }
+
+    /// Tooltip of the cells of column `col` (silx `stat.getToolTip(kind)`).
+    pub fn cell_tooltip(&self, col: usize) -> Option<&'static str> {
+        col.checked_sub(3)
+            .and_then(|i| self.stats.get(i))
+            .and_then(|s| s.cell_tooltip())
     }
 
     /// The cell texts of row `i` in [`Self::columns`] order.
     pub fn row_texts(&self, i: usize) -> Vec<String> {
         let row = &self.rows[i];
-        std::iter::once(row.label.clone())
+        [self.legend.clone(), self.kind.clone(), row.label.clone()]
+            .into_iter()
             .chain(self.stats.iter().map(|s| s.cell(&row.stats)))
             .collect()
     }
@@ -176,21 +242,191 @@ impl RoiStatsWidget {
     /// the shared [`format_stat`] formatting (silx-style significant digits, `-`
     /// for an empty selection), coordinate cells use `format_coord`.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let mut clicked = None;
         egui::Grid::new("roi_stats_grid")
             .striped(true)
             .show(ui, |ui| {
-                for title in self.columns() {
-                    ui.strong(title);
+                for (col, title) in self.columns().into_iter().enumerate() {
+                    let header = ui.strong(title);
+                    if let Some(tip) = self.header_tooltip(col) {
+                        header.on_hover_text(tip);
+                    }
                 }
                 ui.end_row();
 
                 for i in 0..self.rows.len() {
-                    for cell in self.row_texts(i) {
-                        ui.label(cell);
+                    for (col, cell) in self.row_texts(i).into_iter().enumerate() {
+                        let label = ui.selectable_label(self.selected == Some(i), cell);
+                        if label.clicked() {
+                            clicked = Some(i);
+                        }
+                        if let Some(tip) = self.cell_tooltip(col) {
+                            label.on_hover_text(tip);
+                        }
                     }
                     ui.end_row();
                 }
             });
+        if let Some(i) = clicked {
+            self.select_row(i);
+        }
+    }
+}
+
+/// What a ROI measures, deciding which item kinds it can be paired with (silx
+/// `_GetROIItemCoupleDialog._getCompatibleRois`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoupleRoiKind {
+    /// A 2D region (silx `RegionOfInterest`): pairs with image and scatter.
+    Area,
+    /// An x-span ROI (silx `CurvesROIWidget.ROI`): pairs with curve and
+    /// histogram.
+    Span,
+}
+
+/// The outcome of [`RoiItemCoupleDialog::ui`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoupleDialogResult {
+    /// OK: the chosen item legend and ROI name.
+    Accepted {
+        legend: String,
+        roi: String,
+    },
+    Cancelled,
+}
+
+/// The dialog asking which item and ROI to display stats for (silx
+/// `_GetROIItemCoupleDialog`): a kind, an item and a ROI combo box, with OK and
+/// Cancel.
+pub struct RoiItemCoupleDialog {
+    /// Kinds with at least one visible item and one compatible ROI, with
+    /// those items' legends and ROI names.
+    kinds: Vec<(&'static str, Vec<String>, Vec<String>)>,
+    kind: usize,
+    item: usize,
+    roi: usize,
+}
+
+impl RoiItemCoupleDialog {
+    /// The item kinds silx lists, in its order.
+    const KINDS: [&'static str; 4] = ["curve", "image", "scatter", "histogram"];
+
+    /// Build the dialog from the plot's visible `(kind, legend)` items and its
+    /// `(name, kind)` ROIs. `None` when no kind has both (silx logs
+    /// "no couple item/roi detected" and rejects).
+    pub fn new(items: &[(&str, String)], rois: &[(String, CoupleRoiKind)]) -> Option<Self> {
+        let kinds: Vec<_> = Self::KINDS
+            .into_iter()
+            .filter_map(|kind| {
+                let wanted = match kind {
+                    "image" | "scatter" => CoupleRoiKind::Area,
+                    _ => CoupleRoiKind::Span,
+                };
+                let legends: Vec<String> = items
+                    .iter()
+                    .filter(|(k, _)| *k == kind)
+                    .map(|(_, legend)| legend.clone())
+                    .collect();
+                let names: Vec<String> = rois
+                    .iter()
+                    .filter(|(_, k)| *k == wanted)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                (!legends.is_empty() && !names.is_empty()).then_some((kind, legends, names))
+            })
+            .collect();
+        (!kinds.is_empty()).then_some(Self {
+            kinds,
+            kind: 0,
+            item: 0,
+            roi: 0,
+        })
+    }
+
+    /// The kinds offered by the kind combo box.
+    pub fn kinds(&self) -> Vec<&'static str> {
+        self.kinds.iter().map(|(k, _, _)| *k).collect()
+    }
+
+    /// Select kind `i`; the item and ROI combo boxes are refilled and reset to
+    /// their first entry (silx `_updateValidItemAndRoi`).
+    pub fn select_kind(&mut self, i: usize) {
+        if i < self.kinds.len() {
+            self.kind = i;
+            self.item = 0;
+            self.roi = 0;
+        }
+    }
+
+    /// Legends in the item combo box for the selected kind.
+    pub fn items(&self) -> &[String] {
+        &self.kinds[self.kind].1
+    }
+
+    /// ROI names in the ROI combo box for the selected kind.
+    pub fn rois(&self) -> &[String] {
+        &self.kinds[self.kind].2
+    }
+
+    /// Select item `i` / ROI `j` of the current kind.
+    pub fn select(&mut self, item: usize, roi: usize) {
+        if item < self.items().len() && roi < self.rois().len() {
+            self.item = item;
+            self.roi = roi;
+        }
+    }
+
+    /// The chosen `(legend, roi name)` (silx `getItem` / `getROI`).
+    pub fn couple(&self) -> (&str, &str) {
+        (&self.items()[self.item], &self.rois()[self.roi])
+    }
+
+    /// Draw the three combo boxes and the OK / Cancel buttons.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CoupleDialogResult> {
+        let mut kind = self.kind;
+        let (mut item, mut roi) = (self.item, self.roi);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("couple_kind")
+                .selected_text(self.kinds[self.kind].0)
+                .show_ui(ui, |ui| {
+                    for (i, (name, _, _)) in self.kinds.iter().enumerate() {
+                        ui.selectable_value(&mut kind, i, *name);
+                    }
+                });
+            egui::ComboBox::from_id_salt("couple_item")
+                .selected_text(&self.items()[self.item])
+                .show_ui(ui, |ui| {
+                    for (i, legend) in self.items().iter().enumerate() {
+                        ui.selectable_value(&mut item, i, legend);
+                    }
+                });
+            egui::ComboBox::from_id_salt("couple_roi")
+                .selected_text(&self.rois()[self.roi])
+                .show_ui(ui, |ui| {
+                    for (i, name) in self.rois().iter().enumerate() {
+                        ui.selectable_value(&mut roi, i, name);
+                    }
+                });
+        });
+        if kind != self.kind {
+            self.select_kind(kind);
+        } else {
+            self.select(item, roi);
+        }
+        let mut result = None;
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                let (legend, roi) = self.couple();
+                result = Some(CoupleDialogResult::Accepted {
+                    legend: legend.to_owned(),
+                    roi: roi.to_owned(),
+                });
+            }
+            if ui.button("Cancel").clicked() {
+                result = Some(CoupleDialogResult::Cancelled);
+            }
+        });
+        result
     }
 }
 
@@ -204,6 +440,8 @@ mod tests {
         assert_eq!(
             RoiStatsWidget::new().columns(),
             [
+                "Legend",
+                "Kind",
                 "Roi",
                 "N",
                 "Min",
@@ -219,12 +457,142 @@ mod tests {
     }
 
     #[test]
+    fn tooltips_follow_silx_stat_description_and_get_tool_tip() {
+        let w = RoiStatsWidget::new();
+        let col = |name: &str| w.columns().iter().position(|c| *c == name).unwrap();
+        // Header: only COM has a `description` (stats.py:987).
+        assert_eq!(w.header_tooltip(col("Com")), Some("Center of mass"));
+        assert_eq!(w.header_tooltip(col("Min")), None);
+        assert_eq!(w.header_tooltip(col("Roi")), None);
+        // Cells: `getToolTip` of COM / coords min / coords max.
+        assert_eq!(
+            w.cell_tooltip(col("Com")),
+            Some("Compute the center of mass of the dataset")
+        );
+        assert_eq!(
+            w.cell_tooltip(col("Coords min")),
+            Some("Coordinates of the first minimum value of the data")
+        );
+        assert_eq!(
+            w.cell_tooltip(col("Coords max")),
+            Some("Coordinates of the first maximum value of the data")
+        );
+        assert_eq!(w.cell_tooltip(col("Sum")), None);
+    }
+
+    #[test]
+    fn clicking_a_cell_selects_its_whole_row() {
+        use egui_kittest::kittest::Queryable;
+        let row = |label: &str| RoiStatsRow {
+            label: label.to_owned(),
+            stats: RoiStats {
+                count: 1,
+                min: Some(1.0),
+                max: Some(1.0),
+                mean: Some(1.0),
+                sum: 1.0,
+                integral: 1.0,
+                com: ComCoord::NONE,
+                coord_min: ComCoord::NONE,
+                coord_max: ComCoord::NONE,
+            },
+        };
+        let mut w = RoiStatsWidget::new();
+        w.set_rows(vec![row("first"), row("second")]);
+        assert_eq!(w.selected_row(), None);
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
+        h.run();
+        h.get_by_label("second").click();
+        h.run();
+        assert_eq!(h.state().selected_row(), Some(1));
+        h.state_mut().set_rows(vec![row("only")]);
+        assert_eq!(h.state().selected_row(), None, "stale selection is dropped");
+    }
+
+    fn couple_fixture() -> RoiItemCoupleDialog {
+        RoiItemCoupleDialog::new(
+            &[
+                ("curve", "c1".to_owned()),
+                ("image", "i1".to_owned()),
+                ("image", "i2".to_owned()),
+                ("scatter", "s1".to_owned()),
+            ],
+            &[
+                ("area".to_owned(), CoupleRoiKind::Area),
+                ("span".to_owned(), CoupleRoiKind::Span),
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn couple_dialog_pairs_kinds_with_compatible_rois() {
+        let mut d = couple_fixture();
+        // histogram has no item -> not offered (silx filters empty kinds).
+        assert_eq!(d.kinds(), ["curve", "image", "scatter"]);
+        assert_eq!(
+            (d.items(), d.rois()),
+            (&["c1".to_owned()][..], &["span".to_owned()][..])
+        );
+        d.select_kind(1);
+        assert_eq!(d.items(), ["i1", "i2"]);
+        assert_eq!(d.rois(), ["area"]);
+        d.select(1, 0);
+        assert_eq!(d.couple(), ("i2", "area"));
+        d.select_kind(2);
+        assert_eq!(d.couple(), ("s1", "area"), "item resets on kind change");
+    }
+
+    #[test]
+    fn couple_dialog_is_rejected_without_a_valid_couple() {
+        // An image but only a span ROI: nothing pairs.
+        assert!(
+            RoiItemCoupleDialog::new(
+                &[("image", "i".to_owned())],
+                &[("span".to_owned(), CoupleRoiKind::Span)],
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn couple_dialog_ok_returns_the_choice_and_cancel_none() {
+        use egui_kittest::kittest::Queryable;
+        for (button, want) in [
+            (
+                "OK",
+                CoupleDialogResult::Accepted {
+                    legend: "c1".to_owned(),
+                    roi: "span".to_owned(),
+                },
+            ),
+            ("Cancel", CoupleDialogResult::Cancelled),
+        ] {
+            let mut h = egui_kittest::Harness::new_ui_state(
+                |ui, st: &mut (RoiItemCoupleDialog, Option<CoupleDialogResult>)| {
+                    if let Some(r) = st.0.ui(ui) {
+                        st.1 = Some(r);
+                    }
+                },
+                (couple_fixture(), None),
+            );
+            h.run();
+            h.get_by_label(button).click();
+            h.run();
+            assert_eq!(h.state().1, Some(want));
+        }
+    }
+
+    #[test]
     fn columns_come_from_the_caller_supplied_stats() {
         // silx `ROIStatsWidget.setStats`: the caller's list decides the
         // columns and their order, after the leading `Roi` column.
         let mut w = RoiStatsWidget::new();
         w.set_stats(vec![RoiStat::Sum, RoiStat::N, RoiStat::CoordMax]);
-        assert_eq!(w.columns(), ["Roi", "Sum", "N", "Coords max"]);
+        assert_eq!(
+            w.columns(),
+            ["Legend", "Kind", "Roi", "Sum", "N", "Coords max"]
+        );
         w.set_rows(vec![RoiStatsRow {
             label: "r".to_owned(),
             stats: RoiStats {
@@ -239,12 +607,13 @@ mod tests {
                 coord_max: ComCoord::NONE,
             },
         }]);
-        assert_eq!(w.row_texts(0), ["r", "4.000", "2", "--"]);
+        assert_eq!(w.row_texts(0), ["", "", "r", "4.000", "2", "--"]);
     }
 
     #[test]
     fn row_texts_follow_the_columns() {
         let mut w = RoiStatsWidget::new();
+        w.set_item("img", "image");
         w.set_rows(vec![RoiStatsRow {
             label: "r".to_owned(),
             stats: RoiStats {
@@ -267,7 +636,8 @@ mod tests {
         assert_eq!(
             cells,
             [
-                "r", "2", "1.000", "3.000", "2.000", "4.000", "4.000", "(0.5,)", "--", "--"
+                "img", "image", "r", "2", "1.000", "3.000", "2.000", "4.000", "4.000", "(0.5,)",
+                "--", "--"
             ]
         );
     }

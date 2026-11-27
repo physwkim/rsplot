@@ -1302,23 +1302,20 @@ impl RoiDrawKind {
 /// `_plotShape` (`items/roi.py`, `items/_arc_roi.py:253`, `items/_band_roi.py:169`).
 ///
 /// silx uses the 2-point `"line"` drag for `Line`/`Circle`/`Arc`/`Band` and for
-/// `HorizontalRangeROI`, computing the final geometry from the two points in
+/// `HorizontalRangeROI` and `EllipseROI`, computing the final geometry from the two points in
 /// `setFirstShapePoints`. `Point`/`Cross` use `"point"` (a single click). `Rect`
-/// uses `"rectangle"`. For `Ellipse` this port arms the silx `SelectEllipse`
-/// 2-point interaction (press = center, drag = perimeter point) so an
-/// axis-aligned ellipse is produced directly; silx's `EllipseROI._plotShape` is
-/// `"line"` with an oriented circle default (`items/roi.py:888`/`:953`), which
-/// our axis-aligned `Roi::Ellipse` does not model.
+/// uses `"rectangle"`. `EllipseROI._plotShape` is `"line"` too
+/// (`items/roi.py:888`): the drag is the ray of an oriented circle.
 pub fn roi_draw_mode(kind: RoiDrawKind) -> DrawMode {
     match kind {
         RoiDrawKind::Rect => DrawMode::Rectangle,
-        RoiDrawKind::Ellipse => DrawMode::Ellipse,
         RoiDrawKind::Polygon => DrawMode::Polygon,
         RoiDrawKind::Point | RoiDrawKind::Cross => DrawMode::Point,
         RoiDrawKind::HLine => DrawMode::HLine,
         RoiDrawKind::VLine => DrawMode::VLine,
         RoiDrawKind::Line
         | RoiDrawKind::Circle
+        | RoiDrawKind::Ellipse
         | RoiDrawKind::HRange
         | RoiDrawKind::VRange
         | RoiDrawKind::Arc
@@ -1369,8 +1366,8 @@ pub fn roi_key_action(key: egui::Key, command: bool) -> Option<RoiKeyAction> {
 ///   `items/roi.py:89`/`:176`).
 /// - `Circle` <- `Line`: `center = start`, `radius = |end - start|`
 ///   (silx `CircleROI._setRay`, `items/roi.py:782`).
-/// - `Ellipse` <- `Ellipse{center, semi_axes}`: `radii = semi_axes` (the silx
-///   `SelectEllipse` interaction; see [`roi_draw_mode`]).
+/// - `Ellipse` <- `Line`: a circle of radius `|end - start|` whose orientation
+///   is the angle of that ray (silx `EllipseROI._setRay`, `items/roi.py:954`).
 /// - `HRange` <- `Line`: `y = (min, max)` of the two endpoint Ys (the band over
 ///   a Y range; silx `HorizontalRangeROI.setFirstShapePoints` is the X analogue,
 ///   `items/roi.py:1420`).
@@ -1397,6 +1394,7 @@ pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
         (
             RoiDrawKind::Line
             | RoiDrawKind::Circle
+            | RoiDrawKind::Ellipse
             | RoiDrawKind::HRange
             | RoiDrawKind::VRange
             | RoiDrawKind::Arc
@@ -1405,11 +1403,6 @@ pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
         ) => two(start, end).to_vec(),
         (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => vertices.clone(),
         (RoiDrawKind::Point | RoiDrawKind::Cross, DrawParams::Point { x, y }) => vec![(*x, *y)],
-        // The `SelectEllipse` 2-point interaction: centre, then the corner of
-        // the semi-axes box.
-        (RoiDrawKind::Ellipse, DrawParams::Ellipse { center, semi_axes }) => {
-            vec![*center, (center.0 + semi_axes.0, center.1 + semi_axes.1)]
-        }
         (RoiDrawKind::HLine, DrawParams::HLine { y }) => vec![(0.0, *y)],
         (RoiDrawKind::VLine, DrawParams::VLine { x }) => vec![(*x, 0.0)],
         // Any other (kind, params) pair cannot be produced by roi_draw_mode.
@@ -1476,8 +1469,8 @@ fn roi_template(kind: RoiDrawKind) -> Roi {
 /// - `Point`, `Cross`: the first point.
 /// - `Circle`: centre the first point, radius the distance to the second
 ///   (`_setRay`).
-/// - `Ellipse`: centre the first point, semi-axes the extents to the second;
-///   axis-aligned (see [`roi_draw_mode`]).
+/// - `Ellipse`: centre the first point, radii both the distance to the second,
+///   orientation the angle of that ray in [0, 2π[ (`_setRay`).
 /// - `HRange`, `VRange`: the ordered Ys / Xs of the two points.
 /// - `HLine`, `VLine`: the first point's Y / X.
 /// - `Arc`: the default arc through the two diameter points
@@ -1519,8 +1512,11 @@ pub fn set_first_shape_points(roi: &mut Roi, points: &[(f64, f64)]) -> bool {
         } => {
             let Some((a, b)) = two else { return false };
             *center = a;
-            *radii = ((b.0 - a.0).abs(), (b.1 - a.1).abs());
-            *orientation = 0.0;
+            let r = (b.0 - a.0).hypot(b.1 - a.1);
+            *radii = (r, r);
+            *orientation = (b.1 - a.1)
+                .atan2(b.0 - a.0)
+                .rem_euclid(std::f64::consts::TAU);
         }
         Roi::HRange { y } => {
             let Some((a, b)) = two else { return false };
@@ -3711,7 +3707,7 @@ mod tests {
         use DrawMode as D;
         use RoiDrawKind as K;
         assert_eq!(roi_draw_mode(K::Rect), D::Rectangle);
-        assert_eq!(roi_draw_mode(K::Ellipse), D::Ellipse);
+        assert_eq!(roi_draw_mode(K::Ellipse), D::Line);
         assert_eq!(roi_draw_mode(K::Polygon), D::Polygon);
         assert_eq!(roi_draw_mode(K::Point), D::Point);
         assert_eq!(roi_draw_mode(K::Cross), D::Point);
@@ -3813,17 +3809,31 @@ mod tests {
     }
 
     #[test]
-    fn roi_from_draw_ellipse_radii_are_semi_axes() {
-        let p = DrawParams::Ellipse {
-            center: (1.0, 2.0),
-            semi_axes: (4.0, 2.5),
+    fn roi_from_draw_ellipse_is_a_circle_along_the_dragged_ray() {
+        // silx `EllipseROI._setRay`: radii = |p1 - p0| twice, orientation =
+        // the ray angle in [0, 2π[ (a ray pointing down is 3π/2).
+        let down = DrawParams::Line {
+            start: (1.0, 2.0),
+            end: (1.0, -1.0),
         };
         assert_eq!(
-            roi_from_draw(RoiDrawKind::Ellipse, &p),
+            roi_from_draw(RoiDrawKind::Ellipse, &down),
             Some(Roi::Ellipse {
                 center: (1.0, 2.0),
-                radii: (4.0, 2.5),
-                orientation: 0.0,
+                radii: (3.0, 3.0),
+                orientation: 1.5 * std::f64::consts::PI,
+            })
+        );
+        let back = DrawParams::Line {
+            start: (0.0, 0.0),
+            end: (-2.0, 0.0),
+        };
+        assert_eq!(
+            roi_from_draw(RoiDrawKind::Ellipse, &back),
+            Some(Roi::Ellipse {
+                center: (0.0, 0.0),
+                radii: (2.0, 2.0),
+                orientation: std::f64::consts::PI,
             })
         );
     }

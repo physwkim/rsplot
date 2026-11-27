@@ -78,8 +78,11 @@ pub fn rgba_from_name(color: &str) -> Result<[f64; 4], ColorError> {
         && !digits.is_empty()
         && digits.bytes().all(|b| b.is_ascii_digit())
     {
-        let index: usize = digits.parse().map_err(|_| bad())?;
-        return rgba_from_name(CURVE_COLORS[index % CURVE_COLORS.len()]);
+        // Python ints are unbounded: reduce digit by digit instead of parsing.
+        let index = digits.bytes().fold(0usize, |acc, b| {
+            (acc * 10 + usize::from(b - b'0')) % CURVE_COLORS.len()
+        });
+        return rgba_from_name(CURVE_COLORS[index]);
     }
     if (color.len() == 7 || color.len() == 9) && color.starts_with('#') {
         let hex = |i: usize| {
@@ -160,6 +163,16 @@ mod tests {
         for k in 0..4 {
             assert!((a[k] - b[k]).abs() < 1e-12, "{a:?} vs {b:?}");
         }
+    }
+
+    /// silx `int(match["index"]) % len(colors)` has no integer limit.
+    #[test]
+    fn indexed_color_name_accepts_arbitrarily_long_indices() {
+        // 10**30 + 3 -> index 3
+        close(
+            rgba_from_name("C1000000000000000000000000000003").unwrap(),
+            rgba_from_name("C3").unwrap(),
+        );
     }
 
     /// Reference values from silx `colors.rgba` / `colors.greyed`.

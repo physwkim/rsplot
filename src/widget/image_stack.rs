@@ -489,6 +489,64 @@ impl NavAction {
     }
 }
 
+/// The frame browser's play button state (silx `HorizontalSliderWithBrowser`
+/// `_playButton`, its `QTimer` and `_PlayButtonContextMenu`): a movie that
+/// advances `step` frames every `1/fps` seconds and unchecks itself at the
+/// last frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PlayState {
+    pub playing: bool,
+    /// Frames per second (menu "FPS:", default 10).
+    pub fps: u32,
+    /// Frames advanced per tick (menu "Step:", default 1).
+    pub step: u32,
+    elapsed: f32,
+}
+
+impl Default for PlayState {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            fps: 10,
+            step: 1,
+            elapsed: 0.0,
+        }
+    }
+}
+
+impl PlayState {
+    /// Seconds between two ticks (silx `int(1 / framerate * 1e3)` ms).
+    pub fn interval(&self) -> f32 {
+        1.0 / self.fps.max(1) as f32
+    }
+
+    /// Start or stop the movie (silx `_playButtonToggled`).
+    pub fn set_playing(&mut self, playing: bool) {
+        self.playing = playing;
+        self.elapsed = 0.0;
+    }
+
+    /// Advance the clock by `dt` seconds. On a tick (silx `_updateState`):
+    /// before the last frame it returns the index `current + step`, clamped to
+    /// `last` as `QSlider.setValue` does; at the last frame it stops.
+    pub fn tick(&mut self, dt: f32, current: usize, last: usize) -> Option<usize> {
+        if !self.playing {
+            return None;
+        }
+        self.elapsed += dt;
+        if self.elapsed < self.interval() {
+            return None;
+        }
+        self.elapsed = 0.0;
+        if current < last {
+            Some((current + self.step.max(1) as usize).min(last))
+        } else {
+            self.playing = false;
+            None
+        }
+    }
+}
+
 /// Render the first/prev slider next/last navigation row with a `cur/len`
 /// counter and return the action the user selected this frame, or `None` if no
 /// control was activated. An empty stack (`len == 0`) renders nothing.
@@ -504,32 +562,75 @@ fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui
     icons::icon_button_sized(ui, name, px, false, true, tooltip)
 }
 
-fn navigation_toolbar_ui(ui: &mut egui::Ui, current: usize, len: usize) -> Option<NavAction> {
+fn navigation_toolbar_ui(
+    ui: &mut egui::Ui,
+    current: usize,
+    len: usize,
+    play: &mut PlayState,
+) -> Option<NavAction> {
     if len == 0 {
         return None;
     }
     let mut action = None;
     ui.horizontal(|ui| {
-        if nav_icon_button(ui, "first", "First frame").clicked() {
-            action = Some(NavAction::First);
-        }
-        if nav_icon_button(ui, "previous", "Previous frame").clicked() {
-            action = Some(NavAction::Previous);
-        }
+        // silx `HorizontalSliderWithBrowser`: the slider, then the
+        // `FrameBrowser` (first, previous, 0-based index edit, limits label,
+        // next, last).
         let mut idx = current;
         if ui
-            .add(egui::Slider::new(&mut idx, 0..=len - 1).text("frame"))
+            .add(egui::Slider::new(&mut idx, 0..=len - 1).show_value(false))
             .changed()
         {
             action = Some(NavAction::Goto(idx));
         }
-        if nav_icon_button(ui, "next", "Next frame").clicked() {
+        if nav_icon_button(ui, "first", "").clicked() {
+            action = Some(NavAction::First);
+        }
+        if nav_icon_button(ui, "previous", "").clicked() {
+            action = Some(NavAction::Previous);
+        }
+        let mut edited = current;
+        if ui
+            .add(egui::DragValue::new(&mut edited).range(0..=len - 1))
+            .changed()
+        {
+            action = Some(NavAction::Goto(edited));
+        }
+        ui.label(format!(" limits: 0, {} ", len - 1));
+        if nav_icon_button(ui, "next", "").clicked() {
             action = Some(NavAction::Next);
         }
-        if nav_icon_button(ui, "last", "Last frame").clicked() {
+        if nav_icon_button(ui, "last", "").clicked() {
             action = Some(NavAction::Last);
         }
-        ui.label(format!("{}/{}", current + 1, len));
+        // silx `_playButton`: a checkable camera button with a popup menu.
+        let px = ui.text_style_height(&egui::TextStyle::Body);
+        let button = icons::icon_button_sized(
+            ui,
+            "camera",
+            px,
+            play.playing,
+            true,
+            "Display dataset movie.",
+        );
+        if button.clicked() {
+            play.set_playing(!play.playing);
+        }
+        let arrow = icons::dropdown_arrow_button(ui, play.playing, "Play options", "");
+        egui::Popup::menu(&arrow).show(|ui| {
+            ui.horizontal(|ui| {
+                ui.label("FPS:")
+                    .on_hover_text("Display speed in frames per second");
+                ui.add(egui::DragValue::new(&mut play.fps).range(1..=1_000_000))
+                    .on_hover_text("Display speed in frames per second");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Step:")
+                    .on_hover_text("Step between displayed frames");
+                ui.add(egui::DragValue::new(&mut play.step).range(1..=1_000_000))
+                    .on_hover_text("Step between displayed frames");
+            });
+        });
     });
     action
 }
@@ -583,6 +684,7 @@ pub struct ImageStack {
     /// Whether the table lets sources be removed (silx `setUrlsEditable`,
     /// default off).
     urls_editable: bool,
+    play: PlayState,
 }
 
 /// Clone `base` with its value range autoscaled to `data` (the colormap's own
@@ -630,6 +732,7 @@ impl ImageStack {
             announced: None,
             events: Vec::new(),
             urls_editable: false,
+            play: PlayState::default(),
         }
     }
 
@@ -1053,16 +1156,16 @@ impl ImageStack {
     ///
     /// Returns the egui [`Response`](egui::Response) of the plot area.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> egui::Response {
-        if self.show_table {
-            self.frame_table_ui(ui);
-        }
-        // Same rows as `show_toolbar`: the shared Plot2D control toolbar
-        // (zoom in/out, axis invert, keep-aspect, reset, grid, save/copy)
-        // above the frame-navigation row — callers going through `ui()`
-        // (rather than a separate `show_toolbar` + `show`) get the plot
-        // controls too. The buttons self-apply to the plot.
+        // silx `ImageStack` is a `QMainWindow`: the plot (with its toolbar)
+        // is the central widget, the URL table docks on the right and the
+        // slider/browser docks at the bottom.
         let _ = self.plot.show_toolbar(ui);
-        self.navigation_ui(ui);
+        if self.show_table {
+            egui::Panel::right("image_stack_table")
+                .resizable(true)
+                .show(ui, |ui| self.frame_table_ui(ui));
+        }
+        egui::Panel::bottom("image_stack_slider").show(ui, |ui| self.navigation_ui(ui));
 
         // Lazy path: pull in any finished loads, then dispatch loads for the
         // (possibly just-changed) current slot and its prefetch neighbours.
@@ -1153,12 +1256,21 @@ impl ImageStack {
     /// via the pure [`navigation_toolbar_ui`] and applies the returned action to
     /// the frame nav.
     fn navigation_ui(&mut self, ui: &mut egui::Ui) {
-        if let Some(action) = navigation_toolbar_ui(ui, self.nav.current, self.nav.len()) {
+        let (current, len) = (self.nav.current, self.nav.len());
+        if self.play.playing && len > 0 {
+            let dt = ui.input(|i| i.unstable_dt);
+            if let Some(next) = self.play.tick(dt, current, len - 1) {
+                self.nav.set_current(next);
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f32(self.play.interval()));
+        }
+        if let Some(action) = navigation_toolbar_ui(ui, current, len, &mut self.play) {
             action.apply(&mut self.nav);
         }
     }
 
-    /// Paint a centred spinner with a "Loading…" caption over `rect`,
+    /// Paint a centred spinner over `rect`,
     /// reproducing silx `WaitingOverlay` (a processing wheel centred on the
     /// plot). No real threading is involved.
     fn paint_waiting_overlay(ui: &egui::Ui, rect: egui::Rect) {
@@ -1170,27 +1282,18 @@ impl ImageStack {
         let spinner_size = 30.0;
         let plate = egui::Rect::from_center_size(
             rect.center(),
-            egui::vec2(spinner_size + 24.0, spinner_size + 36.0),
+            egui::vec2(spinner_size + 24.0, spinner_size + 24.0),
         );
         painter.rect_filled(
             plate,
             10.0,
             egui::Color32::from_rgba_unmultiplied(150, 150, 150, 40),
         );
-        let spinner_rect = egui::Rect::from_center_size(
-            rect.center() - egui::vec2(0.0, 8.0),
-            egui::vec2(spinner_size, spinner_size),
-        );
+        let spinner_rect =
+            egui::Rect::from_center_size(rect.center(), egui::vec2(spinner_size, spinner_size));
         egui::Spinner::new()
             .size(spinner_size)
             .paint_at(ui, spinner_rect);
-        painter.text(
-            rect.center() + egui::vec2(0.0, spinner_size / 2.0),
-            egui::Align2::CENTER_CENTER,
-            "Loading…",
-            egui::FontId::proportional(12.0),
-            ui.visuals().strong_text_color(),
-        );
     }
 }
 
@@ -1665,24 +1768,56 @@ mod tests {
         let mut last = egui::Rect::NOTHING;
         let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             ui.horizontal(|ui| {
-                first = nav_icon_button(ui, "first", "First frame").rect;
-                prev = nav_icon_button(ui, "previous", "Previous frame").rect;
                 let mut idx = current;
-                let _ = ui.add(egui::Slider::new(&mut idx, 0..=len - 1).text("frame"));
-                next = nav_icon_button(ui, "next", "Next frame").rect;
-                last = nav_icon_button(ui, "last", "Last frame").rect;
-                let _ = ui.label(format!("{}/{}", current + 1, len));
+                let _ = ui.add(egui::Slider::new(&mut idx, 0..=len - 1).show_value(false));
+                first = nav_icon_button(ui, "first", "").rect;
+                prev = nav_icon_button(ui, "previous", "").rect;
+                let mut edited = current;
+                let _ = ui.add(egui::DragValue::new(&mut edited).range(0..=len - 1));
+                let _ = ui.label(format!(" limits: 0, {} ", len - 1));
+                next = nav_icon_button(ui, "next", "").rect;
+                last = nav_icon_button(ui, "last", "").rect;
             });
         });
         (first, prev, next, last)
     }
 
     #[test]
+    fn play_advances_by_step_each_interval_and_stops_at_the_last_frame() {
+        let mut p = PlayState::default();
+        assert_eq!((p.fps, p.step), (10, 1));
+        assert_eq!(p.tick(1.0, 0, 4), None, "idle: no movement");
+        p.set_playing(true);
+        p.step = 2;
+        assert_eq!(p.tick(0.05, 0, 4), None, "before 1/fps");
+        assert_eq!(p.tick(0.06, 0, 4), Some(2));
+        assert_eq!(p.tick(0.1, 3, 4), Some(4), "clamped to the last frame");
+        assert!(p.playing);
+        assert_eq!(p.tick(0.1, 4, 4), None);
+        assert!(!p.playing, "unchecks at the end");
+    }
+
+    #[test]
+    fn play_button_is_a_camera_toggle_with_silx_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, play: &mut PlayState| {
+                let _ = navigation_toolbar_ui(ui, 0, 3, play);
+            },
+            PlayState::default(),
+        );
+        h.run();
+        h.get_by_label("Display dataset movie.").click();
+        h.run();
+        assert!(h.state().playing);
+    }
+
+    #[test]
     fn navigation_buttons_paint_silx_icon_textures() {
         let n = icons::textured_meshes(|ui| {
-            let _ = navigation_toolbar_ui(ui, 1, 3);
+            let _ = navigation_toolbar_ui(ui, 1, 3, &mut PlayState::default());
         });
-        assert_eq!(n, 4);
+        assert_eq!(n, 5);
     }
 
     fn run_toolbar(
@@ -1693,7 +1828,7 @@ mod tests {
     ) -> Option<NavAction> {
         let mut action = None;
         let _ = ctx.run_headless(raw, |ui| {
-            action = navigation_toolbar_ui(ui, current, len);
+            action = navigation_toolbar_ui(ui, current, len, &mut PlayState::default());
         });
         action
     }
@@ -1813,5 +1948,41 @@ mod tests {
         assert!(!s.needs_load(1));
         s.mark_unloaded(1);
         assert!(s.needs_load(1));
+    }
+
+    /// silx `HorizontalSliderWithBrowser`: a slider, then a browser with a
+    /// 0-based index edit and the label " limits: first, last ".
+    #[test]
+    fn browser_shows_a_zero_based_index_and_the_limits() {
+        use egui_kittest::kittest::Queryable;
+        let h = egui_kittest::Harness::new_ui(|ui| {
+            let _ = navigation_toolbar_ui(ui, 1, 5, &mut PlayState::default());
+        });
+        assert!(h.query_by_label_contains("limits: 0, 4").is_some());
+        assert!(h.query_by_label("2/5").is_none());
+    }
+
+    /// silx `WaitingOverlay` is a bare processing wheel: its text is empty.
+    #[test]
+    fn waiting_overlay_has_no_caption() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let rect = ui.max_rect();
+            ImageStack::paint_waiting_overlay(ui, rect);
+        });
+        out.textures_delta.clear();
+        let texts = out
+            .shapes
+            .iter()
+            .filter(|c| matches!(c.shape, egui::Shape::Text(_)))
+            .count();
+        assert_eq!(texts, 0);
     }
 }

@@ -424,6 +424,13 @@ impl PrintPreview {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui
+                .button("Hide")
+                .on_hover_text("Hide print preview dialog")
+                .clicked()
+            {
+                self.set_open(false);
+            }
+            if ui
                 .button("Clear All")
                 .on_hover_text("Remove all items")
                 .clicked()
@@ -433,7 +440,7 @@ impl PrintPreview {
             let has_sel = self.selected.is_some();
             if ui
                 .add_enabled(has_sel, egui::Button::new("Remove"))
-                .on_hover_text("Remove the selected item")
+                .on_hover_text("Remove selected item (use left click to select)")
                 .clicked()
             {
                 self.remove_selected();
@@ -901,5 +908,21 @@ mod tests {
         assert_eq!(pv.item_count(), 1);
         pv.set_page_size(0, 0);
         assert_eq!(pv.page_size(), (1, 1));
+    }
+
+    /// silx `_buildToolbar`: a "Hide" button (tooltip "Hide print preview
+    /// dialog") closes the preview without clearing it.
+    #[test]
+    fn hide_button_closes_the_preview_and_keeps_its_items() {
+        use egui_kittest::kittest::Queryable;
+        let mut pv = PrintPreview::new();
+        pv.add_image(vec![255; 16], 2, 2, "t", "c", CommentPosition::Center);
+        pv.set_open(true);
+        let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
+        h.get_by_label("Hide").click();
+        h.run();
+        drop(h);
+        assert!(!pv.is_open());
+        assert_eq!(pv.item_count(), 1);
     }
 }

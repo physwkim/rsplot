@@ -1,5 +1,6 @@
 use std::io::{self, Read, Write};
 
+use crate::widget::icons;
 use egui::Color32;
 
 use crate::core::backend::{ImageSpec, ItemHandle};
@@ -365,7 +366,7 @@ pub enum MultipleMasks {
     /// Up to 255 non-overlapping levels (silx `'exclusive'`, the default).
     #[default]
     Exclusive,
-    /// One binary level; the level slider and Clear All are hidden (`'single'`).
+    /// One binary level; the level slider and Clear all are hidden (`'single'`).
     Single,
 }
 
@@ -550,13 +551,10 @@ impl MaskToolsWidget {
         self.multiple_masks
     }
 
-    /// Set the multiple-mask mode (silx `setMultipleMasks`). `Single` edits
-    /// level 1 only.
+    /// Set the multiple-mask mode (silx `setMultipleMasks`). The current level
+    /// is left as it is.
     pub fn set_multiple_masks(&mut self, mode: MultipleMasks) {
         self.multiple_masks = mode;
-        if mode == MultipleMasks::Single {
-            self.level = 1;
-        }
     }
 
     /// The mask, row-major, `height` rows of `width` (silx `getSelectionMask`).
@@ -1088,18 +1086,20 @@ impl MaskToolsWidget {
             // Mask vs. unmask direction for the shape draws (silx
             // `maskStateGroup`); Ctrl inverts it during a draw (silx
             // `_isMasking()`). The hover texts mirror silx's radio tooltips.
-            ui.separator();
-            ui.selectable_value(&mut self.mask_state, true, "Mask")
-                .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
-            ui.selectable_value(&mut self.mask_state, false, "Unmask")
-                .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
+            if self.active_tool != MaskTool::None {
+                ui.separator();
+                ui.selectable_value(&mut self.mask_state, true, "Mask")
+                    .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
+                ui.selectable_value(&mut self.mask_state, false, "Unmask")
+                    .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
+            }
 
             // A `Slider` with text lays itself out in a non-wrapping child ui, so
             // it overflows the window when it starts mid-row; each slider
             // therefore begins its own row.
             ui.end_row();
             if self.multiple_masks == MultipleMasks::Exclusive {
-                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"));
             }
 
             // Per-level overlay color override (silx `getCurrentMaskColor` /
@@ -1136,20 +1136,21 @@ impl MaskToolsWidget {
                 .add(
                     egui::Slider::new(&mut alpha, 0.3..=1.0)
                         .step_by(0.1)
-                        .text("Transparency"),
+                        .text("Display:"),
                 )
+                .on_hover_text("Set the transparency of the mask display")
                 .changed()
             {
                 self.set_transparency(alpha);
             }
 
-            if self.active_tool != MaskTool::None {
+            if matches!(self.active_tool, MaskTool::Pencil | MaskTool::Eraser) {
                 // silx pencil width: a 1-50 slider for quick adjust plus a 1-1024
                 // spin box for precise/large widths (_BaseMaskToolsWidget.py
                 // :822-846, synced via _pencilWidthChanged). Both edit the same
                 // `brush_size`, so egui keeps them in lockstep.
                 ui.end_row();
-                ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Brush size"));
+                ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Pencil size"));
                 ui.add(
                     egui::DragValue::new(&mut self.brush_size)
                         .range(1..=1024)
@@ -1175,20 +1176,35 @@ impl MaskToolsWidget {
             // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
             let invert_shortcut =
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-            if ui
-                .button("Invert")
-                .on_hover_text("Invert current mask (Ctrl+I)")
-                .clicked()
+            if icons::icon_button(
+                ui,
+                "mask-invert",
+                false,
+                true,
+                "Invert current mask (Ctrl+I)",
+            )
+            .clicked()
                 || invert_shortcut
             {
                 self.invert();
                 self.commit();
             }
-            if ui.button("Clear").clicked() {
+            if icons::icon_button(
+                ui,
+                "mask-clear",
+                false,
+                true,
+                "Clear current mask level (Del)",
+            )
+            .clicked()
+            {
                 self.clear();
                 self.commit();
             }
-            if self.multiple_masks == MultipleMasks::Exclusive && ui.button("Clear All").clicked() {
+            if self.multiple_masks == MultipleMasks::Exclusive
+                && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
+                    .clicked()
+            {
                 self.clear_all();
                 self.commit();
             }
@@ -1199,10 +1215,7 @@ impl MaskToolsWidget {
             // below. Errors from the native shims are swallowed like silx's
             // QMessageBox warnings (no in-app caller to surface them to here).
             ui.separator();
-            if ui
-                .button("Load...")
-                .on_hover_text("Load mask from file")
-                .clicked()
+            if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked()
             {
                 let _ = self.load_mask_dialog();
             }
@@ -1273,6 +1286,8 @@ impl MaskToolsWidget {
             let (row, col) = pencil_cell(cx, cy);
             self.paint_pencil_point(row, col, do_mask);
             if finished {
+                // silx commits the stroke on `drawingFinished`.
+                self.commit();
                 self.end_pencil_stroke();
             }
         }
@@ -2831,6 +2846,57 @@ pub(crate) fn pencil_steps(
 
 #[cfg(test)]
 mod tests {
+    fn toolbar_shows(tool: MaskTool, label: &str) -> bool {
+        use egui_kittest::kittest::Queryable;
+        let mut w = MaskToolsWidget::new(4, 4);
+        w.active_tool = tool;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(w));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+        h.run();
+        h.query_all_by_label(label).next().is_some()
+    }
+
+    /// silx `_updateInteractiveMode`: the Mask/Unmask radios show only while a
+    /// drawing tool is active.
+    #[test]
+    fn mask_state_radios_follow_the_drawing_tool() {
+        assert!(!toolbar_shows(MaskTool::None, "Unmask"));
+        assert!(toolbar_shows(MaskTool::Rectangle, "Unmask"));
+        assert!(toolbar_shows(MaskTool::Pencil, "Unmask"));
+    }
+
+    /// silx `pencilSetting.setVisible(self._drawingMode == "pencil")`.
+    #[test]
+    fn pencil_width_shows_only_for_the_pencil() {
+        assert!(!toolbar_shows(MaskTool::None, "Pencil size"));
+        assert!(!toolbar_shows(MaskTool::Rectangle, "Pencil size"));
+        assert!(toolbar_shows(MaskTool::Pencil, "Pencil size"));
+    }
+
+    #[test]
+    fn invert_clear_and_load_are_icon_buttons_with_the_silx_tooltips() {
+        // silx `_BaseMaskToolsWidget`: `QToolButton`s whose default action has an
+        // icon show the icon only; the text lives in the tooltip.
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let wc = w.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 200.0))
+            .build_ui(move |ui| wc.borrow_mut().show_toolbar(ui));
+        h.run();
+        for text in ["Invert", "Clear", "Clear all", "Load..."] {
+            assert!(h.query_by_label(text).is_none(), "{text} is icon-only");
+        }
+        h.get_by_label("Clear all mask levels");
+        h.get_by_label("Clear current mask level (Del)");
+        h.get_by_label("Load mask from file");
+        h.get_by_label("Invert current mask (Ctrl+I)").click();
+        h.run();
+        assert!(w.borrow().selection_mask().iter().all(|&v| v != 0));
+    }
+
     #[test]
     fn draws_land_in_cells_through_the_image_origin_and_scale() {
         // silx `_plotDrawEvent`: `(points - origin) / scale`, `size / scale`.
@@ -2913,10 +2979,11 @@ mod tests {
     #[test]
     fn toolbar_tool_buttons_paint_silx_icon_textures() {
         // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
-        // and pencil are icon-only tool buttons; there is no eraser action.
+        // and pencil are icon-only tool buttons, plus load, invert, clear and
+        // clear all; there is no eraser action.
         let mut w = MaskToolsWidget::new(4, 4);
         let n = crate::widget::icons::textured_meshes(|ui| w.show_toolbar(ui));
-        assert_eq!(n, 5);
+        assert_eq!(n, 9);
     }
 
     use super::*;
@@ -2983,6 +3050,56 @@ mod tests {
         // Ctrl released: the next segment masks again.
         frame(&mut w, vec![egui::Event::PointerMoved(c)], false);
         assert!(masked(&w) > 0, "releasing Ctrl masks again");
+    }
+
+    /// silx commits the stroke on `drawingFinished`
+    /// (`MaskToolsWidget.py:871-873`): one undo step per stroke.
+    #[test]
+    fn a_finished_pencil_stroke_is_one_undo_step() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::PlotView;
+        let ctx = egui::Context::default();
+        let mut plot = crate::core::plot::Plot::new(0);
+        plot.limits = (0.0, 20.0, 0.0, 20.0);
+        let mut w = MaskToolsWidget::new(20, 20);
+        w.active_tool = MaskTool::Pencil;
+        let screen = egui::vec2(300.0, 300.0);
+        let mut frame = |w: &mut MaskToolsWidget, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            let mut area = egui::Rect::NOTHING;
+            let _ = ctx.run_headless(raw, |ui| {
+                let resp = PlotView::new().show(ui, &mut plot);
+                area = resp.transform.area;
+                w.handle_interaction(&resp);
+            });
+            area
+        };
+        let area = frame(&mut w, vec![]);
+        let a = area.center() - egui::vec2(60.0, 60.0);
+        let b = area.center() + egui::vec2(60.0, 60.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut w, vec![egui::Event::PointerMoved(a), button(a, true)]);
+        frame(&mut w, vec![egui::Event::PointerMoved(b)]);
+        assert!(
+            !w.can_undo(),
+            "nothing is committed while the button is held"
+        );
+        frame(&mut w, vec![button(b, false)]);
+        assert!(w.can_undo(), "the release commits the stroke");
+        assert!(w.undo());
+        assert!(
+            w.mask.iter().all(|&v| v == 0),
+            "one undo removes the stroke"
+        );
     }
 
     #[test]
@@ -3945,20 +4062,19 @@ mod tests {
     }
 
     #[test]
-    fn npy_load_rejects_non_uint8_dtype() {
-        // A header advertising float64 ('<f8') is rejected: silx masks are u8.
+    fn npy_load_casts_float64_to_uint8_like_silx() {
+        // silx: numpy.asarray(mask, dtype=numpy.uint8) truncates 2.9 to 2.
         let header = b"{'descr': '<f8', 'fortran_order': False, 'shape': (1, 1), }";
         let mut buf = Vec::new();
         buf.extend_from_slice(b"\x93NUMPY");
         buf.extend_from_slice(&[1u8, 0u8]);
         buf.extend_from_slice(&(header.len() as u16).to_le_bytes());
         buf.extend_from_slice(header);
-        // 8 bytes of body (one f64), never reached because dtype check fails.
-        buf.extend_from_slice(&[0u8; 8]);
+        buf.extend_from_slice(&2.9f64.to_le_bytes());
 
         let mut w = MaskToolsWidget::new(1, 1);
-        let err = w.read_npy(buf.as_slice()).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        w.read_npy(buf.as_slice()).unwrap();
+        assert_eq!(w.mask, vec![2]);
     }
 
     #[test]
@@ -4480,7 +4596,8 @@ mod tests {
         assert_eq!(w.selection_mask(), &[0, 3, 0, 7]);
         w.level = 9;
         w.set_multiple_masks(MultipleMasks::Single);
-        assert_eq!(w.level, 1, "single mode edits level 1 only");
+        // silx `setMultipleMasks` only hides the level widget; the level is kept.
+        assert_eq!(w.level, 9);
         w.set_selection_mask(Some(&[0, 3, 0, 7]), 2, 2);
         assert_eq!(w.selection_mask(), &[0, 1, 0, 1]);
     }

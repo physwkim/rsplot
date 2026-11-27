@@ -1162,6 +1162,13 @@ mod tests {
     }
 
     #[test]
+    fn format_g_python_keeps_the_sign_of_negative_zero() {
+        // CPython: "%g" % -0.0 == "-0", f"{-0.0:.5g}" == "-0".
+        assert_eq!(format_g_python(-0.0, 5), "-0");
+        assert_eq!(format_g_python(0.0, 5), "0");
+    }
+
+    #[test]
     fn format_g_python_matches_python_5g() {
         // Finite: same 5-sig-fig %g as format_significant.
         assert_eq!(format_g_python(1.5, 5), "1.5");

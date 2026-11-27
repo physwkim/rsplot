@@ -37,6 +37,7 @@ mod compare_images_setters;
 mod compare_separator;
 mod complex_amplitude_controls;
 mod complex_field3d_modes;
+mod complex_mode_menu;
 mod complex_one_implementation;
 mod complex_set_data_zoom;
 mod current_item;

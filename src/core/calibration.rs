@@ -100,10 +100,14 @@ impl ArrayCalibration {
         }
     }
 
-    /// Calibrate one value by index (silx `__call__` on an `int`).
-    pub fn apply_index(&self, index: usize) -> Result<f64, CalibrationError> {
-        self.values
-            .get(index)
+    /// Calibrate one value by index (silx `__call__` on an `int`). A negative
+    /// index counts from the end, as numpy indexing does.
+    pub fn apply_index(&self, index: isize) -> Result<f64, CalibrationError> {
+        let n = self.values.len() as isize;
+        let i = if index < 0 { index + n } else { index };
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| self.values.get(i))
             .copied()
             .ok_or(CalibrationError::SizeMismatch)
     }
@@ -209,6 +213,10 @@ mod tests {
             Err(CalibrationError::SizeMismatch)
         );
         assert_eq!(c.apply_index(3), Err(CalibrationError::SizeMismatch));
+        // numpy negative indexing: -1 is the last value, -len the first.
+        assert_eq!(c.apply_index(-1), Ok(5.0));
+        assert_eq!(c.apply_index(-3), Ok(c.apply_index(0).unwrap()));
+        assert_eq!(c.apply_index(-4), Err(CalibrationError::SizeMismatch));
         assert_eq!(ArrayCalibration::new(vec![]), Err(CalibrationError::Empty));
         let f = FunctionCalibration::new(|x| 3.0 * x + 1.0, true);
         assert_eq!((f.apply(2.0), f.slope()), (7.0, Some(3.0)));

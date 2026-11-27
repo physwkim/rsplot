@@ -318,3 +318,39 @@ fn enabling_auto_reset_zoom_resets_the_view_at_once() {
     assert!((0.5 * (x0 + x1) - 4.0).abs() < 1e-9);
     assert_eq!(app.borrow().plot().y_limits(YAxis::Left), Some((0.0, 8.0)));
 }
+
+/// silx `ImageStack` docks the URL table on the right and the slider at the
+/// bottom of the plot (central widget).
+#[test]
+fn table_is_docked_right_and_slider_bottom() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut stack = ImageStack::new(&rs, 0);
+    stack.set_sources(vec!["alpha::0".to_string(), "beta::1".to_string()]);
+    let app = Rc::new(RefCell::new(stack));
+    let app_ui = app.clone();
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(600.0, 500.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().ui(ui);
+        });
+    harness.step();
+    harness.step();
+
+    let row = harness.get_by_label("alpha::0").rect();
+    let slider_top = harness
+        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .map(|n| n.rect().min.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        row.min.x > 300.0,
+        "table is docked on the right half: {row:?}"
+    );
+    assert!(
+        slider_top > 400.0,
+        "slider is docked at the bottom: {slider_top}"
+    );
+}

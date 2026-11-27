@@ -12,7 +12,8 @@
 //! CurveStyle `plot-toggle-points` · ZoomIn `zoom-in` · ZoomOut `zoom-out` ·
 //! ZoomBack `zoom-back` · Save `document-save` · Copy `edit-copy` ·
 //! Print `document-print` · AutoscaleX `plot-xauto` · AutoscaleY `plot-yauto` ·
-//! MedianFilter `median-filter` · PixelHistogram `pixel-intensities`.
+//! MedianFilter `median-filter` · PixelHistogram `pixel-intensities` ·
+//! ColormapDialog display mode `colormap-range` / `colormap-histogram`.
 //! No silx counterpart: MinorGrid (keeps its hand-painted glyph).
 //!
 //! States follow Qt/silx: checked is a background highlight drawn by the
@@ -89,6 +90,13 @@ icon_table!(
     "math-fit",
     "math-mean",
     "math-sigma",
+    "math-amplitude",
+    "math-square-amplitude",
+    "math-phase",
+    "math-real",
+    "math-imaginary",
+    "math-phase-color",
+    "math-phase-color-log",
     "draw-pencil",
     "first",
     "previous",
@@ -108,6 +116,24 @@ icon_table!(
     "add-shape-vertical",
     "add-shape-polygon",
     "add-shape-unknown",
+    "scale-auto",
+    "scale-fixed",
+    "camera",
+    "ruler",
+    "mask-invert",
+    "mask-clear",
+    "mask-clear-all",
+    "document-open",
+    "plot-roi-below",
+    "plot-roi-between",
+    "plot-roi-above",
+    "cube-front",
+    "cube-bottom",
+    "cube-left",
+    "arrow-keys",
+    "side-histograms",
+    "colormap-range",
+    "colormap-histogram",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
@@ -494,6 +520,27 @@ mod tests {
     use super::*;
 
     const BG: [u8; 3] = [239, 239, 239];
+
+    #[test]
+    fn silx_icons_of_the_mask_ruler_viewpoint_and_roi_controls_are_bundled() {
+        for name in [
+            "ruler",
+            "mask-invert",
+            "mask-clear",
+            "mask-clear-all",
+            "document-open",
+            "plot-roi-below",
+            "plot-roi-between",
+            "plot-roi-above",
+            "cube-front",
+            "cube-bottom",
+            "cube-left",
+            "arrow-keys",
+            "side-histograms",
+        ] {
+            assert!(svg_source(name).is_some(), "{name} is not bundled");
+        }
+    }
 
     #[test]
     fn every_icon_rasterizes_at_both_densities_and_themes() {

@@ -6,10 +6,10 @@ use crate::core::background::{
     Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
 };
 use crate::core::fitting::{
-    Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction, FitResult,
-    GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
-    fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_from,
-    fit_peak_with_background,
+    BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction,
+    FitResult, GaussianEstimateFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
+    estimate_multi_gaussian, fit_multi_gaussian_from, fit_multi_gaussian_from_with_background,
+    fit_peak_from, fit_peak_from_with_background, multi_gaussian_param_names,
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
@@ -38,6 +38,234 @@ pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
         Some(v) if v.is_nan() => "   nan".to_string(),
         Some(v) => format!("{v:6.2}"),
     }
+}
+
+/// A background fit as the result to show: the total curve with the
+/// background's parameters first.
+fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
+    let mut peak = bp.peak;
+    peak.fit.y_fit = bp.total;
+    peak
+}
+
+/// The estimation of an analytic choice (Linear, Gaussian estimate): its
+/// closed-form parameters, all free.
+fn analytic_seed(fit: Option<FitResult>) -> Option<(Vec<String>, Vec<f64>, Vec<Constraint>)> {
+    fit.map(|r| {
+        let free = vec![Constraint::Free; r.parameters.len()];
+        (r.param_names, r.parameters, free)
+    })
+}
+
+/// silx `FitConfigWidget` "Function" row: the combo and the always-enabled
+/// Configure button; true when Configure was clicked.
+fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Function");
+        egui::ComboBox::from_id_salt("fit_function_combo")
+            .selected_text(choice.label())
+            .show_ui(ui, |ui| {
+                for c in FitModelChoice::ALL {
+                    ui.selectable_value(choice, c, c.label())
+                        .on_hover_text(c.description());
+                }
+            });
+        ui.button("Configure…")
+            .on_hover_text("Open a configuration dialog for the selected function")
+            .clicked()
+    })
+    .inner
+}
+
+/// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" lines.
+fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
+    ui.horizontal(|ui| {
+        ui.label("Status:");
+        ui.label(status);
+        ui.label("Reduced chisq:");
+        ui.label(chisq);
+    });
+}
+
+/// What was clicked among silx `FitActionsButtons`.
+#[derive(Default)]
+struct ActionClicks {
+    estimate: bool,
+    start_fit: bool,
+    dismiss: bool,
+}
+
+/// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
+/// always enabled.
+fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
+    ui.horizontal(|ui| ActionClicks {
+        estimate: ui
+            .add_enabled(has_data, egui::Button::new("Estimate"))
+            .clicked(),
+        start_fit: ui
+            .add_enabled(has_data, egui::Button::new("Start Fit"))
+            .clicked(),
+        dismiss: ui.button("Dismiss").clicked(),
+    })
+    .inner
+}
+
+/// silx `FitConfigWidget` "Background" row; true when Configure was clicked.
+fn background_row(ui: &mut egui::Ui, background: &mut Background) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Background");
+        egui::ComboBox::from_id_salt("fit_background_combo")
+            .selected_text(background_label(*background))
+            .show_ui(ui, |ui| {
+                for (bg, label) in BACKGROUND_CHOICES {
+                    ui.selectable_value(background, bg, label)
+                        .on_hover_text(background_description(bg));
+                }
+            });
+        ui.button("Configure…")
+            .on_hover_text("Open a configuration dialog for the selected background")
+            .clicked()
+    })
+    .inner
+}
+
+/// silx `FitConfigWidget.WeightCheckBox`.
+fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
+    ui.checkbox(flag, "Weighted fit").on_hover_text(
+        "Enable usage of weights in the least-square problem.\n Use the \
+         uncertainties (sigma) if provided, else use sqrt(y).",
+    );
+}
+
+/// silx `SearchPage`: the "Define FWHM manually" and "Define scaling manually"
+/// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
+fn peak_search_group(ui: &mut egui::Ui, c: &mut PeakSearchConfig, flags: &mut FitConstraintFlags) {
+    ui.group(|ui| {
+        let mut manual = !c.auto_fwhm;
+        if ui
+            .checkbox(&mut manual, "Define FWHM manually")
+            .on_hover_text(
+                "If disabled, the FWHM parameter used for peak search is estimated based on \
+                 the highest peak in the data",
+            )
+            .changed()
+        {
+            c.auto_fwhm = !manual;
+        }
+        ui.add_enabled_ui(manual, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Fwhm Points");
+                ui.add(egui::DragValue::new(&mut c.fwhm_points).range(0..=999_999))
+                    .on_hover_text("Typical peak fwhm (number of data points)");
+            });
+        });
+    });
+    ui.group(|ui| {
+        let mut manual = matches!(flags.yscaling, YScaling::Fixed(_));
+        if ui
+            .checkbox(&mut manual, "Define scaling manually")
+            .on_hover_text(
+                "If disabled, the Y scaling used for peak search is estimated automatically",
+            )
+            .changed()
+        {
+            flags.yscaling = if manual {
+                YScaling::default()
+            } else {
+                YScaling::Auto
+            };
+        }
+        ui.add_enabled_ui(manual, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Y Scaling");
+                if let YScaling::Fixed(f) = &mut flags.yscaling {
+                    ui.add(egui::DragValue::new(f).speed(0.1)).on_hover_text(
+                        "Data values will be multiplied by this value prior to peak search",
+                    );
+                }
+            });
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.label("Sensitivity");
+        ui.add(
+            egui::DragValue::new(&mut c.sensitivity)
+                .range(1.0..=f64::MAX)
+                .speed(0.1),
+        )
+        .on_hover_text(
+            "Peak search sensitivity threshold, expressed as a multiple of the standard \
+                 deviation of the noise.\nMinimum value is 1 (to be detected, peak must be \
+                 higher than the estimated noise)",
+        );
+    });
+    ui.checkbox(&mut flags.force_peak_presence, "Force peak presence")
+        .on_hover_text(
+            "If peak search algorithm is unsuccessful, place one peak at the maximum of the curve",
+        );
+}
+
+/// silx `ConstraintsPage`: the checkable "Set constraints" group box; its
+/// force-checkboxes stay visible but disabled while it is unchecked.
+fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
+    ui.group(|ui| {
+        let mut set = !c.no_constraints;
+        if ui
+            .checkbox(&mut set, "Set constraints")
+            .on_hover_text(
+                "Disable 'Set constraints' to remove all constraints on all fit parameters",
+            )
+            .changed()
+        {
+            c.no_constraints = !set;
+        }
+        ui.add_enabled_ui(set, |ui| {
+            ui.checkbox(&mut c.positive_height_area, "Force positive height/area")
+                .on_hover_text("Fit must find positive peaks");
+            ui.checkbox(&mut c.quoted_position, "Force position in interval")
+                .on_hover_text("Fit must position peak within X limits");
+            ui.checkbox(&mut c.positive_fwhm, "Force positive FWHM")
+                .on_hover_text("Fit must find a positive FWHM");
+            ui.checkbox(&mut c.same_fwhm, "Force same FWHM for all peaks")
+                .on_hover_text("Fit must find same FWHM for all peaks");
+            ui.checkbox(&mut c.quoted_eta, "Force Eta between 0 and 1")
+                .on_hover_text("Fit must find Eta between 0 and 1 for pseudo-Voigt function");
+        });
+    });
+}
+
+/// silx `ParametersTab` column headers and tooltips (`Parameters.py:116-132`).
+const PARAMETER_HEADERS: [(&str, &str); 7] = [
+    ("Parameter", "Fit parameter name"),
+    (
+        "Estimation",
+        "Estimated value for fit parameter. You can edit this column.",
+    ),
+    ("Fit Value", "Actual value for parameter, after fit"),
+    ("Sigma", "Uncertainty (same unit as the parameter)"),
+    (
+        "Constraints",
+        "Constraint to be applied to the parameter for fit",
+    ),
+    (
+        "Min/Parame",
+        "First parameter for constraint (name of another param or min value)",
+    ),
+    (
+        "Max/Factor/Delta",
+        "Second parameter for constraint (max value, or factor/delta)",
+    ),
+];
+/// The `PARAMETER_HEADERS` columns the table shows, in silx's order.
+const TABLE_COLUMNS: [usize; 5] = [0, 1, 2, 3, 4];
+
+/// One header row of a parameter table, then `end_row`.
+fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
+    for &c in columns {
+        let (label, tip) = PARAMETER_HEADERS[c];
+        ui.label(label).on_hover_text(tip);
+    }
+    ui.end_row();
 }
 
 /// The finite x extent of `x_data` as a `(min, max)` fit window, or `(0.0, 1.0)`
@@ -163,30 +391,124 @@ const BACKGROUND_CHOICES: [(Background, &str); 9] = [
     (Background::Polynomial { degree: 5 }, "Degree 5 Polynomial"),
 ];
 
-/// The editors for every [`BackgroundConfig`] field.
-fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig) {
+/// The values silx's `FitConfig` dialog edits: its Peak search, Constraints
+/// and Background pages.
+#[derive(Clone, Debug, PartialEq)]
+struct FitConfigDraft {
+    peak_search: PeakSearchConfig,
+    flags: FitConstraintFlags,
+    background: BackgroundConfig,
+}
+
+/// The tabs of silx `getFitConfigDialog`, in its order.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum ConfigTab {
+    #[default]
+    Constraints,
+    PeakSearch,
+    Background,
+}
+
+/// An open `FitConfig` dialog: the page shown, the values it opened with
+/// ("Undo changes") and the edits so far.
+struct ConfigDialogState {
+    tab: ConfigTab,
+    opened: FitConfigDraft,
+    draft: FitConfigDraft,
+}
+
+const CONFIG_TABS: [(ConfigTab, &str); 3] = [
+    (ConfigTab::Constraints, "Constraints"),
+    (ConfigTab::PeakSearch, "Peak search"),
+    (ConfigTab::Background, "Background"),
+];
+
+/// The body of silx `FitConfig`'s dialog. `opened` is what "Undo changes"
+/// restores. Returns `Some(true)` on OK and `Some(false)` on Cancel.
+fn fit_config_dialog_ui(
+    ui: &mut egui::Ui,
+    tab: &mut ConfigTab,
+    draft: &mut FitConfigDraft,
+    opened: &FitConfigDraft,
+) -> Option<bool> {
     ui.horizontal(|ui| {
-        ui.checkbox(&mut c.smoothing, "Smoothing");
-        ui.add_enabled(
-            c.smoothing,
-            egui::DragValue::new(&mut c.smoothing_width)
-                .range(1..=101)
-                .prefix("width "),
-        );
+        for (t, label) in CONFIG_TABS {
+            ui.selectable_value(tab, t, label);
+        }
     });
+    ui.separator();
+    match *tab {
+        ConfigTab::Constraints => constraints_group(ui, &mut draft.flags),
+        ConfigTab::PeakSearch => {
+            peak_search_group(ui, &mut draft.peak_search, &mut draft.flags);
+        }
+        ConfigTab::Background => {
+            show_background_config(ui, &mut draft.background, &mut draft.flags.strip.enabled)
+        }
+    }
+    ui.separator();
     ui.horizontal(|ui| {
-        ui.label("Strip");
-        ui.add(
-            egui::DragValue::new(&mut c.strip_width)
-                .range(1..=usize::MAX)
-                .prefix("width "),
-        );
-        ui.add(egui::DragValue::new(&mut c.strip_iterations).prefix("iterations "));
-        ui.add(
-            egui::DragValue::new(&mut c.strip_threshold_factor)
-                .speed(0.01)
-                .prefix("threshold "),
-        );
+        if ui.button("Undo changes").clicked() {
+            *draft = opened.clone();
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Cancel").clicked() {
+                return Some(false);
+            }
+            ui.button("OK").clicked().then_some(true)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// The editors for every [`BackgroundConfig`] field. silx `BackgroundPage`
+/// is the checkable "Subtract strip background prior to estimation" group
+/// (`strip`) holding the strip and smoothing fields, disabled while unchecked.
+fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &mut bool) {
+    ui.group(|ui| {
+        ui.checkbox(strip, "Subtract strip background prior to estimation")
+            .on_hover_text(
+                "The strip algorithm strips away peaks to compute the signal background.\n\n\
+                 Use these controls to configure the strip algorithm.",
+            );
+        ui.add_enabled_ui(*strip, |ui| {
+            egui::Grid::new("fit_background_strip").show(ui, |ui| {
+                ui.label("Strip width (in samples)");
+                ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
+                    .on_hover_text("Width, in number of samples, of the strip operator");
+                ui.end_row();
+                ui.label("Number of iterations");
+                ui.add(egui::DragValue::new(&mut c.strip_iterations).range(1..=999_999))
+                    .on_hover_text("Number of iterations of the strip algorithm");
+                ui.end_row();
+                ui.label("Strip threshold factor");
+                ui.add(egui::DragValue::new(&mut c.strip_threshold_factor).speed(0.01))
+                    .on_hover_text(
+                        "Factor used by the strip algorithm to decide whether a sample value \
+                         should be stripped.\nThe value must be higher than the average of the \
+                         2 samples at +- w times this factor.\n",
+                    );
+                ui.end_row();
+            });
+            ui.checkbox(&mut c.smoothing, "Apply smoothing prior to strip")
+                .on_hover_text(
+                    "Apply a smoothing before subtracting strip background in fit and estimate processes",
+                );
+            ui.add_enabled_ui(c.smoothing, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Smoothing width (Savitsky-Golay)");
+                    ui.add(
+                        egui::DragValue::new(&mut c.smoothing_width)
+                            .range(3..=101)
+                            .speed(0.1),
+                    )
+                    .on_hover_text(
+                        "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
+                    );
+                });
+            });
+        });
     });
     ui.horizontal(|ui| {
         ui.label("Snip");
@@ -219,6 +541,33 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig) {
         }
         if ui.small_button("+ anchor").clicked() {
             list.push(list.last().copied().unwrap_or(0.0));
+        }
+    }
+}
+
+/// The theory description silx shows as the background combo item's tooltip
+/// (`bgtheories.THEORY[name].description`).
+fn background_description(background: Background) -> &'static str {
+    match background {
+        Background::None => "No background function",
+        Background::Constant => "Constant background",
+        Background::Linear => "Linear background, parameters 'Constant' and 'Slope'",
+        Background::Strip => {
+            "Compute background using a strip filter\nParameters 'StripWidth', 'StripIterations'"
+        }
+        Background::Snip => "Compute background using a snip filter\nParameter 'SnipWidth'",
+        Background::Polynomial { degree: 2 } => {
+            "Quadratic polynomial background, Parameters 'a', 'b' and 'c'\ny = a*x^2 + b*x +c"
+        }
+        Background::Polynomial { degree: 3 } => {
+            "Cubic polynomial background, Parameters 'a', 'b', 'c' and 'd'\n\
+             y = a*x^3 + b*x^2 + c*x + d"
+        }
+        Background::Polynomial { degree: 4 } => {
+            "Quartic polynomial background\ny = a*x^4 + b*x^3 + c*x^2 + d*x + e"
+        }
+        Background::Polynomial { .. } => {
+            "Quaintic polynomial background\ny = a*x^5 + b*x^4 + c*x^3 + d*x^2 + e*x + f"
         }
     }
 }
@@ -410,6 +759,61 @@ fn make_constraint(
     })
 }
 
+/// The Constraints cell of silx's `Parameters` table for parameter `i`: a code
+/// combo (`UI_CONSTRAINT_KINDS`) and the payload editor for the selected code
+/// (QUOTED min/max, FACTOR/DELTA/SUM reference picker + value).
+fn constraint_cell(ui: &mut egui::Ui, i: usize, names: &[String], constraints: &mut [Constraint]) {
+    ui.horizontal(|ui| {
+        let current = constraint_kind(constraints[i]);
+        let mut kind = current;
+        egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
+            .selected_text(constraint_kind_label(kind))
+            .show_ui(ui, |ui| {
+                for choice in UI_CONSTRAINT_KINDS {
+                    ui.selectable_value(&mut kind, choice, constraint_kind_label(choice));
+                }
+            });
+        if kind != current {
+            // silx rejects FACTOR/DELTA/SUM when no
+            // related parameter exists; leave it.
+            if let Some(c) = make_constraint(kind, i, constraints) {
+                constraints[i] = c;
+            }
+        }
+        // Reference-picker candidates (snapshot
+        // before the &mut borrow below).
+        let tieable: Vec<bool> = constraints
+            .iter()
+            .enumerate()
+            .map(|(j, c)| j != i && !is_tied(*c))
+            .collect();
+        match &mut constraints[i] {
+            Constraint::Quoted { min, max } => {
+                ui.label("min");
+                ui.add(egui::DragValue::new(min).speed(0.1));
+                ui.label("max");
+                ui.add(egui::DragValue::new(max).speed(0.1));
+            }
+            Constraint::Factor { reference, factor } => {
+                reference_param_combo(ui, i, reference, names, &tieable);
+                ui.label("×");
+                ui.add(egui::DragValue::new(factor).speed(0.1));
+            }
+            Constraint::Delta { reference, delta } => {
+                reference_param_combo(ui, i, reference, names, &tieable);
+                ui.label("+");
+                ui.add(egui::DragValue::new(delta).speed(0.1));
+            }
+            Constraint::Sum { reference, sum } => {
+                reference_param_combo(ui, i, reference, names, &tieable);
+                ui.label("Σ−");
+                ui.add(egui::DragValue::new(sum).speed(0.1));
+            }
+            _ => {}
+        }
+    });
+}
+
 /// A combo that picks the *reference* parameter for a `FACTOR`/`DELTA`/`SUM`
 /// tie on `param_index`, offering every other parameter not itself tied/ignored
 /// (`tieable[j]`), shown by name (silx `relatedto` candidate list).
@@ -542,6 +946,43 @@ impl FitModelChoice {
         }
     }
 
+    /// The theory description silx shows as the combo item's tooltip
+    /// (`fittheories.THEORY[name].description`); Linear and Gaussian
+    /// (Estimate) have no silx theory.
+    pub fn description(self) -> &'static str {
+        match self {
+            FitModelChoice::Linear => "Linear function\ny = m*x + c",
+            FitModelChoice::GaussianEstimate => "Gaussian function estimated from the data",
+            FitModelChoice::IterativeGaussian | FitModelChoice::MultiGaussian => {
+                "Gaussian functions"
+            }
+            FitModelChoice::IterativeGaussianArea => "Gaussian functions (area)",
+            FitModelChoice::IterativeSplitGaussian => "Asymmetric gaussian functions",
+            FitModelChoice::IterativeLorentzian => "Lorentzian functions",
+            FitModelChoice::IterativeLorentzianArea => "Lorentzian functions (area)",
+            FitModelChoice::IterativeSplitLorentzian => "Asymmetric lorentzian functions",
+            FitModelChoice::IterativePseudoVoigt => "Pseudo-Voigt functions",
+            FitModelChoice::IterativeAreaPseudoVoigt => "Pseudo-Voigt functions (area)",
+            FitModelChoice::IterativeSplitPseudoVoigt
+            | FitModelChoice::IterativeSplitPseudoVoigt2 => "Asymmetric pseudo-Voigt functions",
+            FitModelChoice::IterativeStepDown => "Step down function",
+            FitModelChoice::IterativeStepUp => "Step up function",
+            FitModelChoice::IterativeSlit => "Slit function",
+            FitModelChoice::IterativeAtanStepUp => "Arctan step up function",
+            FitModelChoice::IterativeHypermet => "Hypermet functions",
+            FitModelChoice::IterativePolynomial2 => "Degree 2 polynomial\ny = a*x^2 + b*x +c",
+            FitModelChoice::IterativePolynomial3 => {
+                "Degree 3 polynomial\ny = a*x^3 + b*x^2 + c*x + d"
+            }
+            FitModelChoice::IterativePolynomial4 => {
+                "Degree 4 polynomial\ny = a*x^4 + b*x^3 + c*x^2 + d*x + e"
+            }
+            FitModelChoice::IterativePolynomial5 => {
+                "Degree 5 polynomial\ny = a*x^5 + b*x^4 + c*x^3 + d*x^2 + e*x + f"
+            }
+        }
+    }
+
     /// The [`PeakModel`] this choice maps to, if it is one of the iterative
     /// models.
     pub fn peak_model(self) -> Option<PeakModel> {
@@ -646,6 +1087,10 @@ pub struct FitWidget {
     background: Background,
     /// Strip/Snip parameter dialog opened by the Background "Configure" button.
     background_dialog: crate::widget::background_widget::BackgroundDialog,
+    /// The text of silx's "Status:" line (`FitManager.state`).
+    status: &'static str,
+    /// silx `FitConfig` dialog while open (`Some`); edits a draft until OK.
+    config_dialog: Option<ConfigDialogState>,
     /// Per-parameter constraints for the current single-peak model (silx
     /// `FitWidget` parameter table). Resynced (cleared to all-`Free`) whenever
     /// the selected model's parameter count changes; empty until first synced.
@@ -659,6 +1104,10 @@ pub struct FitWidget {
     /// populates it; the next fit then starts from these (possibly edited)
     /// values. Reset on data or model change.
     initial_params: Option<Vec<f64>>,
+    /// Row names of the estimation table for choices without a fixed
+    /// parameter list (Linear, Gaussian estimate, multi-peak Gaussians);
+    /// filled with `initial_params` by [`FitWidget::estimate`].
+    estimation_names: Vec<String>,
     /// silx `bgtheories.CONFIG`: the settings the background theory runs with.
     background_config: BackgroundConfig,
     /// Peak search settings of the multi-gaussian choice (silx `FitConfig`).
@@ -698,9 +1147,12 @@ impl FitWidget {
             fit_range: None,
             background: Background::None,
             background_dialog: Default::default(),
+            config_dialog: None,
+            status: "Ready",
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
             initial_params: None,
+            estimation_names: Vec::new(),
             background_config: BackgroundConfig::default(),
             peak_search: PeakSearchConfig::default(),
             fit_flags: FitConstraintFlags::default(),
@@ -798,7 +1250,10 @@ impl FitWidget {
 
     /// Set the selected fit model choice.
     pub fn set_selected_choice(&mut self, choice: FitModelChoice) {
-        self.selected_choice = choice;
+        if choice != self.selected_choice {
+            self.selected_choice = choice;
+            self.clear_estimate();
+        }
     }
 
     /// The background theory subtracted before an iterative peak fit (silx
@@ -812,7 +1267,10 @@ impl FitWidget {
     /// models fit the background-subtracted residual and display the
     /// reconstructed total curve.
     pub fn set_fit_background(&mut self, background: Background) {
-        self.background = background;
+        if background != self.background {
+            self.background = background;
+            self.clear_estimate();
+        }
     }
 
     /// The background settings (silx `bgtheories.CONFIG`).
@@ -850,29 +1308,55 @@ impl FitWidget {
         self.initial_params = params;
     }
 
-    /// Ensure the per-parameter state matches a model with `n` parameters:
-    /// `constraints` resets to all-`Free` when its length differs, and a stale
-    /// `initial_params` (wrong length) is dropped (silx clears the parameter
-    /// table on theory change). Returns `true` when every constraint is `Free`
-    /// (the unconstrained default, so the fit can take the byte-identical path).
-    fn ensure_constraints_len(&mut self, model: PeakModel) -> bool {
+    /// The parameter names of the table's rows (silx `FitManager.get_names`):
+    /// the selected peak model's, else those the last Estimate or fit produced.
+    pub fn parameter_names(&self) -> Vec<String> {
+        match self.selected_choice.peak_model() {
+            Some(model) => model.param_names(),
+            None if !self.estimation_names.is_empty() => self.estimation_names.clone(),
+            None => self
+                .fit_result
+                .as_ref()
+                .map(|r| r.param_names.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The Fit Value column (silx `FitManager.get_fitted_parameters`): the
+    /// fitted value of each table row, `None` before a fit. With a background
+    /// theory the solver's vector starts with the background's parameters;
+    /// those are not rows, so they are left out.
+    pub fn fitted_parameters(&self) -> Option<Vec<f64>> {
+        let n = self.parameter_names().len();
+        let r = self
+            .fit_result
+            .as_ref()
+            .filter(|r| r.parameters.len() >= n)?;
+        Some(r.parameters[r.parameters.len() - n..].to_vec())
+    }
+
+    /// Keep the table's per-parameter state sized for `model` without
+    /// re-estimating (silx refills it only on Estimate).
+    fn sync_table_len(&mut self, model: PeakModel) {
         let n = model.param_names().len();
-        let ranged;
-        let (xs, ys) = if model == PeakModel::Hypermet || self.fit_range.is_some() {
-            ranged = self.ranged_data();
-            (&ranged.0[..], &ranged.1[..])
-        } else {
-            (&self.x_data[..], &self.y_data[..])
-        };
-        let fresh = model.estimate_constraints(&self.estimator_flags(), xs, ys);
-        if self.constraints.len() != n || fresh != self.estimated_constraints {
-            self.constraints = fresh.clone();
-            self.estimated_constraints = fresh;
+        if self.constraints.len() != n {
+            self.constraints = vec![Constraint::Free; n];
+            self.estimated_constraints.clear();
         }
         if self.initial_params.as_ref().is_some_and(|p| p.len() != n) {
             self.initial_params = None;
         }
-        self.constraints.iter().all(|c| *c == Constraint::Free)
+    }
+
+    /// silx `FitWidget.__initialParameters`: a new theory or background
+    /// empties the parameter table and the previous fit.
+    fn clear_estimate(&mut self) {
+        self.clear_fit();
+        self.initial_params = None;
+        self.estimation_names.clear();
+        self.constraints.clear();
+        self.estimated_constraints.clear();
+        self.status = "Ready";
     }
 
     /// The most recent iterative-fit result (covariance / chi-square), if the
@@ -927,17 +1411,21 @@ impl FitWidget {
             ));
         }
 
-        // Clear previous fit
-        if let Some(handle) = self.fit_handle {
+        self.clear_fit();
+        self.initial_params = None;
+        self.estimation_names.clear();
+        self.estimated_constraints.clear();
+        self.plot.reset_zoom_to_data();
+    }
+
+    /// Drop the previous fit: its curve and results.
+    fn clear_fit(&mut self) {
+        if let Some(handle) = self.fit_handle.take() {
             self.plot.remove(handle);
-            self.fit_handle = None;
         }
         self.fit_result = None;
         self.fit_points = None;
         self.iterative_result = None;
-        self.initial_params = None;
-        self.estimated_constraints.clear();
-        self.plot.reset_zoom_to_data();
     }
 
     /// Restrict the data to the configured fit range, if any, keeping only
@@ -958,197 +1446,195 @@ impl FitWidget {
         )
     }
 
-    /// Perform the fit using the currently selected [`FitModelChoice`].
-    ///
-    /// Iterative peak models are refined with Levenberg-Marquardt and populate
-    /// the results table (per-parameter error + reduced chi-square); the
-    /// analytical Linear / Gaussian-estimate choices keep their original
-    /// behaviour. Honors the configured fit range.
+    /// The data the selected function is estimated on: the fit-range finite
+    /// samples, minus the background theory for the peak models (silx
+    /// `FitManager.estimate` estimates the function on `y - background`).
+    fn function_data(&self) -> (Vec<f64>, Vec<f64>) {
+        let (xs, mut ys) = self.ranged_data();
+        if self.selected_choice.peak_model().is_some() && self.background != Background::None {
+            let bg = self
+                .background
+                .with(&self.background_config)
+                .compute(&xs, &ys);
+            for (y, b) in ys.iter_mut().zip(bg) {
+                *y -= b;
+            }
+        }
+        (xs, ys)
+    }
+
+    /// silx `FitWidget.estimate`: fill the estimation column and the
+    /// constraints from the selected function's estimator, without fitting.
+    pub fn estimate(&mut self) {
+        if self.x_data.is_empty() {
+            return;
+        }
+        let (xs, ys) = self.function_data();
+        let seed: Option<(Vec<String>, Vec<f64>, Vec<Constraint>)> = match self.selected_choice {
+            FitModelChoice::Linear => analytic_seed(LinearFit.fit(&xs, &ys)),
+            FitModelChoice::GaussianEstimate => analytic_seed(GaussianEstimateFit.fit(&xs, &ys)),
+            FitModelChoice::MultiGaussian => estimate_multi_gaussian(
+                &xs,
+                &ys,
+                self.peak_search.search_fwhm(&ys),
+                self.peak_search.search_sensitivity(),
+                &self.estimator_flags(),
+            )
+            .map(|(p0, cons)| (multi_gaussian_param_names(p0.len()), p0, cons)),
+            choice => {
+                let model = choice.peak_model().expect("analytic choices handled above");
+                model.estimate(&xs, &ys, &self.estimator_flags()).map(|p0| {
+                    let cons = model.estimate_constraints(&self.estimator_flags(), &xs, &ys);
+                    (model.param_names(), p0, cons)
+                })
+            }
+        };
+        match seed {
+            Some((names, p0, constraints)) => {
+                self.estimation_names = names;
+                self.initial_params = Some(p0);
+                self.constraints = constraints.clone();
+                self.estimated_constraints = constraints;
+                self.status = "Ready to Fit";
+            }
+            None => {
+                self.initial_params = None;
+                self.estimation_names.clear();
+                self.status = "Estimate failed";
+            }
+        }
+    }
+
+    /// silx `FitWidget.startFit`: fit the selected function from the table
+    /// (`FitManager.runfit`): the Estimation column and the constraints seed
+    /// the fit, which writes the Fit Value and Sigma columns only. An empty
+    /// table fails, as silx's `runfit` does.
+    pub fn start_fit(&mut self) {
+        if self.x_data.is_empty() || self.y_data.is_empty() {
+            return;
+        }
+        let Some(p0) = self.initial_params.clone() else {
+            self.fail_fit();
+            return;
+        };
+        let Ok(sigma) = self.ranged_sigma() else {
+            self.fail_fit();
+            return;
+        };
+        let (xs, ys) = self.ranged_data();
+        let opts = SolverOptions::weighted(sigma.as_deref());
+        let constraints = if self.constraints.len() == p0.len() {
+            self.constraints.clone()
+        } else {
+            vec![Constraint::Free; p0.len()]
+        };
+        let background = self.background.with(&self.background_config);
+        // The fit curve is drawn over the in-range points so the displayed fit
+        // matches what was fitted. With a background theory the curve is the
+        // total and the solver keeps the background's parameters first.
+        let fitted: Option<IterativeFitResult> = match self.selected_choice {
+            FitModelChoice::Linear => {
+                return self.finish_analytic_fit(LinearFit.fit_weighted(
+                    &xs,
+                    &ys,
+                    sigma.as_deref(),
+                ));
+            }
+            FitModelChoice::GaussianEstimate => {
+                return self.finish_analytic_fit(GaussianEstimateFit.fit_weighted(
+                    &xs,
+                    &ys,
+                    sigma.as_deref(),
+                ));
+            }
+            FitModelChoice::MultiGaussian if self.background == Background::None => {
+                fit_multi_gaussian_from(&xs, &ys, &p0, &constraints, opts)
+            }
+            FitModelChoice::MultiGaussian => fit_multi_gaussian_from_with_background(
+                background,
+                &xs,
+                &ys,
+                &p0,
+                &constraints,
+                opts,
+            )
+            .map(total_curve),
+            choice => {
+                let model = choice.peak_model().expect("analytic choices handled above");
+                if self.background == Background::None {
+                    fit_peak_from(model, &xs, &ys, &p0, &constraints, opts)
+                } else {
+                    fit_peak_from_with_background(
+                        model,
+                        background,
+                        &xs,
+                        &ys,
+                        &p0,
+                        &constraints,
+                        opts,
+                    )
+                    .map(total_curve)
+                }
+            }
+        };
+        match fitted {
+            Some(ir) => {
+                let fit = ir.fit.clone();
+                self.iterative_result = Some(ir);
+                self.show_fit(fit);
+            }
+            None => self.fail_fit(),
+        }
+    }
+
+    /// The closed-form choices: no solver diagnostics, nothing to seed.
+    fn finish_analytic_fit(&mut self, fit: Option<FitResult>) {
+        self.iterative_result = None;
+        match fit {
+            Some(fit) => self.show_fit(fit),
+            None => self.fail_fit(),
+        }
+    }
+
+    /// Draw `result` as the fit curve and report "Ready".
+    fn show_fit(&mut self, result: FitResult) {
+        let (cx, cy) =
+            fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
+        let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
+        if let Some(handle) = self.fit_handle {
+            self.plot.update_curve_data(handle, &curve);
+        } else {
+            self.fit_handle = Some(
+                self.plot
+                    .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
+            );
+        }
+        self.fit_points = Some((cx, cy));
+        self.fit_result = Some(result);
+        self.status = "Ready";
+    }
+
+    /// silx `FitManager.state == "Fit failed"`: drop the previous fit.
+    fn fail_fit(&mut self) {
+        self.status = "Fit failed";
+        self.clear_fit();
+    }
+
+    /// Estimate and fit in one step (silx `FitManager.fit`). A table already
+    /// filled (by Estimate or [`Self::set_initial_params`]) is fitted as it
+    /// is; otherwise the function is estimated first.
     pub fn perform_fit_choice(&mut self) {
         if self.x_data.is_empty() || self.y_data.is_empty() {
             return;
         }
-        let (xs, ys) = self.ranged_data();
-        let Ok(sigma) = self.ranged_sigma() else {
-            self.iterative_result = None;
-            self.fit_result = None;
-            self.fit_points = None;
-            if let Some(handle) = self.fit_handle.take() {
-                self.plot.remove(handle);
-            }
-            return;
-        };
-        let sigma = sigma.as_deref();
-        // The fit curve is drawn over the in-range points so the displayed fit
-        // matches what was fitted.
-        let result: Option<FitResult> = match self.selected_choice {
-            FitModelChoice::Linear => {
-                self.iterative_result = None;
-                LinearFit.fit_weighted(&xs, &ys, sigma)
-            }
-            FitModelChoice::GaussianEstimate => {
-                self.iterative_result = None;
-                GaussianEstimateFit.fit_weighted(&xs, &ys, sigma)
-            }
-            FitModelChoice::MultiGaussian => {
-                // Auto peak-search multi-Gaussian (silx `sum_gauss` theory):
-                // seed the search width from the data (`guess_fwhm`) and fit all
-                // located peaks simultaneously with the FitManager default
-                // sensitivity (DEFAULT_CONFIG["Sensitivity"] = 2.5,
-                // fittheories.py:107, passed as search_sens at :338/:356). The
-                // peaks are seeded on the raw data (the default strip
-                // background is applied inside the estimation only); with a
-                // background theory selected its parameters are refined in the
-                // same `leastsq` (silx `fitfunction = background + theory`).
-                let search_fwhm = self.peak_search.search_fwhm(&ys);
-                let sensitivity = self.peak_search.search_sensitivity();
-                let ir = match self.background {
-                    Background::None => fit_multi_gaussian_full(
-                        &xs,
-                        &ys,
-                        search_fwhm,
-                        sensitivity,
-                        &self.estimator_flags(),
-                        SolverOptions::weighted(sigma),
-                    ),
-                    bg => fit_multi_gaussian_with_background(
-                        bg.with(&self.background_config),
-                        &xs,
-                        &ys,
-                        search_fwhm,
-                        sensitivity,
-                        &self.estimator_flags(),
-                        SolverOptions::weighted(sigma),
-                    )
-                    .map(|bp| {
-                        let mut peak = bp.peak;
-                        peak.fit.y_fit = bp.total;
-                        peak
-                    }),
-                };
-                match ir {
-                    Some(ir) => {
-                        let fit = ir.fit.clone();
-                        self.iterative_result = Some(ir);
-                        Some(fit)
-                    }
-                    None => {
-                        self.iterative_result = None;
-                        None
-                    }
-                }
-            }
-            choice => {
-                // One of the iterative peak models.
-                let peak_model = choice
-                    .peak_model()
-                    .expect("non-analytical choice has a peak model");
-                match self.background {
-                    // No background: start from edited initial parameters and/or
-                    // apply per-parameter constraints when set, else the original
-                    // unconstrained estimate→fit path (byte-identical).
-                    Background::None => {
-                        let all_free = self.ensure_constraints_len(peak_model);
-                        let fitted = match (&self.initial_params, all_free) {
-                            // Default: no edited start, no constraints.
-                            (None, true) => {
-                                let mut fit = IterativeFit::new(peak_model);
-                                fit.sigma = sigma.map(<[f64]>::to_vec);
-                                fit.fit_full(&xs, &ys)
-                            }
-                            // Edited initial parameters → start the fit from them.
-                            (Some(p0), _) => fit_peak_from(
-                                peak_model,
-                                &xs,
-                                &ys,
-                                p0,
-                                &self.constraints,
-                                SolverOptions::weighted(sigma),
-                            ),
-                            // Constraints only → estimate then constrained fit.
-                            (None, false) => peak_model
-                                .estimate(&xs, &ys, &self.estimator_flags())
-                                .and_then(|p0| {
-                                    fit_peak_from(
-                                        peak_model,
-                                        &xs,
-                                        &ys,
-                                        &p0,
-                                        &self.constraints,
-                                        SolverOptions::weighted(sigma),
-                                    )
-                                }),
-                        };
-                        match fitted {
-                            Some(ir) => {
-                                let fit = ir.fit.clone();
-                                // Populate the editable value column with the
-                                // fitted parameters (silx: the table shows the
-                                // last fit; a re-fit starts from these).
-                                self.initial_params = Some(fit.parameters.clone());
-                                self.iterative_result = Some(ir);
-                                Some(fit)
-                            }
-                            None => {
-                                self.iterative_result = None;
-                                None
-                            }
-                        }
-                    }
-                    // Background theory selected: fit the peak on the
-                    // background-subtracted residual and draw the reconstructed
-                    // total curve, keeping the peak's solver diagnostics for the
-                    // results table (silx background-then-peak workflow).
-                    bg => match fit_peak_with_background(
-                        peak_model,
-                        bg.with(&self.background_config),
-                        &xs,
-                        &ys,
-                        &self.estimator_flags(),
-                        SolverOptions::weighted(sigma),
-                    ) {
-                        Some(bp) => {
-                            let mut fit = bp.peak.fit.clone();
-                            fit.y_fit = bp.total;
-                            self.iterative_result = Some(bp.peak);
-                            Some(fit)
-                        }
-                        None => {
-                            self.iterative_result = None;
-                            None
-                        }
-                    },
-                }
-            }
-        };
-
-        match result {
-            Some(result) => {
-                let (cx, cy) =
-                    fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
-                let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
-                if let Some(handle) = self.fit_handle {
-                    self.plot.update_curve_data(handle, &curve);
-                } else {
-                    self.fit_handle =
-                        Some(
-                            self.plot
-                                .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
-                        );
-                }
-                self.fit_points = Some((cx, cy));
-                self.fit_result = Some(result);
-            }
-            None => {
-                self.fit_result = None;
-                self.fit_points = None;
-                self.iterative_result = None;
-                if let Some(handle) = self.fit_handle {
-                    self.plot.remove(handle);
-                    self.fit_handle = None;
-                }
+        if self.initial_params.is_none() {
+            self.estimate();
+            if self.initial_params.is_none() {
+                self.fail_fit();
+                return;
             }
         }
+        self.start_fit();
     }
 
     /// Perform the fit using the currently selected function.
@@ -1212,6 +1698,49 @@ impl FitWidget {
         dialog.open();
     }
 
+    /// Open silx's `FitConfig` dialog on `tab` with the current settings.
+    fn open_config_dialog(&mut self, tab: ConfigTab) {
+        let current = FitConfigDraft {
+            peak_search: self.peak_search,
+            flags: self.fit_flags,
+            background: self.background_config.clone(),
+        };
+        self.config_dialog = Some(ConfigDialogState {
+            tab,
+            opened: current.clone(),
+            draft: current,
+        });
+    }
+
+    /// Whether the `FitConfig` dialog is open.
+    pub fn config_dialog_is_open(&self) -> bool {
+        self.config_dialog.is_some()
+    }
+
+    /// Draw the `FitConfig` dialog; OK adopts its draft, Cancel drops it.
+    fn show_config_dialog(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.config_dialog.as_mut() else {
+            return;
+        };
+        let mut outcome = None;
+        egui::Window::new("Fit configuration")
+            .collapsible(false)
+            .show(ctx, |ui| {
+                outcome = fit_config_dialog_ui(ui, &mut state.tab, &mut state.draft, &state.opened);
+            });
+        match outcome {
+            Some(true) => {
+                let draft = state.draft.clone();
+                self.peak_search = draft.peak_search;
+                self.fit_flags = draft.flags;
+                self.background_config = draft.background;
+                self.config_dialog = None;
+            }
+            Some(false) => self.config_dialog = None,
+            None => {}
+        }
+    }
+
     /// Whether the strip/snip parameter dialog is open.
     pub fn background_dialog_is_open(&self) -> bool {
         self.background_dialog.is_open()
@@ -1235,104 +1764,31 @@ impl FitWidget {
         let size = self.win.size();
         let signals =
             crate::widget::detached::show_detached(ctx, id, "Fit Widget", size, pos, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Fit Function:");
-                    egui::ComboBox::from_id_salt("fit_function_combo")
-                        .selected_text(self.selected_choice.label())
-                        .show_ui(ui, |ui| {
-                            for choice in FitModelChoice::ALL {
-                                ui.selectable_value(
-                                    &mut self.selected_choice,
-                                    choice,
-                                    choice.label(),
-                                );
-                            }
-                        });
-
-                    if ui.button("Fit").clicked() {
-                        self.perform_fit_choice();
-                    }
-                });
-
-                if self.selected_choice == FitModelChoice::MultiGaussian {
-                    ui.collapsing("Peak search", |ui| {
-                        let c = &mut self.peak_search;
-                        ui.checkbox(&mut c.auto_fwhm, "Automatic FWHM");
-                        ui.add_enabled(
-                            !c.auto_fwhm,
-                            egui::DragValue::new(&mut c.fwhm_points)
-                                .range(3..=1000)
-                                .prefix("FWHM points "),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut c.sensitivity)
-                                .range(1.0..=100.0)
-                                .speed(0.1)
-                                .prefix("Sensitivity "),
-                        );
-                        let y = &mut self.fit_flags.yscaling;
-                        let mut auto = matches!(y, YScaling::Auto);
-                        if ui.checkbox(&mut auto, "Automatic Y scaling").changed() {
-                            *y = if auto {
-                                YScaling::Auto
-                            } else {
-                                YScaling::default()
-                            };
-                        }
-                        if let YScaling::Fixed(f) = y {
-                            ui.add(egui::DragValue::new(f).speed(0.1).prefix("Y scaling "));
-                        }
-                        ui.checkbox(
-                            &mut self.fit_flags.strip.enabled,
-                            "Subtract strip background before seeding",
-                        )
-                        .on_hover_text("Strip/smoothing widths are the Background settings below");
-                    });
-                    ui.collapsing("Constraints", |ui| {
-                        let c = &mut self.fit_flags;
-                        ui.checkbox(&mut c.no_constraints, "No constraints");
-                        ui.add_enabled_ui(!c.no_constraints, |ui| {
-                            ui.checkbox(&mut c.positive_height_area, "Force positive height/area");
-                            ui.checkbox(&mut c.positive_fwhm, "Force positive FWHM");
-                            ui.checkbox(&mut c.same_fwhm, "Force same FWHM");
-                            ui.checkbox(&mut c.quoted_position, "Force position within data range");
-                        });
-                        ui.checkbox(&mut c.force_peak_presence, "Force peak presence");
-                        ui.checkbox(&mut c.quoted_eta, "Quote pseudo-Voigt eta to [0, 1]");
-                    });
+                let mut choice = self.selected_choice;
+                let configure = function_row(ui, &mut choice);
+                self.set_selected_choice(choice);
+                if configure {
+                    self.open_config_dialog(ConfigTab::Constraints);
                 }
 
                 // Background theory (silx `FitWidget` background combo). Applies
                 // to the iterative peak models; the analytical Linear /
                 // Gaussian-estimate choices ignore it.
-                ui.horizontal(|ui| {
-                    ui.label("Background:");
-                    egui::ComboBox::from_id_salt("fit_background_combo")
-                        .selected_text(background_label(self.background))
-                        .show_ui(ui, |ui| {
-                            for (bg, label) in BACKGROUND_CHOICES {
-                                ui.selectable_value(&mut self.background, bg, label);
-                            }
-                        });
-                    let configurable =
-                        matches!(self.background, Background::Strip | Background::Snip);
-                    if ui
-                        .add_enabled(configurable, egui::Button::new("Configure…"))
-                        .clicked()
-                    {
+                let mut background = self.background;
+                let configure = background_row(ui, &mut background);
+                self.set_fit_background(background);
+                if configure {
+                    // silx: Strip and Snip have the BackgroundDialog, every
+                    // other theory the FitConfig dialog.
+                    if matches!(self.background, Background::Strip | Background::Snip) {
                         self.open_background_dialog();
+                    } else {
+                        self.open_config_dialog(ConfigTab::Background);
                     }
-                });
-
-                // silx `bgtheories.CONFIG` (`FitConfig` background group).
-                egui::CollapsingHeader::new("Background settings")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        show_background_config(ui, &mut self.background_config)
-                    });
+                }
 
                 // silx `FitConfig` WeightFlag: weight by sqrt(y) uncertainties.
-                ui.checkbox(&mut self.weight_flag, "Weighted fit (sqrt(y))");
+                weight_checkbox(ui, &mut self.weight_flag);
 
                 // Fit-range selection (silx `FitWidget` xmin/xmax): the checkbox
                 // toggles whole-curve vs a restricted `[xmin, xmax]` window, and
@@ -1356,153 +1812,84 @@ impl FitWidget {
                     }
                 });
 
-                // Per-parameter table (silx `FitWidget`), shown for the
-                // single-peak iterative models: an editable initial-value column
-                // (populated after the first fit; the next fit starts from it)
-                // plus a constraint cell — a code combo (`UI_CONSTRAINT_KINDS`)
-                // and the payload editor for the selected code (QUOTED min/max,
-                // FACTOR/DELTA/SUM reference picker + value), all driving
-                // `core::fitting::leastsq_constrained` (silx `Parameters`
-                // Constraints column + cons1/cons2).
-                if let Some(peak_model) = self.selected_choice.peak_model() {
-                    let names = peak_model.param_names();
-                    self.ensure_constraints_len(peak_model);
-                    ui.collapsing("Parameters", |ui| {
-                        egui::Grid::new("fit_params_input_grid")
-                            .num_columns(3)
-                            .show(ui, |ui| {
-                                ui.label("Parameter");
-                                ui.label("Initial");
-                                ui.label("Constraint");
-                                ui.end_row();
-                                for (i, name) in names.iter().enumerate() {
-                                    ui.label(name);
-                                    match self.initial_params.as_mut() {
-                                        Some(p0) => {
-                                            ui.add(egui::DragValue::new(&mut p0[i]).speed(0.1));
-                                        }
-                                        None => {
-                                            ui.label("—");
+                // silx `Parameters`: one table, Parameter / Estimation / Fit Value
+                // / Sigma / Constraints. Estimation is the editable start of the
+                // next fit and Constraints drives `leastsq_constrained`; both
+                // exist for the single-peak iterative models only. Sigma is the
+                // constraint-propagated uncertainty silx shows
+                // (`infodict["uncertainties"]`, fitmanager.py:904-909).
+                let peak_model = self.selected_choice.peak_model();
+                if let Some(model) = peak_model {
+                    self.sync_table_len(model);
+                }
+                let names = self.parameter_names();
+                if !names.is_empty() {
+                    // With a background theory the fit's parameter vector is
+                    // the background's parameters first; the table lists the
+                    // function's, which are the tail.
+                    let n = names.len();
+                    let fitted = self.fitted_parameters();
+                    let errors: Option<&[f64]> = self.iterative_result.as_ref().and_then(|ir| {
+                        let u = ir.uncertainties();
+                        (u.len() >= n).then(|| &u[u.len() - n..])
+                    });
+                    egui::Grid::new("fit_params_grid")
+                        .num_columns(TABLE_COLUMNS.len())
+                        .show(ui, |ui| {
+                            parameters_header(ui, &TABLE_COLUMNS);
+                            for (i, name) in names.iter().enumerate() {
+                                ui.label(name);
+                                match self.initial_params.as_mut() {
+                                    Some(p0) if p0.len() == n => {
+                                        ui.add(egui::DragValue::new(&mut p0[i]).speed(0.1));
+                                    }
+                                    _ => {
+                                        ui.label("—");
+                                    }
+                                }
+                                match &fitted {
+                                    Some(values) => {
+                                        ui.label(format!("{:.6}", values[i]));
+                                        match errors.and_then(|e| e.get(i)) {
+                                            Some(&err) if err.is_finite() => {
+                                                ui.label(format!("{err:.6}"));
+                                            }
+                                            _ => {
+                                                ui.label("");
+                                            }
                                         }
                                     }
-                                    ui.horizontal(|ui| {
-                                        let current = constraint_kind(self.constraints[i]);
-                                        let mut kind = current;
-                                        egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
-                                            .selected_text(constraint_kind_label(kind))
-                                            .show_ui(ui, |ui| {
-                                                for choice in UI_CONSTRAINT_KINDS {
-                                                    ui.selectable_value(
-                                                        &mut kind,
-                                                        choice,
-                                                        constraint_kind_label(choice),
-                                                    );
-                                                }
-                                            });
-                                        if kind != current {
-                                            // silx rejects FACTOR/DELTA/SUM when no
-                                            // related parameter exists; leave it.
-                                            if let Some(c) =
-                                                make_constraint(kind, i, &self.constraints)
-                                            {
-                                                self.constraints[i] = c;
-                                            }
-                                        }
-                                        // Reference-picker candidates (snapshot
-                                        // before the &mut borrow below).
-                                        let tieable: Vec<bool> = self
-                                            .constraints
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(j, c)| j != i && !is_tied(*c))
-                                            .collect();
-                                        match &mut self.constraints[i] {
-                                            Constraint::Quoted { min, max } => {
-                                                ui.label("min");
-                                                ui.add(egui::DragValue::new(min).speed(0.1));
-                                                ui.label("max");
-                                                ui.add(egui::DragValue::new(max).speed(0.1));
-                                            }
-                                            Constraint::Factor { reference, factor } => {
-                                                reference_param_combo(
-                                                    ui, i, reference, &names, &tieable,
-                                                );
-                                                ui.label("×");
-                                                ui.add(egui::DragValue::new(factor).speed(0.1));
-                                            }
-                                            Constraint::Delta { reference, delta } => {
-                                                reference_param_combo(
-                                                    ui, i, reference, &names, &tieable,
-                                                );
-                                                ui.label("+");
-                                                ui.add(egui::DragValue::new(delta).speed(0.1));
-                                            }
-                                            Constraint::Sum { reference, sum } => {
-                                                reference_param_combo(
-                                                    ui, i, reference, &names, &tieable,
-                                                );
-                                                ui.label("Σ−");
-                                                ui.add(egui::DragValue::new(sum).speed(0.1));
-                                            }
-                                            _ => {}
-                                        }
-                                    });
-                                    ui.end_row();
+                                    None => {
+                                        ui.label("");
+                                        ui.label("");
+                                    }
                                 }
-                            });
-                    });
+                                if self.constraints.len() == n {
+                                    constraint_cell(ui, i, &names, &mut self.constraints);
+                                } else {
+                                    ui.label("");
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    ui.separator();
                 }
 
-                ui.separator();
-
-                // Show fit parameters if available. Iterative fits add a per
-                // parameter estimated error column and a reduced chi-square row
-                // (silx FitWidget results table). The column shows the
-                // constraint-propagated uncertainties — silx displays
-                // `infodict["uncertainties"]` (fitmanager.py:904-909), not the
-                // raw covariance-diagonal errors.
-                if let Some(result) = &self.fit_result {
-                    let errors: Option<Vec<f64>> = self
-                        .iterative_result
+                let chisq = format_reduced_chisq(
+                    self.iterative_result
                         .as_ref()
-                        .map(|ir| ir.uncertainties().to_vec());
-                    ui.group(|ui| {
-                        ui.heading("Fit Parameters");
-                        egui::Grid::new("fit_params_grid")
-                            .num_columns(3)
-                            .show(ui, |ui| {
-                                ui.label("Parameter");
-                                ui.label("Value");
-                                ui.label("Error");
-                                ui.end_row();
-                                for (i, (name, val)) in result
-                                    .param_names
-                                    .iter()
-                                    .zip(result.parameters.iter())
-                                    .enumerate()
-                                {
-                                    ui.label(name);
-                                    ui.label(format!("{val:.6}"));
-                                    match errors.as_ref().and_then(|e| e.get(i)) {
-                                        Some(&err) if err.is_finite() => {
-                                            ui.label(format!("{err:.6}"));
-                                        }
-                                        _ => {
-                                            ui.label("");
-                                        }
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                        if let Some(ir) = &self.iterative_result {
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                ui.label("Reduced chi-square:");
-                                ui.label(format_reduced_chisq(ir.reduced_chisq()));
-                            });
-                        }
-                    });
-                    ui.separator();
+                        .and_then(IterativeFitResult::reduced_chisq),
+                );
+                status_row(ui, self.status, &chisq);
+                let clicks = action_buttons(ui, !self.x_data.is_empty());
+                if clicks.estimate {
+                    self.estimate();
+                }
+                if clicks.start_fit {
+                    self.start_fit();
+                }
+                if clicks.dismiss {
+                    self.open = false;
                 }
 
                 // Show the plot
@@ -1510,6 +1897,7 @@ impl FitWidget {
             });
         self.win.apply_signals(&signals, &mut self.open);
         self.show_background_dialog(ctx);
+        self.show_config_dialog(ctx);
     }
 }
 
@@ -1517,6 +1905,270 @@ impl FitWidget {
 mod tests {
     use super::*;
     use crate::core::fitting::{IterativeFit, LeastSqResult, PeakModel};
+
+    fn row_harness(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 200.0))
+            .build_ui(add);
+        h.run();
+        h
+    }
+
+    /// silx `FitWidget` sets each combo item's tooltip to the theory
+    /// description (`fitmanager.theories[name].description`).
+    #[test]
+    fn combo_items_carry_the_theory_descriptions() {
+        use egui_kittest::kittest::Queryable;
+        let mut choice = FitModelChoice::Linear;
+        let mut bg = Background::None;
+        let mut h = row_harness(move |ui| {
+            function_row(ui, &mut choice);
+            background_row(ui, &mut bg);
+        });
+        let combos = |h: &egui_kittest::Harness<'_>| {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox).count()
+        };
+        assert_eq!(combos(&h), 2);
+        for (combo, item, tip) in [
+            (
+                0,
+                "Split Gaussian (Iterative)",
+                "Asymmetric gaussian functions",
+            ),
+            (
+                0,
+                "Lorentzian Area (Iterative)",
+                "Lorentzian functions (area)",
+            ),
+            (1, "Snip", "Compute background using a snip filter"),
+            (
+                1,
+                "Linear",
+                "Linear background, parameters 'Constant' and 'Slope'",
+            ),
+        ] {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .nth(combo)
+                .unwrap()
+                .click();
+            h.run();
+            h.get_by_label(item).hover();
+            h.run_steps(10);
+            assert!(h.query_by_label_contains(tip).is_some(), "{item}: {tip}");
+            h.key_press(egui::Key::Escape);
+            h.run();
+        }
+    }
+
+    /// silx `FitConfigWidget`: labels "Function" / "Background", the weight
+    /// checkbox "Weighted fit", and the Configure buttons' tooltips.
+    #[test]
+    fn config_rows_carry_the_silx_labels_and_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let mut choice = FitModelChoice::ALL[0];
+        let mut bg = Background::Strip;
+        let mut weight = false;
+        let mut h = row_harness(move |ui| {
+            function_row(ui, &mut choice);
+            background_row(ui, &mut bg);
+            weight_checkbox(ui, &mut weight);
+        });
+        assert!(h.query_by_label("Function").is_some());
+        assert!(h.query_by_label("Background").is_some());
+        assert!(h.query_by_label("Weighted fit").is_some());
+        h.get_by_label("Weighted fit").hover();
+        h.run();
+        assert!(
+            h.query_by_label_contains(
+                "Use the uncertainties (sigma) if provided, else use sqrt(y)."
+            )
+            .is_some()
+        );
+    }
+
+    /// silx `BgConfigureButton` is never disabled, whatever the background.
+    #[test]
+    fn background_configure_is_enabled_for_every_background() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut bg = Background::None;
+        let h = row_harness(move |ui| {
+            background_row(ui, &mut bg);
+        });
+        assert!(!h.get_by_label("Configure…").accesskit_node().is_disabled());
+    }
+
+    fn labels_of(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui(add);
+        h.run();
+        h
+    }
+
+    /// silx `ConstraintsPage`: a checkable "Set constraints" group box holding
+    /// the five force-checkboxes, disabled while the group is unchecked.
+    #[test]
+    fn constraints_group_is_the_silx_set_constraints_page() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut flags = FitConstraintFlags {
+            no_constraints: true,
+            ..Default::default()
+        };
+        let h = labels_of(move |ui| constraints_group(ui, &mut flags));
+        for label in [
+            "Set constraints",
+            "Force positive height/area",
+            "Force position in interval",
+            "Force positive FWHM",
+            "Force same FWHM for all peaks",
+            "Force Eta between 0 and 1",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+        assert!(
+            h.get_by_label("Force positive FWHM")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    /// silx `SearchPage`: "Define FWHM manually" and "Define scaling manually"
+    /// group boxes (checked = manual), "Sensitivity" and "Force peak presence".
+    #[test]
+    fn peak_search_group_is_the_silx_search_page() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut search = PeakSearchConfig::default();
+        let mut flags = FitConstraintFlags::default();
+        let h = labels_of(move |ui| peak_search_group(ui, &mut search, &mut flags));
+        for label in [
+            "Define FWHM manually",
+            "Fwhm Points",
+            "Define scaling manually",
+            "Sensitivity",
+            "Force peak presence",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+        // silx defaults: AutoFwhm True (manual unchecked), AutoScaling False
+        // (manual checked).
+        let toggled = |l: &str| h.get_by_label(l).accesskit_node().toggled();
+        assert_eq!(
+            toggled("Define FWHM manually"),
+            Some(egui::accesskit::Toggled::False)
+        );
+        assert_eq!(
+            toggled("Define scaling manually"),
+            Some(egui::accesskit::Toggled::True)
+        );
+    }
+
+    /// silx `BackgroundPage` labels and ranges.
+    #[test]
+    fn background_page_carries_the_silx_labels() {
+        use egui_kittest::kittest::Queryable;
+        let mut c = BackgroundConfig::default();
+        let mut on = true;
+        let h = labels_of(move |ui| show_background_config(ui, &mut c, &mut on));
+        for label in [
+            "Strip width (in samples)",
+            "Number of iterations",
+            "Strip threshold factor",
+            "Apply smoothing prior to strip",
+            "Smoothing width (Savitsky-Golay)",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+    }
+
+    /// silx `FitConfigDialog`: tabs Constraints / Peak search / Background and
+    /// the buttons "Undo changes" (back to the values the dialog opened with),
+    /// "OK" and "Cancel".
+    #[test]
+    fn fit_config_dialog_has_silx_tabs_and_buttons() {
+        use egui_kittest::kittest::Queryable;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        let opened = FitConfigDraft {
+            peak_search: PeakSearchConfig::default(),
+            flags: FitConstraintFlags::default(),
+            background: BackgroundConfig::default(),
+        };
+        let draft = Rc::new(RefCell::new(opened.clone()));
+        let outcome = Rc::new(Cell::new(None));
+        let (d, o) = (draft.clone(), outcome.clone());
+        let mut tab = ConfigTab::Constraints;
+        let mut h = labels_of(move |ui| {
+            if let Some(ok) = fit_config_dialog_ui(ui, &mut tab, &mut d.borrow_mut(), &opened) {
+                o.set(Some(ok));
+            }
+        });
+        for label in [
+            "Constraints",
+            "Peak search",
+            "Background",
+            "Undo changes",
+            "OK",
+            "Cancel",
+        ] {
+            assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+        }
+        let was = draft.borrow().flags.positive_fwhm;
+        h.get_by_label("Force positive FWHM").click();
+        h.run();
+        assert_ne!(draft.borrow().flags.positive_fwhm, was);
+        h.get_by_label("Undo changes").click();
+        h.run();
+        assert_eq!(draft.borrow().flags.positive_fwhm, was);
+        assert_eq!(outcome.get(), None);
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(outcome.get(), Some(true));
+    }
+
+    /// silx `BackgroundPage`: a checkable group titled "Subtract strip
+    /// background prior to estimation" whose strip and smoothing fields are
+    /// disabled while it is unchecked.
+    #[test]
+    fn background_page_is_the_subtract_strip_group() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut c = BackgroundConfig::default();
+        let mut on = false;
+        let h = labels_of(move |ui| show_background_config(ui, &mut c, &mut on));
+        let title = h.get_by_label("Subtract strip background prior to estimation");
+        assert_eq!(
+            title.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::False)
+        );
+        assert!(
+            h.get_by_label("Apply smoothing prior to strip")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    /// silx `ParametersTab` column headers and tooltips.
+    #[test]
+    fn parameter_tables_use_the_silx_column_headers() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = labels_of(|ui| {
+            egui::Grid::new("a").show(ui, |ui| parameters_header(ui, &TABLE_COLUMNS));
+        });
+        for label in [
+            "Parameter",
+            "Estimation",
+            "Constraints",
+            "Fit Value",
+            "Sigma",
+        ] {
+            assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+        }
+        h.get_by_label("Sigma").hover();
+        h.run();
+        assert!(
+            h.query_by_label("Uncertainty (same unit as the parameter)")
+                .is_some()
+        );
+    }
 
     #[test]
     fn format_value_error_with_finite_error() {

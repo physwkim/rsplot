@@ -122,7 +122,7 @@ fn alpha_from_u8(value: u8) -> f32 {
 /// `round(255 * alpha)` (silx `round(255 * alpha)`).
 fn u8_from_alpha(alpha: f32) -> u8 {
     let clamped = alpha.clamp(0.0, 1.0);
-    (clamped * 255.0).round() as u8
+    (f64::from(clamped) * 255.0).round_ties_even() as u8
 }
 
 /// An [`AlphaSlider`] bound to a [`PlotWidget`]'s **active image** (silx
@@ -222,6 +222,10 @@ pub struct NamedItemAlphaSlider {
     /// The resolved image handle the slider is currently seeded from, so a
     /// change of target (new legend, item add/remove) triggers a re-seed.
     bound: Option<ItemHandle>,
+    /// Whether the constructor-time seeding (first `show`) has happened: silx
+    /// seeds from the item once, in `__init__`; later `setLegend` or item
+    /// adds only enable/disable the slider.
+    seeded: bool,
 }
 
 impl NamedItemAlphaSlider {
@@ -232,6 +236,18 @@ impl NamedItemAlphaSlider {
             slider: AlphaSlider::default(),
             legend: legend.into(),
             bound: None,
+            seeded: false,
+        }
+    }
+
+    /// Track the resolved target; seed the slider value from `alpha` on the
+    /// first look only.
+    fn rebind(&mut self, item: Option<ItemHandle>, alpha: Option<f32>) {
+        self.bound = item;
+        if !std::mem::replace(&mut self.seeded, true)
+            && let Some(alpha) = alpha
+        {
+            self.slider.set_alpha(alpha);
         }
     }
 
@@ -269,13 +285,8 @@ impl NamedItemAlphaSlider {
     /// change to that image (silx `_updateItem` → `item.setAlpha`).
     pub fn show(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> Response {
         let item = plot.image_by_legend(&self.legend);
-        if item != self.bound {
-            self.bound = item;
-            if let Some(handle) = item
-                && let Some(alpha) = plot.image_alpha(handle)
-            {
-                self.slider.set_alpha(alpha);
-            }
+        if item != self.bound || !self.seeded {
+            self.rebind(item, item.and_then(|h| plot.image_alpha(h)));
         }
         let enabled = item.is_some();
         let response = ui.add_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
@@ -291,6 +302,14 @@ impl NamedItemAlphaSlider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn alpha_to_u8_follows_python_round_on_float64() {
+        // Python: round(255 * 0.6098039150238037) == 155 (float64 product);
+        // an f32 product rounded half away from zero gives 156.
+        assert_eq!(u8_from_alpha(0.609_803_9), 155);
+        assert_eq!(u8_from_alpha(0.5), 128);
+    }
+
     use super::*;
 
     // --- u8 <-> f32 conversion boundaries --------------------------------
@@ -325,6 +344,24 @@ mod tests {
         assert_eq!(u8_from_alpha(0.498), 127);
         // round(255 * 0.502) = round(128.01) = 128.
         assert_eq!(u8_from_alpha(0.502), 128);
+    }
+
+    #[test]
+    fn named_slider_seeds_once_and_keeps_its_value_when_an_image_appears_later() {
+        let mut s = NamedItemAlphaSlider::new("img");
+        // Constructed while the image does not exist: stays opaque, disabled.
+        s.rebind(None, None);
+        assert_eq!(s.value(), 255);
+        // The image is added later with alpha 0.2: silx only enables the slider.
+        s.rebind(Some(7), Some(0.2));
+        assert_eq!(s.value(), 255);
+    }
+
+    #[test]
+    fn named_slider_seeds_from_an_existing_image() {
+        let mut s = NamedItemAlphaSlider::new("img");
+        s.rebind(Some(7), Some(0.2));
+        assert_eq!(s.value(), 51);
     }
 
     // --- widget value/setters --------------------------------------------

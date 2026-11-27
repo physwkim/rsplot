@@ -1,6 +1,7 @@
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::core::histogram::compute_histogram;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
+use crate::widget::icons;
 
 /// What the histogram area shows (silx `ColormapDialog.DisplayMode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,6 +139,9 @@ pub struct ColormapDialog {
     /// "Selection" toggled on: the next rectangle drawn on the plot is passed
     /// to [`Self::finish_selection`] (silx `_roiForColormapManager`).
     pub selecting: bool,
+    /// The saturation slider's value while it is held (silx tracking off:
+    /// the colormap changes on release).
+    saturation_drag: Option<u8>,
     /// Which histogram marker the current drag holds.
     dragging: Option<Bound>,
     /// The marker whose drag ended this frame, for [`Self::release_bound`].
@@ -149,10 +153,9 @@ pub struct ColormapDialog {
 struct Settings {
     name: ColormapName,
     normalization: Normalization,
-    vmin: f64,
-    vmax: f64,
-    vmin_auto: bool,
-    vmax_auto: bool,
+    /// `None` while the bound autoscales (silx `getVRange`).
+    vmin: Option<f64>,
+    vmax: Option<f64>,
     autoscale_mode: AutoscaleMode,
     percentiles: (f64, f64),
     gamma: f32,
@@ -166,6 +169,32 @@ pub(crate) enum Bound {
     Max,
     /// The gamma marker (Gamma normalization only).
     Gamma,
+}
+
+/// The normalization combo box entries, in silx's order
+/// (`ColormapDialog.__init__`).
+const NORMALIZATIONS: [(Normalization, &str); 5] = [
+    (Normalization::Linear, "Linear"),
+    (Normalization::Gamma, "Gamma correction"),
+    (Normalization::Arcsinh, "Arcsinh"),
+    (Normalization::Log, "Logarithmic"),
+    (Normalization::Sqrt, "Square root"),
+];
+
+/// silx `_AutoscaleModeComboBox.DATA` tooltips.
+fn autoscale_mode_tooltip(mode: AutoscaleMode) -> &'static str {
+    match mode {
+        AutoscaleMode::MinMax => "Use the data min/max",
+        AutoscaleMode::Stddev3 => "Use the data mean ± 3 × standard deviation",
+        AutoscaleMode::Percentile => "Use n'st to (100-n)'th percentile of data",
+    }
+}
+
+fn normalization_label(norm: Normalization) -> &'static str {
+    NORMALIZATIONS
+        .iter()
+        .find(|(n, _)| *n == norm)
+        .map_or("", |(_, label)| label)
 }
 
 /// Limits of the gamma spin box (silx `_gammaSpinBox.setRange(0.01, 100.0)`).
@@ -195,6 +224,36 @@ pub(crate) fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f32 {
     } else {
         ((0.5_f64.ln() / ((pos - vmin) / (vmax - vmin)).ln()) as f32).clamp(lo, hi)
     }
+}
+
+/// silx `_BoundaryWidget`'s `FloatEdit`: a right-aligned text field that is
+/// read-only while the bound autoscales. The text is kept while editing and
+/// committed on Enter or focus loss; returns the new value when it parsed to a
+/// finite number different from `value`.
+fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64) -> Option<f64> {
+    let id = ui.id().with(("cmap_bound_field", bound as u8));
+    let mut text = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| crate::widget::profile_window::format_g(value));
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .interactive(!auto)
+            .horizontal_align(egui::Align::RIGHT)
+            .desired_width(80.0),
+    );
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+        return None;
+    }
+    ui.data_mut(|d| d.remove_temp::<String>(id));
+    if !response.lost_focus() {
+        return None;
+    }
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v != value)
 }
 
 /// The marker nearest to `value` (silx `_RangeSlider` picks the closest
@@ -243,13 +302,13 @@ pub(crate) fn pixels_in_bounds(
 impl Default for ColormapDialog {
     fn default() -> Self {
         Self {
-            name: ColormapName::Viridis,
+            name: ColormapName::Gray,
             normalization: Normalization::Linear,
             vmin: 0.0,
             vmax: 1.0,
             vmin_auto: true,
             vmax_auto: true,
-            colormap: Colormap::autoscale(ColormapName::Viridis),
+            colormap: Colormap::autoscale(ColormapName::Gray),
             gamma: 2.0,
             // silx Colormap._DEFAULT_NAN_COLOR = (255, 255, 255, 0).
             nan_color: [255, 255, 255, 0],
@@ -270,6 +329,7 @@ impl Default for ColormapDialog {
             stored: None,
             image_geometry: ImageGeometry::default(),
             selecting: false,
+            saturation_drag: None,
             dragging: None,
             released: None,
         }
@@ -297,10 +357,8 @@ impl ColormapDialog {
         Settings {
             name: self.name,
             normalization: self.normalization,
-            vmin: self.vmin,
-            vmax: self.vmax,
-            vmin_auto: self.vmin_auto,
-            vmax_auto: self.vmax_auto,
+            vmin: (!self.vmin_auto).then_some(self.vmin),
+            vmax: (!self.vmax_auto).then_some(self.vmax),
             autoscale_mode: self.colormap.autoscale_mode,
             percentiles: self.colormap.autoscale_percentiles,
             gamma: self.gamma,
@@ -314,6 +372,12 @@ impl ColormapDialog {
         self.stored = Some(self.settings());
     }
 
+    /// Whether the settings differ from the stored ones (silx
+    /// `_updateResetButton`: `colormap != _colormapStoredState`).
+    fn is_modified(&self) -> bool {
+        self.stored.as_ref().is_some_and(|s| *s != self.settings())
+    }
+
     /// Revert to the stored settings (silx `resetColormap`). Returns whether
     /// anything changed, so the caller knows to re-apply.
     pub fn reset(&mut self) -> bool {
@@ -325,10 +389,10 @@ impl ColormapDialog {
         }
         self.name = s.name;
         self.normalization = s.normalization;
-        self.vmin = s.vmin;
-        self.vmax = s.vmax;
-        self.vmin_auto = s.vmin_auto;
-        self.vmax_auto = s.vmax_auto;
+        self.vmin_auto = s.vmin.is_none();
+        self.vmax_auto = s.vmax.is_none();
+        self.vmin = s.vmin.unwrap_or(self.vmin);
+        self.vmax = s.vmax.unwrap_or(self.vmax);
         self.colormap.autoscale_mode = s.autoscale_mode;
         self.colormap.autoscale_percentiles = s.percentiles;
         self.gamma = s.gamma;
@@ -387,6 +451,52 @@ impl ColormapDialog {
     pub fn finish_selection(&mut self, plot: &Plot2D, bounds: (f64, f64, f64, f64)) -> bool {
         self.selecting = false;
         self.scale_to_bounds(plot, bounds)
+    }
+
+    /// The "Autoscale" button (silx `_AutoScaleButton`): both bounds
+    /// autoscale, or both are pinned at the values they showed.
+    pub(crate) fn set_all_auto(&mut self, auto: bool) {
+        self.vmin_auto = auto;
+        self.vmax_auto = auto;
+    }
+
+    /// The percentile pair as silx's single saturation value
+    /// (`fromPercentilesToSaturation`).
+    pub(crate) fn saturation(&self) -> u8 {
+        let (low, high) = self.colormap.autoscale_percentiles;
+        (100.0 - (low + (100.0 - high))).clamp(0.0, 100.0) as u8
+    }
+
+    /// Set the percentiles from a saturation in `0..=100`
+    /// (`fromSaturationToPercentiles`).
+    pub(crate) fn set_saturation(&mut self, saturation: u8) {
+        let ignored = 100.0 - f64::from(saturation.min(100));
+        self.colormap.autoscale_percentiles = (ignored / 2.0, 100.0 - ignored / 2.0);
+    }
+
+    /// An edit of a bound's field (silx `_minValueUpdated` /
+    /// `_maxValueUpdated`): the bound is pinned and cannot cross a pinned
+    /// opposite bound.
+    pub(crate) fn edit_bound(&mut self, bound: Bound, value: f64) {
+        match bound {
+            Bound::Min => {
+                self.vmin = if self.vmax_auto {
+                    value
+                } else {
+                    value.min(self.vmax)
+                };
+                self.vmin_auto = false;
+            }
+            Bound::Max => {
+                self.vmax = if self.vmin_auto {
+                    value
+                } else {
+                    value.max(self.vmin)
+                };
+                self.vmax_auto = false;
+            }
+            Bound::Gamma => {}
+        }
     }
 
     /// Move one bound to `value` from a histogram drag; the bound is pinned
@@ -455,16 +565,17 @@ impl ColormapDialog {
     /// [`DisplayMode::Range`] one bin over the normalized data range (silx
     /// `_updateDisplayMode`: `addHistogram([1], [xmin, xmax])`).
     fn displayed_bins(&self) -> Option<(Vec<u64>, Vec<f64>)> {
-        let (counts, edges) = self.histogram.as_ref()?;
         if self.display_mode == DisplayMode::Histogram {
+            let (counts, edges) = self.histogram.as_ref()?;
             return Some((counts.clone(), edges.clone()));
         }
-        let (lo, hi) = match self.data_range {
-            Some(r) => range_for_norm(r, self.normalization)?,
-            None => {
+        let (lo, hi) = match (self.data_range, self.histogram.as_ref()) {
+            (Some(r), _) => range_for_norm(r, self.normalization)?,
+            (None, Some((counts, edges))) => {
                 let first = first_valid_bin(edges, counts.len(), self.normalization)?;
                 (edges[first], *edges.last()?)
             }
+            (None, None) => return None,
         };
         Some((vec![1], vec![lo, hi]))
     }
@@ -573,9 +684,7 @@ impl ColormapDialog {
         // rebinning the whole image every frame.
         let just_opened = !self.was_open;
         self.was_open = true;
-        if just_opened {
-            self.store_state();
-        }
+        let mut data_changed = just_opened;
         if !self.histogram_user_set {
             if just_opened {
                 self.histogram = None;
@@ -596,7 +705,15 @@ impl ColormapDialog {
                     compute_histogram(&px, Some(range), log)
                 });
                 self.histogram_norm = Some(self.normalization);
+                data_changed = true;
             }
+        }
+        if data_changed {
+            let resolved = self.resolve_range(source);
+            self.sync_auto_bounds(resolved);
+        }
+        if just_opened {
+            self.store_state();
         }
 
         let mut changed = false;
@@ -606,7 +723,7 @@ impl ColormapDialog {
         let size = self.win.size();
 
         let signals =
-            crate::widget::detached::show_detached(ctx, id, "Colormap", size, pos, |ui| {
+            crate::widget::detached::show_detached(ctx, id, "Colormap Dialog", size, pos, |ui| {
                 // Form rows (silx ColormapDialog is a QFormLayout): fixed
                 // label column, combos stretching to the dialog width.
                 const LABEL_W: f32 = 100.0;
@@ -616,134 +733,164 @@ impl ColormapDialog {
                         "Image data does not contain any real value",
                     );
                 }
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Name:");
-                    let prev_name = self.name;
-                    egui::ComboBox::from_id_salt("cmap_name")
-                        .selected_text(self.name.label())
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for &name in &ColormapName::ALL {
-                                ui.selectable_value(&mut self.name, name, name.label());
+                // silx `_applyColormap`: every editing control follows
+                // `colormap.isEditable()`.
+                let editable = self.colormap.editable;
+                let mut edits: Vec<(Bound, f64)> = Vec::new();
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "Colormap:");
+                        let prev_name = self.name;
+                        egui::ComboBox::from_id_salt("cmap_name")
+                            .selected_text(self.name.label())
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for &name in &ColormapName::ALL {
+                                    ui.selectable_value(&mut self.name, name, name.label());
+                                }
+                            });
+                        if self.name != prev_name {
+                            changed = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "Normalization:");
+                        let prev_norm = self.normalization;
+                        egui::ComboBox::from_id_salt("cmap_norm")
+                            .selected_text(normalization_label(self.normalization))
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for (norm, label) in NORMALIZATIONS {
+                                    ui.selectable_value(&mut self.normalization, norm, label);
+                                }
+                            });
+                        if self.normalization != prev_norm {
+                            changed = true;
+                        }
+                    });
+
+                    // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "Gamma:");
+                        let prev = self.gamma;
+                        ui.add_enabled(
+                            self.normalization == Normalization::Gamma,
+                            egui::DragValue::new(&mut self.gamma)
+                                .speed(0.1)
+                                .max_decimals(4)
+                                // silx _gammaSpinBox.setRange(0.01, 100.0)
+                                // (ColormapDialog.py:947).
+                                .range(0.01..=100.0),
+                        );
+                        if self.gamma != prev {
+                            changed = true;
+                        }
+                    });
+
+                    // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
+                    // for Not-A-Number samples. The picker round-trips through an
+                    // egui Color32 (unmultiplied sRGBA) so the stored bytes match the
+                    // colormap's `nan_color` exactly.
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "NaN color:");
+                        let [r, g, b, a] = self.nan_color;
+                        let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+                        if ui.color_edit_button_srgba(&mut color).changed() {
+                            self.nan_color = color.to_array();
+                            changed = true;
+                        }
+                    });
+
+                    ui.separator();
+
+                    // Data-distribution histogram behind the colormap range (silx
+                    // ColormapDialog histogram mode). Only shown when a histogram is
+                    // available (user-set or auto-derived from the active image).
+                    if self.histogram.is_some() || self.data_range.is_some() {
+                        ui.separator();
+                        // silx's display-mode toolbar: two exclusive icon actions.
+                        ui.horizontal(|ui| {
+                            for (mode, icon, tooltip) in [
+                                (
+                                    DisplayMode::Range,
+                                    "colormap-range",
+                                    "Display the data range within the colormap range. \
+                                     A fast data processing have to be done.",
+                                ),
+                                (
+                                    DisplayMode::Histogram,
+                                    "colormap-histogram",
+                                    "Display the data histogram within the colormap range. \
+                                     A slow data processing have to be done. ",
+                                ),
+                            ] {
+                                let checked = self.display_mode == mode;
+                                if icons::icon_button_sized(ui, icon, 16.0, checked, true, tooltip)
+                                    .clicked()
+                                {
+                                    self.display_mode = mode;
+                                }
                             }
                         });
-                    if self.name != prev_name {
-                        changed = true;
+                        changed |= self.draw_histogram_panel(ui);
                     }
-                });
 
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Normalization:");
-                    let prev_norm = self.normalization;
-                    egui::ComboBox::from_id_salt("cmap_norm")
-                        .selected_text(format!("{:?}", self.normalization))
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.normalization,
-                                Normalization::Linear,
-                                "Linear",
-                            );
-                            ui.selectable_value(&mut self.normalization, Normalization::Log, "Log");
-                            ui.selectable_value(
-                                &mut self.normalization,
-                                Normalization::Sqrt,
-                                "Sqrt",
-                            );
-                            ui.selectable_value(
-                                &mut self.normalization,
-                                Normalization::Gamma,
-                                "Gamma",
-                            );
-                            ui.selectable_value(
-                                &mut self.normalization,
-                                Normalization::Arcsinh,
-                                "Arcsinh",
-                            );
-                        });
-                    if self.normalization != prev_norm {
+                    // silx range row: "Min" and "Max" captions over their
+                    // `_BoundaryWidget`s, side by side. Each bound has its own
+                    // toggle and a value field that is disabled while that bound
+                    // autoscales, so "pin vmax, let vmin track the data" and its
+                    // inverse are representable.
+                    ui.columns(2, |cols| {
+                        for (col, bound) in cols.iter_mut().zip([Bound::Min, Bound::Max]) {
+                            let (caption, auto, value) = if bound == Bound::Min {
+                                ("Min", &mut self.vmin_auto, self.vmin)
+                            } else {
+                                ("Max", &mut self.vmax_auto, self.vmax)
+                            };
+                            col.vertical_centered(|ui| ui.label(caption));
+                            col.horizontal(|ui| {
+                                // silx `_BoundaryWidget._autoToggleAction`: a leading
+                                // scale-auto / scale-fixed icon toggles the bound.
+                                let icon = if *auto { "scale-auto" } else { "scale-fixed" };
+                                if icons::icon_button_sized(
+                                    ui,
+                                    icon,
+                                    16.0,
+                                    false,
+                                    true,
+                                    "Toggle auto scale",
+                                )
+                                .clicked()
+                                {
+                                    *auto = !*auto;
+                                    changed = true;
+                                }
+                                if let Some(edited) = bound_field(ui, bound, *auto, value) {
+                                    edits.push((bound, edited));
+                                }
+                            });
+                        }
+                    });
+                    for (bound, value) in edits.drain(..) {
+                        self.edit_bound(bound, value);
                         changed = true;
                     }
-                });
 
-                // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Gamma:");
-                    let prev = self.gamma;
-                    ui.add_enabled(
-                        self.normalization == Normalization::Gamma,
-                        egui::DragValue::new(&mut self.gamma)
-                            .speed(0.1)
-                            .max_decimals(4)
-                            // silx _gammaSpinBox.setRange(0.01, 100.0)
-                            // (ColormapDialog.py:947).
-                            .range(0.01..=100.0),
-                    );
-                    if self.gamma != prev {
-                        changed = true;
-                    }
-                });
-
-                // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
-                // for Not-A-Number samples. The picker round-trips through an
-                // egui Color32 (unmultiplied sRGBA) so the stored bytes match the
-                // colormap's `nan_color` exactly.
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "NaN color:");
-                    let [r, g, b, a] = self.nan_color;
-                    let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-                    if ui.color_edit_button_srgba(&mut color).changed() {
-                        self.nan_color = color.to_array();
-                        changed = true;
-                    }
-                });
-
-                ui.separator();
-
-                // Per-bound "Auto scale" (silx `_BoundaryWidget`, one per bound):
-                // each bound has its own toggle and a manual DragValue that is
-                // disabled while that bound autoscales. This makes "pin vmax, let
-                // vmin track the data" (and its inverse) representable.
-                ui.horizontal(|ui| {
-                    let prev = self.vmin_auto;
-                    ui.checkbox(&mut self.vmin_auto, "Auto");
-                    if self.vmin_auto != prev {
-                        changed = true;
-                    }
-                    let prev_vmin = self.vmin;
-                    ui.add_enabled(
-                        !self.vmin_auto,
-                        egui::DragValue::new(&mut self.vmin)
-                            .prefix("Min: ")
-                            .speed(0.1),
-                    );
-                    if !self.vmin_auto && self.vmin != prev_vmin {
-                        changed = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let prev = self.vmax_auto;
-                    ui.checkbox(&mut self.vmax_auto, "Auto");
-                    if self.vmax_auto != prev {
-                        changed = true;
-                    }
-                    let prev_vmax = self.vmax;
-                    ui.add_enabled(
-                        !self.vmax_auto,
-                        egui::DragValue::new(&mut self.vmax)
-                            .prefix("Max: ")
-                            .speed(0.1),
-                    );
-                    if !self.vmax_auto && self.vmax != prev_vmax {
-                        changed = true;
-                    }
-                });
-
-                // The autoscale mode/percentiles drive whichever bound(s)
-                // autoscale (silx `Colormap.setAutoscaleMode`).
-                if self.vmin_auto || self.vmax_auto {
+                    // silx "Scale:" row: the `_AutoScaleButton`, checked when both
+                    // bounds autoscale, beside the autoscale mode combo; the
+                    // percentile slider below is enabled for Percentile only.
                     ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Mode:");
+                        crate::widget::form::label(ui, LABEL_W, "Scale:");
+                        let both = self.vmin_auto && self.vmax_auto;
+                        if ui
+                            .selectable_label(both, "Autoscale")
+                            .on_hover_text("Enable/disable the autoscale for both min and max")
+                            .clicked()
+                        {
+                            self.set_all_auto(!both);
+                            changed = true;
+                        }
                         let prev_mode = self.colormap.autoscale_mode;
                         egui::ComboBox::from_id_salt("cmap_autoscale_mode")
                             .selected_text(self.colormap.autoscale_mode.label())
@@ -756,67 +903,57 @@ impl ColormapDialog {
                                         mode.label(),
                                     );
                                 }
-                            });
+                            })
+                            .response
+                            .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
                         if self.colormap.autoscale_mode != prev_mode {
                             changed = true;
                         }
                     });
-
-                    if self.colormap.autoscale_mode == AutoscaleMode::Percentile {
-                        ui.horizontal(|ui| {
-                            crate::widget::form::label(ui, LABEL_W, "Percentiles:");
-                            let (prev_lo, prev_hi) = self.colormap.autoscale_percentiles;
-                            ui.add(
-                                egui::DragValue::new(&mut self.colormap.autoscale_percentiles.0)
-                                    .prefix("Low: ")
-                                    .speed(0.5)
-                                    .range(0.0..=100.0),
-                            );
-                            ui.add(
-                                egui::DragValue::new(&mut self.colormap.autoscale_percentiles.1)
-                                    .prefix("High: ")
-                                    .speed(0.5)
-                                    .range(0.0..=100.0),
-                            );
-                            if self.colormap.autoscale_percentiles != (prev_lo, prev_hi) {
+                });
+                // silx `ColormapPercentilesWidget`: a slider with tracking
+                // off, so the colormap follows on release.
+                ui.add_enabled_ui(
+                    self.colormap.autoscale_mode == AutoscaleMode::Percentile,
+                    |ui| {
+                        let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
+                        let resp = ui.add(egui::Slider::new(&mut saturation, 0..=100).suffix("%"));
+                        if resp.dragged() {
+                            self.saturation_drag = Some(saturation);
+                        } else {
+                            let released = self.saturation_drag.take().is_some();
+                            if (released || resp.changed()) && saturation != self.saturation() {
+                                self.set_saturation(saturation);
                                 changed = true;
                             }
-                        });
-                    }
-                }
-
-                // Data-distribution histogram behind the colormap range (silx
-                // ColormapDialog histogram mode). Only shown when a histogram is
-                // available (user-set or auto-derived from the active image).
-                if self.histogram.is_some() {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.display_mode, DisplayMode::Range, "Range");
-                        ui.selectable_value(
-                            &mut self.display_mode,
-                            DisplayMode::Histogram,
-                            "Histogram",
-                        );
-                    });
-                    changed |= self.draw_histogram_panel(ui);
-                }
+                        }
+                    },
+                );
 
                 // "Fixed scale on:" (silx `_visibleAreaButton` /
-                // `_selectedAreaButton`, ColormapDialog.py:1009-1028).
-                ui.horizontal(|ui| {
-                    ui.label("Fixed scale on:");
-                    if ui.button("Visible Area").clicked() {
-                        scale_visible = true;
-                    }
-                    let label = if self.selecting {
-                        "Draw Area..."
-                    } else {
-                        "Selection"
-                    };
-                    if ui.selectable_label(self.selecting, label).clicked() {
-                        self.selecting = !self.selecting;
-                    }
-                });
+                // `_selectedAreaButton`, ColormapDialog.py:1009-1028), shown
+                // only with an item to scale to (`_syncScaleToButtonsEnabled`).
+                if source.visible_bounds.is_some()
+                    && source.pixels.is_some()
+                    && self.colormap.editable
+                {
+                    ui.horizontal(|ui| {
+                        ui.label("Fixed scale on:");
+                        if ui.button("Visible Area").clicked() {
+                            scale_visible = true;
+                        }
+                        let label = if self.selecting {
+                            "Draw Area..."
+                        } else {
+                            "Selection"
+                        };
+                        if ui.selectable_label(self.selecting, label).clicked() {
+                            self.selecting = !self.selecting;
+                        }
+                    });
+                } else {
+                    self.selecting = false;
+                }
 
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -831,7 +968,14 @@ impl ColormapDialog {
                         if ui.button("Close").clicked() {
                             self.accept();
                         }
-                        if ui.button("Reset").clicked() {
+                        let modified = self.is_modified();
+                        if ui
+                            .add_enabled(
+                                modified && self.colormap.editable,
+                                egui::Button::new("Reset"),
+                            )
+                            .clicked()
+                        {
                             changed |= self.reset();
                         }
                     }
@@ -850,7 +994,9 @@ impl ColormapDialog {
             changed = true;
         }
         if changed {
-            self.apply(colormap, source);
+            let (vmin, vmax) = self.resolve_range(source);
+            self.sync_auto_bounds((vmin, vmax));
+            *colormap = self.build_colormap(vmin, vmax);
         }
         changed
     }
@@ -947,6 +1093,18 @@ impl ColormapDialog {
         (vmin2, vmax2)
     }
 
+    /// Make an autoscaling bound hold the value it resolves to, so the field
+    /// shows it and un-checking Auto pins it (silx `_updateWidgetRange` /
+    /// `_minAutoscaleUpdated`).
+    fn sync_auto_bounds(&mut self, (vmin, vmax): (f64, f64)) {
+        if self.vmin_auto {
+            self.vmin = vmin;
+        }
+        if self.vmax_auto {
+            self.vmax = vmax;
+        }
+    }
+
     /// Re-calculate the dialog's colormap over `source` and store it in
     /// `colormap`.
     pub fn apply(&self, colormap: &mut Colormap, source: &ColormapSource<'_>) {
@@ -971,6 +1129,7 @@ impl ColormapDialog {
         cmap.vmax_auto = self.vmax_auto;
         cmap.autoscale_mode = self.colormap.autoscale_mode;
         cmap.autoscale_percentiles = self.colormap.autoscale_percentiles;
+        cmap.editable = self.colormap.editable;
         cmap
     }
 
@@ -1678,14 +1837,14 @@ mod tests {
         dialog.vmin_auto = false;
         dialog.vmin = 5.0;
         assert!(dialog.reset());
-        assert_eq!(dialog.name, ColormapName::Viridis);
+        assert_eq!(dialog.name, ColormapName::Gray);
         assert!(dialog.vmin_auto);
         assert!(!dialog.reset(), "nothing left to revert");
 
         dialog.name = ColormapName::Magma;
         dialog.open = true;
         assert!(dialog.reject());
-        assert_eq!(dialog.name, ColormapName::Viridis);
+        assert_eq!(dialog.name, ColormapName::Gray);
         assert!(!dialog.open);
     }
 
@@ -1795,5 +1954,391 @@ mod tests {
         let edited = cmap.borrow();
         assert_eq!((edited.vmin, edited.vmax), (1.0, 2.0));
         assert!(!edited.vmin_auto && !edited.vmax_auto);
+    }
+
+    /// An open dialog over `pixels`, driven headless.
+    fn dialog_harness(
+        dialog: &std::rc::Rc<std::cell::RefCell<ColormapDialog>>,
+        pixels: &'static [f64],
+    ) -> egui_kittest::Harness<'static> {
+        let d = dialog.clone();
+        d.borrow_mut().open = true;
+        let mut cmap = Colormap::autoscale(ColormapName::Gray);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .build_ui(move |ui| {
+                let source = ColormapSource {
+                    pixels: Some(pixels),
+                    image_width: pixels.len(),
+                    stats_range: None,
+                    visible_bounds: None,
+                };
+                d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
+            });
+        h.run();
+        h
+    }
+
+    /// silx `_updateWidgetRange` shows the resolved range in an autoscaling
+    /// bound, so un-checking Auto (`_minAutoscaleUpdated`) pins that value.
+    /// silx `_BoundaryWidget`: a "Min"/"Max" label and an icon toggle
+    /// ("Toggle auto scale"); the "auto" checkbox is hidden there.
+    #[test]
+    fn bounds_have_min_max_labels_and_icon_toggles_not_an_auto_checkbox() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(h.query_all_by_label("Toggle auto scale").count(), 2);
+        assert_eq!(h.query_all_by_label("Min").count(), 1);
+        assert_eq!(h.query_all_by_label("Max").count(), 1);
+        assert_eq!(h.query_all_by_label("Auto").count(), 0);
+    }
+
+    #[test]
+    fn unchecking_auto_pins_the_displayed_bound() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        {
+            let d = dialog.borrow();
+            assert!(d.vmin_auto && d.vmax_auto);
+            assert_eq!((d.vmin, d.vmax), (1.0, 4.0), "auto bounds show the data");
+        }
+        h.get_all_by_label("Toggle auto scale")
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        let d = dialog.borrow();
+        assert!(!d.vmin_auto && d.vmax_auto);
+        assert_eq!(d.vmin, 1.0, "the pinned min is the value that was shown");
+    }
+
+    /// silx `_minValueUpdated` / `_maxValueUpdated`: an edited bound cannot
+    /// cross a pinned opposite bound, and is pinned itself.
+    #[test]
+    fn an_edited_bound_stops_at_the_pinned_opposite_bound() {
+        let mut d = ColormapDialog::new();
+        d.set_range_pinned(2.0, 5.0);
+        d.edit_bound(Bound::Min, 9.0);
+        assert_eq!((d.vmin, d.vmax), (5.0, 5.0));
+        d.set_range_pinned(2.0, 5.0);
+        d.edit_bound(Bound::Max, -1.0);
+        assert_eq!((d.vmin, d.vmax), (2.0, 2.0));
+        d.vmax_auto = true;
+        d.vmax = 5.0;
+        d.edit_bound(Bound::Min, 9.0);
+        assert_eq!(d.vmin, 9.0, "an autoscaling opposite bound does not limit");
+        assert!(!d.vmin_auto);
+    }
+
+    /// silx `_applyColormap`: every editing control follows
+    /// `colormap.isEditable()`, and `_updateResetButton` keeps Reset off.
+    #[test]
+    fn a_non_editable_colormap_disables_the_editing_controls() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut cmap = Colormap::autoscale(ColormapName::Gray);
+        cmap.set_editable(false);
+        dialog.borrow_mut().set_colormap(&cmap);
+        dialog.borrow_mut().set_range_pinned(1.0, 3.0);
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        for combo in h.get_all_by_role(egui::accesskit::Role::ComboBox) {
+            assert!(combo.accesskit_node().is_disabled());
+        }
+        for toggle in h.get_all_by_label("Toggle auto scale") {
+            assert!(toggle.accesskit_node().is_disabled());
+        }
+        assert!(h.get_by_label("Autoscale").accesskit_node().is_disabled());
+        assert!(h.get_by_label("Reset").accesskit_node().is_disabled());
+        assert!(!dialog.borrow().colormap().editable);
+    }
+
+    /// silx `ColormapDialog` form: the histogram sits above the Min/Max
+    /// range row, whose "Min" and "Max" captions share one line.
+    #[test]
+    fn histogram_precedes_a_min_max_row_with_shared_captions() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let y = |label: &str| h.get_by_label(label).rect().top();
+        let histogram = h
+            .get_by_label_contains("Display the data histogram")
+            .rect()
+            .top();
+        assert!(histogram < y("Min"), "histogram above the bounds");
+        assert_eq!(y("Min"), y("Max"));
+        assert!(y("Max") < y("Scale:"));
+    }
+
+    /// silx `_AutoScaleButton` and `_AutoscaleModeComboBox` tooltips.
+    #[test]
+    fn autoscale_controls_carry_the_silx_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        h.get_by_label("Autoscale").hover();
+        h.run();
+        assert!(
+            h.query_by_label("Enable/disable the autoscale for both min and max")
+                .is_some()
+        );
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .last()
+            .unwrap()
+            .hover();
+        h.run();
+        assert!(h.query_by_label("Use the data min/max").is_some());
+    }
+
+    /// silx `_BoundaryWidget` shows each bound in a `FloatEdit` text field:
+    /// read-only while the bound autoscales, committed on Enter otherwise.
+    #[test]
+    fn bound_fields_are_text_fields_read_only_while_auto() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let type_into_min = |h: &mut egui_kittest::Harness<'static>, text: &str| {
+            let min = h
+                .get_all_by_role(egui::accesskit::Role::TextInput)
+                .next()
+                .unwrap();
+            min.click();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.run();
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .next()
+                .unwrap()
+                .type_text(text);
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+        };
+        type_into_min(&mut h, "-3");
+        assert!(dialog.borrow().vmin_auto, "read-only while auto");
+        assert_eq!(dialog.borrow().vmin, 1.0);
+
+        h.get_all_by_label("Toggle auto scale")
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        type_into_min(&mut h, "-3");
+        assert_eq!(dialog.borrow().vmin, -3.0);
+        assert!(!dialog.borrow().vmin_auto);
+    }
+
+    /// silx's display-mode toolbar: two exclusive icon actions with the silx
+    /// tooltips (`colormap-range` / `colormap-histogram`).
+    #[test]
+    fn display_mode_is_two_icon_actions_with_silx_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let range = "Display the data range within the colormap range.";
+        let histo = "Display the data histogram within the colormap range.";
+        h.get_by_label_contains(histo).click();
+        h.run();
+        assert_eq!(dialog.borrow().display_mode(), DisplayMode::Histogram);
+        h.get_by_label_contains(range).click();
+        h.run();
+        assert_eq!(dialog.borrow().display_mode(), DisplayMode::Range);
+        assert!(h.query_by_label("Histogram").is_none(), "no text toggle");
+    }
+
+    /// silx `_syncScaleToButtonsEnabled`: the group needs an editable colormap.
+    #[test]
+    fn fixed_scale_row_needs_an_editable_colormap() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut locked = Colormap::autoscale(ColormapName::Gray);
+        locked.set_editable(false);
+        dialog.borrow_mut().set_colormap(&locked);
+        dialog.borrow_mut().open = true;
+        let mut cmap = locked.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .build_ui(move |ui| {
+                let source = ColormapSource {
+                    pixels: Some(&[1.0, 2.0, 3.0, 4.0]),
+                    image_width: 2,
+                    stats_range: None,
+                    visible_bounds: Some((0.0, 2.0, 0.0, 2.0)),
+                };
+                dialog
+                    .borrow_mut()
+                    .show_colormap(ui.ctx(), &mut cmap, &source);
+            });
+        h.run();
+        assert!(h.query_by_label("Visible Area").is_none());
+    }
+
+    /// silx `ColormapDialog` labels the first row "Colormap:".
+    #[test]
+    fn colormap_row_is_labelled_colormap() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let h = dialog_harness(&dialog, &[1.0, 2.0]);
+        assert!(h.query_by_label("Colormap:").is_some());
+        assert!(h.query_by_label("Name:").is_none());
+    }
+
+    /// silx normalization combo: Linear, Gamma correction, Arcsinh,
+    /// Logarithmic, Square root (`ColormapDialog.__init__`).
+    #[test]
+    fn normalization_combo_lists_the_silx_names_in_order() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0]);
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .nth(1)
+            .expect("normalization combo")
+            .click();
+        h.run();
+        let ys: Vec<f32> = [
+            "Linear",
+            "Gamma correction",
+            "Arcsinh",
+            "Logarithmic",
+            "Square root",
+        ]
+        .iter()
+        .map(|l| {
+            h.get_all_by_label(l)
+                .last()
+                .unwrap_or_else(|| panic!("{l} missing"))
+                .rect()
+                .min
+                .y
+        })
+        .collect();
+        assert!(ys.windows(2).all(|w| w[0] < w[1]), "order: {ys:?}");
+    }
+
+    /// silx `_AutoscaleModeComboBox.DATA`: Min/max, Mean±3std, Percentile.
+    #[test]
+    fn autoscale_mode_combo_uses_the_silx_labels() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0]);
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .nth(2)
+            .expect("autoscale mode combo")
+            .click();
+        h.run();
+        assert!(h.query_by_label("Min/max").is_some());
+        assert!(h.query_by_label("Mean±3std").is_some());
+        assert!(h.query_by_label("Percentile").is_some());
+    }
+
+    /// silx `ColormapPercentilesWidget`: one integer saturation `S` stands
+    /// for the symmetric pair `((100 - S) / 2, 100 - (100 - S) / 2)`, and
+    /// shows `int(high - low)` for the pair of the colormap.
+    #[test]
+    fn percentiles_are_edited_as_one_saturation() {
+        let mut d = ColormapDialog::new();
+        assert_eq!(d.saturation(), 98, "default percentiles (1, 99)");
+        d.set_saturation(90);
+        assert_eq!(d.colormap.autoscale_percentiles, (5.0, 95.0));
+        assert_eq!(d.saturation(), 90);
+        d.colormap.autoscale_percentiles = (2.5, 99.0);
+        assert_eq!(d.saturation(), 96, "int(96.5), as silx truncates");
+    }
+
+    /// silx `_AutoScaleButton`: "Autoscale" is checked when both bounds
+    /// autoscale; toggling it sets both, and un-checking pins what was shown.
+    #[test]
+    fn autoscale_button_toggles_both_bounds() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        h.get_by_label("Autoscale").click();
+        h.run();
+        {
+            let d = dialog.borrow();
+            assert!(!d.vmin_auto && !d.vmax_auto);
+            assert_eq!((d.vmin, d.vmax), (1.0, 4.0));
+        }
+        h.get_by_label("Autoscale").click();
+        h.run();
+        let d = dialog.borrow();
+        assert!(d.vmin_auto && d.vmax_auto);
+    }
+
+    /// silx always lists the autoscale mode and the percentiles; they stay
+    /// when both bounds are pinned (the mode is the colormap's own setting).
+    #[test]
+    fn autoscale_mode_stays_listed_with_pinned_bounds() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().set_range_pinned(1.0, 2.0);
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(
+            h.get_all_by_role(egui::accesskit::Role::ComboBox).count(),
+            3
+        );
+        dialog.borrow_mut().colormap.autoscale_mode = AutoscaleMode::Percentile;
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        assert!(
+            h.query_by_role(egui::accesskit::Role::Slider).is_some(),
+            "percentile slider"
+        );
+    }
+
+    /// silx `_updateResetButton`: Reset is enabled only once the colormap
+    /// differs from the stored state.
+    #[test]
+    fn reset_is_enabled_only_when_the_colormap_changed() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        assert!(h.get_by_label("Reset").accesskit_node().is_disabled());
+        dialog.borrow_mut().set_range_pinned(2.0, 3.0);
+        h.run();
+        assert!(!h.get_by_label("Reset").accesskit_node().is_disabled());
+    }
+
+    /// silx `_syncScaleToButtonsEnabled`: the "Fixed scale on:" row shows only
+    /// when an item gives the buttons something to scale to.
+    #[test]
+    fn fixed_scale_row_needs_an_item_to_scale_to() {
+        use egui_kittest::kittest::Queryable;
+        let show = |pixels: Option<&'static [f64]>, bounds| {
+            let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+            dialog.borrow_mut().open = true;
+            let mut cmap = Colormap::autoscale(ColormapName::Gray);
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(500.0, 700.0))
+                .build_ui(move |ui| {
+                    let source = ColormapSource {
+                        pixels,
+                        image_width: 2,
+                        stats_range: None,
+                        visible_bounds: bounds,
+                    };
+                    dialog
+                        .borrow_mut()
+                        .show_colormap(ui.ctx(), &mut cmap, &source);
+                });
+            h.run();
+            h.query_by_label("Visible Area").is_some()
+        };
+        let px: &'static [f64] = &[1.0, 2.0, 3.0, 4.0];
+        let bounds = Some((0.0, 2.0, 0.0, 2.0));
+        assert!(show(Some(px), bounds));
+        assert!(!show(Some(px), None), "no view rectangle");
+        assert!(!show(None, bounds), "no image");
+    }
+
+    /// silx `_updateDisplayMode` draws the range bar from `setDataRange`
+    /// alone, with no data or histogram behind it.
+    #[test]
+    fn range_bar_needs_only_the_data_range() {
+        let mut d = ColormapDialog::new();
+        d.set_data_range(Some([0.0, 1.0, 10.0]));
+        assert_eq!(d.displayed_bins(), Some((vec![1], vec![0.0, 10.0])));
+        d.normalization = Normalization::Log;
+        assert_eq!(d.displayed_bins(), Some((vec![1], vec![1.0, 10.0])));
     }
 }

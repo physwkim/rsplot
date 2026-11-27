@@ -283,6 +283,35 @@ impl DateTime {
         secs as f64 + self.microsecond as f64 / MICROSECONDS_PER_SECOND
     }
 
+    /// Exact microseconds since the epoch (Python `datetime` arithmetic is on
+    /// integer microseconds; `f64` epochs near 1.7e9 only resolve ~0.2 µs).
+    fn to_epoch_micros(self) -> i64 {
+        let days = days_from_civil(self.year, self.month, self.day);
+        let secs = days * (SECONDS_PER_DAY as i64)
+            + self.hour as i64 * 3600
+            + self.minute as i64 * 60
+            + self.second as i64;
+        secs * 1_000_000 + self.microsecond as i64
+    }
+
+    /// Inverse of [`Self::to_epoch_micros`].
+    fn from_epoch_micros(micros: i64) -> Self {
+        let whole = micros.div_euclid(1_000_000);
+        let microsecond = micros.rem_euclid(1_000_000) as u32;
+        let days = whole.div_euclid(SECONDS_PER_DAY as i64);
+        let sod = whole.rem_euclid(SECONDS_PER_DAY as i64);
+        let (year, month, day) = civil_from_days(days);
+        Self {
+            year,
+            month,
+            day,
+            hour: (sod / 3600) as u32,
+            minute: ((sod % 3600) / 60) as u32,
+            second: (sod % 60) as u32,
+            microsecond,
+        }
+    }
+
     /// Decompose an epoch-seconds timestamp into the wall-clock civil
     /// components of `tz` — silx `datetime.fromtimestamp(epoch, tz=...)`.
     ///
@@ -427,7 +456,9 @@ impl DateTime {
 
     /// Add a (possibly fractional) number of seconds via the epoch round-trip.
     fn add_seconds(self, seconds: f64) -> Self {
-        DateTime::from_epoch_seconds(self.to_epoch_seconds() + seconds)
+        DateTime::from_epoch_micros(
+            self.to_epoch_micros() + (seconds * MICROSECONDS_PER_SECOND).round() as i64,
+        )
     }
 }
 
@@ -475,8 +506,8 @@ pub fn best_unit(duration_seconds: f64) -> (f64, DtUnit) {
 ///
 /// Returns `(start, spacing, unit)`. `n_ticks` is the target tick count.
 fn find_start_date(d_min: DateTime, d_max: DateTime, n_ticks: usize) -> (DateTime, f64, DtUnit) {
-    let min_epoch = d_min.to_epoch_seconds();
-    let max_epoch = d_max.to_epoch_seconds();
+    let min_epoch = d_min.to_epoch_micros();
+    let max_epoch = d_max.to_epoch_micros();
     debug_assert!(max_epoch >= min_epoch, "d_min should come before d_max");
 
     if min_epoch == max_epoch {
@@ -484,7 +515,7 @@ fn find_start_date(d_min: DateTime, d_max: DateTime, n_ticks: usize) -> (DateTim
         return (d_min, 1.0, DtUnit::MicroSeconds);
     }
 
-    let length_sec = max_epoch - min_epoch;
+    let length_sec = (max_epoch - min_epoch) as f64 / MICROSECONDS_PER_SECOND;
     let (length, unit) = best_unit(length_sec);
     let nice_length = nice_date_time_element(length, unit, false);
     let nice_spacing = nice_date_time_element(nice_length / n_ticks as f64, unit, true);
@@ -528,17 +559,17 @@ fn date_range(
         step
     };
 
-    let max_epoch = d_max.to_epoch_seconds();
+    let max_epoch = d_max.to_epoch_micros();
     let mut out = Vec::new();
     let mut dt = d_min;
     // Bound the loop defensively: even a degenerate step cannot exceed the
     // theoretical tick count by much; cap to avoid an infinite loop if the
     // arithmetic ever fails to advance.
     let mut guard = 0usize;
-    while dt.to_epoch_seconds() < max_epoch {
+    while dt.to_epoch_micros() < max_epoch {
         out.push(dt);
         let next = dt.add_value(step, unit);
-        if next.to_epoch_seconds() <= dt.to_epoch_seconds() {
+        if next.to_epoch_micros() <= dt.to_epoch_micros() {
             // No forward progress (out of representable range / zero step):
             // stop to stay total.
             dt = next;
@@ -1281,5 +1312,24 @@ mod tests {
             calc_ticks_adaptive(min, max, 7.0, 0.5),
             calc_ticks(min, max, 4)
         );
+    }
+
+    #[test]
+    fn microsecond_ranges_use_the_exact_integer_delta_like_timedelta() {
+        // silx `(dMax - dMin).total_seconds()` is an exact microsecond count;
+        // the difference of two ~1.7e9 f64 epochs is off by ~2e-7 s, which
+        // moved 3000 µs to a different nice length. Values from silx
+        // `calcTicks` on the same datetimes.
+        let base = 1.7e9;
+        let (t, spacing, unit) = calc_ticks(base, base + 0.003, 2);
+        assert_eq!((spacing, unit), (1000.0, DtUnit::MicroSeconds));
+        let micros: Vec<i64> = t
+            .iter()
+            .map(|v| ((v - base) * 1e6).round() as i64)
+            .collect();
+        assert_eq!(micros, [0, 1000, 2000, 3000]);
+        let (t, spacing, _) = calc_ticks(base, base + 0.003, 5);
+        assert_eq!(spacing, 500.0);
+        assert_eq!(t.len(), 7);
     }
 }

@@ -3100,25 +3100,11 @@ pub fn fit_multi_gaussian(
     flags: &FitConstraintFlags,
     opts: SolverOptions<'_>,
 ) -> Option<LeastSqResult> {
-    let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
-    leastsq_constrained(
-        multi_gaussian_model,
-        x,
-        y,
-        &seeds,
-        &cons,
-        SolverOptions {
-            max_iter: opts.max_iter,
-            deltachi: opts.deltachi,
-            sigma: opts.sigma,
-            left_derivative: true,
-        },
-    )
-    .ok()
+    fit_multi_gaussian_full(x, y, search_fwhm, sensitivity, flags, opts).map(|r| r.solver)
 }
 
 /// `Height i` / `Center i` / `FWHM i` (1-based) for `n_params / 3` peaks.
-fn multi_gaussian_param_names(n_params: usize) -> Vec<String> {
+pub(crate) fn multi_gaussian_param_names(n_params: usize) -> Vec<String> {
     (1..=n_params / 3)
         .flat_map(|i| {
             [
@@ -3146,7 +3132,38 @@ pub fn fit_multi_gaussian_full(
     flags: &FitConstraintFlags,
     opts: SolverOptions<'_>,
 ) -> Option<IterativeFitResult> {
-    let solver = fit_multi_gaussian(x, y, search_fwhm, sensitivity, flags, opts)?;
+    let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
+    fit_multi_gaussian_from(x, y, &seeds, &cons, opts)
+}
+
+/// [`fit_multi_gaussian_full`] from explicit `(height, centre, fwhm)` triples
+/// `p0` under per-parameter `constraints` (silx `runfit` on the parameter
+/// table). The single owner of the multi-peak constrained fit. `None` on a
+/// length mismatch or solver failure.
+pub fn fit_multi_gaussian_from(
+    x: &[f64],
+    y: &[f64],
+    p0: &[f64],
+    constraints: &[Constraint],
+    opts: SolverOptions<'_>,
+) -> Option<IterativeFitResult> {
+    if constraints.len() != p0.len() || p0.is_empty() {
+        return None;
+    }
+    let solver = leastsq_constrained(
+        multi_gaussian_model,
+        x,
+        y,
+        p0,
+        constraints,
+        SolverOptions {
+            max_iter: opts.max_iter,
+            deltachi: opts.deltachi,
+            sigma: opts.sigma,
+            left_derivative: true,
+        },
+    )
+    .ok()?;
     let y_fit = multi_gaussian_model(x, &solver.parameters);
     let fit = FitResult {
         y_fit,
@@ -3378,18 +3395,33 @@ pub fn fit_peak_with_background(
     let seed_bg = background.compute(x, y);
     let residual: Vec<f64> = y.iter().zip(&seed_bg).map(|(&yi, &bi)| yi - bi).collect();
     let p0 = model.estimate(x, &residual, flags)?;
-    let names = model.param_names();
     // The peak's estimate constraints (silx applies the `FitConfig` switches
     // with a background theory too); the background parameters stay free.
     let constraints = model.estimate_constraints(flags, x, &residual);
+    fit_peak_from_with_background(model, background, x, y, &p0, &constraints, opts)
+}
+
+/// [`fit_peak_with_background`] from explicit peak parameters `p0` under
+/// per-parameter `constraints` (silx `runfit` on the parameter table); the
+/// background parameters start at the background estimate. `None` on a length
+/// mismatch or solver failure.
+pub fn fit_peak_from_with_background(
+    model: PeakModel,
+    background: crate::core::background::BackgroundSetup<'_>,
+    x: &[f64],
+    y: &[f64],
+    p0: &[f64],
+    constraints: &[Constraint],
+    opts: SolverOptions<'_>,
+) -> Option<BackgroundPeakFit> {
     fit_over_background(
         background,
         x,
         y,
         PeakSeed {
-            names,
-            p0,
-            constraints,
+            names: model.param_names(),
+            p0: p0.to_vec(),
+            constraints: constraints.to_vec(),
         },
         move |xx, pp| model.eval(xx, pp),
         opts,
@@ -3412,14 +3444,27 @@ pub fn fit_multi_gaussian_with_background(
     opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit> {
     let (seeds, cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
+    fit_multi_gaussian_from_with_background(background, x, y, &seeds, &cons, opts)
+}
+
+/// [`fit_multi_gaussian_with_background`] from explicit triples `p0` under
+/// `constraints` (silx `runfit` on the parameter table).
+pub fn fit_multi_gaussian_from_with_background(
+    background: crate::core::background::BackgroundSetup<'_>,
+    x: &[f64],
+    y: &[f64],
+    p0: &[f64],
+    constraints: &[Constraint],
+    opts: SolverOptions<'_>,
+) -> Option<BackgroundPeakFit> {
     fit_over_background(
         background,
         x,
         y,
         PeakSeed {
-            names: multi_gaussian_param_names(seeds.len()),
-            p0: seeds,
-            constraints: cons,
+            names: multi_gaussian_param_names(p0.len()),
+            p0: p0.to_vec(),
+            constraints: constraints.to_vec(),
         },
         multi_gaussian_model,
         opts,

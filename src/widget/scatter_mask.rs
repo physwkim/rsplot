@@ -14,6 +14,7 @@
 
 use egui::Color32;
 
+use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
@@ -249,7 +250,7 @@ impl ScatterMaskWidget {
     }
 
     /// Set the multiple-mask mode (silx `setMultipleMasks`): `Single` hides
-    /// the level slider and Clear All, `Exclusive` shows them.
+    /// the level slider and Clear all, `Exclusive` shows them.
     pub fn set_multiple_masks(&mut self, mode: MultipleMasks) {
         self.multiple_masks = mode;
     }
@@ -353,20 +354,11 @@ impl ScatterMaskWidget {
     pub fn encode(&self, format: ScatterMaskFormat) -> Vec<u8> {
         match format {
             ScatterMaskFormat::Npy => {
-                const MAGIC: &[u8] = b"\x93NUMPY";
                 let header = format!(
                     "{{'descr': '|u1', 'fortran_order': False, 'shape': ({},), }}",
                     self.mask.len()
                 );
-                let unpadded = MAGIC.len() + 2 + 2 + header.len() + 1;
-                let pad = (64 - unpadded % 64) % 64;
-                let mut out = Vec::with_capacity(unpadded + pad + self.mask.len());
-                out.extend_from_slice(MAGIC);
-                out.extend_from_slice(&[1, 0]);
-                out.extend_from_slice(&((header.len() + pad + 1) as u16).to_le_bytes());
-                out.extend_from_slice(header.as_bytes());
-                out.extend(std::iter::repeat_n(b' ', pad));
-                out.push(b'\n');
+                let mut out = crate::render::save::npy_preamble_v1(&header, self.mask.len());
                 out.extend_from_slice(&self.mask);
                 out
             }
@@ -414,9 +406,9 @@ impl ScatterMaskWidget {
     }
 
     /// Overlay transparency (silx `transparencySlider`, 3..10 over a maximum
-    /// of 10), clamped to `[0.3, 1.0]`.
+    /// of 10): `alpha` snaps to the slider's steps of `0.1` in `[0.3, 1.0]`.
     pub fn set_transparency(&mut self, alpha: f32) {
-        self.alpha = alpha.clamp(0.3, 1.0);
+        self.alpha = (alpha * 10.0).round().clamp(3.0, 10.0) / 10.0;
     }
 
     /// Adapt the overlay colour to the scatter's colormap (silx
@@ -636,7 +628,7 @@ impl ScatterMaskWidget {
                     .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
                 ui.end_row();
                 if self.multiple_masks == MultipleMasks::Exclusive {
-                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"));
                 }
                 let mut c = self.current_mask_color();
                 if ui
@@ -653,14 +645,15 @@ impl ScatterMaskWidget {
                 ui.end_row();
                 let mut alpha = self.alpha;
                 if ui
-                    .add(egui::Slider::new(&mut alpha, 0.3..=1.0).text("Transparency"))
+                    .add(egui::Slider::new(&mut alpha, 0.3..=1.0).text("Display:"))
+                    .on_hover_text("Set the transparency of the mask display")
                     .changed()
                 {
                     self.set_transparency(alpha);
                 }
                 if self.tool != MaskTool::None {
                     ui.end_row();
-                    ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Brush size"));
+                    ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Pencil size"));
                     ui.add(egui::DragValue::new(&mut self.brush_size).range(1..=1024));
                 }
                 if ui
@@ -677,29 +670,51 @@ impl ScatterMaskWidget {
                 }
                 let invert_key =
                     ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-                if ui
-                    .button("Invert")
-                    .on_hover_text("Invert current mask (Ctrl+I)")
-                    .clicked()
+                if icons::icon_button(
+                    ui,
+                    "mask-invert",
+                    false,
+                    true,
+                    "Invert current mask (Ctrl+I)",
+                )
+                .clicked()
                     || invert_key
                 {
                     self.invert();
                     self.commit();
                 }
-                if ui.button("Clear").clicked() {
+                // silx `clearAction` shortcut `QKeySequence.Delete`; a focused text
+                // field keeps its own Delete.
+                let clear_key = !ui.ctx().egui_wants_keyboard_input()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+                if icons::icon_button(
+                    ui,
+                    "mask-clear",
+                    false,
+                    true,
+                    "Clear current mask level (Del)",
+                )
+                .clicked()
+                    || clear_key
+                {
                     self.clear();
                     self.commit();
                 }
                 if self.multiple_masks == MultipleMasks::Exclusive
-                    && ui.button("Clear All").clicked()
+                    && icons::icon_button(
+                        ui,
+                        "mask-clear-all",
+                        false,
+                        true,
+                        "Clear all mask levels",
+                    )
+                    .clicked()
                 {
                     self.clear_all();
                     self.commit();
                 }
                 ui.separator();
-                if ui
-                    .button("Load...")
-                    .on_hover_text("Load mask from file")
+                if icons::icon_button(ui, "document-open", false, true, "Load mask from file")
                     .clicked()
                 {
                     self.load_dialog(points.x.len());
@@ -722,9 +737,22 @@ impl ScatterMaskWidget {
     fn show_threshold(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         ui.collapsing("Threshold", |ui| {
             ui.horizontal(|ui| {
-                for mode in ThresholdMode::ALL {
-                    ui.selectable_value(&mut self.threshold.mode, mode, mode.button_label())
-                        .on_hover_text(mode.tooltip());
+                for (mode, icon) in [
+                    (ThresholdMode::Below, "plot-roi-below"),
+                    (ThresholdMode::Between, "plot-roi-between"),
+                    (ThresholdMode::Above, "plot-roi-above"),
+                ] {
+                    if icons::icon_button(
+                        ui,
+                        icon,
+                        self.threshold.mode == mode,
+                        true,
+                        mode.tooltip(),
+                    )
+                    .clicked()
+                    {
+                        self.threshold.mode = mode;
+                    }
                 }
                 if ui
                     .button("Set min-max from colormap")
@@ -1642,6 +1670,9 @@ mod tests {
         assert_eq!(lut[3][3], 38); // 0.15 * 256 truncated
         m.set_transparency(7.0);
         assert_eq!(m.overlay_lut()[2][3], 255);
+        // The slider only holds whole steps of 1/10.
+        m.set_transparency(0.46);
+        assert_eq!(m.alpha, 0.5);
     }
 
     fn npy(descr: &str, shape: &str, body: &[u8]) -> Vec<u8> {
@@ -1874,6 +1905,62 @@ mod tests {
     }
 
     #[test]
+    fn pencil_size_label_follows_silx() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().tool = MaskTool::Pencil;
+        let h = panel_harness(&m);
+        assert!(
+            h.query_all_by_label_contains("Pencil size")
+                .next()
+                .is_some()
+        );
+        assert!(h.query_all_by_label_contains("Brush size").next().is_none());
+    }
+
+    #[test]
+    fn mask_and_threshold_actions_are_icon_buttons_with_the_silx_tooltips() {
+        // silx `_BaseMaskToolsWidget`: every one of these is a `QToolButton`
+        // whose default action has an icon, so the text lives in the tooltip.
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = panel_harness(&m);
+        for text in [
+            "Invert",
+            "Clear",
+            "Clear all",
+            "Load...",
+            "Below",
+            "Within",
+            "Above",
+        ] {
+            assert!(h.query_by_label(text).is_none(), "{text} is icon-only");
+        }
+        h.get_by_label("Clear all mask levels");
+        h.get_by_label("Clear current mask level (Del)");
+        h.get_by_label("Load mask from file");
+        h.get_by_label("Invert current mask (Ctrl+I)");
+        h.get_by_label("Threshold").click();
+        h.run();
+        h.get_by_label("Mask image where values are above given threshold")
+            .click();
+        h.run();
+        assert_eq!(m.borrow().threshold_mode(), ThresholdMode::Above);
+    }
+
+    #[test]
+    fn the_delete_key_clears_the_current_mask_level() {
+        // silx `clearAction.setShortcut(QKeySequence.Delete)`.
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().invert();
+        assert!(m.borrow().mask.iter().all(|&v| v != 0));
+        let mut h = panel_harness(&m);
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert!(m.borrow().mask.iter().all(|&v| v == 0));
+    }
+
+    #[test]
     fn single_mask_mode_hides_the_level_slider_and_clear_all() {
         // silx `setMultipleMasks('single')` hides the level slider and the
         // "Clear all" button; 'exclusive' (default) shows them.
@@ -1881,15 +1968,23 @@ mod tests {
         let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
         {
             let h = panel_harness(&m);
-            assert!(h.query_by_label("Clear All").is_some());
-            assert!(h.query_all_by_label_contains("Mask level").next().is_some());
+            assert!(h.query_by_label("Clear all mask levels").is_some());
+            assert!(
+                h.query_all_by_label_contains("Mask level:")
+                    .next()
+                    .is_some()
+            );
         }
         m.borrow_mut().set_multiple_masks(MultipleMasks::Single);
         let h = panel_harness(&m);
-        assert!(h.query_by_label("Clear All").is_none());
-        assert!(h.query_all_by_label_contains("Mask level").next().is_none());
+        assert!(h.query_by_label("Clear all mask levels").is_none());
         assert!(
-            h.query_by_label("Clear").is_some(),
+            h.query_all_by_label_contains("Mask level:")
+                .next()
+                .is_none()
+        );
+        assert!(
+            h.query_by_label("Clear current mask level (Del)").is_some(),
             "the per-level Clear stays"
         );
     }
@@ -1903,7 +1998,7 @@ mod tests {
         h.run();
         for mode in ThresholdMode::ALL {
             assert!(
-                h.query_by_label(mode.button_label()).is_some(),
+                h.query_by_label(mode.tooltip()).is_some(),
                 "{mode:?} button"
             );
         }

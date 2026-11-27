@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use crate::widget::roi_stats::CurveRoiCounts;
-use crate::widget::stats_widget::format_stat;
+use crate::widget::stats_widget::python_repr_float;
 
 /// One curve ROI's row: a display label, its inclusive `x`-span (`from`, `to`),
 /// and the raw/net counts and area reduced over the active curve inside it.
@@ -65,6 +65,21 @@ impl CurvesRoiColumn {
         Self::RawArea,
         Self::NetArea,
     ];
+
+    /// Header tooltip (silx `ROITable.__setTooltip`; the area columns have none).
+    pub(crate) fn tooltip(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Roi => "Region of interest identifier",
+            Self::Type => "Type of the ROI",
+            Self::From => "X-value of the min point",
+            Self::To => "X-value of the max point",
+            Self::RawCounts => "Estimation of the integral between y=0 and the selected curve",
+            Self::NetCounts => {
+                "Estimation of the integral between the segment [maxPt, minPt] and the selected curve"
+            }
+            Self::Id | Self::RawArea | Self::NetArea => return None,
+        })
+    }
 
     fn title(self) -> &'static str {
         match self {
@@ -198,6 +213,7 @@ impl CurvesRoiWidget {
         CurvesRoiColumn::ALL
             .into_iter()
             .filter(|c| match c {
+                CurvesRoiColumn::Id => false,
                 CurvesRoiColumn::RawCounts | CurvesRoiColumn::NetCounts => !self.counts_hidden,
                 CurvesRoiColumn::RawArea | CurvesRoiColumn::NetArea => !self.area_hidden,
                 _ => true,
@@ -267,7 +283,7 @@ impl CurvesRoiWidget {
                 .cloned()
                 .unwrap_or_else(|| INFO_NOT_FOUND.to_owned()),
             c => match self.number(row, c) {
-                Some(v) => format_stat(Some(v)),
+                Some(v) => python_repr_float(v),
                 None => INFO_NOT_FOUND.to_owned(),
             },
         }
@@ -385,8 +401,8 @@ impl CurvesRoiWidget {
     /// shared [`format_stat`] formatting (silx-style significant digits).
     /// Returns the button clicked, if any.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<CurvesRoiAction> {
-        ui.checkbox(&mut self.show_all_markers, "Show all ROI markers")
-            .on_hover_text("Show the markers of every ROI, not only the selected one");
+        ui.vertical_centered(|ui| ui.label(egui::RichText::new("ROIs").strong()));
+        ui.checkbox(&mut self.show_all_markers, "show all ROI");
         let mut clicked_header = None;
         egui::Grid::new("curves_roi_grid")
             .striped(true)
@@ -403,10 +419,11 @@ impl CurvesRoiWidget {
                         _ => "",
                     };
                     let title = egui::RichText::new(format!("{}{arrow}", column.title())).strong();
-                    if ui
-                        .add(egui::Label::new(title).sense(egui::Sense::click()))
-                        .clicked()
-                    {
+                    let mut header = ui.add(egui::Label::new(title).sense(egui::Sense::click()));
+                    if let Some(tip) = column.tooltip() {
+                        header = header.on_hover_text(tip);
+                    }
+                    if header.clicked() {
                         clicked_header = Some(column);
                     }
                 }
@@ -563,15 +580,15 @@ mod tests {
     #[test]
     fn counts_and_area_columns_can_be_hidden() {
         let mut w = CurvesRoiWidget::new();
-        assert_eq!(w.visible_columns().len(), 9);
+        assert_eq!(w.visible_columns().len(), 8);
         w.set_counts_visible(false);
         assert!(!w.visible_columns().contains(&CurvesRoiColumn::NetCounts));
         assert!(w.visible_columns().contains(&CurvesRoiColumn::RawArea));
         w.set_area_visible(false);
-        assert_eq!(w.visible_columns().len(), 5);
+        assert_eq!(w.visible_columns().len(), 4);
         w.set_counts_visible(true);
         w.set_area_visible(true);
-        assert_eq!(w.visible_columns().len(), 9);
+        assert_eq!(w.visible_columns().len(), 8);
     }
 
     #[test]
@@ -580,5 +597,44 @@ mod tests {
         assert!(!w.show_all_markers());
         w.set_show_all_markers(true);
         assert!(w.show_all_markers());
+    }
+
+    /// silx `ROITable._updateRoiInfo` writes `str(float)`: the full value, so
+    /// an edit does not round what it shows.
+    #[test]
+    fn numbers_read_as_python_str_of_the_float() {
+        let mut w = CurvesRoiWidget::new();
+        w.set_rows(vec![row(1, "a", 1.2345, 7.0, 12.0625)]);
+        let r = w.rows()[0].clone();
+        assert_eq!(w.cell_text(&r, C::From), "1.2345");
+        assert_eq!(w.cell_text(&r, C::To), "7.0");
+        assert_eq!(w.cell_text(&r, C::RawCounts), "12.0625");
+    }
+
+    /// silx `ROITable.clear` hides the ID column; the checkbox reads
+    /// "show all ROI" under a bold "ROIs" header.
+    #[test]
+    fn id_column_is_hidden_and_the_header_texts_match_silx() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = widget();
+        assert!(!w.visible_columns().contains(&C::Id));
+        assert_eq!(w.visible_columns().len(), 8);
+        let h = egui_kittest::Harness::new_ui(|ui| {
+            let _ = w.ui(ui);
+        });
+        assert!(h.query_by_label("show all ROI").is_some());
+        assert!(h.query_by_label("ROIs").is_some());
+        assert!(h.query_by_label("ID").is_none());
+    }
+
+    #[test]
+    fn header_tooltips_follow_silx() {
+        assert_eq!(C::Roi.tooltip(), Some("Region of interest identifier"));
+        assert_eq!(C::Type.tooltip(), Some("Type of the ROI"));
+        assert_eq!(C::From.tooltip(), Some("X-value of the min point"));
+        assert_eq!(C::To.tooltip(), Some("X-value of the max point"));
+        assert!(C::RawCounts.tooltip().unwrap().contains("between y=0"));
+        assert!(C::NetCounts.tooltip().unwrap().contains("[maxPt, minPt]"));
+        assert_eq!(C::RawArea.tooltip(), None);
     }
 }

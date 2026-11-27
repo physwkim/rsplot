@@ -17,6 +17,7 @@ use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::high_level::{Plot2D, PlotDataError};
+use crate::widget::icons;
 use crate::widget::plot_widget::PlotResponse;
 
 // The visualization mode is the shared silx `ComplexMixIn.ComplexMode`; it lives
@@ -265,35 +266,275 @@ pub fn complex_to_rgba_log(
 /// `ImageComplexData._setAmplitudeRangeInfo` `delta=2`).
 pub const DEFAULT_AMPLITUDE_DELTA: f32 = 2.0;
 
-/// The maximum finite amplitude `|z|` over `data`, or `0.0` when there is no
-/// finite sample. Used to seed the "Displayed Max." field when the user leaves
-/// autoscale (silx autoscale is `numpy.absolute(data).max()`); non-finite
-/// samples are skipped so a stray NaN/inf does not poison the seeded value.
-fn data_max_amplitude(data: &[(f32, f32)]) -> f32 {
-    data.iter()
+/// `(nanmin, nanmax)` of the amplitudes — what silx
+/// `_ComplexDataToolButton._triggered` hands the dialog as `dataRange`
+/// (`ComplexImageView.py:236-242`). `None` for no data; `inf` stays, NaN is
+/// skipped (all-NaN gives `nan`, like numpy).
+fn data_amplitude_range(data: &[(f32, f32)]) -> Option<(f32, f32)> {
+    if data.is_empty() {
+        return None;
+    }
+    let mut range: Option<(f32, f32)> = None;
+    for a in data
+        .iter()
         .map(|&(re, im)| re.hypot(im))
-        .filter(|a| a.is_finite())
-        .fold(0.0_f32, f32::max)
+        .filter(|a| !a.is_nan())
+    {
+        range = Some(match range {
+            None => (a, a),
+            Some((lo, hi)) => (lo.min(a), hi.max(a)),
+        });
+    }
+    Some(range.unwrap_or((f32::NAN, f32::NAN)))
 }
 
-/// Render a horizontal toolbar of selectable mode buttons (one per
-/// [`ComplexMode`] in silx menu order) and return the mode the user picked this
-/// frame, or `None` if no button was clicked.
+/// A float as silx `FloatEdit.setValue` / `f"{v:g}"` print it.
+fn format_float_edit(value: f32) -> String {
+    crate::widget::profile_window::format_g(f64::from(value))
+}
+
+/// silx `_AmplitudeRangeDialog` (`ComplexImageView.py:50-155`), as a model plus
+/// an egui window: the amplitude range to display for
+/// [`ComplexMode::Log10AmplitudePhase`]. The line edits hold text like silx's
+/// `FloatEdit`, and a value is applied only when its editing finishes.
+#[derive(Clone, Debug)]
+pub(crate) struct AmplitudeRangeDialog {
+    amplitude_range: Option<(f32, f32)>,
+    default_range: (Option<f32>, f32),
+    autoscale: bool,
+    max_text: String,
+    delta_text: String,
+}
+
+/// silx `FloatEdit` validator bottoms: `0.0` for the max, `1.0` for the delta.
+const MAX_BOTTOM: f32 = 0.0;
+const DELTA_BOTTOM: f32 = 1.0;
+
+impl AmplitudeRangeDialog {
+    pub(crate) const TITLE: &'static str = "Set Displayed Amplitude Range";
+
+    /// silx `__init__` (`amplitudeRange`, `displayedRange`).
+    pub(crate) fn new(
+        amplitude_range: Option<(f32, f32)>,
+        displayed_range: (Option<f32>, f32),
+    ) -> Self {
+        let mut dialog = Self {
+            amplitude_range,
+            default_range: displayed_range,
+            autoscale: true,
+            max_text: String::new(),
+            delta_text: String::new(),
+        };
+        dialog.reset_to_default();
+        dialog
+    }
+
+    /// silx `_resetDialogToDefault`.
+    fn reset_to_default(&mut self) {
+        let (max, delta) = self.default_range;
+        self.max_text = match (max, self.amplitude_range) {
+            (Some(max), _) => format_float_edit(max),
+            (None, Some((_, data_max))) => format_float_edit(data_max),
+            (None, None) => String::new(),
+        };
+        self.delta_text = format_float_edit(delta);
+        self.autoscale = max.is_none();
+    }
+
+    /// silx "Data Amplitude Range: [min, max]" row.
+    pub(crate) fn data_range_line(&self) -> Option<String> {
+        self.amplitude_range.map(|(lo, hi)| {
+            format!(
+                "Data Amplitude Range: [{}, {}]",
+                format_float_edit(lo),
+                format_float_edit(hi)
+            )
+        })
+    }
+
+    /// silx `getRangeInfo`: `(max, delta)`, `max` `None` when autoscaling.
+    pub(crate) fn range_info(&self) -> (Option<f32>, f32) {
+        let max = if self.autoscale {
+            None
+        } else {
+            self.max_text.trim().parse::<f64>().ok().map(|v| v as f32)
+        };
+        let delta = self
+            .delta_text
+            .trim()
+            .parse::<f64>()
+            .map_or(DEFAULT_AMPLITUDE_DELTA, |v| v as f32);
+        (max, delta)
+    }
+
+    /// silx `_autoscaleCheckBoxToggled`.
+    fn set_autoscale(&mut self, checked: bool) {
+        self.autoscale = checked;
+        if checked {
+            self.max_text = self
+                .amplitude_range
+                .map(|(_, hi)| format_float_edit(hi))
+                .unwrap_or_default();
+        }
+    }
+
+    /// Whether `text` finishes editing as a value `>= bottom` (the
+    /// `QDoubleValidator` bottom): otherwise silx emits nothing.
+    fn acceptable(text: &str, bottom: f32) -> bool {
+        text.trim()
+            .parse::<f64>()
+            .is_ok_and(|v| !v.is_nan() && v >= f64::from(bottom))
+    }
+
+    /// silx `_handleRejected`: back to the range the dialog opened with.
+    fn reject(&mut self) -> (Option<f32>, f32) {
+        self.reset_to_default();
+        self.range_info()
+    }
+
+    /// Draw the dialog. Returns the range to apply when it changed and whether
+    /// the dialog is finished (OK, Cancel or the window's close button).
+    pub(crate) fn show(&mut self, ctx: &egui::Context) -> (Option<(Option<f32>, f32)>, bool) {
+        let mut changed = false;
+        let mut done = false;
+        let mut open = true;
+        let mut cancelled = false;
+        egui::Window::new(Self::TITLE)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                if let Some(line) = self.data_range_line() {
+                    ui.label(line);
+                }
+                egui::Grid::new("amplitude_range_dialog").show(ui, |ui| {
+                    ui.label("Displayed Max.:");
+                    let before = self.max_text.clone();
+                    let edit = ui.add_enabled(
+                        !self.autoscale,
+                        egui::TextEdit::singleline(&mut self.max_text)
+                            .horizontal_align(egui::Align::Max),
+                    );
+                    if edit.lost_focus() {
+                        if Self::acceptable(&self.max_text, MAX_BOTTOM) {
+                            changed = true;
+                        } else {
+                            self.max_text = before;
+                        }
+                    }
+                    ui.end_row();
+
+                    ui.label("");
+                    let mut autoscale = self.autoscale;
+                    if ui.checkbox(&mut autoscale, "autoscale").changed() {
+                        self.set_autoscale(autoscale);
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("Displayed delta (log10 unit):");
+                    let before = self.delta_text.clone();
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.delta_text)
+                            .horizontal_align(egui::Align::Max),
+                    );
+                    if edit.lost_focus() {
+                        if Self::acceptable(&self.delta_text, DELTA_BOTTOM) {
+                            changed = true;
+                        } else {
+                            self.delta_text = before;
+                        }
+                    }
+                    ui.end_row();
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        done = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancelled = true;
+                    }
+                });
+            });
+        if !open {
+            cancelled = true;
+        }
+        if cancelled {
+            return (Some(self.reject()), true);
+        }
+        (changed.then(|| self.range_info()), done)
+    }
+}
+
+/// The silx icon of a mode in `_ComplexDataToolButton._MODES`
+/// (`ComplexImageView.py:164-185`). `Log10Amplitude` has no silx entry; it
+/// reuses `math-amplitude`, the nearest (a scalar amplitude map).
+pub(crate) fn mode_icon(mode: ComplexMode) -> &'static str {
+    match mode {
+        ComplexMode::Absolute | ComplexMode::Log10Amplitude => "math-amplitude",
+        ComplexMode::SquareAmplitude => "math-square-amplitude",
+        ComplexMode::Phase => "math-phase",
+        ComplexMode::Real => "math-real",
+        ComplexMode::Imaginary => "math-imaginary",
+        ComplexMode::AmplitudePhase => "math-phase-color",
+        ComplexMode::Log10AmplitudePhase => "math-phase-color-log",
+    }
+}
+
+/// silx `_ComplexDataToolButton._modeChanged` tooltip: `"Display the " + text.lower()`.
+pub(crate) fn mode_tooltip(mode: ComplexMode) -> String {
+    format!("Display the {}", mode.label().to_lowercase())
+}
+
+/// What the mode dropdown did this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModeToolbarEvent {
+    /// The mode the user picked (never the current one).
+    pub mode: Option<ComplexMode>,
+    /// "Set Amplitude Range..." was chosen.
+    pub set_amplitude_range: bool,
+}
+
+/// silx `_ComplexDataToolButton._RANGE_DIALOG_TEXT`.
+pub const RANGE_DIALOG_TEXT: &str = "Set Amplitude Range...";
+
+/// silx `_ComplexDataToolButton`: one tool button showing the current mode's
+/// icon, whose popup menu lists every [`ComplexMode`] with its icon and text,
+/// then "Set Amplitude Range..." (enabled only in
+/// [`ComplexMode::Log10AmplitudePhase`]).
 ///
-/// Pure over an [`egui::Ui`] and the `current` mode (no GPU / [`Plot2D`]), so
-/// the toolbar's selection behaviour is unit-testable with a headless egui
-/// context. [`ComplexImageView::show_mode_toolbar`] applies the returned mode
-/// via [`ComplexImageView::set_mode`].
-pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> Option<ComplexMode> {
-    let mut picked = None;
-    ui.horizontal(|ui| {
+/// Pure over an [`egui::Ui`] and the `current` mode (no GPU / [`Plot2D`]).
+/// [`ComplexImageView::show_mode_toolbar`] applies the returned event.
+pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> ModeToolbarEvent {
+    let face = icons::icon_button(ui, mode_icon(current), false, true, &mode_tooltip(current));
+    let mut event = ModeToolbarEvent::default();
+    egui::Popup::menu(&face).show(|ui| {
         for mode in ComplexMode::ALL {
-            if ui.selectable_label(current == mode, mode.label()).clicked() && current != mode {
-                picked = Some(mode);
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, mode_icon(mode), icons::IconMode::Normal);
+                    ui.selectable_label(current == mode, mode.label()).clicked()
+                })
+                .inner;
+            if clicked {
+                if mode != current {
+                    event.mode = Some(mode);
+                }
+                ui.close();
             }
         }
+        let range_enabled = current == ComplexMode::Log10AmplitudePhase;
+        if ui
+            .add_enabled(range_enabled, egui::Button::new(RANGE_DIALOG_TEXT))
+            .clicked()
+        {
+            event.set_amplitude_range = true;
+            ui.close();
+        }
     });
-    picked
+    event
 }
 
 /// Display an image of complex data and let the user choose the visualization.
@@ -322,6 +563,7 @@ pub struct ComplexImageView {
     /// The data shape changed since the last [`Self::show`] (silx `setData`
     /// resets the zoom exactly then).
     reset_zoom: bool,
+    range_dialog: Option<AmplitudeRangeDialog>,
 }
 
 impl ComplexImageView {
@@ -342,6 +584,7 @@ impl ComplexImageView {
             image_handle: None,
             dirty: false,
             reset_zoom: false,
+            range_dialog: None,
         }
     }
 
@@ -488,67 +731,53 @@ impl ComplexImageView {
         self.state.mode
     }
 
-    /// A horizontal toolbar of selectable mode buttons (one per
-    /// [`ComplexMode`], in silx menu order), mirroring silx's
-    /// `_ComplexDataToolButton` mode menu more closely than the combo. Clicking
-    /// a button activates that mode and recomputes the image on the next
-    /// [`Self::show`]. Returns the current mode.
+    /// silx's `_ComplexDataToolButton` (see [`mode_toolbar_ui`]): a dropdown
+    /// button of the modes plus "Set Amplitude Range...", which opens the
+    /// amplitude range dialog drawn here too. A picked mode recomputes the image
+    /// on the next [`Self::show`]. Returns the current mode.
     ///
     /// Call before [`Self::show`].
     pub fn show_mode_toolbar(&mut self, ui: &mut egui::Ui) -> ComplexMode {
-        if let Some(picked) = mode_toolbar_ui(ui, self.state.mode) {
+        let event = mode_toolbar_ui(ui, self.state.mode);
+        if let Some(picked) = event.mode {
             self.set_mode(picked);
         }
+        if event.set_amplitude_range {
+            self.open_amplitude_range_dialog();
+        }
+        self.show_amplitude_range_dialog(ui.ctx());
         self.state.mode
     }
 
-    /// Inline controls for the displayed amplitude range used by
-    /// [`ComplexMode::Log10AmplitudePhase`], mirroring silx
-    /// `_AmplitudeRangeDialog` (`ComplexImageView.py:50-155`): an "autoscale"
-    /// checkbox (max = `None`), a "Displayed Max." field enabled only when not
-    /// autoscaling (silx validator bottom `0.0`), and a "Displayed delta (log10
-    /// unit)" field clamped to `>= 1` (silx validator bottom `1.0`). Edits route
-    /// through [`Self::set_amplitude_range_info`] so the composite recomputes on
-    /// the next [`Self::show`]. Most useful in the log composite mode but
-    /// harmless in others (the recomputed image is identical).
-    ///
-    /// Call before [`Self::show`].
-    pub fn show_amplitude_range_controls(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let mut autoscale = self.state.max_amplitude.is_none();
-            if ui
-                .checkbox(&mut autoscale, "autoscale")
-                .on_hover_text("Autoscale the displayed max to the data's max amplitude")
-                .changed()
-            {
-                // Leaving autoscale seeds the max from the data; entering it
-                // clears the max to None (silx `_autoscaleCheckBoxToggled`).
-                let max = (!autoscale).then(|| data_max_amplitude(&self.state.data));
-                self.set_amplitude_range_info(max, self.state.delta);
-            }
+    /// Open silx's "Set Displayed Amplitude Range" dialog
+    /// (`_ComplexDataToolButton._triggered`, `ComplexImageView.py:232-251`),
+    /// seeded with the data's amplitude range and the displayed range. Draw it
+    /// with [`Self::show_amplitude_range_dialog`].
+    pub fn open_amplitude_range_dialog(&mut self) {
+        self.range_dialog = Some(AmplitudeRangeDialog::new(
+            data_amplitude_range(&self.state.data),
+            (self.state.max_amplitude, self.state.delta),
+        ));
+    }
 
-            ui.label("Displayed Max.:");
-            let mut max_val = self
-                .state
-                .max_amplitude
-                .unwrap_or_else(|| data_max_amplitude(&self.state.data));
-            if ui
-                .add_enabled(!autoscale, egui::DragValue::new(&mut max_val).speed(0.1))
-                .changed()
-                && !autoscale
-            {
-                self.set_amplitude_range_info(Some(max_val.max(0.0)), self.state.delta);
-            }
+    /// Whether the amplitude range dialog is open.
+    pub fn amplitude_range_dialog_is_open(&self) -> bool {
+        self.range_dialog.is_some()
+    }
 
-            ui.label("Displayed delta (log10 unit):");
-            let mut delta = self.state.delta;
-            if ui
-                .add(egui::DragValue::new(&mut delta).speed(0.1))
-                .changed()
-            {
-                self.set_amplitude_range_info(self.state.max_amplitude, delta.max(1.0));
-            }
-        });
+    /// Draw the amplitude range dialog when open, applying each range it
+    /// reports through [`Self::set_amplitude_range_info`].
+    pub fn show_amplitude_range_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.range_dialog.as_mut() else {
+            return;
+        };
+        let (range, done) = dialog.show(ctx);
+        if done {
+            self.range_dialog = None;
+        }
+        if let Some((max, delta)) = range {
+            self.set_amplitude_range_info(max, delta);
+        }
     }
 
     /// Recompute the displayed image for the current mode and update the plot
@@ -640,112 +869,35 @@ impl ComplexImageView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::HeadlessRun;
 
     const PI: f32 = std::f32::consts::PI;
 
-    // ── Mode toolbar selection (Item 3) ─────────────────────────────────────
-
-    /// Capture the on-screen rect of each toolbar button by running one
-    /// headless layout frame with the same widget sequence `mode_toolbar_ui`
-    /// emits. Geometry is deterministic, so the rects line up with the real
-    /// `mode_toolbar_ui` call on an identically-sized frame.
-    fn capture_button_rects(
-        ctx: &egui::Context,
-        current: ComplexMode,
-    ) -> Vec<(ComplexMode, egui::Rect)> {
-        let mut rects = Vec::new();
-        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
-            ui.horizontal(|ui| {
-                for mode in ComplexMode::ALL {
-                    let r = ui.selectable_label(current == mode, mode.label());
-                    rects.push((mode, r.rect));
-                }
-            });
-        });
-        rects
-    }
-
-    /// Run one headless frame of the real `mode_toolbar_ui` with `raw` input,
-    /// returning the mode it reports as picked (if any).
-    fn run_toolbar(
-        ctx: &egui::Context,
-        current: ComplexMode,
-        raw: egui::RawInput,
-    ) -> Option<ComplexMode> {
-        let mut picked = None;
-        let _ = ctx.run_headless(raw, |ui| {
-            picked = mode_toolbar_ui(ui, current);
-        });
-        picked
-    }
-
-    fn click_at(point: egui::Pos2) -> egui::RawInput {
-        egui::RawInput {
-            events: vec![
-                egui::Event::PointerMoved(point),
-                egui::Event::PointerButton {
-                    pos: point,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::default(),
-                },
-                egui::Event::PointerButton {
-                    pos: point,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ],
-            ..Default::default()
+    #[test]
+    fn every_mode_has_a_bundled_silx_icon_and_tooltip() {
+        let expected = [
+            (ComplexMode::Absolute, "math-amplitude"),
+            (ComplexMode::SquareAmplitude, "math-square-amplitude"),
+            (ComplexMode::Phase, "math-phase"),
+            (ComplexMode::Real, "math-real"),
+            (ComplexMode::Imaginary, "math-imaginary"),
+            (ComplexMode::AmplitudePhase, "math-phase-color"),
+            (ComplexMode::Log10AmplitudePhase, "math-phase-color-log"),
+        ];
+        for (mode, name) in expected {
+            assert_eq!(mode_icon(mode), name);
         }
-    }
-
-    #[test]
-    fn mode_toolbar_returns_none_without_a_click() {
-        let ctx = egui::Context::default();
-        // Layout frame, then an empty frame: no pointer input -> no selection.
-        let _ = run_toolbar(&ctx, ComplexMode::Absolute, egui::RawInput::default());
+        for mode in ComplexMode::ALL {
+            assert!(
+                crate::widget::icons::svg_source(mode_icon(mode)).is_some(),
+                "{mode:?} icon {} is not bundled",
+                mode_icon(mode)
+            );
+        }
+        assert_eq!(mode_tooltip(ComplexMode::Real), "Display the real part");
         assert_eq!(
-            run_toolbar(&ctx, ComplexMode::Absolute, egui::RawInput::default()),
-            None
+            mode_tooltip(ComplexMode::Log10AmplitudePhase),
+            "Display the log10(amp.) and phase"
         );
-    }
-
-    #[test]
-    fn mode_toolbar_click_selects_that_mode() {
-        let ctx = egui::Context::default();
-        // Current is Phase, so clicking the (non-active) Real button selects it.
-        let current = ComplexMode::Phase;
-        let rects = capture_button_rects(&ctx, current);
-        let (_, real_rect) = rects
-            .iter()
-            .find(|(m, _)| *m == ComplexMode::Real)
-            .copied()
-            .expect("Real button present");
-
-        // Frame 1: lay the toolbar out so widget ids/rects are registered.
-        let _ = run_toolbar(&ctx, current, egui::RawInput::default());
-        // Frame 2: click the captured Real-button center.
-        let picked = run_toolbar(&ctx, current, click_at(real_rect.center()));
-        assert_eq!(picked, Some(ComplexMode::Real));
-    }
-
-    #[test]
-    fn mode_toolbar_click_on_active_mode_is_noop() {
-        let ctx = egui::Context::default();
-        let current = ComplexMode::Absolute;
-        let rects = capture_button_rects(&ctx, current);
-        let (_, active_rect) = rects
-            .iter()
-            .find(|(m, _)| *m == ComplexMode::Absolute)
-            .copied()
-            .expect("Absolute button present");
-
-        let _ = run_toolbar(&ctx, current, egui::RawInput::default());
-        // Clicking the already-active button reports no change.
-        let picked = run_toolbar(&ctx, current, click_at(active_rect.center()));
-        assert_eq!(picked, None);
     }
 
     // ── Per-mode scalar conversion at known complex values ──────────────────
@@ -857,7 +1009,7 @@ mod tests {
         assert!(ComplexMode::ALL.contains(&ComplexMode::Log10AmplitudePhase));
         assert_eq!(
             ComplexMode::Log10AmplitudePhase.label(),
-            "Log10 Amplitude and Phase"
+            "Log10(Amp.) and Phase"
         );
     }
 
@@ -921,18 +1073,72 @@ mod tests {
     }
 
     #[test]
-    fn data_max_amplitude_is_finite_max_modulus() {
-        // The seeded "Displayed Max." is the max finite |z| over the data.
+    fn data_amplitude_range_is_nanmin_nanmax_with_inf_kept() {
         assert_eq!(
-            data_max_amplitude(&[(3.0, 4.0), (0.0, 0.0), (1.0, 1.0)]),
-            5.0
+            data_amplitude_range(&[(3.0, 4.0), (0.0, 0.0), (1.0, 1.0)]),
+            Some((0.0, 5.0))
         );
-        // Empty data -> 0.0.
-        assert_eq!(data_max_amplitude(&[]), 0.0);
-        // NaN / inf amplitudes are skipped; the finite max wins.
+        assert_eq!(data_amplitude_range(&[]), None);
+        // numpy nanmax keeps inf and skips NaN.
         assert_eq!(
-            data_max_amplitude(&[(f32::NAN, 0.0), (f32::INFINITY, 0.0), (6.0, 8.0)]),
-            10.0
+            data_amplitude_range(&[(f32::NAN, 0.0), (f32::INFINITY, 0.0), (6.0, 8.0)]),
+            Some((10.0, f32::INFINITY))
         );
+    }
+
+    #[test]
+    fn range_dialog_opens_as_silx_reset_dialog_to_default() {
+        // Autoscale: the disabled max shows the data max.
+        let d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
+        assert_eq!(
+            d.data_range_line().as_deref(),
+            Some("Data Amplitude Range: [0.5, 5]")
+        );
+        assert_eq!((d.autoscale, d.max_text.as_str()), (true, "5"));
+        assert_eq!(d.range_info(), (None, 2.0));
+        // inf is shown as silx's %g shows it.
+        let d = AmplitudeRangeDialog::new(Some((0.0, f32::INFINITY)), (None, 2.0));
+        assert_eq!(
+            d.data_range_line().as_deref(),
+            Some("Data Amplitude Range: [0, inf]")
+        );
+        assert_eq!(d.max_text, "inf");
+        // A pinned max wins over the data and clears autoscale.
+        let d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (Some(3.0), 4.0));
+        assert_eq!((d.autoscale, d.max_text.as_str()), (false, "3"));
+        assert_eq!(d.range_info(), (Some(3.0), 4.0));
+        // No data: no range line, empty max.
+        let d = AmplitudeRangeDialog::new(None, (None, 2.0));
+        assert_eq!((d.data_range_line(), d.max_text.as_str()), (None, ""));
+    }
+
+    #[test]
+    fn range_dialog_autoscale_and_cancel_follow_silx() {
+        let mut d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
+        d.set_autoscale(false);
+        assert_eq!(d.range_info(), (Some(5.0), 2.0));
+        d.max_text = "3".into();
+        d.delta_text = "4".into();
+        assert_eq!(d.range_info(), (Some(3.0), 4.0));
+        // Re-checking autoscale refills the max from the data.
+        d.set_autoscale(true);
+        assert_eq!((d.max_text.as_str(), d.range_info()), ("5", (None, 4.0)));
+        // An empty delta reads as 2.
+        d.delta_text.clear();
+        assert_eq!(d.range_info().1, 2.0);
+        // Cancel restores what the dialog opened with.
+        d.set_autoscale(false);
+        d.max_text = "9".into();
+        assert_eq!(d.reject(), (None, 2.0));
+        assert_eq!((d.autoscale, d.max_text.as_str()), (true, "5"));
+    }
+
+    #[test]
+    fn range_dialog_validator_bottoms() {
+        assert!(AmplitudeRangeDialog::acceptable("0", MAX_BOTTOM));
+        assert!(!AmplitudeRangeDialog::acceptable("-1", MAX_BOTTOM));
+        assert!(AmplitudeRangeDialog::acceptable("1", DELTA_BOTTOM));
+        assert!(!AmplitudeRangeDialog::acceptable("0.5", DELTA_BOTTOM));
+        assert!(!AmplitudeRangeDialog::acceptable("", DELTA_BOTTOM));
     }
 }

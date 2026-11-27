@@ -63,7 +63,7 @@ impl ComplexMode {
             ComplexMode::Imaginary => "Imaginary part",
             ComplexMode::Log10Amplitude => "Log10(amplitude)",
             ComplexMode::AmplitudePhase => "Amplitude and Phase",
-            ComplexMode::Log10AmplitudePhase => "Log10 Amplitude and Phase",
+            ComplexMode::Log10AmplitudePhase => "Log10(Amp.) and Phase",
         }
     }
 
@@ -104,7 +104,7 @@ impl ComplexMode {
     /// - `Phase`           → `atan2(im, re)` = `numpy.angle`
     /// - `Real`            → `re`
     /// - `Imaginary`       → `im`
-    /// - `SquareAmplitude` → `re^2 + im^2` = `numpy.absolute(z) ** 2`
+    /// - `SquareAmplitude` → `hypot(re, im)^2` = `numpy.absolute(z) ** 2`
     /// - `Log10Amplitude`  → `log10(hypot(re, im))`
     ///
     /// Returns `0.0` for the RGBA composite modes
@@ -116,7 +116,10 @@ impl ComplexMode {
             ComplexMode::Phase => im.atan2(re),
             ComplexMode::Real => re,
             ComplexMode::Imaginary => im,
-            ComplexMode::SquareAmplitude => re * re + im * im,
+            ComplexMode::SquareAmplitude => {
+                let amplitude = re.hypot(im);
+                amplitude * amplitude
+            }
             ComplexMode::Log10Amplitude => re.hypot(im).log10(),
             ComplexMode::AmplitudePhase | ComplexMode::Log10AmplitudePhase => 0.0,
         }
@@ -126,6 +129,14 @@ impl ComplexMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// silx computes `numpy.absolute(z) ** 2`: the amplitude is rounded to
+    /// float32 before squaring (value from silx on a complex64 sample).
+    #[test]
+    fn square_amplitude_squares_the_rounded_amplitude() {
+        let got = ComplexMode::SquareAmplitude.to_scalar(0.418_098_84, 1.179_144_9);
+        assert_eq!(got, 1.565_189_4_f32);
+    }
 
     /// The value strings of silx `ComplexMixIn.ComplexMode`.
     #[test]

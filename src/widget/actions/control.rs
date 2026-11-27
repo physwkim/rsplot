@@ -6,8 +6,10 @@
 //!
 //! [`Plot`]: crate::core::plot::Plot
 
-use crate::core::transform::Scale;
+use crate::core::transform::{Scale, YAxis};
 use crate::widget::high_level::{ImageView, PlotWidget, ScatterView};
+use crate::widget::interaction::{ViewLimits, zoom_view_about};
+use egui::{Pos2, Rect, pos2};
 
 /// Advance the plot-wide default curve style `(lines, points)` one step,
 /// porting silx `CurveStyleAction._actionTriggered` (`actions/control.py`:
@@ -81,27 +83,71 @@ pub fn scale_1d_range_about_midpoint(scale: Scale, min: f64, max: f64, zoom: f64
 ///
 /// [`zoom_back`]: zoom_back
 fn apply_zoom(plot: &mut PlotWidget, scale: f64) {
-    // Each axis scales in its own axis-scale space, as silx applyZoomToPlot
-    // passes each axis' scale to scale1DRange.
     let x_scale = plot.plot().x_scale;
     let y_scale = plot.plot().y_scale;
     let (xmin, xmax) = plot.x_limits();
-    let (nxmin, nxmax) = scale_1d_range_about_midpoint(x_scale, xmin, xmax, scale);
-    let y = plot.y_limits(crate::core::transform::YAxis::Left);
-    let (nymin, nymax) = match y {
-        Some((ymin, ymax)) => scale_1d_range_about_midpoint(y_scale, ymin, ymax, scale),
+    let (ymin, ymax) = match plot.y_limits(crate::core::transform::YAxis::Left) {
+        Some(y) => y,
         None => {
             let (_, _, ymin, ymax) = plot.plot().limits;
-            scale_1d_range_about_midpoint(y_scale, ymin, ymax, scale)
+            (ymin, ymax)
         }
     };
-    // silx scales y2 with the left Y axis' scale (applyZoomToPlot passes the
-    // left axis scale for the right axis too); mirror that.
-    let y2 = plot
-        .plot()
-        .y2
-        .map(|(y2min, y2max)| scale_1d_range_about_midpoint(y_scale, y2min, y2max, scale));
-    plot.set_limits(nxmin, nxmax, nymin, nymax, y2);
+    let y2 = plot.plot().y2;
+    let view = ((xmin, xmax, ymin, ymax), y2);
+    let ((nxmin, nxmax, nymin, nymax), ny2) = match plot.plot_bounds_in_pixels() {
+        Some(area) => zoom_view_about_pixel_centre(
+            view,
+            area,
+            |p, axis| plot.pixel_to_data(p, axis),
+            x_scale,
+            y_scale,
+            scale,
+        ),
+        // Not drawn yet: no pixel area, so use the range midpoints.
+        None => {
+            let (nx0, nx1) = scale_1d_range_about_midpoint(x_scale, xmin, xmax, scale);
+            let (ny0, ny1) = scale_1d_range_about_midpoint(y_scale, ymin, ymax, scale);
+            let y2 = y2.map(|(lo, hi)| scale_1d_range_about_midpoint(y_scale, lo, hi, scale));
+            ((nx0, nx1, ny0, ny1), y2)
+        }
+    };
+    plot.set_limits(nxmin, nxmax, nymin, nymax, ny2);
+}
+
+/// The pixel silx `applyZoomToPlot` zooms about by default:
+/// `left + width // 2, top + height // 2` of the integer plot bounds.
+pub fn zoom_centre_pixel(area: Rect) -> Pos2 {
+    pos2(
+        area.left() + (area.width() as i64 / 2) as f32,
+        area.top() + (area.height() as i64 / 2) as f32,
+    )
+}
+
+/// silx `applyZoomToPlot` with no explicit centre: zoom x, left-y and y2 about
+/// [`zoom_centre_pixel`] mapped to data by `to_data`. `scale > 1` zooms in.
+pub fn zoom_view_about_pixel_centre(
+    view: ViewLimits,
+    area: Rect,
+    to_data: impl Fn(Pos2, YAxis) -> Option<(f64, f64)>,
+    x_scale: Scale,
+    y_scale: Scale,
+    scale: f64,
+) -> ViewLimits {
+    let c = zoom_centre_pixel(area);
+    let Some(centre) = to_data(c, YAxis::Left) else {
+        return view;
+    };
+    let cy2 = to_data(c, YAxis::Right).map(|d| d.1);
+    zoom_view_about(
+        view,
+        1.0 / scale,
+        centre,
+        cy2,
+        x_scale,
+        y_scale,
+        (true, true),
+    )
 }
 
 /// Zoom in, shrinking the view by [`ZOOM_STEP`] about its center (silx
@@ -191,6 +237,32 @@ mod tests {
     use super::*;
     use crate::core::transform::Scale;
     use crate::widget::interaction::scale_1d_range;
+
+    #[test]
+    fn toolbar_zoom_centres_on_the_integer_half_of_the_plot_bounds() {
+        use crate::core::transform::Transform;
+        // silx applyZoomToPlot: cx = left + width // 2. Width 101 -> 50, not 50.5.
+        let area = Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(101.0, 51.0));
+        let t = Transform::new(0.0, 101.0, 0.0, 51.0, area);
+        let view = ((0.0, 101.0, 0.0, 51.0), None);
+        let ((x0, x1, y0, y1), _) = zoom_view_about_pixel_centre(
+            view,
+            area,
+            |p, _| Some(t.pixel_to_data(p)),
+            Scale::Linear,
+            Scale::Linear,
+            2.0,
+        );
+        // Centre data x = 50, y = 51 - 25 = 26 (screen y grows downward).
+        assert!(
+            (x0 - 25.0).abs() < 1e-9 && (x1 - 75.5).abs() < 1e-9,
+            "{x0} {x1}"
+        );
+        assert!(
+            (y0 - 13.0).abs() < 1e-9 && (y1 - 38.5).abs() < 1e-9,
+            "{y0} {y1}"
+        );
+    }
 
     #[test]
     fn curve_style_state_cycles_like_silx_and_recovers_invalid() {

@@ -174,6 +174,24 @@ pub fn encode_ppm(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// The `.npy` v1.0 preamble (magic, version, length, header) as numpy's
+/// `_wrap_header` writes it: the dict is first padded for a first-axis length
+/// of up to 21 digits (`GROWTH_AXIS_MAX_DIGITS`, room to append along that
+/// axis), then spaces and a newline bring the preamble to a multiple of 64 --
+/// a full extra 64 bytes when it already is one.
+pub(crate) fn npy_preamble_v1(dict: &str, first_axis_len: usize) -> Vec<u8> {
+    const GROWTH_AXIS_MAX_DIGITS: usize = 21;
+    let growth = GROWTH_AXIS_MAX_DIGITS.saturating_sub(first_axis_len.to_string().len());
+    let hlen = dict.len() + growth + 1;
+    let padlen = 64 - (10 + hlen) % 64;
+    let mut out = b"\x93NUMPY\x01\x00".to_vec();
+    out.extend_from_slice(&((hlen + padlen) as u16).to_le_bytes());
+    out.extend_from_slice(dict.as_bytes());
+    out.extend(std::iter::repeat_n(b' ', growth + padlen));
+    out.push(b'\n');
+    out
+}
+
 /// Encode a 2D `uint8` array `(height, width)` (row-major / C-order) as a NumPy
 /// `.npy` v1.0 byte stream.
 ///
@@ -181,37 +199,131 @@ pub fn encode_ppm(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
 /// "npy")`): a `\x93NUMPY` magic, a `\x01\x00` version, a little-endian `u16`
 /// header length, then the ASCII header dict
 /// `{'descr': '|u1', 'fortran_order': False, 'shape': (h, w), }` padded with
-/// spaces so the whole preamble length is a multiple of 64 and terminated by a
+/// spaces (numpy's layout, see [`npy_preamble_v1`]) and terminated by a
 /// newline, then the raw C-order bytes. Pure (no GPU / filesystem) so it is
 /// directly unit-testable; `data` is expected to be `height * width` bytes long.
 pub fn encode_mask_npy(height: u32, width: u32, data: &[u8]) -> Vec<u8> {
-    const MAGIC: &[u8] = b"\x93NUMPY";
     let header =
         format!("{{'descr': '|u1', 'fortran_order': False, 'shape': ({height}, {width}), }}");
-    // Preamble = magic(6) + version(2) + header-len(2) + header + '\n',
-    // padded with spaces so the whole preamble length is a multiple of 64.
-    let unpadded = MAGIC.len() + 2 + 2 + header.len() + 1;
-    let pad = (64 - (unpadded % 64)) % 64;
-    let header_len = header.len() + pad + 1; // padding + trailing newline
-    debug_assert!(header_len <= u16::MAX as usize);
-
-    let mut out = Vec::with_capacity(unpadded + pad + data.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&[1u8, 0u8]); // version 1.0
-    out.extend_from_slice(&(header_len as u16).to_le_bytes());
-    out.extend_from_slice(header.as_bytes());
-    out.extend(std::iter::repeat_n(b' ', pad));
-    out.push(b'\n');
+    let mut out = npy_preamble_v1(&header, height as usize);
     out.extend_from_slice(data);
     out
+}
+
+/// The sample type of a mask file, as numpy/fabio name it.
+///
+/// silx loads a mask with `numpy.asarray(mask, dtype=numpy.uint8)`
+/// (`MaskToolsWidget.setSelectionMask`), so any numeric file dtype is accepted
+/// and cast: integers wrap modulo 256, floats truncate toward zero first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MaskDtype {
+    Bool,
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    U64,
+    I64,
+    F32,
+    F64,
+}
+
+impl MaskDtype {
+    fn size(self) -> usize {
+        match self {
+            MaskDtype::Bool | MaskDtype::U8 | MaskDtype::I8 => 1,
+            MaskDtype::U16 | MaskDtype::I16 => 2,
+            MaskDtype::U32 | MaskDtype::I32 | MaskDtype::F32 => 4,
+            MaskDtype::U64 | MaskDtype::I64 | MaskDtype::F64 => 8,
+        }
+    }
+
+    /// A numpy `descr` such as `<i2`, `|u1`, `>f8` or `|b1`; the flag is
+    /// `true` for big-endian.
+    fn from_numpy(descr: &str) -> Option<(Self, bool)> {
+        let (big, rest) = match descr.as_bytes().first()? {
+            b'>' => (true, &descr[1..]),
+            b'<' | b'|' | b'=' => (false, &descr[1..]),
+            _ => (false, descr),
+        };
+        let kind = match rest {
+            "b1" => MaskDtype::Bool,
+            "u1" => MaskDtype::U8,
+            "i1" => MaskDtype::I8,
+            "u2" => MaskDtype::U16,
+            "i2" => MaskDtype::I16,
+            "u4" => MaskDtype::U32,
+            "i4" => MaskDtype::I32,
+            "u8" => MaskDtype::U64,
+            "i8" => MaskDtype::I64,
+            "f4" => MaskDtype::F32,
+            "f8" => MaskDtype::F64,
+            _ => return None,
+        };
+        Some((kind, big))
+    }
+
+    /// An EDF `DataType` value.
+    fn from_edf(name: &str) -> Option<Self> {
+        Some(match name {
+            "UnsignedByte" => MaskDtype::U8,
+            "SignedByte" => MaskDtype::I8,
+            "UnsignedShort" => MaskDtype::U16,
+            "SignedShort" => MaskDtype::I16,
+            "UnsignedInteger" | "UnsignedLong" => MaskDtype::U32,
+            "SignedInteger" | "SignedLong" => MaskDtype::I32,
+            "Unsigned64" => MaskDtype::U64,
+            "Signed64" => MaskDtype::I64,
+            "FloatValue" | "Float" | "Real" => MaskDtype::F32,
+            "DoubleValue" | "Double" => MaskDtype::F64,
+            _ => return None,
+        })
+    }
+
+    /// Cast `count` samples of this type from `raw` to the `uint8` mask,
+    /// `numpy.asarray(a, dtype=uint8)` per element.
+    fn to_mask(self, raw: &[u8], big_endian: bool) -> Vec<u8> {
+        let n = self.size();
+        raw.chunks_exact(n)
+            .map(|c| {
+                let mut b = [0u8; 8];
+                b[..n].copy_from_slice(c);
+                if big_endian {
+                    b[..n].reverse();
+                }
+                let bits = u64::from_le_bytes(b);
+                match self {
+                    MaskDtype::Bool => u8::from(c[0] != 0),
+                    // Integers wrap modulo 256: the low byte, whatever the sign.
+                    MaskDtype::U8
+                    | MaskDtype::I8
+                    | MaskDtype::U16
+                    | MaskDtype::I16
+                    | MaskDtype::U32
+                    | MaskDtype::I32
+                    | MaskDtype::U64
+                    | MaskDtype::I64 => bits as u8,
+                    MaskDtype::F32 => float_to_mask(f64::from(f32::from_bits(bits as u32))),
+                    MaskDtype::F64 => float_to_mask(f64::from_bits(bits)),
+                }
+            })
+            .collect()
+    }
+}
+
+/// numpy's float → `uint8` cast: truncate toward zero, then wrap (NaN → 0).
+fn float_to_mask(v: f64) -> u8 {
+    (v as i64) as u8
 }
 
 /// Decode a 2D `uint8` NumPy `.npy` byte stream into `(height, width, data)` in
 /// C (row-major) order.
 ///
-/// Accepts only `descr` of `|u1` / `<u1` / `>u1` / `u1` (uint8) with
-/// `fortran_order: False` and a 2D shape — what [`encode_mask_npy`] /
-/// `numpy.save` of a mask produces. Any other dtype, Fortran order,
+/// Accepts any numeric dtype in either byte order, C or Fortran order, and a
+/// 2D shape; the samples are cast to `uint8` as silx's
+/// `numpy.asarray(mask, dtype=numpy.uint8)` does. A non-numeric dtype, other
 /// dimensionality, truncated body, or malformed header is an
 /// [`std::io::ErrorKind::InvalidData`] error. Pure over a byte stream so the
 /// round-trip is directly unit-testable.
@@ -246,22 +358,28 @@ pub fn decode_mask_npy(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
 
     let descr =
         npy_header_field(header, "descr").ok_or_else(|| invalid("npy header missing 'descr'"))?;
-    // uint8: '|u1' is canonical; tolerate explicit endianness markers.
-    if !matches!(descr.as_str(), "|u1" | "<u1" | ">u1" | "u1") {
-        return Err(invalid("npy mask must be uint8 ('|u1')"));
-    }
+    let (dtype, big_endian) = MaskDtype::from_numpy(&descr)
+        .ok_or_else(|| invalid("npy mask dtype is not a numeric type"))?;
 
     let fortran = npy_header_field(header, "fortran_order")
         .ok_or_else(|| invalid("npy header missing 'fortran_order'"))?;
-    if fortran != "False" {
-        return Err(invalid("npy mask must be C-order (fortran_order: False)"));
-    }
+    let fortran = match fortran.as_str() {
+        "False" => false,
+        "True" => true,
+        _ => return Err(invalid("npy 'fortran_order' is not a boolean")),
+    };
 
     let (height, width) = npy_shape_2d(header)?;
 
     let count = (height as usize) * (width as usize);
-    let mut data = vec![0u8; count];
-    r.read_exact(&mut data)?;
+    let mut raw = vec![0u8; count * dtype.size()];
+    r.read_exact(&mut raw)?;
+    let mut data = dtype.to_mask(&raw, big_endian);
+    if fortran {
+        // Stored column-major: element (row, col) is at col * height + row.
+        let (h, w) = (height as usize, width as usize);
+        data = (0..h * w).map(|i| data[(i % w) * h + i / w]).collect();
+    }
     Ok((height, width, data))
 }
 
@@ -310,7 +428,7 @@ fn npy_shape_2d(header: &str) -> std::io::Result<(u32, u32)> {
 /// Mirrors `fabio.edfimage` writing of a `uint8` image (silx
 /// `MaskToolsWidget.save(.., "edf")`): an ASCII header block opening with `{`,
 /// one `KEY = VALUE ;` line per field (`HeaderID`/`Image`/`ByteOrder`/
-/// `DataType`/`Dim_1`/`Dim_2`/`Size`), space-padded so the header block length
+/// `DataType`/`Dim_1`/`Dim_2`/`Size`, then silx's `program_name`/`masked_value`), space-padded so the header block length
 /// (through the closing `}\n`) is a multiple of 512 bytes, then the raw C-order
 /// pixel bytes. `Dim_1` is the fast axis (width / columns) and `Dim_2` the slow
 /// axis (height / rows), so the byte layout matches the row-major mask directly
@@ -320,13 +438,19 @@ pub fn encode_mask_edf(height: u32, width: u32, data: &[u8]) -> Vec<u8> {
     const BLOCK: usize = 512;
     let size = (height as usize) * (width as usize);
     let mut header = String::from("{\n");
-    header.push_str("HeaderID = EH:000001:000000:000000 ;\n");
-    header.push_str("Image = 1 ;\n");
+    header.push_str("EDF_DataBlockID = 0.Image.Psd ;\n");
+    header.push_str(&format!("EDF_BinarySize = {size} ;\n"));
+    header.push_str("EDF_HeaderSize =   512 ;\n");
     header.push_str("ByteOrder = LowByteFirst ;\n");
     header.push_str("DataType = UnsignedByte ;\n");
     header.push_str(&format!("Dim_1 = {width} ;\n"));
     header.push_str(&format!("Dim_2 = {height} ;\n"));
+    header.push_str("Image = 0 ;\n");
+    header.push_str("HeaderID = EH:000000:000000:000000 ;\n");
     header.push_str(&format!("Size = {size} ;\n"));
+    // silx MaskToolsWidget.save passes these as the extra EDF header.
+    header.push_str("program_name = silx-mask ;\n");
+    header.push_str("masked_value = nonzero ;\n");
     // Pad with spaces so the block (including the closing "}\n") is 512-aligned.
     let unpadded = header.len() + 2; // + "}\n"
     let pad = (BLOCK - (unpadded % BLOCK)) % BLOCK;
@@ -366,9 +490,9 @@ pub fn decode_mask_edf(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
 
     let data_type = edf_header_field(header, "DataType")
         .ok_or_else(|| invalid("EDF header missing 'DataType'"))?;
-    if data_type != "UnsignedByte" {
-        return Err(invalid("EDF mask must be UnsignedByte"));
-    }
+    let dtype = MaskDtype::from_edf(&data_type)
+        .ok_or_else(|| invalid("EDF mask DataType is not a numeric type"))?;
+    let big_endian = edf_header_field(header, "ByteOrder").is_some_and(|b| b == "HighByteFirst");
     let width: u32 = edf_header_field(header, "Dim_1")
         .ok_or_else(|| invalid("EDF header missing 'Dim_1'"))?
         .parse()
@@ -384,11 +508,11 @@ pub fn decode_mask_edf(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
     if bytes.get(data_start) == Some(&b'\n') {
         data_start += 1;
     }
-    let count = (height as usize) * (width as usize);
+    let count = (height as usize) * (width as usize) * dtype.size();
     if bytes.len().saturating_sub(data_start) < count {
         return Err(invalid("EDF body shorter than Dim_1 * Dim_2"));
     }
-    let data = bytes[data_start..data_start + count].to_vec();
+    let data = dtype.to_mask(&bytes[data_start..data_start + count], big_endian);
     Ok((height, width, data))
 }
 
@@ -402,23 +526,61 @@ fn edf_header_field(header: &str, key: &str) -> Option<String> {
     })
 }
 
+/// A single-strip, uncompressed grayscale TIFF laid out as silx's
+/// `TiffIO(filename, mode="w").writeImage(data, software="silx")` writes it:
+/// ten IFD entries, then the samples. `sample_format` is the TIFF
+/// `SampleFormat` (1 unsigned, 3 IEEE float); `samples` are the raw
+/// little-endian bytes of `height` rows of `width` samples of `bits` bits.
+pub(crate) fn silx_tiff(
+    width: usize,
+    height: usize,
+    bits: u16,
+    sample_format: u16,
+    samples: &[u8],
+) -> Vec<u8> {
+    const IFD_ENTRIES: u16 = 10;
+    const DATA_OFFSET: u32 = 8 + 2 + IFD_ENTRIES as u32 * 12 + 4;
+    const SHORT: u16 = 3;
+    const LONG: u16 = 4;
+    const ASCII: u16 = 2;
+    let mut out = b"II*\0\x08\0\0\0".to_vec();
+    out.extend_from_slice(&IFD_ENTRIES.to_le_bytes());
+    let mut entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value);
+    };
+    let long = |v: u32| v.to_le_bytes();
+    let short = |v: u16| [v.to_le_bytes()[0], v.to_le_bytes()[1], 0, 0];
+    entry(256, LONG, 1, long(width as u32)); // ImageWidth
+    entry(257, LONG, 1, long(height as u32)); // ImageLength
+    entry(258, SHORT, 1, short(bits)); // BitsPerSample
+    entry(259, SHORT, 1, short(1)); // Compression: none
+    entry(262, SHORT, 1, short(1)); // PhotometricInterpretation: BlackIsZero
+    entry(273, LONG, 1, long(DATA_OFFSET)); // StripOffsets
+    entry(278, LONG, 1, long(height as u32)); // RowsPerStrip
+    entry(279, LONG, 1, long(samples.len() as u32)); // StripByteCounts
+    entry(305, ASCII, 4, *b"silx"); // Software
+    entry(339, SHORT, 1, short(sample_format)); // SampleFormat
+    out.extend_from_slice(&0u32.to_le_bytes()); // no further IFD
+    out.extend_from_slice(samples);
+    out
+}
+
 /// Encode a 2D `uint8` mask `(height, width)` (row-major / C-order) as a
-/// single-page grayscale TIFF byte stream.
-///
-/// Mirrors silx `MaskToolsWidget.save(.., "tif")` (via fabio / `tifffile`): a
-/// 2D `uint8` image is exactly a `width × height` grayscale TIFF. Encoded with
-/// the image-rs `tiff` crate (uncompressed `Gray8`), so the row-major mask bytes
-/// map directly to scanlines. Fallible (the encoder writes into an in-memory
-/// buffer); `data` is expected to be `height * width` bytes long.
+/// single-page grayscale TIFF, byte for byte as silx
+/// `MaskToolsWidget.save(.., "tif")` writes it ([`silx_tiff`]). Never fails;
+/// `data` is expected to be `height * width` bytes long.
 pub fn encode_mask_tiff(height: u32, width: u32, data: &[u8]) -> std::io::Result<Vec<u8>> {
-    use tiff::encoder::{TiffEncoder, colortype::Gray8};
-    let to_io = |e: tiff::TiffError| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
-    let mut cursor = std::io::Cursor::new(Vec::new());
-    let mut encoder = TiffEncoder::new(&mut cursor).map_err(to_io)?;
-    encoder
-        .write_image::<Gray8>(width, height, data)
-        .map_err(to_io)?;
-    Ok(cursor.into_inner())
+    let n = (height as usize) * (width as usize);
+    Ok(silx_tiff(
+        width as usize,
+        height as usize,
+        8,
+        1,
+        &data[..n.min(data.len())],
+    ))
 }
 
 /// Decode a single-page grayscale `uint8` TIFF byte stream into
@@ -426,8 +588,9 @@ pub fn encode_mask_tiff(height: u32, width: u32, data: &[u8]) -> std::io::Result
 ///
 /// Accepts the 2D `uint8` layout that [`encode_mask_tiff`] / fabio / `tifffile`
 /// produce — any common single-channel compression (deflate/lzw/packbits) the
-/// `tiff` crate handles. A multi-channel (e.g. RGB) image, a non-`uint8` sample
-/// type, or a body whose length is not `width * height` is an
+/// `tiff` crate handles. Samples of any numeric type are cast to `uint8` as
+/// silx does. A multi-channel (e.g. RGB) image, or a body whose length is not
+/// `width * height`, is an
 /// [`std::io::ErrorKind::InvalidData`] error (a mask is a single-channel 2D
 /// `uint8` array, faithful to silx loading the image as a 2D mask).
 pub fn decode_mask_tiff(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
@@ -437,9 +600,18 @@ pub fn decode_mask_tiff(bytes: &[u8]) -> std::io::Result<(u32, u32, Vec<u8>)> {
 
     let mut decoder = Decoder::new(std::io::Cursor::new(bytes)).map_err(to_io)?;
     let (width, height) = decoder.dimensions().map_err(to_io)?;
-    let data = match decoder.read_image().map_err(to_io)? {
+    let data: Vec<u8> = match decoder.read_image().map_err(to_io)? {
         DecodingResult::U8(v) => v,
-        _ => return Err(invalid("TIFF mask must be 8-bit (uint8) samples")),
+        DecodingResult::I8(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::U16(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::I16(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::U32(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::I32(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::U64(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::I64(v) => v.into_iter().map(|x| x as u8).collect(),
+        DecodingResult::F32(v) => v.into_iter().map(|x| float_to_mask(f64::from(x))).collect(),
+        DecodingResult::F64(v) => v.into_iter().map(float_to_mask).collect(),
+        _ => return Err(invalid("TIFF mask sample type is not numeric")),
     };
     // A 2D mask is single-channel: width*height samples. An RGB(A) image has
     // 3/4× that and is not a mask.
@@ -523,8 +695,7 @@ pub fn list_mask_datasets_hdf5(path: &std::path::Path) -> std::io::Result<Vec<St
 ///
 /// Mirrors silx `MaskToolsWidget._loadFromHdf5` (gui/plot/MaskToolsWidget.py:679-696):
 /// the dataset is opened and read; a non-2D dataset is rejected. The samples are
-/// read as `uint8` (a mask is `uint8`); a dataset whose element size is not one
-/// byte is a [`rust_hdf5::Hdf5Error`] type mismatch surfaced as an I/O error. A
+/// cast to `uint8` (see `read_hdf5_as_mask`). A
 /// body whose length is not `width * height` is an
 /// [`std::io::ErrorKind::InvalidData`] error.
 pub fn read_mask_hdf5(
@@ -541,13 +712,32 @@ pub fn read_mask_hdf5(
     }
     let shape = ds.shape();
     let (height, width) = (shape[0], shape[1]);
-    let data: Vec<u8> = ds.read_raw().map_err(to_io)?;
+    let data = read_hdf5_as_mask(&ds)?;
     if data.len() != height * width {
         return Err(invalid(
             "HDF5 mask body length does not match its (height, width) shape",
         ));
     }
     Ok((height as u32, width as u32, data))
+}
+
+/// Read a dataset of any numeric type as a `uint8` mask, cast as silx's
+/// `numpy.asarray(dataset[()], dtype=numpy.uint8)`: integers wrap, floats
+/// truncate. `rust-hdf5` converts per dataset class (integers checked, floats
+/// widened), so each class is tried in turn; one-byte enum/bool data is read
+/// raw.
+fn read_hdf5_as_mask(ds: &rust_hdf5::H5Dataset) -> std::io::Result<Vec<u8>> {
+    if let Ok(v) = ds.read_numeric_as::<i64>() {
+        return Ok(v.into_iter().map(|x| x as u8).collect());
+    }
+    if let Ok(v) = ds.read_numeric_as::<u64>() {
+        return Ok(v.into_iter().map(|x| x as u8).collect());
+    }
+    if let Ok(v) = ds.read_numeric_as::<f64>() {
+        return Ok(v.into_iter().map(float_to_mask).collect());
+    }
+    ds.read_raw::<u8>()
+        .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 /// Read the first (lexicographically smallest path) 2D `uint8` dataset in the
@@ -1593,6 +1783,138 @@ mod tests {
         assert_eq!(out, data);
     }
 
+    /// numpy pads the dict for a 21-digit first axis, then to a multiple of 64
+    /// (a full extra block when already aligned); values from `numpy.save`.
+    /// silx casts any numeric mask with `numpy.asarray(m, dtype=uint8)`:
+    /// integers wrap, floats truncate. Expected values are numpy's.
+    fn npy(descr: &str, fortran: bool, body: &[u8]) -> Vec<u8> {
+        let dict = format!(
+            "{{'descr': '{descr}', 'fortran_order': {}, 'shape': (2, 3), }}",
+            if fortran { "True" } else { "False" }
+        );
+        let mut out = b"\x93NUMPY\x01\x00".to_vec();
+        let pad = 64 - (10 + dict.len() + 1) % 64;
+        let len = (dict.len() + pad + 1) as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(dict.as_bytes());
+        out.extend(std::iter::repeat_n(b' ', pad));
+        out.push(b'\n');
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn mask_npy_numeric_dtypes_cast_like_numpy_uint8() {
+        let i16s: Vec<u8> = [0i16, 1, -1, 300, 4, 5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let (h, w, d) = decode_mask_npy(&npy("<i2", false, &i16s)).unwrap();
+        assert_eq!((h, w), (2, 3));
+        assert_eq!(d, [0, 1, 255, 44, 4, 5]);
+
+        let f32s: Vec<u8> = [0f32, 1.9, -1.0, 250.7, 4.0, f32::NAN]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let (_, _, d) = decode_mask_npy(&npy(">f4", false, &f32s)).unwrap();
+        assert_eq!(d, [0, 1, 255, 250, 4, 0]);
+
+        let (_, _, d) = decode_mask_npy(&npy("|b1", false, &[1, 0, 1, 0, 0, 1])).unwrap();
+        assert_eq!(d, [1, 0, 1, 0, 0, 1]);
+    }
+
+    #[test]
+    fn mask_npy_fortran_order_is_transposed_to_c_order() {
+        // numpy [[0,1,2],[3,4,5]] stored column-major.
+        let (h, w, d) = decode_mask_npy(&npy("|u1", true, &[0, 3, 1, 4, 2, 5])).unwrap();
+        assert_eq!((h, w), (2, 3));
+        assert_eq!(d, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn mask_hdf5_numeric_datasets_cast_like_numpy_uint8() {
+        let dir = std::env::temp_dir().join(format!("rsplot_mask_h5_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.h5");
+        let file = rust_hdf5::H5File::create(&path).unwrap();
+        let i = file
+            .new_dataset::<i16>()
+            .shape([2usize, 3])
+            .create("i")
+            .unwrap();
+        i.write_raw(&[0i16, 1, -1, 300, 4, 5]).unwrap();
+        let f = file
+            .new_dataset::<f64>()
+            .shape([2usize, 3])
+            .create("f")
+            .unwrap();
+        f.write_raw(&[0f64, 1.9, -1.0, 250.7, 4.0, 5.0]).unwrap();
+        file.close().unwrap();
+        assert_eq!(read_mask_hdf5(&path, "i").unwrap().2, [0, 1, 255, 44, 4, 5]);
+        assert_eq!(
+            read_mask_hdf5(&path, "f").unwrap().2,
+            [0, 1, 255, 250, 4, 5]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn mask_edf_numeric_dtypes_cast_like_numpy_uint8() {
+        let body: Vec<u8> = [0i16, 1, -1, 300, 4, 5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut bytes =
+            b"{\nDim_1 = 3 ;\nDim_2 = 2 ;\nDataType = SignedShort ;\nByteOrder = LowByteFirst ;\n}\n"
+                .to_vec();
+        bytes.extend_from_slice(&body);
+        let (h, w, d) = decode_mask_edf(&bytes).unwrap();
+        assert_eq!((h, w), (2, 3));
+        assert_eq!(d, [0, 1, 255, 44, 4, 5]);
+    }
+
+    #[test]
+    fn mask_tiff_float_samples_cast_like_numpy_uint8() {
+        let samples: Vec<u8> = [0f32, 1.9, -1.0, 250.7, 4.0, 5.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let bytes = silx_tiff(3, 2, 32, 3, &samples);
+        let (h, w, d) = decode_mask_tiff(&bytes).unwrap();
+        assert_eq!((h, w), (2, 3));
+        assert_eq!(d, [0, 1, 255, 250, 4, 5]);
+    }
+
+    #[test]
+    fn mask_npy_preamble_matches_numpy_layout() {
+        for (h, w) in [(1u32, 1u32), (7, 5), (1000, 3), (123456, 99999)] {
+            let bytes = encode_mask_npy(h, w, &[]);
+            let hlen = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+            assert_eq!(bytes.len(), 10 + hlen);
+            assert_eq!(bytes.len(), 128, "shape ({h}, {w})");
+            assert_eq!(bytes[bytes.len() - 1], b'\n');
+        }
+    }
+
+    /// Bytes of `MaskToolsWidget.save(.., "tif")` for a 3x5 mask (silx).
+    #[test]
+    fn mask_tiff_is_byte_identical_to_silx() {
+        let m = [0u8, 1, 2, 3, 255, 4, 0, 0, 7, 8, 1, 1, 1, 0, 0];
+        let bytes = encode_mask_tiff(3, 5, &m).unwrap();
+        let want: &[u8] = &[
+            0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 0x0a, 0, 0, 1, 4, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1, 1, 4,
+            0, 1, 0, 0, 0, 3, 0, 0, 0, 2, 1, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0,
+            1, 0, 0, 0, 6, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0x11, 1, 4, 0, 1, 0, 0, 0, 0x86, 0, 0,
+            0, 0x16, 1, 4, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0x17, 1, 4, 0, 1, 0, 0, 0, 0x0f, 0, 0, 0,
+            0x31, 1, 2, 0, 4, 0, 0, 0, b's', b'i', b'l', b'x', 0x53, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0,
+            0, 0, 0, 0, 0,
+        ];
+        assert_eq!(&bytes[..want.len()], want);
+        assert_eq!(&bytes[want.len()..], &m);
+        assert_eq!(decode_mask_tiff(&bytes).unwrap(), (3, 5, m.to_vec()));
+    }
+
     #[test]
     fn mask_npy_header_is_valid_v1_format() {
         let data = vec![7u8; 4];
@@ -1615,17 +1937,17 @@ mod tests {
     }
 
     #[test]
-    fn mask_npy_rejects_bad_magic_and_non_uint8() {
+    fn mask_npy_rejects_bad_magic_and_non_numeric() {
         // Bad magic.
         let err = decode_mask_npy(b"not-a-npy-file-at-all").unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 
-        // Valid framing but a float64 dtype is rejected.
+        // Valid framing but a string dtype is rejected.
         let mut bytes = encode_mask_npy(1, 1, &[0]);
         let header_len = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
         let header = std::str::from_utf8(&bytes[10..10 + header_len])
             .unwrap()
-            .replace("|u1", "<f8");
+            .replace("|u1", "<U1");
         bytes.splice(10..10 + header_len, header.bytes());
         let err = decode_mask_npy(&bytes).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -1683,6 +2005,23 @@ mod tests {
         assert!(header.trim_end().ends_with('}'));
         // The raw C-order body follows the aligned header exactly.
         assert_eq!(&bytes[body_start..], data.as_slice());
+    }
+
+    /// Header bytes fabio's `EdfImage.write` produces for the same mask with
+    /// silx's `header={"program_name": "silx-mask", "masked_value": "nonzero"}`.
+    #[test]
+    fn mask_edf_header_matches_fabio_with_silx_extras() {
+        let bytes = encode_mask_edf(12, 345, &vec![0u8; 12 * 345]);
+        let head = &bytes[..bytes.len() - 12 * 345];
+        let text = std::str::from_utf8(head).unwrap();
+        let expect = "{\nEDF_DataBlockID = 0.Image.Psd ;\nEDF_BinarySize = 4140 ;\n\
+            EDF_HeaderSize =   512 ;\nByteOrder = LowByteFirst ;\n\
+            DataType = UnsignedByte ;\nDim_1 = 345 ;\nDim_2 = 12 ;\nImage = 0 ;\n\
+            HeaderID = EH:000000:000000:000000 ;\nSize = 4140 ;\n\
+            program_name = silx-mask ;\nmasked_value = nonzero ;\n";
+        assert!(text.starts_with(expect), "{text}");
+        assert_eq!(head.len(), 512);
+        assert!(text[expect.len()..].trim_start_matches(' ') == "}\n");
     }
 
     #[test]

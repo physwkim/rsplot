@@ -675,17 +675,12 @@ pub fn encode_curve(
             let descr: Vec<String> = all_labels()
                 .map(|l| format!("({}, '<f8')", python_str(&l)))
                 .collect();
-            let mut header = format!(
+            let header = format!(
                 "{{'descr': [{}], 'fortran_order': False, 'shape': ({},), }}",
                 descr.join(", "),
                 rows
             );
-            let total = 10 + header.len() + 1;
-            header.push_str(&" ".repeat((64 - total % 64) % 64));
-            header.push('\n');
-            let mut out = b"\x93NUMPY\x01\x00".to_vec();
-            out.extend_from_slice(&(header.len() as u16).to_le_bytes());
-            out.extend_from_slice(header.as_bytes());
+            let mut out = crate::render::save::npy_preamble_v1(&header, rows);
             for i in 0..rows {
                 for v in row(i) {
                     out.extend_from_slice(&v.to_le_bytes());
@@ -815,14 +810,9 @@ pub fn encode_image_text(
 
 /// An image as a 2D `float32` `.npy` (silx `numpy.save(filename, data)`).
 pub fn encode_image_npy(data: &[f32], width: usize, height: usize) -> Vec<u8> {
-    let mut header =
+    let header =
         format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({height}, {width}), }}");
-    let total = 10 + header.len() + 1;
-    header.push_str(&" ".repeat((64 - total % 64) % 64));
-    header.push('\n');
-    let mut out = b"\x93NUMPY\x01\x00".to_vec();
-    out.extend_from_slice(&(header.len() as u16).to_le_bytes());
-    out.extend_from_slice(header.as_bytes());
+    let mut out = crate::render::save::npy_preamble_v1(&header, height);
     for v in data.iter().take(width * height) {
         out.extend_from_slice(&v.to_le_bytes());
     }
@@ -857,38 +847,12 @@ pub fn encode_image_edf(data: &[f32], width: usize, height: usize) -> Vec<u8> {
 /// entries, `float32` samples (`SampleFormat` 3), uncompressed, one strip.
 /// Byte-identical to silx for `float32` data.
 pub fn encode_image_tiff(data: &[f32], width: usize, height: usize) -> Vec<u8> {
-    const IFD_ENTRIES: u16 = 10;
-    const DATA_OFFSET: u32 = 8 + 2 + IFD_ENTRIES as u32 * 12 + 4;
-    const SHORT: u16 = 3;
-    const LONG: u16 = 4;
-    const ASCII: u16 = 2;
-    let bytes = (width * height * 4) as u32;
-    let mut out = b"II*\0\x08\0\0\0".to_vec();
-    out.extend_from_slice(&IFD_ENTRIES.to_le_bytes());
-    let mut entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
-        out.extend_from_slice(&tag.to_le_bytes());
-        out.extend_from_slice(&kind.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&value);
-    };
-    let long = |v: u32| v.to_le_bytes();
-    let short = |v: u16| [v.to_le_bytes()[0], v.to_le_bytes()[1], 0, 0];
-    entry(256, LONG, 1, long(width as u32)); // ImageWidth
-    entry(257, LONG, 1, long(height as u32)); // ImageLength
-    entry(258, SHORT, 1, short(32)); // BitsPerSample
-    entry(259, SHORT, 1, short(1)); // Compression: none
-    entry(262, SHORT, 1, short(1)); // PhotometricInterpretation: BlackIsZero
-    entry(273, LONG, 1, long(DATA_OFFSET)); // StripOffsets
-    entry(278, LONG, 1, long(height as u32)); // RowsPerStrip
-    entry(279, LONG, 1, long(bytes)); // StripByteCounts
-    entry(305, ASCII, 4, *b"silx"); // Software
-    entry(339, SHORT, 1, short(3)); // SampleFormat: IEEE float
-    out.extend_from_slice(&0u32.to_le_bytes()); // no further IFD
-    out.reserve(bytes as usize);
-    for v in data.iter().take(width * height) {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out
+    let samples: Vec<u8> = data
+        .iter()
+        .take(width * height)
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    crate::render::save::silx_tiff(width, height, 32, 3, &samples)
 }
 
 /// The displayed image as an 8-bit RGB PNG (silx `IMAGE_FILTER_RGB_PNG`:
@@ -1691,6 +1655,32 @@ mod tests {
             "1.000000000000000000e+00  5.000000000000000000e-01"
         );
         assert_eq!(lines.last(), Some(&""));
+    }
+
+    #[test]
+    fn npy_header_of_an_already_aligned_preamble_gets_a_full_extra_block() {
+        // numpy pads `64 - total % 64`, i.e. 64 bytes when `10 + len + 1` is
+        // already a multiple of 64. silx `save1D` of this curve (labels
+        // "X lab" / "Y lab" with both error kinds) writes a 456-byte file:
+        // 256-byte preamble + 5 rows of 5 doubles.
+        let x = [0.1, 0.25, 3.0, 1e-7, 12345.678];
+        let y = [1.5, -2.25, 1e10, 0.0, 7.0];
+        let xe = ErrorBars::PerPoint(vec![0.1, 0.2, 0.3, 0.4, 0.5]);
+        let ye = ErrorBars::Asymmetric {
+            lower: vec![0.1, 0.2, 0.3, 0.4, 0.5],
+            upper: vec![0.5, 0.4, 0.3, 0.2, 0.1],
+        };
+        let out = encode_curve(
+            CurveFormat::Npy,
+            &x,
+            &y,
+            "X lab",
+            "Y lab",
+            Some(&xe),
+            Some(&ye),
+        );
+        assert_eq!(out.len(), 456);
+        assert_eq!(u16::from_le_bytes([out[8], out[9]]), 246);
     }
 
     #[test]
