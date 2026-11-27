@@ -13970,7 +13970,8 @@ pub enum CompareMode {
     /// rows shows A, the rest shows B (silx
     /// `VisualizationMode.HORIZONTAL_LINE`, CompareImages.py:434-445).
     SplitHorizontal,
-    /// Pixel-wise A − B, normalised to `[-1, 1]` for display.
+    /// Pixel-wise A − B through the colormap, autoscaled over the difference
+    /// (silx `VisualizationMode.COMPOSITE_A_MINUS_B`).
     Subtract,
     /// RGB composite: A's normalised intensity in the red channel, B's in blue,
     /// their half-sum in green (silx `VisualizationMode.COMPOSITE_RED_BLUE_GRAY`,
@@ -14868,20 +14869,13 @@ impl CompareImages {
                 let split_row = (self.hline_split * ch as f32).round() as usize;
                 split_composite(&rgba_a, &rgba_b, w, h, split_row, true)
             }
-            CompareMode::Subtract => data1
-                .iter()
-                .zip(data2.iter())
-                .map(|(&a, &b)| {
-                    let diff = (a - b).clamp(-1.0, 1.0);
-                    if diff > 0.0 {
-                        [(diff * 255.0) as u8, 0, 0, 255]
-                    } else if diff < 0.0 {
-                        [0, 0, ((-diff) * 255.0) as u8, 255]
-                    } else {
-                        [128, 128, 128, 255]
-                    }
-                })
-                .collect(),
+            CompareMode::Subtract => {
+                // silx `__composeAMinusBImage`: the float32 difference, shown
+                // through the colormap sealed over the difference itself.
+                let diff: Vec<f32> = data1.iter().zip(&data2).map(|(&a, &b)| a - b).collect();
+                let sealed = seal_compare_colormap(&self.colormap, &diff, &[]);
+                colormap_to_rgba(cw, &diff, &sealed)
+            }
             CompareMode::RedBlueGray => red_blue_gray_composite(&data1, &data2, &colormap, false),
             CompareMode::RedBlueGrayNeg => red_blue_gray_composite(&data1, &data2, &colormap, true),
         };
