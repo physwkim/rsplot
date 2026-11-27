@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use crate::widget::roi_stats::CurveRoiCounts;
-use crate::widget::stats_widget::format_stat;
+use crate::widget::stats_widget::python_repr_float;
 
 /// One curve ROI's row: a display label, its inclusive `x`-span (`from`, `to`),
 /// and the raw/net counts and area reduced over the active curve inside it.
@@ -267,7 +267,7 @@ impl CurvesRoiWidget {
                 .cloned()
                 .unwrap_or_else(|| INFO_NOT_FOUND.to_owned()),
             c => match self.number(row, c) {
-                Some(v) => format_stat(Some(v)),
+                Some(v) => python_repr_float(v),
                 None => INFO_NOT_FOUND.to_owned(),
             },
         }
@@ -580,5 +580,17 @@ mod tests {
         assert!(!w.show_all_markers());
         w.set_show_all_markers(true);
         assert!(w.show_all_markers());
+    }
+
+    /// silx `ROITable._updateRoiInfo` writes `str(float)`: the full value, so
+    /// an edit does not round what it shows.
+    #[test]
+    fn numbers_read_as_python_str_of_the_float() {
+        let mut w = CurvesRoiWidget::new();
+        w.set_rows(vec![row(1, "a", 1.2345, 7.0, 12.0625)]);
+        let r = w.rows()[0].clone();
+        assert_eq!(w.cell_text(&r, C::From), "1.2345");
+        assert_eq!(w.cell_text(&r, C::To), "7.0");
+        assert_eq!(w.cell_text(&r, C::RawCounts), "12.0625");
     }
 }
