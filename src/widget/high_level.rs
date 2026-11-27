@@ -7564,19 +7564,9 @@ impl PlotWidget {
             .is_some_and(|handle| self.show_stats(ui, handle))
     }
 
-    /// Build a borrowed [`StatsInput`] for an item's retained raw data (silx
-    /// `StatsWidget` per-item data), or `None` when the item is unknown / has no
-    /// retained scalar data (e.g. an RGBA image).
-    fn stats_input(
-        &self,
-        handle: ItemHandle,
-    ) -> Option<crate::widget::stats_widget::StatsInput<'_>> {
-        self.retained_data(handle).map(retained_data_to_stats_input)
-    }
-
-    /// Feed the active item's retained data into a [`StatsWidget`](crate::StatsWidget), recomputing
-    /// its rows from the live data (silx `StatsWidget` bound to the active
-    /// item). The row is labelled with the item's legend.
+    /// Feed the active curve, scatter and image into a [`StatsWidget`](crate::StatsWidget), one
+    /// row each, recomputed from the live data (silx `StatsWidget` in active
+    /// mode). Rows are labelled with the item's legend.
     ///
     /// `viewport` is the visible data rectangle `((x0, x1), (y0, y1))`, used only
     /// when the widget's on-visible-data toggle is enabled. Returns `true` when
@@ -7587,24 +7577,13 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) -> bool {
-        let Some(handle) = self.current else {
-            stats.recompute(&[], viewport);
-            return false;
-        };
-        let label = self
-            .item_record(handle)
-            .map(|record| self.legend_label(record))
-            .unwrap_or_else(|| "item".to_owned());
-        match self.stats_input(handle) {
-            Some(input) => {
-                stats.recompute(&[(label.as_str(), input)], viewport);
-                true
-            }
-            None => {
-                stats.recompute(&[], viewport);
-                false
-            }
-        }
+        let labeled = self.stats_labeled_data(true);
+        let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
+            .iter()
+            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .collect();
+        stats.recompute(&inputs, viewport);
+        !inputs.is_empty()
     }
 
     /// Feed *every* plot item that has retained scalar data into a
@@ -7621,7 +7600,7 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) -> usize {
-        let labeled = self.all_stats_labeled_data();
+        let labeled = self.stats_labeled_data(false);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
             .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
@@ -7630,12 +7609,26 @@ impl PlotWidget {
         inputs.len()
     }
 
-    /// `(legend, retained data)` for every item with retained scalar data, in
-    /// item order — the shared selection behind [`Self::feed_all_stats`] /
-    /// [`Self::show_all_stats_widget`] (silx all-items `StatsWidget`).
-    fn all_stats_labeled_data(&self) -> Vec<(String, &RetainedItemData)> {
-        self.item_records
-            .iter()
+    /// `(legend, retained data)` of the items a silx `StatsWidget` lists: with
+    /// `active_only` the active curve, scatter and image (`getSelectedItems`
+    /// over `_ACTIVE_ITEM_KINDS`), else every visible item (`getItems`) in item
+    /// order; only those with retained scalar data.
+    fn stats_labeled_data(&self, active_only: bool) -> Vec<(String, &RetainedItemData)> {
+        let active = [self.active.curve, self.active.scatter, self.active.image];
+        let records: Vec<&ItemRecord> = if active_only {
+            active
+                .into_iter()
+                .flatten()
+                .filter_map(|h| self.item_record(h))
+                .collect()
+        } else {
+            self.item_records
+                .iter()
+                .filter(|r| self.backend.is_item_visible(r.handle))
+                .collect()
+        };
+        records
+            .into_iter()
             .filter_map(|record| {
                 record
                     .data
@@ -7830,22 +7823,12 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
-        match self.current.and_then(|handle| {
-            self.stats_input(handle).map(|input| {
-                let label = self
-                    .item_record(handle)
-                    .map(|record| self.legend_label(record))
-                    .unwrap_or_else(|| "item".to_owned());
-                (label, input)
-            })
-        }) {
-            Some((label, input)) => {
-                stats.ui(ui, &[(label.as_str(), input)], viewport);
-            }
-            None => {
-                stats.ui(ui, &[], viewport);
-            }
-        }
+        let labeled = self.stats_labeled_data(true);
+        let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
+            .iter()
+            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .collect();
+        stats.ui(ui, &inputs, viewport);
     }
 
     /// Feed *all* items with retained scalar data into a [`StatsWidget`](crate::StatsWidget) and
@@ -7860,7 +7843,7 @@ impl PlotWidget {
         stats: &mut crate::widget::stats_widget::StatsWidget,
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
-        let labeled = self.all_stats_labeled_data();
+        let labeled = self.stats_labeled_data(false);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
             .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))

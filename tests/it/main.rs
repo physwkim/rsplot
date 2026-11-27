@@ -150,6 +150,7 @@ mod shape_overlay_flag;
 mod stack_profile_window;
 mod stack_view_data;
 mod stack_view_frame_spin;
+mod stats_feed_items;
 mod toolbar_grip;
 mod toolbars;
 mod unique_legend;
