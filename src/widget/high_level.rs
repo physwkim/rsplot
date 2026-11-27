@@ -594,8 +594,15 @@ pub enum PlotEvent {
     /// A draggable marker was moved, either by an on-screen drag or by
     /// [`PlotWidget::set_marker_position`] (silx `markerMoving` /
     /// `markerMoved`). `handle` identifies the moved marker; read its new
-    /// position with [`PlotWidget::marker_position`].
-    MarkerMoved { handle: ItemHandle },
+    /// position with [`PlotWidget::marker_position`]. `cursor` / `pixel` are the
+    /// pointer's data and pixel position of an on-screen drag (silx
+    /// `markerMoving` `x`, `y`, `xpixel`, `ypixel`); `None` for a programmatic
+    /// move.
+    MarkerMoved {
+        handle: ItemHandle,
+        cursor: Option<(f64, f64)>,
+        pixel: Option<(f32, f32)>,
+    },
     /// A draggable marker's drag began this frame (silx `beginDrag`). The drag
     /// lifecycle is `MarkerDragStarted` → `MarkerMoved`×N → `MarkerDragFinished`;
     /// the first [`Self::MarkerMoved`] arrives on the same frame. Read the
@@ -4351,7 +4358,12 @@ impl PlotWidget {
                 .and_then(|index| plot.markers.get(index).cloned());
             if let Some(marker) = moved {
                 self.backend.update_marker(handle, marker);
-                self.events.push(PlotEvent::MarkerMoved { handle });
+                let cursor = response.marker_cursor;
+                self.events.push(PlotEvent::MarkerMoved {
+                    handle,
+                    cursor: cursor.map(|p| response.transform.pixel_to_data(p)),
+                    pixel: cursor.map(|p| (p.x, p.y)),
+                });
             }
         }
         // Drag finished on release (silx endDrag markerMoved): the final position
@@ -6674,7 +6686,11 @@ impl PlotWidget {
         if moved {
             self.emit_item_changes(handle, [ItemChangedType::Position]);
         }
-        self.events.push(PlotEvent::MarkerMoved { handle });
+        self.events.push(PlotEvent::MarkerMoved {
+            handle,
+            cursor: None,
+            pixel: None,
+        });
         true
     }
 

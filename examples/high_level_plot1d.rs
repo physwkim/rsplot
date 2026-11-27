@@ -228,7 +228,7 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::KeepDataAspectRatioChanged { enabled } => format!("keep aspect {enabled}"),
         PlotEvent::ItemAboutToBeRemoved { handle, .. } => format!("about to remove #{handle}"),
         PlotEvent::PanWithArrowKeysChanged { enabled } => format!("arrow pan {enabled}"),
-        PlotEvent::MarkerMoved { handle } => format!("marker moved #{handle}"),
+        PlotEvent::MarkerMoved { handle, .. } => format!("marker moved #{handle}"),
         PlotEvent::MarkerDragStarted { handle } => format!("marker drag start #{handle}"),
         PlotEvent::MarkerDragFinished { handle } => format!("marker drag finish #{handle}"),
         PlotEvent::CurveClicked {
