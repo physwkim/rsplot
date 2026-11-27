@@ -3,7 +3,7 @@
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{ComplexImageView, ComplexMode, PlotWidget};
+use rsplot::{ComplexImageView, PlotWidget};
 
 #[test]
 fn a_plot_item_and_a_view_display_the_same_image_in_every_mode() {
@@ -16,7 +16,7 @@ fn a_plot_item_and_a_view_display_the_same_image_in_every_mode() {
     let handle = plot.add_complex_image(4, 3, &data).expect("valid size");
     let mut view = ComplexImageView::new(&rs, 1);
     view.set_data(4, 3, &data).expect("valid size");
-    for mode in ComplexMode::ALL {
+    for &mode in ComplexImageView::supported_complex_modes() {
         assert!(plot.set_complex_mode(handle, mode));
         view.set_mode(mode);
         assert_eq!(

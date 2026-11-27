@@ -45,3 +45,36 @@ fn dragging_the_frame_number_browses_the_stack() {
     harness.step();
     assert!(app.borrow().frame() > 0, "frame {}", app.borrow().frame());
 }
+
+#[test]
+fn hiding_the_options_hides_the_frame_controls() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    assert!(v.is_option_visible());
+    let app = Rc::new(RefCell::new(v));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 120.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show_frame_controls(ui);
+        });
+    harness.step();
+    let spin_values = |h: &Harness<'_>| {
+        h.query_all_by_role(egui::accesskit::Role::SpinButton)
+            .map(|n| n.value())
+            .collect::<Vec<_>>()
+    };
+    // The frame slider and the frame number drag value both carry the role.
+    let before = spin_values(&harness);
+    assert_eq!(before.len(), 2, "{before:?}");
+    assert!(before.contains(&Some("1 / 10".to_owned())), "{before:?}");
+    app.borrow_mut().set_option_visible(false);
+    harness.step();
+    harness.step();
+    let after = spin_values(&harness);
+    assert!(after.is_empty(), "{after:?}");
+}

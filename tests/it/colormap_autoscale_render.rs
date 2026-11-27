@@ -164,3 +164,34 @@ fn autoscale_scatter_points_span_their_value_range() {
         "value maximum must map to the bright end, got {gray:?}"
     );
 }
+
+/// silx `ScatterView` fills the colorbar with a white background.
+#[test]
+fn scatter_view_colorbar_has_a_white_background() {
+    let rs = new_render_state();
+    let mut scatter = ScatterView::new(&rs, 0);
+    scatter
+        .set_data(
+            &[0.5, 1.5],
+            &[0.5, 0.5],
+            &[10.0, 20.0],
+            Colormap::autoscale(ColormapName::Gray),
+        )
+        .expect("scatter data");
+    let app = Rc::new(RefCell::new(scatter));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui);
+        });
+    harness.step();
+    harness.step();
+    let image = harness.render().expect("headless wgpu render");
+    let raw = image.as_raw();
+    // Right of the gradient, clear of the tick labels.
+    let at = (8 * W + 370) * 4;
+    assert_eq!(&raw[at..at + 3], &[255, 255, 255]);
+}
