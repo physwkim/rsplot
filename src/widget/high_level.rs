@@ -16366,6 +16366,7 @@ impl ScatterView {
         self.yerror = yerror;
         self.colormap = Some(colormap);
         self.rebuild_visualization();
+        self.sync_profile_colormap();
         Ok(())
     }
 
@@ -16390,6 +16391,7 @@ impl ScatterView {
         self.yerror = None;
         self.colormap = None;
         self.irregular_grid_mesh = None;
+        self.sync_profile_colormap();
         self.mask.reset_len(0);
         self.blank_scatter_item();
         for handle in [self.grid_handle.take(), self.triangles_handle.take()]
@@ -16427,8 +16429,15 @@ impl ScatterView {
     pub fn set_colormap(&mut self, colormap: Colormap) {
         self.colormap = Some(colormap);
         self.rebuild_visualization();
+        self.sync_profile_colormap();
         self.inner
             .emit_item_changes(self.scatter_handle, [ItemChangedType::Colormap]);
+    }
+
+    /// Give the profile manager the scatter's colormap, which colours its ROIs
+    /// (silx `ProfileManager.__itemChanged` on a colormap change).
+    fn sync_profile_colormap(&mut self) {
+        self.profile.manager.set_colormap(self.colormap.as_ref());
     }
 
     /// The active scatter visualization mode (silx `Scatter.getVisualization`).
