@@ -589,9 +589,12 @@ impl Scatter2D {
     }
 
     /// Set the line width in pixels used in LINES mode (silx
-    /// `Scatter2D.setLineWidth`), clamped to silx's `>= 1.0`.
+    /// `Scatter2D.setLineWidth`). silx asserts `width >= 1`: a smaller or NaN
+    /// width is rejected and the previous one stays.
     pub fn set_line_width(&mut self, width: f32) {
-        self.line_width = width.max(1.0);
+        if width >= 1.0 {
+            self.line_width = width;
+        }
     }
 
     /// Builder form of [`set_line_width`](Self::set_line_width).
@@ -4425,6 +4428,21 @@ impl SceneItem for ComplexField3D {
 
 #[cfg(test)]
 mod tests {
+    /// silx `Scatter2D.setLineWidth` asserts `width >= 1`, so a smaller (or
+    /// NaN) width raises and the previous width stays.
+    #[test]
+    fn scatter2d_line_width_below_one_is_rejected_not_clamped() {
+        let mut s = Scatter2D::new();
+        assert_eq!(s.line_width(), 1.0);
+        s.set_line_width(2.5);
+        for bad in [0.0, -1.0, 0.99, f32::NAN] {
+            s.set_line_width(bad);
+            assert_eq!(s.line_width(), 2.5, "{bad} replaced the width");
+        }
+        s.set_line_width(1.0);
+        assert_eq!(s.line_width(), 1.0);
+    }
+
     use super::*;
     use crate::render::scene3d_tree::{ItemId, SceneTree};
 
