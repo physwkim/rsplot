@@ -1126,6 +1126,69 @@ impl MaskToolsWidget {
             // it overflows the window when it starts mid-row; each slider
             // therefore begins its own row.
             ui.end_row();
+            // Load.../Save... file actions (silx `loadAction`/`saveAction`,
+            // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
+            // the file; for HDF5 the dataset choice then runs through the modal
+            // below. Errors from the native shims are swallowed like silx's
+            // QMessageBox warnings (no in-app caller to surface them to here).
+            if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked()
+            {
+                let _ = self.load_mask_dialog();
+            }
+            if icons::icon_button(ui, "document-save", false, true, "Save mask to file").clicked() {
+                let _ = self.save_mask_dialog();
+            }
+            if ui
+                .add_enabled(self.can_undo(), egui::Button::new("Undo"))
+                .clicked()
+            {
+                self.undo();
+            }
+            if ui
+                .add_enabled(self.can_redo(), egui::Button::new("Redo"))
+                .clicked()
+            {
+                self.redo();
+            }
+            // Invert the current level, either by button or the silx Ctrl+I
+            // shortcut (`invertAction`, `_BaseMaskToolsWidget.py:649`). `COMMAND`
+            // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
+            let invert_shortcut =
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
+            if icons::icon_button(
+                ui,
+                "mask-invert",
+                false,
+                true,
+                "Invert current mask (Ctrl+I)",
+            )
+            .clicked()
+                || invert_shortcut
+            {
+                self.invert();
+                self.commit();
+            }
+            if icons::icon_button(
+                ui,
+                "mask-clear",
+                false,
+                true,
+                "Clear current mask level (Del)",
+            )
+            .clicked()
+            {
+                self.clear();
+                self.commit();
+            }
+            if self.multiple_masks == MultipleMasks::Exclusive
+                && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
+                    .clicked()
+            {
+                self.clear_all();
+                self.commit();
+            }
+
+            ui.end_row();
             if self.multiple_masks == MultipleMasks::Exclusive {
                 ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"));
             }
@@ -1185,74 +1248,6 @@ impl MaskToolsWidget {
                         .speed(1.0),
                 )
                 .on_hover_text("Brush width in pixels (1-1024)");
-            }
-
-            if ui
-                .add_enabled(self.can_undo(), egui::Button::new("Undo"))
-                .clicked()
-            {
-                self.undo();
-            }
-            if ui
-                .add_enabled(self.can_redo(), egui::Button::new("Redo"))
-                .clicked()
-            {
-                self.redo();
-            }
-            // Invert the current level, either by button or the silx Ctrl+I
-            // shortcut (`invertAction`, `_BaseMaskToolsWidget.py:649`). `COMMAND`
-            // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
-            let invert_shortcut =
-                ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-            if icons::icon_button(
-                ui,
-                "mask-invert",
-                false,
-                true,
-                "Invert current mask (Ctrl+I)",
-            )
-            .clicked()
-                || invert_shortcut
-            {
-                self.invert();
-                self.commit();
-            }
-            if icons::icon_button(
-                ui,
-                "mask-clear",
-                false,
-                true,
-                "Clear current mask level (Del)",
-            )
-            .clicked()
-            {
-                self.clear();
-                self.commit();
-            }
-            if self.multiple_masks == MultipleMasks::Exclusive
-                && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
-                    .clicked()
-            {
-                self.clear_all();
-                self.commit();
-            }
-
-            // Load.../Save... file actions (silx `loadAction`/`saveAction`,
-            // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
-            // the file; for HDF5 the dataset choice then runs through the modal
-            // below. Errors from the native shims are swallowed like silx's
-            // QMessageBox warnings (no in-app caller to surface them to here).
-            ui.separator();
-            if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked()
-            {
-                let _ = self.load_mask_dialog();
-            }
-            if ui
-                .button("Save...")
-                .on_hover_text("Save mask to file")
-                .clicked()
-            {
-                let _ = self.save_mask_dialog();
             }
         });
 
@@ -2947,6 +2942,32 @@ mod tests {
         assert!(xs.windows(2).all(|p| p[0] < p[1]), "tool order: {xs:?}");
     }
 
+    /// silx `_initMaskGroupBox`: Load, Save, Undo, Redo, Invert, Clear,
+    /// Clear all; Load and Save are icon buttons.
+    #[test]
+    fn mask_actions_follow_the_silx_order() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 200.0))
+            .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+        h.run();
+        assert!(h.query_by_label("Save...").is_none(), "Save is icon-only");
+        let xs: Vec<f32> = [
+            "Load mask from file",
+            "Save mask to file",
+            "Undo",
+            "Redo",
+            "Invert current mask (Ctrl+I)",
+            "Clear current mask level (Del)",
+            "Clear all mask levels",
+        ]
+        .iter()
+        .map(|t| h.get_by_label(t).rect().left())
+        .collect();
+        assert!(xs.windows(2).all(|p| p[0] < p[1]), "action order: {xs:?}");
+    }
+
     #[test]
     fn invert_clear_and_load_are_icon_buttons_with_the_silx_tooltips() {
         // silx `_BaseMaskToolsWidget`: `QToolButton`s whose default action has an
@@ -3051,11 +3072,11 @@ mod tests {
     #[test]
     fn toolbar_tool_buttons_paint_silx_icon_textures() {
         // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
-        // and pencil are icon-only tool buttons, plus load, invert, clear and
-        // clear all; there is no eraser action.
+        // and pencil are icon-only tool buttons, plus load, save, invert, clear
+        // and clear all; there is no eraser action.
         let mut w = MaskToolsWidget::new(4, 4);
         let n = crate::widget::icons::textured_meshes(|ui| w.show_toolbar(ui));
-        assert_eq!(n, 9);
+        assert_eq!(n, 10);
     }
 
     use super::*;
