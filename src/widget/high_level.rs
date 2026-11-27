@@ -4993,12 +4993,12 @@ impl PlotWidget {
         let y_log = self.is_y_logarithmic();
         let x_log = self.is_x_logarithmic();
         for record in &self.item_records {
-            // Invisible bounds items count only while visible (silx: a hidden
-            // item's bounds are ignored by the autoscale).
+            // A hidden item's bounds are ignored (silx `_computeDataRange`).
+            if !self.backend.is_item_visible(record.handle) {
+                continue;
+            }
             if let Some(invisible) = &record.invisible {
-                if self.backend.is_item_visible(record.handle) {
-                    bounds.include_bounds(&invisible.data_bounds(x_log, y_log));
-                }
+                bounds.include_bounds(&invisible.data_bounds(x_log, y_log));
                 continue;
             }
             // silx Histogram._getBounds (items/histogram.py:239-246): a linear
@@ -7065,14 +7065,16 @@ impl PlotWidget {
         if changed && was_visible != visible {
             self.emit_item_changes(handle, [ItemChangedType::Visible]);
         }
-        // Hiding an invisible bounds item changes the autoscale range.
-        if changed
-            && self
+        // Visibility changes the data range (silx `DataItem.setVisible`); only
+        // an invisible bounds item also refits the autoscale at once.
+        if changed {
+            self.recompute_data_bounds();
+            if self
                 .item_record(handle)
                 .is_some_and(|record| record.invisible.is_some())
-        {
-            self.recompute_data_bounds();
-            self.apply_auto_limits();
+            {
+                self.apply_auto_limits();
+            }
         }
         changed
     }
@@ -10600,6 +10602,9 @@ impl PlotWidget {
         let y_log = self.backend.plot().y_scale == Scale::Log10;
         let mut merged: Option<(f64, f64)> = None;
         for record in &self.item_records {
+            if !self.backend.is_item_visible(record.handle) {
+                continue;
+            }
             let range = match &record.invisible {
                 // Invisible bounds items carry their own log-aware bounds and
                 // count only while visible.
@@ -10656,11 +10661,11 @@ impl PlotWidget {
         let logs = (self.is_x_logarithmic(), self.is_y_logarithmic());
         let mut merged = DataBounds::default();
         for record in &self.item_records {
+            if !self.backend.is_item_visible(record.handle) {
+                continue;
+            }
             let item = match (&record.invisible, &record.data, &record.curve_data) {
                 (Some(invisible), _, _) => {
-                    if !self.backend.is_item_visible(record.handle) {
-                        continue;
-                    }
                     clip_bounds_to_fixed(&invisible.data_bounds(logs.0, logs.1), &fixed)
                 }
                 (None, _, Some(c)) if record.kind != PlotItemKind::Histogram => {

@@ -156,3 +156,13 @@ fn fixed_right_axis_does_not_restrict_a_left_axis_curve() {
     assert_eq!(p.y_limits(YAxis::Left).unwrap(), (0.0, 81.0));
     assert_eq!(p.y_limits(YAxis::Right).unwrap(), (10.0, 30.0));
 }
+
+#[test]
+fn hidden_curve_is_left_out_of_the_reset_range() {
+    // silx `_computeDataRange` skips items that are not visible.
+    let mut p = plot_with_curve();
+    let far = p.add_curve(&[100.0, 104.0], &[0.0, 1.0], Color32::BLUE);
+    p.set_item_visible(far, false);
+    p.reset_zoom();
+    assert!(p.x_limits().1 < 20.0, "{:?}", p.x_limits());
+}
