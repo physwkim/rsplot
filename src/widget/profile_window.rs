@@ -475,6 +475,15 @@ pub struct ProfileWindow {
     directed: bool,
 }
 
+/// silx `ProfileWindow.__init__` titles every profile window "Profile window".
+const WINDOW_TITLE: &str = "Profile window";
+
+fn viewport_builder(size: egui::Vec2) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size(size)
+}
+
 impl ProfileWindow {
     /// Create a new ProfileWindow with a backing Plot1D.
     pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
@@ -804,9 +813,7 @@ impl ProfileWindow {
         }
 
         let viewport_id = egui::ViewportId::from_hash_of(self.window_id);
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title("Profile")
-            .with_inner_size(self.size);
+        let mut builder = viewport_builder(self.size);
         if let Some(pos) = self.placement {
             builder = builder.with_position(pos);
         }
@@ -877,6 +884,12 @@ impl ProfileWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_is_titled_like_silx_profile_window() {
+        let builder = viewport_builder(egui::vec2(10.0, 10.0));
+        assert_eq!(builder.title.as_deref(), Some("Profile window"));
+    }
 
     // A 3×3 ramp where value == row*10 + col, so band reductions are easy to
     // verify by hand.
