@@ -13290,12 +13290,10 @@ impl Plot2D {
     /// `PixelIntensitiesHistoAction` / `HistogramWidget`). Returns `true`
     /// while the window is open.
     pub fn show_pixel_histogram_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
+        // silx `PixelIntensitiesHistoAction` is never disabled.
         let inner = &self.inner;
-        let has_image = inner.get_image_pixels_raw().is_some();
         self.pixel_histogram
-            .toolbar_button(ui, has_image, |widget| {
-                widget.set_item(inner, inner.active.image)
-            })
+            .toolbar_button(ui, true, |widget| widget.set_selected_item(inner))
     }
 
     /// silx `PixelIntensitiesHistoAction.getHistogramWidget`.
@@ -13307,12 +13305,11 @@ impl Plot2D {
         &mut self.pixel_histogram.widget
     }
 
-    /// Point the histogram widget at the active image (what the action does on
-    /// a selection change while its window is in use).
+    /// Point the histogram widget at the active image, else the active
+    /// scatter (what the action does on a selection change while its window
+    /// is in use).
     pub fn sync_pixel_histogram(&mut self) {
-        self.pixel_histogram
-            .widget
-            .set_item(&self.inner, self.inner.active.image);
+        self.pixel_histogram.widget.set_selected_item(&self.inner);
     }
 
     /// silx `PixelIntensitiesHistoAction.getHistogram`: the counts displayed
@@ -22650,5 +22647,22 @@ mod tests {
         let mut plot = super::PlotWidget::new(&rs, 0);
         let scatter = plot.add_scatter_values(&[0.0, 1.0], &[2.0, 3.0], &[5.0, 6.0], Color32::RED);
         assert_eq!(plot.item_value_data(scatter), Some(vec![5.0, 6.0]));
+    }
+
+    /// silx `PixelIntensitiesHistoAction._updateSelectedItem` through Plot2D.
+    #[test]
+    fn plot2d_pixel_histogram_follows_an_active_scatter_without_an_image() {
+        let rs = histogram_render_state();
+        let mut plot = super::Plot2D::new(&rs, 0);
+        let scatter = plot.inner.add_scatter_values(
+            &[0.0, 1.0, 2.0],
+            &[0.0, 1.0, 2.0],
+            &[10.0, 20.0, 30.0],
+            Color32::RED,
+        );
+        plot.inner.set_active_scatter(Some(scatter));
+        plot.sync_pixel_histogram();
+        assert_eq!(plot.pixel_histogram_widget().item(), Some(scatter));
+        assert_eq!(plot.pixel_histogram_widget().statistics().max, Some(30.0));
     }
 }
