@@ -5273,6 +5273,9 @@ impl PlotWidget {
             return true;
         }
         *self.active.slot_mut(kind) = item;
+        if kind == ActiveKind::Image {
+            self.backend.set_colorbar_item(item);
+        }
         // Re-apply the highlight through the single owner (silx
         // `_setActiveItem`: setHighlighted(False) on the old curve, True on
         // the new); `sync_curve_highlight` no-ops on non-curve handles.

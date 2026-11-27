@@ -469,6 +469,8 @@ pub struct WgpuBackend {
     next_handle: ItemHandle,
     items: Vec<BackendItem>,
     last_data_area: Option<Rect>,
+    /// The image whose colormap the colorbar shows (silx: the active image).
+    colorbar_item: Option<ItemHandle>,
     /// Visibility state per item. Default `true`. Invisible items are excluded
     /// from every draw pass and from overlay lists, but their handles remain live.
     item_visible: HashMap<ItemHandle, bool>,
@@ -502,6 +504,7 @@ impl WgpuBackend {
             next_handle: 1,
             items: Vec::new(),
             last_data_area: None,
+            colorbar_item: None,
             item_visible: HashMap::new(),
             item_z: HashMap::new(),
             item_seq: HashMap::new(),
@@ -569,6 +572,14 @@ impl WgpuBackend {
     /// Mutable plot model to pass to [`crate::PlotView`].
     pub fn plot_mut(&mut self) -> &mut Plot {
         &mut self.plot
+    }
+
+    /// Choose the image the colorbar follows.
+    pub fn set_colorbar_item(&mut self, item: Option<ItemHandle>) {
+        if self.colorbar_item != item {
+            self.colorbar_item = item;
+            self.sync_plot_items();
+        }
     }
 
     /// Record the data-area rect returned by the widget's transform. This
@@ -739,13 +750,12 @@ impl WgpuBackend {
                 BackendItem::Image { .. } | BackendItem::Curve { .. } => gpu_stack.push(key),
             }
         }
-        for item in visible.iter().rev() {
-            if let BackendItem::Image { data, .. } = item
-                && let Some(cm) = data.source.colormap()
-            {
-                colormap = Some(cm.clone());
-                break;
-            }
+        // silx `ColorBarWidget._activeImageChanged`: the colorbar shows the
+        // active image's colormap (none for an RGBA image), hidden or not.
+        if let Some(handle) = self.colorbar_item
+            && let Some(BackendItem::Image { data, .. }) = self.find_item(handle)
+        {
+            colormap = data.source.colormap().cloned();
         }
 
         self.plot.triangles = triangles;
