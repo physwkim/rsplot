@@ -17,6 +17,19 @@ use crate::core::plot::PlotId;
 use crate::core::transform::YAxis;
 use crate::widget::high_level::{Plot2D, StackProfile};
 
+/// Y axis label of the stacked profile (silx `_setImageProfile`).
+const Y_LABEL: &str = "Frame index (depth)";
+
+/// `(origin, scale)` of the stacked profile image for profile coordinates
+/// `coords` over `columns` columns: silx `origin=(coords[0], 0)`,
+/// `scale=((coords[-1] - coords[0]) / columns, 1)` (`manager.py:_setImageProfile`).
+fn profile_image_extent(coords: &[f64], columns: usize) -> ((f64, f64), (f64, f64)) {
+    match (coords.first(), coords.last()) {
+        (Some(&first), Some(&last)) => ((first, 0.0), ((last - first) / columns as f64, 1.0)),
+        _ => ((0.0, 0.0), (1.0, 1.0)),
+    }
+}
+
 /// A window widget showing the stacked 2D profile of a [`StackView`] as a
 /// colormapped image (silx `Profile3DToolBar` 2D profile window).
 ///
@@ -57,7 +70,7 @@ impl StackProfileWindow {
         plot.set_y_inverted(false);
         plot.set_keep_data_aspect_ratio(false);
         plot.set_graph_x_label("Profile position");
-        plot.set_graph_y_label("Frame", YAxis::Left);
+        plot.set_graph_y_label(Y_LABEL, YAxis::Left);
         Self {
             plot,
             image_handle: None,
@@ -106,18 +119,31 @@ impl StackProfileWindow {
     /// leaving the current image shown (a no-op extraction does not blank the
     /// window). The view is re-fit only when the image dimensions change.
     pub fn set_profile(&mut self, profile: &StackProfile, colormap: Colormap) {
+        self.set_profile_with_coords(profile, colormap, &[]);
+    }
+
+    /// [`set_profile`](Self::set_profile) placing the image on the profile
+    /// coordinates `coords` (silx `origin=(coords[0], 0)`, `scale=((coords[-1]
+    /// - coords[0]) / columns, 1)`); empty `coords` keeps the unit placement.
+    pub fn set_profile_with_coords(
+        &mut self,
+        profile: &StackProfile,
+        colormap: Colormap,
+        coords: &[f64],
+    ) {
         if profile.frame_count == 0 || profile.profile_len == 0 {
             return;
         }
         self.last_profile = Some(profile.clone());
         // The image pipeline takes f32 scalars; the stacked profile is f64.
         let data: Vec<f32> = profile.values.iter().map(|&v| v as f32).collect();
-        let spec = ImageSpec::scalar(
+        let mut spec = ImageSpec::scalar(
             profile.profile_len as u32,
             profile.frame_count as u32,
             &data,
             colormap,
         );
+        (spec.origin, spec.scale) = profile_image_extent(coords, profile.profile_len);
         let dims = (profile.profile_len, profile.frame_count);
         if self.last_dims == Some(dims)
             && let Some(handle) = self.image_handle
@@ -194,5 +220,21 @@ impl StackProfileWindow {
             self.open = false;
             self.placement = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_extent_follows_silx_origin_and_scale() {
+        // coords 10..=40 over 3 columns: origin (10, 0), scale (30 / 3, 1).
+        assert_eq!(
+            profile_image_extent(&[10.0, 20.0, 40.0], 3),
+            ((10.0, 0.0), (10.0, 1.0))
+        );
+        assert_eq!(profile_image_extent(&[], 3), ((0.0, 0.0), (1.0, 1.0)));
+        assert_eq!(Y_LABEL, "Frame index (depth)");
     }
 }

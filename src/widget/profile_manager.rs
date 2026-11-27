@@ -1461,13 +1461,14 @@ impl ProfileWindows {
                     );
                 }
                 (Some(RoiWindow::Image(w)), Some(ProfileData::Image(i))) => {
-                    w.set_profile(
+                    w.set_profile_with_coords(
                         &StackProfile {
                             frame_count: i.shape.0,
                             profile_len: i.shape.1,
                             values: i.profile.clone(),
                         },
                         i.colormap.clone(),
+                        &i.coords,
                     );
                     w.plot_mut().set_graph_title(i.title.clone());
                     w.plot_mut().set_graph_x_label(i.x_label.clone());
