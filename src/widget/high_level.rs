@@ -10417,7 +10417,15 @@ impl PlotWidget {
         }
         // silx emits sigRoiAboutToBeRemoved before the ROI leaves the list.
         self.events.push(PlotEvent::RoiAboutToBeRemoved { index });
+        let previous = self.backend.plot().current_roi();
         self.backend.plot_mut().remove_roi(index);
+        if previous == Some(index) {
+            // silx `removeRoi`: `setCurrentRoi(None)` emits sigCurrentRoiChanged.
+            self.events.push(PlotEvent::CurrentRoiChanged {
+                previous,
+                current: None,
+            });
+        }
         // Keep `ruler_roi` pointing at the same ROI across the removal (clear
         // it when the ruler line itself is removed) — the index-based analog
         // of silx tracking `_lastRoiCreated` by object reference; mirrors the

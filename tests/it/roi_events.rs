@@ -283,3 +283,40 @@ mod drag {
         }
     }
 }
+
+#[test]
+fn removing_the_current_roi_reports_the_selection_change() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.add_roi(rect(0.0));
+    plot.add_roi(rect(2.0));
+    plot.set_current_roi(Some(1));
+    plot.drain_events();
+
+    plot.remove_roi(1);
+    let events = plot.drain_events();
+
+    // silx `removeRoi`: sigRoiAboutToBeRemoved, then setCurrentRoi(None).
+    let kinds: Vec<_> = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                PlotEvent::RoiAboutToBeRemoved { .. } | PlotEvent::CurrentRoiChanged { .. }
+            )
+        })
+        .collect();
+    assert!(
+        matches!(
+            kinds.as_slice(),
+            [
+                PlotEvent::RoiAboutToBeRemoved { index: 1 },
+                PlotEvent::CurrentRoiChanged {
+                    previous: Some(1),
+                    current: None
+                }
+            ]
+        ),
+        "{events:?}"
+    );
+}
