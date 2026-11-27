@@ -682,3 +682,34 @@ fn parameter_names_match_the_estimation_column() {
     fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
     assert_eq!(fit.parameter_names(), ["Height", "Position", "FWHM"]);
 }
+
+/// silx `FitManager.get_fitted_parameters`: the Fit Value column, one value
+/// per table row (not the background's), after a fit and nothing before.
+#[test]
+fn fitted_parameters_are_the_fit_value_column() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    for background in [rsplot::Background::None, rsplot::Background::Constant] {
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+        fit.set_fit_background(background);
+        assert!(fit.fitted_parameters().is_none());
+        fit.estimate();
+        assert!(fit.fitted_parameters().is_none());
+        fit.start_fit();
+        let all = fitted_all(&fit);
+        let values = fit.fitted_parameters().expect("fitted");
+        assert_eq!(values.len(), fit.parameter_names().len());
+        assert_eq!(values.as_slice(), &all[all.len() - values.len()..]);
+    }
+}
+
+fn fitted_all(fit: &FitWidget) -> Vec<f64> {
+    fit.iterative_result()
+        .expect("fitted")
+        .fit
+        .parameters
+        .clone()
+}

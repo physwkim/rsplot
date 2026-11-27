@@ -1322,6 +1322,19 @@ impl FitWidget {
         }
     }
 
+    /// The Fit Value column (silx `FitManager.get_fitted_parameters`): the
+    /// fitted value of each table row, `None` before a fit. With a background
+    /// theory the solver's vector starts with the background's parameters;
+    /// those are not rows, so they are left out.
+    pub fn fitted_parameters(&self) -> Option<Vec<f64>> {
+        let n = self.parameter_names().len();
+        let r = self
+            .fit_result
+            .as_ref()
+            .filter(|r| r.parameters.len() >= n)?;
+        Some(r.parameters[r.parameters.len() - n..].to_vec())
+    }
+
     /// Keep the table's per-parameter state sized for `model` without
     /// re-estimating (silx refills it only on Estimate).
     fn sync_table_len(&mut self, model: PeakModel) {
@@ -1815,11 +1828,7 @@ impl FitWidget {
                     // the background's parameters first; the table lists the
                     // function's, which are the tail.
                     let n = names.len();
-                    let fitted = self
-                        .fit_result
-                        .as_ref()
-                        .filter(|r| r.parameters.len() >= n)
-                        .map(|r| &r.parameters[r.parameters.len() - n..]);
+                    let fitted = self.fitted_parameters();
                     let errors: Option<&[f64]> = self.iterative_result.as_ref().and_then(|ir| {
                         let u = ir.uncertainties();
                         (u.len() >= n).then(|| &u[u.len() - n..])
@@ -1838,7 +1847,7 @@ impl FitWidget {
                                         ui.label("—");
                                     }
                                 }
-                                match fitted {
+                                match &fitted {
                                     Some(values) => {
                                         ui.label(format!("{:.6}", values[i]));
                                         match errors.and_then(|e| e.get(i)) {
