@@ -607,28 +607,36 @@ pub enum PlotEvent {
     MarkerDragFinished { handle: ItemHandle },
     /// A curve was clicked (silx `curveClicked`). `handle` identifies the
     /// curve; `index`/`x`/`y` locate the nearest picked vertex; `button` is the
-    /// mouse button used.
+    /// mouse button used. `cursor` / `pixel` are the click position in data and
+    /// pixel space (silx `x`, `y`, `xpixel`, `ypixel`).
     CurveClicked {
         handle: ItemHandle,
         index: usize,
         x: f64,
         y: f64,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     },
     /// An image was clicked (silx `imageClicked`). `col`/`row` are the picked
-    /// pixel column and row.
+    /// pixel column and row; `cursor` / `pixel` as for [`Self::CurveClicked`].
     ImageClicked {
         handle: ItemHandle,
         col: u32,
         row: u32,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     },
     /// A non-indexed overlay item (marker, scatter, or shape) was clicked (silx
     /// `markerClicked` and the generic item-pick path). Identify its kind with
-    /// [`PlotWidget::item_kind`].
+    /// [`PlotWidget::item_kind`]. `cursor` / `pixel` as for
+    /// [`Self::CurveClicked`].
     ItemClicked {
         handle: ItemHandle,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     },
     /// The cursor hovered over a marker with no button held (silx `hover` signal,
     /// `prepareHoverSignal`). Mirrors silx's payload: `kind` is the item type,
@@ -5019,6 +5027,8 @@ impl PlotWidget {
         handle: ItemHandle,
         pick: &PickResult,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     ) -> PlotEvent {
         match *pick {
             PickResult::CurvePoint { index, x, y, .. } => PlotEvent::CurveClicked {
@@ -5027,16 +5037,23 @@ impl PlotWidget {
                 x,
                 y,
                 button,
+                cursor,
+                pixel,
             },
             PickResult::ImagePixel { col, row } => PlotEvent::ImageClicked {
                 handle,
                 col,
                 row,
                 button,
+                cursor,
+                pixel,
             },
-            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => {
-                PlotEvent::ItemClicked { handle, button }
-            }
+            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => PlotEvent::ItemClicked {
+                handle,
+                button,
+                cursor,
+                pixel,
+            },
         }
     }
 
@@ -5053,9 +5070,11 @@ impl PlotWidget {
         };
         match *event {
             // silx `ItemsInteraction._handleClick` runs for `LEFT_BTN` only.
-            PlotPointerEvent::Clicked { button, pixel, .. }
-                if button == crate::widget::interaction::MouseButton::Left =>
-            {
+            PlotPointerEvent::Clicked {
+                button,
+                pixel,
+                data,
+            } if button == crate::widget::interaction::MouseButton::Left => {
                 let pos = egui::pos2(pixel.0, pixel.1);
                 // silx `_pickTopMost(x, y, lambda i: i.isSelectable())`.
                 if let Some((handle, pick)) = self
@@ -5063,8 +5082,9 @@ impl PlotWidget {
                     .into_iter()
                     .next()
                 {
-                    self.events
-                        .push(Self::click_event_for_pick(handle, &pick, button));
+                    self.events.push(Self::click_event_for_pick(
+                        handle, &pick, button, data, pixel,
+                    ));
                 }
             }
             PlotPointerEvent::Moved {
@@ -21418,6 +21438,8 @@ mod tests {
                     distance_px: 3.0,
                 },
                 MouseButton::Left,
+                (1.6, -2.1),
+                (40.0, 50.0),
             ),
             PlotEvent::CurveClicked {
                 handle,
@@ -21425,6 +21447,8 @@ mod tests {
                 x: 1.5,
                 y: -2.0,
                 button: MouseButton::Left,
+                cursor: (1.6, -2.1),
+                pixel: (40.0, 50.0),
             }
         );
 
@@ -21434,12 +21458,16 @@ mod tests {
                 handle,
                 &PickResult::ImagePixel { col: 12, row: 9 },
                 MouseButton::Middle,
+                (12.5, 9.5),
+                (7.0, 8.0),
             ),
             PlotEvent::ImageClicked {
                 handle,
                 col: 12,
                 row: 9,
                 button: MouseButton::Middle,
+                cursor: (12.5, 9.5),
+                pixel: (7.0, 8.0),
             }
         );
 
@@ -21449,10 +21477,14 @@ mod tests {
                 handle,
                 &PickResult::Item { handle: 99 },
                 MouseButton::Right,
+                (0.0, 1.0),
+                (2.0, 3.0),
             ),
             PlotEvent::ItemClicked {
                 handle,
                 button: MouseButton::Right,
+                cursor: (0.0, 1.0),
+                pixel: (2.0, 3.0),
             }
         );
     }
