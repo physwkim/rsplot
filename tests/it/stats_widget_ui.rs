@@ -5,6 +5,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use rsplot::egui::accesskit::Role;
 use rsplot::{StatsInput, StatsWidget, UpdateMode};
 
 fn harness(widget: std::rc::Rc<std::cell::RefCell<StatsWidget>>) -> Harness<'static> {
@@ -55,4 +56,75 @@ fn update_button_shows_only_in_manual_mode() {
     w.borrow_mut().set_update_mode(UpdateMode::Manual);
     h.run();
     assert!(h.query_by_label("update statistics").is_some());
+}
+
+use rsplot::widget::stats_widget::{BasicGridStatsWidget, BasicLineStatsWidget};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const XS: [f64; 3] = [0.0, 1.0, 2.0];
+const YS: [f64; 3] = [1.0, 2.0, 3.0];
+
+fn grid_harness(w: Rc<RefCell<BasicGridStatsWidget>>) -> Harness<'static> {
+    Harness::new_ui(move |ui| {
+        let inputs = [("c", StatsInput::Curve { xs: &XS, ys: &YS })];
+        w.borrow_mut().ui(ui, &inputs, &["c"], None);
+    })
+}
+
+fn line_harness(w: Rc<RefCell<BasicLineStatsWidget>>) -> Harness<'static> {
+    // the whole line, control included, must fit so the nodes are clickable
+    Harness::builder()
+        .with_size(rsplot::egui::vec2(1600.0, 100.0))
+        .build_ui(move |ui| {
+            let inputs = [("c", StatsInput::Curve { xs: &XS, ys: &YS })];
+            w.borrow_mut().ui(ui, &inputs, &["c"], None);
+        })
+}
+
+#[test]
+fn grid_refresh_button_updates_a_manual_widget() {
+    let w = Rc::new(RefCell::new(BasicGridStatsWidget::new("curve")));
+    w.borrow_mut().set_update_mode(UpdateMode::Manual);
+    let mut h = grid_harness(w.clone());
+    h.run();
+    assert!(w.borrow().values().iter().all(|v| v.is_empty()));
+    h.get_by_label("↻").click();
+    h.run();
+    assert_eq!(w.borrow().values()[0], "1.000");
+}
+
+#[test]
+fn grid_follows_the_active_item_in_auto_mode() {
+    let w = Rc::new(RefCell::new(BasicGridStatsWidget::new("curve")));
+    let mut h = grid_harness(w.clone());
+    h.run();
+    assert_eq!(w.borrow().values()[0], "1.000");
+}
+
+#[test]
+fn line_control_can_be_hidden() {
+    let w = Rc::new(RefCell::new(BasicLineStatsWidget::new("curve")));
+    let mut h = line_harness(w.clone());
+    h.run();
+    assert!(h.query_by_label("↻").is_some());
+    w.borrow_mut().show_control(false);
+    h.run();
+    assert!(h.query_by_label("↻").is_none());
+}
+
+#[test]
+fn line_radio_buttons_are_hidden_until_requested() {
+    let w = Rc::new(RefCell::new(BasicLineStatsWidget::new("curve")));
+    let mut h = line_harness(w.clone());
+    h.run();
+    assert!(h.query_by_label("manual").is_none());
+    w.borrow_mut().show_radio_buttons(true);
+    h.run();
+    h.get_by_role_and_label(Role::RadioButton, "manual").click();
+    h.run();
+    assert_eq!(w.borrow().update_mode(), UpdateMode::Manual);
+    h.get_by_role_and_label(Role::RadioButton, "auto").click();
+    h.run();
+    assert_eq!(w.borrow().update_mode(), UpdateMode::Auto);
 }

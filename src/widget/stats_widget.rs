@@ -668,6 +668,10 @@ struct LineStats {
     table: StatsWidget,
     /// One text per default stat; empty while no item is shown.
     values: Vec<String>,
+    /// silx `showControl`: the update-mode control is shown.
+    control_visible: bool,
+    /// silx `showRadioButtons`: the auto / manual radio buttons are shown.
+    radio_visible: bool,
 }
 
 impl LineStats {
@@ -678,7 +682,39 @@ impl LineStats {
             kind,
             table,
             values: vec![String::new(); STAT_COLUMNS.len()],
+            control_visible: true,
+            radio_visible: false,
         }
+    }
+
+    /// silx `UpdateModeWidget`: optional auto / manual radio buttons and the
+    /// refresh button, which acts only in manual mode.
+    fn control_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        vp: Viewport,
+    ) {
+        if !self.control_visible {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if self.radio_visible {
+                let mode = self.table.update_mode();
+                if ui.radio(mode == UpdateMode::Auto, "auto").clicked() {
+                    self.table.set_update_mode(UpdateMode::Auto);
+                }
+                if ui.radio(mode == UpdateMode::Manual, "manual").clicked() {
+                    self.table.set_update_mode(UpdateMode::Manual);
+                }
+            }
+            if ui.button("↻").on_hover_text("update statistics").clicked()
+                && self.table.update_mode() == UpdateMode::Manual
+            {
+                self.update_all(inputs, active, vp);
+            }
+        });
     }
 
     /// `_updateAllStats`: fills the values from the single active item of the
@@ -808,8 +844,28 @@ impl BasicGridStatsWidget {
         self.core.update_all(inputs, active, viewport);
     }
 
-    /// Draw the label / value grid.
-    pub fn ui(&self, ui: &mut egui::Ui) {
+    /// silx `showControl`.
+    pub fn show_control(&mut self, visible: bool) {
+        self.core.control_visible = visible;
+    }
+
+    /// silx `showRadioButtons` (hidden by default).
+    pub fn show_radio_buttons(&mut self, show: bool) {
+        self.core.radio_visible = show;
+    }
+
+    /// Draw the update control above the label / value grid (silx
+    /// `BasicGridStatsWidget` layout), refreshing from the items first
+    /// ([`Self::update`]).
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        self.core.observe(inputs, active, viewport);
+        self.core.control_ui(ui, inputs, active, viewport);
         egui::Grid::new("basic_grid_stats").show(ui, |ui| {
             for (i, label) in self.labels().iter().enumerate() {
                 ui.label(label);
@@ -892,13 +948,33 @@ impl BasicLineStatsWidget {
         self.core.update_all(inputs, active, viewport);
     }
 
-    /// Draw the wrapping label / value line.
-    pub fn ui(&self, ui: &mut egui::Ui) {
+    /// silx `showControl`.
+    pub fn show_control(&mut self, visible: bool) {
+        self.core.control_visible = visible;
+    }
+
+    /// silx `showRadioButtons` (hidden by default).
+    pub fn show_radio_buttons(&mut self, show: bool) {
+        self.core.radio_visible = show;
+    }
+
+    /// Draw the wrapping label / value line with the update control after it
+    /// (silx `BasicLineStatsWidget` layout), refreshing from the items first
+    /// ([`Self::update`]).
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        self.core.observe(inputs, active, viewport);
         ui.horizontal_wrapped(|ui| {
             for (label, value) in self.labels().iter().zip(&self.core.values) {
                 ui.label(label);
                 ui.label(value);
             }
+            self.core.control_ui(ui, inputs, active, viewport);
         });
     }
 }
