@@ -25,3 +25,12 @@ fn clear_curves_keeps_histograms_and_scatters() {
     assert!(p.get_all_scatters().contains(&s));
     assert!(!p.get_all_curves().contains(&c));
 }
+
+#[test]
+fn get_all_curves_skips_hidden_curves() {
+    let mut p = plot();
+    let a = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
+    let b = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::BLUE);
+    p.set_item_visible(b, false);
+    assert_eq!(p.get_all_curves(), vec![a]);
+}

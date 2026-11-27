@@ -6428,9 +6428,12 @@ impl PlotWidget {
         self.backend.items_back_to_front()
     }
 
-    /// Return curve-like handles in draw order.
+    /// Return the visible `Curve` handles in draw order (silx `getAllCurves`).
     pub fn get_all_curves(&self) -> Vec<ItemHandle> {
-        self.handles_by_predicate(PlotItemKind::is_curve_like)
+        self.handles_by_kind(PlotItemKind::Curve)
+            .into_iter()
+            .filter(|&handle| self.backend.is_item_visible(handle))
+            .collect()
     }
 
     /// Return image-like handles in draw order.
