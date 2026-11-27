@@ -21,6 +21,7 @@ use crate::core::plot::{Plot, PlotId};
 use crate::core::shape::{DrawSeq, Shape, ShapeKind};
 use crate::core::transform::{KeepDim, Margins, OrthoMatrix, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
+use crate::image_index;
 use crate::render::gpu_curve::{CurveData, CurvePipeline, GpuCurve, gpu_color};
 use crate::render::gpu_image::{
     AggregationMode, GpuImage, ImageData, ImagePipeline, ImagePixels, aggregate_blocks,
@@ -1376,7 +1377,8 @@ fn segment_crosses_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
 }
 
 fn pick_image_pixel(data: &ImageData, transform: &Transform, cursor: Pos2) -> Option<(u32, u32)> {
-    let (col, row) = image_index(data, transform, cursor)?;
+    let dims = (data.width, data.height);
+    let (col, row) = image_index(transform, data.origin, data.scale, dims, cursor)?;
     image_pixel_pickable(data, col, row).then_some((col, row))
 }
 
@@ -1509,23 +1511,6 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ap = p - a;
     let t = (ap.dot(ab) / ab_len_sq).clamp(0.0, 1.0);
     p.distance(a + t * ab)
-}
-
-fn image_index(data: &ImageData, transform: &Transform, cursor: Pos2) -> Option<(u32, u32)> {
-    if data.scale.0 <= 0.0 || data.scale.1 <= 0.0 {
-        return None;
-    }
-    let (x, y) = transform.pixel_to_data(cursor);
-    if !x.is_finite() || !y.is_finite() {
-        return None;
-    }
-    let col = ((x - data.origin.0) / data.scale.0).floor();
-    let row = ((y - data.origin.1) / data.scale.1).floor();
-    if col < 0.0 || row < 0.0 {
-        return None;
-    }
-    let (col, row) = (col as u32, row as u32);
-    (col < data.width && row < data.height).then_some((col, row))
 }
 
 /// Install [`WgpuResources`] into eframe's `RenderState`. A no-op if already
@@ -2072,10 +2057,9 @@ mod tests {
         );
 
         assert_eq!(
-            image_index(&image, &transform, pos2(150.0, 150.0)),
-            Some((1, 1))
+            pick_image_pixel(&image, &transform, pos2(450.0, 150.0)),
+            None
         );
-        assert_eq!(image_index(&image, &transform, pos2(450.0, 150.0)), None);
         assert_eq!(
             pick_image_pixel(&image, &transform, pos2(150.0, 150.0)),
             Some((1, 1))
