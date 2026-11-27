@@ -49,11 +49,18 @@ fn scalar_mode_colormap(base: &Colormap, scalar: &[f32]) -> Colormap {
     base.resolve(&data)
 }
 
-/// One colormap per [`ComplexMode`] (silx `ImageComplexData._colormaps`,
-/// items/complex.py:135-143): the phase modes default to the fixed hsv phase
-/// map, the scalar modes to gray autoscale; each can be replaced on its own.
+/// The colormap of each [`ComplexMode`] (silx `ImageComplexData._colormaps`,
+/// items/complex.py:135-143): the scalar modes default to one shared gray
+/// autoscale object, the three phase modes to one shared hsv phase map. Editing
+/// a colormap in place ([`Self::get_mut`]) reaches every mode still sharing it;
+/// [`Self::set`] swaps one mode's entry and detaches it, as `setColormap(cm,
+/// mode)` does.
 #[derive(Clone, Debug)]
-pub(crate) struct ModeColormaps([Colormap; 8]);
+pub(crate) struct ModeColormaps {
+    cells: Vec<Colormap>,
+    /// Index into `cells` of each mode, in [`ComplexMode::ALL`] order.
+    slot: [usize; 8],
+}
 
 impl ModeColormaps {
     pub(crate) fn index(mode: ComplexMode) -> usize {
@@ -64,22 +71,44 @@ impl ModeColormaps {
     }
 
     pub(crate) fn get(&self, mode: ComplexMode) -> &Colormap {
-        &self.0[Self::index(mode)]
+        &self.cells[self.slot[Self::index(mode)]]
+    }
+
+    /// The mode's colormap for in-place edits, shared with every mode that
+    /// still uses the same object.
+    pub(crate) fn get_mut(&mut self, mode: ComplexMode) -> &mut Colormap {
+        let cell = self.slot[Self::index(mode)];
+        &mut self.cells[cell]
     }
 
     pub(crate) fn set(&mut self, mode: ComplexMode, colormap: Colormap) {
-        self.0[Self::index(mode)] = colormap;
+        let i = Self::index(mode);
+        let cell = self.slot[i];
+        let shared = self
+            .slot
+            .iter()
+            .enumerate()
+            .any(|(j, &c)| j != i && c == cell);
+        if shared {
+            self.cells.push(colormap);
+            self.slot[i] = self.cells.len() - 1;
+        } else {
+            self.cells[cell] = colormap;
+        }
     }
 }
 
 impl Default for ModeColormaps {
     fn default() -> Self {
-        Self(ComplexMode::ALL.map(|m| match m {
-            ComplexMode::Phase | ComplexMode::AmplitudePhase | ComplexMode::Log10AmplitudePhase => {
-                phase_colormap()
-            }
-            _ => Colormap::autoscale(ColormapName::Gray),
-        }))
+        Self {
+            cells: vec![Colormap::autoscale(ColormapName::Gray), phase_colormap()],
+            slot: ComplexMode::ALL.map(|m| match m {
+                ComplexMode::Phase
+                | ComplexMode::AmplitudePhase
+                | ComplexMode::Log10AmplitudePhase => 1,
+                _ => 0,
+            }),
+        }
     }
 }
 
@@ -892,8 +921,16 @@ impl ComplexImageView {
         self.state.colormaps.get(mode)
     }
 
-    /// Set the colormap of the current mode (silx `setColormap`); each mode
-    /// keeps its own. Name / normalization / gamma / NaN color are honored;
+    /// The current mode's colormap for in-place edits (silx
+    /// `getColormap().setVRange(..)`): the scalar modes share one object, so
+    /// the edit reaches all of them.
+    pub fn colormap_mut(&mut self) -> &mut Colormap {
+        self.dirty = true;
+        self.state.colormaps.get_mut(self.state.mode)
+    }
+
+    /// Set the colormap of the current mode (silx `setColormap`), replacing
+    /// that mode's entry only. Name / normalization / gamma / NaN color are honored;
     /// each *auto* bound re-derives from each scalar image, a pinned one is
     /// kept (silx `getColormapRange`). Unused by the RGBA composite modes.
     pub fn set_colormap(&mut self, colormap: Colormap) {
@@ -1127,7 +1164,7 @@ mod tests {
     }
 
     #[test]
-    fn each_mode_keeps_its_own_colormap() {
+    fn scalar_modes_share_one_colormap_until_one_is_replaced() {
         let mut cms = ModeColormaps::default();
         // Phase defaults to the fixed hsv map over [-pi, pi]; the rest to gray.
         let phase = cms.get(ComplexMode::Phase);
@@ -1136,15 +1173,30 @@ mod tests {
             (-std::f64::consts::PI, std::f64::consts::PI)
         );
         assert_eq!(phase.lut, phase_colormap().lut);
-        assert!(cms.get(ComplexMode::Real).is_autoscale());
-        // Setting Real leaves Absolute and Phase alone.
+        // silx `_colormaps`: Absolute, Real, Imaginary and SquareAmplitude are
+        // one object, so editing it in place reaches all four ...
+        cms.get_mut(ComplexMode::Absolute).set_vrange(1.0, 9.0);
+        for mode in [
+            ComplexMode::Real,
+            ComplexMode::Imaginary,
+            ComplexMode::SquareAmplitude,
+        ] {
+            assert_eq!((cms.get(mode).vmin, cms.get(mode).vmax), (1.0, 9.0));
+        }
+        // ... and not the phase modes, which share their own.
+        assert_eq!(cms.get(ComplexMode::Phase).lut, phase_colormap().lut);
+        assert_eq!(
+            cms.get(ComplexMode::AmplitudePhase).vmax,
+            std::f64::consts::PI
+        );
+        // `setColormap(cm, REAL)` swaps that mode's entry only: Real is detached.
         cms.set(
             ComplexMode::Real,
-            Colormap::new(ColormapName::Viridis, 0.0, 9.0),
+            Colormap::new(ColormapName::Viridis, 0.0, 5.0),
         );
-        assert_eq!(cms.get(ComplexMode::Real).vmax, 9.0);
-        assert!(cms.get(ComplexMode::Absolute).is_autoscale());
-        assert_eq!(cms.get(ComplexMode::Phase).lut, phase_colormap().lut);
+        cms.get_mut(ComplexMode::Absolute).set_vrange(2.0, 3.0);
+        assert_eq!(cms.get(ComplexMode::Real).vmax, 5.0);
+        assert_eq!(cms.get(ComplexMode::Imaginary).vmax, 3.0);
         // A colormap set for Phase is the one scalar_mode_colormap resolves.
         cms.set(
             ComplexMode::Phase,
@@ -1152,6 +1204,10 @@ mod tests {
         );
         let cm = scalar_mode_colormap(cms.get(ComplexMode::Phase), &[1.0, 5.0]);
         assert_eq!((cm.vmin, cm.vmax), (1.0, 5.0));
+        assert_eq!(
+            cms.get(ComplexMode::AmplitudePhase).vmax,
+            std::f64::consts::PI
+        );
     }
 
     #[test]
