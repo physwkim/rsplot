@@ -935,9 +935,19 @@ enum ToolbarIcon {
 impl ToolbarIcon {
     /// Whether the silx action is checkable, so `selected` draws the
     /// checked background. The scale buttons swap their icon instead
-    /// (`XAxisScaleToolButton`).
+    /// (`XAxisScaleToolButton`); Reset Zoom, Zoom In/Out/Back and Curve style
+    /// are `checkable=False` in `actions/control.py`.
     fn is_checkable(self) -> bool {
-        !matches!(self, Self::ScaleX | Self::ScaleY)
+        !matches!(
+            self,
+            Self::ScaleX
+                | Self::ScaleY
+                | Self::Home
+                | Self::ZoomIn
+                | Self::ZoomOut
+                | Self::ZoomBack
+                | Self::CurveStyle
+        )
     }
 
     /// The icon of an X/Y scale button for the axis scale (silx
@@ -19348,6 +19358,17 @@ mod tests {
         }
         assert_eq!(ToolbarIcon::Grid.scale_icon(Scale::Asinh), None);
         assert!(!ToolbarIcon::ScaleX.is_checkable());
+        // silx control.py: these actions are `checkable=False`.
+        for icon in [
+            ToolbarIcon::Home,
+            ToolbarIcon::ZoomIn,
+            ToolbarIcon::ZoomOut,
+            ToolbarIcon::ZoomBack,
+            ToolbarIcon::CurveStyle,
+        ] {
+            assert!(!icon.is_checkable(), "{icon:?}");
+        }
+        assert!(ToolbarIcon::Grid.is_checkable());
         for kind in [ToolbarKind::Curves, ToolbarKind::Image] {
             assert_eq!(kind.log_icons(), (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY));
         }
