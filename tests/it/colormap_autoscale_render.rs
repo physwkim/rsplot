@@ -145,12 +145,9 @@ fn autoscale_scatter_points_span_their_value_range() {
         )
         .expect("scatter data");
     scatter.set_visualization(ScatterVisualization::Points);
-    let bar = scatter.colorbar().expect("colorbar after set_data");
+    let bar = scatter.colorbar_colormap().expect("plot colorbar colormap");
     assert_eq!(
-        (
-            bar.colormap.as_ref().unwrap().vmin,
-            bar.colormap.as_ref().unwrap().vmax
-        ),
+        (bar.vmin, bar.vmax),
         (10.0, 20.0),
         "the colorbar shows the autoscaled range"
     );
@@ -194,37 +191,6 @@ fn image_view_colorbar_tracks_a_colormap_change() {
     view.set_colormap(Colormap::new(ColormapName::Gray, 12.0, 18.0));
     let cm = view.colorbar().colormap.expect("colormap");
     assert_eq!((cm.vmin, cm.vmax), (12.0, 18.0));
-}
-
-/// silx `ScatterView` fills the colorbar with a white background.
-#[test]
-fn scatter_view_colorbar_has_a_white_background() {
-    let rs = new_render_state();
-    let mut scatter = ScatterView::new(&rs, 0);
-    scatter
-        .set_data(
-            &[0.5, 1.5],
-            &[0.5, 0.5],
-            &[10.0, 20.0],
-            Colormap::autoscale(ColormapName::Gray),
-        )
-        .expect("scatter data");
-    let app = Rc::new(RefCell::new(scatter));
-    let app_ui = app.clone();
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(W as f32, H as f32))
-        .with_pixels_per_point(1.0)
-        .renderer(WgpuTestRenderer::from_render_state(rs))
-        .build_ui(move |ui| {
-            app_ui.borrow_mut().show(ui);
-        });
-    harness.step();
-    harness.step();
-    let image = harness.render().expect("headless wgpu render");
-    let raw = image.as_raw();
-    // Right of the gradient, clear of the tick labels.
-    let at = (8 * W + 370) * 4;
-    assert_eq!(&raw[at..at + 3], &[255, 255, 255]);
 }
 
 #[test]
@@ -435,4 +401,26 @@ fn image_view_side_histograms_cover_the_visible_range() {
     assert_eq!(rows.extent, (0.0, 2.0));
     // columns 1-2: (1 + 2, 5 + 6)
     assert_eq!(rows.data, vec![3.0, 11.0]);
+}
+
+/// silx `ScatterView` keeps one `Scatter` item and a plain `ColorBarWidget`
+/// following the plot: the plot-level bar shows the scatter's colormap, and the
+/// plot default before data.
+#[test]
+fn scatter_view_plot_colorbar_follows_its_scatter() {
+    let rs = new_render_state();
+    let mut scatter = ScatterView::new(&rs, 0);
+    let before = scatter.colorbar_colormap().expect("bar before data");
+    assert_eq!(before.name(), Some("gray".to_owned()));
+    scatter
+        .set_data(
+            &[0.5, 1.5],
+            &[0.5, 0.5],
+            &[10.0, 20.0],
+            Colormap::autoscale(ColormapName::Viridis),
+        )
+        .expect("scatter data");
+    let bar = scatter.colorbar_colormap().expect("bar after data");
+    assert_eq!(bar.name(), Some("viridis".to_owned()));
+    assert_eq!((bar.vmin, bar.vmax), (10.0, 20.0));
 }

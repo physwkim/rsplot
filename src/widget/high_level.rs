@@ -5854,6 +5854,15 @@ impl PlotWidget {
         handle
     }
 
+    /// Replace the colormap the scatter `handle` shows on the colorbar (silx
+    /// `Scatter.setColormap`); the bar follows it while the scatter is active.
+    fn set_scatter_colormap(&mut self, handle: ItemHandle, colormap: Colormap) {
+        if let Some(record) = self.item_record_mut(handle) {
+            record.scatter_colormap = Some(colormap);
+        }
+        self.sync_colorbar_source();
+    }
+
     /// Point the side colorbar at what silx `ColorBarWidget` follows: the
     /// active image; with none, the active scatter's colormap; with neither,
     /// no colormap (`_activeImageChanged` / `_activeScatterChanged`).
@@ -13528,6 +13537,13 @@ impl Plot2D {
 
     /// Apply the toolbar's tool-button clicks and draw the open tool windows.
     fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
+        self.finish_toolbar_tools(ui, out);
+        let mut dialog = std::mem::take(&mut self.colormap_dialog);
+        dialog.show(ui.ctx(), self);
+        self.colormap_dialog = dialog;
+    }
+
+    fn finish_toolbar_tools(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
         if out.colormap_clicked {
             self.colormap_dialog.open = !self.colormap_dialog.open;
         }
@@ -13572,9 +13588,18 @@ impl Plot2D {
                 self.mask_open = false;
             }
         }
-        let mut dialog = std::mem::take(&mut self.colormap_dialog);
-        dialog.show(ui.ctx(), self);
-        self.colormap_dialog = dialog;
+    }
+
+    /// The toolbar and its tool windows except the colormap dialog, which a
+    /// host that owns the displayed colormap (`ComplexImageView`) draws itself.
+    pub(crate) fn show_toolbar_without_colormap_dialog(
+        &mut self,
+        ui: &mut egui::Ui,
+    ) -> ToolbarResponse {
+        self.inner.tool_checked = self.tool_checks();
+        let out = self.inner.show_toolbar(ui);
+        self.finish_toolbar_tools(ui, &out);
+        out
     }
 
     /// Add a scalar image using this plot's default colormap.
@@ -13963,7 +13988,8 @@ pub enum CompareMode {
     /// rows shows A, the rest shows B (silx
     /// `VisualizationMode.HORIZONTAL_LINE`, CompareImages.py:434-445).
     SplitHorizontal,
-    /// Pixel-wise A − B, normalised to `[-1, 1]` for display.
+    /// Pixel-wise A − B through the colormap, autoscaled over the difference
+    /// (silx `VisualizationMode.COMPOSITE_A_MINUS_B`).
     Subtract,
     /// RGB composite: A's normalised intensity in the red channel, B's in blue,
     /// their half-sum in green (silx `VisualizationMode.COMPOSITE_RED_BLUE_GRAY`,
@@ -14096,6 +14122,10 @@ impl CompareImages {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_keep_data_aspect_ratio(true);
+        // silx `CompareImages.__init__`.
+        inner.set_axes_displayed(false);
+        inner.set_graph_x_label("Columns");
+        inner.set_graph_y_label("Rows", YAxis::Left);
         Self {
             inner,
             width_a: 0,
@@ -14291,9 +14321,8 @@ impl CompareImages {
     }
 
     /// Show or hide the matched SIFT keypoints overlay — silx
-    /// `setKeypointsVisible`. The overlay only ever has points to draw in
-    /// [`CompareAlignment::Auto`] (it is fed by the registration's matched
-    /// keypoints); in the other modes this flag has no visible effect.
+    /// `setKeypointsVisible`; see [`Self::displayed_keypoints`] for the points
+    /// each alignment mode shows.
     pub fn set_keypoints_visible(&mut self, visible: bool) {
         if visible != self.keypoints_visible {
             self.keypoints_visible = visible;
@@ -14473,11 +14502,10 @@ impl CompareImages {
                 }
             }
 
-            // Keypoint-overlay toggle (silx `setKeypointsVisible`); only has
-            // matched keypoints to show in the AUTO alignment.
+            // Keypoint-overlay toggle (silx `setKeypointsVisible`).
             ui.add_space(8.0);
             ui.checkbox(&mut keypoints, "kp")
-                .on_hover_text("Show the matched SIFT keypoints (AUTO alignment)");
+                .on_hover_text("Show the alignment keypoints");
         });
         self.set_mode(mode);
         self.set_alignment(alignment);
@@ -14681,8 +14709,7 @@ impl CompareImages {
         )
     }
 
-    /// Show a status bar with the cursor's data coordinate and the raw A / B
-    /// pixel values under it (silx `CompareImagesStatusBar`, the `ImageA:`/
+    /// Show a status bar with the raw A / B pixel values under the cursor (silx `CompareImagesStatusBar`, the `ImageA:`/
     /// `ImageB:` labels), plus an `Align:` label summarising the SIFT affine when
     /// one is in effect. silx populates that transform only from its `AUTO`/SIFT
     /// alignment ([`Self::transformation`] is `None` for ORIGIN/CENTER/STRETCH),
@@ -14693,24 +14720,35 @@ impl CompareImages {
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            let (a_text, b_text) = match self.cursor {
-                Some([x, y]) => {
-                    ui.label(format!("X: {x:.1}  Y: {y:.1}"));
-                    let (a, b) = self.raw_pixel_data(x, y);
-                    (
-                        format_compare_value(self.data_a.is_empty(), a),
-                        format_compare_value(self.data_b.is_empty(), b),
-                    )
-                }
-                None => ("NA".to_string(), "NA".to_string()),
-            };
-            ui.label(format!("ImageA: {a_text}"));
-            ui.label(format!("ImageB: {b_text}"));
+            let (a_text, b_text) = self.status_bar_texts(self.cursor);
+            ui.label(a_text);
+            ui.label(b_text);
             if let Some(t) = self.transformation() {
                 ui.label(format!("Align: {}", align_summary(&t)))
                     .on_hover_text(align_tooltip(&t));
             }
         });
+    }
+
+    /// The `ImageA:` / `ImageB:` labels of silx `CompareImagesStatusBar` at
+    /// `cursor` (`None` before the pointer has moved over the plot): `NA` for a
+    /// missing image or a position outside image A, `No data` for a position
+    /// outside image B, the value as `%f` otherwise.
+    pub fn status_bar_texts(&self, cursor: Option<[f64; 2]>) -> (String, String) {
+        let Some([x, y]) = cursor else {
+            return ("ImageA: NA".to_owned(), "ImageB: NA".to_owned());
+        };
+        let (a, b) = self.raw_pixel_data(x, y);
+        let a_text = match a {
+            Some(v) if !self.data_a.is_empty() => format!("{v:.6}"),
+            _ => "NA".to_owned(),
+        };
+        let b_text = if self.data_b.is_empty() {
+            "NA".to_owned()
+        } else {
+            b.map_or_else(|| "No data".to_owned(), |v| format!("{v:.6}"))
+        };
+        (format!("ImageA: {a_text}"), format!("ImageB: {b_text}"))
     }
 
     /// Build the composite RGBA pixel array for the current mode and split,
@@ -14740,6 +14778,36 @@ impl CompareImages {
         )
     }
 
+    /// The keypoints the overlay shows (silx `__updateKeyPoints`, fed by
+    /// `__matching_keypoints`): empty while hidden or without both images.
+    /// Every alignment sets them in silx: the origin for `Origin`, the grid
+    /// centre for `Center`, the corners of image A's grid for `Stretch`, the
+    /// matched keypoints of image A for `Auto`.
+    pub fn displayed_keypoints(&self) -> Vec<(f64, f64)> {
+        if !self.keypoints_visible || self.data_a.is_empty() || self.data_b.is_empty() {
+            return Vec::new();
+        }
+        let (grid_w, grid_h) = (
+            f64::from(self.width_a.max(self.width_b)),
+            f64::from(self.height_a.max(self.height_b)),
+        );
+        match (self.alignment, self.auto.as_ref()) {
+            (CompareAlignment::Auto, Some(al)) => al
+                .matches
+                .iter()
+                .map(|m| (f64::from(m.ax), f64::from(m.ay)))
+                .collect(),
+            (CompareAlignment::Center, _) => {
+                vec![((grid_w / 2.0).floor(), (grid_h / 2.0).floor())]
+            }
+            (CompareAlignment::Stretch, _) => {
+                let (w, h) = (f64::from(self.width_a), f64::from(self.height_a));
+                vec![(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
+            }
+            _ => vec![(0.0, 0.0)],
+        }
+    }
+
     /// Rebuild the matched-keypoint scatter overlay (silx `__updateKeyPoints`):
     /// remove the previous overlay, then — when keypoints are visible and a SIFT
     /// registration is in effect — add a point scatter at the matched keypoints'
@@ -14749,15 +14817,12 @@ impl CompareImages {
         if let Some(handle) = self.keypoint_overlay.take() {
             self.inner.remove(handle);
         }
-        if !self.keypoints_visible {
+        let points = self.displayed_keypoints();
+        if points.is_empty() {
             return;
         }
-        let Some(al) = self.auto.as_ref() else { return };
-        if al.matches.is_empty() {
-            return;
-        }
-        let xs: Vec<f64> = al.matches.iter().map(|m| m.ax as f64).collect();
-        let ys: Vec<f64> = al.matches.iter().map(|m| m.ay as f64).collect();
+        let xs: Vec<f64> = points.iter().map(|p| p.0).collect();
+        let ys: Vec<f64> = points.iter().map(|p| p.1).collect();
         let handle = self.inner.add_curve_spec(CurveSpec::markers(
             &xs,
             &ys,
@@ -14852,29 +14917,22 @@ impl CompareImages {
             CompareMode::HalfHalf => {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
-                let split_col = (self.vline_split * cw as f32).round() as usize;
+                let split_col = split_pixel(self.vline_split, cw);
                 split_composite(&rgba_a, &rgba_b, w, h, split_col, false)
             }
             CompareMode::SplitHorizontal => {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
-                let split_row = (self.hline_split * ch as f32).round() as usize;
+                let split_row = split_pixel(self.hline_split, ch);
                 split_composite(&rgba_a, &rgba_b, w, h, split_row, true)
             }
-            CompareMode::Subtract => data1
-                .iter()
-                .zip(data2.iter())
-                .map(|(&a, &b)| {
-                    let diff = (a - b).clamp(-1.0, 1.0);
-                    if diff > 0.0 {
-                        [(diff * 255.0) as u8, 0, 0, 255]
-                    } else if diff < 0.0 {
-                        [0, 0, ((-diff) * 255.0) as u8, 255]
-                    } else {
-                        [128, 128, 128, 255]
-                    }
-                })
-                .collect(),
+            CompareMode::Subtract => {
+                // silx `__composeAMinusBImage`: the float32 difference, shown
+                // through the colormap sealed over the difference itself.
+                let diff: Vec<f32> = data1.iter().zip(&data2).map(|(&a, &b)| a - b).collect();
+                let sealed = seal_compare_colormap(&self.colormap, &diff, &[]);
+                colormap_to_rgba(cw, &diff, &sealed)
+            }
             CompareMode::RedBlueGray => red_blue_gray_composite(&data1, &data2, &colormap, false),
             CompareMode::RedBlueGrayNeg => red_blue_gray_composite(&data1, &data2, &colormap, true),
         };
@@ -15117,22 +15175,6 @@ fn compare_aligned_coords(
     }
 }
 
-/// Format one image's status-bar value (silx `CompareImagesStatusBar._formatData`
-/// scalar branch + the empty/out-of-range fallbacks). `no_image` is `true` when
-/// that image has no data at all (silx `raw is None` -> "No image"); otherwise a
-/// value formats as silx `"%f"` (six decimals) and `None` (outside the image) is
-/// "NA". Pure, so the formatting is unit-testable.
-fn format_compare_value(no_image: bool, value: Option<f32>) -> String {
-    if no_image {
-        "no image".to_string()
-    } else {
-        match value {
-            Some(v) => format!("{v:.6}"),
-            None => "NA".to_string(),
-        }
-    }
-}
-
 /// numpy `isclose(a, b)` with its default tolerances (`rtol=1e-5`, `atol=1e-8`).
 fn isclose(a: f64, b: f64, atol: f64) -> bool {
     (a - b).abs() <= atol + 1e-5 * b.abs()
@@ -15278,6 +15320,13 @@ fn red_blue_gray_composite(
         .collect()
 }
 
+/// The separator's whole-pixel position for `split` of `extent` pixels (silx
+/// `__separatorMoved`: `pos = int(pos)`); the epsilon absorbs the `f32` rounding
+/// of a fraction that came from an integer position.
+fn split_pixel(split: f32, extent: u32) -> usize {
+    (f64::from(split) * f64::from(extent) + 1e-3).floor() as usize
+}
+
 /// Composite two colormapped RGBA images along a straight separator, mirroring
 /// silx CompareImages VERTICAL_LINE / HORIZONTAL_LINE (CompareImages.py:422-445).
 ///
@@ -15344,17 +15393,6 @@ const INTERACTIVE_COLORBAR_WIDTH: f32 = 175.0;
 /// without a GPU backend.
 fn image_view_colorbar(colormap: &Colormap) -> crate::widget::colorbar::ColorBarWidget {
     crate::widget::colorbar::ColorBarWidget::new(colormap.clone())
-}
-
-/// Build the [`ScatterView`] side colorbar from its retained value colormap
-/// (silx `ScatterView.getColorBarWidget`, ScatterView.py:83-88). Returns `None`
-/// when no data has been uploaded yet (`colormap` is `None`). Split out from
-/// [`ScatterView::colorbar`] so the colormap→colorbar mapping is unit-testable
-/// without a GPU backend.
-fn scatter_view_colorbar(
-    colormap: Option<&Colormap>,
-) -> Option<crate::widget::colorbar::ColorBarWidget> {
-    colormap.map(image_view_colorbar)
 }
 
 /// Project a [`crate::widget::scatter_mask::ScatterMaskWidget`]'s per-point
@@ -17270,10 +17308,6 @@ pub struct ScatterView {
     /// The curve drawing the mask over the data scatter (silx `_mask_scatter`),
     /// and the per-point colours last uploaded to it.
     mask_overlay: Option<(ItemHandle, Vec<Color32>)>,
-    /// Whether the side colorbar column is shown (silx `ColorBarAction`,
-    /// ScatterView's `ColorBarWidget` visibility). Defaults to `true`; even when
-    /// `true` the column is only reserved once data with a colormap exists.
-    show_colorbar: bool,
     /// Optional per-point alpha in `[0, 1]` (silx `Scatter` `alpha` array,
     /// scatter.py:1051-1060). When set, it scales each point's colormap RGBA
     /// alpha in the `Points` visualization (silx
@@ -17304,8 +17338,8 @@ impl ScatterView {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_cursor(true);
         // silx `__createEmptyScatter`: the scatter item always exists.
-        let scatter_handle = inner.add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
-        inner.set_item_legend(scatter_handle, SCATTER_VIEW_LEGEND);
+        let scatter_handle =
+            inner.add_scatter_with_legend(&[], &[], &[], None, SCATTER_VIEW_LEGEND);
         Self {
             inner,
             scatter_handle,
@@ -17322,7 +17356,6 @@ impl ScatterView {
             grid: Default::default(),
             scatter_toolbar: crate::widget::toolbars::ScatterToolBar::new(),
             mask: crate::widget::scatter_mask::ScatterMaskWidget::new(0),
-            show_colorbar: true,
             alpha: None,
             cursor: None,
             profile: ProfileHost::new(render_state, id),
@@ -17356,18 +17389,6 @@ impl ScatterView {
             CurveSpec::new(&[], &[], Color32::WHITE),
         );
         self.inner.set_retained_data(self.scatter_handle, None);
-    }
-
-    /// Whether the side colorbar column is shown (silx `ColorBarAction`).
-    pub fn show_colorbar(&self) -> bool {
-        self.show_colorbar
-    }
-
-    /// Show or hide the side colorbar column (silx `ColorBarAction`). When
-    /// hidden, [`Self::show`] does not reserve the colorbar column and the
-    /// scatter plot fills the freed width.
-    pub fn set_show_colorbar(&mut self, show: bool) {
-        self.show_colorbar = show;
     }
 
     /// The retained per-point alpha array in `[0, 1]` (silx `Scatter` `alpha`),
@@ -17482,11 +17503,9 @@ impl ScatterView {
         self.clear_data();
         self.inner.clear();
         self.mask_overlay = None;
-        self.scatter_handle = self
-            .inner
-            .add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
-        self.inner
-            .set_item_legend(self.scatter_handle, SCATTER_VIEW_LEGEND);
+        self.scatter_handle =
+            self.inner
+                .add_scatter_with_legend(&[], &[], &[], None, SCATTER_VIEW_LEGEND);
     }
 
     /// Reset the scatter to no data (silx `ScatterView.setData(None, None, None)`).
@@ -17500,6 +17519,9 @@ impl ScatterView {
         self.sync_profile_colormap();
         self.mask.reset_len(0);
         self.blank_scatter_item();
+        let default = self.inner.default_colormap().clone();
+        self.inner
+            .set_scatter_colormap(self.scatter_handle, default);
         for handle in [self.grid_handle.take(), self.triangles_handle.take()]
             .into_iter()
             .flatten()
@@ -17794,6 +17816,8 @@ impl ScatterView {
         // pixels, so it is drawn with the pinned copy.
         let (resolved, colormap) = scatter_rendering_colormap(&colormap, colormapped);
         self.colormap = Some(resolved);
+        self.inner
+            .set_scatter_colormap(self.scatter_handle, colormap.clone());
 
         match self.visualization {
             ScatterVisualization::Points => {
@@ -17969,17 +17993,6 @@ impl ScatterView {
     /// data has been uploaded.
     pub fn colormap(&self) -> Option<&Colormap> {
         self.colormap.as_ref()
-    }
-
-    /// A [`ColorBarWidget`] for the scatter's value colormap, used by
-    /// [`Self::show`] to render the side colorbar (silx
-    /// `ScatterView.getColorBarWidget`, ScatterView.py:83-88). The bar's value
-    /// limits track the colormap's `vmin`/`vmax`. Returns `None` before any data
-    /// has been uploaded.
-    ///
-    /// [`ColorBarWidget`]: crate::widget::colorbar::ColorBarWidget
-    pub fn colorbar(&self) -> Option<crate::widget::colorbar::ColorBarWidget> {
-        scatter_view_colorbar(self.colormap.as_ref())
     }
 
     /// The scatter mask, sized to the point count of the last [`Self::set_data`]
@@ -18269,7 +18282,7 @@ impl ScatterView {
     /// ScatterView.py:128), then output.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         use crate::widget::toolbars::{InteractiveModeToolBar, OutputToolBar};
-        let show_colorbar = self.show_colorbar;
+        let show_colorbar = self.inner.show_colorbar();
         let mask_open = self.mask_open;
         let mut toggle = false;
         let mut toggle_mask = false;
@@ -18351,37 +18364,10 @@ impl ScatterView {
         }
     }
 
-    /// Render the scatter plot with the value colorbar beside it.
-    ///
-    /// The colorbar occupies a fixed-width column on the right, synced to the
-    /// value colormap's limits (silx `ScatterView` grid colorbar,
-    /// ScatterView.py:83-88). Before any data is uploaded no colorbar is drawn.
+    /// Render the scatter plot; its side colorbar is the plot's own, following
+    /// the scatter item (silx `ScatterView`'s `ColorBarWidget` on the plot).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
-        let avail = ui.available_size();
-        let colorbar = self.colorbar();
-        let colorbar_w = colorbar_column_width(self.show_colorbar, colorbar.is_some());
-        // Subtract the inter-child gap `ui.horizontal` inserts before the
-        // colorbar, or the row overflows the window and the colorbar's value
-        // labels clip at the window's right edge (see `row_content_width`).
-        let spacing = ui.spacing().item_spacing.x;
-        let plot_w = row_content_width(avail.x, colorbar_w, u32::from(colorbar_w > 0.0), spacing);
-        let response = ui
-            .horizontal(|ui| {
-                let response = ui
-                    .allocate_ui(egui::vec2(plot_w, avail.y), |ui| self.inner.show(ui))
-                    .inner;
-                if colorbar_w > 0.0
-                    && let Some(bar) = colorbar
-                {
-                    // silx `ScatterView` gives its colorbar a white background.
-                    egui::Frame::new().fill(Color32::WHITE).show(ui, |ui| {
-                        ui.visuals_mut().override_text_color = Some(Color32::BLACK);
-                        bar.ui(ui, egui::vec2(colorbar_w, avail.y));
-                    });
-                }
-                response
-            })
-            .inner;
+        let response = self.inner.show(ui);
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).
         self.show_profile(ui, &response);
@@ -22051,25 +22037,6 @@ mod tests {
     }
 
     #[test]
-    fn scatter_view_colorbar_tracks_value_colormap_limits() {
-        // Item 1: the ScatterView side colorbar is synced to the value
-        // colormap's limits, and is absent before any data is uploaded (silx
-        // ScatterView.getColorBarWidget).
-        assert!(
-            scatter_view_colorbar(None).is_none(),
-            "no colorbar before set_data"
-        );
-        let cmap = Colormap::viridis(2.5, 41.0);
-        let bar = scatter_view_colorbar(Some(&cmap)).expect("colorbar after set_data");
-        assert_eq!(bar.colormap.as_ref().unwrap().vmin, 2.5);
-        assert_eq!(bar.colormap.as_ref().unwrap().vmax, 41.0);
-        assert_eq!(
-            bar.orientation,
-            crate::widget::colorbar::ColorBarOrientation::Vertical
-        );
-    }
-
-    #[test]
     fn scatter_points_mode_has_no_grid_image() {
         // Item 2: POINTS mode renders the marker cloud, not a grid image.
         let x = [0.0, 1.0, 0.0];
@@ -23157,18 +23124,6 @@ mod tests {
         assert_eq!(compare_pixel_at(3, 2, &data, -0.1, 0.0), None);
         // No data -> None.
         assert_eq!(compare_pixel_at(3, 2, &[], 0.0, 0.0), None);
-    }
-
-    #[test]
-    fn format_compare_value_matches_silx_status_bar() {
-        // No image at all -> "no image" (silx `raw is None`).
-        assert_eq!(format_compare_value(true, None), "no image");
-        assert_eq!(format_compare_value(true, Some(1.0)), "no image");
-        // Has data, outside the image -> "NA".
-        assert_eq!(format_compare_value(false, None), "NA");
-        // A value formats as silx "%f" (six decimals).
-        assert_eq!(format_compare_value(false, Some(1.5)), "1.500000");
-        assert_eq!(format_compare_value(false, Some(0.0)), "0.000000");
     }
 
     #[test]
