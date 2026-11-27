@@ -1692,9 +1692,10 @@ pub fn free_line_profile(
     }
     let (w, h) = (width as usize, height as usize);
     // silx coords = arange(len) + startCoord in the profiled axis' data coords
-    // (`core.py:540-550`): the start column for a row-aligned line, the start row
-    // for a column-aligned line.
-    let (profile, start_coord) = if s.0 == e.0 {
+    // (`core.py:535-551`): the start row when the columns match (tested first,
+    // so a one-pixel line is positioned by its row), else the start column.
+    let start_coord = if s.1 == e.1 { s.0 } else { s.1 };
+    let profile = if s.0 == e.0 {
         // Row aligned: the band spans `roi_width` rows around the shared row and
         // the profile runs along the columns.
         let row_range = (
@@ -1702,10 +1703,7 @@ pub fn free_line_profile(
             (s.0 as f64 + 0.5 + 0.5 * roi_width).trunc() as i64,
         );
         let col_range = (s.1, e.1 + 1);
-        (
-            aligned_partial_profile(w, h, data, row_range, col_range, 0, method),
-            s.1,
-        )
+        aligned_partial_profile(w, h, data, row_range, col_range, 0, method)
     } else {
         // Column aligned.
         let row_range = (s.0, e.0 + 1);
@@ -1713,10 +1711,7 @@ pub fn free_line_profile(
             (s.1 as f64 + 0.5 - 0.5 * roi_width).trunc() as i64,
             (s.1 as f64 + 0.5 + 0.5 * roi_width).trunc() as i64,
         );
-        (
-            aligned_partial_profile(w, h, data, row_range, col_range, 1, method),
-            s.0,
-        )
+        aligned_partial_profile(w, h, data, row_range, col_range, 1, method)
     };
     let x = (0..profile.len())
         .map(|i| (start_coord + i as i64) as f64)
@@ -20076,6 +20071,17 @@ mod tests {
         let (_, ys) =
             free_line_profile(3, 3, &data, (0.0, 1.0), (2.0, 1.0), 3, ProfileMethod::Sum).unwrap();
         assert_eq!(ys, vec![30.0, 33.0, 36.0]);
+    }
+
+    #[test]
+    fn free_line_profile_single_pixel_starts_at_the_row_like_silx() {
+        // silx `core.py:535-551` tests `startPt[1] == endPt[1]` first, so a
+        // one-pixel line (both tests true) is positioned by its row.
+        let data = [0.0, 1.0, 2.0, 10.0, 11.0, 12.0, 20.0, 21.0, 22.0];
+        let (x, y) =
+            free_line_profile(3, 3, &data, (2.0, 1.0), (2.0, 1.0), 1, ProfileMethod::Mean).unwrap();
+        assert_eq!(x, vec![1.0]);
+        assert_eq!(y, vec![12.0]);
     }
 
     #[test]
