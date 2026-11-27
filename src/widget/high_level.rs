@@ -17545,7 +17545,11 @@ impl ScatterView {
                 if colorbar_w > 0.0
                     && let Some(bar) = colorbar
                 {
-                    bar.ui(ui, egui::vec2(colorbar_w, avail.y));
+                    // silx `ScatterView` gives its colorbar a white background.
+                    egui::Frame::new().fill(Color32::WHITE).show(ui, |ui| {
+                        ui.visuals_mut().override_text_color = Some(Color32::BLACK);
+                        bar.ui(ui, egui::vec2(colorbar_w, avail.y));
+                    });
                 }
                 response
             })
