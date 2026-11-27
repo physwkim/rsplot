@@ -1472,53 +1472,25 @@ impl Plot {
         )
     }
 
-    /// Refit the view to `data` honoring the per-axis autoscale flags,
-    /// mirroring silx `PlotWidget.resetZoom` (`PlotWidget.py:3347-3399`): run
-    /// the forced refit ([`Self::force_reset_zoom_to_data_range`], with its
-    /// cross-axis defaults), then restore the saved range on every axis whose
-    /// autoscale flag is off. Restored values pass through the silx
-    /// `checkAxisLimits` repair (silx restores via `Axis.setLimits` →
-    /// `_checkLimits`, `PlotWidget.py:3385-3395`) but get no data margins.
+    /// Refit the view to `data`, mirroring silx `PlotWidget.resetZoom`
+    /// (`_resetZoom`): returns untouched when no axis is auto
+    /// ([`Self::reset_axes_auto`], silx "No reset required"); otherwise
+    /// [`Self::force_reset_zoom_to_data_range`] with its cross-axis defaults
+    /// and margins on every axis.
     ///
-    /// silx also forces autoscale on a log axis whose current lower limit is
-    /// `<= 0` (so toggling to log re-fits to positive data); that rule is
-    /// applied here per axis via the [`Scale::Log10`] check (matches
-    /// `PlotWidget.resetZoom`:3372-3379). With every axis pinned this returns
-    /// without touching anything (silx "Nothing to autoscale", `:3380-3383`).
+    /// `data` is the silx reset range: the caller already restricts it to the
+    /// fixed axes' limits and gives a fixed axis its own limits, so a fixed
+    /// axis comes back unchanged apart from the margins.
     ///
     /// This is the pure model operation; the high-level widget owns the actual
     /// `data` accumulation (its `DataBounds`) and calls this with the current
     /// range.
     pub fn reset_zoom_to_data_range(&mut self, data: DataRange) {
-        let saved = self.limits;
-        let saved_y2 = self.y2;
         let (x_auto, y_auto, y2_auto) = self.reset_axes_auto();
-
-        // Nothing to autoscale: silx `resetZoom` returns without touching any
-        // axis (PlotWidget.py:3380-3383), so the pinned view is not even
-        // re-checked here.
         if !(x_auto || y_auto || y2_auto) {
             return;
         }
-
         self.force_reset_zoom_to_data_range(data);
-
-        // Restore the saved range on pinned axes (silx resetZoom:3385-3395;
-        // silx's y2 restore rides the left-Y autoscale flag, and rsplot's
-        // separate `y2_autoscale` extension generalizes that per axis).
-        // Restored values are `_checkLimits`-repaired but get no margins,
-        // matching silx restoring through `Axis.setLimits`.
-        let x_is_log = self.x_scale == Scale::Log10;
-        let y_is_log = self.y_scale == Scale::Log10;
-        if !x_auto {
-            (self.limits.0, self.limits.1) = clamp_axis_limits(saved.0, saved.1, x_is_log);
-        }
-        if !y_auto {
-            (self.limits.2, self.limits.3) = clamp_axis_limits(saved.2, saved.3, y_is_log);
-        }
-        if !y2_auto {
-            self.y2 = saved_y2.map(|(lo, hi)| clamp_axis_limits(lo, hi, y_is_log));
-        }
         // NB: this low-level refit deliberately does NOT arm `reset_scroll_guard`.
         // It is the shared path for the widget's autoscale-refit-on-content-change
         // (every add/clear/remove), which is not a user gesture and must not
@@ -1950,8 +1922,9 @@ mod tests {
         plot.limits = (0.0, 1.0, 0.0, 1.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(true);
+        // The caller gives the fixed X axis as its own limits.
         plot.reset_zoom_to_data_range(DataRange {
-            x: Some((10.0, 20.0)),
+            x: Some((0.0, 1.0)),
             y: Some((-5.0, 5.0)),
             y2: None,
         });
@@ -1967,7 +1940,7 @@ mod tests {
         plot.set_y_autoscale(false);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((10.0, 20.0)),
-            y: Some((-5.0, 5.0)),
+            y: Some((0.0, 1.0)),
             y2: None,
         });
         // X refit, Y preserved.
@@ -2080,7 +2053,7 @@ mod tests {
         plot.set_y_autoscale(false);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((1.0, 1000.0)),
-            y: Some((-5.0, 5.0)),
+            y: Some((0.0, 1.0)),
             y2: None,
         });
         // X refit despite autoscale off (forced by log + nonpositive lower).
@@ -2438,9 +2411,9 @@ mod tests {
     }
 
     #[test]
-    fn data_margins_only_applied_to_refit_axes() {
-        // X autoscale off -> X keeps its range and gets NO margin even though a
-        // left margin is set; Y refit and margined.
+    fn data_margins_apply_to_a_fixed_axis_too() {
+        // silx `_resetZoom` ends in `setLimits(margins=True)` for every axis,
+        // so the fixed X (given as its own limits) is margined as well.
         let mut plot = Plot::new(0);
         plot.limits = (5.0, 6.0, 0.0, 0.0);
         plot.set_x_autoscale(false);
@@ -2449,20 +2422,13 @@ mod tests {
             y_min: 0.1,
             ..Default::default()
         });
-        plot.set_data_range(DataRange {
-            x: Some((0.0, 10.0)),
+        plot.reset_zoom_to_data_range(DataRange {
+            x: Some((5.0, 6.0)),
             y: Some((0.0, 10.0)),
             y2: None,
         });
-        plot.reset_zoom();
-        // X pinned, no margin applied.
-        assert_eq!((plot.limits.0, plot.limits.1), (5.0, 6.0));
-        // Y refit with 0.1 bottom margin: ymin = 0 - 0.1*10 = -1.
-        assert!(
-            (plot.limits.2 - (-1.0)).abs() < 1e-9,
-            "ymin={}",
-            plot.limits.2
-        );
+        assert!((plot.limits.0 - 4.5).abs() < 1e-9, "xmin={}", plot.limits.0);
+        assert!((plot.limits.2 + 1.0).abs() < 1e-9, "ymin={}", plot.limits.2);
     }
 
     #[test]
@@ -2495,8 +2461,8 @@ mod tests {
         plot.set_y_autoscale(false);
         plot.set_y2_autoscale(true);
         plot.reset_zoom_to_data_range(DataRange {
-            x: Some((10.0, 20.0)),
-            y: Some((-5.0, 5.0)),
+            x: Some((0.0, 1.0)),
+            y: Some((0.0, 1.0)),
             y2: Some((100.0, 200.0)),
         });
         // Only y2 refit.

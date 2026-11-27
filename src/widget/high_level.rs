@@ -19190,7 +19190,7 @@ mod tests {
         plot.limits = (0.0, 1.0, 0.0, 1.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(true);
-        apply_widget_reset(&mut plot, data_bounds((10.0, 20.0), (-5.0, 5.0), None));
+        apply_widget_reset(&mut plot, data_bounds((0.0, 1.0), (-5.0, 5.0), None));
         assert_eq!(plot.limits, (0.0, 1.0, -5.0, 5.0));
     }
 
@@ -19220,7 +19220,7 @@ mod tests {
         plot.limits = (0.0, 1.0, 0.0, 1.0);
         plot.set_x_autoscale(true);
         plot.set_y_autoscale(false);
-        apply_widget_reset(&mut plot, data_bounds((10.0, 20.0), (-5.0, 5.0), None));
+        apply_widget_reset(&mut plot, data_bounds((10.0, 20.0), (0.0, 1.0), None));
         assert_eq!(plot.limits, (10.0, 20.0, 0.0, 1.0));
     }
 

@@ -53,3 +53,31 @@ fn fixed_x_fits_y_to_the_histogram_bins_inside_it() {
     p.reset_zoom();
     assert_eq!(p.y_limits(YAxis::Left).unwrap(), (7.0, 9.0));
 }
+#[test]
+fn curve_outside_the_fixed_limits_gives_the_default_range() {
+    let mut p = plot_with_curve();
+    p.set_limits(20.0, 40.0, 0.0, 1.0, None);
+    p.plot_mut().set_x_autoscale(false);
+    p.reset_zoom();
+    assert_eq!(p.x_limits(), (1.0, 100.0));
+    assert_eq!(p.y_limits(YAxis::Left).unwrap(), (1.0, 100.0));
+}
+
+#[test]
+fn data_margins_apply_to_a_fixed_axis_too() {
+    let mut p = plot_with_curve();
+    p.plot_mut().set_data_margins(rsplot::DataMargins {
+        x_min: 0.1,
+        x_max: 0.1,
+        y_min: 0.1,
+        y_max: 0.1,
+    });
+    p.set_limits(2.0, 4.0, 0.0, 1.0, None);
+    p.plot_mut().set_x_autoscale(false);
+    p.reset_zoom();
+    let (x0, x1) = p.x_limits();
+    let (y0, y1) = p.y_limits(YAxis::Left).unwrap();
+    for (got, want) in [(x0, 1.8), (x1, 4.2), (y0, 2.8), (y1, 17.2)] {
+        assert!((got - want).abs() < 1e-9, "{got} != {want}");
+    }
+}
