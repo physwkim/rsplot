@@ -977,9 +977,23 @@ fn push_ascii_hex(s: &mut String, data: &[u8]) {
 /// whitespace-tolerant ASCII hex. Pure over the RGBA pixels (no GPU /
 /// filesystem) so it is directly testable.
 pub fn encode_eps(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    encode_postscript(rgba, width, height, true)
+}
+
+/// Plain PostScript (silx `"ps"`): the [`encode_eps`] document without the
+/// EPSF marker.
+pub fn encode_ps(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    encode_postscript(rgba, width, height, false)
+}
+
+fn encode_postscript(rgba: &[u8], width: u32, height: u32, epsf: bool) -> Vec<u8> {
     let rgb = rgba_to_rgb(rgba, width, height);
     let mut s = String::with_capacity(200 + rgb.len() * 2);
-    s.push_str("%!PS-Adobe-3.0 EPSF-3.0\n");
+    s.push_str(if epsf {
+        "%!PS-Adobe-3.0 EPSF-3.0\n"
+    } else {
+        "%!PS-Adobe-3.0\n"
+    });
     s.push_str(&format!("%%BoundingBox: 0 0 {width} {height}\n"));
     s.push_str("%%EndComments\n");
     s.push_str("gsave\n");
@@ -1096,6 +1110,8 @@ pub enum SaveFormat {
     Jpeg,
     /// Encapsulated PostScript embedding the raster (RGB), via [`encode_eps`].
     Eps,
+    /// PostScript embedding the raster (RGB), via [`encode_ps`].
+    Ps,
     /// Single-page PDF embedding the raster (RGB), via [`encode_pdf`].
     Pdf,
 }
@@ -1248,6 +1264,10 @@ pub fn save_graph_with_format(
         }
         SaveFormat::Eps => {
             let bytes = encode_eps(&rgba, w, h);
+            std::fs::write(path, bytes)?;
+        }
+        SaveFormat::Ps => {
+            let bytes = encode_ps(&rgba, w, h);
             std::fs::write(path, bytes)?;
         }
         SaveFormat::Pdf => {
@@ -1416,10 +1436,14 @@ mod tests {
     }
 
     #[test]
+    fn ps_is_plain_postscript_without_the_epsf_marker() {
+        let text = String::from_utf8(encode_ps(&[255, 0, 0, 255], 1, 1)).unwrap();
+        assert!(text.starts_with("%!PS-Adobe-3.0\n"));
+        assert!(text.contains("colorimage"));
+    }
+
+    #[test]
     fn save_format_rejects_still_unsupported_and_unknown_extensions() {
-        // PostScript (`ps`) is not wired → still unsupported. (EPS, PDF, and
-        // JPEG are now covered by the hand-written encoders.)
-        assert_eq!(SaveFormat::from_extension("ps"), None);
         assert_eq!(SaveFormat::from_extension("bmp"), None);
         assert_eq!(SaveFormat::from_extension(""), None);
     }

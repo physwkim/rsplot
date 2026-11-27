@@ -83,6 +83,7 @@ const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
         &["eps"],
         BuiltinFilter::Figure(SaveFormat::Eps),
     ),
+    ("PS figure", &["ps"], BuiltinFilter::Figure(SaveFormat::Ps)),
     (
         "PDF figure",
         &["pdf"],
@@ -1243,8 +1244,11 @@ mod tests {
             SaveTarget::from_extension("jpeg"),
             Some(SaveTarget::Figure(SaveFormat::Jpeg))
         );
-        // Still-unsupported / unknown extensions are rejected.
-        assert_eq!(SaveTarget::from_extension("ps"), None);
+        assert_eq!(
+            SaveTarget::from_extension("ps"),
+            Some(SaveTarget::Figure(SaveFormat::Ps))
+        );
+        // Unknown extensions are rejected.
         assert_eq!(SaveTarget::from_extension("xyz"), None);
     }
 
