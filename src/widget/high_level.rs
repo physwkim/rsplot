@@ -642,9 +642,7 @@ pub enum PlotEvent {
     /// `prepareHoverSignal`). Mirrors silx's payload: `kind` is the item type,
     /// `label` its name, `x`/`y` the data-space cursor position, `xpixel`/`ypixel`
     /// the pixel cursor position, and `draggable` whether the item can be dragged
-    /// (true only for a draggable marker). silx's `selectable` flag is omitted: in
-    /// rsplot every pickable item is set active on click, so the flag would be
-    /// a constant `true` carrying no information.
+    /// (true only for a draggable marker), `selectable` whether it is selectable.
     ItemHovered {
         handle: ItemHandle,
         kind: PlotItemKind,
@@ -654,6 +652,7 @@ pub enum PlotEvent {
         xpixel: f32,
         ypixel: f32,
         draggable: bool,
+        selectable: bool,
     },
 }
 
@@ -5101,6 +5100,7 @@ impl PlotWidget {
                     // draggable from the marker flag (false for non-marker items).
                     let label = self.item_legend(handle).map(str::to_owned);
                     let draggable = self.backend.marker(handle).is_some_and(|m| m.is_draggable);
+                    let selectable = self.backend.marker(handle).is_some_and(|m| m.is_selectable);
                     self.events.push(PlotEvent::ItemHovered {
                         handle,
                         kind,
@@ -5110,6 +5110,7 @@ impl PlotWidget {
                         xpixel: pixel.0,
                         ypixel: pixel.1,
                         draggable,
+                        selectable,
                     });
                 }
             }
