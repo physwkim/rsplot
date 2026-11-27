@@ -412,23 +412,61 @@ fn edf_header_field(header: &str, key: &str) -> Option<String> {
     })
 }
 
+/// A single-strip, uncompressed grayscale TIFF laid out as silx's
+/// `TiffIO(filename, mode="w").writeImage(data, software="silx")` writes it:
+/// ten IFD entries, then the samples. `sample_format` is the TIFF
+/// `SampleFormat` (1 unsigned, 3 IEEE float); `samples` are the raw
+/// little-endian bytes of `height` rows of `width` samples of `bits` bits.
+pub(crate) fn silx_tiff(
+    width: usize,
+    height: usize,
+    bits: u16,
+    sample_format: u16,
+    samples: &[u8],
+) -> Vec<u8> {
+    const IFD_ENTRIES: u16 = 10;
+    const DATA_OFFSET: u32 = 8 + 2 + IFD_ENTRIES as u32 * 12 + 4;
+    const SHORT: u16 = 3;
+    const LONG: u16 = 4;
+    const ASCII: u16 = 2;
+    let mut out = b"II*\0\x08\0\0\0".to_vec();
+    out.extend_from_slice(&IFD_ENTRIES.to_le_bytes());
+    let mut entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value);
+    };
+    let long = |v: u32| v.to_le_bytes();
+    let short = |v: u16| [v.to_le_bytes()[0], v.to_le_bytes()[1], 0, 0];
+    entry(256, LONG, 1, long(width as u32)); // ImageWidth
+    entry(257, LONG, 1, long(height as u32)); // ImageLength
+    entry(258, SHORT, 1, short(bits)); // BitsPerSample
+    entry(259, SHORT, 1, short(1)); // Compression: none
+    entry(262, SHORT, 1, short(1)); // PhotometricInterpretation: BlackIsZero
+    entry(273, LONG, 1, long(DATA_OFFSET)); // StripOffsets
+    entry(278, LONG, 1, long(height as u32)); // RowsPerStrip
+    entry(279, LONG, 1, long(samples.len() as u32)); // StripByteCounts
+    entry(305, ASCII, 4, *b"silx"); // Software
+    entry(339, SHORT, 1, short(sample_format)); // SampleFormat
+    out.extend_from_slice(&0u32.to_le_bytes()); // no further IFD
+    out.extend_from_slice(samples);
+    out
+}
+
 /// Encode a 2D `uint8` mask `(height, width)` (row-major / C-order) as a
-/// single-page grayscale TIFF byte stream.
-///
-/// Mirrors silx `MaskToolsWidget.save(.., "tif")` (via fabio / `tifffile`): a
-/// 2D `uint8` image is exactly a `width × height` grayscale TIFF. Encoded with
-/// the image-rs `tiff` crate (uncompressed `Gray8`), so the row-major mask bytes
-/// map directly to scanlines. Fallible (the encoder writes into an in-memory
-/// buffer); `data` is expected to be `height * width` bytes long.
+/// single-page grayscale TIFF, byte for byte as silx
+/// `MaskToolsWidget.save(.., "tif")` writes it ([`silx_tiff`]). Never fails;
+/// `data` is expected to be `height * width` bytes long.
 pub fn encode_mask_tiff(height: u32, width: u32, data: &[u8]) -> std::io::Result<Vec<u8>> {
-    use tiff::encoder::{TiffEncoder, colortype::Gray8};
-    let to_io = |e: tiff::TiffError| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
-    let mut cursor = std::io::Cursor::new(Vec::new());
-    let mut encoder = TiffEncoder::new(&mut cursor).map_err(to_io)?;
-    encoder
-        .write_image::<Gray8>(width, height, data)
-        .map_err(to_io)?;
-    Ok(cursor.into_inner())
+    let n = (height as usize) * (width as usize);
+    Ok(silx_tiff(
+        width as usize,
+        height as usize,
+        8,
+        1,
+        &data[..n.min(data.len())],
+    ))
 }
 
 /// Decode a single-page grayscale `uint8` TIFF byte stream into
@@ -1614,6 +1652,24 @@ mod tests {
             assert_eq!(bytes.len(), 128, "shape ({h}, {w})");
             assert_eq!(bytes[bytes.len() - 1], b'\n');
         }
+    }
+
+    /// Bytes of `MaskToolsWidget.save(.., "tif")` for a 3x5 mask (silx).
+    #[test]
+    fn mask_tiff_is_byte_identical_to_silx() {
+        let m = [0u8, 1, 2, 3, 255, 4, 0, 0, 7, 8, 1, 1, 1, 0, 0];
+        let bytes = encode_mask_tiff(3, 5, &m).unwrap();
+        let want: &[u8] = &[
+            0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 0x0a, 0, 0, 1, 4, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1, 1, 4,
+            0, 1, 0, 0, 0, 3, 0, 0, 0, 2, 1, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0,
+            1, 0, 0, 0, 6, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0x11, 1, 4, 0, 1, 0, 0, 0, 0x86, 0, 0,
+            0, 0x16, 1, 4, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0x17, 1, 4, 0, 1, 0, 0, 0, 0x0f, 0, 0, 0,
+            0x31, 1, 2, 0, 4, 0, 0, 0, b's', b'i', b'l', b'x', 0x53, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0,
+            0, 0, 0, 0, 0,
+        ];
+        assert_eq!(&bytes[..want.len()], want);
+        assert_eq!(&bytes[want.len()..], &m);
+        assert_eq!(decode_mask_tiff(&bytes).unwrap(), (3, 5, m.to_vec()));
     }
 
     #[test]

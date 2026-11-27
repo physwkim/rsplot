@@ -632,38 +632,12 @@ pub fn encode_image_edf(data: &[f32], width: usize, height: usize) -> Vec<u8> {
 /// entries, `float32` samples (`SampleFormat` 3), uncompressed, one strip.
 /// Byte-identical to silx for `float32` data.
 pub fn encode_image_tiff(data: &[f32], width: usize, height: usize) -> Vec<u8> {
-    const IFD_ENTRIES: u16 = 10;
-    const DATA_OFFSET: u32 = 8 + 2 + IFD_ENTRIES as u32 * 12 + 4;
-    const SHORT: u16 = 3;
-    const LONG: u16 = 4;
-    const ASCII: u16 = 2;
-    let bytes = (width * height * 4) as u32;
-    let mut out = b"II*\0\x08\0\0\0".to_vec();
-    out.extend_from_slice(&IFD_ENTRIES.to_le_bytes());
-    let mut entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
-        out.extend_from_slice(&tag.to_le_bytes());
-        out.extend_from_slice(&kind.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&value);
-    };
-    let long = |v: u32| v.to_le_bytes();
-    let short = |v: u16| [v.to_le_bytes()[0], v.to_le_bytes()[1], 0, 0];
-    entry(256, LONG, 1, long(width as u32)); // ImageWidth
-    entry(257, LONG, 1, long(height as u32)); // ImageLength
-    entry(258, SHORT, 1, short(32)); // BitsPerSample
-    entry(259, SHORT, 1, short(1)); // Compression: none
-    entry(262, SHORT, 1, short(1)); // PhotometricInterpretation: BlackIsZero
-    entry(273, LONG, 1, long(DATA_OFFSET)); // StripOffsets
-    entry(278, LONG, 1, long(height as u32)); // RowsPerStrip
-    entry(279, LONG, 1, long(bytes)); // StripByteCounts
-    entry(305, ASCII, 4, *b"silx"); // Software
-    entry(339, SHORT, 1, short(3)); // SampleFormat: IEEE float
-    out.extend_from_slice(&0u32.to_le_bytes()); // no further IFD
-    out.reserve(bytes as usize);
-    for v in data.iter().take(width * height) {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out
+    let samples: Vec<u8> = data
+        .iter()
+        .take(width * height)
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    crate::render::save::silx_tiff(width, height, 32, 3, &samples)
 }
 
 /// The displayed image as an 8-bit RGB PNG (silx `IMAGE_FILTER_RGB_PNG`:
