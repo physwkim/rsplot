@@ -729,6 +729,12 @@ pub struct ToolbarResponse {
     /// Fit button was clicked (silx `FitAction`); `Plot1D` toggles its fit
     /// window.
     pub fit_clicked: bool,
+    /// The "Legends" entry of the options menu was clicked (silx legends dock
+    /// toggle); `Plot1D` toggles its legends window.
+    pub legends_clicked: bool,
+    /// The "Curves stats" entry of the options menu was clicked (silx stats
+    /// dock toggle); `Plot1D` toggles its statistics window.
+    pub stats_clicked: bool,
     /// The profile mode the profile button or its menu asked for (silx
     /// `ProfileToolBar` multi-mode action); `Plot2D` applies it.
     pub profile_mode: Option<ProfileMode>,
@@ -825,6 +831,8 @@ impl Default for ToolChecks {
             mask: false,
             roi: false,
             fit: false,
+            legends: false,
+            stats: false,
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
             profile_clearable: false,
@@ -842,6 +850,8 @@ struct ToolChecks {
     mask: bool,
     roi: bool,
     fit: bool,
+    legends: bool,
+    stats: bool,
     /// The active profile mode, and the one the profile button toggles back to.
     profile: ProfileMode,
     profile_chosen: ProfileMode,
@@ -8248,6 +8258,18 @@ impl PlotWidget {
                     self.show_toolbar_item(ui, item, out);
                 }
             });
+            if kind == ToolbarKind::Curves {
+                // silx `PlotOptionButton` entry: the legends dock toggle.
+                let mut legends = self.tool_checked.legends;
+                if ui.checkbox(&mut legends, "Legends").changed() {
+                    out.legends_clicked = true;
+                }
+                // silx `PlotOptionButton` entry: the stats dock toggle.
+                let mut stats = self.tool_checked.stats;
+                if ui.checkbox(&mut stats, "Curves stats").changed() {
+                    out.stats_clicked = true;
+                }
+            }
             // silx `PanWithArrowKeysAction` (a control-menu entry).
             let mut pan = self.pan_with_arrow_keys();
             if ui
@@ -11274,11 +11296,81 @@ impl PlotWidget {
     }
 }
 
+/// The readout bar a silx `PlotWindow(position=...)` adds below the plot
+/// (PlotWindow.py:280-293): X/Y converters and the legacy-consistent snapping
+/// mode. It draws the previous frame's cursor, as the plot lays out after it.
+struct PositionBar {
+    info: crate::widget::position_info::PositionInfo,
+    cursor: Option<[f64; 2]>,
+    /// silx `position=False`: no bar (`ImageView` shows its value elsewhere).
+    visible: bool,
+}
+
+impl PositionBar {
+    fn new() -> Self {
+        let mut info = crate::widget::position_info::PositionInfo::with_xy();
+        info.set_snapping_mode(
+            SnappingMode::CROSSHAIR
+                | SnappingMode::ACTIVE_ONLY
+                | SnappingMode::SYMBOLS_ONLY
+                | SnappingMode::CURVE
+                | SnappingMode::SCATTER,
+        );
+        Self {
+            info,
+            cursor: None,
+            visible: true,
+        }
+    }
+
+    /// The coordinate the bar reads and whether it is drawn in the normal
+    /// style: snapped to the nearest item vertex when snapping is engaged
+    /// (silx `_updateStatusBar`, PositionInfo.py:196-292), red when engaged but
+    /// nothing is near.
+    fn displayed(&self, plot: &PlotWidget) -> (Option<[f64; 2]>, bool) {
+        let mode = self.info.snapping_mode();
+        let engaged = (mode.contains(SnappingMode::CURVE) || mode.contains(SnappingMode::SCATTER))
+            && (!mode.contains(SnappingMode::CROSSHAIR) || plot.graph_cursor());
+        match (self.cursor, engaged) {
+            (Some(cursor), true) => match plot.snap_cursor(cursor, mode) {
+                Some(snap) => (Some(snap.data), true),
+                None => (Some(cursor), false),
+            },
+            (cursor, _) => (cursor, true),
+        }
+    }
+
+    /// Draw the bar in a bottom panel, so the plot fills the rest of `ui`.
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        plot_id: PlotId,
+        shown: Option<[f64; 2]>,
+        snapped: bool,
+        extra: &[(&str, String)],
+    ) {
+        egui::Panel::bottom(egui::Id::new(plot_id).with("position_bar")).show(ui, |ui| {
+            self.info.ui_with_extra(ui, shown, snapped, extra);
+        });
+    }
+
+    /// Remember the pointer's data position for the next frame (silx
+    /// `sigMouseMoved`).
+    fn track(&mut self, response: &PlotResponse) {
+        if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
+            self.cursor = Some(cursor);
+        }
+    }
+}
+
 /// High-level 1D plot. Methods are inherited from [`PlotWidget`] via `Deref`.
 pub struct Plot1D {
     inner: PlotWidget,
     curves_roi: crate::widget::curves_roi_widget::CurvesRoiWidget,
     curves_roi_open: bool,
+    legends_open: bool,
+    stats_open: bool,
+    stats: crate::widget::stats_widget::StatsWidget,
     fit: crate::widget::fit_widget::FitWidget,
     /// The curve the fit window fits (silx `FitAction` fitted item).
     fit_item: Option<ItemHandle>,
@@ -11292,6 +11384,8 @@ pub struct Plot1D {
         crate::widget::items_selection_dialog::ItemsSelectionDialog,
         Vec<ItemHandle>,
     )>,
+    /// The X/Y readout below the plot (silx `Plot1D` `position=True`).
+    position: PositionBar,
 }
 
 /// The plot a `Plot1D` is built on: curve labels, silx's `Plot1D` toolbar.
@@ -11314,12 +11408,39 @@ impl Plot1D {
             inner: curves_plot(render_state, id),
             curves_roi: Default::default(),
             curves_roi_open: false,
+            legends_open: false,
+            stats_open: false,
+            stats: crate::widget::stats_widget::StatsWidget::new(),
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
             fit_item: None,
             x_range_updated_on_zoom: false,
             fitted_item_updated_from_active_curve: false,
             fit_picker: None,
+            position: PositionBar::new(),
         }
+    }
+
+    /// Draw the plot with its position bar below (silx `PlotWindow`'s
+    /// `_positionWidget`).
+    pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        if self.position.visible {
+            let (shown, snapped) = self.position.displayed(&self.inner);
+            self.position
+                .show(ui, self.inner.plot().id, shown, snapped, &[]);
+        }
+        let response = self.inner.show(ui);
+        self.position.track(&response);
+        response
+    }
+
+    /// Whether the position bar is shown (silx `position` argument).
+    pub fn position_visible(&self) -> bool {
+        self.position.visible
+    }
+
+    /// Show or hide the position bar.
+    pub fn set_position_visible(&mut self, visible: bool) {
+        self.position.visible = visible;
     }
 
     /// Whether the fit range follows the plot's X zoom (silx
@@ -11633,6 +11754,26 @@ impl Plot1D {
         })
     }
 
+    /// Whether the legends window the options menu opens is shown.
+    pub fn legends_open(&self) -> bool {
+        self.legends_open
+    }
+
+    /// Show or hide the legends window (silx legends dock).
+    pub fn set_legends_open(&mut self, open: bool) {
+        self.legends_open = open;
+    }
+
+    /// Whether the statistics window the options menu opens is shown.
+    pub fn stats_open(&self) -> bool {
+        self.stats_open
+    }
+
+    /// Show or hide the statistics window (silx stats dock).
+    pub fn set_stats_open(&mut self, open: bool) {
+        self.stats_open = open;
+    }
+
     /// Whether the ROI table window the toolbar's ROI button opens is shown.
     pub fn curves_roi_open(&self) -> bool {
         self.curves_roi_open
@@ -11673,7 +11814,7 @@ impl Plot1D {
     /// Draw the toolbar, its tool windows, then the plot.
     pub fn show_with_toolbar(&mut self, ui: &mut egui::Ui) -> PlotWithToolbarResponse {
         let toolbar = self.show_toolbar(ui);
-        let plot = self.inner.show(ui);
+        let plot = self.show(ui);
         PlotWithToolbarResponse { toolbar, plot }
     }
 
@@ -11684,13 +11825,15 @@ impl Plot1D {
         add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (PlotWithToolbarResponse, R) {
         let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
-        let plot = self.inner.show(ui);
+        let plot = self.show(ui);
         (PlotWithToolbarResponse { toolbar, plot }, extra)
     }
 
     fn tool_checks(&self) -> ToolChecks {
         ToolChecks {
             roi: self.curves_roi_open,
+            legends: self.legends_open,
+            stats: self.stats_open,
             fit: self.fit.is_open(),
             ..ToolChecks::default()
         }
@@ -11761,6 +11904,49 @@ impl Plot1D {
         }
         if out.fit_clicked {
             self.set_fit_open(!self.fit.is_open());
+        }
+        if out.legends_clicked {
+            self.legends_open = !self.legends_open;
+        }
+        if out.stats_clicked {
+            self.stats_open = !self.stats_open;
+        }
+        if self.stats_open {
+            let id = egui::Id::new(self.inner.plot().id).with("stats_window");
+            let viewport = (
+                self.inner.x_limits(),
+                self.inner.y_limits(YAxis::Left).unwrap_or((0.0, 1.0)),
+            );
+            let inner = &self.inner;
+            let stats = &mut self.stats;
+            let signals = crate::widget::detached::show_detached(
+                ui.ctx(),
+                id,
+                "Curves stats",
+                egui::vec2(560.0, 220.0),
+                None,
+                |ui| inner.show_all_stats_widget(ui, stats, Some(viewport)),
+            );
+            if signals.close_requested {
+                self.stats_open = false;
+            }
+        }
+        if self.legends_open {
+            let id = egui::Id::new(self.inner.plot().id).with("legends_window");
+            let inner = &mut self.inner;
+            let signals = crate::widget::detached::show_detached(
+                ui.ctx(),
+                id,
+                "Legends",
+                egui::vec2(220.0, 200.0),
+                None,
+                |ui| {
+                    inner.show_legend(ui);
+                },
+            );
+            if signals.close_requested {
+                self.legends_open = false;
+            }
         }
         if self.fit.is_open() {
             self.sync_fit();
@@ -11936,6 +12122,8 @@ impl HistogramWidget {
         let (id, rs) = (self.id, &self.render_state);
         self.plot.get_or_insert_with(|| {
             let mut plot = Plot1D::new(rs, id);
+            // silx `HistogramWidget` is a bare `PlotWidget`: no position bar.
+            plot.set_position_visible(false);
             plot.set_graph_x_label("Value");
             plot.plot_mut().set_data_margins(DataMargins {
                 x_min: 0.1,
@@ -12643,6 +12831,8 @@ pub struct Plot2D {
     /// Interaction mode to restore once the colormap dialog's "Selection"
     /// rectangle draw ends.
     selection_prev_mode: Option<PlotInteractionMode>,
+    /// The X/Y/Data/Dims readout below the plot (silx `Plot2D` `posInfo`).
+    position: PositionBar,
 }
 
 impl Plot2D {
@@ -12664,7 +12854,75 @@ impl Plot2D {
             profile: ProfileTool::new(render_state, id),
             selection_prev_mode: None,
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
+            position: PositionBar::new(),
         }
+    }
+
+    /// Whether the position bar is shown (silx `position` argument).
+    pub fn position_visible(&self) -> bool {
+        self.position.visible
+    }
+
+    /// Show or hide the position bar.
+    pub fn set_position_visible(&mut self, visible: bool) {
+        self.position.visible = visible;
+    }
+
+    /// The `Data` and `Dims` columns for the bar's cursor (silx
+    /// `Plot2D._getImageValue` / `_getImageDims`): the value of the top-most
+    /// image pixel under it (`"<value>, Masked"` where the mask is set), `-`
+    /// off every image, and the active image's `WxH`.
+    fn position_extra(&self, shown: Option<[f64; 2]>) -> [(&'static str, String); 2] {
+        use crate::widget::position_info::{EMPTY_PLACEHOLDER, format_value};
+        let Some([x, y]) = shown else {
+            return [
+                ("Data", EMPTY_PLACEHOLDER.to_owned()),
+                ("Dims", EMPTY_PLACEHOLDER.to_owned()),
+            ];
+        };
+        let image = |handle| match self.inner.retained_data(handle) {
+            Some(RetainedItemData::Image {
+                data,
+                width,
+                height,
+                ..
+            }) => Some((data, *width, *height)),
+            _ => None,
+        };
+        let picks = self
+            .inner
+            .data_to_pixel(x, y, YAxis::Left)
+            .map(|px| {
+                self.inner
+                    .pick_items_where(px.x, px.y, |handle| image(handle).is_some())
+            })
+            .unwrap_or_default();
+        let data = picks
+            .iter()
+            .find_map(|(handle, pick)| match (pick, image(*handle)) {
+                (PickResult::ImagePixel { col, row }, Some((data, width, height))) => {
+                    let index = *row as usize * width + *col as usize;
+                    let masked = (
+                        self.mask_tools.width as usize,
+                        self.mask_tools.height as usize,
+                    ) == (width, height)
+                        && self.mask_tools.mask.get(index).is_some_and(|&m| m != 0);
+                    let value = format_value(*data.get(index)?);
+                    Some(if masked {
+                        format!("{value}, Masked")
+                    } else {
+                        value
+                    })
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| "-".to_owned());
+        let dims = self
+            .inner
+            .active_image_handle()
+            .and_then(image)
+            .map_or_else(|| "-".to_owned(), |(_, w, h)| format!("{w}x{h}"));
+        [("Data", data), ("Dims", dims)]
     }
 
     /// Route horizontal, vertical and cross profiles away from the window
@@ -12694,9 +12952,23 @@ impl Plot2D {
         &mut self.mask_tools
     }
 
-    /// Draw the plot, then drive the mask tool over it: resize the mask to the
-    /// active image, apply the active tool and upload the overlay.
+    /// Draw the plot with its position bar below (silx `PlotWindow`'s
+    /// `_positionWidget`), then drive the mask tool over it.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        if self.position.visible {
+            let (shown, snapped) = self.position.displayed(&self.inner);
+            let extra = self.position_extra(shown);
+            self.position
+                .show(ui, self.inner.plot().id, shown, snapped, &extra);
+        }
+        let response = self.show_plot(ui);
+        self.position.track(&response);
+        response
+    }
+
+    /// Resize the mask to the active image, apply the active tool, draw the
+    /// plot and upload the mask overlay.
+    fn show_plot(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         if let Some(handle) = self.inner.active_image_handle()
             && let Some(RetainedItemData::Image { width, height, .. }) =
                 self.inner.retained_data(handle)
@@ -12955,6 +13227,8 @@ impl Plot2D {
             mask: self.mask_open,
             roi: false,
             fit: false,
+            legends: false,
+            stats: false,
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
             profile_clearable: self.profile.mode != ProfileMode::None
@@ -15098,9 +15372,6 @@ pub struct ImageView {
     /// items/image.py: max / mean / min).
     aggregation: AggregationMode,
     events: Vec<ImageViewEvent>,
-    /// Cursor-coordinate readout fed by the live pointer (silx
-    /// `tools/PositionInfo.PositionInfo`, bound to the plot `sigMouseMoved`).
-    position_info: crate::widget::position_info::PositionInfo,
     /// Last cursor data coordinates `(x, y)` from a pointer move/click over the
     /// image plot, or `None` when no pointer event landed on the data area.
     cursor: Option<[f64; 2]>,
@@ -15263,6 +15534,8 @@ impl ImageView {
         let mut image_plot = Plot2D::new(render_state, image_id);
         image_plot.set_graph_cursor(true);
         image_plot.set_keep_data_aspect_ratio(true);
+        // silx `ImageView` passes `position=False`; it shows the pixel itself.
+        image_plot.set_position_visible(false);
         // ImageView renders its own dedicated colorbar column (silx
         // `getColorBarWidget` at grid (0,2), ImageView.py:499). The image plot
         // still carries the active image's colormap, which would otherwise draw
@@ -15279,6 +15552,8 @@ impl ImageView {
         // edge. The "sum" axis is histo_h's Y and histo_v's X; the other axis is
         // synced to the image and overrides any margin there.
         let mut histo_h = Plot1D::new(render_state, image_id + 2);
+        // silx `_SideHistogram` is a bare `PlotWidget`: no position bar.
+        histo_h.set_position_visible(false);
         histo_h.clear_graph_x_label();
         histo_h.clear_graph_y_label(YAxis::Left);
         histo_h.set_graph_grid(false);
@@ -15294,6 +15569,8 @@ impl ImageView {
         });
 
         let mut histo_v = Plot1D::new(render_state, image_id + 3);
+        // silx `_SideHistogram` is a bare `PlotWidget`: no position bar.
+        histo_v.set_position_visible(false);
         histo_v.clear_graph_x_label();
         histo_v.clear_graph_y_label(YAxis::Left);
         histo_v.set_graph_grid(false);
@@ -15328,7 +15605,6 @@ impl ImageView {
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
             events: Vec::new(),
-            position_info: crate::widget::position_info::PositionInfo::with_xy(),
             cursor: None,
             radar: crate::widget::radar_view::RadarView::default(),
             show_colorbar: true,
@@ -15887,12 +16163,10 @@ impl ImageView {
             self.upload_image();
         }
 
-        // Feed the live cursor (silx sigMouseMoved) into the PositionInfo
-        // readout, then render it below the image.
+        // Track the live cursor (silx sigMouseMoved) for `value_changed`.
         if let Some(cursor) = cursor_from_pointer_event(plot_response.pointer_event.as_ref()) {
             self.cursor = Some(cursor);
         }
-        self.position_info.ui(ui, self.cursor);
     }
 
     /// The active profile-extraction mode of the profile tool (silx
@@ -15995,29 +16269,10 @@ impl ImageView {
         &self.radar
     }
 
-    /// The last cursor data coordinates `(x, y)` fed into the PositionInfo
-    /// readout from a pointer move/click, or `None`.
+    /// The last cursor data coordinates `(x, y)` from a pointer move/click,
+    /// or `None`.
     pub fn cursor(&self) -> Option<[f64; 2]> {
         self.cursor
-    }
-
-    /// The position-info readout bound to the live cursor (silx
-    /// `tools/PositionInfo.PositionInfo`).
-    pub fn position_info(&self) -> &crate::widget::position_info::PositionInfo {
-        &self.position_info
-    }
-
-    /// Mutable access to the position-info readout, to add converter columns
-    /// (silx `PositionInfo(converters=...)`).
-    pub fn position_info_mut(&mut self) -> &mut crate::widget::position_info::PositionInfo {
-        &mut self.position_info
-    }
-
-    /// The PositionInfo readout strings at the current live cursor (silx
-    /// `PositionInfo` value fields). One string per converter column;
-    /// `"------"` when no cursor has been seen.
-    pub fn position_info_values(&self) -> Vec<String> {
-        self.position_info.values(self.cursor)
     }
 
     /// Set the foreground and grid colors of the image plot and both side
@@ -18013,6 +18268,8 @@ impl StackView {
     /// from a separate high range.
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = Plot2D::new(render_state, id);
+        // silx `StackView` passes `position=None` to its `PlotWindow`.
+        inner.set_position_visible(false);
         inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
         Self {
