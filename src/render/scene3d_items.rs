@@ -6330,6 +6330,73 @@ mod tests {
         assert_eq!(ComplexMode::AmplitudePhase.to_scalar(3.0, 4.0), 0.0);
     }
 
+    /// silx `ComplexField3D.getData(mode=...)` / `getDataRange(mode)` of the
+    /// 2×2×2 field `[3+4j, -1, -2j, -3-3j, 1+1j, 0, 2-1j, -0.5+0.25j]`.
+    #[test]
+    fn complex_field_modes_match_silx_numbers() {
+        let re = [3.0, -1.0, 0.0, -3.0, 1.0, 0.0, 2.0, -0.5];
+        let im = [4.0, 0.0, -2.0, -3.0, 1.0, 0.0, -1.0, 0.25];
+        let cf = ComplexField3D::new().with_data(&re, &im, 2, 2, 2);
+        type Case = (ComplexMode, [f32; 8], (f32, f32, f32));
+        let cases: [Case; 5] = [
+            (ComplexMode::Real, re, (-3.0, 1.0, 3.0)),
+            (ComplexMode::Imaginary, im, (-3.0, 0.25, 4.0)),
+            (
+                ComplexMode::Absolute,
+                [
+                    5.0,
+                    1.0,
+                    2.0,
+                    4.242_640_5,
+                    std::f32::consts::SQRT_2,
+                    0.0,
+                    2.236_068,
+                    0.559_017,
+                ],
+                (0.0, 0.559_017, 5.0),
+            ),
+            (
+                ComplexMode::Phase,
+                [
+                    0.927_295_2,
+                    std::f32::consts::PI,
+                    -1.570_796_4,
+                    -2.356_194_5,
+                    std::f32::consts::FRAC_PI_4,
+                    0.0,
+                    -0.463_647_63,
+                    2.677_945,
+                ],
+                (
+                    -2.356_194_5,
+                    std::f32::consts::FRAC_PI_4,
+                    std::f32::consts::PI,
+                ),
+            ),
+            // numpy: `abs(z) ** 2` squares the float32 amplitude.
+            (
+                ComplexMode::SquareAmplitude,
+                [25.0, 1.0, 4.0, 17.999_998, 1.999_999_9, 0.0, 5.0, 0.3125],
+                (0.0, 0.3125, 25.0),
+            ),
+        ];
+        for (mode, want, range) in cases {
+            let got = cf.projected_data(mode).unwrap();
+            if matches!(mode, ComplexMode::Phase | ComplexMode::SquareAmplitude) {
+                // f32 `atan2` differs by one ulp between libm and numpy, and
+                // `ComplexMode::to_scalar` (core/complex.rs, shared with the 2D
+                // views) squares `re² + im²` where numpy squares the rounded
+                // amplitude: 18 vs 17.999998.
+                for (g, w) in got.iter().zip(want) {
+                    assert!((g - w).abs() <= 2.5e-6, "{mode:?} {g} vs {w}");
+                }
+                continue;
+            }
+            assert_eq!(got, want, "{mode:?} data");
+            assert_eq!(cf.data_range_for(mode), Some(range), "{mode:?} range");
+        }
+    }
+
     #[test]
     fn complex_field_rejects_bad_shape() {
         let mut cf = ComplexField3D::new();
