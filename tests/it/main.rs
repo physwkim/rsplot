@@ -164,6 +164,7 @@ mod stack_profile_window;
 mod stack_view_data;
 mod stack_view_frame_spin;
 mod stats_feed_items;
+mod stats_widget_ui;
 mod toolbar_grip;
 mod toolbars;
 mod unique_legend;

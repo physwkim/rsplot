@@ -538,7 +538,7 @@ impl StatsWidget {
         self.needs_update = false;
     }
 
-    /// Render the toolbar (update-mode + visible-data toggles) and the table.
+    /// Render the toolbar (item and data-range choices, update mode) and the table.
     ///
     /// `inputs` is the current set of `(label, data)` items; `viewport` is the
     /// visible data rectangle used when the on-visible-data toggle is on.
@@ -549,6 +549,39 @@ impl StatsWidget {
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
         ui.horizontal(|ui| {
+            // silx `_OptionsWidget`: two exclusive pairs of choices, the
+            // update action only in manual mode.
+            let all = ui
+                .selectable_label(!self.display_only_active, "All items")
+                .on_hover_text("Display stats for all available items.");
+            let active = ui
+                .selectable_label(self.display_only_active, "Active items only")
+                .on_hover_text("Display stats for active items only.");
+            if all.clicked() {
+                self.set_display_only_active_item(false);
+            }
+            if active.clicked() {
+                self.set_display_only_active_item(true);
+            }
+            ui.separator();
+            let full = ui
+                .selectable_label(!self.on_visible_data, "Use the full data range")
+                .on_hover_text("Use the full data range.");
+            let visible = ui
+                .selectable_label(self.on_visible_data, "Use the visible data range")
+                .on_hover_text(
+                    "Use the visible data range.\nIf activated the data is filtered to only \
+                     use visible data of the plot. The filtering is a data sub-sampling. \
+                     No interpolation is made to fit data to boundaries.",
+                );
+            if full.clicked() {
+                self.set_on_visible_data(false);
+            }
+            if visible.clicked() {
+                self.set_on_visible_data(true);
+            }
+            ui.separator();
+            // rsplot-only: silx exposes the update mode through the API only.
             let mut auto = self.update_mode == UpdateMode::Auto;
             if ui.checkbox(&mut auto, "Auto update").changed() {
                 self.set_update_mode(if auto {
@@ -557,15 +590,12 @@ impl StatsWidget {
                     UpdateMode::Manual
                 });
             }
-            let mut on_visible = self.on_visible_data;
-            if ui.checkbox(&mut on_visible, "Visible data only").changed() {
-                self.set_on_visible_data(on_visible);
-            }
-            let mut only_active = self.display_only_active;
-            if ui.checkbox(&mut only_active, "Active item only").changed() {
-                self.set_display_only_active_item(only_active);
-            }
-            if self.update_mode == UpdateMode::Manual && ui.button("Update").clicked() {
+            if self.update_mode == UpdateMode::Manual
+                && ui
+                    .button("update statistics")
+                    .on_hover_text("update statistics")
+                    .clicked()
+            {
                 self.request_update();
             }
         });
