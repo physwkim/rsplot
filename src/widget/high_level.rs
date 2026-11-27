@@ -17257,34 +17257,34 @@ fn nearest_candidate_in_data(
 pub fn scatter_position_info(
     pick: Option<ScatterPick>,
 ) -> crate::widget::position_info::PositionInfo {
-    use crate::widget::position_info::{Converter, PositionInfo, format_value};
+    use crate::widget::position_info::{Converter, PositionInfo};
     let columns: Vec<(String, Converter)> = vec![
         (
             "X".to_owned(),
             Box::new(move |x, _| match pick {
-                Some(p) => format_value(p.x),
-                None => format_value(x),
+                Some(p) => p.x.into(),
+                None => x.into(),
             }),
         ),
         (
             "Y".to_owned(),
             Box::new(move |_, y| match pick {
-                Some(p) => format_value(p.y),
-                None => format_value(y),
+                Some(p) => p.y.into(),
+                None => y.into(),
             }),
         ),
         (
             "Data".to_owned(),
             Box::new(move |_, _| match pick {
-                Some(p) => format_value(p.value),
-                None => "-".to_owned(),
+                Some(p) => p.value.into(),
+                None => "-".into(),
             }),
         ),
         (
             "Index".to_owned(),
             Box::new(move |_, _| match pick {
-                Some(p) => p.index.to_string(),
-                None => "-".to_owned(),
+                Some(p) => p.index.to_string().into(),
+                None => "-".into(),
             }),
         ),
     ];

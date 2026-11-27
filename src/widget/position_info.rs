@@ -3,7 +3,7 @@
 //!
 //! [`PositionInfo`] is a horizontal label bar showing the current cursor data
 //! coordinates through a list of named converter functions
-//! `(name, fn(x, y) -> String)`. It mirrors silx `PositionInfo`
+//! `(name, fn(x, y) -> Value)`. It mirrors silx `PositionInfo`
 //! (PositionInfo.py:64-318):
 //!
 //! - The default converters display `X` and `Y` (PositionInfo.py:117).
@@ -12,7 +12,8 @@
 //! - When no cursor position is available the value fields show `"------"`
 //!   (PositionInfo.py:131).
 //! - Numeric converter results are formatted with `%.7g` (silx
-//!   `valueToString`, PositionInfo.py:315) via [`format_value`].
+//!   `valueToString`, PositionInfo.py:315) via [`Value::Number`]; strings
+//!   show as-is and sequences comma-joined ([`Value`]).
 //!
 //! The pure snapping kernels (PositionInfo.py:236-292) live here:
 //! [`snap_to_nearest`] / [`SNAP_THRESHOLD_DIST`] rank projected candidates by
@@ -29,19 +30,85 @@
 //! [`PositionInfo::ui_snapped`], which reddens the labels in the no-snap state
 //! (silx :200).
 
-/// A converter mapping cursor data coordinates `(x, y)` to a display string.
+/// What a converter returns, mirroring the branches of silx
+/// `PositionInfo.valueToString` (PositionInfo.py:306-318).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// Any non-number, non-sequence result: `str(value)`, shown as-is.
+    Text(String),
+    /// A Python `numbers.Real` (float, int, bool): `"%.7g"`.
+    Number(f64),
+    /// A tuple or list: each element converted recursively, joined by `", "`.
+    List(Vec<Value>),
+}
+
+impl Value {
+    /// The displayed text (silx `valueToString`).
+    pub fn to_text(&self) -> String {
+        match self {
+            Value::Text(text) => text.clone(),
+            Value::Number(number) => format_value(*number),
+            Value::List(items) => items
+                .iter()
+                .map(Value::to_text)
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
+}
+
+impl From<String> for Value {
+    fn from(text: String) -> Self {
+        Value::Text(text)
+    }
+}
+
+impl From<&str> for Value {
+    fn from(text: &str) -> Self {
+        Value::Text(text.to_owned())
+    }
+}
+
+macro_rules! value_from_number {
+    ($($t:ty),*) => {$(
+        impl From<$t> for Value {
+            fn from(number: $t) -> Self {
+                Value::Number(f64::from(number))
+            }
+        }
+    )*};
+}
+value_from_number!(f64, f32, i8, i16, i32, u8, u16, u32);
+
+impl From<bool> for Value {
+    fn from(flag: bool) -> Self {
+        Value::Number(f64::from(u8::from(flag)))
+    }
+}
+
+impl<V: Into<Value>> From<Vec<V>> for Value {
+    fn from(items: Vec<V>) -> Self {
+        Value::List(items.into_iter().map(Into::into).collect())
+    }
+}
+
+impl<V: Into<Value>, const N: usize> From<[V; N]> for Value {
+    fn from(items: [V; N]) -> Self {
+        Value::List(items.into_iter().map(Into::into).collect())
+    }
+}
+
+/// A converter mapping cursor data coordinates `(x, y)` to a [`Value`].
 ///
-/// This is the boxed `Fn(f64, f64) -> String` half of the silx
-/// `(name, function)` converter pair (PositionInfo.py:127); the convenience
-/// constructors wrap numeric silx converters with [`format_value`] (`%.7g`).
-pub type Converter = Box<dyn Fn(f64, f64) -> String>;
+/// This is the boxed `Fn(f64, f64) -> Value` half of the silx
+/// `(name, function)` converter pair (PositionInfo.py:127).
+pub type Converter = Box<dyn Fn(f64, f64) -> Value>;
 
 /// A horizontal cursor-coordinate readout bar.
 ///
 /// Holds an ordered list of `(label, converter)` pairs. Each converter maps
 /// the cursor data coordinates `(x, y)` to a display string; numeric silx
-/// converters are wrapped with [`format_value`] (`%.7g`) by the convenience
-/// constructors.
+/// converters are formatted by [`Value::to_text`].
 pub struct PositionInfo {
     converters: Vec<(String, Field)>,
     snapping_mode: SnappingMode,
@@ -49,7 +116,7 @@ pub struct PositionInfo {
 
 /// A converter that can fail; the `Err` text is only for the caller's log,
 /// the field shows `Error` (silx `except Exception`, PositionInfo.py:296).
-pub type FallibleConverter = Box<dyn Fn(f64, f64) -> Result<String, String>>;
+pub type FallibleConverter = Box<dyn Fn(f64, f64) -> Result<Value, String>>;
 
 enum Field {
     Plain(Converter),
@@ -62,11 +129,13 @@ const ERROR_TEXT: &str = "Error";
 impl Field {
     /// A panicking plain converter counts as a failure like a Python exception.
     fn eval(&self, x: f64, y: f64) -> String {
-        match self {
-            Field::Plain(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(x, y)))
-                .unwrap_or_else(|_| ERROR_TEXT.to_owned()),
-            Field::Fallible(f) => f(x, y).unwrap_or_else(|_| ERROR_TEXT.to_owned()),
-        }
+        let value = match self {
+            Field::Plain(f) => {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(x, y))).ok()
+            }
+            Field::Fallible(f) => f(x, y).ok(),
+        };
+        value.map_or_else(|| ERROR_TEXT.to_owned(), |value| value.to_text())
     }
 }
 
@@ -106,8 +175,8 @@ impl PositionInfo {
     /// each formatted with `%.7g`.
     pub fn with_xy() -> Self {
         Self::new(vec![
-            ("X".to_owned(), Box::new(|x: f64, _y: f64| format_value(x))),
-            ("Y".to_owned(), Box::new(|_x: f64, y: f64| format_value(y))),
+            ("X".to_owned(), Box::new(|x: f64, _y: f64| x.into())),
+            ("Y".to_owned(), Box::new(|_x: f64, y: f64| y.into())),
         ])
     }
 
@@ -118,11 +187,11 @@ impl PositionInfo {
         Self::new(vec![
             (
                 "Radius".to_owned(),
-                Box::new(|x: f64, y: f64| format_value(x.hypot(y))),
+                Box::new(|x: f64, y: f64| x.hypot(y).into()),
             ),
             (
                 "Angle".to_owned(),
-                Box::new(|x: f64, y: f64| format_value(y.atan2(x).to_degrees())),
+                Box::new(|x: f64, y: f64| y.atan2(x).to_degrees().into()),
             ),
         ])
     }
@@ -138,19 +207,6 @@ impl PositionInfo {
     pub fn push_fallible(&mut self, label: impl Into<String>, converter: FallibleConverter) {
         self.converters
             .push((label.into(), Field::Fallible(converter)));
-    }
-
-    /// Convenience: append a numeric converter, formatting its result with
-    /// `%.7g` (silx `valueToString`, PositionInfo.py:315).
-    pub fn push_numeric(
-        &mut self,
-        label: impl Into<String>,
-        converter: impl Fn(f64, f64) -> f64 + 'static,
-    ) {
-        self.converters.push((
-            label.into(),
-            Field::Plain(Box::new(move |x, y| format_value(converter(x, y)))),
-        ));
     }
 
     /// The number of converter columns.
@@ -671,9 +727,30 @@ mod tests {
     }
 
     #[test]
+    fn value_follows_the_value_to_string_branches() {
+        // PositionInfo.py:306-318: str as-is, Real "%.7g", tuple/list joined
+        // with ", " (recursively), anything else str().
+        assert_eq!(Value::from("1/3").to_text(), "1/3");
+        assert_eq!(Value::from(1.0 / 3.0).to_text(), "0.3333333");
+        assert_eq!(Value::from(12345678_i32).to_text(), "1.234568e+07");
+        assert_eq!(Value::from(true).to_text(), "1");
+        assert_eq!(Value::from([1.5, 2.0]).to_text(), "1.5, 2");
+        let nested = Value::List(vec![Value::from("a"), Value::from(vec![0.5, 1e-5])]);
+        assert_eq!(nested.to_text(), "a, 0.5, 1e-05");
+        assert_eq!(Value::List(vec![]).to_text(), "");
+    }
+
+    #[test]
+    fn a_converter_may_return_a_sequence() {
+        let mut p = PositionInfo::new(vec![]);
+        p.push("Pair", Box::new(|x, y| [x, y].into()));
+        assert_eq!(p.values(Some([1.0, 2.5])), ["1, 2.5"]);
+    }
+
+    #[test]
     fn custom_numeric_converter() {
         let mut p = PositionInfo::new(vec![]);
-        p.push_numeric("Sum", |x, y| x + y);
+        p.push("Sum", Box::new(|x, y| (x + y).into()));
         assert!(!p.is_empty());
         let v = p.values(Some([2.5, 1.5]));
         assert_eq!(v, vec!["4".to_owned()]);
@@ -685,9 +762,9 @@ mod tests {
             "Quad".to_owned(),
             Box::new(|x: f64, y: f64| {
                 if x >= 0.0 && y >= 0.0 {
-                    "I".to_owned()
+                    "I".into()
                 } else {
-                    "other".to_owned()
+                    "other".into()
                 }
             }),
         )]);
