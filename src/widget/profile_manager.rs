@@ -846,6 +846,9 @@ pub struct ProfileManager {
     limits: PlotLimits,
     single_profile: bool,
     stored: StoredParams,
+    /// The one root ROI whose edits are remembered: the last one added (silx
+    /// `_StoreLastParamBehavior.setProfileRoi`).
+    spied: Option<ProfileRoiId>,
     cursor_color: Option<[u8; 4]>,
     color_from_cursor: bool,
     tracking: bool,
@@ -864,6 +867,7 @@ impl Default for ProfileManager {
             },
             single_profile: true,
             stored: StoredParams::default(),
+            spied: None,
             cursor_color: None,
             color_from_cursor: true,
             tracking: false,
@@ -997,6 +1001,7 @@ impl ProfileManager {
         }
         let color = self.default_color();
         let root = self.push(kind, geometry, params, color, None);
+        self.spied = Some(root);
         if let Some((h, v)) = kind.cross_lines() {
             for k in [h, v] {
                 let child = self.push(ManagedKind::Roi(k), geometry, params, color, Some(root));
@@ -1144,9 +1149,11 @@ impl ProfileManager {
         Some(e.focus_proxy.unwrap_or(id))
     }
 
-    /// The remembered-parameter class of the ROI whose parameters `id` edits.
+    /// The remembered-parameter class of the ROI whose parameters `id` edits,
+    /// `None` unless that ROI is the spied one.
     fn store_class(&self, id: ProfileRoiId) -> Option<StoreClass> {
-        self.entry(self.param_owner(id)?)?.kind.store_class()
+        let owner = self.param_owner(id).filter(|o| Some(*o) == self.spied)?;
+        self.entry(owner)?.kind.store_class()
     }
 
     fn edit_params(&mut self, id: ProfileRoiId, f: impl FnOnce(&mut ProfileParams)) {
@@ -2545,6 +2552,23 @@ mod tests {
         assert_eq!(m.name(v), Some(""));
         m.remove_roi(h);
         assert_eq!(m.name(v), Some("Profile"));
+    }
+
+    #[test]
+    fn only_the_most_recently_added_roi_feeds_the_remembered_parameters() {
+        // silx `_StoreLastParamBehavior.setProfileRoi` spies one root ROI at a
+        // time, the last one added.
+        let mut m = image_manager();
+        m.set_single_profile(false);
+        let a = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(1.0));
+        let b = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(2.0));
+        m.set_line_width(a, 5);
+        let c = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(3.0));
+        assert_eq!(m.params(c).map(|p| p.line_width), Some(1));
+        m.set_line_width(c, 3);
+        m.set_line_width(b, 7);
+        let d = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(4.0));
+        assert_eq!(m.params(d).map(|p| p.line_width), Some(3));
     }
 
     #[test]
