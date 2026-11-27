@@ -59,3 +59,12 @@ fn legacy_mode_counts_only_visible_curves() {
     p.set_active_curve_selection_mode(Mode::Legacy);
     assert_eq!(p.active_curve(), Some(a));
 }
+
+#[test]
+fn programmatic_set_limits_obeys_range_constraints() {
+    let mut p = plot();
+    p.set_x_min_range(Some(5.0));
+    p.set_limits(0.0, 1.0, 0.0, 1.0, None);
+    let (lo, hi) = p.x_limits();
+    assert!(hi - lo >= 5.0 - 1e-9, "span {}", hi - lo);
+}
