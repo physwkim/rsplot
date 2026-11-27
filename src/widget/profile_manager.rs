@@ -740,7 +740,44 @@ pub enum ManagedKind {
     StackCross,
 }
 
+/// Which remembered parameters a ROI takes part in (silx
+/// `_StoreLastParamBehavior.storeProperties`/`restoreProperties`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StoreClass {
+    /// Method and line width.
+    Image,
+    /// Method, line width and profile type.
+    Stack,
+    /// Number of points.
+    Scatter,
+}
+
+impl StoreClass {
+    fn has_method_and_width(self) -> bool {
+        matches!(self, StoreClass::Image | StoreClass::Stack)
+    }
+}
+
 impl ManagedKind {
+    /// `None` for the scatter slice ROIs, which silx neither stores nor restores.
+    fn store_class(self) -> Option<StoreClass> {
+        use ProfileRoiKind::*;
+        match self {
+            ManagedKind::ImageCross => Some(StoreClass::Image),
+            ManagedKind::StackCross => Some(StoreClass::Stack),
+            ManagedKind::ScatterCross => Some(StoreClass::Scatter),
+            ManagedKind::ScatterSliceCross => None,
+            ManagedKind::Roi(k) => match k {
+                ImageHLine | ImageVLine | ImageLine | ImageDirectedLine | ImageRect => {
+                    Some(StoreClass::Image)
+                }
+                StackHLine | StackVLine | StackLine => Some(StoreClass::Stack),
+                ScatterHLine | ScatterVLine | ScatterLine => Some(StoreClass::Scatter),
+                ScatterSliceH | ScatterSliceV => None,
+            },
+        }
+    }
+
     /// The `(horizontal, vertical)` kinds of a cross.
     fn cross_lines(self) -> Option<(ProfileRoiKind, ProfileRoiKind)> {
         use ProfileRoiKind::*;
@@ -941,17 +978,20 @@ impl ProfileManager {
             self.clear_profile();
         }
         let mut params = ProfileParams::default();
-        if let Some(m) = self.stored.method {
-            params.method = m;
+        let class = kind.store_class();
+        if class.is_some_and(StoreClass::has_method_and_width) {
+            if let Some(m) = self.stored.method {
+                params.method = m;
+            }
+            if let Some(w) = self.stored.line_width {
+                params.line_width = w;
+            }
         }
-        if let Some(w) = self.stored.line_width {
-            params.line_width = w;
-        }
-        if let Some(n) = self.stored.n_points {
-            params.n_points = n;
-        }
-        if let Some(t) = self.stored.profile_type {
+        if let (Some(StoreClass::Stack), Some(t)) = (class, self.stored.profile_type) {
             params.profile_type = t;
+        }
+        if let (Some(StoreClass::Scatter), Some(n)) = (class, self.stored.n_points) {
+            params.n_points = n;
         }
         let color = self.default_color();
         let root = self.push(kind, geometry, params, color, None);
@@ -1102,6 +1142,11 @@ impl ProfileManager {
         Some(e.focus_proxy.unwrap_or(id))
     }
 
+    /// The remembered-parameter class of the ROI whose parameters `id` edits.
+    fn store_class(&self, id: ProfileRoiId) -> Option<StoreClass> {
+        self.entry(self.param_owner(id)?)?.kind.store_class()
+    }
+
     fn edit_params(&mut self, id: ProfileRoiId, f: impl FnOnce(&mut ProfileParams)) {
         if let Some(owner) = self.param_owner(id) {
             if let Some(e) = self.entry_mut(owner) {
@@ -1113,14 +1158,24 @@ impl ProfileManager {
 
     /// silx `setProfileMethod`.
     pub fn set_method(&mut self, id: ProfileRoiId, method: ProfileMethod) {
-        self.stored.method = Some(method);
+        if self
+            .store_class(id)
+            .is_some_and(StoreClass::has_method_and_width)
+        {
+            self.stored.method = Some(method);
+        }
         self.edit_params(id, |p| p.method = method);
     }
 
     /// silx `setProfileLineWidth`: the width is kept as given; profiles use
     /// `max(1, width)` (silx `createProfile`).
     pub fn set_line_width(&mut self, id: ProfileRoiId, width: u32) {
-        self.stored.line_width = Some(width);
+        if self
+            .store_class(id)
+            .is_some_and(StoreClass::has_method_and_width)
+        {
+            self.stored.line_width = Some(width);
+        }
         self.edit_params(id, |p| p.line_width = width);
     }
 
@@ -1129,14 +1184,18 @@ impl ProfileManager {
         if n < 1 {
             return Err(UnsupportedNPoints(n));
         }
-        self.stored.n_points = Some(n as usize);
+        if self.store_class(id) == Some(StoreClass::Scatter) {
+            self.stored.n_points = Some(n as usize);
+        }
         self.edit_params(id, |p| p.n_points = n as usize);
         Ok(())
     }
 
     /// silx `setProfileType` (stack ROIs).
     pub fn set_profile_type(&mut self, id: ProfileRoiId, kind: StackProfileDimension) {
-        self.stored.profile_type = Some(kind);
+        if self.store_class(id) == Some(StoreClass::Stack) {
+            self.stored.profile_type = Some(kind);
+        }
         self.edit_params(id, |p| p.profile_type = kind);
     }
 
@@ -2361,32 +2420,6 @@ mod tests {
     }
 
     #[test]
-    fn last_used_parameters_are_applied_to_new_rois() {
-        let mut m = image_manager();
-        let a = m.add_roi(
-            ManagedKind::Roi(ImageHLine),
-            ManagedGeometry::Position(29.0),
-        );
-        m.set_method(a, Sum);
-        m.set_line_width(a, 4);
-        m.set_n_points(a, 33).unwrap();
-        m.set_profile_type(a, StackProfileDimension::TwoD);
-        let b = m.add_roi(
-            ManagedKind::Roi(ImageVLine),
-            ManagedGeometry::Position(22.0),
-        );
-        assert_eq!(
-            m.params(b),
-            Some(ProfileParams {
-                method: Sum,
-                line_width: 4,
-                n_points: 33,
-                profile_type: StackProfileDimension::TwoD,
-            })
-        );
-    }
-
-    #[test]
     fn a_line_width_below_one_is_kept_and_profiles_as_one_pixel() {
         // silx `setProfileLineWidth` stores the value as given (run at width 0:
         // `getProfileLineWidth()` is 0, the title reads "width = 0"); only
@@ -2410,6 +2443,71 @@ mod tests {
             ManagedGeometry::Position(22.0),
         );
         assert_eq!(m.params(b).map(|p| p.line_width), Some(0));
+    }
+
+    #[test]
+    fn each_roi_class_remembers_and_restores_only_its_own_parameters() {
+        // silx `_StoreLastParamBehavior`: image ROIs keep method and width,
+        // stack ROIs also the profile type, scatter ROIs only npoints; slice
+        // ROIs keep nothing.
+        use ProfileRoiKind::*;
+        let mut m = ProfileManager::new();
+        let a = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(1.0));
+        m.set_method(a, Sum);
+        m.set_line_width(a, 4);
+        m.set_n_points(a, 33).unwrap();
+        m.set_profile_type(a, StackProfileDimension::TwoD);
+        let b = m.add_roi(ManagedKind::Roi(ImageVLine), ManagedGeometry::Position(2.0));
+        assert_eq!(
+            m.params(b),
+            Some(ProfileParams {
+                method: Sum,
+                line_width: 4,
+                ..ProfileParams::default()
+            })
+        );
+        // A stack ROI takes the shared method and width, and keeps the type it
+        // is given itself.
+        let c = m.add_roi(ManagedKind::Roi(StackHLine), ManagedGeometry::Position(1.0));
+        assert_eq!(
+            m.params(c),
+            Some(ProfileParams {
+                method: Sum,
+                line_width: 4,
+                ..ProfileParams::default()
+            })
+        );
+        m.set_profile_type(c, StackProfileDimension::TwoD);
+        let d = m.add_roi(ManagedKind::StackCross, ManagedGeometry::Cross(1.0, 1.0));
+        assert_eq!(
+            m.params(d).map(|p| p.profile_type),
+            Some(StackProfileDimension::TwoD)
+        );
+        // A scatter ROI takes only npoints.
+        let e = m.add_roi(
+            ManagedKind::Roi(ScatterHLine),
+            ManagedGeometry::Position(1.0),
+        );
+        m.set_n_points(e, 77).unwrap();
+        let f = m.add_roi(
+            ManagedKind::Roi(ScatterVLine),
+            ManagedGeometry::Position(1.0),
+        );
+        assert_eq!(
+            m.params(f),
+            Some(ProfileParams {
+                n_points: 77,
+                ..ProfileParams::default()
+            })
+        );
+        // An image ROI does not take npoints; a slice ROI takes nothing.
+        let g = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(1.0));
+        assert_eq!(m.params(g).map(|p| p.n_points), Some(1024));
+        let h = m.add_roi(
+            ManagedKind::Roi(ScatterSliceH),
+            ManagedGeometry::Position(1.0),
+        );
+        assert_eq!(m.params(h), Some(ProfileParams::default()));
     }
 
     #[test]
