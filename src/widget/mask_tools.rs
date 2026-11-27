@@ -953,7 +953,7 @@ impl MaskToolsWidget {
             // therefore begins its own row.
             ui.end_row();
             if self.multiple_masks == MultipleMasks::Exclusive {
-                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"));
             }
 
             // Per-level overlay color override (silx `getCurrentMaskColor` /
@@ -990,8 +990,9 @@ impl MaskToolsWidget {
                 .add(
                     egui::Slider::new(&mut alpha, 0.3..=1.0)
                         .step_by(0.1)
-                        .text("Transparency"),
+                        .text("Display:"),
                 )
+                .on_hover_text("Set the transparency of the mask display")
                 .changed()
             {
                 self.set_transparency(alpha);

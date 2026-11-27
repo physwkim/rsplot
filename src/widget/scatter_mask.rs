@@ -646,7 +646,7 @@ impl ScatterMaskWidget {
                     .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
                 ui.end_row();
                 if self.multiple_masks == MultipleMasks::Exclusive {
-                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level"));
+                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"));
                 }
                 let mut c = self.current_mask_color();
                 if ui
@@ -663,7 +663,8 @@ impl ScatterMaskWidget {
                 ui.end_row();
                 let mut alpha = self.alpha;
                 if ui
-                    .add(egui::Slider::new(&mut alpha, 0.3..=1.0).text("Transparency"))
+                    .add(egui::Slider::new(&mut alpha, 0.3..=1.0).text("Display:"))
+                    .on_hover_text("Set the transparency of the mask display")
                     .changed()
                 {
                     self.set_transparency(alpha);
@@ -1907,12 +1908,20 @@ mod tests {
         {
             let h = panel_harness(&m);
             assert!(h.query_by_label("Clear all").is_some());
-            assert!(h.query_all_by_label_contains("Mask level").next().is_some());
+            assert!(
+                h.query_all_by_label_contains("Mask level:")
+                    .next()
+                    .is_some()
+            );
         }
         m.borrow_mut().set_multiple_masks(MultipleMasks::Single);
         let h = panel_harness(&m);
         assert!(h.query_by_label("Clear all").is_none());
-        assert!(h.query_all_by_label_contains("Mask level").next().is_none());
+        assert!(
+            h.query_all_by_label_contains("Mask level:")
+                .next()
+                .is_none()
+        );
         assert!(
             h.query_by_label("Clear").is_some(),
             "the per-level Clear stays"
