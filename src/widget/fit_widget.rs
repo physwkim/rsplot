@@ -40,6 +40,50 @@ pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
     }
 }
 
+/// silx `FitConfigWidget` "Function" row plus the Fit button; true when Fit
+/// was clicked.
+fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Function");
+        egui::ComboBox::from_id_salt("fit_function_combo")
+            .selected_text(choice.label())
+            .show_ui(ui, |ui| {
+                for c in FitModelChoice::ALL {
+                    ui.selectable_value(choice, c, c.label());
+                }
+            });
+        ui.button("Fit").clicked()
+    })
+    .inner
+}
+
+/// silx `FitConfigWidget` "Background" row; true when Configure was clicked.
+fn background_row(ui: &mut egui::Ui, background: &mut Background) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Background");
+        egui::ComboBox::from_id_salt("fit_background_combo")
+            .selected_text(background_label(*background))
+            .show_ui(ui, |ui| {
+                for (bg, label) in BACKGROUND_CHOICES {
+                    ui.selectable_value(background, bg, label);
+                }
+            });
+        let configurable = matches!(*background, Background::Strip | Background::Snip);
+        ui.add_enabled(configurable, egui::Button::new("Configure…"))
+            .on_hover_text("Open a configuration dialog for the selected background")
+            .clicked()
+    })
+    .inner
+}
+
+/// silx `FitConfigWidget.WeightCheckBox`.
+fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
+    ui.checkbox(flag, "Weighted fit").on_hover_text(
+        "Enable usage of weights in the least-square problem.\n Use the \
+         uncertainties (sigma) if provided, else use sqrt(y).",
+    );
+}
+
 /// The finite x extent of `x_data` as a `(min, max)` fit window, or `(0.0, 1.0)`
 /// when there is no finite sample. Used to seed the FitWidget's xmin/xmax when
 /// the user first enables range limiting (silx defaults them to the curve's x
@@ -1235,24 +1279,9 @@ impl FitWidget {
         let size = self.win.size();
         let signals =
             crate::widget::detached::show_detached(ctx, id, "Fit Widget", size, pos, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Fit Function:");
-                    egui::ComboBox::from_id_salt("fit_function_combo")
-                        .selected_text(self.selected_choice.label())
-                        .show_ui(ui, |ui| {
-                            for choice in FitModelChoice::ALL {
-                                ui.selectable_value(
-                                    &mut self.selected_choice,
-                                    choice,
-                                    choice.label(),
-                                );
-                            }
-                        });
-
-                    if ui.button("Fit").clicked() {
-                        self.perform_fit_choice();
-                    }
-                });
+                if function_row(ui, &mut self.selected_choice) {
+                    self.perform_fit_choice();
+                }
 
                 if self.selected_choice == FitModelChoice::MultiGaussian {
                     ui.collapsing("Peak search", |ui| {
@@ -1305,24 +1334,9 @@ impl FitWidget {
                 // Background theory (silx `FitWidget` background combo). Applies
                 // to the iterative peak models; the analytical Linear /
                 // Gaussian-estimate choices ignore it.
-                ui.horizontal(|ui| {
-                    ui.label("Background:");
-                    egui::ComboBox::from_id_salt("fit_background_combo")
-                        .selected_text(background_label(self.background))
-                        .show_ui(ui, |ui| {
-                            for (bg, label) in BACKGROUND_CHOICES {
-                                ui.selectable_value(&mut self.background, bg, label);
-                            }
-                        });
-                    let configurable =
-                        matches!(self.background, Background::Strip | Background::Snip);
-                    if ui
-                        .add_enabled(configurable, egui::Button::new("Configure…"))
-                        .clicked()
-                    {
-                        self.open_background_dialog();
-                    }
-                });
+                if background_row(ui, &mut self.background) {
+                    self.open_background_dialog();
+                }
 
                 // silx `bgtheories.CONFIG` (`FitConfig` background group).
                 egui::CollapsingHeader::new("Background settings")
@@ -1332,7 +1346,7 @@ impl FitWidget {
                     });
 
                 // silx `FitConfig` WeightFlag: weight by sqrt(y) uncertainties.
-                ui.checkbox(&mut self.weight_flag, "Weighted fit (sqrt(y))");
+                weight_checkbox(ui, &mut self.weight_flag);
 
                 // Fit-range selection (silx `FitWidget` xmin/xmax): the checkbox
                 // toggles whole-curve vs a restricted `[xmin, xmax]` window, and
@@ -1517,6 +1531,40 @@ impl FitWidget {
 mod tests {
     use super::*;
     use crate::core::fitting::{IterativeFit, LeastSqResult, PeakModel};
+
+    fn row_harness(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 200.0))
+            .build_ui(add);
+        h.run();
+        h
+    }
+
+    /// silx `FitConfigWidget`: labels "Function" / "Background", the weight
+    /// checkbox "Weighted fit", and the Configure buttons' tooltips.
+    #[test]
+    fn config_rows_carry_the_silx_labels_and_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let mut choice = FitModelChoice::ALL[0];
+        let mut bg = Background::Strip;
+        let mut weight = false;
+        let mut h = row_harness(move |ui| {
+            function_row(ui, &mut choice);
+            background_row(ui, &mut bg);
+            weight_checkbox(ui, &mut weight);
+        });
+        assert!(h.query_by_label("Function").is_some());
+        assert!(h.query_by_label("Background").is_some());
+        assert!(h.query_by_label("Weighted fit").is_some());
+        h.get_by_label("Weighted fit").hover();
+        h.run();
+        assert!(
+            h.query_by_label_contains(
+                "Use the uncertainties (sigma) if provided, else use sqrt(y)."
+            )
+            .is_some()
+        );
+    }
 
     #[test]
     fn format_value_error_with_finite_error() {
