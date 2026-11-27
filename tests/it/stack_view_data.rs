@@ -355,3 +355,34 @@ fn current_view_returns_the_stack_with_the_image_parameters() {
     assert_eq!((cv.colormap.vmin, cv.colormap.vmax), (0.0, 24.0));
     assert!(!cv.selectable && !cv.draggable && cv.info.is_none());
 }
+
+#[test]
+fn set_colormap_also_sets_the_plot_default_colormap() {
+    let mut v = view();
+    v.set_colormap(Colormap::viridis(5.0, 6.0));
+    let d = v.default_colormap();
+    assert_eq!((d.vmin, d.vmax), (5.0, 6.0));
+}
+
+#[test]
+fn set_colormap_named_builds_a_colormap_from_the_arguments() {
+    use rsplot::{ColormapName, Normalization};
+    let mut v = view();
+    v.set_colormap_named(
+        ColormapName::Viridis,
+        Some(Normalization::Log),
+        Some(1.0),
+        Some(100.0),
+    );
+    let cm = v.colormap();
+    assert_eq!(cm.normalization, Normalization::Log);
+    assert_eq!((cm.vmin, cm.vmax), (1.0, 100.0));
+    assert!(!cm.vmin_auto && !cm.vmax_auto);
+    assert_eq!(v.default_colormap().normalization, Normalization::Log);
+
+    // silx: a missing bound autoscales, a missing normalization is linear.
+    v.set_colormap_named(ColormapName::Gray, None, None, None);
+    let cm = v.colormap();
+    assert_eq!(cm.normalization, Normalization::Linear);
+    assert!(cm.vmin_auto && cm.vmax_auto);
+}

@@ -18620,10 +18620,31 @@ impl StackView {
         mem::take(&mut self.stack_events)
     }
 
-    /// Set the colormap applied to all frames.
+    /// Set the colormap applied to all frames; it is also the plot's default
+    /// colormap, as in silx `StackView.setColormap`.
     pub fn set_colormap(&mut self, colormap: Colormap) {
+        self.inner.set_default_colormap(colormap.clone());
         self.colormap = colormap;
         self.mark_dirty();
+    }
+
+    /// silx `setColormap(name, normalization, vmin, vmax)`: build a colormap
+    /// from the arguments. A missing normalization is linear and a missing
+    /// bound autoscales, as silx builds a fresh `Colormap` here.
+    pub fn set_colormap_named(
+        &mut self,
+        name: ColormapName,
+        normalization: Option<Normalization>,
+        vmin: Option<f64>,
+        vmax: Option<f64>,
+    ) {
+        let mut colormap = Colormap::autoscale(name)
+            .with_normalization(normalization.unwrap_or(Normalization::Linear));
+        // `set_vmin`/`set_vmax` refuse only vmin > vmax; silx's `Colormap`
+        // constructor raises on that too, so an invalid pair is left autoscaled.
+        let _ = colormap.set_vmin(vmin);
+        let _ = colormap.set_vmax(vmax);
+        self.set_colormap(colormap);
     }
 
     /// The stack as `(flat row-major data, [d0, d1, d2])` — silx
