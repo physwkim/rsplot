@@ -332,7 +332,7 @@ impl Scatter3D {
     pub fn append_to(&self, geometry: &mut Scene3dGeometry) {
         append_with_transform(&self.transform, self.raw_bounds(), geometry, |g| {
             for i in 0..self.len() {
-                let [r, gr, b, a] = self.colormap.color_at(self.values[i]);
+                let [r, gr, b, a] = self.colormap.shader_color_at(self.values[i]);
                 let (marker, size) = self.symbol_at(i);
                 g.add_point(
                     [self.x[i], self.y[i], self.z[i]],
@@ -683,7 +683,7 @@ impl Scatter2D {
 
     /// Linear-premultiplied RGBA of point `i` through the colormap.
     fn color_rgba(&self, i: usize) -> [f32; 4] {
-        let [r, g, b, a] = self.colormap.color_at(self.values[i]);
+        let [r, g, b, a] = self.colormap.shader_color_at(self.values[i]);
         egui::Rgba::from(Color32::from_rgba_unmultiplied(r, g, b, a)).to_array()
     }
 
@@ -723,7 +723,7 @@ impl Scatter2D {
         match self.visualization {
             Scatter2DVisualization::Points => {
                 for i in 0..self.len() {
-                    let [r, g, b, a] = self.colormap.color_at(self.values[i]);
+                    let [r, g, b, a] = self.colormap.shader_color_at(self.values[i]);
                     let (marker, size) = self.symbol_at(i);
                     geometry.add_point_2d(
                         self.position(i),
@@ -1223,7 +1223,7 @@ impl ColormapMesh3D {
             geometry,
             |g| {
                 let rgba_at = |i: usize| {
-                    let [r, gr, b, a] = self.colormap.color_at(self.values[i]);
+                    let [r, gr, b, a] = self.colormap.shader_color_at(self.values[i]);
                     egui::Rgba::from(Color32::from_rgba_unmultiplied(r, gr, b, a)).to_array()
                 };
                 for [i0, i1, i2] in
@@ -1978,7 +1978,7 @@ impl ImageData3D {
         append_with_transform(&self.transform, raw_bounds, geometry, |g| {
             let mut pixels = Vec::with_capacity(self.data.len() * 4);
             for &v in &self.data {
-                let [r, gr, b, a] = self.colormap.color_at(v);
+                let [r, gr, b, a] = self.colormap.shader_color_at(v);
                 pixels.extend_from_slice(&premul_linear_rgba8(Color32::from_rgba_unmultiplied(
                     r, gr, b, a,
                 )));
@@ -2338,7 +2338,9 @@ impl HeightMapData {
                 for col in 0..self.h_width {
                     let vc = nearest_src_index(col, self.h_width, self.v_width);
                     let z = self.heights[row * self.h_width + col];
-                    let [r, gr, b, a] = self.colormap.color_at(self.values[vr * self.v_width + vc]);
+                    let [r, gr, b, a] = self
+                        .colormap
+                        .shader_color_at(self.values[vr * self.v_width + vc]);
                     g.add_point_picked(
                         [col as f32, row as f32, z],
                         Color32::from_rgba_unmultiplied(r, gr, b, a),
@@ -3351,7 +3353,7 @@ fn append_colormapped_isosurface(
                 world,
                 ImageInterpolation::Linear,
             ) as f64;
-            let [r, g, b, _a] = colormap.color_at(value);
+            let [r, g, b, _a] = colormap.shader_color_at(value);
             egui::Rgba::from(Color32::from_rgba_unmultiplied(r, g, b, alpha)).to_array()
         });
         geometry.add_mesh_triangle_rgba(p, rgba, n);
@@ -5076,7 +5078,7 @@ mod tests {
 
         // Colors match the colormap LUT lookup (premultiplied at upload).
         let expect = |v: f64| {
-            let [r, gg, b, a] = cmap.color_at(v);
+            let [r, gg, b, a] = cmap.shader_color_at(v);
             egui::Rgba::from(Color32::from_rgba_unmultiplied(r, gg, b, a)).to_array()
         };
         assert_eq!(g.points[0].color, expect(0.0));
@@ -5167,7 +5169,7 @@ mod tests {
         }
         // Colour is driven by value (same CPU colormap lookup as Scatter3D).
         let expect = |v: f64| {
-            let [r, gg, b, a] = cmap.color_at(v);
+            let [r, gg, b, a] = cmap.shader_color_at(v);
             egui::Rgba::from(Color32::from_rgba_unmultiplied(r, gg, b, a)).to_array()
         };
         assert_eq!(g.points[0].color, expect(0.0));
@@ -5440,7 +5442,7 @@ mod tests {
         assert_eq!(g.meshes.len(), 3);
 
         let expect = |v: f64| {
-            let [r, gg, bb, al] = cmap.color_at(v);
+            let [r, gg, bb, al] = cmap.shader_color_at(v);
             egui::Rgba::from(Color32::from_rgba_unmultiplied(r, gg, bb, al)).to_array()
         };
         assert_eq!(g.meshes[0].color, expect(0.0));
@@ -5594,7 +5596,7 @@ mod tests {
 
         // Each pixel is the colormap lookup, premultiplied-linear.
         let expect = |v: f64| {
-            let [r, gg, b, a] = cmap.color_at(v);
+            let [r, gg, b, a] = cmap.shader_color_at(v);
             premul_linear_rgba8(Color32::from_rgba_unmultiplied(r, gg, b, a))
         };
         assert_eq!(&layer.pixels[0..4], &expect(0.0)); // (row0,col0)
@@ -5666,7 +5668,7 @@ mod tests {
         let p11 = &g.points[3];
         assert_eq!(p11.pos, [1.0, 1.0, 3.0]);
         let expect = |v: f64| {
-            let [r, gg, b, a] = cmap.color_at(v);
+            let [r, gg, b, a] = cmap.shader_color_at(v);
             egui::Rgba::from(Color32::from_rgba_unmultiplied(r, gg, b, a)).to_array()
         };
         assert_eq!(g.points[0].color, expect(0.0));
@@ -5706,7 +5708,7 @@ mod tests {
         assert_eq!(g.points.len(), 8);
 
         let c0 = egui::Rgba::from({
-            let [r, gg, b, a] = cmap.color_at(0.0);
+            let [r, gg, b, a] = cmap.shader_color_at(0.0);
             Color32::from_rgba_unmultiplied(r, gg, b, a)
         })
         .to_array();

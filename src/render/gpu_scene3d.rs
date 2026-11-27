@@ -3576,7 +3576,7 @@ mod tests {
             let mut v = -60.0;
             while v < 1000.0 {
                 let v64: f64 = v;
-                let got = cm.color_at(v64);
+                let got = cm.shader_color_at(v64);
                 match silx_glsl_lut_index(norm, gamma, (vmin, vmax), v64) {
                     Some(idx) => assert_eq!(
                         got[0] as usize, idx,
@@ -3586,7 +3586,7 @@ mod tests {
                 }
                 v += 0.7319;
             }
-            assert_eq!(cm.color_at(f64::NAN), nan);
+            assert_eq!(cm.shader_color_at(f64::NAN), nan);
         }
     }
 

@@ -1458,18 +1458,44 @@ impl Colormap {
     }
 
     /// Map a data value to its straight-alpha `[r, g, b, a]` color under this
-    /// colormap — the CPU mirror of the image shader's LUT lookup, the single
-    /// value→color entry point for items that colour their geometry on the CPU
-    /// (e.g. 3D scatter). Only `NaN` yields [`nan_color`](Self::nan_color) (silx
-    /// `_colormap.pyx:362-376` / `GLPlotImage.py:202-206`: `nancolor` is used
-    /// solely for `isnan`); `±inf` survive normalization and clamp into the LUT
-    /// ends (`+inf` → top color, `-inf` → bottom), matching the GL path. The index
-    /// is [`lut_index`](Self::lut_index) (silx's `int(ratio · 256)` binning).
+    /// colormap as silx `Colormap.applyToData` does on the CPU, for 2D items
+    /// silx colours before drawing. Only `NaN` yields
+    /// [`nan_color`](Self::nan_color) (silx `_colormap.pyx:362-376`: `nancolor`
+    /// is used solely for `isnan`); `±inf` survive normalization and clamp into
+    /// the LUT ends (`+inf` → top color, `-inf` → bottom). The index is
+    /// [`lut_index`](Self::lut_index) (silx's `int(ratio · 256)` binning).
     pub fn color_at(&self, v: f64) -> [u8; 4] {
         if v.is_nan() {
             return self.nan_color;
         }
         self.lut[self.lut_index(v)]
+    }
+
+    /// [`color_at`](Self::color_at) as silx's 3D colormap GLSL computes it
+    /// (plot3d `function.py:405-460`, uniforms `:651-677`), for 3D items, which
+    /// silx colours only in the shader. It differs from `compute_cmap` in two
+    /// ways: log is the exact `log10`, not the log2 table, and an empty
+    /// normalized range sets `oneOverRange` to 0, so every value takes the
+    /// first color instead of being split at the bound.
+    pub fn shader_color_at(&self, v: f64) -> [u8; 4] {
+        if v.is_nan() {
+            return self.nan_color;
+        }
+        let norm = self.normalization;
+        let lo = norm.transform(self.vmin);
+        let hi = norm.transform(self.vmax);
+        let one_over_range = if hi != lo { 1.0 / (hi - lo) } else { 0.0 };
+        let ratio = match norm {
+            Normalization::Log | Normalization::Sqrt if v <= 0.0 => 0.0,
+            _ => (one_over_range * (norm.transform(v) - lo)).clamp(0.0, 1.0),
+        };
+        let ratio = if norm == Normalization::Gamma {
+            ratio.powf(f64::from(self.gamma))
+        } else {
+            ratio
+        };
+        let len = self.lut.len();
+        self.lut[((ratio * len as f64) as usize).min(len - 1)]
     }
 
     /// The `(vmin, vmax)` autoscale range over `data` under *this colormap's*
@@ -2146,6 +2172,23 @@ mod tests {
         let cm =
             Colormap::new(ColormapName::Viridis, 3.0, 3.0).with_normalization(Normalization::Gamma);
         assert_eq!(cm.lut_index(4.0), 0);
+    }
+
+    #[test]
+    fn equal_bounds_take_the_first_color_under_the_shader_rule() {
+        // silx's colormap GLSL: oneOverRange == 0 maps every value to 0.
+        for norm in [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+            Normalization::Gamma,
+            Normalization::Arcsinh,
+        ] {
+            let cm = Colormap::new(ColormapName::Viridis, 3.0, 3.0).with_normalization(norm);
+            for v in [2.0, 3.0, 4.0, f64::INFINITY] {
+                assert_eq!(cm.shader_color_at(v), cm.lut[0], "{norm:?} {v}");
+            }
+        }
     }
 
     #[test]
