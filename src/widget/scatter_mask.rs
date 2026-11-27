@@ -14,6 +14,7 @@
 
 use egui::Color32;
 
+use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
@@ -688,29 +689,40 @@ impl ScatterMaskWidget {
                 }
                 let invert_key =
                     ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-                if ui
-                    .button("Invert")
-                    .on_hover_text("Invert current mask (Ctrl+I)")
-                    .clicked()
+                if icons::icon_button(
+                    ui,
+                    "mask-invert",
+                    false,
+                    true,
+                    "Invert current mask (Ctrl+I)",
+                )
+                .clicked()
                     || invert_key
                 {
                     self.invert();
                     self.commit();
                 }
-                if ui.button("Clear").clicked() {
+                if icons::icon_button(ui, "mask-clear", false, true, "Clear current mask level")
+                    .clicked()
+                {
                     self.clear();
                     self.commit();
                 }
                 if self.multiple_masks == MultipleMasks::Exclusive
-                    && ui.button("Clear all").clicked()
+                    && icons::icon_button(
+                        ui,
+                        "mask-clear-all",
+                        false,
+                        true,
+                        "Clear all mask levels",
+                    )
+                    .clicked()
                 {
                     self.clear_all();
                     self.commit();
                 }
                 ui.separator();
-                if ui
-                    .button("Load...")
-                    .on_hover_text("Load mask from file")
+                if icons::icon_button(ui, "document-open", false, true, "Load mask from file")
                     .clicked()
                 {
                     self.load_dialog(points.x.len());
@@ -733,12 +745,29 @@ impl ScatterMaskWidget {
     fn show_threshold(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         ui.collapsing("Threshold", |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.threshold.mode, ThresholdMode::Below, "Below")
-                    .on_hover_text("Mask image where values are below given threshold");
-                ui.selectable_value(&mut self.threshold.mode, ThresholdMode::Between, "Within")
-                    .on_hover_text("Mask image where values are within given range");
-                ui.selectable_value(&mut self.threshold.mode, ThresholdMode::Above, "Above")
-                    .on_hover_text("Mask image where values are above given threshold");
+                for (mode, icon, tip) in [
+                    (
+                        ThresholdMode::Below,
+                        "plot-roi-below",
+                        "Mask image where values are below given threshold",
+                    ),
+                    (
+                        ThresholdMode::Between,
+                        "plot-roi-between",
+                        "Mask image where values are within given range",
+                    ),
+                    (
+                        ThresholdMode::Above,
+                        "plot-roi-above",
+                        "Mask image where values are above given threshold",
+                    ),
+                ] {
+                    if icons::icon_button(ui, icon, self.threshold.mode == mode, true, tip)
+                        .clicked()
+                    {
+                        self.threshold.mode = mode;
+                    }
+                }
                 if ui
                     .button("Set min-max from colormap")
                     .on_hover_text("Set min and max values from current colormap range")
@@ -1900,6 +1929,36 @@ mod tests {
     }
 
     #[test]
+    fn mask_and_threshold_actions_are_icon_buttons_with_the_silx_tooltips() {
+        // silx `_BaseMaskToolsWidget`: every one of these is a `QToolButton`
+        // whose default action has an icon, so the text lives in the tooltip.
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = panel_harness(&m);
+        for text in [
+            "Invert",
+            "Clear",
+            "Clear all",
+            "Load...",
+            "Below",
+            "Within",
+            "Above",
+        ] {
+            assert!(h.query_by_label(text).is_none(), "{text} is icon-only");
+        }
+        h.get_by_label("Clear all mask levels");
+        h.get_by_label("Clear current mask level");
+        h.get_by_label("Load mask from file");
+        h.get_by_label("Invert current mask (Ctrl+I)");
+        h.get_by_label("Threshold").click();
+        h.run();
+        h.get_by_label("Mask image where values are above given threshold")
+            .click();
+        h.run();
+        assert_eq!(m.borrow().threshold_mode(), ThresholdMode::Above);
+    }
+
+    #[test]
     fn single_mask_mode_hides_the_level_slider_and_clear_all() {
         // silx `setMultipleMasks('single')` hides the level slider and the
         // "Clear all" button; 'exclusive' (default) shows them.
@@ -1907,7 +1966,7 @@ mod tests {
         let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
         {
             let h = panel_harness(&m);
-            assert!(h.query_by_label("Clear all").is_some());
+            assert!(h.query_by_label("Clear all mask levels").is_some());
             assert!(
                 h.query_all_by_label_contains("Mask level:")
                     .next()
@@ -1916,14 +1975,14 @@ mod tests {
         }
         m.borrow_mut().set_multiple_masks(MultipleMasks::Single);
         let h = panel_harness(&m);
-        assert!(h.query_by_label("Clear all").is_none());
+        assert!(h.query_by_label("Clear all mask levels").is_none());
         assert!(
             h.query_all_by_label_contains("Mask level:")
                 .next()
                 .is_none()
         );
         assert!(
-            h.query_by_label("Clear").is_some(),
+            h.query_by_label("Clear current mask level").is_some(),
             "the per-level Clear stays"
         );
     }
