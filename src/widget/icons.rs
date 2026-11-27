@@ -12,7 +12,8 @@
 //! CurveStyle `plot-toggle-points` · ZoomIn `zoom-in` · ZoomOut `zoom-out` ·
 //! ZoomBack `zoom-back` · Save `document-save` · Copy `edit-copy` ·
 //! Print `document-print` · AutoscaleX `plot-xauto` · AutoscaleY `plot-yauto` ·
-//! MedianFilter `median-filter` · PixelHistogram `pixel-intensities`.
+//! MedianFilter `median-filter` · PixelHistogram `pixel-intensities` ·
+//! ColormapDialog display mode `colormap-range` / `colormap-histogram`.
 //! No silx counterpart: MinorGrid (keeps its hand-painted glyph).
 //!
 //! States follow Qt/silx: checked is a background highlight drawn by the
@@ -131,6 +132,8 @@ icon_table!(
     "cube-left",
     "arrow-keys",
     "side-histograms",
+    "colormap-range",
+    "colormap-histogram",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {

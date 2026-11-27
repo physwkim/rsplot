@@ -809,17 +809,29 @@ impl ColormapDialog {
                     // available (user-set or auto-derived from the active image).
                     if self.histogram.is_some() || self.data_range.is_some() {
                         ui.separator();
+                        // silx's display-mode toolbar: two exclusive icon actions.
                         ui.horizontal(|ui| {
-                            ui.selectable_value(
-                                &mut self.display_mode,
-                                DisplayMode::Range,
-                                "Range",
-                            );
-                            ui.selectable_value(
-                                &mut self.display_mode,
-                                DisplayMode::Histogram,
-                                "Histogram",
-                            );
+                            for (mode, icon, tooltip) in [
+                                (
+                                    DisplayMode::Range,
+                                    "colormap-range",
+                                    "Display the data range within the colormap range. \
+                                     A fast data processing have to be done.",
+                                ),
+                                (
+                                    DisplayMode::Histogram,
+                                    "colormap-histogram",
+                                    "Display the data histogram within the colormap range. \
+                                     A slow data processing have to be done. ",
+                                ),
+                            ] {
+                                let checked = self.display_mode == mode;
+                                if icons::icon_button_sized(ui, icon, 16.0, checked, true, tooltip)
+                                    .clicked()
+                                {
+                                    self.display_mode = mode;
+                                }
+                            }
                         });
                         changed |= self.draw_histogram_panel(ui);
                     }
@@ -2050,7 +2062,11 @@ mod tests {
         let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
         let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
         let y = |label: &str| h.get_by_label(label).rect().top();
-        assert!(y("Histogram") < y("Min"), "histogram above the bounds");
+        let histogram = h
+            .get_by_label_contains("Display the data histogram")
+            .rect()
+            .top();
+        assert!(histogram < y("Min"), "histogram above the bounds");
         assert_eq!(y("Min"), y("Max"));
         assert!(y("Max") < y("Scale:"));
     }
@@ -2111,6 +2127,24 @@ mod tests {
         type_into_min(&mut h, "-3");
         assert_eq!(dialog.borrow().vmin, -3.0);
         assert!(!dialog.borrow().vmin_auto);
+    }
+
+    /// silx's display-mode toolbar: two exclusive icon actions with the silx
+    /// tooltips (`colormap-range` / `colormap-histogram`).
+    #[test]
+    fn display_mode_is_two_icon_actions_with_silx_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let range = "Display the data range within the colormap range.";
+        let histo = "Display the data histogram within the colormap range.";
+        h.get_by_label_contains(histo).click();
+        h.run();
+        assert_eq!(dialog.borrow().display_mode(), DisplayMode::Histogram);
+        h.get_by_label_contains(range).click();
+        h.run();
+        assert_eq!(dialog.borrow().display_mode(), DisplayMode::Range);
+        assert!(h.query_by_label("Histogram").is_none(), "no text toggle");
     }
 
     /// silx `_syncScaleToButtonsEnabled`: the group needs an editable colormap.
