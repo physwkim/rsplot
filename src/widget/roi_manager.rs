@@ -942,7 +942,7 @@ mod tests {
             roi_description(&Roi::Ellipse {
                 center: (1.0, 2.0),
                 radii: (2.0, 5.0),
-                orientation: 0.0
+                orientation: std::f64::consts::FRAC_PI_2
             }),
             "Center: 1.000000 2.000000; Major Radius: 5.000000: Minor Radius: 2.000000; \
              Orientation: 1.570796"

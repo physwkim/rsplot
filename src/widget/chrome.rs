@@ -1573,28 +1573,14 @@ fn draw_roi_with_handles(
             outline(pts);
             Some(egui::pos2(c.x, c.y - rpx))
         }
-        Roi::Ellipse {
-            center,
-            radii,
-            orientation,
-        } => {
-            // 27-point outline (silx's segment count) built in DATA space with
-            // silx's rotated parametric form
-            //   X = r0·cos a·cosθ − r1·sin a·sinθ
-            //   Y = r0·cos a·sinθ + r1·sin a·cosθ
-            // then mapped through the data→pixel transform, so both the
-            // orientation and any non-uniform axis scaling are honored.
-            let (coso, sino) = (orientation.cos(), orientation.sin());
-            let (r0, r1) = *radii;
-            let n = 27usize;
-            let pts: Vec<Pos2> = (0..n)
-                .map(|i| {
-                    let a = i as f64 * std::f64::consts::TAU / n as f64;
-                    let (ca, sa) = (a.cos(), a.sin());
-                    let dx = r0 * ca * coso - r1 * sa * sino;
-                    let dy = r0 * ca * sino + r1 * sa * coso;
-                    overlay_px(painter, t, center.0 + dx, center.1 + dy)
-                })
+        Roi::Ellipse { center, .. } => {
+            // silx's 27-point outline, mapped through the data→pixel transform
+            // so non-uniform axis scaling is honored.
+            let pts: Vec<Pos2> = roi
+                .ellipse_outline()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(x, y)| overlay_px(painter, t, x, y))
                 .collect();
             if let Some(fc) = fill {
                 painter.add(egui::Shape::convex_polygon(pts.clone(), fc, Stroke::NONE));
