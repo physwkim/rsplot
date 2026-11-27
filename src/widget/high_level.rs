@@ -11854,6 +11854,8 @@ pub struct HistogramWidget {
     /// `None` is the silx default bin count, resolved and written back.
     n_bins: Option<usize>,
     use_weights: bool,
+    /// The histogram range (silx `__rangeSlider`).
+    range_slider: crate::widget::range_slider::RangeSlider,
     statistics: HistogramStatistics,
     /// What `plot` currently holds, so it is rebuilt only when it changes.
     shown: Option<(crate::widget::actions::analysis::PixelHistogram, bool)>,
@@ -11868,6 +11870,7 @@ impl HistogramWidget {
             item: None,
             n_bins: None,
             use_weights: false,
+            range_slider: crate::widget::range_slider::RangeSlider::new(),
             statistics: HistogramStatistics::default(),
             shown: None,
         }
@@ -11931,9 +11934,26 @@ impl HistogramWidget {
 
     /// silx `_updateFromItem` on the item's values.
     fn update_from_values(&mut self, values: Option<&[f64]>) {
-        let Some(histo) = values.and_then(|v| {
-            crate::widget::actions::analysis::pixel_intensity_histogram(v, self.n_bins)
-        }) else {
+        use crate::widget::actions::analysis::{
+            finite_min_max, histogram_range, pixel_intensity_histogram_in_range,
+        };
+        let Some((values, (min, max))) = values.and_then(|v| Some((v, finite_min_max(v)?))) else {
+            self.reset();
+            return;
+        };
+        // silx keeps the handles' relative positions across a range change.
+        let positions = self.range_slider.positions();
+        let (lo, hi) = histogram_range(min, max);
+        if self.range_slider.set_range(lo, hi).is_err() {
+            self.reset();
+            return;
+        }
+        self.range_slider.set_positions(positions.0, positions.1);
+        let Some(histo) = pixel_intensity_histogram_in_range(
+            values,
+            self.n_bins,
+            Some(self.range_slider.values()),
+        ) else {
             self.reset();
             return;
         };
@@ -12010,6 +12030,17 @@ impl HistogramWidget {
                 self.n_bins = Some(bins.max(2));
                 changed = true;
             }
+            let range_label = ui.label("Range:");
+            let slider = self.range_slider.show(ui);
+            changed |= slider.changed();
+            let (first, second) = self.range_slider.values();
+            let tooltip = format!(
+                "Histogram range:\n[{}, {}]",
+                crate::widget::stats_widget::format_g_python(first, 6),
+                crate::widget::stats_widget::format_g_python(second, 6),
+            );
+            range_label.on_hover_text(tooltip.clone());
+            slider.on_hover_text(tooltip);
             changed |= ui.checkbox(&mut self.use_weights, "Use weights").changed();
         });
         // Indicators (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
@@ -22483,5 +22514,65 @@ mod tests {
                 y: (2.0, 5.0)
             })
         );
+    }
+
+    fn histogram_render_state() -> egui_wgpu::RenderState {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        rs
+    }
+
+    /// silx `HistogramWidget` bins over the range slider's values, not the
+    /// data range; the statistics still cover every pixel.
+    #[test]
+    fn histogram_widget_bins_over_the_range_slider_values() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        let pixels: Vec<f32> = (0..16).map(|i| i as f32).collect();
+        let image = plot.add_image_spec(crate::ImageSpec::scalar(
+            4,
+            4,
+            &pixels,
+            crate::Colormap::viridis(0.0, 15.0),
+        ));
+        let mut w = super::HistogramWidget::new(&rs, 1);
+        w.set_item(&plot, Some(image));
+        assert_eq!(w.range_slider.range(), (0.0, 15.0));
+        assert_eq!(w.range_slider.values(), (0.0, 15.0));
+
+        // Handles are pixel positions: re-reading the item keeps them.
+        w.range_slider.set_positions(50, 150);
+        let (first, second) = w.range_slider.values();
+        w.set_item(&plot, Some(image));
+        assert_eq!(w.range_slider.values(), (first, second));
+        let (counts, edges) = w.histogram().expect("histogram");
+        assert_eq!((edges[0], *edges.last().unwrap()), (first, second));
+        let inside = pixels
+            .iter()
+            .filter(|&&v| (first..=second).contains(&f64::from(v)))
+            .count();
+        assert_eq!(counts.iter().sum::<f64>(), inside as f64);
+        assert!(inside < 16);
+        let s = w.statistics();
+        assert_eq!((s.min, s.max, s.sum), (Some(0.0), Some(15.0), Some(120.0)));
+    }
+
+    /// silx `HistogramWidget` lays out "Range:" and its slider next to
+    /// "N. bins:".
+    #[test]
+    fn histogram_widget_shows_the_range_label() {
+        use egui_kittest::kittest::Queryable;
+        let rs = histogram_render_state();
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, w: &mut super::HistogramWidget| {
+                w.show(ui);
+            },
+            super::HistogramWidget::new(&rs, 1),
+        );
+        h.run();
+        assert!(h.query_by_label("Range:").is_some());
     }
 }
