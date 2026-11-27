@@ -12,7 +12,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Visuals, pos2, 
 use crate::core::colormap::{Colormap, Normalization};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
 use crate::core::items::{LineStyle, Symbol, points_to_px};
-use crate::core::marker::{Marker, MarkerKind, TextAnchor};
+use crate::core::marker::{Marker, MarkerFont, MarkerKind, TextAnchor};
 use crate::core::plot::GraphCursor;
 use crate::core::plot::{GraphGrid, TickMode};
 use crate::core::roi::{
@@ -1705,12 +1705,15 @@ fn draw_roi_with_handles(
     if let (Some(name), Some(anchor)) = (appearance.name.filter(|s| !s.is_empty()), label_anchor) {
         draw_marker_label(
             painter,
-            anchor,
-            TextAnchor::Bottom,
+            &MarkerLabel {
+                attach: anchor,
+                anchor: TextAnchor::Bottom,
+                text: name,
+                color,
+                bg: Some(style.readout_bg),
+                font: None,
+            },
             (0.0, 3.0),
-            name,
-            color,
-            Some(style.readout_bg),
         );
     }
 }
@@ -1893,18 +1896,24 @@ fn draw_marker_symbol(painter: &Painter, c: Pos2, symbol: Symbol, size: f32, col
 /// silx `BackendOpenGL._TEXT_MARKER_PADDING`: the marker-label quad's padding.
 const MARKER_TEXT_PADDING: f32 = 4.0;
 
-fn draw_marker_label(
-    painter: &Painter,
-    attach: Pos2,
-    anchor: TextAnchor,
-    pixel_padding: (f32, f32),
-    text: &str,
-    color: Color32,
-    bg: Option<Color32>,
-) {
+fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: (f32, f32)) {
+    let MarkerLabel {
+        attach,
+        anchor,
+        text,
+        color,
+        bg,
+        font: marker_font,
+    } = *label;
     // silx's default `QFont` is 10 pt (BackendOpenGL.py:1196).
-    let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
-    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+    let text_px = marker_font.map_or_else(plot_font::text_px, |f| points_to_px(f.size_pt));
+    let mut font = plot_font::font_id(painter.ctx(), text_px);
+    if marker_font.is_some_and(|f| f.monospace) {
+        font.family = egui::FontFamily::Monospace;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.sections[0].format.italics = marker_font.is_some_and(|f| f.italic);
+    let galley = painter.layout_job(job);
     let size = galley.size();
     // silx's offsets are device px (BackendOpenGL.py:491). Its `Text2D` quad is
     // the rasterised image plus `int(4 * dpr)` device px of padding on every
@@ -1914,7 +1923,7 @@ fn draw_marker_label(
     // top (`1.2 * ` the 0.81 em height of "lp"), independent of the text.
     let ppp = painter.ctx().pixels_per_point();
     let pad = (MARKER_TEXT_PADDING * ppp).trunc() / ppp;
-    let em_dev = plot_font::text_px() * ppp;
+    let em_dev = text_px * ppp;
     let image_h = ((0.972 * em_dev).ceil() + 2.0) / ppp;
     let baseline = (0.972 * em_dev).round() / ppp;
     let quad = vec2(size.x + 2.0 * pad, image_h + 2.0 * pad);
@@ -1981,19 +1990,12 @@ struct MarkerLabel<'a> {
     text: &'a str,
     color: Color32,
     bg: Option<Color32>,
+    font: Option<MarkerFont>,
 }
 
 fn draw_marker_labels(painter: &Painter, labels: &[MarkerLabel<'_>]) {
     for l in labels {
-        draw_marker_label(
-            painter,
-            l.attach,
-            l.anchor,
-            (3.0, 3.0),
-            l.text,
-            l.color,
-            l.bg,
-        );
+        draw_marker_label(painter, l, (3.0, 3.0));
     }
 }
 
@@ -2030,6 +2032,7 @@ fn draw_marker<'a>(
                         text,
                         color: m.color,
                         bg: m.bgcolor,
+                        font: m.font,
                     });
                 }
             }
@@ -2052,12 +2055,15 @@ fn draw_marker<'a>(
                     // va="top", pixel_offset (5, 3).
                     draw_marker_label(
                         painter,
-                        pos2(px, area.top()),
-                        m.text_anchor,
+                        &MarkerLabel {
+                            attach: pos2(px, area.top()),
+                            anchor: m.text_anchor,
+                            text,
+                            color: m.color,
+                            bg: m.bgcolor,
+                            font: m.font,
+                        },
                         (3.0, 3.0),
-                        text,
-                        m.color,
-                        m.bgcolor,
                     );
                 }
             }
@@ -2080,12 +2086,15 @@ fn draw_marker<'a>(
                     // right-aligned above it, pixelOffset 3.
                     draw_marker_label(
                         painter,
-                        pos2(area.right(), py),
-                        m.text_anchor,
+                        &MarkerLabel {
+                            attach: pos2(area.right(), py),
+                            anchor: m.text_anchor,
+                            text,
+                            color: m.color,
+                            bg: m.bgcolor,
+                            font: m.font,
+                        },
                         (3.0, 3.0),
-                        text,
-                        m.color,
-                        m.bgcolor,
                     );
                 }
             }
@@ -2809,12 +2818,15 @@ mod tests {
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             draw_marker_label(
                 ui.painter(),
-                pos2(100.0, 100.0),
-                TextAnchor::default(),
+                &MarkerLabel {
+                    attach: pos2(100.0, 100.0),
+                    anchor: TextAnchor::default(),
+                    text: "hline",
+                    color: Color32::BLUE,
+                    bg: None,
+                    font: None,
+                },
                 (0.0, 0.0),
-                "hline",
-                Color32::BLUE,
-                None,
             );
         });
         let size = out
@@ -2826,6 +2838,42 @@ mod tests {
             })
             .expect("label text drawn");
         assert_eq!(size, points_to_px(10.0));
+    }
+
+    /// silx `Marker.setFont`: the label takes the marker font's size, family
+    /// and slant instead of the 10 pt plot font.
+    #[test]
+    fn marker_label_uses_the_marker_font() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_marker_label(
+                ui.painter(),
+                &MarkerLabel {
+                    attach: pos2(100.0, 100.0),
+                    anchor: TextAnchor::default(),
+                    text: "peak",
+                    color: Color32::BLUE,
+                    bg: None,
+                    font: Some(MarkerFont {
+                        size_pt: 18.0,
+                        monospace: true,
+                        italic: true,
+                    }),
+                },
+                (0.0, 0.0),
+            );
+        });
+        let format = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.sections[0].format.clone()),
+                _ => None,
+            })
+            .expect("label text drawn");
+        assert_eq!(format.font_id.size, points_to_px(18.0));
+        assert_eq!(format.font_id.family, egui::FontFamily::Monospace);
+        assert!(format.italics);
     }
 
     /// The text drawn by the axes, y2 and extra ticks, labels and a marker label,
@@ -2860,12 +2908,15 @@ mod tests {
                 draw_labels(p, area.expand(50.0), area, &labels, true, &style);
                 draw_marker_label(
                     p,
-                    pos2(100.0, 100.0),
-                    TextAnchor::default(),
+                    &MarkerLabel {
+                        attach: pos2(100.0, 100.0),
+                        anchor: TextAnchor::default(),
+                        text: "m",
+                        color: Color32::BLUE,
+                        bg: None,
+                        font: None,
+                    },
                     (0.0, 0.0),
-                    "m",
-                    Color32::BLUE,
-                    None,
                 );
             });
             shapes = out.shapes;

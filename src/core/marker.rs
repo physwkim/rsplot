@@ -202,14 +202,28 @@ impl TextAnchor {
     }
 }
 
+/// The font of a marker's label (silx `MarkerBase.setFont` / `getFont`, a
+/// `QFont`). egui text has no per-label family choice beyond its font
+/// families and no bold, so only the point size, a monospace family and
+/// italics are carried; `None` on the marker keeps the plot font (DejaVu
+/// Sans, 10 pt).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkerFont {
+    /// Point size (`QFont.pointSizeF`), 96 dpi like the plot font.
+    pub size_pt: f32,
+    /// Draw in egui's monospace family instead of DejaVu Sans.
+    pub monospace: bool,
+    /// Slant the glyphs (`QFont.italic`).
+    pub italic: bool,
+}
+
 /// A point / vertical-line / horizontal-line marker drawn over the data area
 /// (silx `BackendBase.addMarker`).
 ///
 /// `line_style`/`line_width` apply to the line kinds only (silx: "Only relevant
 /// for line markers where X or Y is None"); a point ignores them. The silx
-/// `constraint` (drag filter) and `font` (a `QFont`) parameters are interaction /
-/// Qt-specific and not part of the marker's drawn geometry, so they are not
-/// modeled here.
+/// `constraint` (drag filter) parameter is an interaction filter, not part of
+/// the marker's drawn geometry; it is kept in [`Marker::constraint`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Marker {
     /// What the marker is and where it sits.
@@ -220,6 +234,8 @@ pub struct Marker {
     pub text: Option<String>,
     /// Background fill behind the label text (silx `bgcolor`); `None` draws no box.
     pub bgcolor: Option<Color32>,
+    /// Label font (silx `setFont`); `None` is the plot font.
+    pub font: Option<MarkerFont>,
     /// Stroke style for the line kinds (silx `linestyle`); ignored for points.
     pub line_style: LineStyle,
     /// Stroke width in logical points for the line kinds (silx `linewidth`);
@@ -282,6 +298,7 @@ impl Marker {
             color: Color32::BLACK,
             text: None,
             bgcolor: None,
+            font: None,
             line_style: LineStyle::Solid,
             line_width: 1.0,
             y_axis: YAxis::Left,
@@ -302,6 +319,12 @@ impl Marker {
     /// Attach label text.
     pub fn with_text(mut self, text: impl Into<String>) -> Self {
         self.text = Some(text.into());
+        self
+    }
+
+    /// Set the label font.
+    pub fn with_font(mut self, font: MarkerFont) -> Self {
+        self.font = Some(font);
         self
     }
 

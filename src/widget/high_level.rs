@@ -21,7 +21,7 @@ use crate::core::backend::{
 use crate::core::calibration::Calibration;
 use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol, points_to_px};
-use crate::core::marker::{Marker, MarkerConstraint, MarkerKind};
+use crate::core::marker::{Marker, MarkerConstraint, MarkerFont, MarkerKind};
 use crate::core::plot::{DataMargins, DataRange, GraphCursor, GraphGrid, Plot, PlotId};
 use crate::core::roi::{ManagedRoi, Roi, RoiInteractionMode, RoiLineStyle};
 use crate::core::scatter_viz::GridImage;
@@ -411,6 +411,7 @@ pub enum ItemChangedType {
     VisualizationMode,
     ComplexMode,
     BackgroundColor,
+    Font,
     Name,
     Selectable,
 }
@@ -2736,6 +2737,7 @@ fn marker_spec_from_data(marker: &Marker) -> MarkerSpec<'_> {
         line_width: marker.line_width,
         y_axis: marker.y_axis,
         bg_color: marker.bgcolor,
+        font: marker.font,
         is_draggable: marker.is_draggable,
         constraint: marker.constraint,
     }
@@ -5983,6 +5985,7 @@ impl PlotWidget {
             line_width: 1.0,
             y_axis: YAxis::Left,
             bg_color: None,
+            font: None,
             is_draggable: false,
             constraint: MarkerConstraint::None,
         })
@@ -6001,6 +6004,7 @@ impl PlotWidget {
             line_width: 1.0,
             y_axis: YAxis::Left,
             bg_color: None,
+            font: None,
             is_draggable: false,
             constraint: MarkerConstraint::None,
         })
@@ -6019,6 +6023,7 @@ impl PlotWidget {
             line_width: 1.0,
             y_axis: axis,
             bg_color: None,
+            font: None,
             is_draggable: false,
             constraint: MarkerConstraint::None,
         })
@@ -6061,6 +6066,12 @@ impl PlotWidget {
     /// `MarkerBase.setBackgroundColor`).
     pub fn set_marker_bg_color(&mut self, handle: ItemHandle, color: Option<Color32>) -> bool {
         self.edit_marker(handle, |m| m.bgcolor = color)
+    }
+
+    /// Set the font of a marker's label, `None` for the plot font (silx
+    /// `MarkerBase.setFont`).
+    pub fn set_marker_font(&mut self, handle: ItemHandle, font: Option<MarkerFont>) -> bool {
+        self.edit_marker(handle, |m| m.font = font)
     }
 
     /// Set the drag-time position filter of a marker (silx
@@ -18039,6 +18050,9 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
     }
     if old.bgcolor != new.bgcolor {
         out.push(ItemChangedType::BackgroundColor);
+    }
+    if old.font != new.font {
+        out.push(ItemChangedType::Font);
     }
     out
 }

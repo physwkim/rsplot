@@ -219,6 +219,8 @@ pub struct MarkerSpec<'a> {
     pub line_width: f32,
     pub y_axis: YAxis,
     pub bg_color: Option<Color32>,
+    /// Label font (silx `addMarker` `font`); `None` is the plot font.
+    pub font: Option<crate::core::marker::MarkerFont>,
     /// Whether the user may drag the marker (silx `addMarker` `draggable`).
     pub is_draggable: bool,
     /// Drag-time position filter (silx `addMarker` `constraint`, the

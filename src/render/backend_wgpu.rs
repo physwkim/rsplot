@@ -1211,6 +1211,9 @@ fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
     if let Some(bg_color) = spec.bg_color {
         marker = marker.with_bgcolor(bg_color);
     }
+    if let Some(font) = spec.font {
+        marker = marker.with_font(font);
+    }
     marker
 }
 
@@ -1859,6 +1862,7 @@ mod tests {
             line_width: 3.0,
             y_axis: YAxis::Right,
             bg_color: Some(Color32::BLACK),
+            font: None,
             is_draggable: true,
             constraint: MarkerConstraint::Vertical,
         });
@@ -1898,6 +1902,7 @@ mod tests {
             line_width: 1.0,
             y_axis: YAxis::Left,
             bg_color: None,
+            font: None,
             is_draggable: false,
             constraint: MarkerConstraint::None,
         });

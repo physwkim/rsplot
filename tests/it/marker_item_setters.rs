@@ -77,3 +77,29 @@ fn set_position_moves_a_marker_that_is_not_draggable() {
     plot.set_marker_position(h, 5.0, 9.0);
     assert_eq!(plot.marker_position(h), Some((5.0, 9.0)));
 }
+
+#[test]
+fn font_is_set_per_marker_and_reported() {
+    use rsplot::{ItemChangedType, MarkerFont};
+    let (mut plot, h) = plot_with_marker();
+    assert_eq!(plot.marker(h).unwrap().font, None);
+    plot.drain_events();
+    let font = MarkerFont {
+        size_pt: 14.0,
+        monospace: true,
+        italic: true,
+    };
+    assert!(plot.set_marker_font(h, Some(font)));
+    assert_eq!(plot.marker(h).unwrap().font, Some(font));
+    let changed: Vec<_> = plot
+        .drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            rsplot::PlotEvent::ItemChanged { change, .. } => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changed, [ItemChangedType::Font]);
+    assert!(plot.set_marker_font(h, None));
+    assert_eq!(plot.marker(h).unwrap().font, None);
+}
