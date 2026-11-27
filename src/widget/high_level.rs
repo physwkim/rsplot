@@ -2220,6 +2220,16 @@ fn clamp_alpha(mut alpha: Vec<f64>) -> Vec<f64> {
     alpha
 }
 
+/// Colour of a curve's legend icon (silx `LegendIcon`): the curve colour with
+/// its alpha applied; a curve coloured per point is drawn transparent.
+fn curve_legend_icon_color(data: &CurveData) -> Color32 {
+    if data.colors.is_some() {
+        Color32::TRANSPARENT
+    } else {
+        data.color
+    }
+}
+
 /// Build a [`CurveData`] from a [`CurveSpec`], mirroring the backend's
 /// `curve_data_from_spec`. Retained in the [`ItemRecord`] so the curve-style
 /// cycle action can clone, edit the line style, and re-apply the full curve
@@ -7012,7 +7022,7 @@ impl PlotWidget {
                 let data = record.curve_data.as_ref()?;
                 Some(crate::widget::legend_selector::LegendRow {
                     legend: self.legend_label(record),
-                    color: record.visual.color,
+                    color: curve_legend_icon_color(data),
                     line_style: data.line_style.clone(),
                     line_width: data.width,
                     symbol: data.symbol,
@@ -7142,7 +7152,10 @@ impl PlotWidget {
                     record.handle,
                     crate::widget::curve_legends_widget::CurveLegendEntry {
                         legend: self.legend_label(record),
-                        color: record.visual.color,
+                        color: record
+                            .curve_data
+                            .as_ref()
+                            .map_or(record.visual.color, curve_legend_icon_color),
                         line_style: record.visual.line_style.clone(),
                         line_width: record.curve_data.as_ref().map_or(1.0, |data| data.width),
                         symbol: record.visual.symbol,
@@ -19433,6 +19446,15 @@ mod tests {
             histogram_step_values(&[0.0, 1.0], &[2.0, 4.0]).unwrap_err(),
             PlotDataError::HistogramLength { bins: 2, edges: 2 }
         );
+    }
+
+    #[test]
+    fn legend_icon_colour_carries_alpha_and_hides_per_point_colours() {
+        let red = Color32::from_rgb(200, 0, 0);
+        let half = CurveData::new(vec![0.0], vec![0.0], apply_curve_alpha(red, 0.5));
+        assert_eq!(curve_legend_icon_color(&half), apply_curve_alpha(red, 0.5));
+        let per_point = CurveData::new(vec![0.0], vec![0.0], red).with_colors(vec![red]);
+        assert_eq!(curve_legend_icon_color(&per_point), Color32::TRANSPARENT);
     }
 
     #[test]
