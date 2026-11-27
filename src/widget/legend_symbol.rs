@@ -24,29 +24,32 @@ pub(crate) fn legend_symbol_shapes(
     let unit = |x: f32, y: f32| pos2(c.x + (x - 0.5) * 2.0 * half, c.y + (y - 0.5) * 2.0 * half);
     let outline = Stroke::new(1.0_f32, Color32::WHITE);
     let filled = |pts: Vec<Pos2>| Shape::convex_polygon(pts, color, outline);
-    // `+` is two bars 0.2 wide spanning the box; `x` is the same turned 45°
-    // (bars are filled without the outline: egui cannot outline the union).
+    // `+` is two bars 0.2 wide spanning the box; `x` is the same turned 45°.
+    // egui cannot outline a union, so the white outline is the same bars
+    // widened by the 1 px pen's half width, drawn underneath.
     let bars = |turn: f32| {
         let (sin, cos) = turn.sin_cos();
-        let bar = |half_long: f32, half_short: f32| {
+        let pad = 0.5 / (2.0 * half);
+        let bar = |half_long: f32, half_short: f32, pad: f32, fill: Color32| {
             let corner = |a: f32, b: f32| {
                 pos2(
                     c.x + (a * cos - b * sin) * 2.0 * half,
                     c.y + (a * sin + b * cos) * 2.0 * half,
                 )
             };
+            let (l, w) = (half_long + pad, half_short + pad);
             Shape::convex_polygon(
-                vec![
-                    corner(-half_long, -half_short),
-                    corner(half_long, -half_short),
-                    corner(half_long, half_short),
-                    corner(-half_long, half_short),
-                ],
-                color,
+                vec![corner(-l, -w), corner(l, -w), corner(l, w), corner(-l, w)],
+                fill,
                 Stroke::NONE,
             )
         };
-        vec![bar(0.5, 0.1), bar(0.1, 0.5)]
+        vec![
+            bar(0.5, 0.1, pad, Color32::WHITE),
+            bar(0.1, 0.5, pad, Color32::WHITE),
+            bar(0.5, 0.1, 0.0, color),
+            bar(0.1, 0.5, 0.0, color),
+        ]
     };
     match symbol {
         Symbol::Circle => vec![Shape::circle_filled(c, 0.4 * 2.0 * half, color)],
@@ -133,7 +136,7 @@ mod tests {
         let circle = bounds(Symbol::Circle);
         assert!((circle.width() - 6.4).abs() < 0.01, "{circle:?}");
         let plus = bounds(Symbol::Plus);
-        assert!((plus.width() - 8.0).abs() < 0.01, "{plus:?}");
+        assert!((plus.width() - 8.0 - 1.0).abs() < 0.01, "{plus:?}");
         let diamond = bounds(Symbol::Diamond);
         assert!((diamond.height() - 8.0 - 1.0).abs() < 0.01, "{diamond:?}");
     }
