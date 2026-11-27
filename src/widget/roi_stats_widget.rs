@@ -48,6 +48,8 @@ pub struct RoiStatsWidget {
     /// columns, `_plotWrapper.getLabel` / `getKind`).
     legend: String,
     kind: String,
+    /// Selected row (silx `setSelectionBehavior(SelectRows)`).
+    selected: Option<usize>,
 }
 
 impl Default for RoiStatsWidget {
@@ -57,6 +59,7 @@ impl Default for RoiStatsWidget {
             stats: RoiStat::DEFAULT.to_vec(),
             legend: String::new(),
             kind: String::new(),
+            selected: None,
         }
     }
 }
@@ -165,6 +168,19 @@ impl RoiStatsWidget {
     /// [`PlotWidget::feed_roi_stats`]: crate::widget::high_level::PlotWidget::feed_roi_stats
     pub fn set_rows(&mut self, rows: Vec<RoiStatsRow>) {
         self.rows = rows;
+        if self.selected.is_some_and(|i| i >= self.rows.len()) {
+            self.selected = None;
+        }
+    }
+
+    /// The selected row, if any.
+    pub fn selected_row(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// Select row `i` (the whole row, as silx `SelectRows`).
+    pub fn select_row(&mut self, i: usize) {
+        self.selected = (i < self.rows.len()).then_some(i);
     }
 
     /// Replace the stat columns (silx `ROIStatsWidget.setStats`); the `Legend`,
@@ -226,6 +242,7 @@ impl RoiStatsWidget {
     /// the shared [`format_stat`] formatting (silx-style significant digits, `-`
     /// for an empty selection), coordinate cells use `format_coord`.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let mut clicked = None;
         egui::Grid::new("roi_stats_grid")
             .striped(true)
             .show(ui, |ui| {
@@ -239,7 +256,10 @@ impl RoiStatsWidget {
 
                 for i in 0..self.rows.len() {
                     for (col, cell) in self.row_texts(i).into_iter().enumerate() {
-                        let label = ui.label(cell);
+                        let label = ui.selectable_label(self.selected == Some(i), cell);
+                        if label.clicked() {
+                            clicked = Some(i);
+                        }
                         if let Some(tip) = self.cell_tooltip(col) {
                             label.on_hover_text(tip);
                         }
@@ -247,6 +267,9 @@ impl RoiStatsWidget {
                     ui.end_row();
                 }
             });
+        if let Some(i) = clicked {
+            self.select_row(i);
+        }
     }
 }
 
@@ -298,6 +321,35 @@ mod tests {
             Some("Coordinates of the first maximum value of the data")
         );
         assert_eq!(w.cell_tooltip(col("Sum")), None);
+    }
+
+    #[test]
+    fn clicking_a_cell_selects_its_whole_row() {
+        use egui_kittest::kittest::Queryable;
+        let row = |label: &str| RoiStatsRow {
+            label: label.to_owned(),
+            stats: RoiStats {
+                count: 1,
+                min: Some(1.0),
+                max: Some(1.0),
+                mean: Some(1.0),
+                sum: 1.0,
+                integral: 1.0,
+                com: ComCoord::NONE,
+                coord_min: ComCoord::NONE,
+                coord_max: ComCoord::NONE,
+            },
+        };
+        let mut w = RoiStatsWidget::new();
+        w.set_rows(vec![row("first"), row("second")]);
+        assert_eq!(w.selected_row(), None);
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
+        h.run();
+        h.get_by_label("second").click();
+        h.run();
+        assert_eq!(h.state().selected_row(), Some(1));
+        h.state_mut().set_rows(vec![row("only")]);
+        assert_eq!(h.state().selected_row(), None, "stale selection is dropped");
     }
 
     #[test]
