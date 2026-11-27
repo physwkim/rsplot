@@ -137,3 +137,32 @@ fn scatter_slot_follows_silx_rules_and_is_public() {
     assert!(p.set_active_scatter(None));
     assert_eq!(p.active_scatter(), None);
 }
+
+#[test]
+fn removed_and_re_added_image_follows_silx_activation() {
+    // Numbers from silx PlotWidget(backend="none"): addImage activates only
+    // when it is the sole image or already the active one; remove leaves the
+    // slot empty and never promotes another image.
+    let mut p = plot();
+    let a = p.add_image_with_legend(2, 2, &[0.0; 4], "a");
+    assert_eq!(p.active_image(), Some(a));
+    let b = p.add_image_with_legend(2, 2, &[0.0; 4], "b");
+    assert_eq!(p.active_image(), Some(a));
+    p.remove(a);
+    assert_eq!(p.active_image(), None);
+    let a2 = p.add_image_with_legend(2, 2, &[0.0; 4], "a");
+    assert_eq!(p.active_image(), None, "two images: no activation");
+    p.remove(a2);
+    p.remove(b);
+    let a3 = p.add_image_with_legend(2, 2, &[0.0; 4], "a");
+    assert_eq!(p.active_image(), Some(a3));
+    p.remove(a3);
+    let a4 = p.add_image_with_legend(2, 2, &[0.0; 4], "a");
+    assert_eq!(p.active_image(), Some(a4), "sole image re-added");
+    let b2 = p.add_image_with_legend(2, 2, &[0.0; 4], "b");
+    p.set_active_image(Some(b2));
+    p.remove(b2);
+    let b3 = p.add_image_with_legend(2, 2, &[0.0; 4], "b");
+    assert_eq!(p.active_image(), None, "a exists, b removed and re-added");
+    let _ = b3;
+}
