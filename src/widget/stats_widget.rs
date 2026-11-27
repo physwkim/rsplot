@@ -416,7 +416,6 @@ impl StatsWidget {
     /// (silx `setStatsOnVisibleData`).
     pub fn set_on_visible_data(&mut self, value: bool) {
         self.on_visible_data = value;
-        self.needs_update = true;
     }
 
     /// Restrict curve, histogram and scatter statistics to `from <= x <= to`
@@ -1476,6 +1475,25 @@ mod tests {
         w.request_update();
         w.recompute(&inputs2, None);
         assert_eq!(w.rows()[0].1.included_count, 4);
+    }
+
+    #[test]
+    fn manual_mode_keeps_rows_when_the_data_range_option_toggles() {
+        // `setStatsOnVisibleData` calls `_updateAllStats`, which returns at once
+        // in manual mode (StatsWidget.py:928-931): the shown values stay.
+        let mut w = StatsWidget::new();
+        w.set_update_mode(UpdateMode::Manual);
+        let (xs, ys) = ([0.0, 1.0, 2.0, 3.0], [1.0, 2.0, 3.0, 4.0]);
+        let inputs: Vec<(&str, StatsInput<'_>)> =
+            vec![("c", StatsInput::Curve { xs: &xs, ys: &ys })];
+        w.recompute(&inputs, Some(((0.0, 3.0), (0.0, 4.0))));
+        assert_eq!(w.rows()[0].1.included_count, 4);
+        w.set_on_visible_data(true);
+        w.recompute(&inputs, Some(((0.0, 1.0), (0.0, 4.0))));
+        assert_eq!(w.rows()[0].1.included_count, 4, "manual: no refresh");
+        w.request_update();
+        w.recompute(&inputs, Some(((0.0, 1.0), (0.0, 4.0))));
+        assert_eq!(w.rows()[0].1.included_count, 2);
     }
 
     #[test]
