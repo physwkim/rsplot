@@ -913,4 +913,129 @@ mod tests {
             }
         }
     }
+
+    fn close_rows(m: Mat4, exp: [[f32; 4]; 4]) {
+        for (r, row) in exp.iter().enumerate() {
+            for (c, &e) in row.iter().enumerate() {
+                let g = m.rows[r][c];
+                assert!(
+                    (g - e).abs() <= 1e-5 * e.abs().max(1.0),
+                    "[{r}][{c}] {g} vs silx {e}"
+                );
+            }
+        }
+    }
+
+    /// Numbers from silx `transform.Perspective` / `Orthographic` `.matrix`
+    /// (float32, venv numpy).
+    #[test]
+    fn projection_matrices_match_silx_numbers() {
+        close_rows(
+            Perspective::new(30.0, 0.1, 10.0, (200.0, 100.0)).matrix(),
+            [
+                [1.866_025_4, 0.0, 0.0, 0.0],
+                [0.0, 3.732_051, 0.0, 0.0],
+                [0.0, 0.0, -1.020_202, -0.202_020_2],
+                [0.0, 0.0, -1.0, 0.0],
+            ],
+        );
+        close_rows(
+            Perspective::new(45.0, 2.0, 50.0, (640.0, 480.0)).matrix(),
+            [
+                [1.810_660_1, 0.0, 0.0, 0.0],
+                [0.0, 2.414_213_7, 0.0, 0.0],
+                [0.0, 0.0, -1.083_333_4, -4.166_666_5],
+                [0.0, 0.0, -1.0, 0.0],
+            ],
+        );
+        let o = |clip, near, far, size, keep| Orthographic::new(clip, near, far, size, keep);
+        close_rows(
+            o([-1.0, 1.0, -1.0, 1.0], -5.0, 5.0, (200.0, 100.0), true).matrix(),
+            [
+                [0.5, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, -0.2, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        );
+        close_rows(
+            o([-1.0, 1.0, -1.0, 1.0], -5.0, 5.0, (200.0, 100.0), false).matrix(),
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, -0.2, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        );
+        close_rows(
+            o([-2.0, 6.0, 0.0, 4.0], -3.0, 9.0, (300.0, 300.0), true).matrix(),
+            [
+                [0.25, 0.0, 0.0, -0.5],
+                [0.0, 0.25, 0.0, -0.5],
+                [0.0, 0.0, -1.0 / 6.0, -0.5],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        );
+    }
+
+    /// silx `Camera.resetCamera` then `Viewport.adjustCameraDepthExtent` on
+    /// the bounds `(1,2,3)..(5,8,4)`; near/far read back through the
+    /// projection matrix (`m22 = -(f+n)/(f-n)`, `m23 = -2fn/(f-n)`).
+    #[test]
+    fn reset_camera_and_depth_extent_match_silx_numbers() {
+        let bounds = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(5.0, 8.0, 4.0));
+        let mut cam = Camera::new(
+            30.0,
+            0.1,
+            10.0,
+            (200.0, 100.0),
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let near_far = |c: &Camera| {
+            let m = c.intrinsic.matrix().rows;
+            let (a, b) = (m[2][2], m[2][3]);
+            (b / (a - 1.0), b / (a + 1.0))
+        };
+        cam.reset_camera(bounds);
+        approx_vec(cam.extrinsic.position(), Vec3::new(3.0, 5.0, 17.564_093));
+        let (n, f) = near_far(&cam);
+        assert!(
+            (n - 10.424_037).abs() < 1e-3 && (f - 17.704_147).abs() < 1e-3,
+            "{n} {f}"
+        );
+        cam.adjust_depth_extent(bounds);
+        let (n, f) = near_far(&cam);
+        assert!(
+            (n - 12.885_888).abs() < 1e-3 && (f - 15.292_296).abs() < 1e-3,
+            "{n} {f}"
+        );
+
+        let mut ortho = Camera {
+            intrinsic: Projection::Orthographic(Orthographic::new(
+                [-1.0, 1.0, -1.0, 1.0],
+                -1.0,
+                1.0,
+                (200.0, 100.0),
+                true,
+            )),
+            extrinsic: CameraExtrinsic::new(
+                Vec3::new(0.0, 0.0, 5.0),
+                Vec3::new(0.0, 0.0, -1.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ),
+        };
+        ortho.reset_camera(bounds);
+        approx_vec(ortho.extrinsic.position(), Vec3::ZERO);
+        // silx clip after keepaspect: x (-4.2801, 10.2801), y (1.3599, 8.6401);
+        // near/far -0.14005, 7.14005.
+        let m = ortho.intrinsic.matrix().rows;
+        approx(m[0][0], 2.0 / 14.560_219);
+        approx(m[1][1], 2.0 / 7.280_11);
+        approx(m[2][2], -2.0 / 7.280_11);
+        ortho.adjust_depth_extent(bounds);
+        // silx: border = max |z| of the transformed bounds = 4, so (-4, 4).
+        approx(ortho.intrinsic.matrix().rows[2][2], -2.0 / 8.0);
+    }
 }
