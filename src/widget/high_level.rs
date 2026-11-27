@@ -1115,6 +1115,37 @@ fn profile_mode_icon(mode: ProfileMode) -> &'static str {
     }
 }
 
+/// The action text and tooltip silx `ProfileManager.createProfileAction` gives
+/// the image profile action of `mode`: `"Define <article> <NAME>"` and
+/// `"Enables <NAME> selection mode"`, NAME being the profile ROI's name and the
+/// article `an` before a vowel or an `h` + vowel (so silx says "an horizontal").
+/// `None` for modes the image profile menu does not offer.
+fn profile_mode_texts(mode: ProfileMode) -> Option<(&'static str, &'static str)> {
+    Some(match mode {
+        ProfileMode::Horizontal => (
+            "Define an horizontal line profile",
+            "Enables horizontal line profile selection mode",
+        ),
+        ProfileMode::Vertical => (
+            "Define a vertical line profile",
+            "Enables vertical line profile selection mode",
+        ),
+        ProfileMode::Line => (
+            "Define a line profile",
+            "Enables line profile selection mode",
+        ),
+        ProfileMode::DirectedLine => (
+            "Define a directed line profile",
+            "Enables directed line profile selection mode",
+        ),
+        ProfileMode::Cross => (
+            "Define a cross profile",
+            "Enables cross profile selection mode",
+        ),
+        ProfileMode::None | ProfileMode::Rectangle => return None,
+    })
+}
+
 /// The wrapped row every plot toolbar lives in; Qt Fusion's `QToolBar` puts
 /// its buttons 1px apart.
 pub(crate) fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -8371,15 +8402,18 @@ impl PlotWidget {
                 );
                 egui::Popup::menu(&arrow).show(|ui| {
                     ui.horizontal(|ui| {
-                        for (mode, text) in [
-                            (ProfileMode::Horizontal, "Horizontal profile"),
-                            (ProfileMode::Vertical, "Vertical profile"),
-                            (ProfileMode::Line, "Line profile"),
-                            (ProfileMode::DirectedLine, "Directed line profile"),
-                            (ProfileMode::Cross, "Cross profile"),
+                        for mode in [
+                            ProfileMode::Horizontal,
+                            ProfileMode::Vertical,
+                            ProfileMode::Line,
+                            ProfileMode::DirectedLine,
+                            ProfileMode::Cross,
                         ] {
+                            let Some((text, tooltip)) = profile_mode_texts(mode) else {
+                                continue;
+                            };
                             let icon = Some(profile_mode_icon(mode));
-                            if icons::icon_or_text_button(ui, icon, text, current == mode, text)
+                            if icons::icon_or_text_button(ui, icon, text, current == mode, tooltip)
                                 .clicked()
                             {
                                 out.profile_mode = Some(mode);
@@ -18672,6 +18706,41 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_menu_uses_silx_action_text_and_tooltips() {
+        use super::{ProfileMode as M, profile_mode_texts};
+        let want = [
+            (
+                M::Horizontal,
+                "Define an horizontal line profile",
+                "Enables horizontal line profile selection mode",
+            ),
+            (
+                M::Vertical,
+                "Define a vertical line profile",
+                "Enables vertical line profile selection mode",
+            ),
+            (
+                M::Line,
+                "Define a line profile",
+                "Enables line profile selection mode",
+            ),
+            (
+                M::DirectedLine,
+                "Define a directed line profile",
+                "Enables directed line profile selection mode",
+            ),
+            (
+                M::Cross,
+                "Define a cross profile",
+                "Enables cross profile selection mode",
+            ),
+        ];
+        for (mode, text, tip) in want {
+            assert_eq!(profile_mode_texts(mode), Some((text, tip)), "{mode:?}");
+        }
+    }
+
     #[test]
     fn log_toggles_use_silx_scale_icons_outside_plot_window() {
         // silx's X/Y scale buttons swap xscale-linear/-log with the scale;
