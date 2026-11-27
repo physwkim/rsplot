@@ -253,3 +253,43 @@ fn the_toolbar_has_no_split_slider() {
     assert!(h.query_by_label("split").is_none());
     assert!(h.query_by_label_contains("split").is_none());
 }
+
+/// silx `_CompareImageItem._updateColormapRange`: a pinned range is moved
+/// between the data of the two modes by mean and standard deviation when the
+/// mode changes to or from A-B; an autoscaled bound stays autoscaled.
+#[test]
+fn a_pinned_range_follows_the_data_statistics_across_a_minus_b() {
+    use rsplot::{Colormap, ColormapName};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((4, 1), &[0.0, 1.0, 2.0, 3.0]).unwrap();
+    v.set_image2((4, 1), &[0.0, 0.0, 0.0, 0.0]).unwrap();
+    v.set_mode(CompareMode::OnlyA);
+    *v.colormap_mut() = Colormap::new(ColormapName::Gray, 0.0, 3.0);
+
+    let stats = |d: &[f64]| {
+        let m = d.iter().sum::<f64>() / d.len() as f64;
+        let s = (d.iter().map(|x| (x - m).powi(2)).sum::<f64>() / d.len() as f64).sqrt();
+        (m, s)
+    };
+    let (m1, s1) = stats(&[0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0]);
+    let (m2, s2) = stats(&[0.0, 1.0, 2.0, 3.0]);
+    v.set_mode(CompareMode::Subtract);
+    let c = v.colormap();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(near(c.vmin, (0.0 - m1) / s1 * s2 + m2), "{}", c.vmin);
+    assert!(near(c.vmax, (3.0 - m1) / s1 * s2 + m2), "{}", c.vmax);
+
+    // Subtract -> other mode transfers back; a mode change between two
+    // non-A-B modes leaves the range alone.
+    v.set_mode(CompareMode::OnlyB);
+    assert!(near(v.colormap().vmin, 0.0) && near(v.colormap().vmax, 3.0));
+    v.set_mode(CompareMode::OnlyA);
+    assert!(near(v.colormap().vmin, 0.0) && near(v.colormap().vmax, 3.0));
+
+    // An autoscaled bound stays autoscaled (silx `vmin is None`).
+    *v.colormap_mut() = Colormap::autoscale(ColormapName::Gray);
+    v.set_mode(CompareMode::Subtract);
+    assert!(v.colormap().vmin_auto && v.colormap().vmax_auto);
+}

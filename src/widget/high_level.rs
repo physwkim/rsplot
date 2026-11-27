@@ -14345,6 +14345,26 @@ impl CompareImages {
         &mut self.colormap
     }
 
+    /// `(mean, std)` of the colormapped data of the current mode; `None` for
+    /// a single image (the data is the same in every mode) or a flat or
+    /// empty data set.
+    fn range_statistics(&self) -> Option<(f64, f64)> {
+        if self.data_a.is_empty() || self.data_b.is_empty() {
+            return None;
+        }
+        let data: Vec<f64> = self
+            .colormapped_data()
+            .into_iter()
+            .filter(|v| !v.is_nan())
+            .collect();
+        if data.is_empty() {
+            return None;
+        }
+        let mean = data.iter().sum::<f64>() / data.len() as f64;
+        let var = data.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / data.len() as f64;
+        (var.sqrt() > 0.0 && var.is_finite()).then(|| (mean, var.sqrt()))
+    }
+
     /// The finite values of both images, or `A - B` in
     /// [`CompareMode::Subtract`] (silx `_CompareImageItem.getColormappedData`).
     fn colormapped_data(&self) -> Vec<f64> {
@@ -14448,14 +14468,27 @@ impl CompareImages {
     /// Set the visualization mode.
     pub fn set_mode(&mut self, mode: CompareMode) {
         if mode != self.mode {
+            let a_minus_b = (mode == CompareMode::Subtract) != (self.mode == CompareMode::Subtract);
+            let before = a_minus_b.then(|| self.range_statistics()).flatten();
             self.mode = mode;
+            if let (Some((m1, s1)), Some((m2, s2))) = (before, self.range_statistics()) {
+                // silx `_updateColormapRange`: A-B has another data range, so a
+                // pinned bound moves by mean and std; an autoscaled one stays.
+                let transfer = |v: f64| (v - m1) / s1 * s2 + m2;
+                if !self.colormap.vmin_auto {
+                    self.colormap.vmin = transfer(self.colormap.vmin);
+                }
+                if !self.colormap.vmax_auto {
+                    self.colormap.vmax = transfer(self.colormap.vmax);
+                }
+            }
             self.dirty = true;
             self.compare_events
                 .push(CompareImagesEvent::ConfigurationChanged);
         }
     }
 
-    /// Show mode + split controls in a compact toolbar row.  Returns the current mode.
+    /// Show mode, alignment and keypoint controls in a compact toolbar row.  Returns the current mode.
     ///
     /// Call this before [`Self::show`].
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> CompareMode {
