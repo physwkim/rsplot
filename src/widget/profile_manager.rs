@@ -893,11 +893,13 @@ impl ProfileManager {
     }
 
     /// The colormap of the profiled item, which picks new ROIs' colour (silx
-    /// `colors.cursorColorForColormap`).
+    /// `colors.cursorColorForColormap`); a colormap with no name stays pink.
     /// With the cursor colour enabled, every existing ROI is recoloured (silx
     /// `_updateRoiColors`).
     pub fn set_colormap(&mut self, colormap: Option<&Colormap>) {
-        self.cursor_color = colormap.map(|c| c.cursor_color);
+        self.cursor_color = colormap
+            .filter(|c| c.name().is_some())
+            .map(|c| c.cursor_color);
         if self.color_from_cursor {
             let color = self.default_color();
             for (_, entry) in &mut self.entries {
@@ -2272,6 +2274,17 @@ mod tests {
         m.set_default_color_from_cursor_color(false);
         m.set_colormap(Some(&Colormap::new(ColormapName::Magma, 0.0, 1.0)));
         assert_eq!(m.color(cross), want);
+    }
+
+    #[test]
+    fn a_colormap_without_a_name_keeps_the_pink_default() {
+        let mut m = image_manager();
+        let lut = vec![[0, 0, 0, 255], [10, 20, 30, 255], [255, 255, 255, 255]];
+        let custom = Colormap::from_colors(&lut, 0.0, 1.0).unwrap();
+        assert_eq!(custom.name(), None);
+        m.set_colormap(Some(&custom));
+        let cross = m.add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
+        assert_eq!(m.color(cross), Some([255, 192, 203, 255]));
     }
 
     #[test]
