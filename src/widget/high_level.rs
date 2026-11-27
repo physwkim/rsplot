@@ -3789,6 +3789,9 @@ pub struct PlotWidget {
     /// state).
     roi_manager: crate::widget::roi_manager::RoiManagerWidget,
     interaction_mode: PlotInteractionMode,
+    /// The data-area background set explicitly (silx `_dataBackgroundColor`);
+    /// `None` makes it follow the background colour.
+    data_background_override: Option<Color32>,
     /// The last `Zoom`/`Pan` mode set (silx `_previousDefaultMode`).
     previous_default_mode: PlotInteractionMode,
     /// Limits of the on-plot ROI creation session (silx `setMaxRois` /
@@ -3931,6 +3934,7 @@ impl PlotWidget {
             default_colormap: Colormap::new(ColormapName::Gray, 0.0, 1.0),
             auto_reset_zoom: true,
             interaction_mode: PlotInteractionMode::Zoom,
+            data_background_override: None,
             previous_default_mode: PlotInteractionMode::Zoom,
             roi_limits: Default::default(),
             active: ActiveItems::default(),
@@ -8958,8 +8962,48 @@ impl PlotWidget {
     }
 
     pub fn set_background_colors(&mut self, background: Color32, data_background: Color32) {
+        self.data_background_override = Some(data_background);
         self.backend
             .set_background_colors(background, data_background);
+    }
+
+    /// Set the chrome background (silx `setBackgroundColor`); the data area
+    /// follows it unless it was set on its own.
+    pub fn set_background_color(&mut self, color: Color32) {
+        self.backend.plot_mut().background = Some(color);
+        self.sync_data_background();
+    }
+
+    /// Set the data-area background, or `None` to follow the background
+    /// (silx `setDataBackgroundColor`).
+    pub fn set_data_background_color(&mut self, color: Option<Color32>) {
+        self.data_background_override = color;
+        self.sync_data_background();
+    }
+
+    fn sync_data_background(&mut self) {
+        let plot = self.backend.plot_mut();
+        plot.data_background = self
+            .data_background_override
+            .or(plot.background)
+            .unwrap_or(Color32::WHITE);
+    }
+
+    /// The chrome background, `None` while it follows the egui theme.
+    pub fn background_color(&self) -> Option<Color32> {
+        self.backend.plot().background
+    }
+
+    /// Set the foreground colour alone, keeping the grid colour (silx
+    /// `setForegroundColor`).
+    pub fn set_foreground_color(&mut self, color: Color32) {
+        self.backend.plot_mut().foreground = Some(color);
+    }
+
+    /// Set the grid colour, or `None` to follow the foreground (silx
+    /// `setGridColor`).
+    pub fn set_grid_color(&mut self, color: Option<Color32>) {
+        self.backend.plot_mut().grid_color = color;
     }
 
     pub fn data_background_color(&self) -> Color32 {
