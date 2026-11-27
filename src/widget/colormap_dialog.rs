@@ -867,21 +867,26 @@ impl ColormapDialog {
                 }
 
                 // "Fixed scale on:" (silx `_visibleAreaButton` /
-                // `_selectedAreaButton`, ColormapDialog.py:1009-1028).
-                ui.horizontal(|ui| {
-                    ui.label("Fixed scale on:");
-                    if ui.button("Visible Area").clicked() {
-                        scale_visible = true;
-                    }
-                    let label = if self.selecting {
-                        "Draw Area..."
-                    } else {
-                        "Selection"
-                    };
-                    if ui.selectable_label(self.selecting, label).clicked() {
-                        self.selecting = !self.selecting;
-                    }
-                });
+                // `_selectedAreaButton`, ColormapDialog.py:1009-1028), shown
+                // only with an item to scale to (`_syncScaleToButtonsEnabled`).
+                if source.visible_bounds.is_some() && source.pixels.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.label("Fixed scale on:");
+                        if ui.button("Visible Area").clicked() {
+                            scale_visible = true;
+                        }
+                        let label = if self.selecting {
+                            "Draw Area..."
+                        } else {
+                            "Selection"
+                        };
+                        if ui.selectable_label(self.selecting, label).clicked() {
+                            self.selecting = !self.selecting;
+                        }
+                    });
+                } else {
+                    self.selecting = false;
+                }
 
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -2063,5 +2068,37 @@ mod tests {
         dialog.borrow_mut().set_range_pinned(2.0, 3.0);
         h.run();
         assert!(!h.get_by_label("Reset").accesskit_node().is_disabled());
+    }
+
+    /// silx `_syncScaleToButtonsEnabled`: the "Fixed scale on:" row shows only
+    /// when an item gives the buttons something to scale to.
+    #[test]
+    fn fixed_scale_row_needs_an_item_to_scale_to() {
+        use egui_kittest::kittest::Queryable;
+        let show = |pixels: Option<&'static [f64]>, bounds| {
+            let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+            dialog.borrow_mut().open = true;
+            let mut cmap = Colormap::autoscale(ColormapName::Gray);
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(500.0, 700.0))
+                .build_ui(move |ui| {
+                    let source = ColormapSource {
+                        pixels,
+                        image_width: 2,
+                        stats_range: None,
+                        visible_bounds: bounds,
+                    };
+                    dialog
+                        .borrow_mut()
+                        .show_colormap(ui.ctx(), &mut cmap, &source);
+                });
+            h.run();
+            h.query_by_label("Visible Area").is_some()
+        };
+        let px: &'static [f64] = &[1.0, 2.0, 3.0, 4.0];
+        let bounds = Some((0.0, 2.0, 0.0, 2.0));
+        assert!(show(Some(px), bounds));
+        assert!(!show(Some(px), None), "no view rectangle");
+        assert!(!show(None, bounds), "no image");
     }
 }
