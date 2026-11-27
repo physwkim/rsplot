@@ -2957,6 +2957,7 @@ fn image_spec_from_data(image: &ImageData) -> ImageSpec<'_> {
             // The alpha map (if any) is already at the displayed resolution on
             // the `ImageData`, so it carries through 1:1 with the data.
             alpha_map: image.alpha_map.as_deref(),
+            alpha_channel: true,
         },
         ImagePixels::Rgba { data } => ImageSpec {
             pixels: ImagePixelsSpec::Rgba {
@@ -2971,6 +2972,7 @@ fn image_spec_from_data(image: &ImageData) -> ImageSpec<'_> {
             aggregation: AggregationMode::None,
             // Per-pixel alpha is scalar-only (silx `ImageData.setAlphaData`).
             alpha_map: None,
+            alpha_channel: true,
         },
     }
 }
@@ -3204,6 +3206,8 @@ impl RetainedItemData {
 #[derive(Clone, Debug)]
 struct RgbaImageState {
     data: Vec<[u8; 4]>,
+    /// The data had an alpha channel (see [`ImageSpec::alpha_channel`]).
+    alpha_channel: bool,
     width: u32,
     height: u32,
     attrs: ImageDisplayAttrs,
@@ -3221,6 +3225,7 @@ impl RgbaImageState {
         };
         Some(Self {
             data: data.to_vec(),
+            alpha_channel: spec.alpha_channel,
             width: *width,
             height: *height,
             attrs: ImageDisplayAttrs {
@@ -4902,6 +4907,7 @@ impl PlotWidget {
         if let Some(mut rgba) = self.item_record(handle).and_then(|r| r.rgba.clone()) {
             rgba.attrs.origin = (rgba.attrs.origin.0 + dx, rgba.attrs.origin.1 + dy);
             let mut spec = ImageSpec::rgba(rgba.width, rgba.height, &rgba.data);
+            spec.alpha_channel = rgba.alpha_channel;
             rgba.attrs.apply(&mut spec);
             return self.update_image_spec(handle, spec);
         }
@@ -9898,6 +9904,21 @@ impl PlotWidget {
         .then_some(handle)
     }
 
+    /// The active image the profile tools read: a scalar image, or an RGB(A)
+    /// one (silx profiles `ImageRgba` through its value data).
+    fn active_profile_handle(&self) -> Option<ItemHandle> {
+        let handle = self.active.image?;
+        let colour = self
+            .item_record(handle)
+            .is_some_and(|r| r.complex.is_none() && r.rgba.is_some());
+        (colour
+            || matches!(
+                self.retained_data(handle),
+                Some(RetainedItemData::Image { .. })
+            ))
+        .then_some(handle)
+    }
+
     /// The active image's global opacity (silx `ActiveImageAlphaSlider`
     /// `getItem().getAlpha()` = `getActiveImage().getAlpha()`), or `None` when
     /// the active item is not a scalar image with retained data.
@@ -13379,7 +13400,28 @@ impl Plot2D {
 
     /// The active scalar image as the manager profiles it, or `None` without one.
     fn active_profile_image(inner: &PlotWidget) -> Option<ImageItem> {
-        let handle = inner.active_image_handle()?;
+        let handle = inner.active_profile_handle()?;
+        // silx `ImageRgba`: the profile adds the R, G, B (and A) channels.
+        if let Some(rgba) = inner
+            .item_record(handle)
+            .filter(|r| r.complex.is_none())
+            .and_then(|r| r.rgba.as_ref())
+        {
+            let channels = if rgba.alpha_channel { 4 } else { 3 };
+            let bytes: Vec<u8> = rgba
+                .data
+                .iter()
+                .flat_map(|p| p[..channels].iter().copied())
+                .collect();
+            return ImageItem::from_rgba(
+                rgba.width,
+                rgba.height,
+                &bytes,
+                channels,
+                rgba.attrs.origin,
+                rgba.attrs.scale,
+            );
+        }
         match inner.retained_data(handle)? {
             RetainedItemData::Image {
                 data,
@@ -13405,7 +13447,7 @@ impl Plot2D {
         let image = if self.profile.mode == ProfileMode::None && !self.profile.host.has_profile() {
             None
         } else {
-            let handle = self.inner.active_image_handle();
+            let handle = self.inner.active_profile_handle();
             handle.zip(handle.and_then(|h| self.inner.item_data_revision(h)))
         };
         let x_label = self.inner.graph_x_label().unwrap_or("Columns").to_string();
@@ -16082,6 +16124,7 @@ impl ImageView {
     /// `ImageRgba._addBackendRenderer` passes `alpha=self.getAlpha()`).
     fn upload_rgba_image(&mut self) {
         let mut spec = ImageSpec::rgba(self.width, self.height, &self.rgba_pixels);
+        spec.alpha_channel = self.image_kind == ImageKind::Rgba;
         spec.alpha = self.alpha.alpha();
         match self.image_handle {
             Some(handle) => {

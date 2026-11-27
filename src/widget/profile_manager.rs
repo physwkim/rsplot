@@ -1592,6 +1592,14 @@ impl ProfileWindows {
     pub fn rois(&self) -> Vec<ProfileRoiId> {
         self.windows.keys().copied().collect()
     }
+
+    /// The legends of the curves in `roi`'s window (none for an image window).
+    pub fn curve_legends(&self, roi: ProfileRoiId) -> Vec<String> {
+        match self.windows.get(&roi) {
+            Some(RoiWindow::Curve(w)) => w.curve_legends(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]
