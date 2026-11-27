@@ -4903,6 +4903,9 @@ impl PlotWidget {
         }
     }
 
+    /// Registers the item and refreshes the data bounds. It does not refit the
+    /// view: the caller attaches the item's retained data first (the reset reads
+    /// it) and then calls [`Self::apply_auto_limits`].
     fn record_item(
         &mut self,
         handle: ItemHandle,
@@ -4935,7 +4938,6 @@ impl PlotWidget {
         self.events.push(PlotEvent::ItemAdded { handle, kind });
         self.auto_activate(handle, kind);
         self.recompute_data_bounds();
-        self.apply_auto_limits();
     }
 
     fn update_item_record(
@@ -4984,7 +4986,6 @@ impl PlotWidget {
             self.events.push(PlotEvent::ItemAdded { handle, kind });
         }
         self.recompute_data_bounds();
-        self.apply_auto_limits();
     }
 
     fn recompute_data_bounds(&mut self) {
@@ -5392,10 +5393,21 @@ impl PlotWidget {
     }
 
     fn add_curve_spec_as_kind(&mut self, spec: CurveSpec<'_>, kind: PlotItemKind) -> ItemHandle {
+        self.add_curve_spec_retaining(spec, kind, None)
+    }
+
+    /// Add a curve-like item, retaining `retained` instead of the plain curve
+    /// points when given, so the refit that ends the add already sees it.
+    fn add_curve_spec_retaining(
+        &mut self,
+        spec: CurveSpec<'_>,
+        kind: PlotItemKind,
+        retained: Option<RetainedItemData>,
+    ) -> ItemHandle {
         let bounds = curve_spec_bounds(&spec);
         let stats = Some(curve_spec_stats(&spec));
         let visual = curve_spec_legend_visual(&spec, kind);
-        let data = curve_spec_retained_data(&spec);
+        let data = retained.unwrap_or_else(|| curve_spec_retained_data(&spec));
         let curve_data = curve_data_from_spec_hl(&spec);
         // Per-curve axis labels (silx `addCurve(xlabel=, ylabel=)`): capture
         // before the spec is consumed, then store on the record alongside
@@ -5410,6 +5422,7 @@ impl PlotWidget {
             record.x_label = x_label;
             record.y_label = y_label;
         }
+        self.apply_auto_limits();
         handle
     }
 
@@ -5441,6 +5454,7 @@ impl PlotWidget {
             if self.is_highlighted_curve(handle) {
                 self.sync_curve_highlight(handle);
             }
+            self.apply_auto_limits();
             true
         } else {
             false
@@ -5524,9 +5538,8 @@ impl PlotWidget {
         let mut spec = CurveSpec::new(&x, &y, color);
         spec.fill = true;
         spec.baseline = Baseline::Scalar(0.0);
-        let handle = self.add_curve_spec_as_kind(spec, PlotItemKind::Histogram);
-        self.set_retained_data(handle, Some(histogram_retained_data(edges, counts, align)));
-        Ok(handle)
+        let retained = histogram_retained_data(edges, counts, align);
+        Ok(self.add_curve_spec_retaining(spec, PlotItemKind::Histogram, Some(retained)))
     }
 
     /// Add a histogram and assign a legend label.
@@ -5713,6 +5726,7 @@ impl PlotWidget {
         if let Some(record) = self.item_record_mut(handle) {
             record.rgba = rgba;
         }
+        self.apply_auto_limits();
         handle
     }
 
@@ -5763,6 +5777,7 @@ impl PlotWidget {
         if let Some(record) = self.item_record_mut(handle) {
             record.rgba = rgba;
         }
+        self.apply_auto_limits();
         Some(changes)
     }
 
@@ -5893,6 +5908,7 @@ impl PlotWidget {
         let visual = triangle_spec_legend_visual(&spec);
         let handle = self.backend.add_triangles(spec);
         self.record_item(handle, PlotItemKind::Triangles, bounds, None, visual);
+        self.apply_auto_limits();
         handle
     }
 
@@ -5918,6 +5934,7 @@ impl PlotWidget {
         let visual = shape_spec_legend_visual(&spec);
         let handle = self.backend.add_shape(spec);
         self.record_item(handle, PlotItemKind::Shape, bounds, None, visual);
+        self.apply_auto_limits();
         handle
     }
 
@@ -6105,6 +6122,7 @@ impl PlotWidget {
             None,
             visual,
         );
+        self.apply_auto_limits();
         handle
     }
 

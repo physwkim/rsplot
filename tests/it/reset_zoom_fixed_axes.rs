@@ -97,3 +97,19 @@ fn data_margins_apply_to_a_fixed_axis_too() {
         assert!((got - want).abs() < 1e-9, "{got} != {want}");
     }
 }
+
+#[test]
+fn updating_a_curve_refits_to_the_new_points_inside_the_fixed_limits() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut p = PlotWidget::new(&rs, 0);
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    let handle = p.add_curve(&x, &x, Color32::RED);
+    p.set_limits(2.0, 4.0, 0.0, 1.0, None);
+    p.plot_mut().set_x_autoscale(false);
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| 100.0 + v).collect();
+    let spec = rsplot::CurveSpec::new(&x, &y, Color32::RED);
+    assert!(p.update_curve_spec(handle, spec));
+    assert_eq!(p.y_limits(YAxis::Left).unwrap(), (102.0, 104.0));
+}
