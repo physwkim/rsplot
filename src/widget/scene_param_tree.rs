@@ -457,16 +457,32 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     }
 }
 
-/// A scalar-field node's "+" button (silx `IsoSurfaceAddRemoveWidget`): a new
+/// A volume node's "+" button (silx `IsoSurfaceAddRemoveWidget`): a new
 /// iso-surface at the mean of the data range (`[0, 1]` without data), blue.
+/// A complex field also has the "Complex Mode" row of `VolumeIsoSurfacesRow`.
 fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
-    let Some(field) = tree.item::<ScalarField3D>(id) else {
+    let range = if let Some(field) = tree.item::<ScalarField3D>(id) {
+        field.data_range()
+    } else if let Some(field) = tree.item::<ComplexField3D>(id) {
+        let mode = field.complex_mode();
+        let mut picked = mode;
+        ComboBox::from_label("Complex Mode")
+            .selected_text(complex_mode_text(mode))
+            .show_ui(ui, |ui| {
+                for m in ComplexField3D::SUPPORTED_MODES {
+                    ui.selectable_value(&mut picked, m, complex_mode_text(m));
+                }
+            });
+        if picked != mode {
+            tree.set_complex_mode(id, picked);
+            return;
+        }
+        field.data_range_for(mode)
+    } else {
         return;
     };
     if ui.button("Add iso-surface").clicked() {
-        let (min, max) = field
-            .data_range()
-            .map_or((0.0, 1.0), |(lo, _, hi)| (lo, hi));
+        let (min, max) = range.map_or((0.0, 1.0), |(lo, _, hi)| (lo, hi));
         let iso = Isosurface::new(0.5 * (min + max), Color32::from_rgb(0, 0, 255));
         if tree.add(id, iso).is_some() {
             tree.sync_children();

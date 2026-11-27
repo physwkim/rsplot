@@ -593,3 +593,36 @@ fn cut_plane_rows_are_plane_show_min_and_mode() {
         .next()
         .unwrap();
 }
+
+/// silx `VolumeIsoSurfacesRow`: a complex field has a "Complex Mode" row whose
+/// change drops the iso-surfaces, and a "+" button adding an iso-surface.
+#[test]
+fn a_complex_field_has_a_complex_mode_row_and_an_add_button() {
+    let mut t = SceneTree::new();
+    let re = [0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let field = t.add_to_root(rsplot::ComplexField3D::new().with_data(&re, &re, 2, 2, 2));
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Add iso-surface").click();
+    h.run();
+    let isos = |t: &SceneTree| {
+        t.children(field)
+            .into_iter()
+            .filter(|c| t.item::<Isosurface>(*c).is_some())
+            .count()
+    };
+    assert_eq!(isos(&tree.borrow()), 1);
+    h.get_by_role_and_label(Role::ComboBox, "Complex Mode")
+        .click();
+    h.run();
+    h.get_by_label("Phase").click();
+    h.run();
+    let tree = tree.borrow();
+    assert_eq!(
+        tree.item::<rsplot::ComplexField3D>(field)
+            .unwrap()
+            .complex_mode(),
+        rsplot::ComplexMode::Phase
+    );
+    assert_eq!(isos(&tree), 0, "a mode change drops the iso-surfaces");
+}
