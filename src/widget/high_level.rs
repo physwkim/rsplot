@@ -10194,16 +10194,8 @@ impl PlotWidget {
         }
         let xs: Vec<f64> = (0..width).map(|i| origin.0 + scale.0 * i as f64).collect();
         let ys: Vec<f64> = (0..height).map(|i| origin.1 + scale.1 * i as f64).collect();
-        let plot = self.backend.plot();
         let record = self.item_record(handle);
-        let xlabel = record
-            .and_then(|r| r.x_label.clone())
-            .or_else(|| plot.displayed_x_label())
-            .unwrap_or_default();
-        let ylabel = record
-            .and_then(|r| r.y_label.clone())
-            .or_else(|| plot.displayed_y_label())
-            .unwrap_or_default();
+        let (xlabel, ylabel) = self.save_axes_labels(record);
         let axes = [
             NxAxis {
                 name: "y",
@@ -10232,6 +10224,28 @@ impl PlotWidget {
         Ok(true)
     }
 
+    /// silx `SaveAction._getAxesLabels`: the item's label, else (also when it
+    /// is empty) the axis' displayed label.
+    fn save_axes_labels(&self, record: Option<&ItemRecord>) -> (String, String) {
+        let plot = self.backend.plot();
+        let pick = |own: Option<&String>, axis: Option<String>| {
+            own.filter(|l| !l.is_empty())
+                .cloned()
+                .or(axis)
+                .unwrap_or_default()
+        };
+        (
+            pick(
+                record.and_then(|r| r.x_label.as_ref()),
+                plot.displayed_x_label(),
+            ),
+            pick(
+                record.and_then(|r| r.y_label.as_ref()),
+                plot.displayed_y_label(),
+            ),
+        )
+    }
+
     /// The curve the Save action writes: the active one, else the first.
     fn curve_to_save(&self) -> Option<ItemHandle> {
         self.active_curve().or_else(|| {
@@ -10256,15 +10270,7 @@ impl PlotWidget {
             return Ok(false);
         };
         let record = self.item_record(handle);
-        let plot = self.backend.plot();
-        let xlabel = record
-            .and_then(|r| r.x_label.clone())
-            .or_else(|| plot.displayed_x_label())
-            .unwrap_or_default();
-        let ylabel = record
-            .and_then(|r| r.y_label.clone())
-            .or_else(|| plot.displayed_y_label())
-            .unwrap_or_default();
+        let (xlabel, ylabel) = self.save_axes_labels(record);
         // A scalar error is broadcast to (N,) (silx writes the scalar, which
         // its own NXdata parser rejects); an asymmetric one is the row-major
         // (2, N) `[lower.., upper..]` silx `getYErrorData` returns.
@@ -10317,15 +10323,7 @@ impl PlotWidget {
         // silx _getAxesLabels: the curve's own label, else the axis' currently
         // displayed label (actions/io.py:248-252).
         let record = self.item_record(handle);
-        let plot = self.backend.plot();
-        let xlabel = record
-            .and_then(|r| r.x_label.clone())
-            .or_else(|| plot.displayed_x_label())
-            .unwrap_or_default();
-        let ylabel = record
-            .and_then(|r| r.y_label.clone())
-            .or_else(|| plot.displayed_y_label())
-            .unwrap_or_default();
+        let (xlabel, ylabel) = self.save_axes_labels(record);
         let curve_data = record.and_then(|r| r.curve_data.as_ref());
         Some(crate::widget::actions::io::encode_curve(
             format,

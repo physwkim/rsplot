@@ -260,3 +260,13 @@ fn an_image_is_not_saved_when_none_is_active() {
     assert!(!p.save_to_path(&path, (64, 64)).unwrap());
     assert!(!path.exists());
 }
+
+/// silx `_getAxesLabels`: `item.getXLabel() or axis.getLabel()`, so an empty
+/// curve label falls back to the axis label.
+#[test]
+fn an_empty_curve_label_falls_back_to_the_axis_label() {
+    let mut p = plot(false, false);
+    let h = p.add_curve(&X, &Y, Color32::RED);
+    p.set_curve_x_label(h, "");
+    assert_eq!(saved(&p, "empty-label.csv"), curve(CurveFormat::Csv(',')));
+}
