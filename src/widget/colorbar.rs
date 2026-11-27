@@ -83,6 +83,9 @@ const BAR_THICKNESS: f32 = 25.0;
 const TICK_FONT_SIZE: f32 = 11.0;
 /// Gap between a tick mark and its label, in points.
 const TICK_LABEL_GAP: f32 = 3.0;
+/// Margin kept free at both ends of the bar so edge tick labels fit (silx
+/// `ColorScaleBar._TEXT_MARGIN`, shared by `_ColorScale` and `_TickBar`).
+const TEXT_MARGIN: f32 = 5.0;
 /// silx default tick density (`_TickBar.DEFAULT_TICK_DENSITY`): ticks per pixel.
 const DEFAULT_TICK_DENSITY: f64 = 0.015;
 
@@ -198,11 +201,17 @@ impl ColorBarWidget {
         let bar_rect = self.bar_rect(self.split_legend(rect).0);
         if let Some(pos) = response.hover_pos() {
             if bar_rect.contains(pos) {
+                // silx `_ColorScale._getRelativePosition`: the margin counts
+                // out of the widget height, the value is clipped afterwards.
                 let frac = match self.orientation {
                     ColorBarOrientation::Vertical => {
-                        (bar_rect.bottom() - pos.y) / bar_rect.height()
+                        (bar_rect.bottom() - TEXT_MARGIN - pos.y)
+                            / (bar_rect.height() - 2.0 * TEXT_MARGIN)
                     }
-                    ColorBarOrientation::Horizontal => (pos.x - bar_rect.left()) / bar_rect.width(),
+                    ColorBarOrientation::Horizontal => {
+                        (pos.x - bar_rect.left() - TEXT_MARGIN)
+                            / (bar_rect.width() - 2.0 * TEXT_MARGIN)
+                    }
                 };
                 let text = crate::widget::stats_widget::python_repr_float(
                     self.value_at_frac(f64::from(frac)),
@@ -236,9 +245,10 @@ impl ColorBarWidget {
         let (bar_area, legend_area) = self.split_legend(rect);
         let bar_rect = self.bar_rect(bar_area);
 
-        self.paint_gradient(painter, bar_rect);
+        let gradient_rect = self.gradient_rect(bar_rect);
+        self.paint_gradient(painter, gradient_rect);
         painter.rect_stroke(
-            bar_rect,
+            gradient_rect,
             egui::CornerRadius::ZERO,
             stroke,
             egui::StrokeKind::Inside,
@@ -306,6 +316,24 @@ impl ColorBarWidget {
         }
     }
 
+    /// The gradient rect inside `bar_rect`: inset by [`TEXT_MARGIN`] at both
+    /// ends of the value axis and one pixel short of the far end, as silx
+    /// `_ColorScale.paintEvent` draws `QRect(0, margin, w - 1, h - 2*margin - 1)`.
+    fn gradient_rect(&self, bar_rect: Rect) -> Rect {
+        let lead = TEXT_MARGIN;
+        let trail = TEXT_MARGIN + 1.0;
+        match self.orientation {
+            ColorBarOrientation::Vertical => Rect::from_min_max(
+                pos2(bar_rect.left(), bar_rect.top() + lead),
+                pos2(bar_rect.right(), bar_rect.bottom() - trail),
+            ),
+            ColorBarOrientation::Horizontal => Rect::from_min_max(
+                pos2(bar_rect.left() + lead, bar_rect.top()),
+                pos2(bar_rect.right() - trail, bar_rect.bottom()),
+            ),
+        }
+    }
+
     /// Pixel position along the bar for normalized fraction `frac` in `[0, 1]`
     /// (0 at `vmin`, 1 at `vmax`): top→bottom when vertical (`vmax` on top),
     /// left→right when horizontal.
@@ -313,8 +341,10 @@ impl ColorBarWidget {
         match self.orientation {
             // silx `_TickBar._getRelativePosition` returns `1 - frac`, then
             // `height * relPos`: frac=1 (vmax) -> top, frac=0 (vmin) -> bottom.
-            ColorBarOrientation::Vertical => bar_rect.bottom() - frac * bar_rect.height(),
-            ColorBarOrientation::Horizontal => bar_rect.left() + frac * bar_rect.width(),
+            ColorBarOrientation::Vertical => bar_rect.top() + tick_offset(bar_rect.height(), frac),
+            ColorBarOrientation::Horizontal => {
+                bar_rect.left() + tick_offset(bar_rect.width(), 1.0 - frac)
+            }
         }
     }
 
@@ -555,6 +585,13 @@ impl ColorBarWidget {
             measure,
         )
     }
+}
+
+/// Pixel offset from the start of a bar `length` px long for a tick at `frac`
+/// (0 = `vmin`, 1 = `vmax`, `vmax` first): silx `_TickBar._paintTick`,
+/// `int((length - 2*margin - 1) * (1 - frac) + margin)`.
+fn tick_offset(length: f32, frac: f32) -> f32 {
+    ((length - 2.0 * TEXT_MARGIN - 1.0) * (1.0 - frac) + TEXT_MARGIN).trunc()
 }
 
 /// silx `_TickBar._getOptimalNbTicks`: `max(2, round(density * length))`.
@@ -1085,6 +1122,29 @@ mod tests {
         assert_eq!(optimal_nb_ticks(10.0, DEFAULT_TICK_DENSITY), 2); // round(0.15) = 0 -> 2
         // 0.015 * 400 = 6.
         assert_eq!(optimal_nb_ticks(400.0, DEFAULT_TICK_DENSITY), 6);
+    }
+
+    // --- silx 5 px margin (ColorScaleBar._TEXT_MARGIN) ----------------------
+
+    #[test]
+    fn tick_pos_keeps_the_text_margin_and_truncates_like_silx() {
+        // `_TickBar._paintTick`: int((h - 2*margin - 1) * relPos + margin),
+        // relPos = 1 - frac; frac 1 (vmax) -> margin, frac 0 -> h - margin - 1.
+        assert_eq!(tick_offset(200.0, 1.0), 5.0);
+        assert_eq!(tick_offset(200.0, 0.0), 194.0); // 189 + 5
+        assert_eq!(tick_offset(200.0, 0.5), 99.0); // int(94.5 + 5)
+        assert_eq!(tick_offset(200.0, 0.333), 131.0); // int(189 * 0.667 + 5)
+    }
+
+    #[test]
+    fn gradient_rect_is_inset_by_the_text_margin() {
+        // `_ColorScale.paintEvent`: QRect(0, margin, w - 1, h - 2*margin - 1).
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let bar = Rect::from_min_max(pos2(10.0, 20.0), pos2(35.0, 220.0));
+        let g = w.gradient_rect(bar);
+        assert_eq!(g.top(), 25.0);
+        assert_eq!(g.bottom(), 25.0 + 200.0 - 2.0 * 5.0 - 1.0);
+        assert_eq!((g.left(), g.right()), (10.0, 35.0));
     }
 
     // --- widget plumbing -------------------------------------------------
