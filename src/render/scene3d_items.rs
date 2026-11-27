@@ -2607,10 +2607,6 @@ impl SceneItem for Isosurface {
     }
 }
 
-/// Default cut-plane grid resolution: the slice is rasterised onto a
-/// `resolution × resolution` texture (see [`CutPlane`]).
-pub const DEFAULT_CUT_PLANE_RESOLUTION: usize = 256;
-
 /// A colormapped cutting plane through a [`ScalarField3D`] (silx
 /// `plot3d.items.volume.CutPlane`). It carries only presentation state — the
 /// plane geometry, the [`Colormap`], the sampling [`ImageInterpolation`], and a
@@ -2621,24 +2617,16 @@ pub const DEFAULT_CUT_PLANE_RESOLUTION: usize = 256;
 ///
 /// Rendering (built by the owner in [`ScalarField3D::append_to`]): the plane is
 /// intersected with the volume box `(0,0,0)..(width,height,depth)` to get the
-/// contour polygon ([`box_plane_intersect`]); the slice is sampled on a
-/// `resolution × resolution` grid in the plane, each sample coloured through the
-/// colormap (CPU [`Colormap::color_at`], as the other 3D items), and the polygon
-/// is fan-triangulated and emitted as one [`Scene3dTexturedMesh`].
-///
-/// Documented simplification: silx samples the 3D data texture per fragment
-/// (continuous); this port rasterises the slice onto a 2D grid texture, so the
-/// slice sharpness is bounded by `resolution` (the same CPU-colormap deviation as
-/// P1.1–P2.1). The CPU sampler matches silx's texture convention — voxel centre
-/// `(ix,iy,iz)` sits at world `(ix+0.5, iy+0.5, iz+0.5)` — with clamp-to-edge
-/// outside the box; `interpolation` selects nearest vs trilinear sampling and is
-/// also applied to the 2D texture.
+/// contour polygon ([`box_plane_intersect`]), fan-triangulated and emitted as one
+/// [`Scene3dSliceMesh`]; the slice shader samples the volume's 3D texture per
+/// fragment (voxel centre `(ix,iy,iz)` at world `(ix+0.5, iy+0.5, iz+0.5)`,
+/// clamp-to-edge) with `interpolation` and applies the colormap, as silx
+/// `ColormapMesh3D`.
 #[derive(Clone, Debug)]
 pub struct CutPlane {
     plane: Plane,
     colormap: Colormap,
     interpolation: ImageInterpolation,
-    resolution: usize,
     /// Required by [`SceneItem`]; a child is drawn through its parent's
     /// transform stack, so this stays identity.
     transform: Item3DTransform,
@@ -2673,7 +2661,6 @@ impl CutPlane {
             plane: Plane::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
             colormap: Colormap::autoscale(ColormapName::Gray),
             interpolation: ImageInterpolation::Nearest,
-            resolution: DEFAULT_CUT_PLANE_RESOLUTION,
             transform: Item3DTransform::default(),
             stroke_color: Color32::WHITE,
             stroke_visible: true,
@@ -2731,16 +2718,6 @@ impl CutPlane {
     /// Set the texture interpolation (silx `setInterpolation`).
     pub fn set_interpolation(&mut self, interpolation: ImageInterpolation) {
         self.interpolation = interpolation;
-    }
-
-    /// The grid resolution (texels per axis of the slice texture).
-    pub fn resolution(&self) -> usize {
-        self.resolution
-    }
-
-    /// Set the grid resolution (clamped to ≥ 1).
-    pub fn set_resolution(&mut self, resolution: usize) {
-        self.resolution = resolution.max(1);
     }
 
     /// The colour of the plane's border stroke — the plane/box intersection
@@ -5942,11 +5919,9 @@ mod tests {
         cp.set_point(Vec3::new(1.0, 2.0, 3.0));
         cp.set_normal(Vec3::new(0.0, 0.0, 2.0)); // normalised to (0,0,1)
         cp.set_interpolation(ImageInterpolation::Nearest);
-        cp.set_resolution(0); // clamps to ≥1
         assert_eq!(sf.cut().plane().point().to_array(), [1.0, 2.0, 3.0]);
         assert_eq!(sf.cut().plane().normal().to_array(), [0.0, 0.0, 1.0]);
         assert_eq!(sf.cut().interpolation(), ImageInterpolation::Nearest);
-        assert_eq!(sf.cut().resolution(), 1);
     }
 
     #[test]
@@ -5995,7 +5970,6 @@ mod tests {
             let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5));
-            cp.set_resolution(16);
         }
         sf.show(true);
         let g = sf.geometry();
