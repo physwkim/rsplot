@@ -18,7 +18,7 @@
 
 use egui::{Pos2, Rect, Sense, Stroke, Ui};
 
-use crate::core::plot::Plot;
+use crate::core::plot::{EnabledAxes, Plot};
 use crate::core::roi::{ManagedRoi, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
 use crate::widget::interaction::{RoiDrawKind, RoiGrab};
@@ -88,6 +88,9 @@ struct Interaction {
     item_drag: Option<ItemDragStep>,
     /// In-progress box-zoom selection rectangle (screen space).
     selection: Option<egui::Rect>,
+    /// silx's extra "zoomedArea" outline while an axis is disabled for zoom or
+    /// the aspect is kept (screen space).
+    zoomed_area: Option<egui::Rect>,
     /// Index of the ROI whose bounds an edge drag or whole-ROI translate changed
     /// this frame.
     roi_changed: Option<usize>,
@@ -598,6 +601,7 @@ impl<'a> PlotView<'a> {
         let Interaction {
             item_drag,
             selection,
+            zoomed_area,
             roi_changed,
             roi_editing_started,
             roi_editing_finished,
@@ -896,6 +900,24 @@ impl<'a> PlotView<'a> {
         // — an unfilled dashed rectangle, not a solid fill
         // (PlotInteraction.py:430). Routed through the same selection-overlay
         // renderer as the draw-mode preview so both stay identical.
+        if let Some(sel) = zoomed_area {
+            let corners = [
+                sel.left_top(),
+                sel.right_top(),
+                sel.right_bottom(),
+                sel.left_bottom(),
+            ];
+            draw_selection_polygon(
+                painter,
+                response.rect,
+                &corners,
+                true,
+                interaction::SelectionStyle::new(
+                    interaction::FillMode::None,
+                    crate::core::color::scale_alpha(style.axis, 0.25),
+                ),
+            );
+        }
         if let Some(sel) = selection {
             let corners = [
                 sel.left_top(),
@@ -1697,6 +1719,7 @@ fn apply_interaction(
     // An active ROI edit drag (edge resize or whole-ROI translate) takes
     // precedence over box zoom.
     let mut selection = None;
+    let mut zoomed_area = None;
     if let Some(mut rd) = ui.data_mut(|d| d.get_temp::<RoiDrag>(roi_id)) {
         // A stored ROI drag is only valid while the mode still grabs ROI edges.
         // The start gate above already requires `mode_grabs_roi_edge`; mirror it
@@ -1748,6 +1771,21 @@ fn apply_interaction(
             let start = ui.data_mut(|d| d.get_temp::<Pos2>(id));
             if let (Some(start), Some(cur)) = (start, response.interact_pointer_pos()) {
                 selection = Some(Rect::from_two_pos(start, cur));
+                // silx `Zoom.drag`: the left-axes area is drawn too when it
+                // differs from the raw box. The right axis being visible with
+                // y2 disabled also disables the area's Y (the area lives on
+                // the left axis).
+                let axes = plot.zoom_enabled_axes();
+                if plot.keeps_data_aspect() || axes != EnabledAxes::default() {
+                    zoomed_area = Some(interaction::zoomed_area(
+                        start,
+                        cur,
+                        area,
+                        plot.keeps_data_aspect(),
+                        axes,
+                        plot.y2.is_some(),
+                    ));
+                }
             }
         }
         if mode == PlotInteractionMode::Zoom && gesture.drag_stopped_by(Btn::Left) {
@@ -2182,6 +2220,7 @@ fn apply_interaction(
     Interaction {
         item_drag: item_drag_step,
         selection,
+        zoomed_area,
         roi_changed,
         roi_editing_started,
         roi_editing_finished,
@@ -2384,7 +2423,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::core::plot::{EnabledAxes, Plot};
+    use crate::core::plot::Plot;
     use crate::test_util::HeadlessRun;
 
     /// Drive a headless egui frame with the given raw input, run `show`, and
@@ -4571,6 +4610,52 @@ mod tests {
             let (lo, hi) = plot.y2.expect("y2");
             assert_eq!(hi - lo < 100.0, right_zooms, "{flags:?} {:?}", plot.y2);
         }
+    }
+
+    /// Strokes painted mid box-zoom drag at one quarter of the zoom colour's
+    /// alpha — silx's extra "zoomedArea" outline (`Zoom.drag`,
+    /// PlotInteraction.py:402-433).
+    fn zoomed_area_strokes_mid_drag(plot: &mut Plot) -> usize {
+        let ctx = egui::Context::default();
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, plot, mode, press_at(screen, a));
+        let colors = frame_stroke_colors(&ctx, plot, mode, move_to(screen, b));
+        let text = ctx.global_style().visuals.text_color();
+        let quarter = crate::core::color::scale_alpha(text, 0.25);
+        colors.iter().filter(|c| **c == quarter).count()
+    }
+
+    #[test]
+    fn box_zoom_drag_outlines_the_zoomed_area_when_an_axis_is_disabled() {
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        assert_eq!(zoomed_area_strokes_mid_drag(&mut plot), 0, "all axes on");
+
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.set_zoom_enabled_axes(EnabledAxes::new(false, true, true));
+        assert_ne!(zoomed_area_strokes_mid_drag(&mut plot), 0, "x off");
+
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.keep_aspect = true;
+        assert_ne!(zoomed_area_strokes_mid_drag(&mut plot), 0, "keep aspect");
+    }
+
+    #[test]
+    fn box_zoom_drag_zoomed_area_spans_the_left_axis_only_when_y2_is_visible_and_off() {
+        // silx `Zoom.drag`: with the right axis visible and y2 disabled the
+        // zoomed area is drawn full height even though the left Y is enabled.
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.y2 = Some((0.0, 100.0));
+        assert_eq!(zoomed_area_strokes_mid_drag(&mut plot), 0, "all on");
+        plot.set_zoom_enabled_axes(EnabledAxes::new(true, true, false));
+        assert_ne!(zoomed_area_strokes_mid_drag(&mut plot), 0, "y2 off");
     }
 
     #[test]

@@ -257,6 +257,40 @@ pub fn extend_box_to_aspect(start: Pos2, end: Pos2, w: f32, h: f32) -> (Pos2, Po
     }
 }
 
+/// The left-axes area silx's `Zoom.drag` outlines as "zoomedArea" beside the
+/// raw rubber band (`_getAxesExtent`, PlotInteraction.py:339-398): a disabled
+/// axis spans the whole `plot` area, and keep-aspect widens the box to the
+/// plot's aspect instead (the flags are ignored then). `y2_visible` is whether
+/// the right axis is shown.
+pub fn zoomed_area(
+    start: Pos2,
+    end: Pos2,
+    plot: Rect,
+    keep_aspect: bool,
+    axes: EnabledAxes,
+    y2_visible: bool,
+) -> Rect {
+    if keep_aspect {
+        let (a, b) = extend_box_to_aspect(start, end, plot.width(), plot.height());
+        return Rect::from_two_pos(a, b);
+    }
+    // The area is drawn on the left axis, so a visible right axis that is
+    // disabled disables the area's Y too (`areaZoomEnabledAxes`).
+    let (x_enabled, y_enabled) = (axes.x, axes.y && (!y2_visible || axes.y2));
+    let raw = Rect::from_two_pos(start, end);
+    let x = if x_enabled {
+        raw.x_range()
+    } else {
+        plot.x_range()
+    };
+    let y = if y_enabled {
+        raw.y_range()
+    } else {
+        plot.y_range()
+    };
+    Rect::from_x_y_ranges(x, y)
+}
+
 /// Constrain a box-zoom result to the axes enabled for zoom (silx
 /// `ZoomEnabledAxesMenu` / `Zoom._getAxesExtent`). A disabled axis keeps its
 /// `current` range while an enabled axis takes the `zoomed` range.
@@ -2722,6 +2756,41 @@ mod tests {
         );
         // Both chords together zoom every axis.
         assert_eq!(wheel_enabled_axes(false, true, true, none), all);
+    }
+
+    #[test]
+    fn zoomed_area_follows_silx_area_zoom_enabled_axes() {
+        let plot = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 50.0));
+        let (a, b) = (Pos2::new(20.0, 10.0), Pos2::new(40.0, 30.0));
+        let raw = Rect::from_two_pos(a, b);
+        let area = |axes, y2_visible| zoomed_area(a, b, plot, false, axes, y2_visible);
+        assert_eq!(area(EnabledAxes::default(), true), raw);
+        // X off spans the plot width.
+        let x_off = EnabledAxes::new(false, true, true);
+        assert_eq!(
+            area(x_off, false),
+            Rect::from_x_y_ranges(plot.x_range(), raw.y_range())
+        );
+        // Right axis shown and off: the left-axis area is full height.
+        let y2_off = EnabledAxes::new(true, true, false);
+        assert_eq!(
+            area(y2_off, true),
+            Rect::from_x_y_ranges(raw.x_range(), plot.y_range())
+        );
+        // Right axis hidden: its flag does not matter.
+        assert_eq!(area(y2_off, false), raw);
+        // Left Y off is full height whatever the right axis does.
+        let y_off = EnabledAxes::new(true, false, true);
+        assert_eq!(
+            area(y_off, false),
+            Rect::from_x_y_ranges(raw.x_range(), plot.y_range())
+        );
+        // Keep-aspect ignores the flags and widens to the plot ratio (2:1).
+        let kept = zoomed_area(a, b, plot, true, x_off, true);
+        assert!(
+            (kept.width() / kept.height() - 2.0).abs() < 1e-5,
+            "{kept:?}"
+        );
     }
 
     #[test]
