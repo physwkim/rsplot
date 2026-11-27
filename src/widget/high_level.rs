@@ -11632,6 +11632,30 @@ impl Plot1D {
         self.inner.add_managed_roi(roi)
     }
 
+    /// Set the `ICR` ROI to the X range of the active curve (silx
+    /// `ROITable._updateRoiInfo`); unchanged without an active curve.
+    fn follow_icr_to_active_curve(&mut self) {
+        let Some(RetainedItemData::Curve { x, .. }) = self
+            .inner
+            .current
+            .and_then(|handle| self.inner.retained_data(handle))
+        else {
+            return;
+        };
+        let mut finite = x.iter().copied().filter(|v| !v.is_nan());
+        let Some(first) = finite.next() else {
+            return;
+        };
+        let span = finite.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        for managed in self.inner.rois_mut() {
+            if managed.name == "ICR"
+                && let Roi::VRange { x } = &mut managed.roi
+            {
+                *x = span;
+            }
+        }
+    }
+
     /// Remove every curve ROI, then add the default one (silx `_reset`).
     pub fn reset_curves_rois(&mut self) {
         for index in self.curves_roi_indices().into_iter().rev() {
@@ -11976,6 +12000,7 @@ impl Plot1D {
             self.show_fit_picker(ui.ctx());
         }
         if self.curves_roi_open {
+            self.follow_icr_to_active_curve();
             self.inner.feed_curves_roi_stats(&mut self.curves_roi);
             let id = egui::Id::new(self.inner.plot().id).with("curves_roi_window");
             let curves_roi = &mut self.curves_roi;

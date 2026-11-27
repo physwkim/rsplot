@@ -591,3 +591,31 @@ fn plot1d_roi_table_shows_the_roi_type() {
     assert_eq!(w.cell_text(&rows[0], C::Type), "Default");
     assert_eq!(w.cell_text(&rows[1], C::Type), "Energy");
 }
+
+/// silx `ROITable._updateRoiInfo`: the ICR ROI follows the X range of the
+/// active curve, not of all the curves.
+#[test]
+fn plot1d_icr_roi_follows_the_active_curve() {
+    let (p, mut h) = plot1d_harness();
+    let xa: Vec<f64> = (0..10).map(f64::from).collect();
+    let xb: Vec<f64> = (0..=100).map(f64::from).collect();
+    let b = {
+        let mut p = p.borrow_mut();
+        let a = p.add_curve_with_legend(&xa, &xa, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&xb, &xb, egui::Color32::RED, "b");
+        p.set_active_item(Some(a));
+        p.add_curves_roi();
+        p.set_curves_roi_open(true);
+        b
+    };
+    h.run();
+    let span = |p: &Rc<RefCell<rsplot::Plot1D>>| {
+        let w = p.borrow();
+        let r = &w.curves_roi_widget().rows()[0];
+        (r.from, r.to)
+    };
+    assert_eq!(span(&p), (0.0, 9.0));
+    p.borrow_mut().set_active_item(Some(b));
+    h.run();
+    assert_eq!(span(&p), (0.0, 100.0));
+}
