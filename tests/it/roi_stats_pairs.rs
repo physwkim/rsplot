@@ -86,3 +86,32 @@ fn removing_a_couple_or_its_item_drops_the_row() {
     p.feed_roi_stats(&mut w);
     assert!(w.rows().is_empty());
 }
+
+#[test]
+fn toolbar_adds_a_couple_through_the_dialog_and_removes_the_selected_row() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut p = plot();
+    let img = p.add_image(2, 2, &[1.0, 2.0, 3.0, 4.0], Colormap::viridis(0.0, 4.0));
+    p.set_item_legend(img, "img");
+    p.add_roi(Roi::Rect {
+        x: (0.0, 2.0),
+        y: (0.0, 2.0),
+    });
+    let mut h = Harness::new_ui_state(
+        |ui, (p, w): &mut (PlotWidget, RoiStatsWidget)| p.show_roi_stats_widget(ui, w),
+        (p, RoiStatsWidget::new()),
+    );
+    h.run();
+    h.get_by_label("add item/roi").click();
+    h.run();
+    h.get_by_label("OK").click();
+    h.run();
+    assert_eq!(h.state().1.pairs().len(), 1);
+
+    h.get_by_label("img").click();
+    h.run();
+    h.get_by_label("remove item/roi").click();
+    h.run();
+    assert!(h.state().1.pairs().is_empty());
+}

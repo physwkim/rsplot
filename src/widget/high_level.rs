@@ -7934,8 +7934,84 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
     ) {
+        self.roi_stats_toolbar(ui, widget);
         self.feed_roi_stats(widget);
         widget.ui(ui);
+    }
+
+    /// The "add item/roi" and "remove item/roi" actions of silx
+    /// `ROIStatsWidget`, and the couple dialog the first one opens.
+    fn roi_stats_toolbar(
+        &self,
+        ui: &mut egui::Ui,
+        widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
+    ) {
+        use crate::widget::roi_stats_widget::{
+            CoupleDialogResult, CoupleRoiKind, RoiItemCoupleDialog,
+        };
+        ui.horizontal(|ui| {
+            if ui.button("add item/roi").clicked() {
+                let items: Vec<(&str, String)> = self
+                    .item_records
+                    .iter()
+                    .filter(|r| self.backend.is_item_visible(r.handle))
+                    .filter(|r| {
+                        matches!(
+                            r.kind,
+                            PlotItemKind::Curve
+                                | PlotItemKind::Image
+                                | PlotItemKind::Scatter
+                                | PlotItemKind::Histogram
+                        )
+                    })
+                    .map(|r| (r.kind.as_str(), self.legend_label(r)))
+                    .collect();
+                let rois: Vec<(String, CoupleRoiKind)> = self
+                    .rois()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        let kind = if matches!(m.roi, Roi::VRange { .. }) {
+                            CoupleRoiKind::Span
+                        } else {
+                            CoupleRoiKind::Area
+                        };
+                        (roi_stats_label(i, m), kind)
+                    })
+                    .collect();
+                widget.dialog = RoiItemCoupleDialog::new(&items, &rois);
+            }
+            if ui.button("remove item/roi").clicked() {
+                widget.remove_selected_row();
+            }
+        });
+        let Some(mut dialog) = widget.dialog.take() else {
+            return;
+        };
+        let mut result = None;
+        egui::Window::new("Select item and ROI")
+            .collapsible(false)
+            .show(ui.ctx(), |ui| result = dialog.ui(ui));
+        match result {
+            Some(CoupleDialogResult::Accepted { legend, roi }) => {
+                let kind = dialog.kind();
+                let item = self
+                    .item_records
+                    .iter()
+                    .find(|r| r.kind.as_str() == kind && self.legend_label(r) == legend)
+                    .map(|r| r.handle);
+                let index = self
+                    .rois()
+                    .iter()
+                    .enumerate()
+                    .position(|(i, m)| roi_stats_label(i, m) == roi);
+                if let (Some(item), Some(index)) = (item, index) {
+                    self.add_roi_stats_item(widget, item, index);
+                }
+            }
+            Some(CoupleDialogResult::Cancelled) => {}
+            None => widget.dialog = Some(dialog),
+        }
     }
 
     /// Compute per-ROI raw/net counts and raw/net area over the active **curve**

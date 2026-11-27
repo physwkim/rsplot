@@ -52,6 +52,8 @@ pub struct RoiStatsWidget {
     stats: Vec<RoiStat>,
     /// The (item, ROI) couples shown, one row each (silx `addItem`).
     pairs: Vec<RoiStatsPair>,
+    /// The open "add item/roi" dialog (silx `_addRoiStatsItem`).
+    pub(crate) dialog: Option<RoiItemCoupleDialog>,
     /// Selected row (silx `setSelectionBehavior(SelectRows)`).
     selected: Option<usize>,
 }
@@ -62,6 +64,7 @@ impl Default for RoiStatsWidget {
             rows: Vec::new(),
             stats: RoiStat::DEFAULT.to_vec(),
             pairs: Vec::new(),
+            dialog: None,
             selected: None,
         }
     }
@@ -220,6 +223,18 @@ impl RoiStatsWidget {
         true
     }
 
+    /// Remove the couple of the selected row (silx `_removeCurrentRow`).
+    /// `false` when no row is selected.
+    pub fn remove_selected_row(&mut self) -> bool {
+        let Some(i) = self.selected.filter(|&i| i < self.pairs.len()) else {
+            return false;
+        };
+        self.pairs.remove(i);
+        self.rows.remove(i.min(self.rows.len().saturating_sub(1)));
+        self.selected = None;
+        true
+    }
+
     /// Drop the couples `keep` rejects.
     pub(crate) fn retain_pairs(&mut self, keep: impl FnMut(&RoiStatsPair) -> bool) {
         self.pairs.retain(keep);
@@ -369,6 +384,11 @@ impl RoiItemCoupleDialog {
             item: 0,
             roi: 0,
         })
+    }
+
+    /// The selected kind (`curve`, `image`, `scatter` or `histogram`).
+    pub fn kind(&self) -> &'static str {
+        self.kinds[self.kind].0
     }
 
     /// The kinds offered by the kind combo box.
