@@ -989,15 +989,35 @@ impl ProfileManager {
         self.cursor_color.unwrap_or(PINK)
     }
 
-    /// Add a ROI (silx `__addProfile`): in single-profile mode this first
-    /// clears the other root ROIs; the remembered parameters are applied.
-    /// Returns the ROI, a cross returning the cross.
+    /// Add a ROI in code (silx `__addProfile`): in single-profile mode this
+    /// first clears the other root ROIs. It starts with the default
+    /// parameters. Returns the ROI, a cross returning the cross.
     pub fn add_roi(&mut self, kind: ManagedKind, geometry: ManagedGeometry) -> ProfileRoiId {
+        self.create_roi(kind, geometry, false)
+    }
+
+    /// Add a ROI the user drew: like [`Self::add_roi`], but it takes the
+    /// remembered parameters (silx `sigInteractiveRoiCreated` →
+    /// `restoreProperties`).
+    pub fn add_interactive_roi(
+        &mut self,
+        kind: ManagedKind,
+        geometry: ManagedGeometry,
+    ) -> ProfileRoiId {
+        self.create_roi(kind, geometry, true)
+    }
+
+    fn create_roi(
+        &mut self,
+        kind: ManagedKind,
+        geometry: ManagedGeometry,
+        restore: bool,
+    ) -> ProfileRoiId {
         if self.single_profile {
             self.clear_profile();
         }
         let mut params = ProfileParams::default();
-        let class = kind.store_class();
+        let class = kind.store_class().filter(|_| restore);
         if class.is_some_and(StoreClass::has_method_and_width) {
             if let Some(m) = self.stored.method {
                 params.method = m;
@@ -2525,11 +2545,28 @@ mod tests {
         };
         assert_eq!(zero.profile, one.profile);
         assert_eq!(zero.title, one.title.replace("width = 1", "width = 0"));
-        let b = m.add_roi(
+        let b = m.add_interactive_roi(
             ManagedKind::Roi(ImageVLine),
             ManagedGeometry::Position(22.0),
         );
         assert_eq!(m.params(b).map(|p| p.line_width), Some(0));
+    }
+
+    #[test]
+    fn a_roi_added_in_code_keeps_the_default_parameters() {
+        // silx restores the stored parameters on `sigInteractiveRoiCreated` only.
+        let mut m = ProfileManager::new();
+        let a = m.add_roi(
+            ManagedKind::Roi(ProfileRoiKind::ImageHLine),
+            ManagedGeometry::Position(1.0),
+        );
+        m.set_method(a, ProfileMethod::Sum);
+        m.set_line_width(a, 4);
+        let b = m.add_roi(
+            ManagedKind::Roi(ProfileRoiKind::ImageVLine),
+            ManagedGeometry::Position(2.0),
+        );
+        assert_eq!(m.params(b), Some(ProfileParams::default()));
     }
 
     #[test]
@@ -2544,7 +2581,7 @@ mod tests {
         m.set_line_width(a, 4);
         m.set_n_points(a, 33).unwrap();
         m.set_profile_type(a, StackProfileDimension::TwoD);
-        let b = m.add_roi(ManagedKind::Roi(ImageVLine), ManagedGeometry::Position(2.0));
+        let b = m.add_interactive_roi(ManagedKind::Roi(ImageVLine), ManagedGeometry::Position(2.0));
         assert_eq!(
             m.params(b),
             Some(ProfileParams {
@@ -2555,7 +2592,7 @@ mod tests {
         );
         // A stack ROI takes the shared method and width, and keeps the type it
         // is given itself.
-        let c = m.add_roi(ManagedKind::Roi(StackHLine), ManagedGeometry::Position(1.0));
+        let c = m.add_interactive_roi(ManagedKind::Roi(StackHLine), ManagedGeometry::Position(1.0));
         assert_eq!(
             m.params(c),
             Some(ProfileParams {
@@ -2565,7 +2602,7 @@ mod tests {
             })
         );
         m.set_profile_type(c, StackProfileDimension::TwoD);
-        let d = m.add_roi(ManagedKind::StackCross, ManagedGeometry::Cross(1.0, 1.0));
+        let d = m.add_interactive_roi(ManagedKind::StackCross, ManagedGeometry::Cross(1.0, 1.0));
         assert_eq!(
             m.params(d).map(|p| p.profile_type),
             Some(StackProfileDimension::TwoD)
@@ -2576,7 +2613,7 @@ mod tests {
             ManagedGeometry::Position(1.0),
         );
         m.set_n_points(e, 77).unwrap();
-        let f = m.add_roi(
+        let f = m.add_interactive_roi(
             ManagedKind::Roi(ScatterVLine),
             ManagedGeometry::Position(1.0),
         );
@@ -2588,9 +2625,9 @@ mod tests {
             })
         );
         // An image ROI does not take npoints; a slice ROI takes nothing.
-        let g = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(1.0));
+        let g = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(1.0));
         assert_eq!(m.params(g).map(|p| p.n_points), Some(1024));
-        let h = m.add_roi(
+        let h = m.add_interactive_roi(
             ManagedKind::Roi(ScatterSliceH),
             ManagedGeometry::Position(1.0),
         );
@@ -2639,13 +2676,13 @@ mod tests {
         let mut m = image_manager();
         m.set_single_profile(false);
         let a = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(1.0));
-        let b = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(2.0));
+        let b = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(2.0));
         m.set_line_width(a, 5);
-        let c = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(3.0));
+        let c = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(3.0));
         assert_eq!(m.params(c).map(|p| p.line_width), Some(1));
         m.set_line_width(c, 3);
         m.set_line_width(b, 7);
-        let d = m.add_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(4.0));
+        let d = m.add_interactive_roi(ManagedKind::Roi(ImageHLine), ManagedGeometry::Position(4.0));
         assert_eq!(m.params(d).map(|p| p.line_width), Some(3));
     }
 
