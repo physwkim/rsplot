@@ -54,7 +54,16 @@ pub fn validate_rename(text: &str, existing: &[String]) -> Result<(), String> {
 }
 
 const ROW_HEIGHT: f32 = 22.0;
-const ICON_WIDTH: f32 = 36.0;
+/// `LegendIconWidget.sizeHint()`: 50x15.
+const ICON_SIZE: egui::Vec2 = vec2(50.0, 15.0);
+
+/// `LegendListItemWidget.paint`: the icon sits 2 px from the left, centred
+/// vertically; the label starts 10 px after the icon width.
+fn row_icon_rect_and_label_x(rect: Rect) -> (Rect, f32) {
+    let y = rect.top() + ((rect.height() - ICON_SIZE.y) * 0.5).floor();
+    let icon = Rect::from_min_size(pos2(rect.left() + 2.0, y), ICON_SIZE);
+    (icon, rect.left() + ICON_SIZE.x + 10.0)
+}
 
 struct RenameState {
     old: String,
@@ -148,8 +157,7 @@ impl LegendSelector {
             };
             let painter = ui.painter();
             painter.rect_filled(rect, 0.0, bg);
-            let icon_rect =
-                Rect::from_min_size(rect.min + vec2(2.0, 0.0), vec2(ICON_WIDTH, ROW_HEIGHT));
+            let (icon_rect, label_x) = row_icon_rect_and_label_x(rect);
             let entry = CurveLegendEntry {
                 legend: row.legend.clone(),
                 color: row.color,
@@ -162,7 +170,7 @@ impl LegendSelector {
                 painter.add(shape);
             }
             painter.text(
-                pos2(icon_rect.right() + 8.0, rect.center().y),
+                pos2(label_x, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 &row.legend,
                 egui::FontId::proportional(13.0),
@@ -283,6 +291,16 @@ impl LegendSelector {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn row_icon_is_the_silx_50x15_hint_centred_with_the_label_after_it() {
+        let row = Rect::from_min_size(pos2(10.0, 100.0), vec2(200.0, ROW_HEIGHT));
+        let (icon, label_x) = row_icon_rect_and_label_x(row);
+        assert_eq!(icon.size(), vec2(50.0, 15.0));
+        assert_eq!(icon.min, pos2(12.0, 103.0));
+        assert_eq!(label_x, 70.0);
+        assert!(icon.bottom() <= row.bottom() && label_x > icon.right());
+    }
+
     use super::*;
 
     fn row(name: &str) -> LegendRow {
