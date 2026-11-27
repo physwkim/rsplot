@@ -517,9 +517,14 @@ enum Phase {
     /// whether the drag has begun (silx `ClickOrDrag` `beginDrag` was sent).
     FreeHand {
         points: Vec<(f64, f64)>,
+        /// Pixel position of the press (the `ClickOrDrag` threshold origin).
+        press_px: (f32, f32),
         dragging: bool,
     },
 }
+
+/// silx `ClickOrDrag.DRAG_THRESHOLD_SQUARE_DIST` (`Interaction.py:228`).
+const CLICK_OR_DRAG_THRESHOLD_SQUARE_DIST: f32 = 5.0 * 5.0;
 
 /// A pure draw-mode state machine over data-space coordinates, mirroring silx's
 /// `Select*` / `DrawFreeHand` interactions (`PlotInteraction.py:485-1110`).
@@ -627,6 +632,7 @@ impl DrawState {
                 // event arrives, never for the press itself.
                 self.phase = Phase::FreeHand {
                     points: vec![input.data],
+                    press_px: input.pixel,
                     dragging: false,
                 };
                 None
@@ -686,12 +692,25 @@ impl DrawState {
                 }
             }
             DrawMode::FreeHand => {
-                let Phase::FreeHand { points, dragging } = &mut self.phase else {
+                let Phase::FreeHand {
+                    points,
+                    press_px,
+                    dragging,
+                } = &mut self.phase
+                else {
                     return None;
                 };
-                // silx ClickOrDrag: the first drag notifies `beginDrag` at the
-                // press point, then `drag` at the cursor; each only when the
-                // point is new (`SelectFreeLine._processEvent`).
+                // silx ClickOrDrag: nothing until the cursor is
+                // `DRAG_THRESHOLD_SQUARE_DIST` (5 px) from the press, then
+                // `beginDrag` at the press point and `drag` at the cursor; each
+                // only when the point is new (`SelectFreeLine._processEvent`).
+                if !*dragging {
+                    let dx = input.pixel.0 - press_px.0;
+                    let dy = input.pixel.1 - press_px.1;
+                    if dx * dx + dy * dy < CLICK_OR_DRAG_THRESHOLD_SQUARE_DIST {
+                        return None;
+                    }
+                }
                 let began = !std::mem::replace(dragging, true);
                 let new_point = points.last() != Some(&input.data);
                 if new_point {
@@ -3202,6 +3221,26 @@ mod tests {
         // Later moves carry one event.
         assert!(s.on_move(di((2.0, 0.0), (20.0, 0.0))).is_some());
         assert!(s.take_preceding().is_empty());
+    }
+
+    #[test]
+    fn freehand_waits_for_the_five_pixel_drag_threshold() {
+        // silx ClickOrDrag: moves under 5 px from the press are silent and add
+        // no vertex; the first move at >= 5 px begins the drag.
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        assert!(s.on_move(di((0.1, 0.0), (4.0, 2.0))).is_none());
+        assert!(s.take_preceding().is_empty());
+        let last = s.on_move(di((0.2, 0.0), (5.0, 0.0))).expect("progress");
+        assert_eq!(s.take_preceding().len(), 1);
+        match last {
+            DrawEvent::InProgress { points, .. } => {
+                assert_eq!(points, vec![(0.0, 0.0), (0.2, 0.0)]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Once begun, a move that returns inside the 5 px circle still counts.
+        assert!(s.on_move(di((0.05, 0.0), (1.0, 0.0))).is_some());
     }
 
     #[test]
