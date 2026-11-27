@@ -607,11 +607,12 @@ impl DrawState {
                 None
             }
             DrawMode::FreeHand => {
-                // silx SelectFreeLine seeds the first vertex on press (beginDrag).
+                // silx SelectFreeLine notifies only once a drag or the final
+                // event arrives, never for the press itself.
                 self.phase = Phase::FreeHand {
                     points: vec![input.data],
                 };
-                Some(self.freehand_progress())
+                None
             }
             DrawMode::Point => {
                 // silx `_plotShape = "point"`: a single click finishes at once.
@@ -670,9 +671,10 @@ impl DrawState {
                 if let Phase::FreeHand { points } = &mut self.phase {
                     // Accumulate, skipping a repeated identical point (silx
                     // SelectFreeLine._processEvent isNewPoint check).
-                    if points.last() != Some(&input.data) {
-                        points.push(input.data);
+                    if points.last() == Some(&input.data) {
+                        return None;
                     }
+                    points.push(input.data);
                     Some(self.freehand_progress())
                 } else {
                     None
@@ -3069,14 +3071,8 @@ mod tests {
     #[test]
     fn freehand_accumulates_and_dedups() {
         let mut s = DrawState::new(DrawMode::FreeHand);
-        // Press seeds the first vertex.
-        assert!(matches!(
-            s.on_press(di((0.0, 0.0), (0.0, 0.0))),
-            Some(DrawEvent::InProgress {
-                mode: DrawMode::FreeHand,
-                ..
-            })
-        ));
+        // Press seeds the first vertex silently.
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
         s.on_move(di((1.0, 1.0), (10.0, 10.0)));
         // Repeated identical point is skipped.
         s.on_move(di((1.0, 1.0), (10.0, 10.0)));
@@ -3153,6 +3149,16 @@ mod tests {
                 "{mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn freehand_repeated_point_emits_nothing_and_press_alone_is_silent() {
+        // silx SelectFreeLine._processEvent notifies only for a new point (or the
+        // last event); a click is a single finished event, no progress first.
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        assert!(s.on_move(di((1.0, 1.0), (10.0, 10.0))).is_some());
+        assert!(s.on_move(di((1.0, 1.0), (10.0, 10.0))).is_none());
     }
 
     #[test]
