@@ -19149,8 +19149,9 @@ mod tests {
             SaveTarget::from_path(Path::new("/tmp/fig.jpeg")),
             Some(SaveTarget::Figure(SaveFormat::Jpeg))
         );
-        // Still-unsupported (ps) / extensionless paths are not save targets,
-        // so save_to_path returns Ok(false) for them.
+        // ps is a figure format (matplotlib's `ps` backend); extensionless
+        // paths are not save targets, so save_to_path returns Ok(false) for
+        // them.
         assert_eq!(
             SaveTarget::from_path(Path::new("/tmp/fig.ps")),
             Some(SaveTarget::Figure(SaveFormat::Ps))
