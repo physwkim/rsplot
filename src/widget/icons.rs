@@ -118,6 +118,19 @@ icon_table!(
     "scale-auto",
     "scale-fixed",
     "camera",
+    "ruler",
+    "mask-invert",
+    "mask-clear",
+    "mask-clear-all",
+    "document-open",
+    "plot-roi-below",
+    "plot-roi-between",
+    "plot-roi-above",
+    "cube-front",
+    "cube-bottom",
+    "cube-left",
+    "arrow-keys",
+    "side-histograms",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
@@ -504,6 +517,27 @@ mod tests {
     use super::*;
 
     const BG: [u8; 3] = [239, 239, 239];
+
+    #[test]
+    fn silx_icons_of_the_mask_ruler_viewpoint_and_roi_controls_are_bundled() {
+        for name in [
+            "ruler",
+            "mask-invert",
+            "mask-clear",
+            "mask-clear-all",
+            "document-open",
+            "plot-roi-below",
+            "plot-roi-between",
+            "plot-roi-above",
+            "cube-front",
+            "cube-bottom",
+            "cube-left",
+            "arrow-keys",
+            "side-histograms",
+        ] {
+            assert!(svg_source(name).is_some(), "{name} is not bundled");
+        }
+    }
 
     #[test]
     fn every_icon_rasterizes_at_both_densities_and_themes() {
