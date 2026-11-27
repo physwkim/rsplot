@@ -1,0 +1,627 @@
+//! Two-handle range slider (silx `silx.gui.widgets.RangeSlider`).
+//!
+//! The model (range, handle values, optional position count) and the pixel
+//! geometry follow silx integer-for-integer. The optional groove pixmap
+//! (`setGroovePixmap*`) is not ported: `HistogramWidget` does not use it.
+
+use egui::{Color32, Rect, Response, Sense, Ui, pos2, vec2};
+
+use crate::widget::icons;
+
+/// silx `RangeSlider._SLIDER_WIDTH`: width of one handle, in pixels.
+const SLIDER_WIDTH: i32 = 10;
+/// silx `setMinimumSize` / `setMaximumHeight`.
+const MIN_WIDTH: i32 = 50;
+const HEIGHT: i32 = 20;
+/// silx `sizeHint` width.
+const SIZE_HINT_WIDTH: i32 = 200;
+
+/// The two handles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handle {
+    First,
+    Second,
+}
+
+/// A rejected range (silx raises `ValueError`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeSliderError {
+    /// `min` and `max` are equal.
+    EqualMinMax,
+    /// A position count must be higher than 1.
+    PositionCount,
+}
+
+impl std::fmt::Display for RangeSliderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EqualMinMax => f.write_str("min and max must be different"),
+            Self::PositionCount => f.write_str("Position count must be higher than 1"),
+        }
+    }
+}
+
+impl std::error::Error for RangeSliderError {}
+
+/// silx `RangeSlider`: a slider with two handles selecting a sub-range
+/// `[first, second]` of `[minimum, maximum]`.
+#[derive(Clone, Debug)]
+pub struct RangeSlider {
+    position_count: Option<u32>,
+    first: f64,
+    second: f64,
+    min: f64,
+    max: f64,
+    /// Widget width in pixels; with no position count the positions are
+    /// pixel columns (silx `__getCurrentPositionCount`).
+    width: i32,
+    moving: Option<Handle>,
+    focus: Option<Handle>,
+}
+
+impl Default for RangeSlider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RangeSlider {
+    /// Range `[0, 1]` with both handles at the ends.
+    pub fn new() -> Self {
+        Self {
+            position_count: None,
+            first: 0.0,
+            second: 1.0,
+            min: 0.0,
+            max: 1.0,
+            width: SIZE_HINT_WIDTH,
+            moving: None,
+            focus: None,
+        }
+    }
+
+    // ---- model ----
+
+    fn current_position_count(&self) -> i64 {
+        match self.position_count {
+            Some(n) => i64::from(n),
+            None => i64::from((self.width - SLIDER_WIDTH).max(2)),
+        }
+    }
+
+    fn position_to_value(&self, position: i64) -> f64 {
+        let max_pos = (self.current_position_count() - 1) as f64;
+        self.min + (self.max - self.min) * position as f64 / max_pos
+    }
+
+    /// silx `int(0.5 + maxPos * (v - min) / (max - min))` (truncating).
+    fn value_to_position(&self, value: f64) -> i64 {
+        let max_pos = (self.current_position_count() - 1) as f64;
+        (0.5 + max_pos * (value - self.min) / (self.max - self.min)) as i64
+    }
+
+    /// silx `getPositionCount`.
+    pub fn position_count(&self) -> Option<u32> {
+        self.position_count
+    }
+
+    /// silx `setPositionCount`: `None` allows any value; the handle values
+    /// are adjusted.
+    pub fn set_position_count(&mut self, count: Option<u32>) -> Result<(), RangeSliderError> {
+        if count != self.position_count {
+            if count.is_some_and(|n| n <= 1) {
+                return Err(RangeSliderError::PositionCount);
+            }
+            self.position_count = count;
+            self.apply_values(self.first, self.second);
+        }
+        Ok(())
+    }
+
+    /// silx `getMinimum`.
+    pub fn minimum(&self) -> f64 {
+        self.min
+    }
+
+    /// silx `getMaximum`.
+    pub fn maximum(&self) -> f64 {
+        self.max
+    }
+
+    /// silx `getRange`.
+    pub fn range(&self) -> (f64, f64) {
+        (self.min, self.max)
+    }
+
+    /// silx `setMinimum`: raises the maximum when it would be lower.
+    pub fn set_minimum(&mut self, minimum: f64) -> Result<(), RangeSliderError> {
+        if minimum == self.max {
+            return Err(RangeSliderError::EqualMinMax);
+        }
+        if minimum != self.min {
+            if minimum > self.max {
+                self.max = minimum;
+            }
+            self.min = minimum;
+            self.apply_values(self.first, self.second);
+        }
+        Ok(())
+    }
+
+    /// silx `setMaximum`: lowers the minimum when it would be higher.
+    pub fn set_maximum(&mut self, maximum: f64) -> Result<(), RangeSliderError> {
+        if maximum == self.min {
+            return Err(RangeSliderError::EqualMinMax);
+        }
+        if maximum != self.max {
+            if maximum < self.min {
+                self.min = maximum;
+            }
+            self.max = maximum;
+            self.apply_values(self.first, self.second);
+        }
+        Ok(())
+    }
+
+    /// silx `setRange`: the handle values are clipped to the new range.
+    pub fn set_range(&mut self, minimum: f64, maximum: f64) -> Result<(), RangeSliderError> {
+        if minimum == maximum {
+            return Err(RangeSliderError::EqualMinMax);
+        }
+        if minimum != self.min || maximum != self.max {
+            self.min = minimum;
+            self.max = maximum.max(minimum);
+            self.apply_values(self.first, self.second);
+        }
+        Ok(())
+    }
+
+    fn clip_first(&self, value: f64, max: f64) -> f64 {
+        let value = value.max(self.min).min(max);
+        if self.position_count.is_some() {
+            self.position_to_value(self.value_to_position(value))
+        } else {
+            value
+        }
+    }
+
+    fn clip_second(&self, value: f64) -> f64 {
+        let value = value.max(self.first).min(self.max);
+        if self.position_count.is_some() {
+            self.position_to_value(self.value_to_position(value))
+        } else {
+            value
+        }
+    }
+
+    /// silx `getFirstValue`.
+    pub fn first_value(&self) -> f64 {
+        self.first
+    }
+
+    /// silx `getSecondValue`.
+    pub fn second_value(&self) -> f64 {
+        self.second
+    }
+
+    /// silx `getValues`.
+    pub fn values(&self) -> (f64, f64) {
+        (self.first, self.second)
+    }
+
+    /// silx `setFirstValue`; returns whether the value changed.
+    pub fn set_first_value(&mut self, value: f64) -> bool {
+        let value = self.clip_first(value, self.second);
+        let changed = value != self.first;
+        self.first = value;
+        changed
+    }
+
+    /// silx `setSecondValue`; returns whether the value changed.
+    pub fn set_second_value(&mut self, value: f64) -> bool {
+        let value = self.clip_second(value);
+        let changed = value != self.second;
+        self.second = value;
+        changed
+    }
+
+    /// silx `setValues`: first is clipped to `[minimum, maximum]`, second to
+    /// `[first, maximum]`; returns whether either changed.
+    pub fn set_values(&mut self, first: f64, second: f64) -> bool {
+        self.apply_values(first, second)
+    }
+
+    /// silx `__setValues`.
+    fn apply_values(&mut self, first: f64, second: f64) -> bool {
+        let first = self.clip_first(first, self.max);
+        // `clip_second` reads the current `first`, as silx does.
+        let second = self.clip_second(second);
+        let changed = (self.first, self.second) != (first, second);
+        self.first = first;
+        self.second = second;
+        changed
+    }
+
+    /// silx `getFirstPosition`.
+    pub fn first_position(&self) -> i64 {
+        self.value_to_position(self.first)
+    }
+
+    /// silx `getSecondPosition`.
+    pub fn second_position(&self) -> i64 {
+        self.value_to_position(self.second)
+    }
+
+    /// silx `getPositions`.
+    pub fn positions(&self) -> (i64, i64) {
+        (self.first_position(), self.second_position())
+    }
+
+    /// silx `setFirstPosition`.
+    pub fn set_first_position(&mut self, position: i64) -> bool {
+        self.set_first_value(self.position_to_value(position))
+    }
+
+    /// silx `setSecondPosition`.
+    pub fn set_second_position(&mut self, position: i64) -> bool {
+        self.set_second_value(self.position_to_value(position))
+    }
+
+    /// silx `setPositions`.
+    pub fn set_positions(&mut self, first: i64, second: i64) -> bool {
+        self.set_values(
+            self.position_to_value(first),
+            self.position_to_value(second),
+        )
+    }
+
+    // ---- geometry (silx integer QRects: (left, right) inclusive) ----
+
+    /// silx `__drawArea`: `(left, right)`.
+    fn draw_area(&self) -> (i32, i32) {
+        (SLIDER_WIDTH, self.width - 1 - SLIDER_WIDTH)
+    }
+
+    /// silx `__sliderAreaRect`: `(left, right)`.
+    fn slider_area(&self) -> (i32, i32) {
+        let (l, r) = self.draw_area();
+        (l + SLIDER_WIDTH / 2, r - SLIDER_WIDTH / 2 + 1)
+    }
+
+    /// silx `__sliderRect`: the handle's `(left, right)`.
+    fn handle_x(&self, handle: Handle) -> (i32, i32) {
+        let (offset, position) = match handle {
+            Handle::First => (-SLIDER_WIDTH, self.first_position()),
+            Handle::Second => (0, self.second_position()),
+        };
+        let (l, r) = self.slider_area();
+        let max_pos = self.current_position_count() - 1;
+        let x_offset = ((r - l) as i64 * position / max_pos) as i32;
+        let x = l + x_offset + offset;
+        (x, x + SLIDER_WIDTH - 1)
+    }
+
+    /// silx `__xPixelToPosition`.
+    fn x_to_position(&self, x: i32) -> i64 {
+        let (l, r) = self.slider_area();
+        let max_pos = (self.current_position_count() - 1) as f64;
+        let position = max_pos * f64::from(x - l) / f64::from(r - l);
+        (position + 0.5) as i64
+    }
+
+    fn handle_at(&self, x: i32) -> Option<Handle> {
+        [Handle::First, Handle::Second].into_iter().find(|&h| {
+            let (l, r) = self.handle_x(h);
+            (l..=r).contains(&x)
+        })
+    }
+
+    /// silx `mouseMoveEvent` for the pointer at widget-local `x`.
+    fn drag_to(&mut self, x: i32) -> bool {
+        let delta = SLIDER_WIDTH / 2;
+        match self.moving {
+            Some(Handle::First) => {
+                let p = self.x_to_position(x + delta);
+                self.set_first_position(p)
+            }
+            Some(Handle::Second) => {
+                let p = self.x_to_position(x - delta);
+                self.set_second_position(p)
+            }
+            None => false,
+        }
+    }
+
+    /// silx `keyPressEvent` Left/Down (`-1`) and Right/Up (`+1`).
+    fn step_focused(&mut self, step: i64) -> bool {
+        match self.focus {
+            Some(Handle::First) => self.set_first_position(self.first_position() + step),
+            Some(Handle::Second) => self.set_second_position(self.second_position() + step),
+            None => false,
+        }
+    }
+
+    // ---- widget ----
+
+    /// Draw the slider at its `sizeHint` and handle the pointer and keys.
+    /// The response is marked changed when the user moved a handle.
+    pub fn show(&mut self, ui: &mut Ui) -> Response {
+        let width = (ui.available_width() as i32).clamp(MIN_WIDTH, SIZE_HINT_WIDTH);
+        self.width = width;
+        let (rect, mut response) = ui.allocate_exact_size(
+            vec2(width as f32, HEIGHT as f32),
+            Sense::click_and_drag().union(Sense::focusable_noninteractive()),
+        );
+        let enabled = ui.is_enabled();
+        let local_x = |p: egui::Pos2| (p.x - rect.left()).floor() as i32;
+        let mut changed = false;
+
+        if enabled {
+            let (pressed, down, latest) = ui.input(|i| {
+                (
+                    i.pointer.primary_pressed(),
+                    i.pointer.primary_down(),
+                    i.pointer.latest_pos(),
+                )
+            });
+            if pressed && let Some(p) = response.hover_pos() {
+                let picked = self.handle_at(local_x(p));
+                self.moving = picked;
+                self.focus = picked;
+                if picked.is_some() {
+                    response.request_focus();
+                }
+            }
+            if self.moving.is_some() {
+                if down {
+                    if let Some(p) = latest {
+                        changed |= self.drag_to(local_x(p));
+                    }
+                } else {
+                    self.moving = None;
+                }
+            }
+            if response.has_focus() && self.focus.is_some() {
+                use egui::Key::*;
+                for (key, step) in [
+                    (ArrowLeft, -1),
+                    (ArrowDown, -1),
+                    (ArrowRight, 1),
+                    (ArrowUp, 1),
+                ] {
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                        changed |= self.step_focused(step);
+                    }
+                }
+            } else if self.focus.is_some() && self.moving.is_none() {
+                self.focus = None; // silx focusOutEvent
+            }
+        }
+        if changed {
+            response.mark_changed();
+        }
+        if ui.is_rect_visible(rect) {
+            self.paint(ui, rect, &response, enabled);
+        }
+        response
+    }
+
+    fn paint(&self, ui: &Ui, rect: Rect, response: &Response, enabled: bool) {
+        let painter = ui.painter();
+        let visuals = ui.visuals();
+        let x_at = |x: i32| rect.left() + x as f32;
+        let (dl, dr) = self.draw_area();
+        // silx drawRangeSliderBackground: an 8px groove centred vertically.
+        let groove = Rect::from_min_max(
+            pos2(x_at(dl), rect.center().y - 4.0),
+            pos2(x_at(dr + 1), rect.center().y + 4.0),
+        )
+        .shrink2(vec2(1.0, 1.0));
+        let outline = visuals.panel_fill.gamma_multiply(0.7);
+        painter.rect(
+            groove,
+            1.0,
+            visuals.extreme_bg_color,
+            egui::Stroke::new(1.0, outline),
+            egui::StrokeKind::Inside,
+        );
+        let (_, first_r) = self.handle_x(Handle::First);
+        let (second_l, _) = self.handle_x(Handle::Second);
+        let center1 = first_r as f32 - SLIDER_WIDTH as f32 / 2.0 + 0.5;
+        let center2 = second_l as f32 + SLIDER_WIDTH as f32 / 2.0 - 0.5;
+        let selected = Rect::from_min_max(
+            pos2(x_at(0) + center1, groove.top()),
+            pos2(x_at(0) + center2, groove.bottom()),
+        );
+        if enabled && selected.width() > 0.0 {
+            let highlight = visuals.selection.bg_fill;
+            painter.rect(
+                selected,
+                1.0,
+                highlight,
+                egui::Stroke::new(1.0, highlight),
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_stroke(
+                selected.shrink(1.0),
+                1.0,
+                egui::Stroke::new(1.0, Color32::from_white_alpha(30)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let hover_x = response
+            .hover_pos()
+            .map(|p| (p.x - rect.left()).floor() as i32);
+        for (handle, icon) in [(Handle::First, "previous"), (Handle::Second, "next")] {
+            let (l, r) = self.handle_x(handle);
+            let h_rect =
+                Rect::from_min_max(pos2(x_at(l), rect.top()), pos2(x_at(r + 1), rect.bottom()));
+            let hovered = enabled
+                && (self.moving == Some(handle)
+                    || (self.moving.is_none() && hover_x.is_some_and(|x| (l..=r).contains(&x))));
+            icons::paint_frame(
+                ui,
+                h_rect,
+                self.focus == Some(handle),
+                hovered,
+                self.moving == Some(handle),
+            );
+            let side = (h_rect.width().min(h_rect.height()) * 0.7).floor();
+            let mode = if enabled {
+                icons::IconMode::Normal
+            } else {
+                icons::IconMode::Disabled
+            };
+            icons::paint_icon(
+                ui,
+                Rect::from_center_size(h_rect.center(), vec2(side, side)),
+                icon,
+                mode,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slider(min: f64, max: f64) -> RangeSlider {
+        let mut s = RangeSlider::new();
+        s.set_range(min, max).unwrap();
+        s.set_values(min, max);
+        s
+    }
+
+    #[test]
+    fn range_clips_the_handle_values_and_rejects_equal_bounds() {
+        let mut s = RangeSlider::new();
+        s.set_range(2.0, 6.0).unwrap();
+        s.set_values(3.0, 4.0);
+        s.set_range(3.5, 10.0).unwrap();
+        assert_eq!(s.values(), (3.5, 4.0));
+        assert_eq!(s.set_range(1.0, 1.0), Err(RangeSliderError::EqualMinMax));
+        assert_eq!(s.set_minimum(10.0), Err(RangeSliderError::EqualMinMax));
+        assert_eq!(s.range(), (3.5, 10.0));
+    }
+
+    #[test]
+    fn minimum_above_maximum_raises_the_maximum() {
+        let mut s = slider(0.0, 1.0);
+        s.set_minimum(5.0).unwrap();
+        assert_eq!(s.range(), (5.0, 5.0));
+        let mut s = slider(0.0, 1.0);
+        s.set_maximum(-2.0).unwrap();
+        assert_eq!(s.range(), (-2.0, -2.0));
+    }
+
+    #[test]
+    fn handles_cannot_cross() {
+        let mut s = slider(0.0, 10.0);
+        s.set_first_value(4.0);
+        s.set_second_value(2.0);
+        assert_eq!(s.values(), (4.0, 4.0));
+        s.set_second_value(8.0);
+        s.set_first_value(9.0);
+        assert_eq!(s.values(), (8.0, 8.0));
+    }
+
+    #[test]
+    fn position_count_snaps_values_to_steps() {
+        let mut s = slider(0.0, 10.0);
+        s.set_position_count(Some(11)).unwrap();
+        s.set_values(2.4, 7.6);
+        assert_eq!(s.values(), (2.0, 8.0));
+        assert_eq!(s.positions(), (2, 8));
+        assert_eq!(
+            s.set_position_count(Some(1)),
+            Err(RangeSliderError::PositionCount)
+        );
+    }
+
+    #[test]
+    fn positions_are_pixel_columns_without_a_count() {
+        // Width 200 -> 190 positions (silx `width - _SLIDER_WIDTH`).
+        let mut s = slider(0.0, 189.0);
+        s.set_positions(10, 100);
+        assert_eq!(s.values(), (10.0, 100.0));
+        assert_eq!(s.positions(), (10, 100));
+    }
+
+    #[test]
+    fn handle_geometry_matches_silx_rects() {
+        // width 200: slider area is x 15..=185; the first handle sits left of
+        // its position, the second right of it.
+        let s = slider(0.0, 1.0);
+        assert_eq!(s.slider_area(), (15, 185));
+        assert_eq!(s.handle_x(Handle::First), (5, 14));
+        assert_eq!(s.handle_x(Handle::Second), (185, 194));
+    }
+
+    #[test]
+    fn dragging_a_handle_moves_it_by_half_a_handle_offset() {
+        let mut s = slider(0.0, 189.0);
+        s.moving = Some(Handle::First);
+        // Pointer at x = 60 -> position of pixel 65.
+        assert!(s.drag_to(60));
+        assert_eq!(s.first_position(), s.x_to_position(65));
+        s.moving = Some(Handle::Second);
+        s.drag_to(150);
+        assert_eq!(s.second_position(), s.x_to_position(145));
+    }
+
+    #[test]
+    fn handle_hit_test_picks_first_then_second() {
+        let s = slider(0.0, 1.0);
+        assert_eq!(s.handle_at(10), Some(Handle::First));
+        assert_eq!(s.handle_at(190), Some(Handle::Second));
+        assert_eq!(s.handle_at(100), None);
+    }
+
+    #[test]
+    fn arrow_keys_step_the_focused_handle_by_one_position() {
+        let mut s = slider(0.0, 189.0);
+        s.set_positions(50, 100);
+        s.focus = Some(Handle::Second);
+        s.step_focused(-1);
+        assert_eq!(s.positions(), (50, 99));
+        s.focus = Some(Handle::First);
+        s.step_focused(1);
+        assert_eq!(s.positions(), (51, 99));
+    }
+
+    #[test]
+    fn pointer_drag_and_arrow_keys_move_a_handle() {
+        let s = std::rc::Rc::new(std::cell::RefCell::new(slider(0.0, 189.0)));
+        let origin = std::rc::Rc::new(std::cell::Cell::new(egui::Pos2::ZERO));
+        let (s2, o2) = (s.clone(), origin.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(300.0, 60.0))
+            .build_ui(move |ui| {
+                let r = s2.borrow_mut().show(ui);
+                o2.set(r.rect.min);
+            });
+        h.run();
+        let at = |x: f32| origin.get() + vec2(x, 10.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at(190.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(at(190.0)));
+        h.run();
+        h.event(button(true));
+        h.run();
+        h.event(egui::Event::PointerMoved(at(120.0)));
+        h.run();
+        let moved = s.borrow().second_position();
+        assert_eq!(moved, s.borrow().x_to_position(115));
+        h.event(button(false));
+        h.run();
+        h.key_press(egui::Key::ArrowLeft);
+        h.run();
+        assert_eq!(s.borrow().second_position(), moved - 1);
+        assert_eq!(s.borrow().first_position(), 0);
+    }
+}
