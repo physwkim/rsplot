@@ -310,7 +310,7 @@ fn npy_shape_2d(header: &str) -> std::io::Result<(u32, u32)> {
 /// Mirrors `fabio.edfimage` writing of a `uint8` image (silx
 /// `MaskToolsWidget.save(.., "edf")`): an ASCII header block opening with `{`,
 /// one `KEY = VALUE ;` line per field (`HeaderID`/`Image`/`ByteOrder`/
-/// `DataType`/`Dim_1`/`Dim_2`/`Size`), space-padded so the header block length
+/// `DataType`/`Dim_1`/`Dim_2`/`Size`, then silx's `program_name`/`masked_value`), space-padded so the header block length
 /// (through the closing `}\n`) is a multiple of 512 bytes, then the raw C-order
 /// pixel bytes. `Dim_1` is the fast axis (width / columns) and `Dim_2` the slow
 /// axis (height / rows), so the byte layout matches the row-major mask directly
@@ -320,13 +320,19 @@ pub fn encode_mask_edf(height: u32, width: u32, data: &[u8]) -> Vec<u8> {
     const BLOCK: usize = 512;
     let size = (height as usize) * (width as usize);
     let mut header = String::from("{\n");
-    header.push_str("HeaderID = EH:000001:000000:000000 ;\n");
-    header.push_str("Image = 1 ;\n");
+    header.push_str("EDF_DataBlockID = 0.Image.Psd ;\n");
+    header.push_str(&format!("EDF_BinarySize = {size} ;\n"));
+    header.push_str("EDF_HeaderSize =   512 ;\n");
     header.push_str("ByteOrder = LowByteFirst ;\n");
     header.push_str("DataType = UnsignedByte ;\n");
     header.push_str(&format!("Dim_1 = {width} ;\n"));
     header.push_str(&format!("Dim_2 = {height} ;\n"));
+    header.push_str("Image = 0 ;\n");
+    header.push_str("HeaderID = EH:000000:000000:000000 ;\n");
     header.push_str(&format!("Size = {size} ;\n"));
+    // silx MaskToolsWidget.save passes these as the extra EDF header.
+    header.push_str("program_name = silx-mask ;\n");
+    header.push_str("masked_value = nonzero ;\n");
     // Pad with spaces so the block (including the closing "}\n") is 512-aligned.
     let unpadded = header.len() + 2; // + "}\n"
     let pad = (BLOCK - (unpadded % BLOCK)) % BLOCK;
@@ -1683,6 +1689,23 @@ mod tests {
         assert!(header.trim_end().ends_with('}'));
         // The raw C-order body follows the aligned header exactly.
         assert_eq!(&bytes[body_start..], data.as_slice());
+    }
+
+    /// Header bytes fabio's `EdfImage.write` produces for the same mask with
+    /// silx's `header={"program_name": "silx-mask", "masked_value": "nonzero"}`.
+    #[test]
+    fn mask_edf_header_matches_fabio_with_silx_extras() {
+        let bytes = encode_mask_edf(12, 345, &vec![0u8; 12 * 345]);
+        let head = &bytes[..bytes.len() - 12 * 345];
+        let text = std::str::from_utf8(head).unwrap();
+        let expect = "{\nEDF_DataBlockID = 0.Image.Psd ;\nEDF_BinarySize = 4140 ;\n\
+            EDF_HeaderSize =   512 ;\nByteOrder = LowByteFirst ;\n\
+            DataType = UnsignedByte ;\nDim_1 = 345 ;\nDim_2 = 12 ;\nImage = 0 ;\n\
+            HeaderID = EH:000000:000000:000000 ;\nSize = 4140 ;\n\
+            program_name = silx-mask ;\nmasked_value = nonzero ;\n";
+        assert!(text.starts_with(expect), "{text}");
+        assert_eq!(head.len(), 512);
+        assert!(text[expect.len()..].trim_start_matches(' ') == "}\n");
     }
 
     #[test]
