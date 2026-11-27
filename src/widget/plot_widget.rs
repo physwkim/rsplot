@@ -392,6 +392,10 @@ pub struct PlotResponse {
     /// [`PlotView::show_with_interaction`] paths leave it `None` (they run no
     /// draw state machine).
     pub draw_event: Option<interaction::DrawEvent>,
+    /// Every draw-mode event this frame, oldest first; [`Self::draw_event`] is
+    /// the last. A freehand drag's first frame carries two, as silx notifies
+    /// `beginDrag` and `drag` separately.
+    pub draw_events: Vec<interaction::DrawEvent>,
     /// The active primary-pointer interaction mode this frame (silx's current
     /// `Interaction.StateMachine` mode), surfaced read-only for status-bar UIs.
     pub interaction_mode: PlotInteractionMode,
@@ -935,6 +939,7 @@ impl<'a> PlotView<'a> {
             // Set in `RoiCreate` mode from the draw state machine (silx
             // drawingProgress / drawingFinished); `None` in other modes.
             // `show_with_draw` overwrites it with its own draw-state event.
+            draw_events: draw_event.iter().cloned().collect(),
             draw_event,
             interaction_mode,
             colorbar_dragged_levels,
@@ -988,12 +993,13 @@ impl<'a> PlotView<'a> {
                 || marker_selectable.is_some_and(|f| f(p))
                 || draggable_item.is_some_and(|f| f(p).is_some())
         };
-        let event = feed_draw_state_yielding(
+        let events = feed_draw_state_yielding(
             draw,
             response,
             &transform,
             select_draw.then_some(&on_item as &dyn Fn(Pos2) -> bool),
         );
+        let event = events.last().cloned();
 
         // Paint the in-progress preview overlay (the rubber band).
         paint_draw_preview(
@@ -1009,6 +1015,7 @@ impl<'a> PlotView<'a> {
         // reading the embedded plot response (not only DrawResponse.event) see
         // the latest draw event on this path.
         plot_response.draw_event = event.clone();
+        plot_response.draw_events = events;
 
         DrawResponse {
             plot: plot_response,
@@ -1321,7 +1328,7 @@ pub(crate) fn feed_draw_state(
     response: &egui::Response,
     transform: &Transform,
 ) -> Option<interaction::DrawEvent> {
-    feed_draw_state_yielding(draw, response, transform, None)
+    feed_draw_state_yielding(draw, response, transform, None).pop()
 }
 
 /// [`feed_draw_state`] where a left press on an item (`on_item`) belongs to the
@@ -1331,10 +1338,16 @@ fn feed_draw_state_yielding(
     response: &egui::Response,
     transform: &Transform,
     on_item: Option<&dyn Fn(Pos2) -> bool>,
-) -> Option<interaction::DrawEvent> {
+) -> Vec<interaction::DrawEvent> {
     use interaction::MouseButton::Left;
     let gesture = pointer_gesture(response);
-    let mut event = None;
+    let mut events = Vec::new();
+    // Every event a call produced, oldest first (silx notifies once per
+    // `ClickOrDrag` callback; a call can carry more than one).
+    let mut push = |draw: &mut interaction::DrawState, e: Option<interaction::DrawEvent>| {
+        events.extend(draw.take_preceding());
+        events.extend(e);
+    };
     // silx `ItemsInteractionForCombo.Idle.onPress`: a left press on an item takes
     // the whole gesture (to its release) away from the draw.
     let blocked_id = response.id.with("draw-blocked");
@@ -1355,23 +1368,25 @@ fn feed_draw_state_yielding(
         .ctx
         .data_mut(|d| d.insert_temp(blocked_id, blocked && !ends));
     if blocked {
-        return None;
+        return Vec::new();
     }
     if let Some(p) = response.interact_pointer_pos() {
         let input = interaction::DrawInput::from_pixel(transform, p);
         let click = gesture.clicked_by(Left);
         if let Some(init) = gesture.drag_started_by(Left) {
-            event = draw
-                .on_press(interaction::DrawInput::from_pixel(transform, init))
-                .or(event);
+            let e = draw.on_press(interaction::DrawInput::from_pixel(transform, init));
+            push(draw, e);
         } else if click.is_some() {
-            event = draw.on_press(input).or(event);
+            let e = draw.on_press(input);
+            push(draw, e);
         }
         if gesture.dragged_by(Left) {
-            event = draw.on_move(input).or(event);
+            let e = draw.on_move(input);
+            push(draw, e);
         }
         if gesture.drag_stopped_by(Left) || click.is_some() {
-            event = draw.on_release(input).or(event);
+            let e = draw.on_release(input);
+            push(draw, e);
         }
     }
     // A bare hover (no button) still drives polygon snap / preview.
@@ -1380,9 +1395,10 @@ fn feed_draw_state_yielding(
         && draw.is_active()
     {
         let input = interaction::DrawInput::from_pixel(transform, p);
-        event = draw.on_move(input).or(event);
+        let e = draw.on_move(input);
+        push(draw, e);
     }
-    event
+    events
 }
 
 /// Whether `mode` may grab an ROI edge/body on a primary drag (and show the
@@ -3581,6 +3597,44 @@ mod tests {
         assert_eq!(d.plot.marker_drag_started, None);
         assert_eq!(d.plot.marker_moved, None);
         assert!(draw.is_active(), "the draw took the drag");
+    }
+
+    #[test]
+    fn freehand_first_drag_frame_surfaces_two_draw_events() {
+        // silx notifies beginDrag then drag when a freehand drag starts; the
+        // frame carries both, oldest first, and `draw_event` is the last.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut draw = interaction::DrawState::new(interaction::DrawMode::FreeHand);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_d0, area) = run_draw_frame(&ctx, &mut plot, &mut draw, screen_input(screen));
+        let p0 = area.center();
+        let p1 = p0 + egui::vec2(30.0, 10.0);
+        let btn = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let mut f1 = screen_input(screen);
+        f1.events.push(egui::Event::PointerMoved(p0));
+        f1.events.push(btn(p0, true));
+        let _ = run_draw_frame(&ctx, &mut plot, &mut draw, f1);
+        let mut f2 = screen_input(screen);
+        f2.events.push(egui::Event::PointerMoved(p1));
+        let (resp, _) = run_draw_frame(&ctx, &mut plot, &mut draw, f2);
+        let lens: Vec<usize> = resp
+            .plot
+            .draw_events
+            .iter()
+            .map(|e| match e {
+                interaction::DrawEvent::InProgress { points, .. } => points.len(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(lens, vec![1, 2]);
+        assert_eq!(resp.event.as_ref(), resp.plot.draw_events.last());
     }
 
     #[test]

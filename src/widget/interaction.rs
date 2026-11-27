@@ -513,8 +513,12 @@ enum Phase {
         first: DrawInput,
         points: Vec<DrawInput>,
     },
-    /// A freehand draw in progress: accumulated data-space vertices.
-    FreeHand { points: Vec<(f64, f64)> },
+    /// A freehand draw in progress: accumulated data-space vertices, and
+    /// whether the drag has begun (silx `ClickOrDrag` `beginDrag` was sent).
+    FreeHand {
+        points: Vec<(f64, f64)>,
+        dragging: bool,
+    },
 }
 
 /// A pure draw-mode state machine over data-space coordinates, mirroring silx's
@@ -530,6 +534,8 @@ pub struct DrawState {
     mode: DrawMode,
     phase: Phase,
     close_threshold_px: f32,
+    /// Events a call produced before the one it returned, oldest first.
+    preceding: Vec<DrawEvent>,
 }
 
 impl DrawState {
@@ -539,7 +545,16 @@ impl DrawState {
             mode,
             phase: Phase::Idle,
             close_threshold_px: DRAW_CLOSE_THRESHOLD_PX,
+            preceding: Vec::new(),
         }
+    }
+
+    /// The events the last press / move / release produced *before* the one it
+    /// returned, oldest first (empty for almost every call). silx notifies
+    /// twice when a freehand drag starts: `beginDrag` at the press point, then
+    /// `drag` at the cursor.
+    pub fn take_preceding(&mut self) -> Vec<DrawEvent> {
+        std::mem::take(&mut self.preceding)
     }
 
     /// Override the polygon close / first-point snap threshold (pixels).
@@ -572,7 +587,7 @@ impl DrawState {
             Phase::Idle => None,
             Phase::TwoPoint { .. } | Phase::OnePoint => None,
             Phase::Polygon { points, .. } => Some(points.iter().map(|p| p.data).collect()),
-            Phase::FreeHand { points } => Some(points.clone()),
+            Phase::FreeHand { points, .. } => Some(points.clone()),
         }
     }
 
@@ -581,6 +596,7 @@ impl DrawState {
     /// polygon on the first press and is a no-op on later presses (vertices are
     /// added on release, mirroring silx `SelectPolygon`).
     pub fn on_press(&mut self, input: DrawInput) -> Option<DrawEvent> {
+        self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => {
                 if matches!(self.phase, Phase::Idle) {
@@ -611,6 +627,7 @@ impl DrawState {
                 // event arrives, never for the press itself.
                 self.phase = Phase::FreeHand {
                     points: vec![input.data],
+                    dragging: false,
                 };
                 None
             }
@@ -632,6 +649,7 @@ impl DrawState {
     /// Handle a pointer *move*. Emits an `InProgress` preview while a draw is
     /// active, or `None` when idle.
     pub fn on_move(&mut self, input: DrawInput) -> Option<DrawEvent> {
+        self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
                 Phase::TwoPoint { start, selecting } => {
@@ -668,17 +686,32 @@ impl DrawState {
                 }
             }
             DrawMode::FreeHand => {
-                if let Phase::FreeHand { points } = &mut self.phase {
-                    // Accumulate, skipping a repeated identical point (silx
-                    // SelectFreeLine._processEvent isNewPoint check).
-                    if points.last() == Some(&input.data) {
-                        return None;
-                    }
+                let Phase::FreeHand { points, dragging } = &mut self.phase else {
+                    return None;
+                };
+                // silx ClickOrDrag: the first drag notifies `beginDrag` at the
+                // press point, then `drag` at the cursor; each only when the
+                // point is new (`SelectFreeLine._processEvent`).
+                let began = !std::mem::replace(dragging, true);
+                let new_point = points.last() != Some(&input.data);
+                if new_point {
                     points.push(input.data);
-                    Some(self.freehand_progress())
-                } else {
-                    None
                 }
+                let mut events = Vec::new();
+                if began {
+                    let first = DrawEvent::InProgress {
+                        mode: DrawMode::FreeHand,
+                        shape: vec![points[0]],
+                        points: vec![points[0]],
+                    };
+                    events.push(first);
+                }
+                if new_point {
+                    events.push(self.freehand_progress());
+                }
+                let last = events.pop();
+                self.preceding = events;
+                last
             }
             // Point finishes on press; a move is a no-op.
             DrawMode::Point => None,
@@ -690,6 +723,7 @@ impl DrawState {
     /// near the first point with more than two vertices), mirroring silx
     /// `SelectPolygon.onRelease`.
     pub fn on_release(&mut self, input: DrawInput) -> Option<DrawEvent> {
+        self.preceding.clear();
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
                 Phase::TwoPoint { start, selecting } if !*selecting => {
@@ -715,7 +749,7 @@ impl DrawState {
             }
             DrawMode::Polygon => self.polygon_on_release(input),
             DrawMode::FreeHand => {
-                if let Phase::FreeHand { points } = &mut self.phase {
+                if let Phase::FreeHand { points, .. } = &mut self.phase {
                     if points.last() != Some(&input.data) {
                         points.push(input.data);
                     }
@@ -922,7 +956,7 @@ impl DrawState {
 
     fn freehand_progress(&self) -> DrawEvent {
         let points = match &self.phase {
-            Phase::FreeHand { points } => points.clone(),
+            Phase::FreeHand { points, .. } => points.clone(),
             _ => Vec::new(),
         };
         DrawEvent::InProgress {
@@ -3146,6 +3180,28 @@ mod tests {
         assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
         assert!(s.on_move(di((1.0, 1.0), (10.0, 10.0))).is_some());
         assert!(s.on_move(di((1.0, 1.0), (10.0, 10.0))).is_none());
+    }
+
+    #[test]
+    fn freehand_first_drag_emits_two_events_like_silx() {
+        // silx ClickOrDrag: beginDrag(press point) then drag(cursor), each a
+        // drawingProgress for a new point.
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        let last = s.on_move(di((1.0, 1.0), (10.0, 10.0))).expect("progress");
+        let pts = |e: &DrawEvent| match e {
+            DrawEvent::InProgress { points, .. } => points.clone(),
+            other => panic!("{other:?}"),
+        };
+        let before = s.take_preceding();
+        assert_eq!(
+            before.iter().map(pts).collect::<Vec<_>>(),
+            vec![vec![(0.0, 0.0)]]
+        );
+        assert_eq!(pts(&last), vec![(0.0, 0.0), (1.0, 1.0)]);
+        // Later moves carry one event.
+        assert!(s.on_move(di((2.0, 0.0), (20.0, 0.0))).is_some());
+        assert!(s.take_preceding().is_empty());
     }
 
     #[test]

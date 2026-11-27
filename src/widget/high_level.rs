@@ -4119,16 +4119,17 @@ impl PlotWidget {
         // Draw-state events (silx drawingProgress / drawingFinished) from an
         // on-plot RoiCreate draw. DrawingFinished fires on the same frame as the
         // RoiCreated above (the ROI is built on top of the finished draw).
-        match response.draw_event.clone() {
-            Some(DrawEvent::InProgress { mode, points, .. }) => {
-                self.events
-                    .push(PlotEvent::DrawingProgress { mode, points });
+        for event in response.draw_events.iter().cloned() {
+            match event {
+                DrawEvent::InProgress { mode, points, .. } => {
+                    self.events
+                        .push(PlotEvent::DrawingProgress { mode, points });
+                }
+                DrawEvent::Finished { mode, params } => {
+                    self.events
+                        .push(PlotEvent::DrawingFinished { mode, params });
+                }
             }
-            Some(DrawEvent::Finished { mode, params }) => {
-                self.events
-                    .push(PlotEvent::DrawingFinished { mode, params });
-            }
-            None => {}
         }
         // Marker drag lifecycle (silx beginDrag/drag/endDrag):
         // MarkerDragStarted → MarkerMoved×N → MarkerDragFinished. The start fires
