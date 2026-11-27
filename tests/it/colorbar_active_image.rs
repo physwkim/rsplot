@@ -113,3 +113,44 @@ fn default_colormap_change_drives_the_bar_only_without_active_items() {
     h.run();
     assert!(plot.borrow().colorbar_colormap().is_none());
 }
+
+#[test]
+fn active_scatter_drives_the_bar_when_no_image_is_active() {
+    // silx `_activeScatterChanged`: an active image wins; with none the
+    // active scatter's colormap shows; with neither the bar is empty.
+    let (mut h, plot) = shown();
+    let s = plot.borrow_mut().add_scatter(
+        &[0.0, 1.0],
+        &[0.0, 1.0],
+        &[0.0, 5.0],
+        Some(&Colormap::new(ColormapName::Viridis, 0.0, 5.0)),
+    );
+    h.run();
+    assert_eq!(
+        plot.borrow().colorbar_colormap().unwrap().name(),
+        Some("viridis".to_owned())
+    );
+    let img = plot.borrow_mut().add_image(
+        2,
+        2,
+        &[0.0_f32, 1.0, 2.0, 3.0],
+        Colormap::new(ColormapName::Gray, 0.0, 3.0),
+    );
+    h.run();
+    assert_eq!(
+        plot.borrow().colorbar_colormap().unwrap().name(),
+        Some("gray".to_owned()),
+        "an active image beats the scatter"
+    );
+    plot.borrow_mut().remove(img);
+    h.run();
+    assert_eq!(
+        plot.borrow().colorbar_colormap().unwrap().name(),
+        Some("viridis".to_owned()),
+        "image gone: the scatter returns"
+    );
+    plot.borrow_mut().remove(s);
+    h.run();
+    assert!(plot.borrow().colorbar_colormap().is_none());
+    assert!(plot.borrow().colorbar_is_empty());
+}
