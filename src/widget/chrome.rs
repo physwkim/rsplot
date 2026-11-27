@@ -7,7 +7,7 @@
 //! colorbar; this is the chrome counterpart of silx's `_PlotWidget` margins.
 
 use egui::epaint::TextShape;
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Visuals, pos2, vec2};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
 use crate::core::colormap::{Colormap, Normalization};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
@@ -27,8 +27,8 @@ use crate::core::triangles::Triangles;
 use crate::widget::interaction;
 use crate::widget::plot_font;
 
-/// Colors used to draw the chrome, derived from the active egui visuals so the
-/// chrome follows light/dark theme.
+/// Colors used to draw the chrome, resolved from the plot's own foreground,
+/// grid and background colours (never from the host egui theme).
 pub struct Style {
     /// Frame, tick marks, and colorbar border.
     pub axis: Color32,
@@ -41,34 +41,16 @@ pub struct Style {
 }
 
 impl Style {
-    /// Build a chrome style from egui visuals (axis/text = text color, grid = a
-    /// faint tint of it, readout = the themed window fill).
-    pub fn from_visuals(v: &Visuals) -> Self {
-        let text = v.text_color();
-        let fill = v.window_fill();
+    /// Axes, frame, ticks and label text take `foreground`; the grid takes
+    /// `grid` or, when `None`, a faint tint of the foreground (silx
+    /// `setForegroundColor` / `setGridColor`); the readout sits on `background`.
+    pub fn new(foreground: Color32, background: Color32, grid: Option<Color32>) -> Self {
         Self {
-            axis: text,
-            grid: crate::core::color::with_alpha(text, 28),
-            text,
-            readout_bg: crate::core::color::with_alpha(fill, 210),
+            axis: foreground,
+            grid: grid.unwrap_or_else(|| crate::core::color::with_alpha(foreground, 28)),
+            text: foreground,
+            readout_bg: crate::core::color::with_alpha(background, 210),
         }
-    }
-
-    /// Apply the plot's color overrides: `fg` (when set) recolors the axes,
-    /// frame, ticks, and label text; `grid` (when set) recolors the grid lines
-    /// (silx `setForegroundColor` / `setGridColor`).
-    pub fn with_overrides(mut self, fg: Option<Color32>, grid: Option<Color32>) -> Self {
-        if let Some(c) = fg {
-            self.axis = c;
-            self.text = c;
-            // Default the grid to a faint tint of the new foreground unless the
-            // caller also overrides it below.
-            self.grid = crate::core::color::with_alpha(c, 28);
-        }
-        if let Some(g) = grid {
-            self.grid = g;
-        }
-        self
     }
 }
 
@@ -2631,7 +2613,7 @@ mod tests {
                 draw_grid_with_x_tick_mode(
                     ui.painter(),
                     &t,
-                    &Style::from_visuals(&egui::Visuals::dark()),
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                     GraphGrid::Major,
                     None,
                     None,
@@ -2663,7 +2645,7 @@ mod tests {
                     ui.painter(),
                     &t,
                     pos2(200.0, 100.0),
-                    &Style::from_visuals(&egui::Visuals::dark()),
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                     readout.then_some(CrosshairReadout {
                         x_tick_mode: TickMode::Numeric,
                         x_time_offset: 0.0,
@@ -2709,7 +2691,7 @@ mod tests {
                 ui.painter(),
                 &t,
                 pos2(200.0, 100.5),
-                &Style::from_visuals(&egui::Visuals::dark()),
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 None,
                 &GraphCursor {
                     color: cyan,
@@ -2752,7 +2734,7 @@ mod tests {
                     1.0,
                     Rect::from_min_size(pos2(60.0, 20.0), egui::vec2(400.0, height)),
                 );
-                let style = Style::from_visuals(&egui::Visuals::dark());
+                let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
                 if extra {
                     draw_extra_y_ticks(
                         ui.painter(),
@@ -2886,7 +2868,7 @@ mod tests {
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 let area = Rect::from_min_max(pos2(60.0, 40.0), pos2(460.0, 320.0));
                 let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
-                let style = Style::from_visuals(&egui::Visuals::dark());
+                let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
                 let p = ui.painter();
                 draw_axes(p, &t, &style, None, None);
                 draw_y2_ticks(p, &t, &style, None);
@@ -2939,7 +2921,7 @@ mod tests {
     fn title_bottom_sits_five_px_above_the_plot_area() {
         let area = Rect::from_min_max(pos2(120.0, 60.0), pos2(720.0, 510.0));
         let ctx = egui::Context::default();
-        let style = Style::from_visuals(&egui::Visuals::dark());
+        let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
         let labels = Labels {
             title: Some("T"),
             x: None,
@@ -3008,7 +2990,7 @@ mod tests {
                         rois: &[],
                     },
                     Color32::WHITE,
-                    &Style::from_visuals(&egui::Visuals::dark()),
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 );
             });
             assert_eq!(!out.shapes.is_empty(), want_drawn, "{:?}", shape.kind);
@@ -3080,7 +3062,7 @@ mod tests {
         let texts = |draw: &dyn Fn(&Painter, &Transform, &Style)| {
             let ctx = egui::Context::default();
             let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
-            let style = Style::from_visuals(&egui::Visuals::dark());
+            let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
             let out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 draw(ui.painter(), &t, &style)
             });
@@ -3135,7 +3117,7 @@ mod tests {
         let out = ctx.run_headless(raw, |ui| {
             let area = Rect::from_min_max(pos2(60.3, 20.3), pos2(460.3, 320.3));
             let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
-            let style = Style::from_visuals(&egui::Visuals::dark());
+            let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
             let p = ui.painter();
             draw_axes(p, &t, &style, None, None);
             draw_y2_ticks(p, &t, &style, None);
@@ -3187,7 +3169,7 @@ mod tests {
                     f(
                         ui.painter(),
                         &t,
-                        &Style::from_visuals(&egui::Visuals::dark()),
+                        &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                     );
                 });
                 out.shapes
@@ -3254,7 +3236,7 @@ mod tests {
                 ..GraphCursor::default()
             };
             let out = ctx.run_headless(raw, |ui| {
-                let style = Style::from_visuals(&egui::Visuals::dark());
+                let style = Style::new(Color32::WHITE, Color32::from_gray(27), None);
                 draw_crosshair(ui.painter(), &t, pos, &style, None, &cursor);
             });
             let (mut cols, mut rows) = (None, None);
@@ -3312,7 +3294,7 @@ mod tests {
                     rois: &[],
                 },
                 Color32::WHITE,
-                &Style::from_visuals(&egui::Visuals::dark()),
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
             );
         });
         let colours: Vec<Color32> = out
@@ -3347,7 +3329,7 @@ mod tests {
             draw_axes(
                 ui.painter(),
                 &t,
-                &Style::from_visuals(&egui::Visuals::dark()),
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 None,
                 None,
             );
@@ -3385,7 +3367,7 @@ mod tests {
                 draw(
                     ui.painter(),
                     &t,
-                    &Style::from_visuals(&egui::Visuals::dark()),
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 )
             });
             out.shapes
@@ -3456,7 +3438,7 @@ mod tests {
             draw_grid_with_x_tick_mode(
                 ui.painter(),
                 &t,
-                &Style::from_visuals(&egui::Visuals::dark()),
+                &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 GraphGrid::Major,
                 None,
                 None,
@@ -3533,7 +3515,7 @@ mod tests {
                     &t,
                     std::slice::from_ref(&m),
                     Color32::RED,
-                    &Style::from_visuals(&egui::Visuals::dark()),
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
                 )
             });
             let (mut plus, mut squares) = (0, 0);

@@ -53,11 +53,12 @@ fn assert_line_on_pixel_edge(add: impl FnOnce(&mut PlotWidget)) {
         (0.2..0.8).contains(&frac),
         "fixture lands on a fraction: {frac}"
     );
-    // Red on white: coverage = how far green dropped from 255.
+    // Red on white: coverage = how far green dropped from 255. Red stays at
+    // 255; the black frame's antialiased edge drops red too, so it is skipped.
     let (mut sum, mut moment) = (0.0_f32, 0.0_f32);
     for x in 0..W {
         let i = (row * W + x) * 4;
-        if raw[i] > 200 {
+        if raw[i] > 250 {
             let c = (255 - raw[i + 1]) as f32 / 255.0;
             sum += c;
             moment += c * (x as f32 + 0.5);

@@ -9432,7 +9432,7 @@ impl PlotWidget {
     /// Set the chrome background (silx `setBackgroundColor`); the data area
     /// follows it unless it was set on its own.
     pub fn set_background_color(&mut self, color: Color32) {
-        self.backend.plot_mut().background = Some(color);
+        self.backend.plot_mut().background = color;
         self.sync_data_background();
     }
 
@@ -9445,21 +9445,18 @@ impl PlotWidget {
 
     fn sync_data_background(&mut self) {
         let plot = self.backend.plot_mut();
-        plot.data_background = self
-            .data_background_override
-            .or(plot.background)
-            .unwrap_or(Color32::WHITE);
+        plot.data_background = self.data_background_override.unwrap_or(plot.background);
     }
 
-    /// The chrome background, `None` while it follows the egui theme.
-    pub fn background_color(&self) -> Option<Color32> {
+    /// The chrome background (white by default).
+    pub fn background_color(&self) -> Color32 {
         self.backend.plot().background
     }
 
     /// Set the foreground colour alone, keeping the grid colour (silx
     /// `setForegroundColor`).
     pub fn set_foreground_color(&mut self, color: Color32) {
-        self.backend.plot_mut().foreground = Some(color);
+        self.backend.plot_mut().foreground = color;
     }
 
     /// Set the grid colour, or `None` to follow the foreground (silx
@@ -9472,7 +9469,7 @@ impl PlotWidget {
         self.backend.plot().data_background
     }
 
-    pub fn foreground_color(&self) -> Option<Color32> {
+    pub fn foreground_color(&self) -> Color32 {
         self.backend.plot().foreground
     }
 

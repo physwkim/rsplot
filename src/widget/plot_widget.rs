@@ -656,18 +656,12 @@ impl<'a> PlotView<'a> {
         let ppp = ui.ctx().pixels_per_point();
         let viewport_px = [area.width() * ppp, area.height() * ppp];
 
-        let style = chrome::Style::from_visuals(ui.visuals())
-            .with_overrides(plot.foreground, plot.grid_color);
+        let style = chrome::Style::new(plot.foreground, plot.background, plot.grid_color);
 
         let painter = ui.painter();
         // Chrome background (silx `setBackgroundColors`' first colour): the
-        // surround behind the gutters, painted under everything else. With
-        // `None` the host panel's fill shows through, as before the colour
-        // was honoured — a light data area over a dark panel left the tick
-        // labels (dark, per the foreground override) unreadable.
-        if let Some(bg) = plot.background {
-            painter.rect_filled(rect, egui::CornerRadius::ZERO, bg);
-        }
+        // surround behind the gutters, painted under everything else.
+        painter.rect_filled(rect, egui::CornerRadius::ZERO, plot.background);
         // Data layer (wgpu), clipped to the data area: clear, image, then curve.
         painter.add(egui_wgpu::Callback::new_paint_callback(
             area,
@@ -4043,6 +4037,8 @@ mod tests {
         // only the ROI being created is shown, never the selection area.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
+        // The chrome is black by default, as is the selection colour.
+        plot.foreground = egui::Color32::RED;
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon);
         let screen = egui::vec2(200.0, 200.0);
