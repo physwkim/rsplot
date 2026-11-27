@@ -697,6 +697,7 @@ impl ColormapDialog {
                 // silx `_applyColormap`: every editing control follows
                 // `colormap.isEditable()`.
                 let editable = self.colormap.editable;
+                let mut edits: Vec<(Bound, f64)> = Vec::new();
                 ui.add_enabled_ui(editable, |ui| {
                     ui.horizontal(|ui| {
                         crate::widget::form::label(ui, LABEL_W, "Colormap:");
@@ -764,74 +765,71 @@ impl ColormapDialog {
 
                     ui.separator();
 
-                    // Per-bound "Auto scale" (silx `_BoundaryWidget`, one per bound):
-                    // each bound has its own toggle and a manual DragValue that is
-                    // disabled while that bound autoscales. This makes "pin vmax, let
-                    // vmin track the data" (and its inverse) representable.
-                    ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Min");
-                        // silx `_BoundaryWidget._autoToggleAction`: a leading
-                        // scale-auto / scale-fixed icon toggles the bound.
-                        let icon = if self.vmin_auto {
-                            "scale-auto"
-                        } else {
-                            "scale-fixed"
-                        };
-                        if icons::icon_button_sized(
-                            ui,
-                            icon,
-                            16.0,
-                            false,
-                            true,
-                            "Toggle auto scale",
-                        )
-                        .clicked()
-                        {
-                            self.vmin_auto = !self.vmin_auto;
-                            changed = true;
-                        }
-                        let mut edited = self.vmin;
-                        ui.add_enabled(
-                            !self.vmin_auto,
-                            egui::DragValue::new(&mut edited).speed(0.1),
-                        );
-                        if !self.vmin_auto && edited != self.vmin {
-                            self.edit_bound(Bound::Min, edited);
-                            changed = true;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Max");
-                        // silx `_BoundaryWidget._autoToggleAction`: a leading
-                        // scale-auto / scale-fixed icon toggles the bound.
-                        let icon = if self.vmax_auto {
-                            "scale-auto"
-                        } else {
-                            "scale-fixed"
-                        };
-                        if icons::icon_button_sized(
-                            ui,
-                            icon,
-                            16.0,
-                            false,
-                            true,
-                            "Toggle auto scale",
-                        )
-                        .clicked()
-                        {
-                            self.vmax_auto = !self.vmax_auto;
-                            changed = true;
-                        }
-                        let mut edited = self.vmax;
-                        ui.add_enabled(
-                            !self.vmax_auto,
-                            egui::DragValue::new(&mut edited).speed(0.1),
-                        );
-                        if !self.vmax_auto && edited != self.vmax {
-                            self.edit_bound(Bound::Max, edited);
-                            changed = true;
+                    // Data-distribution histogram behind the colormap range (silx
+                    // ColormapDialog histogram mode). Only shown when a histogram is
+                    // available (user-set or auto-derived from the active image).
+                    if self.histogram.is_some() || self.data_range.is_some() {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut self.display_mode,
+                                DisplayMode::Range,
+                                "Range",
+                            );
+                            ui.selectable_value(
+                                &mut self.display_mode,
+                                DisplayMode::Histogram,
+                                "Histogram",
+                            );
+                        });
+                        changed |= self.draw_histogram_panel(ui);
+                    }
+
+                    // silx range row: "Min" and "Max" captions over their
+                    // `_BoundaryWidget`s, side by side. Each bound has its own
+                    // toggle and a value field that is disabled while that bound
+                    // autoscales, so "pin vmax, let vmin track the data" and its
+                    // inverse are representable.
+                    ui.columns(2, |cols| {
+                        for (col, bound) in cols.iter_mut().zip([Bound::Min, Bound::Max]) {
+                            let (caption, auto, value) = if bound == Bound::Min {
+                                ("Min", &mut self.vmin_auto, self.vmin)
+                            } else {
+                                ("Max", &mut self.vmax_auto, self.vmax)
+                            };
+                            col.vertical_centered(|ui| ui.label(caption));
+                            col.horizontal(|ui| {
+                                // silx `_BoundaryWidget._autoToggleAction`: a leading
+                                // scale-auto / scale-fixed icon toggles the bound.
+                                let icon = if *auto { "scale-auto" } else { "scale-fixed" };
+                                if icons::icon_button_sized(
+                                    ui,
+                                    icon,
+                                    16.0,
+                                    false,
+                                    true,
+                                    "Toggle auto scale",
+                                )
+                                .clicked()
+                                {
+                                    *auto = !*auto;
+                                    changed = true;
+                                }
+                                let mut edited = value;
+                                ui.add_enabled(
+                                    !*auto,
+                                    egui::DragValue::new(&mut edited).speed(0.1),
+                                );
+                                if !*auto && edited != value {
+                                    edits.push((bound, edited));
+                                }
+                            });
                         }
                     });
+                    for (bound, value) in edits.drain(..) {
+                        self.edit_bound(bound, value);
+                        changed = true;
+                    }
 
                     // silx "Scale:" row: the `_AutoScaleButton`, checked when both
                     // bounds autoscale, beside the autoscale mode combo; the
@@ -879,22 +877,6 @@ impl ColormapDialog {
                         }
                     },
                 );
-
-                // Data-distribution histogram behind the colormap range (silx
-                // ColormapDialog histogram mode). Only shown when a histogram is
-                // available (user-set or auto-derived from the active image).
-                if self.histogram.is_some() || self.data_range.is_some() {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.display_mode, DisplayMode::Range, "Range");
-                        ui.selectable_value(
-                            &mut self.display_mode,
-                            DisplayMode::Histogram,
-                            "Histogram",
-                        );
-                    });
-                    changed |= self.draw_histogram_panel(ui);
-                }
 
                 // "Fixed scale on:" (silx `_visibleAreaButton` /
                 // `_selectedAreaButton`, ColormapDialog.py:1009-1028), shown
@@ -2015,6 +1997,19 @@ mod tests {
         assert!(h.get_by_label("Autoscale").accesskit_node().is_disabled());
         assert!(h.get_by_label("Reset").accesskit_node().is_disabled());
         assert!(!dialog.borrow().colormap().editable);
+    }
+
+    /// silx `ColormapDialog` form: the histogram sits above the Min/Max
+    /// range row, whose "Min" and "Max" captions share one line.
+    #[test]
+    fn histogram_precedes_a_min_max_row_with_shared_captions() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let y = |label: &str| h.get_by_label(label).rect().top();
+        assert!(y("Histogram") < y("Min"), "histogram above the bounds");
+        assert_eq!(y("Min"), y("Max"));
+        assert!(y("Max") < y("Scale:"));
     }
 
     /// silx `ColormapDialog` labels the first row "Colormap:".
