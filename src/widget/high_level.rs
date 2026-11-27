@@ -8011,7 +8011,8 @@ impl PlotWidget {
         let rois = self.rois();
         // silx stops listening to an area ROI's `sigRegionChanged` while it
         // is edited (`_startFiltering`) and recomputes when the editing
-        // finishes: the edited ROI keeps the geometry of the last refresh.
+        // finishes. Rows are always computed from the live geometry, as silx
+        // reads the ROI when it computes; only the change detection is held.
         let held = self
             .roi_editing
             .and_then(|i| rois.get(i).map(|m| (i, m)))
@@ -8020,10 +8021,6 @@ impl PlotWidget {
                 let label = roi_stats_label(i, m);
                 widget.held_roi(&label).map(|roi| (label, roi))
             });
-        let geometry = |label: &str, roi: &Roi| match &held {
-            Some((l, h)) if l == label => h.clone(),
-            _ => roi.clone(),
-        };
         let find_roi = |label: &str| {
             rois.iter()
                 .enumerate()
@@ -8039,24 +8036,40 @@ impl PlotWidget {
             .enumerate()
             .map(|(i, m)| {
                 let label = roi_stats_label(i, m);
-                let roi = geometry(&label, &m.roi);
+                let roi = match &held {
+                    Some((l, h)) if *l == label => h.clone(),
+                    _ => m.roi.clone(),
+                };
                 (label, roi)
             })
             .collect();
-        if !widget.take_refresh(snapshot) {
+        let revisions = widget
+            .pairs()
+            .iter()
+            .filter_map(|pair| Some((pair.item, self.item_data_revision(pair.item)?)))
+            .collect();
+        let dirty = widget.take_refresh(snapshot, revisions);
+        if !dirty.any() {
             return !widget.rows().is_empty();
         }
+        let old = widget.rows().to_vec();
         let rows: Vec<_> = widget
             .pairs()
             .iter()
-            .filter_map(|pair| {
+            .enumerate()
+            .filter_map(|(i, pair)| {
                 let record = self.item_record(pair.item)?;
                 let (index, managed) = find_roi(&pair.roi)?;
+                if !dirty.includes(pair.item)
+                    && let Some(row) = old.get(i)
+                {
+                    return Some(row.clone());
+                }
                 Some(roi_stats_row(
                     self.legend_label(record),
                     record.kind,
                     roi_stats_label(index, managed),
-                    &geometry(&pair.roi, &managed.roi),
+                    &managed.roi,
                     record.data.as_ref()?,
                 ))
             })

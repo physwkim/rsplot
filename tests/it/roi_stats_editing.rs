@@ -68,3 +68,60 @@ fn an_area_roi_is_not_recomputed_until_its_editing_finishes() {
     h.step();
     assert_ne!(counted(&h), before, "recomputed once the editing finished");
 }
+
+fn sentinel(h: &mut Harness<'static, State>) {
+    let mut rows = h.state().1.rows().to_vec();
+    rows[0].legend = "sentinel".into();
+    h.state_mut().1.set_rows(rows);
+}
+
+fn legend(h: &Harness<'static, State>) -> String {
+    h.state().1.rows()[0].legend.clone()
+}
+
+fn replace_image(h: &mut Harness<'static, State>) {
+    let (p, _) = h.state_mut();
+    let img = p.get_items().first().copied().expect("image");
+    let data = rsplot::ImageData::new(10, 10, vec![2.0; 100], Colormap::viridis(0.0, 1.0));
+    assert!(p.update_image_data(img, &data));
+}
+
+#[test]
+fn auto_mode_keeps_the_rows_while_nothing_changed_and_follows_a_data_change() {
+    let mut h = setup();
+    sentinel(&mut h);
+    h.step();
+    h.step();
+    assert_eq!(legend(&h), "sentinel", "unchanged inputs keep the rows");
+    replace_image(&mut h);
+    h.step();
+    h.step();
+    assert_ne!(legend(&h), "sentinel", "a data change refreshes the rows");
+}
+
+#[test]
+fn a_data_change_during_an_area_roi_edit_recomputes_its_rows_from_the_live_roi() {
+    let mut h = setup();
+    let before = counted(&h);
+    let px =
+        |h: &Harness<'static, State>, x, y| h.state().0.data_to_pixel(x, y, YAxis::Left).unwrap();
+    let p0 = px(&h, 5.0, 5.0);
+    let p1 = px(&h, 8.0, 8.0);
+    h.drag_at(p0);
+    h.step();
+    for t in [0.2f32, 0.5, 0.8, 1.0] {
+        h.hover_at(p0 + (p1 - p0) * t);
+        h.step();
+    }
+    h.step();
+    assert_eq!(counted(&h), before, "held while editing");
+    replace_image(&mut h);
+    h.step();
+    h.step();
+    assert_ne!(
+        counted(&h),
+        before,
+        "the changed item's rows use the live ROI"
+    );
+    assert!(h.state().0.roi_editing().is_some(), "still editing");
+}
