@@ -180,6 +180,34 @@ pub fn apply_handle_drag(
     }
 }
 
+/// Where silx's blue "Gamma" marker sits (`ColormapDialog._updateGammaPosition`):
+/// the value whose normalized ratio is one half, `vmin + range * 0.5^(1/gamma)`;
+/// `vmin` when the range is not positive.
+pub fn gamma_marker_value(vmin: f64, vmax: f64, gamma: f64) -> f64 {
+    let range = vmax - vmin;
+    if range > 0.0 {
+        vmin + range * 0.5_f64.powf(1.0 / gamma)
+    } else {
+        vmin
+    }
+}
+
+/// The gamma a dragged marker at `pos` stands for (silx
+/// `_histogramRangeMoving`), clipped to the gamma spin box's `[0.01, 100]`.
+pub fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f64 {
+    const GAMMA_MIN: f64 = 0.01;
+    const GAMMA_MAX: f64 = 100.0;
+    if vmax < vmin {
+        1.0
+    } else if pos >= vmax {
+        GAMMA_MAX
+    } else if pos <= vmin {
+        GAMMA_MIN
+    } else {
+        (0.5_f64.ln() / ((pos - vmin) / (vmax - vmin)).ln()).clamp(GAMMA_MIN, GAMMA_MAX)
+    }
+}
+
 // ── Widget ──────────────────────────────────────────────────────────────────
 
 /// An interactive histogram colorbar. Built fresh each frame by its owner from
@@ -216,6 +244,9 @@ pub struct HistogramColorBarResponse {
     /// drag, or "Auto range" from the right-click menu (the data extremes) —
     /// ready to apply to the colormap; `None` when nothing changed.
     pub dragged_levels: Option<(f64, f64)>,
+    /// The new gamma exponent when the Gamma marker (shown for
+    /// [`Normalization::Gamma`] only) was dragged this frame.
+    pub dragged_gamma: Option<f64>,
 }
 
 impl HistogramColorBar {
@@ -328,6 +359,7 @@ impl HistogramColorBar {
         );
 
         let mut dragged_levels = None;
+        let mut dragged_gamma = None;
         let frac_at = |y: f32| ((bar_bottom - y) / bar_height).clamp(0.0, 1.0) as f64;
         if min_resp.dragged()
             && let Some(p) = min_resp.interact_pointer_pos()
@@ -353,6 +385,25 @@ impl HistogramColorBar {
                 lo,
                 hi,
             ));
+        }
+        if norm == Normalization::Gamma {
+            let gamma_pos = gamma_marker_value(self.vmin, self.vmax, self.colormap.gamma as f64);
+            let gamma_resp = ui.interact(
+                grab(y_of_frac(value_to_frac(gamma_pos, lo, hi, norm))),
+                response.id.with("hcb_gamma"),
+                Sense::drag(),
+            );
+            if gamma_resp.dragged()
+                && let Some(p) = gamma_resp.interact_pointer_pos()
+            {
+                // silx `_plotGammaMarkerConstraint`: the marker stays in [vmin, vmax].
+                let v = frac_to_value(frac_at(p.y), lo, hi, norm)
+                    .clamp(self.vmin.min(self.vmax), self.vmax);
+                dragged_gamma = Some(gamma_from_marker(v, self.vmin, self.vmax));
+            }
+            if gamma_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
         }
         if self.colormap.is_editable() && (min_resp.hovered() || max_resp.hovered()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -404,12 +455,16 @@ impl HistogramColorBar {
         let hist_rect = Rect::from_min_max(pos2(rect.left(), bar_top), pos2(bar_left, bar_bottom));
 
         if ui.is_rect_visible(rect) {
-            self.paint(ui, rect, bar_rect, hist_rect, lo, hi, draw_vmin, draw_vmax);
+            let draw_gamma = dragged_gamma.unwrap_or(self.colormap.gamma as f64);
+            self.paint(
+                ui, rect, bar_rect, hist_rect, lo, hi, draw_vmin, draw_vmax, draw_gamma,
+            );
         }
 
         HistogramColorBarResponse {
             response,
             dragged_levels,
+            dragged_gamma,
         }
     }
 
@@ -424,6 +479,7 @@ impl HistogramColorBar {
         hi: f64,
         draw_vmin: f64,
         draw_vmax: f64,
+        draw_gamma: f64,
     ) {
         let norm = self.colormap.normalization;
         let fg = ui.visuals().text_color();
@@ -494,6 +550,22 @@ impl HistogramColorBar {
         };
         self.paint_handle(&painter, &columns, y_of(draw_vmax), draw_vmax, fg);
         self.paint_handle(&painter, &columns, y_of(draw_vmin), draw_vmin, fg);
+        if norm == Normalization::Gamma {
+            // silx's blue "Gamma" marker.
+            let y = y_of(gamma_marker_value(draw_vmin, draw_vmax, draw_gamma));
+            let blue = Color32::from_rgb(0, 0, 255);
+            painter.line_segment(
+                [pos2(columns.hist_left, y), pos2(bar_rect.right(), y)],
+                Stroke::new(1.5_f32, blue),
+            );
+            painter.text(
+                pos2(columns.hist_left + 2.0, y - 1.0),
+                egui::Align2::LEFT_BOTTOM,
+                "Gamma",
+                FontId::proportional(FONT_SIZE),
+                blue,
+            );
+        }
     }
 
     /// Draw one level handle: a line across the histogram + strip, a right-
@@ -917,6 +989,81 @@ mod tests {
         let mut cm = Colormap::viridis(0.25, 1.0);
         cm.set_editable(false);
         assert_eq!(drag_min_handle(cm), None);
+    }
+
+    #[test]
+    fn gamma_marker_sits_where_the_normalized_ratio_is_one_half() {
+        // silx `_updateGammaPosition`: posMin + range * 0.5 ** (1 / gamma).
+        assert_eq!(gamma_marker_value(0.0, 10.0, 1.0), 5.0);
+        assert!((gamma_marker_value(0.0, 10.0, 2.0) - 10.0 * 0.5_f64.sqrt()).abs() < 1e-12);
+        // Zero or negative range: the marker sits at the minimum.
+        assert_eq!(gamma_marker_value(3.0, 3.0, 2.0), 3.0);
+        assert_eq!(gamma_marker_value(4.0, 3.0, 2.0), 4.0);
+    }
+
+    #[test]
+    fn gamma_from_marker_inverts_the_marker_position_and_clips_like_silx() {
+        let g = gamma_from_marker(gamma_marker_value(0.0, 10.0, 2.5), 0.0, 10.0);
+        assert!((g - 2.5).abs() < 1e-9, "{g}");
+        // `_histogramRangeMoving`: at/above vmax -> spin-box max, at/below vmin -> min.
+        assert_eq!(gamma_from_marker(10.0, 0.0, 10.0), 100.0);
+        assert_eq!(gamma_from_marker(0.0, 0.0, 10.0), 0.01);
+        assert_eq!(gamma_from_marker(5.0, 10.0, 0.0), 1.0);
+        // Clipped to the spin-box range.
+        assert_eq!(gamma_from_marker(9.999999, 0.0, 10.0), 100.0);
+    }
+
+    /// Drag from y=120 (the Gamma marker for gamma 1 on 0..1, bar y 20..220 is
+    /// at value 0.5) to `to_y`; returns the last frame's `dragged_gamma`.
+    fn drag_gamma_marker(norm: Normalization, to_y: f32) -> Option<f64> {
+        use egui::{Event, PointerButton};
+        let mut cm = Colormap::viridis(0.0, 1.0);
+        cm.normalization = norm;
+        cm.gamma = 1.0;
+        let ctx = egui::Context::default();
+        let gutter = Rect::from_min_max(pos2(10.0, 10.0), pos2(70.0, 230.0));
+        let from = pos2(40.0, 120.0);
+        let mut last = None;
+        let frames = [
+            vec![Event::PointerMoved(from)],
+            vec![Event::PointerButton {
+                pos: from,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+            vec![Event::PointerMoved(pos2(40.0, 100.0))],
+            vec![Event::PointerMoved(pos2(40.0, to_y))],
+        ];
+        for events in frames {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                let bar = HistogramColorBar::new(cm.clone())
+                    .with_data_range((0.0, 1.0))
+                    .with_levels(0.0, 1.0)
+                    .with_bar_bounds(20.0, 220.0);
+                last = bar.ui_at(ui, gutter).dragged_gamma;
+            });
+        }
+        last
+    }
+
+    #[test]
+    fn dragging_the_gamma_marker_reports_the_gamma_it_stands_for() {
+        // y=170 is a quarter of the way up the padded axis.
+        let (lo, hi) = axis_range((0.0, 1.0), Normalization::Gamma);
+        let v = lo + 0.25 * (hi - lo);
+        let want = 0.5_f64.ln() / v.ln();
+        let g = drag_gamma_marker(Normalization::Gamma, 170.0).expect("gamma reported");
+        assert!((g - want).abs() < 1e-6, "{g} vs {want}");
+    }
+
+    #[test]
+    fn the_gamma_marker_exists_only_for_gamma_normalization() {
+        assert_eq!(drag_gamma_marker(Normalization::Linear, 170.0), None);
     }
 
     #[test]
