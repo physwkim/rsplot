@@ -265,15 +265,204 @@ pub fn complex_to_rgba_log(
 /// `ImageComplexData._setAmplitudeRangeInfo` `delta=2`).
 pub const DEFAULT_AMPLITUDE_DELTA: f32 = 2.0;
 
-/// The maximum finite amplitude `|z|` over `data`, or `0.0` when there is no
-/// finite sample. Used to seed the "Displayed Max." field when the user leaves
-/// autoscale (silx autoscale is `numpy.absolute(data).max()`); non-finite
-/// samples are skipped so a stray NaN/inf does not poison the seeded value.
-fn data_max_amplitude(data: &[(f32, f32)]) -> f32 {
-    data.iter()
+/// `(nanmin, nanmax)` of the amplitudes — what silx
+/// `_ComplexDataToolButton._triggered` hands the dialog as `dataRange`
+/// (`ComplexImageView.py:236-242`). `None` for no data; `inf` stays, NaN is
+/// skipped (all-NaN gives `nan`, like numpy).
+fn data_amplitude_range(data: &[(f32, f32)]) -> Option<(f32, f32)> {
+    if data.is_empty() {
+        return None;
+    }
+    let mut range: Option<(f32, f32)> = None;
+    for a in data
+        .iter()
         .map(|&(re, im)| re.hypot(im))
-        .filter(|a| a.is_finite())
-        .fold(0.0_f32, f32::max)
+        .filter(|a| !a.is_nan())
+    {
+        range = Some(match range {
+            None => (a, a),
+            Some((lo, hi)) => (lo.min(a), hi.max(a)),
+        });
+    }
+    Some(range.unwrap_or((f32::NAN, f32::NAN)))
+}
+
+/// A float as silx `FloatEdit.setValue` / `f"{v:g}"` print it.
+fn format_float_edit(value: f32) -> String {
+    crate::widget::profile_window::format_g(f64::from(value))
+}
+
+/// silx `_AmplitudeRangeDialog` (`ComplexImageView.py:50-155`), as a model plus
+/// an egui window: the amplitude range to display for
+/// [`ComplexMode::Log10AmplitudePhase`]. The line edits hold text like silx's
+/// `FloatEdit`, and a value is applied only when its editing finishes.
+#[derive(Clone, Debug)]
+pub(crate) struct AmplitudeRangeDialog {
+    amplitude_range: Option<(f32, f32)>,
+    default_range: (Option<f32>, f32),
+    autoscale: bool,
+    max_text: String,
+    delta_text: String,
+}
+
+/// silx `FloatEdit` validator bottoms: `0.0` for the max, `1.0` for the delta.
+const MAX_BOTTOM: f32 = 0.0;
+const DELTA_BOTTOM: f32 = 1.0;
+
+impl AmplitudeRangeDialog {
+    pub(crate) const TITLE: &'static str = "Set Displayed Amplitude Range";
+
+    /// silx `__init__` (`amplitudeRange`, `displayedRange`).
+    pub(crate) fn new(
+        amplitude_range: Option<(f32, f32)>,
+        displayed_range: (Option<f32>, f32),
+    ) -> Self {
+        let mut dialog = Self {
+            amplitude_range,
+            default_range: displayed_range,
+            autoscale: true,
+            max_text: String::new(),
+            delta_text: String::new(),
+        };
+        dialog.reset_to_default();
+        dialog
+    }
+
+    /// silx `_resetDialogToDefault`.
+    fn reset_to_default(&mut self) {
+        let (max, delta) = self.default_range;
+        self.max_text = match (max, self.amplitude_range) {
+            (Some(max), _) => format_float_edit(max),
+            (None, Some((_, data_max))) => format_float_edit(data_max),
+            (None, None) => String::new(),
+        };
+        self.delta_text = format_float_edit(delta);
+        self.autoscale = max.is_none();
+    }
+
+    /// silx "Data Amplitude Range: [min, max]" row.
+    pub(crate) fn data_range_line(&self) -> Option<String> {
+        self.amplitude_range.map(|(lo, hi)| {
+            format!(
+                "Data Amplitude Range: [{}, {}]",
+                format_float_edit(lo),
+                format_float_edit(hi)
+            )
+        })
+    }
+
+    /// silx `getRangeInfo`: `(max, delta)`, `max` `None` when autoscaling.
+    pub(crate) fn range_info(&self) -> (Option<f32>, f32) {
+        let max = if self.autoscale {
+            None
+        } else {
+            self.max_text.trim().parse::<f64>().ok().map(|v| v as f32)
+        };
+        let delta = self
+            .delta_text
+            .trim()
+            .parse::<f64>()
+            .map_or(DEFAULT_AMPLITUDE_DELTA, |v| v as f32);
+        (max, delta)
+    }
+
+    /// silx `_autoscaleCheckBoxToggled`.
+    fn set_autoscale(&mut self, checked: bool) {
+        self.autoscale = checked;
+        if checked {
+            self.max_text = self
+                .amplitude_range
+                .map(|(_, hi)| format_float_edit(hi))
+                .unwrap_or_default();
+        }
+    }
+
+    /// Whether `text` finishes editing as a value `>= bottom` (the
+    /// `QDoubleValidator` bottom): otherwise silx emits nothing.
+    fn acceptable(text: &str, bottom: f32) -> bool {
+        text.trim()
+            .parse::<f64>()
+            .is_ok_and(|v| !v.is_nan() && v >= f64::from(bottom))
+    }
+
+    /// silx `_handleRejected`: back to the range the dialog opened with.
+    fn reject(&mut self) -> (Option<f32>, f32) {
+        self.reset_to_default();
+        self.range_info()
+    }
+
+    /// Draw the dialog. Returns the range to apply when it changed and whether
+    /// the dialog is finished (OK, Cancel or the window's close button).
+    pub(crate) fn show(&mut self, ctx: &egui::Context) -> (Option<(Option<f32>, f32)>, bool) {
+        let mut changed = false;
+        let mut done = false;
+        let mut open = true;
+        let mut cancelled = false;
+        egui::Window::new(Self::TITLE)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                if let Some(line) = self.data_range_line() {
+                    ui.label(line);
+                }
+                egui::Grid::new("amplitude_range_dialog").show(ui, |ui| {
+                    ui.label("Displayed Max.:");
+                    let before = self.max_text.clone();
+                    let edit = ui.add_enabled(
+                        !self.autoscale,
+                        egui::TextEdit::singleline(&mut self.max_text)
+                            .horizontal_align(egui::Align::Max),
+                    );
+                    if edit.lost_focus() {
+                        if Self::acceptable(&self.max_text, MAX_BOTTOM) {
+                            changed = true;
+                        } else {
+                            self.max_text = before;
+                        }
+                    }
+                    ui.end_row();
+
+                    ui.label("");
+                    let mut autoscale = self.autoscale;
+                    if ui.checkbox(&mut autoscale, "autoscale").changed() {
+                        self.set_autoscale(autoscale);
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("Displayed delta (log10 unit):");
+                    let before = self.delta_text.clone();
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.delta_text)
+                            .horizontal_align(egui::Align::Max),
+                    );
+                    if edit.lost_focus() {
+                        if Self::acceptable(&self.delta_text, DELTA_BOTTOM) {
+                            changed = true;
+                        } else {
+                            self.delta_text = before;
+                        }
+                    }
+                    ui.end_row();
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        done = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancelled = true;
+                    }
+                });
+            });
+        if !open {
+            cancelled = true;
+        }
+        if cancelled {
+            return (Some(self.reject()), true);
+        }
+        (changed.then(|| self.range_info()), done)
+    }
 }
 
 /// Render a horizontal toolbar of selectable mode buttons (one per
@@ -319,6 +508,7 @@ pub struct ComplexImageView {
     events: Vec<ComplexViewEvent>,
     image_handle: Option<ItemHandle>,
     dirty: bool,
+    range_dialog: Option<AmplitudeRangeDialog>,
 }
 
 impl ComplexImageView {
@@ -335,6 +525,7 @@ impl ComplexImageView {
             events: Vec::new(),
             image_handle: None,
             dirty: false,
+            range_dialog: None,
         }
     }
 
@@ -491,53 +682,35 @@ impl ComplexImageView {
         self.state.mode
     }
 
-    /// Inline controls for the displayed amplitude range used by
-    /// [`ComplexMode::Log10AmplitudePhase`], mirroring silx
-    /// `_AmplitudeRangeDialog` (`ComplexImageView.py:50-155`): an "autoscale"
-    /// checkbox (max = `None`), a "Displayed Max." field enabled only when not
-    /// autoscaling (silx validator bottom `0.0`), and a "Displayed delta (log10
-    /// unit)" field clamped to `>= 1` (silx validator bottom `1.0`). Edits route
-    /// through [`Self::set_amplitude_range_info`] so the composite recomputes on
-    /// the next [`Self::show`]. Most useful in the log composite mode but
-    /// harmless in others (the recomputed image is identical).
-    ///
-    /// Call before [`Self::show`].
-    pub fn show_amplitude_range_controls(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let mut autoscale = self.state.max_amplitude.is_none();
-            if ui
-                .checkbox(&mut autoscale, "autoscale")
-                .on_hover_text("Autoscale the displayed max to the data's max amplitude")
-                .changed()
-            {
-                // Leaving autoscale seeds the max from the data; entering it
-                // clears the max to None (silx `_autoscaleCheckBoxToggled`).
-                let max = (!autoscale).then(|| data_max_amplitude(&self.state.data));
-                self.set_amplitude_range_info(max, self.state.delta);
-            }
+    /// Open silx's "Set Displayed Amplitude Range" dialog
+    /// (`_ComplexDataToolButton._triggered`, `ComplexImageView.py:232-251`),
+    /// seeded with the data's amplitude range and the displayed range. Draw it
+    /// with [`Self::show_amplitude_range_dialog`].
+    pub fn open_amplitude_range_dialog(&mut self) {
+        self.range_dialog = Some(AmplitudeRangeDialog::new(
+            data_amplitude_range(&self.state.data),
+            (self.state.max_amplitude, self.state.delta),
+        ));
+    }
 
-            ui.label("Displayed Max.:");
-            let mut max_val = self
-                .state
-                .max_amplitude
-                .unwrap_or_else(|| data_max_amplitude(&self.state.data));
-            if ui
-                .add_enabled(!autoscale, egui::DragValue::new(&mut max_val).speed(0.1))
-                .changed()
-                && !autoscale
-            {
-                self.set_amplitude_range_info(Some(max_val.max(0.0)), self.state.delta);
-            }
+    /// Whether the amplitude range dialog is open.
+    pub fn amplitude_range_dialog_is_open(&self) -> bool {
+        self.range_dialog.is_some()
+    }
 
-            ui.label("Displayed delta (log10 unit):");
-            let mut delta = self.state.delta;
-            if ui
-                .add(egui::DragValue::new(&mut delta).speed(0.1))
-                .changed()
-            {
-                self.set_amplitude_range_info(self.state.max_amplitude, delta.max(1.0));
-            }
-        });
+    /// Draw the amplitude range dialog when open, applying each range it
+    /// reports through [`Self::set_amplitude_range_info`].
+    pub fn show_amplitude_range_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.range_dialog.as_mut() else {
+            return;
+        };
+        let (range, done) = dialog.show(ctx);
+        if done {
+            self.range_dialog = None;
+        }
+        if let Some((max, delta)) = range {
+            self.set_amplitude_range_info(max, delta);
+        }
     }
 
     /// Recompute the displayed image for the current mode and update the plot
@@ -910,18 +1083,72 @@ mod tests {
     }
 
     #[test]
-    fn data_max_amplitude_is_finite_max_modulus() {
-        // The seeded "Displayed Max." is the max finite |z| over the data.
+    fn data_amplitude_range_is_nanmin_nanmax_with_inf_kept() {
         assert_eq!(
-            data_max_amplitude(&[(3.0, 4.0), (0.0, 0.0), (1.0, 1.0)]),
-            5.0
+            data_amplitude_range(&[(3.0, 4.0), (0.0, 0.0), (1.0, 1.0)]),
+            Some((0.0, 5.0))
         );
-        // Empty data -> 0.0.
-        assert_eq!(data_max_amplitude(&[]), 0.0);
-        // NaN / inf amplitudes are skipped; the finite max wins.
+        assert_eq!(data_amplitude_range(&[]), None);
+        // numpy nanmax keeps inf and skips NaN.
         assert_eq!(
-            data_max_amplitude(&[(f32::NAN, 0.0), (f32::INFINITY, 0.0), (6.0, 8.0)]),
-            10.0
+            data_amplitude_range(&[(f32::NAN, 0.0), (f32::INFINITY, 0.0), (6.0, 8.0)]),
+            Some((10.0, f32::INFINITY))
         );
+    }
+
+    #[test]
+    fn range_dialog_opens_as_silx_reset_dialog_to_default() {
+        // Autoscale: the disabled max shows the data max.
+        let d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
+        assert_eq!(
+            d.data_range_line().as_deref(),
+            Some("Data Amplitude Range: [0.5, 5]")
+        );
+        assert_eq!((d.autoscale, d.max_text.as_str()), (true, "5"));
+        assert_eq!(d.range_info(), (None, 2.0));
+        // inf is shown as silx's %g shows it.
+        let d = AmplitudeRangeDialog::new(Some((0.0, f32::INFINITY)), (None, 2.0));
+        assert_eq!(
+            d.data_range_line().as_deref(),
+            Some("Data Amplitude Range: [0, inf]")
+        );
+        assert_eq!(d.max_text, "inf");
+        // A pinned max wins over the data and clears autoscale.
+        let d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (Some(3.0), 4.0));
+        assert_eq!((d.autoscale, d.max_text.as_str()), (false, "3"));
+        assert_eq!(d.range_info(), (Some(3.0), 4.0));
+        // No data: no range line, empty max.
+        let d = AmplitudeRangeDialog::new(None, (None, 2.0));
+        assert_eq!((d.data_range_line(), d.max_text.as_str()), (None, ""));
+    }
+
+    #[test]
+    fn range_dialog_autoscale_and_cancel_follow_silx() {
+        let mut d = AmplitudeRangeDialog::new(Some((0.5, 5.0)), (None, 2.0));
+        d.set_autoscale(false);
+        assert_eq!(d.range_info(), (Some(5.0), 2.0));
+        d.max_text = "3".into();
+        d.delta_text = "4".into();
+        assert_eq!(d.range_info(), (Some(3.0), 4.0));
+        // Re-checking autoscale refills the max from the data.
+        d.set_autoscale(true);
+        assert_eq!((d.max_text.as_str(), d.range_info()), ("5", (None, 4.0)));
+        // An empty delta reads as 2.
+        d.delta_text.clear();
+        assert_eq!(d.range_info().1, 2.0);
+        // Cancel restores what the dialog opened with.
+        d.set_autoscale(false);
+        d.max_text = "9".into();
+        assert_eq!(d.reject(), (None, 2.0));
+        assert_eq!((d.autoscale, d.max_text.as_str()), (true, "5"));
+    }
+
+    #[test]
+    fn range_dialog_validator_bottoms() {
+        assert!(AmplitudeRangeDialog::acceptable("0", MAX_BOTTOM));
+        assert!(!AmplitudeRangeDialog::acceptable("-1", MAX_BOTTOM));
+        assert!(AmplitudeRangeDialog::acceptable("1", DELTA_BOTTOM));
+        assert!(!AmplitudeRangeDialog::acceptable("0.5", DELTA_BOTTOM));
+        assert!(!AmplitudeRangeDialog::acceptable("", DELTA_BOTTOM));
     }
 }
