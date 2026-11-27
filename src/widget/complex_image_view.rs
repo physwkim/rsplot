@@ -16,7 +16,8 @@ use egui_wgpu::RenderState;
 use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
-use crate::widget::high_level::{Plot2D, PlotDataError};
+use crate::widget::colormap_dialog::ColormapSource;
+use crate::widget::high_level::{Plot2D, PlotDataError, ToolbarResponse};
 use crate::widget::icons;
 use crate::widget::plot_widget::PlotResponse;
 
@@ -595,6 +596,9 @@ pub struct ComplexImageView {
     range_dialog: Option<AmplitudeRangeDialog>,
     /// The last pointer position in data coordinates (silx `PositionInfo`).
     cursor: Option<[f64; 2]>,
+    /// The mode whose colormap the plot's colormap dialog last loaded; `None`
+    /// while the dialog is closed.
+    dialog_mode: Option<ComplexMode>,
 }
 
 impl ComplexImageView {
@@ -617,6 +621,7 @@ impl ComplexImageView {
             reset_zoom: false,
             range_dialog: None,
             cursor: None,
+            dialog_mode: None,
         }
     }
 
@@ -820,6 +825,55 @@ impl ComplexImageView {
     /// [`Self::show`], which tracks the pointer.
     pub fn show_position_info(&self, ui: &mut egui::Ui) {
         self.position_info(self.cursor).ui(ui, self.cursor);
+    }
+
+    /// Draw `Plot2D`'s toolbar and its tool windows. The colormap dialog edits
+    /// the displayed mode's colormap in place through [`Self::colormap_mut`]
+    /// (silx's `ColormapAction` acts on the active `ImageComplexData`, whose
+    /// scalar modes share one colormap). Call before [`Self::show`].
+    pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
+        let out = self.plot.show_toolbar_without_colormap_dialog(ui);
+        let mut dialog = std::mem::take(self.plot.colormap_dialog_mut());
+        if dialog.open {
+            if self.dialog_mode != Some(self.state.mode) {
+                dialog.set_colormap(self.colormap());
+                self.dialog_mode = Some(self.state.mode);
+            }
+            let pixels = self.dialog_pixels();
+            let mut source = ColormapSource {
+                pixels: Some(&pixels),
+                image_width: self.state.width as usize,
+                stats_range: None,
+                visible_bounds: None,
+            };
+            let (x0, x1) = self.plot.get_graph_x_limits();
+            source.visible_bounds = self
+                .plot
+                .get_graph_y_limits(crate::YAxis::Left)
+                .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
+            let mut colormap = self.colormap().clone();
+            if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
+                *self.colormap_mut() = colormap;
+            }
+        } else {
+            self.dialog_mode = None;
+        }
+        *self.plot.colormap_dialog_mut() = dialog;
+        out
+    }
+
+    /// The values the colormap dialog bins: the displayed scalar map, or the
+    /// phase the hsv colormap of the composite modes is applied to.
+    fn dialog_pixels(&self) -> Vec<f64> {
+        match self.state.displayed() {
+            ComplexDisplayedData::Scalar(pixels) => pixels.iter().map(|&v| f64::from(v)).collect(),
+            ComplexDisplayedData::Rgba(_) => self
+                .state
+                .data
+                .iter()
+                .map(|&(re, im)| f64::from(im).atan2(f64::from(re)))
+                .collect(),
+        }
     }
 
     /// A combo box to pick the visualization mode. Returns the current mode.

@@ -13519,6 +13519,13 @@ impl Plot2D {
 
     /// Apply the toolbar's tool-button clicks and draw the open tool windows.
     fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
+        self.finish_toolbar_tools(ui, out);
+        let mut dialog = std::mem::take(&mut self.colormap_dialog);
+        dialog.show(ui.ctx(), self);
+        self.colormap_dialog = dialog;
+    }
+
+    fn finish_toolbar_tools(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
         if out.colormap_clicked {
             self.colormap_dialog.open = !self.colormap_dialog.open;
         }
@@ -13563,9 +13570,18 @@ impl Plot2D {
                 self.mask_open = false;
             }
         }
-        let mut dialog = std::mem::take(&mut self.colormap_dialog);
-        dialog.show(ui.ctx(), self);
-        self.colormap_dialog = dialog;
+    }
+
+    /// The toolbar and its tool windows except the colormap dialog, which a
+    /// host that owns the displayed colormap (`ComplexImageView`) draws itself.
+    pub(crate) fn show_toolbar_without_colormap_dialog(
+        &mut self,
+        ui: &mut egui::Ui,
+    ) -> ToolbarResponse {
+        self.inner.tool_checked = self.tool_checks();
+        let out = self.inner.show_toolbar(ui);
+        self.finish_toolbar_tools(ui, &out);
+        out
     }
 
     /// Add a scalar image using this plot's default colormap.
