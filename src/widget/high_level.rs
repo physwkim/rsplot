@@ -14467,11 +14467,7 @@ impl CompareImages {
         // to `self` after the row.
         let mut mode = self.mode;
         let mut alignment = self.alignment;
-        let mut vline = self.vline_split;
-        let mut hline = self.hline_split;
-        let mut split_changed = false;
         let mut keypoints = self.keypoints_visible;
-        let has_data = !self.data_a.is_empty();
         if !ui.ctx().egui_wants_keyboard_input() {
             for m in CompareMode::MENU {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, m.shortcut())) {
@@ -14491,27 +14487,6 @@ impl CompareImages {
                     .clicked()
                 {
                     mode = m;
-                }
-            }
-
-            let is_split = matches!(mode, CompareMode::HalfHalf | CompareMode::SplitHorizontal);
-            if is_split && has_data {
-                ui.add_space(4.0);
-                if ui
-                    .add(
-                        egui::Slider::new(
-                            if mode == CompareMode::HalfHalf {
-                                &mut vline
-                            } else {
-                                &mut hline
-                            },
-                            0.0..=1.0,
-                        )
-                        .text("split"),
-                    )
-                    .changed()
-                {
-                    split_changed = true;
                 }
             }
 
@@ -14562,11 +14537,6 @@ impl CompareImages {
         self.show_colormap_dialog(ui);
         self.set_mode(mode);
         self.set_alignment(alignment);
-        if split_changed {
-            self.vline_split = vline;
-            self.hline_split = hline;
-            self.dirty = true;
-        }
         if keypoints != self.keypoints_visible {
             self.set_keypoints_visible(keypoints);
         }

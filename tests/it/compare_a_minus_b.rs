@@ -226,3 +226,30 @@ fn a_shortcut_key_selects_its_visualization_mode() {
         assert_eq!(v.borrow().mode(), mode, "{key:?}");
     }
 }
+
+/// silx has no split slider: the separator marker is the only control.
+#[test]
+fn the_toolbar_has_no_split_slider() {
+    use egui_kittest::{Harness, kittest::Queryable, wgpu::WgpuTestRenderer};
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
+    v.set_image2((2, 1), &[2.0, 20.0]).unwrap();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    h.step();
+    assert!(h.query_by_label("split").is_none());
+    assert!(h.query_by_label_contains("split").is_none());
+}
