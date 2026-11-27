@@ -159,3 +159,23 @@ fn scene_window_toolbar_switches_mode_and_rotates_the_scene() {
     }
     assert_ne!(dir(&app), before, "the camera must turn while rotating");
 }
+
+#[test]
+fn scene_window_output_buttons_follow_silx_order() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(WindowApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+
+    // silx `OutputToolBar`: copy, save, video, print.
+    let x = |label: &str| harness.get_by_label(label).rect().min.x;
+    assert!(x("Copy") < x("Save..."));
+    assert!(x("Save...") < x("Record video.."));
+    assert!(x("Record video..") < x("Print..."));
+}

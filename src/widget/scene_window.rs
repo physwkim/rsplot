@@ -373,7 +373,7 @@ impl SceneWindow {
                     .on_hover_text("Rotate the 3D scene around the vertical axis");
                 ui.checkbox(&mut self.show_properties, "Properties");
                 ui.separator();
-                // silx `OutputToolBar`: copy, save, print the `grabGL` snapshot.
+                // silx `OutputToolBar`: copy, save, video, print the `grabGL` snapshot.
                 // Failures are only logged, like silx's `_logger.error`.
                 if ui
                     .button("Copy")
@@ -390,18 +390,18 @@ impl SceneWindow {
                     log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
                 }
                 if ui
-                    .button("Print...")
-                    .on_hover_text("Print a snapshot of the 3D scene")
-                    .clicked()
-                {
-                    self.print_dialog.open_with_system_printers();
-                }
-                if ui
                     .button("Record video..")
                     .on_hover_text("Record a video of a 360 degrees rotation of the 3D scene.")
                     .clicked()
                 {
                     log_failure("video", self.record_video_dialog().map(|_| ()));
+                }
+                if ui
+                    .button("Print...")
+                    .on_hover_text("Print a snapshot of the 3D scene")
+                    .clicked()
+                {
+                    self.print_dialog.open_with_system_printers();
                 }
             });
         });
