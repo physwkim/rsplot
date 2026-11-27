@@ -63,7 +63,7 @@ impl ComplexMode {
             ComplexMode::Imaginary => "Imaginary part",
             ComplexMode::Log10Amplitude => "Log10(amplitude)",
             ComplexMode::AmplitudePhase => "Amplitude and Phase",
-            ComplexMode::Log10AmplitudePhase => "Log10 Amplitude and Phase",
+            ComplexMode::Log10AmplitudePhase => "Log10(Amp.) and Phase",
         }
     }
 

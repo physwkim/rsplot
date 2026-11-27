@@ -846,7 +846,7 @@ mod tests {
         assert!(ComplexMode::ALL.contains(&ComplexMode::Log10AmplitudePhase));
         assert_eq!(
             ComplexMode::Log10AmplitudePhase.label(),
-            "Log10 Amplitude and Phase"
+            "Log10(Amp.) and Phase"
         );
     }
 
