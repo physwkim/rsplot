@@ -603,10 +603,8 @@ impl DrawState {
                         first: input,
                         points: vec![input, input],
                     };
-                    Some(self.polygon_progress())
-                } else {
-                    None
                 }
+                None
             }
             DrawMode::FreeHand => {
                 // silx SelectFreeLine seeds the first vertex on press (beginDrag).
@@ -877,6 +875,11 @@ impl DrawState {
         // Compare the release pixel to the *previous* committed vertex's pixel
         // (points[-2]); append only if it is far enough, else replace the tracked
         // last vertex (silx PlotInteraction.py:581-588).
+        // silx notifies (updateSelectionArea) before it touches the points.
+        let progress = self.polygon_progress();
+        let Phase::Polygon { points, .. } = &mut self.phase else {
+            unreachable!("checked above")
+        };
         let prev = points.get(points.len().wrapping_sub(2)).map(|p| p.pixel);
         let near_prev = prev
             .map(|pp| {
@@ -890,7 +893,7 @@ impl DrawState {
         if !near_prev {
             points.push(input);
         }
-        Some(self.polygon_progress())
+        Some(progress)
     }
 
     fn close_polygon(&mut self) -> DrawEvent {
@@ -3108,6 +3111,29 @@ mod tests {
                 params: DrawParams::FreeHand { vertices },
                 ..
             } => assert_eq!(vertices, vec![(0.0, 0.0), (1.0, 1.0)]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn polygon_press_emits_nothing_and_release_reports_the_state_before_it_commits() {
+        // silx SelectPolygon: enterState (first press) notifies nothing; onRelease
+        // notifies via updateSelectionArea *before* it mutates self.points, so
+        // the event still carries the cursor tail from the last move.
+        let mut s = DrawState::new(DrawMode::Polygon);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        s.on_move(di((5.0, 5.0), (50.0, 50.0)));
+        match s.on_release(di((6.0, 6.0), (60.0, 60.0))) {
+            Some(DrawEvent::InProgress { points, .. }) => {
+                assert_eq!(points, vec![(0.0, 0.0), (5.0, 5.0)]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // The release still committed its own vertex.
+        match s.on_move(di((7.0, 7.0), (70.0, 70.0))) {
+            Some(DrawEvent::InProgress { points, .. }) => {
+                assert_eq!(points, vec![(0.0, 0.0), (6.0, 6.0), (7.0, 7.0)]);
+            }
             other => panic!("{other:?}"),
         }
     }
