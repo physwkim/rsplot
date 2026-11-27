@@ -2324,6 +2324,20 @@ impl Scene3dGpu {
             rp.set_vertex_buffer(0, buf.slice(..));
             rp.draw(0..self.line_count, 0..1);
         }
+        // The wide axes (silx `Axes`, `width=3.0`) belong to the same pass.
+        if let (Some(buf), true) = (&self.wide_line_vbuf, self.wide_line_count > 0) {
+            let mut rp = begin_overview_pass(
+                encoder,
+                "rsplot scene3d overview wide axes pass",
+                color_view,
+                depth_view,
+                origin,
+            );
+            rp.set_pipeline(&pipeline.wide_line_pipeline);
+            rp.set_bind_group(0, &self.point_bind_group, &[]);
+            rp.set_vertex_buffer(0, buf.slice(..));
+            rp.draw(0..6, 0..self.wide_line_count);
+        }
     }
 }
 

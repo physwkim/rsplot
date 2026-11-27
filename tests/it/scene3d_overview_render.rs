@@ -84,3 +84,21 @@ fn indicator_skipped_when_target_smaller_than_its_viewport() {
     let off = w.snapshot(&rs, small).expect("snapshot");
     assert_eq!(on, off, "no indicator fits a target smaller than 100 px");
 }
+
+/// silx `Axes` draws its three lines with `width=3.0` (`primitives.py:870`):
+/// the x axis, seen end-on along the default camera, is a horizontal band of
+/// opaque red three pixels thick.
+#[test]
+fn indicator_axes_are_three_pixels_wide() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 64);
+    let img = w.snapshot(&rs, (W, H)).expect("snapshot");
+    let x = W - OVERVIEW_SIZE_PX / 2 + 20;
+    let red = (0..OVERVIEW_SIZE_PX)
+        .filter(|&y| {
+            let i = ((y * W + x) * 4) as usize;
+            img[i..i + 3] == [255, 0, 0]
+        })
+        .count();
+    assert_eq!(red, 3, "opaque red rows of the x axis at column {x}");
+}

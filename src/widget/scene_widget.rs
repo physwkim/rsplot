@@ -1640,6 +1640,10 @@ pub struct ScenePick {
     pub kind: ScenePickKind,
 }
 
+/// `glLineWidth` of the indicator's axes: silx `Axes.__init__` `width=3.0`
+/// (`primitives.py:870`).
+const OVERVIEW_AXIS_WIDTH: f32 = 3.0;
+
 /// The orientation indicator's scene — port of silx `_OverviewViewport.__init__`
 /// (`Plot3DWidget.py:59-77`): a half-transparent white disc backdrop
 /// (`ColorPoints(0, 0, 0, color=(1., 1., 1., 0.5), size=100)` with the `'o'`
@@ -1656,9 +1660,24 @@ fn overview_geometry() -> Scene3dGeometry {
         OVERVIEW_SIZE_PX as f32,
         PointMarker::Circle,
     );
-    g.add_line([0.0; 3], [2.5, 0.0, 0.0], Color32::from_rgb(255, 0, 0));
-    g.add_line([0.0; 3], [0.0, 2.5, 0.0], Color32::from_rgb(0, 255, 0));
-    g.add_line([0.0; 3], [0.0, 0.0, 2.5], Color32::from_rgb(0, 0, 255));
+    g.add_wide_line(
+        [0.0; 3],
+        [2.5, 0.0, 0.0],
+        Color32::from_rgb(255, 0, 0),
+        OVERVIEW_AXIS_WIDTH,
+    );
+    g.add_wide_line(
+        [0.0; 3],
+        [0.0, 2.5, 0.0],
+        Color32::from_rgb(0, 255, 0),
+        OVERVIEW_AXIS_WIDTH,
+    );
+    g.add_wide_line(
+        [0.0; 3],
+        [0.0, 0.0, 2.5],
+        Color32::from_rgb(0, 0, 255),
+        OVERVIEW_AXIS_WIDTH,
+    );
     g
 }
 
