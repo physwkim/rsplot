@@ -325,17 +325,37 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     let m = t.matrix();
     let mut mm = m;
     ui.collapsing("Matrix", |ui| {
-        for row in mm.iter_mut() {
-            ui.horizontal(|ui| {
-                for v in row.iter_mut() {
-                    ui.add(DragValue::new(v).speed(0.01));
-                }
-            });
+        for (i, row) in mm.iter_mut().enumerate() {
+            matrix_row(ui, i, row);
         }
     });
     if mm != m {
         t.set_matrix(Some(mm));
     }
+}
+
+/// silx `MatrixProxyRow`: the row reads `x; y; z` (`%g`); a click opens the
+/// `Vector3DEditor` (`x:`/`y:`/`z:`), closed by a second click on its label.
+fn matrix_row(ui: &mut Ui, index: usize, row: &mut [f32; 3]) {
+    let key = ui.id().with(("matrix_row", index));
+    let editing = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let text = format!(
+        "{}; {}; {}",
+        fmt_g(row[0], false),
+        fmt_g(row[1], false),
+        fmt_g(row[2], false)
+    );
+    ui.horizontal(|ui| {
+        if ui.selectable_label(editing, text).clicked() {
+            ui.data_mut(|d| d.insert_temp(key, !editing));
+        }
+        if editing {
+            for (name, v) in ["x:", "y:", "z:"].into_iter().zip(row.iter_mut()) {
+                ui.label(name);
+                ui.add(DragValue::new(v).speed(0.01));
+            }
+        }
+    });
 }
 
 /// silx `DataItem3DTransformRow._setScale`: a scale with a zero component is

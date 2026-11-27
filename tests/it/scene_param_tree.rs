@@ -728,3 +728,26 @@ fn scatter3d_has_marker_and_marker_size_rows() {
         before + 1.0
     );
 }
+
+/// silx `MatrixProxyRow.data`: a matrix row reads `x; y; z` in `%g`, and a
+/// click opens the `x:`/`y:`/`z:` editor.
+#[test]
+fn matrix_rows_read_as_semicolon_separated_g_text() {
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(scatter());
+    t.item_mut::<Scatter3D>(id)
+        .unwrap()
+        .transform_mut()
+        .set_matrix(Some([[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1e-5]]));
+    let (_tree, mut h) = harness(t);
+    h.run();
+    h.get_all_by_label("Transform").nth(1).unwrap().click();
+    h.run();
+    h.get_by_label("Matrix").click();
+    h.run();
+    h.get_by_label("1; 0.5; 0");
+    h.get_by_label("0; 0; 1e-05");
+    h.get_by_label("0; 1; 0").click();
+    h.run();
+    h.get_by_label("x:");
+}
