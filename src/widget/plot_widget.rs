@@ -1893,11 +1893,17 @@ fn apply_interaction(
         // Close-polygon action (silx `ClosePolygonInteractionAction` →
         // `interaction()._validate()`): Enter finishes the polygon at its
         // committed vertices without snapping back to the first point.
-        let events = if roi_key == Some(interaction::RoiKeyAction::Validate) {
+        // The context menu's "Close the polygon" entry asks for the same
+        // validation on the next frame (the menu is drawn after this point).
+        let close_polygon = ui
+            .data_mut(|d| d.remove_temp::<bool>(id.with("close-polygon")))
+            .unwrap_or(false);
+        let enter = roi_key == Some(interaction::RoiKeyAction::Validate);
+        let events = if enter || close_polygon {
             let closed = draw.validate();
             // Enter with no polygon to close is silx's `quit()` in the
             // `ENTER` / `AUTO_ENTER` validation modes.
-            roi_session_finished = closed.is_none() && roi_limits.enter_ends();
+            roi_session_finished = enter && closed.is_none() && roi_limits.enter_ends();
             closed.into_iter().collect()
         } else {
             feed_draw_state(&mut draw, response, view)
@@ -2056,6 +2062,7 @@ fn apply_interaction(
             Some((i, modes[(at + 1) % modes.len()]))
         });
     let roi_menu_id = response.id.with("roi_context_target");
+    let close_polygon_id = response.id.with("close-polygon");
     if response.secondary_clicked()
         && let Some(p) = response.interact_pointer_pos()
     {
@@ -2128,6 +2135,16 @@ fn apply_interaction(
             if !plot.zoom_back() {
                 plot.reset_zoom();
             }
+            ui.close();
+        }
+        // silx `ClosePolygonInteractionAction`, offered in polygon draw mode.
+        if matches!(mode, PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon))
+            && ui
+                .button("Close the polygon")
+                .on_hover_text("Close the current polygon drawn")
+                .clicked()
+        {
+            ui.data_mut(|d| d.insert_temp(close_polygon_id, true));
             ui.close();
         }
         // Reset Zoom: refit to the current data range (silx `resetZoom`), matching
@@ -2599,6 +2616,121 @@ mod tests {
             texts.iter().any(|t| t == "Reset Zoom"),
             "built-in menu item missing; menu texts: {texts:?}"
         );
+    }
+
+    /// Frames of a headless `RoiCreate(kind)` plot, with the pointer helpers the
+    /// polygon-close tests share.
+    fn roi_frame(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        kind: RoiDrawKind,
+        events: Vec<egui::Event>,
+    ) -> PlotResponse {
+        let raw = egui::RawInput {
+            events,
+            ..screen_input(egui::vec2(400.0, 300.0))
+        };
+        let mut out = None;
+        let _ = ctx.run_headless(raw, |ui| {
+            out = Some(PlotView::new().show_with_interaction(
+                ui,
+                plot,
+                PlotInteractionMode::RoiCreate(kind),
+            ));
+        });
+        out.expect("ui ran")
+    }
+
+    fn click_events(pos: Pos2) -> [Vec<egui::Event>; 2] {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        [
+            vec![egui::Event::PointerMoved(pos), button(true)],
+            vec![button(false)],
+        ]
+    }
+
+    #[test]
+    fn close_the_polygon_action_finishes_the_polygon_in_progress() {
+        // silx `ClosePolygonInteractionAction` -> `interaction()._validate()`:
+        // the polygon in progress finishes at its committed vertices.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let kind = RoiDrawKind::Polygon;
+        let _ = roi_frame(&ctx, &mut plot, kind, Vec::new());
+        for pos in [
+            egui::pos2(100.0, 100.0),
+            egui::pos2(250.0, 100.0),
+            egui::pos2(250.0, 200.0),
+        ] {
+            for events in click_events(pos) {
+                let _ = roi_frame(&ctx, &mut plot, kind, events);
+            }
+        }
+        let id = roi_frame(&ctx, &mut plot, kind, Vec::new()).response.id;
+        ctx.data_mut(|d| d.insert_temp(id.with("close-polygon"), true));
+        let resp = roi_frame(&ctx, &mut plot, kind, Vec::new());
+        assert!(
+            resp.draw_events
+                .iter()
+                .any(|e| matches!(e, interaction::DrawEvent::Finished { .. })),
+            "{:?}",
+            resp.draw_events
+        );
+        assert!(resp.roi_created.is_some(), "the polygon became a ROI");
+        assert!(
+            !resp.roi_session_finished,
+            "closing is not the Enter `quit()`"
+        );
+    }
+
+    #[test]
+    fn context_menu_offers_close_the_polygon_only_in_polygon_draw_mode() {
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect_texts(s, out)),
+                _ => {}
+            }
+        }
+        for (kind, expected) in [(RoiDrawKind::Polygon, true), (RoiDrawKind::Rect, false)] {
+            let ctx = egui::Context::default();
+            let mut plot = Plot::new(0);
+            plot.limits = (0.0, 10.0, 0.0, 10.0);
+            let pos = egui::pos2(200.0, 150.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = roi_frame(&ctx, &mut plot, kind, vec![egui::Event::PointerMoved(pos)]);
+            let _ = roi_frame(&ctx, &mut plot, kind, vec![button(true)]);
+            let _ = roi_frame(&ctx, &mut plot, kind, vec![button(false)]);
+            let raw = screen_input(egui::vec2(400.0, 300.0));
+            let output = ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show_with_interaction(
+                    ui,
+                    &mut plot,
+                    PlotInteractionMode::RoiCreate(kind),
+                );
+            });
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            assert!(texts.iter().any(|t| t == "Zoom Back"), "{texts:?}");
+            assert_eq!(
+                texts.iter().any(|t| t == "Close the polygon"),
+                expected,
+                "{kind:?}: {texts:?}"
+            );
+        }
     }
 
     /// Run a headless frame with `show_with_draw`, returning the [`DrawResponse`]
