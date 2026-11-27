@@ -414,9 +414,9 @@ impl ScatterMaskWidget {
     }
 
     /// Overlay transparency (silx `transparencySlider`, 3..10 over a maximum
-    /// of 10), clamped to `[0.3, 1.0]`.
+    /// of 10): `alpha` snaps to the slider's steps of `0.1` in `[0.3, 1.0]`.
     pub fn set_transparency(&mut self, alpha: f32) {
-        self.alpha = alpha.clamp(0.3, 1.0);
+        self.alpha = (alpha * 10.0).round().clamp(3.0, 10.0) / 10.0;
     }
 
     /// Adapt the overlay colour to the scatter's colormap (silx
@@ -1650,6 +1650,9 @@ mod tests {
         assert_eq!(lut[3][3], 38); // 0.15 * 256 truncated
         m.set_transparency(7.0);
         assert_eq!(m.overlay_lut()[2][3], 255);
+        // The slider only holds whole steps of 1/10.
+        m.set_transparency(0.46);
+        assert_eq!(m.alpha, 0.5);
     }
 
     fn npy(descr: &str, shape: &str, body: &[u8]) -> Vec<u8> {
