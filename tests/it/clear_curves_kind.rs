@@ -19,7 +19,7 @@ fn clear_curves_keeps_histograms_and_scatters() {
     let h = p
         .add_histogram(&[0.0, 1.0, 2.0], &[1.0, 2.0], Color32::GREEN)
         .unwrap();
-    let s = p.add_scatter(&[0.0, 1.0], &[0.0, 1.0], Color32::BLUE);
+    let s = p.add_scatter(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0], None);
     p.clear_curves();
     assert!(p.get_all_histograms().contains(&h));
     assert!(p.get_all_scatters().contains(&s));

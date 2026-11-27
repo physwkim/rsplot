@@ -18,7 +18,7 @@
 
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RenderState;
-use rsplot::{DataMargins, ItemHandle, Plot1D, PlotId, PlotResponse, Symbol, egui};
+use rsplot::{CurveSpec, DataMargins, ItemHandle, Plot1D, PlotId, PlotResponse, Symbol, egui};
 
 use crate::channel::{Channel, ValueEvent, ValueSubscription};
 use crate::engine::{Engine, EngineError};
@@ -167,9 +167,13 @@ impl RsdmEventPlot {
         // (not a per-frame snapshot poll): a burst between frames is preserved,
         // and a hidden tab keeps accumulating up to the queue bound.
         let subscription = channel.subscribe_values(self.buffer_size);
-        let handle =
-            self.plot
-                .add_scatter_with_symbol(&[], &[], color, Symbol::Circle, DEFAULT_SYMBOL_SIZE);
+        let handle = self.plot.add_curve_spec(CurveSpec::markers(
+            &[],
+            &[],
+            color,
+            Symbol::Circle,
+            DEFAULT_SYMBOL_SIZE,
+        ));
         self.plot.set_item_legend(handle, legend);
         self.curves.push(EventCurve {
             channel,

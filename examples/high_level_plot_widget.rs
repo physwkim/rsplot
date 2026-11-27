@@ -7,7 +7,7 @@
 //! Run with: `cargo run --example high_level_plot_widget`
 
 use eframe::egui;
-use rsplot::{Colormap, GraphGrid, PlotEvent, PlotWidget};
+use rsplot::{Colormap, CurveSpec, GraphGrid, PlotEvent, PlotWidget, Symbol};
 
 const WIDTH: u32 = 180;
 const HEIGHT: u32 = 140;
@@ -95,9 +95,14 @@ impl HighLevelWidgetApp {
         self.plot.set_graph_grid_mode(GraphGrid::MajorAndMinor);
 
         let (x, y) = scatter_points();
-        let handle =
-            self.plot
-                .add_scatter_with_legend(&x, &y, egui::Color32::LIGHT_BLUE, "sample points");
+        let handle = self.plot.add_curve_spec(CurveSpec::markers(
+            &x,
+            &y,
+            egui::Color32::LIGHT_BLUE,
+            Symbol::Circle,
+            6.0,
+        ));
+        self.plot.set_item_legend(handle, "sample points");
         self.plot.set_active_item(Some(handle));
     }
 

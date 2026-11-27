@@ -145,7 +145,7 @@ fn scatter_points_snap_under_scatter_mode_only() {
     let (plot, _harness) = plot_rendered(|plot| {
         let xs: Vec<f64> = (0..=10).map(|i| i as f64).collect();
         let ys = xs.clone();
-        plot.add_scatter(&xs, &ys, egui::Color32::from_rgb(255, 120, 0));
+        plot.add_scatter(&xs, &ys, &ys, None);
     });
     let plot = plot.borrow();
 

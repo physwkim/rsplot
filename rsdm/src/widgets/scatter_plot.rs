@@ -20,7 +20,9 @@ use std::time::SystemTime;
 
 use rsplot::egui::Color32;
 use rsplot::egui_wgpu::RenderState;
-use rsplot::{DataMargins, ItemHandle, Plot1D, PlotId, PlotResponse, Symbol, YAxis, egui};
+use rsplot::{
+    CurveSpec, DataMargins, ItemHandle, Plot1D, PlotId, PlotResponse, Symbol, YAxis, egui,
+};
 
 use crate::channel::{Channel, ValueSubscription};
 use crate::engine::{Engine, EngineError};
@@ -266,9 +268,13 @@ impl RsdmScatterPlot {
         // a burst between frames is preserved and a hidden tab keeps accumulating.
         let x_subscription = x_channel.subscribe_values(self.buffer_size);
         let y_subscription = y_channel.subscribe_values(self.buffer_size);
-        let handle =
-            self.plot
-                .add_scatter_with_symbol(&[], &[], color, Symbol::Circle, DEFAULT_SYMBOL_SIZE);
+        let handle = self.plot.add_curve_spec(CurveSpec::markers(
+            &[],
+            &[],
+            color,
+            Symbol::Circle,
+            DEFAULT_SYMBOL_SIZE,
+        ));
         self.plot.set_item_legend(handle, legend);
         self.curves.push(ScatterCurve {
             x_channel,

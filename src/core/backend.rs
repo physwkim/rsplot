@@ -79,6 +79,23 @@ impl<'a> CurveSpec<'a> {
             y_label: None,
         }
     }
+
+    /// Single-colour markers without a line (silx
+    /// `addCurve(linestyle=" ", symbol=symbol)`).
+    pub fn markers(
+        x: &'a [f64],
+        y: &'a [f64],
+        color: Color32,
+        symbol: Symbol,
+        symbol_size: f32,
+    ) -> Self {
+        let mut spec = Self::new(x, y, color);
+        spec.line_style = LineStyle::None;
+        spec.line_width = 0.0;
+        spec.symbol = Some(symbol);
+        spec.symbol_size = symbol_size;
+        spec
+    }
 }
 
 /// Pixel payload accepted by [`ImageSpec`].

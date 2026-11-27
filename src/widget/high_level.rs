@@ -2459,6 +2459,28 @@ fn point_colors(values: &[f64], colormap: &Colormap, alpha: Option<&[f64]>) -> V
     colors
 }
 
+/// The colormap a scatter shows (resolved over `range_data`, for the colorbar)
+/// and the copy it is drawn with, pinned to that range so the mapping is not
+/// re-ranged over the drawn pixels (silx `_getColormapForRendering`).
+fn scatter_rendering_colormap(colormap: &Colormap, range_data: &[f64]) -> (Colormap, Colormap) {
+    let resolved = colormap.resolve(range_data);
+    let mut rendering = resolved.clone();
+    rendering.set_vrange(rendering.vmin, rendering.vmax);
+    (resolved, rendering)
+}
+
+/// The marker cloud of a colormapped scatter: circles coloured per point, no
+/// line. Shared by [`PlotWidget::add_scatter`] and [`ScatterView`]'s
+/// `Points` visualization.
+fn scatter_points_spec<'a>(x: &'a [f64], y: &'a [f64], colors: &'a [Color32]) -> CurveSpec<'a> {
+    let mut spec = CurveSpec::new(x, y, Color32::WHITE);
+    spec.color = crate::core::backend::CurveColor::PerVertex(colors);
+    spec.line_style = LineStyle::None;
+    spec.symbol = Some(Symbol::Circle);
+    spec.symbol_size = crate::core::items::DEFAULT_PLOT_SYMBOL_SIZE;
+    spec
+}
+
 /// Clamp each per-point alpha entry to `[0, 1]`, mirroring silx
 /// `Scatter.setData` (`numpy.clip(alpha, 0.0, 1.0)`, scatter.py:1058-1059).
 /// Stored at the setter so the retained array is already in range; the
@@ -5721,40 +5743,28 @@ impl PlotWidget {
         self.update_curve_spec(handle, curve_spec_from_data(curve))
     }
 
-    /// Add a scatter item: markers at every `(x, y)` point, with no connecting line.
-    pub fn add_scatter(&mut self, x: &[f64], y: &[f64], color: Color32) -> ItemHandle {
-        self.add_scatter_with_symbol(
-            x,
-            y,
-            color,
-            Symbol::Circle,
-            crate::core::items::DEFAULT_PLOT_SYMBOL_SIZE,
-        )
-    }
-
-    /// [`Self::add_scatter`] keeping the per-point `values` as silx
-    /// `Scatter.setData(x, y, value)` does (`getValueData`).
+    /// Add a scatter item (silx `addScatter(x, y, value, colormap=None)`):
+    /// a circle at every `(x, y)` point coloured from its value through
+    /// `colormap`, or the plot default colormap when `None`. Single-colour
+    /// markers are a curve without a line ([`CurveSpec::markers`]).
     ///
     /// # Panics
-    /// If `values` does not have one entry per point.
-    pub fn add_scatter_values(
+    /// If `x`, `y` and `values` differ in length.
+    pub fn add_scatter(
         &mut self,
         x: &[f64],
         y: &[f64],
         values: &[f64],
-        color: Color32,
+        colormap: Option<&Colormap>,
     ) -> ItemHandle {
-        assert_eq!(values.len(), x.len(), "one value per scatter point");
-        let handle = self.add_scatter(x, y, color);
-        self.set_retained_data(
-            handle,
-            Some(RetainedItemData::Scatter {
-                x: x.into(),
-                y: y.into(),
-                values: values.into(),
-            }),
-        );
-        handle
+        self.add_scatter_with_symbol(
+            x,
+            y,
+            values,
+            colormap,
+            Symbol::Circle,
+            crate::core::items::DEFAULT_PLOT_SYMBOL_SIZE,
+        )
     }
 
     /// Add a scatter item and assign a legend label.
@@ -5762,10 +5772,11 @@ impl PlotWidget {
         &mut self,
         x: &[f64],
         y: &[f64],
-        color: Color32,
+        values: &[f64],
+        colormap: Option<&Colormap>,
         legend: impl Into<String>,
     ) -> ItemHandle {
-        let handle = self.add_scatter(x, y, color);
+        let handle = self.add_scatter(x, y, values, colormap);
         self.set_item_legend(handle, legend);
         handle
     }
@@ -5775,16 +5786,25 @@ impl PlotWidget {
         &mut self,
         x: &[f64],
         y: &[f64],
-        color: Color32,
+        values: &[f64],
+        colormap: Option<&Colormap>,
         symbol: Symbol,
         symbol_size: f32,
     ) -> ItemHandle {
-        let mut spec = CurveSpec::new(x, y, color);
-        spec.line_style = LineStyle::None;
-        spec.line_width = 0.0;
+        assert_eq!(x.len(), y.len(), "one y per scatter point");
+        assert_eq!(values.len(), x.len(), "one value per scatter point");
+        let colormap = colormap.unwrap_or(&self.default_colormap);
+        let (_, rendering) = scatter_rendering_colormap(colormap, values);
+        let colors = point_colors(values, &rendering, None);
+        let mut spec = scatter_points_spec(x, y, &colors);
         spec.symbol = Some(symbol);
         spec.symbol_size = symbol_size;
-        self.add_curve_spec_as_kind(spec, PlotItemKind::Scatter)
+        let retained = RetainedItemData::Scatter {
+            x: x.into(),
+            y: y.into(),
+            values: values.into(),
+        };
+        self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained))
     }
 
     /// Add a histogram from bin edges and bin counts.
@@ -11781,9 +11801,15 @@ impl Plot1D {
         self.inner.add_histogram(edges, counts, color)
     }
 
-    /// Add a marker-only scatter item to this 1D plot.
-    pub fn add_scatter(&mut self, x: &[f64], y: &[f64], color: Color32) -> ItemHandle {
-        self.inner.add_scatter(x, y, color)
+    /// Add a colormapped scatter item to this 1D plot (silx `addScatter`).
+    pub fn add_scatter(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        values: &[f64],
+        colormap: Option<&Colormap>,
+    ) -> ItemHandle {
+        self.inner.add_scatter(x, y, values, colormap)
     }
 
     /// Extract and add a horizontal image profile as a 1D curve.
@@ -14174,9 +14200,13 @@ impl CompareImages {
         }
         let xs: Vec<f64> = al.matches.iter().map(|m| m.ax as f64).collect();
         let ys: Vec<f64> = al.matches.iter().map(|m| m.ay as f64).collect();
-        let handle =
-            self.inner
-                .add_scatter_with_symbol(&xs, &ys, KEYPOINT_COLOR, Symbol::Cross, 6.0);
+        let handle = self.inner.add_curve_spec(CurveSpec::markers(
+            &xs,
+            &ys,
+            KEYPOINT_COLOR,
+            Symbol::Cross,
+            6.0,
+        ));
         self.keypoint_overlay = Some(handle);
     }
 
@@ -17021,11 +17051,9 @@ impl ScatterView {
             (None, ScatterVisualization::BinnedStatistic) => &[],
             _ => &values,
         };
-        let resolved = colormap.resolve(colormapped);
-        // silx `_getColormapForRendering`: draw with a pinned copy, so the grid
-        // image is not re-ranged over its own (f32, NaN-padded) pixels.
-        let mut colormap = resolved.clone();
-        colormap.set_vrange(colormap.vmin, colormap.vmax);
+        // The grid image must not be re-ranged over its own (f32, NaN-padded)
+        // pixels, so it is drawn with the pinned copy.
+        let (resolved, colormap) = scatter_rendering_colormap(&colormap, colormapped);
         self.colormap = Some(resolved);
 
         match self.visualization {
@@ -17045,11 +17073,7 @@ impl ScatterView {
                 // multiplies on top in-shader for stage 3.
                 let colors = point_colors(&values, &colormap, self.alpha.as_deref());
 
-                let mut spec = CurveSpec::new(&x, &y, Color32::WHITE);
-                spec.color = crate::core::backend::CurveColor::PerVertex(&colors);
-                spec.line_style = LineStyle::None;
-                spec.symbol = Some(crate::core::items::Symbol::Circle);
-                spec.symbol_size = 6.0;
+                let mut spec = scatter_points_spec(&x, &y, &colors);
                 spec.x_error = self.xerror.clone();
                 spec.y_error = self.yerror.clone();
 
@@ -22618,11 +22642,11 @@ mod tests {
             &pixels,
             crate::Colormap::viridis(0.0, 15.0),
         ));
-        let scatter = plot.add_scatter_values(
+        let scatter = plot.add_scatter(
             &[0.0, 1.0, 2.0],
             &[0.0, 1.0, 2.0],
             &[10.0, 20.0, 30.0],
-            Color32::RED,
+            None,
         );
         plot.set_active_image(Some(image));
         plot.set_active_scatter(Some(scatter));
@@ -22645,8 +22669,26 @@ mod tests {
     fn plot_widget_scatter_keeps_its_values() {
         let rs = histogram_render_state();
         let mut plot = super::PlotWidget::new(&rs, 0);
-        let scatter = plot.add_scatter_values(&[0.0, 1.0], &[2.0, 3.0], &[5.0, 6.0], Color32::RED);
+        let scatter = plot.add_scatter(&[0.0, 1.0], &[2.0, 3.0], &[5.0, 6.0], None);
         assert_eq!(plot.item_value_data(scatter), Some(vec![5.0, 6.0]));
+    }
+
+    /// silx `addScatter(x, y, value, colormap=None)`: the markers take their
+    /// colours from the values through the colormap (the plot default one
+    /// when none is given).
+    #[test]
+    fn plot_widget_scatter_is_coloured_through_the_colormap() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        let values = [0.0, 0.5, 1.0];
+        let x = [0.0, 1.0, 2.0];
+        let default = plot.add_scatter(&x, &[0.0; 3], &values, None);
+        let expected = super::point_colors(&values, plot.default_colormap(), None);
+        assert_eq!(plot.curve_data(default).unwrap().colors, Some(expected));
+        let own = Colormap::new(crate::ColormapName::Viridis, 0.0, 1.0);
+        let given = plot.add_scatter(&x, &[1.0; 3], &values, Some(&own));
+        let expected = super::point_colors(&values, &own, None);
+        assert_eq!(plot.curve_data(given).unwrap().colors, Some(expected));
     }
 
     /// silx `PixelIntensitiesHistoAction._updateSelectedItem` through Plot2D.
@@ -22654,11 +22696,11 @@ mod tests {
     fn plot2d_pixel_histogram_follows_an_active_scatter_without_an_image() {
         let rs = histogram_render_state();
         let mut plot = super::Plot2D::new(&rs, 0);
-        let scatter = plot.inner.add_scatter_values(
+        let scatter = plot.inner.add_scatter(
             &[0.0, 1.0, 2.0],
             &[0.0, 1.0, 2.0],
             &[10.0, 20.0, 30.0],
-            Color32::RED,
+            None,
         );
         plot.inner.set_active_scatter(Some(scatter));
         plot.sync_pixel_histogram();
