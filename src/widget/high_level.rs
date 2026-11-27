@@ -16395,7 +16395,9 @@ impl ImageView {
             }
             // Colorbar column, synced to the active image's colormap limits.
             if colorbar_w > 0.0 {
-                if self.interactive_colorbar {
+                // silx `_activeImageChanged`: no colormap (RGB(A) image or no
+                // image) leaves the plain empty bar, interactive or not.
+                if self.interactive_colorbar && self.image_plot.colorbar_colormap().is_some() {
                     // pyqtgraph-style histogram colorbar with draggable levels.
                     // Pin the strip to the image's data-area guides (top/bottom of
                     // `transform.area`) so it lines up with the image rather than

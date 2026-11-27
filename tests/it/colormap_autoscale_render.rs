@@ -237,3 +237,57 @@ fn image_view_colorbar_before_any_image_shows_the_plot_default_colormap() {
     assert_eq!(cm.name(), view.image_plot().default_colormap().name());
     assert_eq!(cm.name(), Some("gray".to_owned()));
 }
+
+/// Distinct colours in the right-hand `strip` columns of an `ImageView` drawn
+/// with its interactive colorbar.
+fn interactive_bar_colours(rgba_image: bool) -> usize {
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image(
+        2,
+        1,
+        &[10.0, 20.0],
+        Colormap::autoscale(ColormapName::Viridis),
+    )
+    .expect("image data");
+    if rgba_image {
+        let rgba = view
+            .image_plot_mut()
+            .add_image_spec(rsplot::ImageSpec::rgba(1, 1, &[[255, 0, 0, 255]]));
+        view.image_plot_mut().set_active_image(Some(rgba));
+    }
+    view.set_interactive_colorbar(true);
+    let app = Rc::new(RefCell::new(view));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui, None, None);
+        });
+    harness.step();
+    harness.step();
+    let image = harness.render().expect("headless wgpu render");
+    let raw = image.as_raw();
+    let mut seen = std::collections::HashSet::new();
+    for y in 0..H {
+        for x in (W - 70)..W {
+            let at = (y * W + x) * 4;
+            seen.insert([raw[at], raw[at + 1], raw[at + 2]]);
+        }
+    }
+    seen.len()
+}
+
+#[test]
+fn image_view_interactive_colorbar_is_empty_for_an_rgba_active_image() {
+    // silx `ColorBarWidget._activeImageChanged`: an RGB(A) active image shows
+    // no colormap, so the histogram bar must not draw its gradient.
+    let scalar = interactive_bar_colours(false);
+    let rgba = interactive_bar_colours(true);
+    assert!(
+        rgba * 4 < scalar,
+        "RGBA image: {rgba} colours in the bar strip vs {scalar} for a scalar image"
+    );
+}
