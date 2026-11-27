@@ -1151,7 +1151,11 @@ impl SceneWidget {
         // silx keeps `CameraWheel` in both the default and the Ctrl handler set
         // for `Rotate`/`Pan` but has no handler at all for `None`, so the wheel
         // zooms in every mode except `Disabled`.
+        // While the left button is held in a camera mode, silx's FocusManager
+        // routes the wheel to the handler that took the press, which ignores it.
+        let button_held = primary_down && self.interaction_mode.left_gesture(false).is_some();
         if self.interaction_mode.wheel_zooms()
+            && !button_held
             && let Some(p) = response.hover_pos()
         {
             let steps = ui.input(|i| wheel_zoom_steps(&i.events));
@@ -2138,6 +2142,42 @@ mod tests {
         assert!(c.x.abs() < 1e-4 && c.y.abs() < 1e-4, "{c:?}");
         w.set_projection(SceneProjection::Perspective);
         assert_eq!(w.projection(), SceneProjection::Perspective);
+    }
+
+    #[test]
+    fn the_wheel_does_not_zoom_while_the_left_button_is_held() {
+        // silx `FocusManager` hands wheel events to the handler that took the
+        // press, and the camera handlers ignore them.
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 96);
+        w.set_viewpoint(CameraFace::Front);
+        let at = egui::pos2(100.0, 100.0);
+        run_frames(&mut w, vec![vec![egui::Event::PointerMoved(at)], vec![]]);
+        let before = w.camera().extrinsic.position();
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![wheel(MouseWheelUnit::Line, 0.0, 1.0)],
+            ],
+        );
+        assert_eq!(w.camera().extrinsic.position(), before);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![wheel(MouseWheelUnit::Line, 0.0, 1.0)],
+            ],
+        );
+        assert_ne!(
+            w.camera().extrinsic.position(),
+            before,
+            "wheel zooms when idle"
+        );
     }
 
     #[test]
