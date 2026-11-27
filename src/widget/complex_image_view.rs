@@ -319,6 +319,9 @@ pub struct ComplexImageView {
     events: Vec<ComplexViewEvent>,
     image_handle: Option<ItemHandle>,
     dirty: bool,
+    /// The data shape changed since the last [`Self::show`] (silx `setData`
+    /// resets the zoom exactly then).
+    reset_zoom: bool,
 }
 
 impl ComplexImageView {
@@ -327,14 +330,18 @@ impl ComplexImageView {
     /// The default mode is [`ComplexMode::Absolute`], matching silx's
     /// `ImageComplexData` default.
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
+        let mut plot = Plot2D::new(render_state, id);
+        // silx refits only on a shape change (`setData`), not on every update.
+        plot.set_auto_reset_zoom(false);
         Self {
-            plot: Plot2D::new(render_state, id),
+            plot,
             state: ComplexImageState::new(0, 0, &[]),
             origin: (0.0, 0.0),
             scale: (1.0, 1.0),
             events: Vec::new(),
             image_handle: None,
             dirty: false,
+            reset_zoom: false,
         }
     }
 
@@ -355,6 +362,7 @@ impl ComplexImageView {
                 actual: data.len(),
             });
         }
+        self.reset_zoom |= (self.state.width, self.state.height) != (width, height);
         self.state.width = width;
         self.state.height = height;
         self.state.data = data.to_vec();
@@ -453,6 +461,9 @@ impl ComplexImageView {
         if self.dirty && !self.state.data.is_empty() {
             self.rebuild_image();
             self.dirty = false;
+            if std::mem::take(&mut self.reset_zoom) {
+                self.plot.reset_zoom();
+            }
         }
         self.plot.show(ui)
     }
