@@ -581,6 +581,12 @@ impl RsdmTimePlot {
         true
     }
 
+    /// Relative-time scroll window: `[now - t0 - span, now - t0]`.
+    fn scroll_x_window(&mut self, now: f64) {
+        let right = now - self.t0;
+        self.plot.set_graph_x_limits(right - self.time_span, right);
+    }
+
     /// Inject a `(time, value)` sample (absolute epoch seconds) directly into
     /// curve `index` and redraw it (PyDM "you can call it yourself to inject data
     /// into the curve" — backfill / replay). Returns `false` for an out-of-range
@@ -590,6 +596,7 @@ impl RsdmTimePlot {
             return false;
         }
         self.curves[index].feed.buffer.push(time, value);
+        self.scroll_x_window(now_epoch_secs());
         let t0 = self.t0;
         redraw_curve(&mut self.plot, &mut self.curves[index], t0);
         true
@@ -609,6 +616,9 @@ impl RsdmTimePlot {
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         let now = now_epoch_secs();
         let t0 = self.t0;
+        // Scroll before any redraw: the reset behind a redraw fits Y to the data
+        // inside the current X window, so a stale window would fit stale data.
+        self.scroll_x_window(now);
 
         match self.update_mode {
             UpdateMode::OnValueChange => {
@@ -640,9 +650,6 @@ impl RsdmTimePlot {
             }
         }
 
-        // Relative-time scroll window: [now - t0 - span, now - t0].
-        let right = now - t0;
-        self.plot.set_graph_x_limits(right - self.time_span, right);
         // A strip chart animates: keep frames coming even between channel updates
         // so the X window scrolls smoothly.
         ui.ctx().request_repaint();
