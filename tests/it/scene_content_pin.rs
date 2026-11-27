@@ -1,6 +1,6 @@
 //! Pins what the item scenes draw: the geometry `SceneWidget` hands to the GPU
 //! for fixed scenes covering every item type, as an FNV-1a digest of its debug
-//! form. The scene-tree migration must leave every digest unchanged.
+//! form, without its pick-only channels. The scene-tree migration must leave every digest unchanged.
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui::Color32;
@@ -14,16 +14,45 @@ use rsplot::{
 
 fn fnv(g: &Scene3dGeometry) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
-    // `wide_lines` and their `dash` postdate the pins; an empty channel and a
-    // solid dash are not content.
+    // `wide_lines`, `slices`, their `dash` and a point's `clip` postdate the pins; an empty
+    // channel, a solid dash and an unclipped point are not content.
     let text = format!("{g:?}")
         .replace(" wide_lines: [],", "")
-        .replace(", dash: [0.0, 0.0], dash_t0: 0.0", "")
-        .replace(" labels: [],", "");
+        .replace(", dash: [0.0, 0.0]", "")
+        .replace(" labels: [],", "")
+        .replace(" slices: [],", "")
+        .replace(", clip: [0.0, 0.0, 0.0, 1.0]", "");
+    // Pick-only channels are not drawn geometry.
+    let text = ["point_pick_px", "mesh_data_index", "line_pick_anchors"]
+        .iter()
+        .fold(text, |t, field| strip_field(&t, field));
     for b in text.bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
     }
     h
+}
+
+/// Remove the `field: [...]` entry (any nesting) from a `Debug` struct dump.
+fn strip_field(text: &str, field: &str) -> String {
+    let key = format!(" {field}: [");
+    let Some(start) = text.find(&key) else {
+        return text.to_owned();
+    };
+    let mut depth = 0;
+    let mut end = start + key.len() - 1;
+    for (i, c) in text[end..].char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            end += i + 1;
+            break;
+        }
+    }
+    let rest = text[end..].strip_prefix(',').unwrap_or(&text[end..]);
+    format!("{}{}", &text[..start], rest)
 }
 
 fn ramp(n: usize) -> Vec<f32> {
@@ -162,11 +191,11 @@ fn volume(g: &mut SceneWidget) {
 
 type Scene = (&'static str, fn(&mut SceneWidget), u64);
 const SCENES: [Scene; 5] = [
-    ("scatter_mesh", scatter_mesh, 0x2c31fc2012ab0d03),
-    ("solids", solids, 0xcbf6cca63ef34c74),
-    ("images", images, 0xb0f44207975eaa10),
-    ("scatter2d", scatter2d, 0x914e49cf70b07c93),
-    ("volume", volume, 0xad23800281d40727),
+    ("scatter_mesh", scatter_mesh, 0x9086f1524fdf58ab),
+    ("solids", solids, 0x0281a9b3b84dc605),
+    ("images", images, 0x87469997218a42ab),
+    ("scatter2d", scatter2d, 0x2237286dea799477),
+    ("volume", volume, 0xc5c44c11c4d9d4af),
 ];
 
 #[test]

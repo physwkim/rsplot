@@ -21,6 +21,9 @@ struct PointParams {
     // Offscreen target size in physical pixels (for the pixel→NDC offset).
     viewport: vec2<f32>,
     _pad: vec2<f32>,
+    // Inverse of `mvp`: puts a sprite corner back in world space for the clip.
+    // Last: the wide-line and text shaders share this block's prefix.
+    inv_mvp: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var<storage, read> params: PointParams;
@@ -34,6 +37,10 @@ struct VsOut {
     @location(3) size: f32,
     // Camera-space z of the point centre (shared by the whole sprite).
     @location(4) cam_z: f32,
+    // World position of this fragment's sprite texel at the centre's depth, and
+    // the point's world clip half-space (n, d): silx clips per fragment.
+    @location(5) world: vec3<f32>,
+    @location(6) @interpolate(flat) clip_plane: vec4<f32>,
 };
 
 @vertex
@@ -43,6 +50,7 @@ fn vs_main(
     @location(1) color: vec4<f32>,
     @location(2) size: f32,
     @location(3) marker: u32,
+    @location(4) clip_plane: vec4<f32>,
 ) -> VsOut {
     // Two triangles spanning the unit quad, corners in [-0.5, 0.5].
     var corners = array<vec2<f32>, 6>(
@@ -70,6 +78,11 @@ fn vs_main(
     out.marker = marker;
     out.size = size;
     out.cam_z = dot(params.view_row_z, vec4<f32>(pos, 1.0));
+    // silx `_Points` unprojects gl_FragCoord.xy at the sprite centre's depth.
+    let corner_ndc = vec3<f32>(center.xy / center.w + ndc, center.z / center.w);
+    let wp = params.inv_mvp * vec4<f32>(corner_ndc, 1.0);
+    out.world = wp.xyz / wp.w;
+    out.clip_plane = clip_plane;
     return out;
 }
 
@@ -149,6 +162,9 @@ fn alpha_symbol(coord: vec2<f32>, size: f32, marker: u32) -> f32 {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if (dot(in.clip_plane.xyz, in.world) + in.clip_plane.w < 0.0) {
+        discard;
+    }
     let a = alpha_symbol(in.coord, in.size, in.marker);
     if (a == 0.0) {
         discard;

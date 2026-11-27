@@ -547,7 +547,10 @@ impl Camera {
                 self.intrinsic.set_depth_extent(near, far);
             }
             Projection::Orthographic(_) => {
-                let border = zmin.abs().max(zmax.abs());
+                // silx takes the bare max and collapses near = far = 0 for a
+                // scene flat in camera space; floor it like the Perspective
+                // branch's 0.0001 extent.
+                let border = zmin.abs().max(zmax.abs()).max(0.0001);
                 self.intrinsic.set_depth_extent(-border, border);
             }
         }
@@ -782,6 +785,33 @@ mod tests {
     }
 
     #[test]
+    fn adjust_depth_extent_orthographic_keeps_a_flat_scene_drawable() {
+        // Every point at camera-space z = 0 (a face-on image): silx's border
+        // is 0 and the depth extent collapses to near = far = 0.
+        let mut cam = Camera {
+            intrinsic: Projection::Orthographic(Orthographic::new(
+                [-1.0, 1.0, -1.0, 1.0],
+                -1.0,
+                1.0,
+                (100.0, 100.0),
+                true,
+            )),
+            extrinsic: CameraExtrinsic::default(),
+        };
+        cam.adjust_depth_extent((Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)));
+        let ndc = cam.matrix().transform_point(Vec3::new(0.5, 0.5, 0.0), true);
+        assert!(
+            ndc.x.is_finite() && ndc.y.is_finite() && ndc.z.is_finite(),
+            "flat scene projects to {ndc:?}"
+        );
+        assert!(
+            (-1.0..=1.0).contains(&ndc.z),
+            "flat scene inside the depth range: {}",
+            ndc.z
+        );
+    }
+
+    #[test]
     fn reset_camera_orthographic_branch() {
         let mut cam = Camera {
             intrinsic: Projection::Orthographic(Orthographic::new(
@@ -912,5 +942,185 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn close_rows(m: Mat4, exp: [[f32; 4]; 4]) {
+        for (r, row) in exp.iter().enumerate() {
+            for (c, &e) in row.iter().enumerate() {
+                let g = m.rows[r][c];
+                assert!(
+                    (g - e).abs() <= 1e-5 * e.abs().max(1.0),
+                    "[{r}][{c}] {g} vs silx {e}"
+                );
+            }
+        }
+    }
+
+    /// Numbers from silx `transform.Perspective` / `Orthographic` `.matrix`
+    /// (float32, venv numpy).
+    #[test]
+    fn projection_matrices_match_silx_numbers() {
+        close_rows(
+            Perspective::new(30.0, 0.1, 10.0, (200.0, 100.0)).matrix(),
+            [
+                [1.866_025_4, 0.0, 0.0, 0.0],
+                [0.0, 3.732_051, 0.0, 0.0],
+                [0.0, 0.0, -1.020_202, -0.202_020_2],
+                [0.0, 0.0, -1.0, 0.0],
+            ],
+        );
+        close_rows(
+            Perspective::new(45.0, 2.0, 50.0, (640.0, 480.0)).matrix(),
+            [
+                [1.810_660_1, 0.0, 0.0, 0.0],
+                [0.0, 2.414_213_7, 0.0, 0.0],
+                [0.0, 0.0, -1.083_333_4, -4.166_666_5],
+                [0.0, 0.0, -1.0, 0.0],
+            ],
+        );
+        let o = |clip, near, far, size, keep| Orthographic::new(clip, near, far, size, keep);
+        close_rows(
+            o([-1.0, 1.0, -1.0, 1.0], -5.0, 5.0, (200.0, 100.0), true).matrix(),
+            [
+                [0.5, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, -0.2, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        );
+        close_rows(
+            o([-1.0, 1.0, -1.0, 1.0], -5.0, 5.0, (200.0, 100.0), false).matrix(),
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, -0.2, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        );
+        close_rows(
+            o([-2.0, 6.0, 0.0, 4.0], -3.0, 9.0, (300.0, 300.0), true).matrix(),
+            [
+                [0.25, 0.0, 0.0, -0.5],
+                [0.0, 0.25, 0.0, -0.5],
+                [0.0, 0.0, -1.0 / 6.0, -0.5],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        );
+    }
+
+    /// silx `Camera.resetCamera` then `Viewport.adjustCameraDepthExtent` on
+    /// the bounds `(1,2,3)..(5,8,4)`; near/far read back through the
+    /// projection matrix (`m22 = -(f+n)/(f-n)`, `m23 = -2fn/(f-n)`).
+    #[test]
+    fn reset_camera_and_depth_extent_match_silx_numbers() {
+        let bounds = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(5.0, 8.0, 4.0));
+        let mut cam = Camera::new(
+            30.0,
+            0.1,
+            10.0,
+            (200.0, 100.0),
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let near_far = |c: &Camera| {
+            let m = c.intrinsic.matrix().rows;
+            let (a, b) = (m[2][2], m[2][3]);
+            (b / (a - 1.0), b / (a + 1.0))
+        };
+        cam.reset_camera(bounds);
+        approx_vec(cam.extrinsic.position(), Vec3::new(3.0, 5.0, 17.564_093));
+        let (n, f) = near_far(&cam);
+        assert!(
+            (n - 10.424_037).abs() < 1e-3 && (f - 17.704_147).abs() < 1e-3,
+            "{n} {f}"
+        );
+        cam.adjust_depth_extent(bounds);
+        let (n, f) = near_far(&cam);
+        assert!(
+            (n - 12.885_888).abs() < 1e-3 && (f - 15.292_296).abs() < 1e-3,
+            "{n} {f}"
+        );
+
+        let mut ortho = Camera {
+            intrinsic: Projection::Orthographic(Orthographic::new(
+                [-1.0, 1.0, -1.0, 1.0],
+                -1.0,
+                1.0,
+                (200.0, 100.0),
+                true,
+            )),
+            extrinsic: CameraExtrinsic::new(
+                Vec3::new(0.0, 0.0, 5.0),
+                Vec3::new(0.0, 0.0, -1.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ),
+        };
+        ortho.reset_camera(bounds);
+        approx_vec(ortho.extrinsic.position(), Vec3::ZERO);
+        // silx clip after keepaspect: x (-4.2801, 10.2801), y (1.3599, 8.6401);
+        // near/far -0.14005, 7.14005.
+        let m = ortho.intrinsic.matrix().rows;
+        approx(m[0][0], 2.0 / 14.560_219);
+        approx(m[1][1], 2.0 / 7.280_11);
+        approx(m[2][2], -2.0 / 7.280_11);
+        ortho.adjust_depth_extent(bounds);
+        // silx: border = max |z| of the transformed bounds = 4, so (-4, 4).
+        approx(ortho.intrinsic.matrix().rows[2][2], -2.0 / 8.0);
+    }
+
+    fn step_camera(persp: bool) -> Camera {
+        let pos = Vec3::new(0.5, 0.25, 6.0);
+        let (dir, up) = (Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0));
+        let mut c = Camera::new(30.0, 0.1, 20.0, (200.0, 100.0), pos, dir, up);
+        if !persp {
+            c.intrinsic = Projection::Orthographic(Orthographic::new(
+                [-2.0, 2.0, -1.0, 1.0],
+                -10.0,
+                10.0,
+                (200.0, 100.0),
+                true,
+            ));
+        }
+        c
+    }
+
+    /// `CameraWheel._zoomToPosition` and `CameraSelectPan.drag`, evaluated
+    /// with silx's own `Camera` at the same NDC points (float32 numpy).
+    #[test]
+    fn zoom_and_pan_steps_match_silx_numbers() {
+        let mut c = step_camera(true);
+        c.zoom_at((0.3, -0.4), 0.5, true);
+        approx_vec(
+            c.extrinsic.position(),
+            Vec3::new(0.512_671_5, 0.241_552_3, 5.921_182),
+        );
+        let mut c = step_camera(true);
+        c.zoom_at((0.3, -0.4), 0.5, false);
+        approx_vec(
+            c.extrinsic.position(),
+            Vec3::new(0.487_328_5, 0.258_447_6, 6.078_818),
+        );
+
+        for (zoom_in, exp) in [
+            (true, [-1.48, 1.72, -0.88, 0.72]),
+            (false, [-2.52, 2.28, -1.12, 1.28]),
+        ] {
+            let mut c = step_camera(false);
+            c.zoom_at((0.3, -0.4), 0.5, zoom_in);
+            let Projection::Orthographic(o) = c.intrinsic else {
+                panic!()
+            };
+            for (g, e) in [o.left, o.right, o.bottom, o.top].into_iter().zip(exp) {
+                approx(g, e);
+            }
+        }
+
+        let mut c = step_camera(true);
+        c.pan(Vec3::new(0.1, 0.2, 0.6), Vec3::new(-0.3, 0.5, 0.6));
+        approx_vec(
+            c.extrinsic.position(),
+            Vec3::new(0.605_078_1, 0.210_595_7, 6.0),
+        );
     }
 }

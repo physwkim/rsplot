@@ -209,7 +209,10 @@ fn pick_hits_the_cut_plane_textured_mesh() {
     let pick = w
         .pick((0.0, 0.0))
         .expect("centre ray hits the cut-plane mesh");
-    assert_eq!(pick.kind, ScenePickKind::TexturedSurface { mesh: 0 });
+    assert!(matches!(
+        pick.kind,
+        ScenePickKind::TexturedSurface { mesh: 0, .. }
+    ));
     assert!(
         (pick.position.z - 0.5).abs() < 1e-3,
         "hit z = {} (want 0.5)",
@@ -243,7 +246,10 @@ fn pick_orders_cut_plane_against_data_surface_by_depth() {
     geo.add_textured_mesh(cut_plane_quad(0.8));
     let mut w = front_view_widget(29, geo);
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits geometry");
-    assert_eq!(pick.kind, ScenePickKind::TexturedSurface { mesh: 0 });
+    assert!(matches!(
+        pick.kind,
+        ScenePickKind::TexturedSurface { mesh: 0, .. }
+    ));
     assert!(
         (pick.position.z - 0.8).abs() < 1e-2,
         "nearer cut plane wins, z={}",
@@ -479,6 +485,22 @@ fn pick_height_map_vertex_within_one_pixel_like_silx() {
     assert!(w.pick((x, y + 0.75 * px)).is_some());
     assert!(w.pick((x + 1.25 * px, y)).is_none(), "1.25 px off misses");
     assert!(w.pick((x, y + 1.25 * px)).is_none());
+}
+
+#[test]
+fn pick_scatter2d_points_use_half_the_scatter3d_window() {
+    // silx `Scatter2D._pickPoints` tests `|Δndc| < threshold / viewport`, with
+    // no factor 2 (Scatter3D's `_pickFull` has it): size 12 → threshold 6 →
+    // 3 px at 200×200 (1 px = 0.01 NDC). Measured on the same scene.
+    let scatter = Scatter2D::new()
+        .with_data(&[0.5, 0.3, 0.7], &[0.5, 0.3, 0.7], &[0.0, 1.0, 2.0])
+        .with_size(12.0);
+    let mut geo = Scene3dGeometry::new();
+    scatter.append_to(&mut geo);
+    let mut w = front_view_widget(29, geo);
+    let (x, y) = ndc_of(&w, Vec3::new(0.5, 0.5, 0.0));
+    assert!(w.pick((x + 0.025, y)).is_some(), "2.5 px off picks");
+    assert!(w.pick((x + 0.035, y)).is_none(), "3.5 px off misses");
 }
 
 /// silx `pickItems` on a SOLID Scatter2D (5 points, 200×200): (px, py, picked
@@ -801,4 +823,93 @@ fn position_reading_of_a_complex_isosurface_carries_the_field_value() {
         .expect("surface under the centre");
     assert_eq!(r.item, "ComplexIsosurface");
     assert_eq!(r.data, vec![1.0]);
+}
+
+/// silx `Mesh._pickFull`: the data of a hit is the position of the triangle
+/// corner with the largest barycentric weight, through the vertex indices.
+#[test]
+fn position_reading_of_a_mesh_carries_the_nearest_vertex_position() {
+    let mut w = empty_front_widget(66);
+    // Vertex 3 is unused; the indexed triangle is (2, 0, 1).
+    let pos = [
+        [0.0, 0.0, 0.5],
+        [1.0, 0.0, 0.5],
+        [0.5, 1.0, 0.5],
+        [9.0, 9.0, 9.0],
+    ];
+    w.add_item(rsplot::Mesh3D::new().with_data(
+        &pos,
+        rsplot::MeshColor::Uniform(Color32::WHITE),
+        None,
+        rsplot::MeshDrawMode::Triangles,
+        Some(&[2, 0, 1]),
+    ));
+    let r = w
+        .pick_reading(ndc_of(&w, Vec3::new(0.5, 0.9, 0.5)))
+        .expect("triangle under the click");
+    assert_eq!(r.data, vec![0.5, 1.0, 0.5], "vertex 2, the nearest corner");
+}
+
+/// silx `Box._pickFull`: the data of a hit is the centre of the picked box.
+#[test]
+fn position_reading_of_a_box_carries_its_centre() {
+    let mut w = empty_front_widget(67);
+    let mut b = rsplot::Box3D::new();
+    assert!(b.set_data(
+        [0.5, 0.5, 0.5],
+        &[Color32::WHITE],
+        &[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        (0.0, [0.0, 0.0, 0.0]),
+    ));
+    w.add_item(b);
+    // Frame both boxes: a click outside the viewport picks nothing.
+    w.camera_mut()
+        .reset_camera((Vec3::new(-0.5, -0.5, -0.5), Vec3::new(2.5, 0.5, 0.5)));
+    let r = w
+        .pick_reading(ndc_of(&w, Vec3::new(2.0, 0.0, 0.25)))
+        .expect("second box under the click");
+    assert_eq!(r.data, vec![2.0, 0.0, 0.0]);
+}
+
+/// silx `_Image._pickFull` works in the item frame, so a rotated image still
+/// reports the pixel under the click.
+#[test]
+fn position_reading_of_a_rotated_image_carries_the_picked_pixel() {
+    let mut w = empty_front_widget(68);
+    let mut img = rsplot::ImageData3D::new()
+        .with_data(&[10.0, 20.0, 30.0, 40.0], 2, 2)
+        .with_scale([0.2, 0.2]);
+    img.transform_mut()
+        .set_rotation(90.0, Vec3::new(0.0, 0.0, 1.0));
+    w.add_item(img);
+    // Pixel (row 1, col 1) spans (0.2..0.4)² before the turn; its centre
+    // (0.3, 0.3) goes to (-0.3, 0.3).
+    let r = w
+        .pick_reading(ndc_of(&w, Vec3::new(-0.3, 0.3, 0.0)))
+        .expect("image under the click");
+    assert_eq!(r.data, vec![40.0]);
+}
+
+/// silx `pickItems` walks `getItems()`, which lists isosurfaces in the order
+/// they were added; the by-level order is only how they are drawn.
+#[test]
+fn pick_items_lists_isosurfaces_in_insertion_order() {
+    let mut w = empty_front_widget(68);
+    let ramp: Vec<f32> = (0..27).map(|i| (i / 9) as f32).collect();
+    let field = w.add_item(rsplot::ScalarField3D::new().with_data(&ramp, 3, 3, 3));
+    w.frame_tree();
+    w.set_viewpoint(CameraFace::Front);
+    let mut add = |level| {
+        w.tree_mut()
+            .add(field, rsplot::Isosurface::new(level, Color32::WHITE))
+            .unwrap()
+    };
+    let (low, high) = (add(0.5), add(1.5));
+    let order: Vec<_> = w
+        .pick_items((0.0, 0.0))
+        .into_iter()
+        .map(|hit| hit.item)
+        .filter(|id| [low, high].contains(id))
+        .collect();
+    assert_eq!(order, vec![low, high]);
 }

@@ -33,7 +33,7 @@ use crate::widget::scene_param_tree::{
 };
 use crate::widget::scene_position_info::ScenePositionInfo;
 use crate::widget::scene_video::{VIDEO_FRAMES, VideoFormat, VideoRecorder};
-use crate::widget::scene_widget::{interactive_mode_buttons, viewpoint_menu};
+use crate::widget::scene_widget::{interactive_mode_buttons_with, viewpoint_menu};
 
 /// Default width (points) of the properties side column.
 const PROPERTIES_WIDTH: f32 = 200.0;
@@ -367,13 +367,16 @@ impl SceneWindow {
         // Toolbar (top): viewpoint presets + a properties-panel toggle.
         egui::Panel::top(ui.id().with("scene_window_toolbar")).show(ui, |ui| {
             ui.horizontal(|ui| {
-                interactive_mode_buttons(ui, self.view.scene_mut());
+                let info = &mut self.position_info;
+                interactive_mode_buttons_with(ui, self.view.scene_mut(), |ui| {
+                    info.toggle_ui(ui);
+                });
                 viewpoint_menu(ui, self.view.scene_mut());
                 ui.toggle_value(&mut self.rotating, "Rotate scene")
                     .on_hover_text("Rotate the 3D scene around the vertical axis");
                 ui.checkbox(&mut self.show_properties, "Properties");
                 ui.separator();
-                // silx `OutputToolBar`: copy, save, print the `grabGL` snapshot.
+                // silx `OutputToolBar`: copy, save, video, print the `grabGL` snapshot.
                 // Failures are only logged, like silx's `_logger.error`.
                 if ui
                     .button("Copy")
@@ -390,18 +393,18 @@ impl SceneWindow {
                     log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
                 }
                 if ui
-                    .button("Print...")
-                    .on_hover_text("Print a snapshot of the 3D scene")
-                    .clicked()
-                {
-                    self.print_dialog.open_with_system_printers();
-                }
-                if ui
                     .button("Record video..")
                     .on_hover_text("Record a video of a 360 degrees rotation of the 3D scene.")
                     .clicked()
                 {
                     log_failure("video", self.record_video_dialog().map(|_| ()));
+                }
+                if ui
+                    .button("Print...")
+                    .on_hover_text("Print a snapshot of the 3D scene")
+                    .clicked()
+                {
+                    self.print_dialog.open_with_system_printers();
                 }
             });
         });
@@ -478,6 +481,16 @@ impl SceneWindow {
         if response.contains_pointer() && ui.input(|i| copy_shortcut_pressed(&i.events)) {
             log_failure("copy", self.copy_snapshot(render_state, self.scene_size_px));
         }
+        // `SceneWindow` also adds the output toolbar's Save and Print actions
+        // (`addActions(toolbar.actions())`), with the same widget shortcut context.
+        if response.contains_pointer() {
+            if ui.input(|i| command_key_pressed(&i.events, egui::Key::S)) {
+                log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
+            }
+            if ui.input(|i| command_key_pressed(&i.events, egui::Key::P)) {
+                self.print_dialog.open_with_system_printers();
+            }
+        }
 
         // Update the readout from a left click on the scene while the
         // "Selection" toggle is on (silx `PickingModeAction.sigSceneClicked`).
@@ -500,17 +513,22 @@ impl SceneWindow {
 /// `QKeySequence.Copy`): egui turns Ctrl/Cmd+C into [`egui::Event::Copy`], and
 /// a backend that does not still delivers the key press.
 fn copy_shortcut_pressed(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| matches!(e, egui::Event::Copy))
+        || command_key_pressed(events, egui::Key::C)
+}
+
+/// Whether `events` hold Ctrl/Cmd+`key` (silx `QKeySequence.Save` / `.Print`).
+fn command_key_pressed(events: &[egui::Event], key: egui::Key) -> bool {
     events.iter().any(|e| {
-        matches!(e, egui::Event::Copy)
-            || matches!(
-                e,
-                egui::Event::Key {
-                    key: egui::Key::C,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers.command && !modifiers.shift && !modifiers.alt
-            )
+        matches!(
+            e,
+            egui::Event::Key {
+                key: k,
+                pressed: true,
+                modifiers,
+                ..
+            } if *k == key && modifiers.command && !modifiers.shift && !modifiers.alt
+        )
     })
 }
 
@@ -551,5 +569,17 @@ mod tests {
             egui::Modifiers::COMMAND
         )]));
         assert!(!copy_shortcut_pressed(&[egui::Event::Cut]));
+    }
+
+    #[test]
+    fn save_and_print_shortcuts_are_ctrl_s_and_ctrl_p() {
+        let ctrl = |k| [key(k, egui::Modifiers::COMMAND)];
+        assert!(command_key_pressed(&ctrl(egui::Key::S), egui::Key::S));
+        assert!(command_key_pressed(&ctrl(egui::Key::P), egui::Key::P));
+        assert!(!command_key_pressed(&ctrl(egui::Key::S), egui::Key::P));
+        assert!(!command_key_pressed(
+            &[key(egui::Key::S, egui::Modifiers::NONE)],
+            egui::Key::S
+        ));
     }
 }

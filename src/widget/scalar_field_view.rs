@@ -252,6 +252,8 @@ impl ScalarFieldView {
     /// next [`set_data`](Self::set_data) frames the camera again.
     pub fn clear_data(&mut self, render_state: &RenderState) {
         self.field_mut().clear_data();
+        // Iso-surfaces re-read the (now empty) data.
+        self.scene.tree_mut().sync_children();
         self.had_data = false;
         self.scene
             .set_bounds(render_state, (Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0)));
@@ -689,16 +691,7 @@ impl ScalarFieldView {
         let Some(&id) = self.isosurface_ids().get(index) else {
             return false;
         };
-        let Some((iso, field)) = self
-            .scene
-            .tree_mut()
-            .child_with_parent_mut::<Isosurface, ScalarField3D>(id)
-        else {
-            return false;
-        };
-        iso.set_auto_level(auto);
-        iso.resolve(field.data());
-        true
+        self.scene.tree_mut().set_isosurface_auto_level(id, auto)
     }
 
     /// Mutable access to one iso-surface (level, colour…).
@@ -755,12 +748,14 @@ impl ScalarFieldView {
         // Nearest data surface / cut plane, by NDC depth, tracking which item won
         // so the readout can name it (silx PositionInfoWidget Item field). The
         // scene channel holds the iso-surface triangles (`Surface`) and the cut
-        // plane's colormapped slice (`TexturedSurface`); everything else that
+        // plane's colormapped slice (`VolumeSlice`); everything else that
         // could appear is an iso-surface for a scalar field.
         let mut best: Option<(f32, Vec3, FieldPickItem)> = None;
         if let Some(hit) = scene_hit {
             let item = match hit.kind {
-                ScenePickKind::TexturedSurface { .. } => FieldPickItem::CutPlane,
+                ScenePickKind::TexturedSurface { .. } | ScenePickKind::VolumeSlice { .. } => {
+                    FieldPickItem::CutPlane
+                }
                 _ => FieldPickItem::Isosurface,
             };
             best = Some((hit.ndc_depth, hit.position, item));
@@ -1015,6 +1010,21 @@ mod tests {
         let data = vec![1.0f32; 4 * 4 * 4];
         assert!(view.set_data(&rs, &data, 4, 4, 4));
         assert_eq!(view.scene().center(), Vec3::new(2.0, 2.0, 2.0));
+    }
+
+    #[test]
+    fn clear_data_resets_an_auto_level_to_nan_like_silx() {
+        let (rs, mut view) = view_with_ramp(86);
+        view.add_auto_isosurface(crate::mean_plus_std, Color32::RED);
+        assert!(view.isosurfaces()[0].level().is_finite());
+        view.clear_data(&rs);
+        // silx `Isosurface._update`: auto level and no data -> NaN.
+        assert!(view.isosurfaces()[0].level().is_nan());
+        // A fixed level is left alone.
+        let (rs, mut view) = view_with_ramp(87);
+        view.add_isosurface(42.0, Color32::RED);
+        view.clear_data(&rs);
+        assert_eq!(view.isosurfaces()[0].level(), 42.0);
     }
 
     #[test]

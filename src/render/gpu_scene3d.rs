@@ -28,6 +28,9 @@ use egui_wgpu::{RenderState, wgpu};
 
 use crate::core::scene3d::camera::Camera;
 use crate::core::scene3d::mat4::{Mat4, Vec3};
+use crate::render::scene3d_slice::{
+    Scene3dSliceMesh, SliceGpu, SlicePipeline, VolumeTexture, build_slices,
+};
 
 /// Scene identity key (mirrors [`crate::core::plot::PlotId`]); lets several
 /// independent 3D scenes coexist in one egui app without sharing GPU state.
@@ -53,7 +56,7 @@ pub struct Scene3dVertex {
 pub(crate) const PLANE_OUTLINE_WIDTH_PX: f32 = 2.0;
 
 /// One wide line segment (one instance): both endpoints and the width in
-/// physical pixels. `repr(C)` so the 72-byte stride matches
+/// physical pixels. `repr(C)` so the 88-byte stride matches
 /// `SCENE3D_WIDE_LINE_ATTRS` and `scene3d_wide_lines.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -64,13 +67,15 @@ pub(crate) struct Scene3dWideLine {
     /// Dash `[on, off]` lengths in physical pixels measured along the line on
     /// screen from `a`; `[0, 0]` is solid.
     pub dash: [f32; 2],
-    /// Fraction of the line as first drawn at which `a` now sits: clipping
-    /// moves `a` along the line, and the dash phase is still counted from where
-    /// the line started (silx discards clipped fragments instead of cutting).
-    pub dash_t0: f32,
+    /// 1.0 for silx `GL_LINE_SMOOTH` lines (rectangle `width` across, perpendicular
+    /// to the segment), 0.0 for aliased lines (`width` pixels along the minor axis).
+    pub smooth: f32,
+    /// World-space half-space `(n, d)` kept by the line's fragments, as
+    /// [`Scene3dPoint::clip`]; [`NOT_CLIPPED`] keeps everything.
+    pub clip: [f32; 4],
 }
 
-const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 7] = [
+const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 8] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -105,6 +110,11 @@ const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 7] = [
         format: wgpu::VertexFormat::Float32,
         offset: 68,
         shader_location: 6,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 72,
+        shader_location: 7,
     },
 ];
 
@@ -183,7 +193,7 @@ impl PointMarker {
 }
 
 /// One scatter point (one instance): world-space centre, linear-premultiplied
-/// RGBA, pixel diameter, and marker id. `repr(C)` so the 36-byte stride matches
+/// RGBA, pixel diameter, and marker id. `repr(C)` so the 52-byte stride matches
 /// `SCENE3D_POINT_ATTRS` and `scene3d_points.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -196,11 +206,27 @@ pub struct Scene3dPoint {
     pub size: f32,
     /// Marker shape id (see [`PointMarker::id`]).
     pub marker: u32,
+    /// World-space half-space `(n, d)`: a fragment is kept when
+    /// `n·p + d >= 0` (silx clips each sprite fragment, not its centre).
+    /// [`NOT_CLIPPED`] keeps everything.
+    pub clip: [f32; 4],
+}
+
+/// `Scene3dPoint::clip` of a point no clip plane applies to.
+const NOT_CLIPPED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+impl Scene3dPoint {
+    /// Whether the point's centre is on the kept side of its clip plane.
+    fn centre_kept(&self) -> bool {
+        let [nx, ny, nz, d] = self.clip;
+        nx * self.pos[0] + ny * self.pos[1] + nz * self.pos[2] + d >= 0.0
+    }
 }
 
 /// Per-instance attributes for [`Scene3dPoint`]: pos at location 0 (offset 0),
-/// color at 1 (offset 12), size at 2 (offset 28), marker at 3 (offset 32).
-const SCENE3D_POINT_ATTRS: [wgpu::VertexAttribute; 4] = [
+/// color at 1 (offset 12), size at 2 (offset 28), marker at 3 (offset 32),
+/// clip plane at 4 (offset 36).
+const SCENE3D_POINT_ATTRS: [wgpu::VertexAttribute; 5] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -220,6 +246,11 @@ const SCENE3D_POINT_ATTRS: [wgpu::VertexAttribute; 4] = [
         format: wgpu::VertexFormat::Uint32,
         offset: 32,
         shader_location: 3,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 36,
+        shader_location: 4,
     },
 ];
 
@@ -341,13 +372,27 @@ pub struct Scene3dTexturedMesh {
     pub interpolation: ImageInterpolation,
 }
 
+/// Vertical alignment of a [`Scene3dLabel`] on its anchor (silx
+/// `Text2D.valign`; the horizontal alignment is always centre).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextVAlign {
+    /// The bitmap's middle row sits on the anchor.
+    Center,
+    /// The first line's baseline sits on the anchor.
+    Baseline,
+}
+
 /// One text label (silx `Text2D`): a premultiplied-linear RGBA8 bitmap drawn
-/// as a screen-aligned quad of its own pixel size, centred on the world
+/// as a screen-aligned quad of its own pixel size, aligned on the world
 /// position `anchor` and depth-tested there.
 #[derive(Clone, Debug)]
 pub struct Scene3dLabel {
-    /// World position the bitmap is centred on.
+    /// World position the bitmap is aligned on.
     pub anchor: [f32; 3],
+    /// Vertical alignment on `anchor`.
+    pub valign: TextVAlign,
+    /// Distance in pixels from the bitmap's top to the first baseline.
+    pub baseline: f32,
     /// Bitmap width in pixels.
     pub width: u32,
     /// Bitmap height in pixels.
@@ -356,16 +401,32 @@ pub struct Scene3dLabel {
     pub pixels: Vec<u8>,
 }
 
-/// Instance data of one label quad: anchor and size in pixels. `repr(C)` to
-/// match `scene3d_text.wgsl`.
+impl Scene3dLabel {
+    /// Pixel offset of the quad's lower-left corner from the anchor's floored
+    /// framebuffer pixel (silx `Text2D.prepareGL2`, `scene/text.py:266-290`):
+    /// `x = -width // 2` (Python floor division), `y = oy - height` with
+    /// `oy = height // 2` for centre and the baseline ascent for baseline.
+    pub fn quad_offset(&self) -> [f32; 2] {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let oy = match self.valign {
+            TextVAlign::Center => (h / 2) as f32,
+            TextVAlign::Baseline => self.baseline,
+        };
+        [(-w).div_euclid(2) as f32, oy - h as f32]
+    }
+}
+
+/// Instance data of one label quad: anchor, size and lower-left offset in
+/// pixels. `repr(C)` to match `scene3d_text.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Scene3dLabelInstance {
     anchor: [f32; 3],
     size: [f32; 2],
+    offset: [f32; 2],
 }
 
-const SCENE3D_LABEL_ATTRS: [wgpu::VertexAttribute; 2] = [
+const SCENE3D_LABEL_ATTRS: [wgpu::VertexAttribute; 3] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -375,6 +436,11 @@ const SCENE3D_LABEL_ATTRS: [wgpu::VertexAttribute; 2] = [
         format: wgpu::VertexFormat::Float32x2,
         offset: 12,
         shader_location: 1,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x2,
+        offset: 20,
+        shader_location: 2,
     },
 ];
 
@@ -430,6 +496,10 @@ struct Scene3dPointParams {
     view_row_z: [f32; 4],
     viewport: [f32; 2],
     _pad: [f32; 2],
+    /// Inverse of `mvp`, to put a sprite corner back in world space for the
+    /// per-fragment clip. Last, because the wide-line and text shaders share
+    /// this block and read only the fields above.
+    inv_mvp: [[f32; 4]; 4],
 }
 
 /// `mesh_data_index` value of a mesh vertex that is not a data point.
@@ -438,6 +508,9 @@ pub(crate) const NO_DATA_INDEX: u32 = u32::MAX;
 /// Lower bound, in pixels, of the scatter-point pick threshold: silx
 /// `_getPickingDistances` is `max(size / 2, 3)`.
 pub const PICK_POINT_MIN_PX: f32 = 3.0;
+
+/// silx `BoxWithAxes` line width (`width=2.0`).
+const BOX_LINE_WIDTH: f32 = 2.0;
 
 /// CPU-side geometry for one scene: a flat line-list and a flat triangle-list,
 /// each vertex carrying its own color. Build with [`Scene3dGeometry::add_line`]
@@ -467,6 +540,9 @@ pub struct Scene3dGeometry {
     /// Textured arbitrary-triangle meshes (one texture each), drawn in the same
     /// alpha-blended textured pass as the image quads. Used by the cut plane.
     pub(crate) textured_meshes: Vec<Scene3dTexturedMesh>,
+    /// Slices of a scalar volume sampled per fragment from a 3D texture (the
+    /// cut plane), drawn right after the textured pass.
+    pub(crate) slices: Vec<Scene3dSliceMesh>,
     /// Text labels (silx `Text2D`), drawn depth-tested after the textured pass.
     pub(crate) labels: Vec<Scene3dLabel>,
     /// Pick-only data-point anchors: positions that are hit-testable but draw
@@ -491,6 +567,7 @@ impl Scene3dGeometry {
             && self.meshes.is_empty()
             && self.images.is_empty()
             && self.textured_meshes.is_empty()
+            && self.slices.is_empty()
             && self.labels.is_empty()
             && self.line_pick_anchors.is_empty()
     }
@@ -506,6 +583,7 @@ impl Scene3dGeometry {
         self.mesh_data_index.clear();
         self.images.clear();
         self.textured_meshes.clear();
+        self.slices.clear();
         self.labels.clear();
         self.line_pick_anchors.clear();
     }
@@ -518,6 +596,11 @@ impl Scene3dGeometry {
     /// Append a textured arbitrary-triangle mesh (see [`Scene3dTexturedMesh`]).
     pub fn add_textured_mesh(&mut self, mesh: Scene3dTexturedMesh) {
         self.textured_meshes.push(mesh);
+    }
+
+    /// Append a volume slice (see [`Scene3dSliceMesh`]).
+    pub fn add_slice_mesh(&mut self, mesh: Scene3dSliceMesh) {
+        self.slices.push(mesh);
     }
 
     /// Append all of `other`'s primitives onto this geometry, every channel
@@ -536,6 +619,7 @@ impl Scene3dGeometry {
         self.images.extend_from_slice(&other.images);
         self.textured_meshes
             .extend_from_slice(&other.textured_meshes);
+        self.slices.extend_from_slice(&other.slices);
         self.labels.extend_from_slice(&other.labels);
         self.line_pick_anchors
             .extend_from_slice(&other.line_pick_anchors);
@@ -582,6 +666,7 @@ impl Scene3dGeometry {
         self.points
             .iter()
             .zip(&self.point_pick_px)
+            .filter(|(p, _)| p.centre_kept())
             .map(|(p, &pick_px)| (Vec3::from_array(p.pos), pick_px))
             .collect()
     }
@@ -652,6 +737,12 @@ impl Scene3dGeometry {
                 map(v);
             }
         }
+        // Slice texture coordinates stay in the volume's own voxel frame.
+        for mesh in &mut self.slices {
+            for v in &mut mesh.vertices {
+                map(v);
+            }
+        }
         // Image layers: only a translation + positive per-axis scale keeps the
         // axis-aligned origin/scale representation (and with it the image
         // row/column pick); anything else becomes a textured quad.
@@ -698,6 +789,9 @@ impl Scene3dGeometry {
         for mesh in &self.textured_meshes {
             mesh.vertices.iter().for_each(|&p| grow(p));
         }
+        for mesh in &self.slices {
+            mesh.vertices.iter().for_each(|&p| grow(p));
+        }
         for layer in &self.images {
             let [ox, oy, oz] = layer.origin;
             grow([ox, oy, oz]);
@@ -713,8 +807,10 @@ impl Scene3dGeometry {
     /// Keep only the part on the positive side of the plane `(point, normal)`,
     /// cutting lines and triangles at the plane and interpolating colour,
     /// normal and texture coordinate (silx `ClippingPlane`: a fragment is
-    /// discarded when `normal·(p − point) < 1e-4`). Points and pick anchors
-    /// are kept or dropped whole; an image layer the plane crosses becomes a
+    /// discarded when `normal·(p − point) < 1e-4`). A point sprite and a wide
+    /// line are cut per fragment by their shaders (a point is picked by its
+    /// centre); pick anchors are kept
+    /// or dropped whole; an image layer the plane crosses becomes a
     /// textured mesh.
     pub fn clip_to_half_space(&mut self, point: Vec3, normal: Vec3) {
         let side = |p: [f32; 3]| normal.dot(Vec3::from_array(p) - point) - CLIP_EPSILON;
@@ -745,27 +841,17 @@ impl Scene3dGeometry {
         }
         self.lines = lines;
 
-        let mut wide = Vec::with_capacity(self.wide_lines.len());
-        for w in &self.wide_lines {
-            let (sa, sb) = (side(w.a.pos), side(w.b.pos));
-            let cut = |keep: &Scene3dVertex, drop: &Scene3dVertex, sk: f32, sd: f32| {
-                vertex(keep, drop, sk / (sk - sd))
-            };
-            match (sa >= 0.0, sb >= 0.0) {
-                (true, true) => wide.push(*w),
-                (false, false) => {}
-                (true, false) => wide.push(Scene3dWideLine {
-                    b: cut(&w.a, &w.b, sa, sb),
-                    ..*w
-                }),
-                (false, true) => wide.push(Scene3dWideLine {
-                    a: cut(&w.b, &w.a, sb, sa),
-                    dash_t0: w.dash_t0 + (1.0 - w.dash_t0) * (sa / (sa - sb)),
-                    ..*w
-                }),
-            }
+        // Points and wide lines are cut per fragment in their shaders, like
+        // silx; the plane travels with them.
+        let plane = [
+            normal.x,
+            normal.y,
+            normal.z,
+            -normal.dot(point) - CLIP_EPSILON,
+        ];
+        for w in &mut self.wide_lines {
+            w.clip = plane;
         }
-        self.wide_lines = wide;
 
         let mut triangles = Vec::with_capacity(self.triangles.len());
         for tri in self.triangles.as_chunks::<3>().0 {
@@ -808,11 +894,10 @@ impl Scene3dGeometry {
         self.meshes = meshes;
         self.mesh_data_index = mesh_data_index;
 
-        let keep: Vec<bool> = self.points.iter().map(|p| side(p.pos) >= 0.0).collect();
-        let mut flags = keep.iter();
-        self.points.retain(|_| *flags.next().unwrap());
-        let mut flags = keep.iter();
-        self.point_pick_px.retain(|_| *flags.next().unwrap());
+        // A point's centre alone decides the pick.
+        for p in &mut self.points {
+            p.clip = plane;
+        }
         self.line_pick_anchors.retain(|&p| side(p) >= 0.0);
 
         // Image layers the plane crosses become textured meshes so they can be cut.
@@ -867,6 +952,35 @@ impl Scene3dGeometry {
                 self.textured_meshes.push(mesh);
             }
         }
+
+        let slice_vertex = |a: &([f32; 3], [f32; 3]), b: &([f32; 3], [f32; 3]), t: f32| {
+            (mix(a.0, b.0, t), mix(a.1, b.1, t))
+        };
+        for mut mesh in std::mem::take(&mut self.slices) {
+            let mut vertices = Vec::new();
+            let mut tex_coords = Vec::new();
+            for (tri, tc) in mesh
+                .vertices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(mesh.tex_coords.as_chunks::<3>().0)
+            {
+                let tri: [([f32; 3], [f32; 3]); 3] = std::array::from_fn(|i| (tri[i], tc[i]));
+                let poly = clip_polygon(&tri, |v| side(v.0), slice_vertex);
+                let mut out = Vec::new();
+                fan_triangulate(&poly, &mut out);
+                for (p, tc) in out {
+                    vertices.push(p);
+                    tex_coords.push(tc);
+                }
+            }
+            if !vertices.is_empty() {
+                mesh.vertices = vertices;
+                mesh.tex_coords = tex_coords;
+                self.slices.push(mesh);
+            }
+        }
     }
 
     /// World-space pick-only anchors (see [`Self::add_line_pick_anchor`]).
@@ -883,9 +997,23 @@ impl Scene3dGeometry {
     /// Append `text` (silx `Text2D`, centred on `anchor`) rasterized at `size`
     /// points in `color`. An empty string adds nothing.
     pub fn add_text(&mut self, anchor: [f32; 3], text: &str, size: f32, color: Color32) {
+        self.add_text_valigned(anchor, text, size, color, TextVAlign::Center);
+    }
+
+    /// [`Self::add_text`] with an explicit vertical alignment.
+    pub fn add_text_valigned(
+        &mut self,
+        anchor: [f32; 3],
+        text: &str,
+        size: f32,
+        color: Color32,
+        valign: TextVAlign,
+    ) {
         if let Some(bitmap) = crate::render::text_raster::rasterize_text(text, size, color) {
             self.labels.push(Scene3dLabel {
                 anchor,
+                valign,
+                baseline: bitmap.baseline,
                 width: bitmap.width,
                 height: bitmap.height,
                 pixels: bitmap.pixels,
@@ -901,16 +1029,32 @@ impl Scene3dGeometry {
         chrome: &crate::core::scene3d::axes::AxesChrome,
         color: Color32,
     ) {
-        for label in chrome.axis_labels.iter().chain(&chrome.tick_labels) {
-            self.add_text(label.position.to_array(), &label.text, 10.0, color);
+        // silx sets only `align = "center"` on the axis names (`axes.py:55-65`,
+        // valign stays baseline) and centres both ways on the tick values.
+        for (labels, valign) in [
+            (&chrome.axis_labels, TextVAlign::Baseline),
+            (&chrome.tick_labels, TextVAlign::Center),
+        ] {
+            for label in labels {
+                let anchor = label.position.to_array();
+                self.add_text_valigned(anchor, &label.text, 10.0, color, valign);
+            }
         }
     }
 
     /// Append a line segment `a→b` in one solid [`Color32`], `width` physical
     /// pixels across (GL `glLineWidth`).
-    pub fn add_wide_line(&mut self, a: [f32; 3], b: [f32; 3], color: Color32, width: f32) {
+    /// `smooth` is silx `Lines.smooth` (`GL_LINE_SMOOTH`).
+    pub fn add_wide_line(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        color: Color32,
+        width: f32,
+        smooth: bool,
+    ) {
         let rgba = egui::Rgba::from(color).to_array();
-        self.add_wide_line_gradient(a, b, rgba, rgba, width);
+        self.add_wide_line_gradient(a, b, rgba, rgba, width, smooth);
     }
 
     /// [`Self::add_wide_line`] with per-endpoint linear-premultiplied RGBA.
@@ -923,12 +1067,25 @@ impl Scene3dGeometry {
         rgba_a: [f32; 4],
         rgba_b: [f32; 4],
         width: f32,
+        smooth: bool,
     ) {
         if width <= 1.0 {
             self.add_line_gradient(a, b, rgba_a, rgba_b);
             return;
         }
-        self.push_wide_line(a, b, rgba_a, rgba_b, width, [0.0, 0.0]);
+        self.push_wide_line(
+            Scene3dVertex {
+                pos: a,
+                color: rgba_a,
+            },
+            Scene3dVertex {
+                pos: b,
+                color: rgba_b,
+            },
+            width,
+            [0.0, 0.0],
+            smooth,
+        );
     }
 
     /// A line segment `a→b` dashed `on` pixels drawn / `off` pixels skipped,
@@ -940,34 +1097,40 @@ impl Scene3dGeometry {
         b: [f32; 3],
         color: Color32,
         width: f32,
-        on: f32,
-        off: f32,
+        dash: [f32; 2],
+        smooth: bool,
     ) {
         let rgba = egui::Rgba::from(color).to_array();
-        self.push_wide_line(a, b, rgba, rgba, width.max(1.0), [on, off]);
+        self.push_wide_line(
+            Scene3dVertex {
+                pos: a,
+                color: rgba,
+            },
+            Scene3dVertex {
+                pos: b,
+                color: rgba,
+            },
+            width.max(1.0),
+            dash,
+            smooth,
+        );
     }
 
     fn push_wide_line(
         &mut self,
-        a: [f32; 3],
-        b: [f32; 3],
-        rgba_a: [f32; 4],
-        rgba_b: [f32; 4],
+        a: Scene3dVertex,
+        b: Scene3dVertex,
         width: f32,
         dash: [f32; 2],
+        smooth: bool,
     ) {
         self.wide_lines.push(Scene3dWideLine {
-            a: Scene3dVertex {
-                pos: a,
-                color: rgba_a,
-            },
-            b: Scene3dVertex {
-                pos: b,
-                color: rgba_b,
-            },
+            a,
+            b,
             width,
             dash,
-            dash_t0: 0.0,
+            clip: NOT_CLIPPED,
+            smooth: f32::from(u8::from(smooth)),
         });
     }
 
@@ -1039,6 +1202,17 @@ impl Scene3dGeometry {
         self.add_point_rgba_picked(pos, rgba, size, marker, pick_px);
     }
 
+    /// [`Self::add_point`] for `Scatter2D` points: silx `Scatter2D._pickPoints`
+    /// tests `|Δndc| < threshold / viewport`, without the factor 2 of
+    /// `Scatter3D._pickFull`, so the pixel half-extent is half of the
+    /// `max(size / 2, PICK_POINT_MIN_PX)` threshold.
+    pub fn add_point_2d(&mut self, pos: [f32; 3], color: Color32, size: f32, marker: PointMarker) {
+        let rgba = egui::Rgba::from(color).to_array();
+        let (marker, size) = marker.scene_symbol(size);
+        let pick_px = 0.5 * (size / 2.0).max(PICK_POINT_MIN_PX);
+        self.add_point_rgba_picked(pos, rgba, size, marker, pick_px);
+    }
+
     /// Append one scatter point with explicit linear-premultiplied RGBA.
     pub fn add_point_rgba(
         &mut self,
@@ -1068,6 +1242,7 @@ impl Scene3dGeometry {
             color: rgba,
             size,
             marker: marker.id(),
+            clip: NOT_CLIPPED,
         });
         self.point_pick_px.push(pick_px);
     }
@@ -1133,7 +1308,7 @@ impl Scene3dGeometry {
         self.add_mesh_triangle([a, b, c], color, [n; 3]);
     }
 
-    /// Append the twelve edges of the box `bounds` in `color` (silx
+    /// Append the twelve edges of the box `bounds` in `color`, 2 px aliased lines (silx
     /// `primitives.Box` stroke, the item bounding box of `GroupBBox`).
     pub fn add_wire_box(&mut self, bounds: (Vec3, Vec3), color: Color32) {
         let (lo, hi) = bounds;
@@ -1147,7 +1322,7 @@ impl Scene3dGeometry {
         for i in 0..8usize {
             for bit in [1usize, 2, 4] {
                 if i & bit == 0 {
-                    self.add_line(c(i), c(i | bit), color);
+                    self.add_wide_line(c(i), c(i | bit), color, 2.0, false);
                 }
             }
         }
@@ -1189,9 +1364,27 @@ impl Scene3dGeometry {
         ];
 
         // RGB axes (X red, Y green, Z blue).
-        self.add_line(verts[0], verts[1], Color32::from_rgb(255, 0, 0));
-        self.add_line(verts[2], verts[3], Color32::from_rgb(0, 255, 0));
-        self.add_line(verts[4], verts[5], Color32::from_rgb(0, 0, 255));
+        self.add_wide_line(
+            verts[0],
+            verts[1],
+            Color32::from_rgb(255, 0, 0),
+            BOX_LINE_WIDTH,
+            false,
+        );
+        self.add_wide_line(
+            verts[2],
+            verts[3],
+            Color32::from_rgb(0, 255, 0),
+            BOX_LINE_WIDTH,
+            false,
+        );
+        self.add_wide_line(
+            verts[4],
+            verts[5],
+            Color32::from_rgb(0, 0, 255),
+            BOX_LINE_WIDTH,
+            false,
+        );
 
         // The remaining nine box edges (silx `_lineIndices` minus the three axes).
         const BOX_EDGES: [(usize, usize); 9] = [
@@ -1206,7 +1399,7 @@ impl Scene3dGeometry {
             (12, 9),
         ];
         for &(a, b) in &BOX_EDGES {
-            self.add_line(verts[a], verts[b], box_color);
+            self.add_wide_line(verts[a], verts[b], box_color, BOX_LINE_WIDTH, false);
         }
     }
 }
@@ -1239,6 +1432,8 @@ struct Scene3dPipeline {
     image_tex_bgl: wgpu::BindGroupLayout,
     /// Depth-tested, alpha-blended textured-quad pipeline (group 0 = scene MVP).
     image_pipeline: wgpu::RenderPipeline,
+    /// Volume-slice pipeline (3D texture sampled per fragment).
+    slice_pipeline: SlicePipeline,
     /// Depth-tested text-label billboard pipeline (group 0 = point params).
     label_pipeline: wgpu::RenderPipeline,
     /// Nearest-filtering, clamp-to-edge sampler for crisp image pixels.
@@ -1654,6 +1849,7 @@ impl Scene3dPipeline {
             multiview_mask: None,
             cache: None,
         });
+        let slice_pipeline = SlicePipeline::new(device, &scene_bgl, offscreen_format, DEPTH_FORMAT);
         // Text labels: the point pipeline's params block (group 0, has the
         // viewport) plus the label bitmap (group 1); one instance per label.
         let label_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1801,6 +1997,7 @@ impl Scene3dPipeline {
             mesh_pipeline,
             image_tex_bgl,
             image_pipeline,
+            slice_pipeline,
             label_pipeline,
             image_sampler_nearest,
             image_sampler_linear,
@@ -1856,6 +2053,11 @@ struct Scene3dGpu {
     images: Vec<Scene3dImageGpu>,
     /// Uploaded text labels (bitmap + one instance each), drawn last.
     labels: Vec<Scene3dImageGpu>,
+    /// Uploaded volume slices, drawn after the textured pass.
+    slices: Vec<SliceGpu>,
+    /// Volume textures of the last upload, reused while the sample allocation
+    /// is unchanged.
+    volume_textures: Vec<VolumeTexture>,
     /// Pixel size of the current offscreen target (`[0, 0]` until first sized).
     size: [u32; 2],
     /// Offscreen color view (`Scene3dPipeline::offscreen_format`); the blit
@@ -1930,6 +2132,8 @@ impl Scene3dGpu {
             mesh_count: 0,
             images: Vec::new(),
             labels: Vec::new(),
+            slices: Vec::new(),
+            volume_textures: Vec::new(),
             size: [0, 0],
             color_view: None,
             depth_view: None,
@@ -1978,6 +2182,15 @@ impl Scene3dGpu {
                     .filter_map(|mesh| build_textured_mesh_gpu(device, queue, pipeline, mesh)),
             )
             .collect();
+        let (slices, volume_textures) = build_slices(
+            device,
+            queue,
+            &pipeline.slice_pipeline,
+            &geometry.slices,
+            &self.volume_textures,
+        );
+        self.slices = slices;
+        self.volume_textures = volume_textures;
         self.labels = geometry
             .labels
             .iter()
@@ -2125,6 +2338,16 @@ impl Scene3dGpu {
                 rp.draw(0..image.vertex_count, 0..1);
             }
         }
+        // Volume slices (cut planes): same blend and depth state as the quads.
+        if !self.slices.is_empty() {
+            rp.set_pipeline(pipeline.slice_pipeline.render_pipeline());
+            rp.set_bind_group(0, &self.scene_bind_group, &[]);
+            for slice in &self.slices {
+                rp.set_bind_group(1, &slice.bind_group, &[]);
+                rp.set_vertex_buffer(0, slice.vbuf.slice(..));
+                rp.draw(0..slice.vertex_count, 0..1);
+            }
+        }
         // Point sprites last: alpha-blended billboards over the opaque geometry.
         // Six vertices (two triangles) per instance, one instance per point.
         if let (Some(buf), true) = (&self.point_vbuf, self.point_count > 0) {
@@ -2237,6 +2460,20 @@ impl Scene3dGpu {
             rp.set_bind_group(0, &self.scene_bind_group, &[]);
             rp.set_vertex_buffer(0, buf.slice(..));
             rp.draw(0..self.line_count, 0..1);
+        }
+        // The wide axes (silx `Axes`, `width=3.0`) belong to the same pass.
+        if let (Some(buf), true) = (&self.wide_line_vbuf, self.wide_line_count > 0) {
+            let mut rp = begin_overview_pass(
+                encoder,
+                "rsplot scene3d overview wide axes pass",
+                color_view,
+                depth_view,
+                origin,
+            );
+            rp.set_pipeline(&pipeline.wide_line_pipeline);
+            rp.set_bind_group(0, &self.point_bind_group, &[]);
+            rp.set_vertex_buffer(0, buf.slice(..));
+            rp.draw(0..6, 0..self.wide_line_count);
         }
     }
 }
@@ -2495,6 +2732,7 @@ fn build_label_gpu(
     let instance = Scene3dLabelInstance {
         anchor: label.anchor,
         size: [label.width as f32, label.height as f32],
+        offset: label.quad_offset(),
     };
     let vbuf = make_vertex_buffer(device, queue, &[instance], "rsplot scene3d label")?;
     Some(Scene3dImageGpu {
@@ -3048,6 +3286,13 @@ impl Scene3dFrame {
     }
 }
 
+/// Inverse of a column-major GPU matrix (identity when singular).
+fn invert_gpu_cols(cols: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let rows = std::array::from_fn(|r| std::array::from_fn(|c| cols[c][r]));
+    let inv = Mat4 { rows }.inverse().unwrap_or(Mat4::IDENTITY);
+    std::array::from_fn(|c| std::array::from_fn(|r| inv.rows[r][c]))
+}
+
 /// The orientation indicator's per-frame camera state (silx
 /// `_OverviewViewport`, `Plot3DWidget.py:51-93`): the companion scene to draw
 /// and the slaved camera's matrices, stamped into that scene's uniforms before
@@ -3145,6 +3390,7 @@ fn write_scene_uniforms(
         view_row_z,
         viewport,
         _pad: [0.0, 0.0],
+        inv_mvp: invert_gpu_cols(mvp),
     };
     queue.write_buffer(
         &scene.point_params_buf,
@@ -3211,6 +3457,138 @@ impl egui_wgpu::CallbackTrait for Scene3dCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Colormap, ColormapName, Normalization};
+
+    /// silx `Text2D` (`scene/text.py:269-290`): the quad's lower-left corner
+    /// is `(-width // 2, oy - height)` from the floored anchor pixel, with
+    /// `oy = height // 2` for valign centre and the baseline ascent for
+    /// baseline. Python floor division: `-7 // 2 == -4`.
+    #[test]
+    fn label_quad_offset_follows_silx_text2d() {
+        let mut g = Scene3dGeometry::default();
+        g.add_text([0.0; 3], "0.25", 10.0, Color32::WHITE);
+        g.add_text_valigned(
+            [0.0; 3],
+            "Depth",
+            10.0,
+            Color32::WHITE,
+            TextVAlign::Baseline,
+        );
+        let [centre, base] = [&g.labels[0], &g.labels[1]];
+        let (w, h) = (centre.width as i32, centre.height as i32);
+        let [ox, oy] = centre.quad_offset();
+        assert_eq!(ox, (-w).div_euclid(2) as f32);
+        assert_eq!(oy, (h / 2 - h) as f32);
+        let (w, h) = (base.width as i32, base.height as i32);
+        let [ox, oy] = base.quad_offset();
+        assert_eq!(ox, (-w).div_euclid(2) as f32);
+        // The baseline lies inside the bitmap, so the quad's bottom is below
+        // the anchor by less than its height and its top is above it.
+        assert!(
+            oy > -(h as f32) && oy < 0.0,
+            "baseline offset {oy} for h {h}"
+        );
+        assert_eq!(oy, base.baseline - h as f32);
+    }
+
+    #[test]
+    fn axes_text_aligns_names_on_the_baseline_and_ticks_on_the_centre() {
+        use crate::core::scene3d::axes::{AxesChrome, AxisLabel};
+        let mut chrome = AxesChrome::default();
+        chrome.axis_labels.push(AxisLabel {
+            position: Vec3::ZERO,
+            text: "X".into(),
+        });
+        chrome.tick_labels.push(AxisLabel {
+            position: Vec3::new(1.0, 1.0, 1.0),
+            text: "1".into(),
+        });
+        let mut g = Scene3dGeometry::default();
+        g.add_axes_text(&chrome, Color32::WHITE);
+        assert_eq!(g.labels[0].valign, TextVAlign::Baseline);
+        assert_eq!(g.labels[1].valign, TextVAlign::Center);
+    }
+
+    /// silx `function.py Colormap` GLSL `colormap(value)` (`:405-460`) and its
+    /// `setupProgram` uniforms (`:640-690`), in f64, returning the LUT index the
+    /// NEAREST / MIRRORED_REPEAT texture lookup picks (`None` → `nancolor`).
+    fn silx_glsl_lut_index(
+        norm: Normalization,
+        gamma: f64,
+        range: (f64, f64),
+        v: f64,
+    ) -> Option<usize> {
+        let (lo, hi) = match norm {
+            Normalization::Log => (
+                range.0.max(f32::MIN_POSITIVE as f64).log10(),
+                range.1.max(f32::MIN_POSITIVE as f64).log10(),
+            ),
+            Normalization::Sqrt => (range.0.max(0.0).sqrt(), range.1.max(0.0).sqrt()),
+            Normalization::Arcsinh => (range.0.asinh(), range.1.asinh()),
+            _ => range,
+        };
+        let one_over = if hi != lo { 1.0 / (hi - lo) } else { 0.0 };
+        let clamp01 = |x: f64| x.clamp(0.0, 1.0);
+        let value = match norm {
+            Normalization::Log => {
+                if v > 0.0 {
+                    clamp01(one_over * (v.log10() - lo))
+                } else {
+                    0.0
+                }
+            }
+            Normalization::Sqrt => {
+                if v > 0.0 {
+                    clamp01(one_over * (v.sqrt() - lo))
+                } else {
+                    0.0
+                }
+            }
+            Normalization::Gamma => clamp01(one_over * (v - lo)).powf(gamma),
+            Normalization::Arcsinh => clamp01(one_over * (v.asinh() - lo)),
+            Normalization::Linear => clamp01(one_over * (v - lo)),
+        };
+        if v.is_nan() {
+            return None;
+        }
+        Some(((value * 256.0).floor() as usize).min(255))
+    }
+
+    #[test]
+    fn colormap_lookup_matches_silx_glsl_for_every_norm() {
+        let lut: Vec<[u8; 4]> = (0..=255u8).map(|i| [i, 0, 0, 255]).collect();
+        let nan = [9, 8, 7, 0];
+        let cases = [
+            (Normalization::Linear, 1.0, (-3.0, 7.0)),
+            (Normalization::Linear, 1.0, (4.0, 4.0)),
+            (Normalization::Log, 1.0, (0.5, 900.0)),
+            (Normalization::Sqrt, 1.0, (0.0, 50.0)),
+            (Normalization::Sqrt, 1.0, (2.0, 50.0)),
+            (Normalization::Gamma, 2.5, (-3.0, 7.0)),
+            (Normalization::Arcsinh, 1.0, (-40.0, 600.0)),
+        ];
+        for (norm, gamma, (vmin, vmax)) in cases {
+            let cm = Colormap::new(ColormapName::Gray, vmin, vmax)
+                .with_normalization(norm)
+                .with_gamma(gamma as f32)
+                .with_lut(lut.clone())
+                .with_nan_color(nan);
+            let mut v = -60.0;
+            while v < 1000.0 {
+                let v64: f64 = v;
+                let got = cm.color_at(v64);
+                match silx_glsl_lut_index(norm, gamma, (vmin, vmax), v64) {
+                    Some(idx) => assert_eq!(
+                        got[0] as usize, idx,
+                        "{norm:?} range ({vmin},{vmax}) value {v64}"
+                    ),
+                    None => assert_eq!(got, nan),
+                }
+                v += 0.7319;
+            }
+            assert_eq!(cm.color_at(f64::NAN), nan);
+        }
+    }
 
     #[test]
     fn point_and_pixel_symbols_draw_as_silx_scene_symbols() {
@@ -3287,6 +3665,20 @@ mod tests {
     }
 
     #[test]
+    fn a_wire_box_is_twelve_aliased_two_pixel_lines() {
+        // silx `GroupBBox`: `strokeWidth = 2.0`, `_box.strokeSmooth = False`.
+        let mut g = Scene3dGeometry::new();
+        g.add_wire_box((Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0)), Color32::WHITE);
+        assert!(g.lines.is_empty());
+        assert_eq!(g.wide_lines.len(), 12);
+        assert!(
+            g.wide_lines
+                .iter()
+                .all(|l| l.width == 2.0 && l.smooth == 0.0)
+        );
+    }
+
+    #[test]
     fn bounding_box_with_axes_has_twelve_lines_and_rgb_axes() {
         let mut g = Scene3dGeometry::new();
         g.add_bounding_box_with_axes(
@@ -3294,28 +3686,28 @@ mod tests {
             Color32::from_rgb(200, 200, 200),
         );
 
-        // 3 axes + 9 box edges = 12 lines = 24 line vertices; no triangles.
-        assert_eq!(g.lines.len(), 24);
-        assert!(g.triangles.is_empty());
+        // 3 axes + 9 box edges = 12 lines, each 2 px wide (silx
+        // `BoxWithAxes` `width=2.0`); no triangles.
+        let w = &g.wide_lines;
+        assert_eq!(w.len(), 12);
+        assert!(g.lines.is_empty() && g.triangles.is_empty());
+        assert!(w.iter().all(|l| l.width == 2.0 && l.dash == [0.0, 0.0]));
 
         // X axis: origin → (2,0,0), red.
-        assert_eq!(g.lines[0].pos, [0.0, 0.0, 0.0]);
-        assert_eq!(g.lines[1].pos, [2.0, 0.0, 0.0]);
-        assert_eq!(g.lines[0].color, egui::Rgba::from(Color32::RED).to_array());
+        assert_eq!(w[0].a.pos, [0.0, 0.0, 0.0]);
+        assert_eq!(w[0].b.pos, [2.0, 0.0, 0.0]);
+        assert_eq!(w[0].a.color, egui::Rgba::from(Color32::RED).to_array());
         // Y axis tip (0,3,0) green; Z axis tip (0,0,4) blue.
-        assert_eq!(g.lines[3].pos, [0.0, 3.0, 0.0]);
-        assert_eq!(
-            g.lines[2].color,
-            egui::Rgba::from(Color32::GREEN).to_array()
-        );
-        assert_eq!(g.lines[5].pos, [0.0, 0.0, 4.0]);
-        assert_eq!(g.lines[4].color, egui::Rgba::from(Color32::BLUE).to_array());
+        assert_eq!(w[1].b.pos, [0.0, 3.0, 0.0]);
+        assert_eq!(w[1].a.color, egui::Rgba::from(Color32::GREEN).to_array());
+        assert_eq!(w[2].b.pos, [0.0, 0.0, 4.0]);
+        assert_eq!(w[2].a.color, egui::Rgba::from(Color32::BLUE).to_array());
 
         // Box edges carry the box color, and the far top corner (2,3,4) appears.
         let box_rgba = egui::Rgba::from(Color32::from_rgb(200, 200, 200)).to_array();
-        assert_eq!(g.lines[6].color, box_rgba);
+        assert_eq!(w[3].a.color, box_rgba);
         assert!(
-            g.lines.iter().any(|v| v.pos == [2.0, 3.0, 4.0]),
+            w.iter().any(|l| l.b.pos == [2.0, 3.0, 4.0]),
             "the far corner (max) should be a box-edge endpoint"
         );
     }

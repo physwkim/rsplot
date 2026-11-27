@@ -62,6 +62,10 @@ pub fn picking_segment_in(
     ndc: (f32, f32),
     z_range: (f32, f32),
 ) -> Option<(Vec3, Vec3)> {
+    // silx windowToNdc(checkInside=True): no picking outside the viewport.
+    if !(-1.0..=1.0).contains(&ndc.0) || !(-1.0..=1.0).contains(&ndc.1) {
+        return None;
+    }
     let inv = camera.matrix().inverse()?;
     let near = inv.transform_point(Vec3::new(ndc.0, ndc.1, z_range.0), true);
     let far = inv.transform_point(Vec3::new(ndc.0, ndc.1, z_range.1), true);
@@ -240,6 +244,67 @@ mod tests {
         assert!(segment_triangles_intersection((s0, s1), &[tri]).is_empty());
     }
 
+    /// silx `PickContext.getPickingSegment('scene')` numbers for a perspective
+    /// camera at (2, 1.5, 6) looking along (-0.3, -0.2, -1).
+    #[test]
+    fn picking_segment_matches_silx_numbers() {
+        let cam = Camera::new(
+            30.0,
+            0.1,
+            100.0,
+            (4.0, 3.0),
+            Vec3::new(2.0, 1.5, 6.0),
+            Vec3::new(-0.3, -0.2, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        type Case = ((f32, f32), [f32; 3], [f32; 3]);
+        let cases: [Case; 3] = [
+            (
+                (0.0, 0.0),
+                [1.971_778_4, 1.481_185_6, 5.905_928],
+                [-26.220_98, -17.313_986, -88.069_93],
+            ),
+            (
+                (0.5, -0.25),
+                [1.989_250_4, 1.474_606_5, 5.902_002],
+                [-8.749_309, -23.892_935, -91.995_64],
+            ),
+            (
+                (-0.8, 0.9),
+                [1.943_098_8, 1.504_870_3, 5.909_795],
+                [-54.899_94, 6.370_231_5, -84.203_09],
+            ),
+        ];
+        for (ndc, near, far) in cases {
+            let (n, f) = picking_segment(&cam, ndc).expect("inside the viewport");
+            for (got, want) in [(n, near), (f, far)] {
+                for (g, w) in got.to_array().into_iter().zip(want) {
+                    assert!(
+                        (g - w).abs() <= 1e-3 * w.abs().max(1.0),
+                        "{ndc:?}: {g} vs {w}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn picking_segment_is_none_outside_the_viewport() {
+        let cam = Camera::new(
+            30.0,
+            0.1,
+            100.0,
+            (4.0, 3.0),
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        assert!(picking_segment(&cam, (1.0, -1.0)).is_some());
+        for ndc in [(1.01, 0.0), (-1.01, 0.0), (0.0, 1.01), (0.0, -1.01)] {
+            assert!(picking_segment(&cam, ndc).is_none(), "{ndc:?}");
+        }
+    }
+
     #[test]
     fn picking_segment_round_trips_to_screen_centre_and_depth_ends() {
         // A perspective camera framing the unit box; the centre-screen ray must
@@ -290,5 +355,66 @@ mod tests {
         assert_eq!(hits[0].triangle, 1);
         assert_eq!(hits[1].triangle, 0);
         assert!(hits[0].t < hits[1].t);
+    }
+
+    #[test]
+    fn clip_and_triangle_hits_match_silx_numbers() {
+        // Values from silx `clipSegmentToBounds` / `segmentTrianglesIntersection`.
+        let v = |a: [f32; 3]| Vec3::new(a[0], a[1], a[2]);
+        let bounds = (v([0.0; 3]), v([2.0, 3.0, 4.0]));
+        let clip = |a, b| clip_segment_to_bounds((v(a), v(b)), bounds);
+        let same = |got: Option<(Vec3, Vec3)>, want: Option<([f32; 3], [f32; 3])>| match (got, want)
+        {
+            (None, None) => {}
+            (Some((a, b)), Some((wa, wb))) => {
+                approx_vec(a, v(wa));
+                approx_vec(b, v(wb));
+            }
+            other => panic!("{other:?}"),
+        };
+        same(
+            clip([-1.0, 1.0, 1.0], [5.0, 2.0, 2.0]),
+            Some(([0.0, 7.0 / 6.0, 7.0 / 6.0], [2.0, 1.5, 1.5])),
+        );
+        same(
+            clip([1.0, 1.0, -2.0], [1.0, 1.0, 9.0]),
+            Some(([1.0, 1.0, 0.0], [1.0, 1.0, 4.0])),
+        );
+        same(
+            clip([-1.0, -1.0, -1.0], [3.0, 4.0, 5.0]),
+            Some(([0.0, 0.25, 0.5], [2.0, 2.75, 3.5])),
+        );
+        // silx clips the *line*: a segment beyond the box is pulled back onto it.
+        same(clip([5.0; 3], [6.0; 3]), Some(([5.0; 3], [2.0; 3])));
+        same(
+            clip([0.5, 1.0, 1.0], [1.5, 2.0, 3.0]),
+            Some(([0.5, 1.0, 1.0], [1.5, 2.0, 3.0])),
+        );
+
+        let tris = [
+            [v([0.0, 0.0, 0.0]), v([4.0, 0.0, 0.0]), v([0.0, 4.0, 0.0])],
+            [v([0.0, 0.0, 1.0]), v([4.0, 0.0, 1.0]), v([0.0, 4.0, 1.0])],
+            [v([1.0, 1.0, -1.0]), v([3.0, 1.0, 2.0]), v([1.0, 3.0, 0.5])],
+            [
+                v([10.0, 10.0, 0.0]),
+                v([11.0, 10.0, 0.0]),
+                v([10.0, 11.0, 0.0]),
+            ],
+        ];
+        let hits =
+            segment_triangles_intersection((v([1.0, 1.0, 3.0]), v([1.5, 1.25, -2.0])), &tris);
+        let want: [(usize, f32, [f32; 3]); 3] = [
+            (1, 0.4, [0.425, 0.3, 0.275]),
+            (0, 0.6, [0.3875, 0.325, 0.2875]),
+            (2, 0.673_684_2, [0.747_368_4, 0.168_421_05, 0.084_210_53]),
+        ];
+        assert_eq!(hits.len(), 3);
+        for (h, (i, t, bc)) in hits.iter().zip(want) {
+            assert_eq!(h.triangle, i);
+            approx(h.t, t);
+            for (got, want) in h.barycentric.into_iter().zip(bc) {
+                approx(got, want);
+            }
+        }
     }
 }

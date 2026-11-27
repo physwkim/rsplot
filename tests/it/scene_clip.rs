@@ -236,3 +236,21 @@ fn pick_keeps_later_items_when_the_ray_starts_on_the_kept_side() {
     let got: Vec<_> = w.pick_items((0.0, 0.0)).iter().map(|h| h.item).collect();
     assert_eq!(got, vec![ids[0], ids[2]]);
 }
+
+#[test]
+fn pick_tests_the_unclipped_ray_start_when_the_plane_crosses_outside_the_bounds() {
+    // silx `ClipPlane._pick` signs the plane at `rayObject[0]`, the start of
+    // the full picking segment, not at the point where it enters the bounds.
+    // The plane z = 1.0 lies above the data (z <= 0.8) and below the segment
+    // start (z = 1.14), so the ray crosses it outside the bounds and starts on
+    // the kept side.
+    let (w, ids) = picked_widget(|w| {
+        vec![
+            w.add_item(tri_at(0.2)),
+            w.add_item(plane_z(1.0, 1.0)),
+            w.add_item(tri_at(0.8)),
+        ]
+    });
+    let got: Vec<_> = w.pick_items((0.0, 0.0)).iter().map(|h| h.item).collect();
+    assert_eq!(got, vec![ids[0], ids[2]]);
+}

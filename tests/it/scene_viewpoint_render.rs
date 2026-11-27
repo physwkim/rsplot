@@ -244,3 +244,19 @@ fn field_view_pan_plane_tooltip_names_the_cutting_plane() {
     harness.run();
     harness.get_by_label("Pan the cutting plane. Press Ctrl to rotate the scene.");
 }
+
+/// silx `Settings`: "Azimuth" and "Altitude" are children of the "Light" row.
+#[test]
+fn light_angles_are_indented_under_the_light_row() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let scene = Rc::new(RefCell::new(SceneWidget::new(&rs, 3)));
+    let s = scene.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, 400.0))
+        .build_ui(move |ui| rsplot::scene_settings(ui, &mut s.borrow_mut()));
+    harness.run();
+    let x = |label: &str| harness.get_by_label(label).rect().min.x;
+    assert!(x("Azimuth") > x("Light"), "Azimuth under Light");
+    assert!(x("Altitude") > x("Light"), "Altitude under Light");
+    assert_eq!(x("Fog"), x("Light"), "Fog is a sibling of Light");
+}

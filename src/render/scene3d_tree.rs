@@ -500,7 +500,7 @@ impl SceneTree {
         );
         let chrome = labelled_axes_chrome(bounds, [&names[0], &names[1], &names[2]]);
         for &(a, b) in &chrome.tick_segments {
-            g.add_dashed_line(a.to_array(), b.to_array(), tick, 1.0, 5.0, 10.0);
+            g.add_dashed_line(a.to_array(), b.to_array(), tick, 1.0, [5.0, 10.0], true);
         }
         g.add_axes_text(&chrome, self.foreground);
         Some(g)
@@ -708,6 +708,25 @@ impl SceneTree {
             }
         }
         changed
+    }
+
+    /// Make the iso-surface `iso` (plain or complex) follow `auto` and recompute
+    /// its level from its field's data at once (silx
+    /// `Isosurface.setAutoLevelFunction`). `false` when `iso` is not an
+    /// iso-surface of this tree.
+    pub fn set_isosurface_auto_level(&mut self, iso: ItemId, auto: fn(&[f32]) -> f32) -> bool {
+        if let Some(i) = self.item_mut::<Isosurface>(iso) {
+            i.set_auto_level(auto);
+        } else if let Some(i) = self.item_mut::<ComplexIsosurface>(iso) {
+            i.set_auto_level(auto);
+        } else {
+            return false;
+        }
+        if let Some(parent) = self.parent(iso) {
+            self.mark_dirty(parent);
+            self.sync_children();
+        }
+        true
     }
 
     /// Set the marker of every scatter under `group` (silx
@@ -1094,6 +1113,7 @@ impl SceneTree {
                     self.foreground
                 },
                 PLANE_OUTLINE_WIDTH_PX,
+                true,
             );
         }
         Some(g)
@@ -1232,8 +1252,9 @@ impl SceneTree {
                             }
                         }
                         // The item's own children sit in its frame and are
-                        // hit by the click when the item's box is.
-                        for sub in self.draw_ordered(&c.children) {
+                        // hit by the click when the item's box is. They are
+                        // listed as `getItems()` does, not in draw order.
+                        for &sub in &c.children {
                             if !(env.pickable)(sub) {
                                 continue;
                             }
@@ -1281,9 +1302,11 @@ impl SceneTree {
             inverse.transform_point(world_ray.0, false),
             inverse.transform_point(world_ray.1, false),
         );
-        let Some(ray) = clip_segment_to_bounds(ray, bounds) else {
-            return; // the ray misses the group's bounds
-        };
+        // silx tests the plane on the full segment; the clip only decides
+        // whether the ray reaches the group's bounds at all.
+        if clip_segment_to_bounds(ray, bounds).is_none() {
+            return;
+        }
         let points = segment_plane_intersect(ray.0, ray.1, plane.normal(), plane.point());
         let (lo, hi) = (bounds.0.to_array(), bounds.1.to_array());
         let picked = match points[..] {
@@ -1431,7 +1454,7 @@ mod tests {
 
     fn as_drawn(color: Color32) -> [f32; 4] {
         let mut g = Scene3dGeometry::new();
-        g.add_wide_line([0.0; 3], [1.0; 3], color, 2.0);
+        g.add_wide_line([0.0; 3], [1.0; 3], color, 2.0, true);
         g.wide_lines[0].a.color
     }
 
@@ -1574,5 +1597,67 @@ mod tests {
         assert_eq!((got.vmin, got.vmax, got.gamma), (2.0, 50.0, 3.0));
         assert_eq!(got.nan_color, [1, 2, 3, 255]);
         assert_eq!(got.autoscale_percentiles, (10.0, 90.0));
+    }
+
+    #[test]
+    fn nested_group_bounds_match_silx() {
+        use crate::core::scene3d::transform::RotationCenter as RC;
+        let sc = |x: &[f32], y: &[f32], z: &[f32]| {
+            Scatter3D::new().with_data(x, y, z, &vec![1.0; x.len()])
+        };
+        let mut tree = SceneTree::new();
+        let root = tree.root();
+        let a = tree.add_group(root).unwrap();
+        let b = tree.add_group(a).unwrap();
+        let s1 = tree
+            .add(a, sc(&[0., 2., 1.], &[0., 1., 3.], &[0., 1., 2.]))
+            .unwrap();
+        let s2 = tree.add(a, sc(&[50.], &[50.], &[50.])).unwrap();
+        let s3 = tree.add(b, sc(&[-1., 4.], &[2., 2.], &[0., 5.])).unwrap();
+        tree.set_visible(s2, false);
+        {
+            let t = tree.transform_mut(s1).unwrap();
+            t.set_translation(1., 2., 3.);
+            t.set_scale(2., 1., 0.5);
+            t.set_rotation(30., Vec3::new(0., 1., 0.));
+            t.set_rotation_center(RC::Center, RC::Absolute(0.), RC::Upper);
+        }
+        {
+            let t = tree.transform_mut(b).unwrap();
+            t.set_matrix(Some([[1., 0.5, 0.], [0., 1., 0.], [0.2, 0., 2.]]));
+            t.set_translation(-3., 0., 1.);
+            t.set_rotation(40., Vec3::new(1., 2., 3.));
+            t.set_rotation_center(RC::Lower, RC::Center, RC::Absolute(1.5));
+        }
+        tree.transform_mut(s3).unwrap().set_scale(1., 3., 1.);
+        {
+            let t = tree.transform_mut(a).unwrap();
+            t.set_rotation(25., Vec3::new(1., 0., 1.));
+            t.set_rotation_center(RC::Center, RC::Center, RC::Center);
+            t.set_translation(0.5, 0.5, 0.);
+        }
+        let near = |got: Option<(Vec3, Vec3)>, lo: [f32; 3], hi: [f32; 3]| {
+            let (l, h) = got.expect("bounds");
+            let (l, h) = (l.to_array(), h.to_array());
+            for k in 0..3 {
+                assert!((l[k] - lo[k]).abs() < 1e-4, "lo {l:?} vs {lo:?}");
+                assert!((h[k] - hi[k]).abs() < 1e-4, "hi {h:?} vs {hi:?}");
+            }
+        };
+        near(
+            tree.bounds(s1),
+            [0.76795, 2.0, 2.13397],
+            [4.73205, 5.0, 5.0],
+        );
+        near(
+            tree.bounds(b),
+            [-1.66932, 5.40634, 0.39123],
+            [6.57535, 8.79406, 10.10649],
+        );
+        near(
+            tree.bounds(a),
+            [-2.21892, 0.13474, -0.58948],
+            [8.12495, 11.65933, 11.0872],
+        );
     }
 }

@@ -281,6 +281,12 @@ pub struct SceneWidget {
     pan: Option<PanDrag>,
     /// In-progress pan-plane drag ([`SceneInteractiveMode::PanPlane`]).
     plane_pan: Option<PlanePanDrag>,
+    /// A gesture started during the current left press (silx `ClickOrDrag` left
+    /// its click state); latched until the button is released.
+    press_dragging: bool,
+    /// Ctrl as carried by the latest left press event: silx picks the handler
+    /// set at press, and the drag now starts later, past its threshold.
+    ctrl_at_press: bool,
     plane_pan_available: bool,
     /// Tooltip of the "Pan plane" action: SceneWindow's by default, the field
     /// view's when [`Self::set_plane_pan_tooltip`] says so.
@@ -343,6 +349,8 @@ impl SceneWidget {
             orbit: None,
             pan: None,
             plane_pan: None,
+            press_dragging: false,
+            ctrl_at_press: false,
             plane_pan_available: false,
             plane_pan_tooltip: "Pan selected plane. Press Ctrl to rotate the scene.",
             followed_plane: None,
@@ -952,7 +960,7 @@ impl SceneWidget {
             (self.text_color.a() as f32 * 0.6).round() as u8,
         );
         for &(a, b) in &chrome.tick_segments {
-            geometry.add_dashed_line(a.to_array(), b.to_array(), color, 1.0, 5.0, 10.0);
+            geometry.add_dashed_line(a.to_array(), b.to_array(), color, 1.0, [5.0, 10.0], true);
         }
     }
 
@@ -1022,21 +1030,6 @@ impl SceneWidget {
 
         // Pointer position in physical pixels relative to the scene rect's origin.
         let to_local = |p: Pos2| ((p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp);
-        // silx reports a click only when the press landed on something
-        // (`ndcZ != 1.0`, interaction.py:140-147).
-        self.scene_click = if self.interaction_mode.selects_on_click()
-            && response.clicked_by(PointerButton::Primary)
-        {
-            response
-                .interact_pointer_pos()
-                .filter(|&p| {
-                    self.pick(window_to_ndc(to_local(p), size_px))
-                        .is_some_and(|hit| hit.ndc_depth != 1.0)
-                })
-                .map(|p| (p.x - rect.min.x, p.y - rect.min.y))
-        } else {
-            None
-        };
         // Where the button went down. A drag is only *recognised* after the pointer
         // clears egui's click-vs-drag threshold, by which point
         // `interact_pointer_pos` has already moved; anchoring the orbit/pan at the
@@ -1060,12 +1053,32 @@ impl SceneWidget {
         // cleared depth buffer — the far plane (NDC z = 1). The right button is
         // unbound in every string mode, as silx (it binds RIGHT only in the
         // separate two-button CameraControl, interaction.py:494-511).
-        if response.drag_started_by(PointerButton::Primary)
+        let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
+        let cursor = ui.ctx().input(|i| i.pointer.latest_pos());
+        if let Some(command) = ui.ctx().input(|i| {
+            i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some(modifiers.command),
+                _ => None,
+            })
+        }) {
+            self.ctrl_at_press = command;
+        }
+        // silx starts the drag on the first move past its own threshold, not
+        // egui's click-vs-drag distance.
+        if !self.press_dragging
+            && primary_down
+            && response.is_pointer_button_down_on()
             && let Some(p) = press_origin
+            && let Some(cur) = cursor
+            && silx_drag_started(((cur.x - p.x) * ppp, (cur.y - p.y) * ppp))
         {
-            let ctrl = ui.ctx().input(|i| i.modifiers.command);
             let win = to_local(p);
-            match self.interaction_mode.left_gesture(ctrl) {
+            match self.interaction_mode.left_gesture(self.ctrl_at_press) {
                 Some(LeftGesture::Orbit) => {
                     let pivot = self
                         .pick(window_to_ndc(win, size_px))
@@ -1091,9 +1104,28 @@ impl SceneWidget {
                 }
                 None => {}
             }
+            self.press_dragging =
+                self.orbit.is_some() || self.pan.is_some() || self.plane_pan.is_some();
         }
-        if response.dragged_by(PointerButton::Primary)
-            && let Some(p) = response.interact_pointer_pos()
+        // silx reports a click only when the press landed on something
+        // (`ndcZ != 1.0`, interaction.py:140-147).
+        self.scene_click = if self.interaction_mode.selects_on_click()
+            && !self.press_dragging
+            && response.clicked_by(PointerButton::Primary)
+        {
+            response
+                .interact_pointer_pos()
+                .filter(|&p| {
+                    self.pick(window_to_ndc(to_local(p), size_px))
+                        .is_some_and(|hit| hit.ndc_depth != 1.0)
+                })
+                .map(|p| (p.x - rect.min.x, p.y - rect.min.y))
+        } else {
+            None
+        };
+        if self.press_dragging
+            && primary_down
+            && let Some(p) = cursor
         {
             let local = to_local(p);
             if let Some(orbit) = self.orbit {
@@ -1107,7 +1139,8 @@ impl SceneWidget {
                 drag.current = local;
             }
         }
-        if response.drag_stopped_by(PointerButton::Primary) {
+        if !primary_down {
+            self.press_dragging = false;
             self.orbit = None;
             self.pan = None;
             self.plane_pan = None;
@@ -1130,7 +1163,11 @@ impl SceneWidget {
         // silx keeps `CameraWheel` in both the default and the Ctrl handler set
         // for `Rotate`/`Pan` but has no handler at all for `None`, so the wheel
         // zooms in every mode except `Disabled`.
+        // While the left button is held in a camera mode, silx's FocusManager
+        // routes the wheel to the handler that took the press, which ignores it.
+        let button_held = primary_down && self.interaction_mode.left_gesture(false).is_some();
         if self.interaction_mode.wheel_zooms()
+            && !button_held
             && let Some(p) = response.hover_pos()
         {
             let steps = ui.input(|i| wheel_zoom_steps(&i.events));
@@ -1318,15 +1355,40 @@ fn reading_data(tree: &SceneTree, id: ItemId, pick: &ScenePick) -> Vec<f64> {
             .into_iter()
             .collect();
     }
-    if let (Some(img), ScenePickKind::Image { row, col, .. }) =
-        (tree.item::<ImageData3D>(id), pick.kind)
-    {
+    let xyz = |p: Option<[f32; 3]>| p.map_or_else(Vec::new, |p| p.map(f64::from).to_vec());
+    if let Some(m) = tree.item::<Mesh3D>(id) {
+        return point_index.map_or_else(Vec::new, |i| xyz(m.position_at(i)));
+    }
+    if let Some(b) = tree.item::<Box3D>(id) {
+        return point_index.map_or_else(Vec::new, |i| xyz(b.position_at_vertex(i)));
+    }
+    if let Some(c) = tree.item::<Cylinder3D>(id) {
+        return point_index.map_or_else(Vec::new, |i| xyz(c.position_at_vertex(i)));
+    }
+    if let Some(h) = tree.item::<Hexagon3D>(id) {
+        return point_index.map_or_else(Vec::new, |i| xyz(h.position_at_vertex(i)));
+    }
+    // A transformed image is drawn as a textured mesh: its pixel follows
+    // from the hit's texture coordinate.
+    let pixel = |(w, h): (usize, usize)| match pick.kind {
+        ScenePickKind::Image { row, col, .. } => Some((row, col)),
+        ScenePickKind::TexturedSurface { uv, .. } => Some((
+            ((uv[1] * h as f32) as usize).min(h.saturating_sub(1)),
+            ((uv[0] * w as f32) as usize).min(w.saturating_sub(1)),
+        )),
+        _ => None,
+    };
+    if let Some(img) = tree.item::<ImageData3D>(id) {
+        let Some((row, col)) = pixel(img.dimensions()) else {
+            return Vec::new();
+        };
         let (w, _) = img.dimensions();
         return img.data().get(row * w + col).copied().into_iter().collect();
     }
-    if let (Some(img), ScenePickKind::Image { row, col, .. }) =
-        (tree.item::<ImageRgba3D>(id), pick.kind)
-    {
+    if let Some(img) = tree.item::<ImageRgba3D>(id) {
+        let Some((row, col)) = pixel(img.dimensions()) else {
+            return Vec::new();
+        };
         return img.pixel(row, col).map_or_else(Vec::new, rgba);
     }
     if let Some(hm) = tree.item::<HeightMapData>(id) {
@@ -1503,10 +1565,34 @@ fn pick_content(
             .collect();
         if let Some(hit) = segment_triangles_intersection(segment, &tris).first() {
             let position = hit.position(segment.0, segment.1);
+            let uv_of = |corner: usize| tm.uvs[hit.triangle * 3 + corner];
+            let hit_uv = [0, 1].map(|k| (0..3).map(|c| hit.barycentric[c] * uv_of(c)[k]).sum());
             consider(ScenePick {
                 position,
                 ndc_depth: mvp.transform_point(position, true).z,
-                kind: ScenePickKind::TexturedSurface { mesh },
+                kind: ScenePickKind::TexturedSurface { mesh, uv: hit_uv },
+            });
+        }
+    }
+
+    // Volume slices (the cut plane): same depth-buffer reasoning as the
+    // textured meshes above; the hit carries the voxel-frame position.
+    for (slice, sm) in content.slices.iter().enumerate() {
+        let tris: Vec<[Vec3; 3]> = sm
+            .vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| t.map(Vec3::from_array))
+            .collect();
+        if let Some(hit) = segment_triangles_intersection(segment, &tris).first() {
+            let position = hit.position(segment.0, segment.1);
+            let tc_of = |corner: usize| sm.tex_coords[hit.triangle * 3 + corner];
+            let voxel = [0, 1, 2].map(|k| (0..3).map(|c| hit.barycentric[c] * tc_of(c)[k]).sum());
+            consider(ScenePick {
+                position,
+                ndc_depth: mvp.transform_point(position, true).z,
+                kind: ScenePickKind::VolumeSlice { slice, voxel },
             });
         }
     }
@@ -1548,7 +1634,12 @@ pub enum ScenePickKind {
     /// every rendered fragment including the cut plane
     /// (`interaction.py:153-156, 228-229, 331` via `viewport._pickNdcZGL`), so
     /// this channel keeps orbit/pan/zoom anchored on the slice.
-    TexturedSurface { mesh: usize },
+    /// `uv` is the texture coordinate of the hit.
+    TexturedSurface { mesh: usize, uv: [f32; 2] },
+    /// A volume slice (the cut plane), with its index in the slices channel and
+    /// the hit's position in the volume's voxel frame. Keeps orbit/pan/zoom
+    /// anchored on the slice like silx's depth-buffer read.
+    VolumeSlice { slice: usize, voxel: [f32; 3] },
     /// A [`crate::ClipPlane`] crossed inside its group's bounds (only from
     /// [`SceneWidget::pick_items`]).
     ClipPlane,
@@ -1575,6 +1666,10 @@ pub struct ScenePick {
     pub kind: ScenePickKind,
 }
 
+/// `glLineWidth` of the indicator's axes: silx `Axes.__init__` `width=3.0`
+/// (`primitives.py:870`).
+const OVERVIEW_AXIS_WIDTH: f32 = 3.0;
+
 /// The orientation indicator's scene — port of silx `_OverviewViewport.__init__`
 /// (`Plot3DWidget.py:59-77`): a half-transparent white disc backdrop
 /// (`ColorPoints(0, 0, 0, color=(1., 1., 1., 0.5), size=100)` with the `'o'`
@@ -1591,10 +1686,35 @@ fn overview_geometry() -> Scene3dGeometry {
         OVERVIEW_SIZE_PX as f32,
         PointMarker::Circle,
     );
-    g.add_line([0.0; 3], [2.5, 0.0, 0.0], Color32::from_rgb(255, 0, 0));
-    g.add_line([0.0; 3], [0.0, 2.5, 0.0], Color32::from_rgb(0, 255, 0));
-    g.add_line([0.0; 3], [0.0, 0.0, 2.5], Color32::from_rgb(0, 0, 255));
+    g.add_wide_line(
+        [0.0; 3],
+        [2.5, 0.0, 0.0],
+        Color32::from_rgb(255, 0, 0),
+        OVERVIEW_AXIS_WIDTH,
+        true,
+    );
+    g.add_wide_line(
+        [0.0; 3],
+        [0.0, 2.5, 0.0],
+        Color32::from_rgb(0, 255, 0),
+        OVERVIEW_AXIS_WIDTH,
+        true,
+    );
+    g.add_wide_line(
+        [0.0; 3],
+        [0.0, 0.0, 2.5],
+        Color32::from_rgb(0, 0, 255),
+        OVERVIEW_AXIS_WIDTH,
+        true,
+    );
     g
+}
+
+/// Whether a press-to-cursor displacement in device pixels starts a drag: the
+/// 2D `ClickOrDrag` rule `dx² + dy² >= 5²`. (silx 3D squares the deltas twice,
+/// a bug its own TODO flags; 5 px is its `DRAG_THRESHOLD_SQUARE_DIST` intent.)
+fn silx_drag_started(d: (f32, f32)) -> bool {
+    d.0 * d.0 + d.1 * d.1 >= 25.0
 }
 
 /// One 3D zoom trigger per raw `MouseWheel` event this frame, in delivery
@@ -1628,12 +1748,23 @@ const VIEWPOINT_PRESETS: [(CameraFace, &str, &str); 7] = [
 /// Rotate / Pan mode buttons — silx `InteractiveModeToolBar`'s
 /// `RotateArcballAction` and `PanAction`. Returns `true` when the mode changed.
 pub fn interactive_mode_buttons(ui: &mut Ui, scene: &mut SceneWidget) -> bool {
+    interactive_mode_buttons_with(ui, scene, |_| {})
+}
+
+/// [`interactive_mode_buttons`] with `between` drawn after "Pan" and before
+/// "Pan plane", where silx `SceneWindow` inserts its "Selection" toggle.
+pub fn interactive_mode_buttons_with(
+    ui: &mut Ui,
+    scene: &mut SceneWidget,
+    between: impl FnOnce(&mut Ui),
+) -> bool {
     let before = scene.interactive_mode();
     let mut mode = before;
     ui.selectable_value(&mut mode, SceneInteractiveMode::Rotate, "Rotate")
         .on_hover_text("Rotate the view. Press Ctrl to pan.");
     ui.selectable_value(&mut mode, SceneInteractiveMode::Pan, "Pan")
         .on_hover_text("Pan the view. Press Ctrl to rotate.");
+    between(ui);
     // silx always lists the action and disables it without a plane to move.
     let tip = scene.plane_pan_tooltip;
     ui.add_enabled_ui(scene.plane_pan_enabled(), |ui| {
@@ -1746,8 +1877,9 @@ mod tests {
         let mut w = SceneWidget::new(&rs, 95);
         w.set_bounds(&rs, (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0)));
         let g = w.build_geometry();
-        assert!(!g.wide_lines.is_empty(), "tick lines are dashed lines");
-        assert!(g.wide_lines.iter().all(|l| l.dash == [5.0, 10.0]));
+        let dashed: Vec<_> = g.wide_lines.iter().filter(|l| l.dash != [0.0; 2]).collect();
+        assert!(!dashed.is_empty(), "tick lines are dashed lines");
+        assert!(dashed.iter().all(|l| l.dash == [5.0, 10.0]));
     }
 
     #[test]
@@ -1882,6 +2014,88 @@ mod tests {
         assert_eq!(w.scene_click(), None);
     }
 
+    #[test]
+    fn drag_threshold_is_five_pixels_euclidean() {
+        assert!(!silx_drag_started((4.0, 0.0)));
+        assert!(!silx_drag_started((3.0, 3.0)));
+        assert!(silx_drag_started((5.0, 0.0)));
+        assert!(silx_drag_started((0.0, -5.0)));
+        assert!(silx_drag_started((3.0, 4.0)));
+    }
+
+    /// Press at (60, 40), move `dx` px right, release; whether the orbit began.
+    fn press_move_orbits(id: u64, dx: f32) -> bool {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, id);
+        let mut sheet = Scene3dGeometry::new();
+        sheet.add_triangle(
+            [-900.0, -900.0, 0.0],
+            [900.0, -900.0, 0.0],
+            [0.0, 900.0, 0.0],
+            Color32::from_rgb(40, 90, 200),
+        );
+        w.add_item(GeometryItem::new(sheet));
+        w.set_viewpoint(CameraFace::Front);
+        let before = w.camera().extrinsic.position();
+        let at = egui::pos2(60.0, 40.0);
+        let to = egui::pos2(60.0 + dx, 40.0);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![],
+                vec![button(to, false)],
+            ],
+        );
+        w.camera().extrinsic.position() != before
+    }
+
+    /// Ctrl carried only by the press event (never in the frame input
+    /// modifiers) must pick silx's Ctrl handler set: Rotate + Ctrl pans, so
+    /// the camera moves without orbiting (the view direction is unchanged).
+    #[test]
+    fn ctrl_on_the_press_event_selects_the_ctrl_handler() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 97);
+        w.set_viewpoint(CameraFace::Front);
+        let dir = w.camera().extrinsic.direction();
+        let before = w.camera().extrinsic.position();
+        let at = egui::pos2(60.0, 40.0);
+        let to = egui::pos2(80.0, 40.0);
+        let ctrl_press = egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::COMMAND,
+        };
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![ctrl_press],
+                vec![egui::Event::PointerMoved(to)],
+                vec![],
+                vec![button(to, false)],
+            ],
+        );
+        assert_ne!(w.camera().extrinsic.position(), before, "the camera moved");
+        assert_eq!(w.camera().extrinsic.direction(), dir, "a pan, not an orbit");
+    }
+
+    #[test]
+    fn four_pixels_stay_a_click_and_five_start_a_drag() {
+        assert!(!press_move_orbits(95, 4.0));
+        assert!(press_move_orbits(96, 5.0));
+    }
+
     /// silx emits `sigSceneClicked` only when the press hit something
     /// (`ndcZ != 1.0`, `interaction.py:140-147`), so a click on empty space
     /// reports nothing and leaves the position readout as it was.
@@ -1922,6 +2136,22 @@ mod tests {
         assert!(close(light_direction(0.0, 90.0), [0.0, -1.0, -1e-4]));
     }
 
+    /// Numbers from silx `_DirectionalLightProxy._updateLight` (`_model/items.py`).
+    #[test]
+    fn light_direction_matches_silx_numbers() {
+        let cases = [
+            ((30.0, 40.0), [-0.383_022_2, -0.642_787_6, -0.663_413_9]),
+            ((-120.0, 15.0), [0.836_516_3, -0.258_819_04, 0.482_962_9]),
+            ((200.0, -30.0), [0.296_198_16, 0.5, 0.813_797_7]),
+            ((45.0, 90.0), [-7.071_068e-5, -1.0, -7.071_068e-5]),
+        ];
+        for ((az, alt), want) in cases {
+            for (g, w) in light_direction(az, alt).into_iter().zip(want) {
+                assert!((g - w).abs() <= 1e-6, "({az}, {alt}): {g} vs {w}");
+            }
+        }
+    }
+
     #[test]
     fn zenith_light_keeps_an_azimuth_via_silx_epsilon() {
         // At altitude 90° silx nudges delta to 0.0001 so azimuth still steers.
@@ -1955,10 +2185,11 @@ mod tests {
         );
         let mut w = SceneWidget::new(&rs, 93);
         assert!(w.box_visible());
-        assert!(!w.build_geometry().lines.is_empty());
+        assert!(!w.build_geometry().wide_lines.is_empty());
         w.set_box_visible(&rs, false);
         assert!(!w.box_visible());
-        assert!(w.build_geometry().lines.is_empty());
+        let g = w.build_geometry();
+        assert!(g.lines.is_empty() && g.wide_lines.is_empty());
     }
 
     #[test]
@@ -2063,6 +2294,42 @@ mod tests {
         assert!(c.x.abs() < 1e-4 && c.y.abs() < 1e-4, "{c:?}");
         w.set_projection(SceneProjection::Perspective);
         assert_eq!(w.projection(), SceneProjection::Perspective);
+    }
+
+    #[test]
+    fn the_wheel_does_not_zoom_while_the_left_button_is_held() {
+        // silx `FocusManager` hands wheel events to the handler that took the
+        // press, and the camera handlers ignore them.
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 96);
+        w.set_viewpoint(CameraFace::Front);
+        let at = egui::pos2(100.0, 100.0);
+        run_frames(&mut w, vec![vec![egui::Event::PointerMoved(at)], vec![]]);
+        let before = w.camera().extrinsic.position();
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![wheel(MouseWheelUnit::Line, 0.0, 1.0)],
+            ],
+        );
+        assert_eq!(w.camera().extrinsic.position(), before);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![wheel(MouseWheelUnit::Line, 0.0, 1.0)],
+            ],
+        );
+        assert_ne!(
+            w.camera().extrinsic.position(),
+            before,
+            "wheel zooms when idle"
+        );
     }
 
     #[test]

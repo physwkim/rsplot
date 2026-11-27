@@ -11,17 +11,75 @@
 use egui::collapsing_header::CollapsingState;
 use egui::{Color32, ComboBox, DragValue, Ui};
 
-use crate::core::colormap::{Colormap, ColormapName};
+use crate::core::colormap::{
+    AutoscaleMode, Colormap, ColormapName, Normalization, preferred_colormaps,
+};
+use crate::core::complex::ComplexMode;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
 use crate::render::gpu_scene3d::{ImageInterpolation, PointMarker};
 use crate::render::scene3d_items::{
-    ClipPlane, ComplexCutPlane, ComplexIsosurface, CutPlane, ImageData3D, ImageRgba3D, Isosurface,
-    ScalarField3D, Scatter2D, Scatter2DVisualization,
+    ClipPlane, ColormapMesh3D, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane,
+    HeightMapData, ImageData3D, ImageRgba3D, Isosurface, ScalarField3D, Scatter2D,
+    Scatter2DProperty, Scatter2DVisualization, Scatter3D,
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
 use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
+
+/// silx `ColorEditor`: a swatch that opens a modal `QColorDialog`. The colour
+/// applies while the dialog is open (the caller sees `true` on each change),
+/// OK keeps it and Cancel or Escape restores the colour it opened with.
+pub(crate) fn colour_dialog_button(
+    ui: &mut Ui,
+    id: egui::Id,
+    name: &str,
+    color: &mut Color32,
+    alpha: egui::color_picker::Alpha,
+) -> bool {
+    let open_id = id.with("colour_dialog");
+    let original: Option<Color32> = ui.data(|d| d.get_temp(open_id));
+    let swatch = ui.add(
+        egui::Button::new("")
+            .fill(*color)
+            .min_size(egui::vec2(32.0, ui.spacing().interact_size.y)),
+    );
+    swatch.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::ColorButton,
+            true,
+            format!("Select {name}"),
+        )
+    });
+    if swatch.clicked() && original.is_none() {
+        ui.data_mut(|d| d.insert_temp(open_id, *color));
+    }
+    let Some(original) = ui.data(|d| d.get_temp::<Color32>(open_id)) else {
+        return false;
+    };
+    let mut changed = false;
+    let mut outcome = None;
+    egui::Modal::new(open_id).show(ui.ctx(), |ui| {
+        ui.heading(name);
+        changed = egui::color_picker::color_picker_color32(ui, color, alpha);
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                outcome = Some(true);
+            }
+            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                outcome = Some(false);
+            }
+        });
+    });
+    if outcome == Some(false) {
+        changed |= *color != original;
+        *color = original;
+    }
+    if outcome.is_some() {
+        ui.data_mut(|d| d.remove::<Color32>(open_id));
+    }
+    changed
+}
 
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
 /// `SceneModel`'s scene group). Clicking a label makes the node current.
@@ -36,7 +94,14 @@ pub fn scene_settings(ui: &mut Ui, widget: &mut SceneWidget) {
     let colour_row = |ui: &mut Ui, name: &str, mut c: Color32| -> Option<Color32> {
         ui.horizontal(|ui| {
             ui.label(name);
-            ui.color_edit_button_srgba(&mut c).changed()
+            let id = ui.id().with(name);
+            colour_dialog_button(
+                ui,
+                id,
+                name,
+                &mut c,
+                egui::color_picker::Alpha::BlendOrAdditive,
+            )
         })
         .inner
         .then_some(c)
@@ -65,24 +130,26 @@ pub fn scene_settings(ui: &mut Ui, widget: &mut SceneWidget) {
             LightMode::None
         });
     }
-    // silx `ProxyRow(editorHint=(-90, 90))`: integer sliders.
-    let (azimuth, altitude) = widget.light_angles();
-    let (mut az, mut alt) = (azimuth.round() as i32, altitude.round() as i32);
-    let az_changed = ui
-        .horizontal(|ui| {
-            ui.label("Azimuth");
-            ui.add(egui::Slider::new(&mut az, -90..=90)).changed()
-        })
-        .inner;
-    let alt_changed = ui
-        .horizontal(|ui| {
-            ui.label("Altitude");
-            ui.add(egui::Slider::new(&mut alt, -90..=90)).changed()
-        })
-        .inner;
-    if az_changed || alt_changed {
-        widget.set_light_angles(az as f32, alt as f32);
-    }
+    // silx `ProxyRow(editorHint=(-90, 90))`: integer sliders, children of the Light row.
+    ui.indent("light_angles", |ui| {
+        let (azimuth, altitude) = widget.light_angles();
+        let (mut az, mut alt) = (azimuth.round() as i32, altitude.round() as i32);
+        let az_changed = ui
+            .horizontal(|ui| {
+                ui.label("Azimuth");
+                ui.add(egui::Slider::new(&mut az, -90..=90)).changed()
+            })
+            .inner;
+        let alt_changed = ui
+            .horizontal(|ui| {
+                ui.label("Altitude");
+                ui.add(egui::Slider::new(&mut alt, -90..=90)).changed()
+            })
+            .inner;
+        if az_changed || alt_changed {
+            widget.set_light_angles(az as f32, alt as f32);
+        }
+    });
     let mut fog = widget.fog_mode() == FogMode::Linear;
     if ui.checkbox(&mut fog, "Fog").changed() {
         widget.set_fog_mode(if fog { FogMode::Linear } else { FogMode::None });
@@ -230,17 +297,39 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                 transform_rows(ui, tree, id);
             }
             clip_plane_rows(ui, tree, id);
+            // A Scatter2D draws its colormap between Height map and Marker.
+            if tree.item::<ComplexIsosurface>(id).is_none() && tree.item::<Scatter2D>(id).is_none()
+            {
+                colormap_rows(ui, tree, id);
+            }
             if let IsosurfaceEdit::Delete = isosurface_rows(ui, tree, id) {
                 removed = true;
                 return;
             }
-            add_isosurface_row(ui, tree, id);
+            if let IsosurfaceEdit::Delete = complex_isosurface_rows(ui, tree, id) {
+                removed = true;
+                return;
+            }
             cut_plane_rows(ui, tree, id);
             interpolation_row(ui, tree, id);
+            symbol_rows(ui, tree, id);
             scatter2d_rows(ui, tree, id);
-            complex_isosurface_rows(ui, tree, id);
+            let is_volume = tree.item::<ScalarField3D>(id).is_some()
+                || tree.item::<ComplexField3D>(id).is_some();
+            let is_iso = |tree: &SceneTree, c: ItemId| {
+                tree.item::<Isosurface>(c).is_some() || tree.item::<ComplexIsosurface>(c).is_some()
+            };
+            // silx `initVolumeNode`: the cut plane, then the "Isosurfaces" row.
             for child in tree.children(id) {
-                node_ui(ui, tree, child);
+                if !(is_volume && is_iso(tree, child)) {
+                    node_ui(ui, tree, child);
+                }
+            }
+            if is_volume {
+                egui::CollapsingHeader::new("Isosurfaces")
+                    .id_salt(("isosurfaces", id))
+                    .default_open(true)
+                    .show(ui, |ui| isosurfaces_group(ui, tree, id, is_iso));
             }
         });
     if removed {
@@ -282,23 +371,25 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
 
     let centre = t.rotation_center();
     let mut next = centre;
-    ui.collapsing("Center", |ui| {
-        for (axis, c) in ["X axis", "Y axis", "Z axis"].iter().zip(next.iter_mut()) {
-            center_row(ui, axis, c);
-        }
+    let (angle, axis) = t.rotation();
+    let mut a = angle;
+    let mut ax = [axis.x, axis.y, axis.z];
+    let mut axis_changed = false;
+    ui.collapsing("Rotation", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Angle");
+            ui.add(DragValue::new(&mut a).suffix("°"));
+        });
+        axis_changed = vec3_row(ui, "Axis", &mut ax);
+        ui.collapsing("Center", |ui| {
+            for (axis, c) in ["X axis", "Y axis", "Z axis"].iter().zip(next.iter_mut()) {
+                center_row(ui, axis, c);
+            }
+        });
     });
     if next != centre {
         t.set_rotation_center(next[0], next[1], next[2]);
     }
-
-    let (angle, axis) = t.rotation();
-    let mut a = angle;
-    let mut ax = [axis.x, axis.y, axis.z];
-    ui.horizontal(|ui| {
-        ui.label("Rotation");
-        ui.add(DragValue::new(&mut a).suffix("°"));
-    });
-    let axis_changed = vec3_row(ui, "Axis", &mut ax);
     if a != angle || axis_changed {
         t.set_rotation(a, Vec3::new(ax[0], ax[1], ax[2]));
     }
@@ -312,17 +403,37 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
     let m = t.matrix();
     let mut mm = m;
     ui.collapsing("Matrix", |ui| {
-        for row in mm.iter_mut() {
-            ui.horizontal(|ui| {
-                for v in row.iter_mut() {
-                    ui.add(DragValue::new(v).speed(0.01));
-                }
-            });
+        for (i, row) in mm.iter_mut().enumerate() {
+            matrix_row(ui, i, row);
         }
     });
     if mm != m {
         t.set_matrix(Some(mm));
     }
+}
+
+/// silx `MatrixProxyRow`: the row reads `x; y; z` (`%g`); a click opens the
+/// `Vector3DEditor` (`x:`/`y:`/`z:`), closed by a second click on its label.
+fn matrix_row(ui: &mut Ui, index: usize, row: &mut [f32; 3]) {
+    let key = ui.id().with(("matrix_row", index));
+    let editing = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let text = format!(
+        "{}; {}; {}",
+        fmt_g(row[0], false),
+        fmt_g(row[1], false),
+        fmt_g(row[2], false)
+    );
+    ui.horizontal(|ui| {
+        if ui.selectable_label(editing, text).clicked() {
+            ui.data_mut(|d| d.insert_temp(key, !editing));
+        }
+        if editing {
+            for (name, v) in ["x:", "y:", "z:"].into_iter().zip(row.iter_mut()) {
+                ui.label(name);
+                ui.add(DragValue::new(v).speed(0.01));
+            }
+        }
+    });
 }
 
 /// silx `DataItem3DTransformRow._setScale`: a scale with a zero component is
@@ -380,24 +491,8 @@ fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     };
     let (p, n) = (cp.plane().point(), cp.plane().normal());
     let stroke = cp.stroke_visible();
-    let mut equation = cp.plane().parameters();
-    let equation_before = equation;
-    let named = plane_name(&cp.plane().normal());
-    let mut chosen = named;
-    ComboBox::from_label("Plane")
-        .selected_text(named)
-        .show_ui(ui, |ui| {
-            for name in PLANE_NAMES {
-                ui.selectable_value(&mut chosen, name, name);
-            }
-        });
-    ui.horizontal(|ui| {
-        ui.label("Equation");
-        for c in &mut equation {
-            ui.add(DragValue::new(c).speed(0.01));
-        }
-    });
-    ui.label(equation_text(&equation_before));
+    let (chosen, named, equation, equation_before) =
+        plane_rows(ui, &cp.plane().normal(), cp.plane().parameters());
     let (mut point, mut normal, mut outline) = ([p.x, p.y, p.z], [n.x, n.y, n.z], stroke);
     let point_changed = vec3_row(ui, "Point", &mut point);
     let normal_changed = vec3_row(ui, "Normal", &mut normal);
@@ -436,22 +531,36 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     };
     let (mut level, mut color) = (iso.level(), iso.color());
     let before = (level, color);
+    level = level_slider(ui, tree, id, level);
     ui.horizontal(|ui| {
-        ui.add(DragValue::new(&mut level).speed(0.01));
-        ui.color_edit_button_srgba(&mut color);
+        ui.label("Color");
+        let [_, _, _, a] = color.to_srgba_unmultiplied();
+        let mut picked = Color32::from_rgb(color.r(), color.g(), color.b());
+        let dialog_id = ui.id().with(("iso_colour", id));
+        if colour_dialog_button(
+            ui,
+            dialog_id,
+            "Color",
+            &mut picked,
+            egui::color_picker::Alpha::Opaque,
+        ) {
+            color = Color32::from_rgba_unmultiplied(picked.r(), picked.g(), picked.b(), a);
+        }
     });
     // silx `IsosurfaceRow` "Opacity": a 0-255 row on the colour's alpha.
     let [r, g, b, a] = color.to_srgba_unmultiplied();
-    let mut alpha = a;
-    ui.add(egui::Slider::new(&mut alpha, 0..=255).text("Opacity"));
+    let alpha = commit_slider(ui, id, "Opacity", i32::from(a), 0..=255).map_or(a, |v| v as u8);
     if alpha != a {
         color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
     }
     // Each property is written on its own, as silx's rows do: `set_level`
     // drops an auto-level function, which a colour edit must not.
-    if (level, color) != before {
+    // Bitwise: an unresolved auto level is NaN, and NaN != NaN would read as
+    // an edit.
+    let level_edited = level.to_bits() != before.0.to_bits();
+    if level_edited || color != before.1 {
         let iso = tree.item_mut::<Isosurface>(id).expect("iso-surface");
-        if level != before.0 {
+        if level_edited {
             iso.set_level(level);
         }
         if color != before.1 {
@@ -466,21 +575,117 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     }
 }
 
-/// A scalar-field node's "+" button (silx `IsoSurfaceAddRemoveWidget`): a new
-/// iso-surface at the mean of the data range (`[0, 1]` without data), blue.
-fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
-    let Some(field) = tree.item::<ScalarField3D>(id) else {
-        return;
+/// silx `IsosurfaceRow._LEVEL_SLIDER_RANGE` upper bound.
+const LEVEL_SLIDER_MAX: i32 = 1000;
+
+/// silx `IsosurfaceRow` "Level": `_getValueForLevelSlider` /
+/// `_setLevelFromSliderValue`. Returns the (possibly committed) level.
+fn level_slider(ui: &mut Ui, tree: &SceneTree, id: ItemId, level: f32) -> f32 {
+    let Some((lo, hi)) = tree.parent(id).and_then(|p| volume_range(tree, p)) else {
+        return level;
     };
-    if ui.button("Add iso-surface").clicked() {
-        let (min, max) = field
-            .data_range()
-            .map_or((0.0, 1.0), |(lo, _, hi)| (lo, hi));
+    let offset = if hi != lo {
+        (level - lo) / (hi - lo)
+    } else {
+        0.0
+    };
+    let current = (LEVEL_SLIDER_MAX as f32 * offset) as i32;
+    match commit_slider(ui, id, "Level", current, 0..=LEVEL_SLIDER_MAX) {
+        Some(v) => lo + (hi - lo) * (v as f32 / LEVEL_SLIDER_MAX as f32),
+        None => level,
+    }
+}
+
+/// `(min, max)` of the data range of a volume node (silx `getDataRange`).
+fn volume_range(tree: &SceneTree, field: ItemId) -> Option<(f32, f32)> {
+    let r = if let Some(f) = tree.item::<ScalarField3D>(field) {
+        f.data_range()
+    } else {
+        let f = tree.item::<ComplexField3D>(field)?;
+        f.data_range_for(f.complex_mode())
+    };
+    r.map(|(lo, _, hi)| (lo, hi))
+}
+
+/// silx `ParamTreeView` `IntSliderEditor`: the value is committed when the
+/// slider is released (`sliderReleased`), or at once for a key/click edit.
+/// While dragging the value is held in egui memory, not written back.
+fn commit_slider(
+    ui: &mut Ui,
+    id: ItemId,
+    label: &str,
+    current: i32,
+    range: std::ops::RangeInclusive<i32>,
+) -> Option<i32> {
+    let key = ui.id().with((id, label));
+    let mut v = ui.data(|d| d.get_temp::<i32>(key)).unwrap_or(current);
+    let r = ui.add(egui::Slider::new(&mut v, range).text(label));
+    if r.dragged() {
+        ui.data_mut(|d| d.insert_temp(key, v));
+        return None;
+    }
+    ui.data_mut(|d| d.remove_temp::<i32>(key));
+    (r.changed() || r.drag_stopped()).then_some(v)
+}
+
+/// silx `VolumeIsoSurfacesRow`: the "Complex Mode" row of a complex field,
+/// the iso-surface nodes, then the "+" button.
+fn isosurfaces_group(
+    ui: &mut Ui,
+    tree: &mut SceneTree,
+    id: ItemId,
+    is_iso: impl Fn(&SceneTree, ItemId) -> bool,
+) {
+    if !add_isosurface_row(ui, tree, id, true) {
+        return;
+    }
+    for child in tree.children(id) {
+        if is_iso(tree, child) {
+            node_ui(ui, tree, child);
+        }
+    }
+    add_isosurface_row(ui, tree, id, false);
+}
+
+/// One half of `VolumeIsoSurfacesRow`: with `mode_row` a complex field's
+/// "Complex Mode" combo, else the "+" button (silx `IsoSurfaceAddRemoveWidget`):
+/// a new iso-surface at the mean of the data range (`[0, 1]` without data),
+/// blue. Returns false when a mode change replaced the iso-surfaces.
+fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId, mode_row: bool) -> bool {
+    if mode_row {
+        let Some(field) = tree.item::<ComplexField3D>(id) else {
+            return true;
+        };
+        let mode = field.complex_mode();
+        let mut picked = mode;
+        ComboBox::from_label("Complex Mode")
+            .selected_text(complex_mode_text(mode))
+            .show_ui(ui, |ui| {
+                for m in ComplexField3D::SUPPORTED_MODES {
+                    ui.selectable_value(&mut picked, m, complex_mode_text(m));
+                }
+            });
+        if picked != mode {
+            tree.set_complex_mode(id, picked);
+            return false;
+        }
+        return true;
+    }
+    let range = if let Some(field) = tree.item::<ScalarField3D>(id) {
+        field.data_range()
+    } else if let Some(field) = tree.item::<ComplexField3D>(id) {
+        field.data_range_for(field.complex_mode())
+    } else {
+        return true;
+    };
+    if ui.button("+").clicked() {
+        let (min, max) = range.map_or((0.0, 1.0), |(lo, _, hi)| (lo, hi));
         let iso = Isosurface::new(0.5 * (min + max), Color32::from_rgb(0, 0, 255));
         if tree.add(id, iso).is_some() {
             tree.sync_children();
         }
     }
+    true
 }
 
 /// What the iso-surface rows ask the node to do after they are drawn.
@@ -489,8 +694,37 @@ enum IsosurfaceEdit {
     Delete,
 }
 
-/// A cut-plane node's point and normal (its visibility is the node's own
-/// checkbox); the cut plane of a complex field is the same rows.
+/// silx `PlaneRow`: the "Plane" combo of axis-aligned planes and the
+/// "Equation" parameters. Returns (chosen name, current name, edited
+/// equation, equation before the edit).
+fn plane_rows(
+    ui: &mut Ui,
+    normal: &Vec3,
+    parameters: [f32; 4],
+) -> (&'static str, &'static str, [f32; 4], [f32; 4]) {
+    let mut equation = parameters;
+    let named = plane_name(normal);
+    let mut chosen = named;
+    ComboBox::from_label("Plane")
+        .selected_text(named)
+        .show_ui(ui, |ui| {
+            for name in PLANE_NAMES {
+                ui.selectable_value(&mut chosen, name, name);
+            }
+        });
+    ui.horizontal(|ui| {
+        ui.label("Equation");
+        for c in &mut equation {
+            ui.add(DragValue::new(c).speed(0.01));
+        }
+    });
+    ui.label(equation_text(&parameters));
+    (chosen, named, equation, parameters)
+}
+
+/// silx `initVolumeCutPlaneNode`: the complex "Mode" of a complex field's
+/// plane, the "Plane" rows, and "Show <=Min" (the node's visibility is its own
+/// checkbox; the colormap and interpolation rows follow).
 fn cut_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     fn plane_of(tree: &mut SceneTree, id: ItemId) -> Option<&mut CutPlane> {
         if tree.item::<CutPlane>(id).is_some() {
@@ -500,26 +734,51 @@ fn cut_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                 .map(ComplexCutPlane::cut_plane_mut)
         }
     }
+    let complex = tree.item::<ComplexCutPlane>(id).map(|c| c.complex_mode());
     let Some(cut) = tree.item::<CutPlane>(id).or_else(|| {
         tree.item::<ComplexCutPlane>(id)
             .map(ComplexCutPlane::cut_plane)
     }) else {
         return;
     };
-    let (p, n) = (cut.plane().point(), cut.plane().normal());
-    let (mut point, mut normal) = ([p.x, p.y, p.z], [n.x, n.y, n.z]);
-    let (point_before, normal_before) = (point, normal);
-    vec3_row(ui, "Cut point", &mut point);
-    vec3_row(ui, "Cut normal", &mut normal);
-    if point != point_before || normal != normal_before {
-        let cut = plane_of(tree, id).expect("cut plane");
-        if point != point_before {
-            cut.set_point(Vec3::new(point[0], point[1], point[2]));
-        }
-        if normal != normal_before {
-            cut.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
-        }
+    let mut show_min = cut.display_values_below_min();
+    let show_before = show_min;
+    let mut mode = complex.flatten();
+    let mode_before = mode;
+    if complex.is_some() {
+        ComboBox::from_label("Mode")
+            .selected_text(mode.map_or_else(String::new, complex_mode_text))
+            .show_ui(ui, |ui| {
+                for m in ComplexField3D::SUPPORTED_MODES {
+                    ui.selectable_value(&mut mode, Some(m), complex_mode_text(m));
+                }
+            });
     }
+    let (chosen, named, equation, before) =
+        plane_rows(ui, &cut.plane().normal(), cut.plane().parameters());
+    ui.checkbox(&mut show_min, "Show <=Min");
+    if mode != mode_before
+        && let Some(c) = tree.item_mut::<ComplexCutPlane>(id)
+    {
+        c.set_complex_mode(mode);
+    }
+    let cut = plane_of(tree, id).expect("cut plane");
+    if chosen != named
+        && let Some(n) = PLANE_NORMALS.iter().find(|(name, _)| *name == chosen)
+    {
+        cut.set_normal(Vec3::new(n.1[0], n.1[1], n.1[2]));
+    }
+    if equation != before {
+        cut.plane_mut().set_parameters(equation);
+    }
+    if show_min != show_before {
+        cut.set_display_values_below_min(show_min);
+    }
+}
+
+/// silx `ComplexModeRow`: `mode.value.replace("_", " ").title()`.
+fn complex_mode_text(m: ComplexMode) -> String {
+    py_title(&m.name().replace('_', " "))
 }
 
 /// silx `InterpolationRow`: the sampling mode of the `InterpolationMixIn`
@@ -539,12 +798,12 @@ fn interpolation_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     let mut picked = current;
     ComboBox::from_label("Interpolation")
         .selected_text(match current {
-            ImageInterpolation::Nearest => "nearest",
-            ImageInterpolation::Linear => "linear",
+            ImageInterpolation::Nearest => "Nearest",
+            ImageInterpolation::Linear => "Linear",
         })
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut picked, ImageInterpolation::Nearest, "nearest");
-            ui.selectable_value(&mut picked, ImageInterpolation::Linear, "linear");
+            ui.selectable_value(&mut picked, ImageInterpolation::Nearest, "Nearest");
+            ui.selectable_value(&mut picked, ImageInterpolation::Linear, "Linear");
         });
     if picked == current {
         return;
@@ -560,53 +819,90 @@ fn interpolation_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     }
 }
 
-/// silx `initScatter2DNode`: Mode, Height map, Symbol, Symbol size and Line
+/// silx `SymbolRow` ("Marker") and `SymbolSizeRow` ("Marker size", 1..20);
+/// the size row is disabled when the item has one size per point.
+fn marker_widgets(
+    ui: &mut Ui,
+    id: ItemId,
+    marker: &mut PointMarker,
+    size: &mut f32,
+    size_enabled: bool,
+) {
+    let shown = MARKER_NAMES
+        .iter()
+        .find(|(m, _)| m == marker)
+        .map_or("", |(_, n)| n);
+    ComboBox::from_label("Marker")
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (m, n) in MARKER_NAMES {
+                ui.selectable_value(marker, m, n);
+            }
+        });
+    ui.add_enabled_ui(size_enabled, |ui| {
+        let range = 1..=MAX_MARKER_SIZE as i32;
+        if let Some(v) = commit_slider(ui, id, "Marker size", *size as i32, range) {
+            *size = v as f32;
+        }
+    });
+    if !size_enabled {
+        ui.label("From data");
+    }
+}
+
+/// silx `nodeFromItem` `SymbolMixIn`: the Marker rows of a Scatter3D.
+fn symbol_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(sc) = tree.item::<Scatter3D>(id) else {
+        return;
+    };
+    let (mut marker, mut size) = (sc.marker(), sc.size());
+    let before = (marker, size);
+    marker_widgets(ui, id, &mut marker, &mut size, sc.sizes().is_none());
+    if (marker, size) != before {
+        let sc = tree.item_mut::<Scatter3D>(id).expect("scatter3d");
+        if marker != before.0 {
+            sc.set_marker(marker);
+        }
+        if size != before.1 {
+            sc.set_size(size);
+        }
+    }
+}
+
+/// silx `initScatter2DNode`: Mode, Height map, Colormap, Marker, Marker size and Line
 /// width; the last three follow `isPropertyEnabled` for the current mode.
 fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     let Some(sc) = tree.item::<Scatter2D>(id) else {
         return;
     };
     let mode = sc.visualization();
+    // The marker and its size are used by the same modes.
+    let symbol_on = sc.is_property_enabled(Scatter2DProperty::Symbol, None);
+    let width_on = sc.is_property_enabled(Scatter2DProperty::LineWidth, None);
     let (mut new_mode, mut height) = (mode, sc.is_height_map());
     let (mut marker, mut size, mut width) = (sc.marker(), sc.size(), sc.line_width());
     let before = (new_mode, height, marker, size, width);
     ComboBox::from_label("Mode")
         .selected_text(match mode {
-            Scatter2DVisualization::Points => "points",
-            Scatter2DVisualization::Lines => "lines",
-            Scatter2DVisualization::Solid => "solid",
+            Scatter2DVisualization::Points => "Points",
+            Scatter2DVisualization::Lines => "Lines",
+            Scatter2DVisualization::Solid => "Solid",
         })
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Points, "points");
-            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Lines, "lines");
-            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Solid, "solid");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Points, "Points");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Lines, "Lines");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Solid, "Solid");
         });
     ui.checkbox(&mut height, "Height map");
-    let points = mode == Scatter2DVisualization::Points;
-    ui.add_enabled_ui(points, |ui| {
-        let shown = MARKER_NAMES
-            .iter()
-            .find(|(m, _)| *m == marker)
-            .map_or("", |(_, n)| n);
-        ComboBox::from_label("Symbol")
-            .selected_text(shown)
-            .show_ui(ui, |ui| {
-                for (m, n) in MARKER_NAMES {
-                    ui.selectable_value(&mut marker, m, n);
-                }
-            });
-        ui.add(
-            egui::Slider::new(&mut size, 1.0..=MAX_MARKER_SIZE as f32)
-                .step_by(1.0)
-                .text("Symbol size"),
-        );
+    colormap_rows(ui, tree, id);
+    ui.add_enabled_ui(symbol_on, |ui| {
+        marker_widgets(ui, id, &mut marker, &mut size, true)
     });
-    ui.add_enabled_ui(mode == Scatter2DVisualization::Lines, |ui| {
-        ui.add(
-            egui::Slider::new(&mut width, 1.0..=MAX_LINE_WIDTH as f32)
-                .step_by(1.0)
-                .text("Line width"),
-        );
+    ui.add_enabled_ui(width_on, |ui| {
+        let range = 1..=MAX_LINE_WIDTH as i32;
+        if let Some(v) = commit_slider(ui, id, "Line width", width as i32, range) {
+            width = v as f32;
+        }
     });
     if (new_mode, height, marker, size, width) == before {
         return;
@@ -629,20 +925,212 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     }
 }
 
-/// A colormapped complex iso-surface's level (colour comes from its colormap).
-fn complex_isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+/// silx `ComplexIsosurfaceRow`: Level, "Color Complex Mode", the colormap rows
+/// (which replace Color; the colour mode is never NONE here), Opacity, Delete.
+fn complex_isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceEdit {
     let Some(iso) = tree.item::<ComplexIsosurface>(id) else {
+        return IsosurfaceEdit::None;
+    };
+    let (level, mode, alpha) = (iso.level(), iso.color_mode(), iso.alpha());
+    let new_level = level_slider(ui, tree, id, level);
+    let mut picked = mode;
+    ComboBox::from_label("Color Complex Mode")
+        .selected_text(complex_mode_text(mode))
+        .show_ui(ui, |ui| {
+            for m in ComplexField3D::SUPPORTED_MODES {
+                ui.selectable_value(&mut picked, m, complex_mode_text(m));
+            }
+        });
+    colormap_rows(ui, tree, id);
+    let new_alpha =
+        commit_slider(ui, id, "Opacity", i32::from(alpha), 0..=255).map_or(alpha, |v| v as u8);
+    let iso = tree.item_mut::<ComplexIsosurface>(id).expect("iso-surface");
+    if new_level != level {
+        iso.set_level(new_level);
+    }
+    if picked != mode {
+        iso.set_color_mode(picked);
+    }
+    if new_alpha != alpha {
+        iso.set_alpha(new_alpha);
+    }
+    if ui.button("Delete").clicked() {
+        IsosurfaceEdit::Delete
+    } else {
+        IsosurfaceEdit::None
+    }
+}
+
+/// A copy of the colormap of a `ColormapMixIn` item (silx `item.getColormap()`).
+fn colormap_of(tree: &SceneTree, id: ItemId) -> Option<Colormap> {
+    macro_rules! each {
+        ($($t:ty),*) => {
+            $(if let Some(i) = tree.item::<$t>(id) { return Some(i.colormap().clone()); })*
+        };
+    }
+    each!(
+        Scatter3D,
+        Scatter2D,
+        ColormapMesh3D,
+        ImageData3D,
+        HeightMapData,
+        CutPlane
+    );
+    if let Some(i) = tree.item::<ComplexIsosurface>(id) {
+        return Some(i.colormap().clone());
+    }
+    tree.item::<ComplexCutPlane>(id)
+        .map(|c| c.cut_plane().colormap().clone())
+}
+
+/// Replace the colormap of a `ColormapMixIn` item (silx `item.setColormap`).
+fn set_colormap_of(tree: &mut SceneTree, id: ItemId, cm: Colormap) {
+    macro_rules! each {
+        ($($t:ty),*) => {
+            $(if let Some(i) = tree.item_mut::<$t>(id) { i.set_colormap(cm); return; })*
+        };
+    }
+    each!(
+        Scatter3D,
+        Scatter2D,
+        ColormapMesh3D,
+        ImageData3D,
+        HeightMapData,
+        CutPlane
+    );
+    if let Some(i) = tree.item_mut::<ComplexIsosurface>(id) {
+        i.set_colormap(cm);
+    } else if let Some(c) = tree.item_mut::<ComplexCutPlane>(id) {
+        c.cut_plane_mut().set_colormap(cm);
+    }
+}
+
+/// Python `str.title()`.
+fn py_title(s: &str) -> String {
+    let mut out = String::new();
+    let mut start = true;
+    for c in s.chars() {
+        if c.is_alphabetic() {
+            out.extend(if start {
+                c.to_uppercase().collect::<Vec<_>>()
+            } else {
+                c.to_lowercase().collect()
+            });
+            start = false;
+        } else {
+            out.push(c);
+            start = true;
+        }
+    }
+    out
+}
+
+const NORMALIZATIONS: [(Normalization, &str); 5] = [
+    (Normalization::Linear, "linear"),
+    (Normalization::Log, "log"),
+    (Normalization::Sqrt, "sqrt"),
+    (Normalization::Gamma, "gamma"),
+    (Normalization::Arcsinh, "arcsinh"),
+];
+
+/// silx `ColormapRow`: Name, Normalization, Gamma, Autoscale Mode and the
+/// Min./Max. bounds (checked: set by hand, unchecked: autoscale).
+fn colormap_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(before) = colormap_of(tree, id) else {
         return;
     };
-    let mut level = iso.level();
-    let before = level;
-    ui.horizontal(|ui| {
-        ui.add(DragValue::new(&mut level).speed(0.01));
+    let mut cm = before.clone();
+    ui.collapsing("Colormap", |ui| {
+        let current = cm.name();
+        let preferred = preferred_colormaps();
+        let mut picked: Option<String> = None;
+        ComboBox::from_label("Name")
+            .selected_text(current.as_deref().map(py_title).unwrap_or_default())
+            .show_ui(ui, |ui| {
+                for n in &preferred {
+                    if ui
+                        .selectable_label(current.as_deref() == Some(n), py_title(n))
+                        .clicked()
+                    {
+                        picked = Some(n.clone());
+                    }
+                }
+            });
+        if let Some(named) = picked
+            .filter(|n| current.as_deref() != Some(n))
+            .and_then(|n| Colormap::from_name(&n, cm.vmin, cm.vmax))
+        {
+            cm.lut = named.lut;
+            cm.cursor_color = named.cursor_color;
+        }
+
+        let norm = cm.normalization;
+        let mut chosen = norm;
+        ComboBox::from_label("Normalization")
+            .selected_text(
+                NORMALIZATIONS
+                    .iter()
+                    .find(|(n, _)| *n == norm)
+                    .map_or(String::new(), |(_, l)| py_title(l)),
+            )
+            .show_ui(ui, |ui| {
+                for (n, l) in NORMALIZATIONS {
+                    ui.selectable_value(&mut chosen, n, py_title(l));
+                }
+            });
+        if chosen != norm {
+            let _ = cm.set_normalization(chosen);
+        }
+
+        ui.add_enabled_ui(cm.normalization == Normalization::Gamma, |ui| {
+            let mut gamma = cm.gamma;
+            ui.horizontal(|ui| {
+                ui.label("Gamma");
+                ui.add(DragValue::new(&mut gamma).speed(0.01));
+            });
+            if gamma != cm.gamma {
+                let _ = cm.set_gamma(gamma);
+            }
+        });
+
+        let mode = cm.autoscale_mode();
+        let mut chosen = mode;
+        ComboBox::from_label("Autoscale Mode")
+            .selected_text(py_title(mode.name()))
+            .show_ui(ui, |ui| {
+                for m in AutoscaleMode::ALL {
+                    ui.selectable_value(&mut chosen, m, py_title(m.name()));
+                }
+            });
+        if chosen != mode {
+            cm.set_autoscale_mode(chosen);
+        }
+
+        let (mut lo, mut hi) = (cm.vmin, cm.vmax);
+        let (mut lo_set, mut hi_set) = (!cm.vmin_auto, !cm.vmax_auto);
+        for (name, value, set) in [
+            ("Min.", &mut lo, &mut lo_set),
+            ("Max.", &mut hi, &mut hi_set),
+        ] {
+            ui.horizontal(|ui| {
+                ui.checkbox(set, name).on_hover_text(format!(
+                    "Colormap {} bound:\nCheck to set bound manually, uncheck for autoscale",
+                    name.to_lowercase()
+                ));
+                ui.add_enabled(*set, DragValue::new(value).speed(0.01));
+            });
+        }
+        let bounds = (lo_set.then_some(lo), hi_set.then_some(hi));
+        let swapped = match bounds {
+            (Some(a), Some(b)) if a > b => (Some(b), Some(a)),
+            other => other,
+        };
+        if (lo, hi, lo_set, hi_set) != (cm.vmin, cm.vmax, !cm.vmin_auto, !cm.vmax_auto) {
+            let _ = cm.try_set_vrange(swapped.0, swapped.1);
+        }
     });
-    if level != before {
-        tree.item_mut::<ComplexIsosurface>(id)
-            .expect("iso-surface")
-            .set_level(level);
+    if cm != before {
+        set_colormap_of(tree, id, cm);
     }
 }
 

@@ -82,7 +82,7 @@ fn scalar_field_properties_panel_drives_the_view() {
     );
 
     // Autoscale the colormap over the volume: [5, 10] -> the data range [0, 1].
-    harness.get_by_label("Autoscale").click();
+    harness.get_by_label("Rescale").click();
     harness.run();
     {
         let borrow = app.borrow();
@@ -101,7 +101,9 @@ fn scalar_field_properties_panel_drives_the_view() {
         0,
         "no iso-surfaces initially"
     );
-    harness.get_by_label("Add iso-surface").click();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "+")
+        .click();
     harness.run();
     assert_eq!(
         app.borrow().view.isosurfaces().len(),
@@ -134,7 +136,7 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
         app.borrow().view.cut_plane().interpolation(),
         rsplot::ImageInterpolation::Linear
     );
-    harness.get_by_label("Linear interpolation").click();
+    harness.get_by_label("Linear").click();
     harness.run();
     assert_eq!(
         app.borrow().view.cut_plane().interpolation(),
@@ -143,7 +145,7 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
 
     // silx PlaneDisplayBelowMinItem: checkable, displayed by default.
     assert!(app.borrow().view.cut_plane().display_values_below_min());
-    harness.get_by_label("Display values <= min").click();
+    harness.get_by_label("Displayed").click();
     harness.run();
     assert!(!app.borrow().view.cut_plane().display_values_below_min());
 
@@ -232,9 +234,9 @@ fn light_azimuth_editor_is_limited_to_plus_minus_90() {
     harness.step();
 
     let rect = harness
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .get_all_by_role(egui::accesskit::Role::Slider)
         .find(|n| n.accesskit_node().numeric_value() == Some(90.0))
-        .expect("the azimuth drag-value shows 90")
+        .expect("the azimuth slider shows 90")
         .rect();
     let start = rect.center();
     let end = egui::pos2(start.x + 80.0, start.y);
@@ -275,7 +277,52 @@ fn colormap_picker_follows_the_cut_plane_colormap() {
         .get_all_by_role(egui::accesskit::Role::ComboBox)
         .filter_map(|n| n.accesskit_node().value())
         .collect();
-    assert!(shown.iter().any(|s| s == "Viridis"), "{shown:?}");
+    assert!(shown.iter().any(|s| s == "viridis"), "{shown:?}");
+}
+
+/// silx `PlaneColormapItem.listValues`: the combo offers those twelve names
+/// only, including "reversed gray".
+#[test]
+fn colormap_combo_offers_only_silx_cut_plane_names() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    harness
+        .get_all_by_role(egui::accesskit::Role::ComboBox)
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("jet").is_none());
+    assert!(harness.query_by_label("Jet").is_none());
+    for name in [
+        "gray",
+        "temperature",
+        "red",
+        "green",
+        "blue",
+        "viridis",
+        "magma",
+        "inferno",
+        "plasma",
+        "twilight",
+        "twilight_shifted",
+    ] {
+        harness.get_by_label(name);
+    }
+    harness.get_by_label("reversed gray").click();
+    harness.run();
+    let b = app.borrow();
+    let cm = b.view.cut_plane().colormap();
+    assert_eq!(cm.name().as_deref(), Some("reversed gray"));
+    assert_eq!((cm.vmin, cm.vmax), (5.0, 10.0), "the range is kept");
 }
 
 /// silx `NormalizationNode.__editorChanged` calls `setColormap(..., vmin=getVMin(),
@@ -358,6 +405,127 @@ fn removing_an_isosurface_asks_first_and_only_ok_removes_it() {
     assert_eq!(count(), 0, "OK removes it");
 }
 
+/// silx `SFViewParamTree` row names and value texts.
+#[test]
+fn panel_uses_the_silx_row_names_and_value_texts() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    for name in [
+        "Values<=Min",
+        "Autoscale",
+        "Min",
+        "Max",
+        "Interpolation",
+        "Light Direction",
+        "Azimuth",
+        "Altitude",
+        "Isosurfaces",
+        "Cutting Plane",
+    ] {
+        harness.get_by_label(name);
+    }
+    harness.get_by_label("Displayed");
+    harness.get_by_label("User");
+    // The Isosurfaces row shows the count.
+    harness.get_by_label("0");
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "+")
+        .click();
+    harness.run();
+    // The count and the Opacity legend's right end.
+    assert_eq!(harness.get_all_by_label("1").count(), 2);
+    harness.get_by_label("0");
+    harness.get_by_label("Displayed").click();
+    harness.run();
+    harness.get_by_label("Hidden");
+}
+
+/// silx `ParamTreeView.keyReleaseEvent`: Delete asks to remove the selected
+/// iso-surface, or says to select one.
+#[test]
+fn delete_key_removes_the_selected_isosurface_or_asks_to_select_one() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    app.borrow_mut()
+        .view
+        .add_isosurface(0.5, egui::Color32::BLUE);
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let count = || app.borrow().view.isosurfaces().len();
+
+    harness.key_press(egui::Key::Delete);
+    harness.run();
+    harness.get_by_label("Select an iso-surface to remove it");
+    assert_eq!(count(), 1, "nothing selected, nothing removed");
+    harness.get_by_label("OK").click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label("Select an iso-surface to remove it")
+            .is_none()
+    );
+
+    harness.get_by_label("#0").click();
+    harness.run();
+    harness.key_press(egui::Key::Delete);
+    harness.run();
+    harness.get_by_label("Remove the selected iso-surface?");
+    assert_eq!(count(), 1, "asking removes nothing");
+    harness.get_by_label("OK").click();
+    harness.run();
+    assert_eq!(count(), 0, "OK removes the selected iso-surface");
+}
+
+/// silx `IsoSurfaceAddRemoveWidget`: the "-" button asks to remove the selected
+/// iso-surface, like the Delete key.
+#[test]
+fn minus_button_asks_to_remove_the_selected_isosurface() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    app.borrow_mut()
+        .view
+        .add_isosurface(0.5, egui::Color32::BLUE);
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let minus = |h: &Harness<'_>| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "-")
+            .click()
+    };
+    minus(&harness);
+    harness.run();
+    harness.get_by_label("Select an iso-surface to remove it");
+    harness.get_by_label("OK").click();
+    harness.run();
+    harness.get_by_label("#0").click();
+    harness.run();
+    minus(&harness);
+    harness.run();
+    harness.get_by_label("Remove the selected iso-surface?");
+    harness.get_by_label("OK").click();
+    harness.run();
+    assert_eq!(app.borrow().view.isosurfaces().len(), 0);
+}
+
 /// silx `DataSetItem`: dtype, size (width first), offset, matrix and scale of
 /// the data, printed as numpy prints them.
 #[test]
@@ -438,12 +606,12 @@ fn the_isosurface_level_slider_spans_the_data_range() {
         .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
     harness.step();
     // The blob's data range is [0, 1]; the opacity slider comes first, the
-    // level slider on its own row after it.
+    // level slider on its own row after it, then the light's two.
     let sliders = harness.get_all_by_role(Role::Slider).count();
-    assert_eq!(sliders, 2, "level and opacity");
+    assert_eq!(sliders, 4, "opacity, level, azimuth, altitude");
     harness
         .get_all_by_role(Role::Slider)
-        .last()
+        .nth(1)
         .unwrap()
         .click();
     harness.run();
@@ -451,5 +619,79 @@ fn the_isosurface_level_slider_spans_the_data_range() {
     assert!(
         (level - 0.5).abs() < 0.05,
         "slider centre is mid-range, got {level}"
+    );
+}
+
+/// silx `ColorEditor`: the Style colours open a modal dialog that applies
+/// live and restores the original colour on Cancel.
+#[test]
+fn style_background_dialog_restores_on_cancel() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let before = app.borrow().view.scene().background();
+    harness
+        .get_by_role_and_label(Role::ColorWell, "Select Background")
+        .click();
+    harness.run();
+    let spins: Vec<_> = harness
+        .query_all(By::new().role(Role::SpinButton))
+        .collect();
+    let r = &spins[spins.len() - 4];
+    r.focus();
+    harness.run();
+    let spins: Vec<_> = harness
+        .query_all(By::new().role(Role::SpinButton))
+        .collect();
+    spins[spins.len() - 4].type_text("77");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_ne!(app.borrow().view.scene().background(), before);
+    harness
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .click();
+    harness.run();
+    assert_eq!(app.borrow().view.scene().background(), before);
+}
+
+#[test]
+fn cutting_plane_rows_follow_silx_order() {
+    // silx SFViewParamTree PlaneGroup: Visible, Colormap, Normalization,
+    // Orientation, Interpolation, Autoscale, Min, Max, Values<=Min.
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    harness.run();
+    let y = |label: &str| harness.get_by_label(label).rect().min.y;
+    let rows = [
+        y("Visible"),
+        harness.get_by_value("gray").rect().min.y,
+        harness.get_by_value("linear").rect().min.y,
+        y("Plane 0"),
+        y("Interpolation"),
+        y("Autoscale"),
+        y("Min"),
+        y("Max"),
+        y("Values<=Min"),
+    ];
+    assert!(
+        rows.windows(2).all(|w| w[0] < w[1]),
+        "rows must descend in silx order; y = {rows:?}"
     );
 }

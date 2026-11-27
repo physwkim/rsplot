@@ -36,7 +36,8 @@ fn render(build: impl FnOnce(&mut Scene3dGeometry)) -> Vec<u8> {
 #[test]
 fn wide_line_covers_its_width_in_pixels() {
     for width in [2.0f32, 5.0, 8.0] {
-        let rgba = render(|g| g.add_wide_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, width));
+        let rgba =
+            render(|g| g.add_wide_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, width, false));
         let n = thickness_at_middle(&rgba);
         assert!(
             (n as f32 - width).abs() <= 1.0,
@@ -51,18 +52,19 @@ fn a_wide_line_is_not_thinner_than_a_plain_one() {
         g.add_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA);
     }));
     let wide = thickness_at_middle(&render(|g| {
-        g.add_wide_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 4.0);
+        g.add_wide_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 4.0, false);
     }));
     assert!(thin <= 2, "plain line is {thin} px");
     assert!(wide >= thin + 2, "wide {wide} vs plain {thin}");
 }
 
 #[test]
-fn a_diagonal_wide_line_keeps_its_perpendicular_width() {
-    let rgba = render(|g| g.add_wide_line([0.0, 0.0, 0.5], [1.0, 1.0, 0.5], MAGENTA, 6.0));
-    // Across a 45 degree line the vertical run is width * sqrt(2).
+fn a_diagonal_wide_line_is_width_pixels_along_the_minor_axis() {
+    let rgba = render(|g| g.add_wide_line([0.0, 0.0, 0.5], [1.0, 1.0, 0.5], MAGENTA, 6.0, false));
+    // GL widens along the minor axis: the vertical run of a 45 degree line is
+    // `width`, not width * sqrt(2) (measured on NVIDIA, see scene3d_lines_gl).
     let n = thickness_at_middle(&rgba) as f32;
-    assert!((n - 6.0 * 2f32.sqrt()).abs() <= 1.5, "{n} px");
+    assert!((n - 6.0).abs() <= 1.0, "{n} px");
 }
 
 /// Pixels differing between two snapshots, counted down the middle column.
@@ -130,7 +132,14 @@ fn a_dashed_line_keeps_its_dash_period_in_screen_pixels_at_any_zoom() {
     // A taller blue line in the scene changes the framing, hence the zoom.
     for length in [1.0f32, 3.0] {
         let rgba = render(|g| {
-            g.add_dashed_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 2.0, 5.0, 10.0);
+            g.add_dashed_line(
+                [0.0, 0.5, 0.5],
+                [1.0, 0.5, 0.5],
+                MAGENTA,
+                2.0,
+                [5.0, 10.0],
+                false,
+            );
             g.add_line([0.0, 0.0, 0.5], [0.0, length, 0.5], Color32::BLUE);
         });
         let (runs, gaps) = runs_and_gaps(&rgba);
@@ -163,7 +172,14 @@ fn clipping_the_start_of_a_dashed_line_keeps_the_dash_phase() {
     use rsplot::Vec3;
     let dashed = |clip: bool| {
         lit_columns(&render(|g| {
-            g.add_dashed_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 2.0, 5.0, 10.0);
+            g.add_dashed_line(
+                [0.0, 0.5, 0.5],
+                [1.0, 0.5, 0.5],
+                MAGENTA,
+                2.0,
+                [5.0, 10.0],
+                false,
+            );
             g.add_line([0.0, 0.0, 0.5], [0.0, 1.0, 0.5], Color32::BLUE);
             if clip {
                 g.clip_to_half_space(Vec3::new(0.37, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
@@ -175,4 +191,56 @@ fn clipping_the_start_of_a_dashed_line_keeps_the_dash_phase() {
     assert!(first_lit_in_cut > 40, "the cut removed the start");
     let from = first_lit_in_cut + 2;
     assert_eq!(whole[from..], cut[from..], "dash pattern moved");
+}
+
+/// silx `DashedLines` fragment shader (`primitives.py:590`): a fragment is
+/// dropped when `mod(distance(origin + 0.5, fragCoord), on + off) > on`, where
+/// `fragCoord` is the pixel centre and `origin` the line start in pixels.
+fn silx_dash_lit(start_px: f32, x: usize, on: f32, off: f32) -> bool {
+    let d = ((x as f32 + 0.5) - (start_px + 0.5)).abs();
+    let period = on + off;
+    d - period * (d / period).floor() <= on
+}
+
+#[test]
+fn dash_pattern_matches_silx_fragment_rule() {
+    use rsplot::Vec3;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut w = SceneWidget::new(&rs, 70);
+    let mut g = Scene3dGeometry::new();
+    g.add_dashed_line(
+        [0.0, 0.5, 0.5],
+        [1.0, 0.5, 0.5],
+        MAGENTA,
+        1.0,
+        [5.0, 10.0],
+        false,
+    );
+    g.add_line([0.0, 0.0, 0.5], [0.0, 1.0, 0.5], Color32::BLUE);
+    w.add_item(GeometryItem::new(g));
+    w.set_viewpoint(CameraFace::Front);
+    w.camera_mut().set_size((SIZE as f32, SIZE as f32));
+    let ndc = w
+        .camera()
+        .matrix()
+        .transform_point(Vec3::new(0.0, 0.5, 0.5), true);
+    let start_px = (ndc.x + 1.0) * 0.5 * SIZE as f32;
+    let end = w
+        .camera()
+        .matrix()
+        .transform_point(Vec3::new(1.0, 0.5, 0.5), true);
+    let end_px = (end.x + 1.0) * 0.5 * SIZE as f32;
+    let img = w.snapshot(&rs, (SIZE, SIZE)).expect("snapshot");
+    // The scene chrome tints the row, so magenta is told from grey by r - g.
+    let magenta = |x: usize| {
+        let p = &img[(99 * SIZE as usize + x) * 4..][..4];
+        p[0] as i32 - p[1] as i32 > 100
+    };
+    for x in (start_px.ceil() as usize + 2)..(end_px.floor() as usize - 2) {
+        assert_eq!(
+            magenta(x),
+            silx_dash_lit(start_px, x, 5.0, 10.0),
+            "column {x}, line {start_px}..{end_px}"
+        );
+    }
 }

@@ -7,6 +7,7 @@
 //! (color mapping + bounds), unit-tested without a GPU.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use egui::Color32;
 
@@ -19,8 +20,9 @@ use crate::core::scene3d::plane::{Plane, box_plane_intersect, segment_plane_inte
 use crate::core::scene3d::transform::Item3DTransform;
 use crate::render::gpu_scene3d::{
     ImageInterpolation, PLANE_OUTLINE_WIDTH_PX, PointMarker, Scene3dGeometry, Scene3dImageLayer,
-    Scene3dTexturedMesh, flat_normal,
+    flat_normal,
 };
+use crate::render::scene3d_slice::{Scene3dSliceColormap, Scene3dSliceMesh, Scene3dVolume};
 use crate::render::scene3d_tree::SceneItem;
 
 /// silx's default plot symbol size in pixels (`_config.DEFAULT_PLOT_SYMBOL_SIZE`).
@@ -156,18 +158,27 @@ impl Scatter3D {
         }
     }
 
-    /// Replace the point data (silx `Scatter3D.setData`). The four arrays must be
-    /// the same length; on a length mismatch the data is left unchanged and
-    /// `false` is returned (silx asserts equal lengths).
+    /// Replace the point data (silx `Scatter3D.setData`). `y`, `z` and `values`
+    /// are either `x`'s length or a single value broadcast to every point
+    /// (`x` takes no single value); on a length mismatch the data is left
+    /// unchanged and `false` is returned.
     pub fn set_data(&mut self, x: &[f32], y: &[f32], z: &[f32], values: &[f64]) -> bool {
         let n = x.len();
-        if y.len() != n || z.len() != n || values.len() != n {
+        let fits = |len: usize| len == n || len == 1;
+        if !(fits(y.len()) && fits(z.len()) && fits(values.len())) {
             return false;
         }
+        fn spread<T: Copy>(v: &[T], n: usize) -> Vec<T> {
+            if v.len() == n {
+                v.to_vec()
+            } else {
+                vec![v[0]; n]
+            }
+        }
         self.x = x.to_vec();
-        self.y = y.to_vec();
-        self.z = z.to_vec();
-        self.values = values.to_vec();
+        self.y = spread(y, n);
+        self.z = spread(z, n);
+        self.values = spread(values, n);
         self.resolve_colormap();
         true
     }
@@ -356,6 +367,18 @@ pub enum Scatter2DVisualization {
     Solid,
 }
 
+/// A [`Scatter2D`] style property that only some visualization modes use (silx
+/// `Scatter2D.isPropertyEnabled` names: `symbol`, `symbolSize`, `lineWidth`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scatter2DProperty {
+    /// The marker shape.
+    Symbol,
+    /// The marker size.
+    SymbolSize,
+    /// The edge width in pixels.
+    LineWidth,
+}
+
 /// A 2D scatter `(x, y, value)` placed in the 3D scene: the points lie on the
 /// `z = 0` plane, or are lifted to `z = value` in height-map mode. The value
 /// drives a [`Colormap`], and the data is drawn as markers, triangulation edges,
@@ -436,17 +459,22 @@ impl Scatter2D {
         }
     }
 
-    /// Replace the point data (silx `Scatter2D.setData`). The three arrays must be
-    /// the same length; on a length mismatch the data is left unchanged and
-    /// `false` is returned (silx asserts equal lengths).
+    /// Replace the point data (silx `Scatter2D.setData`). `x` and `y` must be
+    /// the same length and `values` either that length or a single scalar,
+    /// which is broadcast to every point; on a length mismatch the data is
+    /// left unchanged and `false` is returned (silx asserts equal lengths).
     pub fn set_data(&mut self, x: &[f64], y: &[f64], values: &[f64]) -> bool {
         let n = x.len();
-        if y.len() != n || values.len() != n {
+        if y.len() != n || (values.len() != n && values.len() != 1) {
             return false;
         }
         self.x = x.to_vec();
         self.y = y.to_vec();
-        self.values = values.to_vec();
+        self.values = if values.len() == n {
+            values.to_vec()
+        } else {
+            vec![values[0]; n]
+        };
         self.resolve_colormap();
         true
     }
@@ -509,6 +537,26 @@ impl Scatter2D {
     /// The current visualization mode.
     pub fn visualization(&self) -> Scatter2DVisualization {
         self.visualization
+    }
+
+    /// Whether `property` is used by `visualization`, by default the current
+    /// mode (silx `Scatter2D.isPropertyEnabled`): markers by `Points`, the line
+    /// width by `Lines`, nothing by `Solid`.
+    pub fn is_property_enabled(
+        &self,
+        property: Scatter2DProperty,
+        visualization: Option<Scatter2DVisualization>,
+    ) -> bool {
+        match visualization.unwrap_or(self.visualization) {
+            Scatter2DVisualization::Points => {
+                matches!(
+                    property,
+                    Scatter2DProperty::Symbol | Scatter2DProperty::SymbolSize
+                )
+            }
+            Scatter2DVisualization::Lines => property == Scatter2DProperty::LineWidth,
+            Scatter2DVisualization::Solid => false,
+        }
     }
 
     /// Display the value as the `z` coordinate (silx `Scatter2D.setHeightMap`);
@@ -589,9 +637,12 @@ impl Scatter2D {
     }
 
     /// Set the line width in pixels used in LINES mode (silx
-    /// `Scatter2D.setLineWidth`), clamped to silx's `>= 1.0`.
+    /// `Scatter2D.setLineWidth`). silx asserts `width >= 1`: a smaller or NaN
+    /// width is rejected and the previous one stays.
     pub fn set_line_width(&mut self, width: f32) {
-        self.line_width = width.max(1.0);
+        if width >= 1.0 {
+            self.line_width = width;
+        }
     }
 
     /// Builder form of [`set_line_width`](Self::set_line_width).
@@ -674,7 +725,7 @@ impl Scatter2D {
                 for i in 0..self.len() {
                     let [r, g, b, a] = self.colormap.color_at(self.values[i]);
                     let (marker, size) = self.symbol_at(i);
-                    geometry.add_point(
+                    geometry.add_point_2d(
                         self.position(i),
                         Color32::from_rgba_unmultiplied(r, g, b, a),
                         size,
@@ -699,6 +750,7 @@ impl Scatter2D {
                         self.color_rgba(a),
                         self.color_rgba(b),
                         self.line_width,
+                        false,
                     );
                 }
                 // silx picks LINES mode at the data points (5 px square), not
@@ -787,8 +839,21 @@ fn expand_triangles(
 }
 
 /// Common length/range validation for mesh `setData`: per-vertex `normals` (if
-/// any) must match the vertex count, and every `index` (if any) must be in range.
-fn mesh_attrs_valid(n: usize, normals: Option<&[[f32; 3]]>, indices: Option<&[u32]>) -> bool {
+/// any) must match the vertex count, every `index` (if any) must be in range,
+/// and the vertex count must suit the draw `mode`.
+fn mesh_attrs_valid(
+    n: usize,
+    normals: Option<&[[f32; 3]]>,
+    indices: Option<&[u32]>,
+    mode: MeshDrawMode,
+) -> bool {
+    // silx `Geometry.__init__`: a non-empty vertex stream (the indices when
+    // given) needs at least 3 vertices, a multiple of 3 for `triangles`.
+    let stream = indices.map_or(n, <[u32]>::len);
+    if stream != 0 && (stream < 3 || (mode == MeshDrawMode::Triangles && !stream.is_multiple_of(3)))
+    {
+        return false;
+    }
     if let Some(ns) = normals
         && ns.len() != n
     {
@@ -896,7 +961,7 @@ impl Mesh3D {
         {
             return false;
         }
-        if !mesh_attrs_valid(n, normals, indices) {
+        if !mesh_attrs_valid(n, normals, indices, mode) {
             return false;
         }
         self.positions = positions.to_vec();
@@ -971,10 +1036,16 @@ impl Mesh3D {
                             egui::Rgba::from(cs[i2]).to_array(),
                         ],
                     };
-                    g.add_mesh_triangle_rgba(p, rgba, normals);
+                    g.add_mesh_triangle_rgba_indexed(p, rgba, normals, [i0, i1, i2]);
                 }
             },
         );
+    }
+
+    /// Position of vertex `index` (silx `Mesh.getPositionData`, the data of a
+    /// pick).
+    pub fn position_at(&self, index: usize) -> Option<[f32; 3]> {
+        self.positions.get(index).copied()
     }
 }
 
@@ -1055,7 +1126,7 @@ impl ColormapMesh3D {
         if values.len() != n {
             return false;
         }
-        if !mesh_attrs_valid(n, normals, indices) {
+        if !mesh_attrs_valid(n, normals, indices, mode) {
             return false;
         }
         self.positions = positions.to_vec();
@@ -1298,6 +1369,17 @@ fn volume_color_valid(color: &[Color32], n_positions: usize) -> bool {
     color.len() == 1 || color.len() == n_positions
 }
 
+/// The centre owning vertex `vertex` of a volume mesh of `n_vertices` vertices
+/// split evenly over `positions`.
+fn volume_position_at(
+    positions: &[[f32; 3]],
+    n_vertices: usize,
+    vertex: usize,
+) -> Option<[f32; 3]> {
+    let per_volume = n_vertices.checked_div(positions.len())?;
+    positions.get(vertex.checked_div(per_volume)?).copied()
+}
+
 /// One or many axis-aligned boxes (silx `items.mesh.Box`), a four-segment
 /// `cylindrical_volume_mesh` with faceted faces.
 #[derive(Clone, Debug)]
@@ -1382,6 +1464,12 @@ impl Box3D {
     /// Box centre position(s).
     pub fn positions(&self) -> &[[f32; 3]] {
         &self.positions
+    }
+
+    /// Centre of the volume that owns mesh vertex `vertex` (silx `getPosition`,
+    /// the data of a pick: `triangle // (4 * nbFaces)` picks the volume).
+    pub fn position_at_vertex(&self, vertex: usize) -> Option<[f32; 3]> {
+        volume_position_at(&self.positions, self.mesh.len(), vertex)
     }
 
     /// Box size (dx, dy, dz).
@@ -1502,6 +1590,12 @@ impl Cylinder3D {
         &self.positions
     }
 
+    /// Centre of the volume that owns mesh vertex `vertex` (silx `getPosition`,
+    /// the data of a pick: `triangle // (4 * nbFaces)` picks the volume).
+    pub fn position_at_vertex(&self, vertex: usize) -> Option<[f32; 3]> {
+        volume_position_at(&self.positions, self.mesh.len(), vertex)
+    }
+
     /// Cylinder radius.
     pub fn radius(&self) -> f32 {
         self.radius
@@ -1620,6 +1714,12 @@ impl Hexagon3D {
     /// Prism centre position(s).
     pub fn positions(&self) -> &[[f32; 3]] {
         &self.positions
+    }
+
+    /// Centre of the volume that owns mesh vertex `vertex` (silx `getPosition`,
+    /// the data of a pick: `triangle // (4 * nbFaces)` picks the volume).
+    pub fn position_at_vertex(&self, vertex: usize) -> Option<[f32; 3]> {
+        volume_position_at(&self.positions, self.mesh.len(), vertex)
     }
 
     /// Prism external radius.
@@ -2460,15 +2560,22 @@ impl Isosurface {
         self.auto = None;
     }
 
-    /// Set the auto-level function (silx `setAutoLevelFunction`); takes effect on
-    /// the next parent data update.
-    pub fn set_auto_level(&mut self, auto: fn(&[f32]) -> f32) {
+    /// Set the auto-level function (silx `setAutoLevelFunction`). Crate-private:
+    /// silx recomputes the level at once, which needs the parent's data, so
+    /// outside callers go through [`Self::new_auto`] or
+    /// [`SceneTree::set_isosurface_auto_level`](crate::SceneTree::set_isosurface_auto_level).
+    pub(crate) fn set_auto_level(&mut self, auto: fn(&[f32]) -> f32) {
         self.auto = Some(auto);
     }
 
     /// True when the level is computed by an auto-level function.
     pub fn is_auto_level(&self) -> bool {
         self.auto.is_some()
+    }
+
+    /// The auto-level function, if any (silx `getAutoLevelFunction`).
+    pub fn auto_level_function(&self) -> Option<fn(&[f32]) -> f32> {
+        self.auto
     }
 
     /// The iso-surface colour.
@@ -2485,7 +2592,9 @@ impl Isosurface {
     /// change). Fixed levels are left unchanged.
     pub fn resolve(&mut self, data: &[f32]) {
         if let Some(f) = self.auto {
-            self.level = f(data);
+            // silx `_update`: no data leaves an auto level NaN, the function
+            // is not called.
+            self.level = if data.is_empty() { f32::NAN } else { f(data) };
         }
     }
 }
@@ -2531,10 +2640,6 @@ impl SceneItem for Isosurface {
     }
 }
 
-/// Default cut-plane grid resolution: the slice is rasterised onto a
-/// `resolution × resolution` texture (see [`CutPlane`]).
-pub const DEFAULT_CUT_PLANE_RESOLUTION: usize = 256;
-
 /// A colormapped cutting plane through a [`ScalarField3D`] (silx
 /// `plot3d.items.volume.CutPlane`). It carries only presentation state — the
 /// plane geometry, the [`Colormap`], the sampling [`ImageInterpolation`], and a
@@ -2545,24 +2650,16 @@ pub const DEFAULT_CUT_PLANE_RESOLUTION: usize = 256;
 ///
 /// Rendering (built by the owner in [`ScalarField3D::append_to`]): the plane is
 /// intersected with the volume box `(0,0,0)..(width,height,depth)` to get the
-/// contour polygon ([`box_plane_intersect`]); the slice is sampled on a
-/// `resolution × resolution` grid in the plane, each sample coloured through the
-/// colormap (CPU [`Colormap::color_at`], as the other 3D items), and the polygon
-/// is fan-triangulated and emitted as one [`Scene3dTexturedMesh`].
-///
-/// Documented simplification: silx samples the 3D data texture per fragment
-/// (continuous); this port rasterises the slice onto a 2D grid texture, so the
-/// slice sharpness is bounded by `resolution` (the same CPU-colormap deviation as
-/// P1.1–P2.1). The CPU sampler matches silx's texture convention — voxel centre
-/// `(ix,iy,iz)` sits at world `(ix+0.5, iy+0.5, iz+0.5)` — with clamp-to-edge
-/// outside the box; `interpolation` selects nearest vs trilinear sampling and is
-/// also applied to the 2D texture.
+/// contour polygon ([`box_plane_intersect`]), fan-triangulated and emitted as one
+/// [`Scene3dSliceMesh`]; the slice shader samples the volume's 3D texture per
+/// fragment (voxel centre `(ix,iy,iz)` at world `(ix+0.5, iy+0.5, iz+0.5)`,
+/// clamp-to-edge) with `interpolation` and applies the colormap, as silx
+/// `ColormapMesh3D`.
 #[derive(Clone, Debug)]
 pub struct CutPlane {
     plane: Plane,
     colormap: Colormap,
     interpolation: ImageInterpolation,
-    resolution: usize,
     /// Required by [`SceneItem`]; a child is drawn through its parent's
     /// transform stack, so this stays identity.
     transform: Item3DTransform,
@@ -2597,7 +2694,6 @@ impl CutPlane {
             plane: Plane::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
             colormap: Colormap::autoscale(ColormapName::Gray),
             interpolation: ImageInterpolation::Nearest,
-            resolution: DEFAULT_CUT_PLANE_RESOLUTION,
             transform: Item3DTransform::default(),
             stroke_color: Color32::WHITE,
             stroke_visible: true,
@@ -2657,16 +2753,6 @@ impl CutPlane {
         self.interpolation = interpolation;
     }
 
-    /// The grid resolution (texels per axis of the slice texture).
-    pub fn resolution(&self) -> usize {
-        self.resolution
-    }
-
-    /// Set the grid resolution (clamped to ≥ 1).
-    pub fn set_resolution(&mut self, resolution: usize) {
-        self.resolution = resolution.max(1);
-    }
-
     /// The colour of the plane's border stroke — the plane/box intersection
     /// contour (silx `ScalarFieldView.getStrokeColor`,
     /// `ScalarFieldView.py:555-557`).
@@ -2705,20 +2791,6 @@ impl CutPlane {
     pub fn set_display_values_below_min(&mut self, display: bool) {
         self.display_values_below_min = display;
     }
-}
-
-/// An orthonormal in-plane basis `(e1, e2)` for the plane with unit `normal`:
-/// `e1 ⟂ normal`, `e2 = normal × e1`. The seed axis is whichever of x/y is least
-/// aligned with `normal`, so the cross product never collapses.
-fn plane_basis(normal: Vec3) -> (Vec3, Vec3) {
-    let seed = if normal.x.abs() < 0.9 {
-        Vec3::new(1.0, 0.0, 0.0)
-    } else {
-        Vec3::new(0.0, 1.0, 0.0)
-    };
-    let e1 = normal.cross(seed).normalized();
-    let e2 = normal.cross(e1).normalized();
-    (e1, e2)
 }
 
 /// Sample the `(depth, height, width)` field (`zyx`, `width` contiguous) at world
@@ -2764,97 +2836,85 @@ fn sample_field_value(
     }
 }
 
-/// Build the cut-plane textured mesh for `cut_plane` over the `(depth, height,
-/// width)` field, or `None` when the plane does not slice the volume (fewer than
-/// three contour vertices) or the field is empty. The single owner of the
-/// cut-plane geometry, called from [`ScalarField3D::append_to`].
+/// The colormap of a cut-plane slice in shader form: the 256-entry LUT
+/// (`n_colors(256)`, as silx's GL texture) and nan colour premultiplied-linear,
+/// plus the normalization uniforms.
+fn slice_colormap(colormap: &Colormap) -> Scene3dSliceColormap {
+    let premul =
+        |c: [u8; 4]| premul_linear_rgba8(Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]));
+    let (cmap_min, cmap_one_over_range) = colormap.norm_bounds();
+    Scene3dSliceColormap {
+        lut: colormap.n_colors(256).into_iter().map(premul).collect(),
+        nan_color: premul(colormap.nan_color),
+        normalization: colormap.normalization.code(),
+        cmap_min,
+        cmap_one_over_range,
+        gamma: colormap.gamma,
+    }
+}
+
+/// Build the cut-plane slice for `cut_plane` over the `(depth, height, width)`
+/// field, or `None` when the plane does not slice the volume (fewer than three
+/// contour vertices) or the field is empty. The single owner of the cut-plane
+/// geometry, called from [`append_cut_plane`]. The contour polygon is
+/// fan-triangulated; each vertex carries its voxel-frame position as texture
+/// coordinate and the fragment shader samples the volume there (silx
+/// `ColormapMesh3D`).
 fn build_cut_plane_mesh(
-    data: &[f32],
+    data: &Arc<Vec<f32>>,
     depth: usize,
     height: usize,
     width: usize,
     cut_plane: &CutPlane,
-) -> Option<Scene3dTexturedMesh> {
+) -> Option<Scene3dSliceMesh> {
     if data.is_empty() {
         return None;
     }
     let normal = cut_plane.plane.normal();
+    let point = cut_plane.plane.point();
     let bounds = (
         Vec3::new(0.0, 0.0, 0.0),
         Vec3::new(width as f32, height as f32, depth as f32),
     );
-    let contour = box_plane_intersect(bounds, normal, cut_plane.plane.point());
+    let contour = box_plane_intersect(bounds, normal, point);
     if contour.len() < 3 {
         return None;
     }
-
-    // Plane-space coordinates (s along e1, t along e2) of every contour vertex,
-    // measured from the first vertex.
-    let (e1, e2) = plane_basis(normal);
-    let origin = contour[0];
-    let st: Vec<(f32, f32)> = contour
-        .iter()
-        .map(|&v| {
-            let d = v - origin;
-            (d.dot(e1), d.dot(e2))
-        })
-        .collect();
-    let (mut smin, mut smax) = (f32::INFINITY, f32::NEG_INFINITY);
-    let (mut tmin, mut tmax) = (f32::INFINITY, f32::NEG_INFINITY);
-    for &(s, t) in &st {
-        smin = smin.min(s);
-        smax = smax.max(s);
-        tmin = tmin.min(t);
-        tmax = tmax.max(t);
-    }
-    let sspan = (smax - smin).max(f32::MIN_POSITIVE);
-    let tspan = (tmax - tmin).max(f32::MIN_POSITIVE);
-
-    // Rasterise the slice onto a res×res grid (row-major, row 0 = t at tmin),
-    // colouring each sample through the colormap → premultiplied-linear RGBA8.
-    let res = cut_plane.resolution.max(1);
-    let mut pixels = Vec::with_capacity(res * res * 4);
-    for j in 0..res {
-        let t = tmin + (j as f32 + 0.5) / res as f32 * tspan;
-        for i in 0..res {
-            let s = smin + (i as f32 + 0.5) / res as f32 * sspan;
-            let p = origin + e1 * s + e2 * t;
-            let value = sample_field_value(data, depth, height, width, p, cut_plane.interpolation);
-            // silx's colormap GLSL discards texels whose *normalized* value clamps
-            // to 0 (raw ≤ vmin) when displayValuesBelowMin is off — the discard
-            // runs after normalization but before the isnan test, so NaN still
-            // takes nancolor rather than being punched out (`function.py:462-520`).
-            let color = if !cut_plane.display_values_below_min
-                && !(value as f64).is_nan()
-                && cut_plane.colormap.normalize(value as f64) == 0.0
-            {
-                Color32::TRANSPARENT
-            } else {
-                let [r, g, b, a] = cut_plane.colormap.color_at(value as f64);
-                Color32::from_rgba_unmultiplied(r, g, b, a)
-            };
-            pixels.extend_from_slice(&premul_linear_rgba8(color));
-        }
-    }
-
-    // Fan-triangulate the contour; each vertex's UV is its plane coordinate
-    // normalised to the grid's bounding rect.
-    let uv = |k: usize| [(st[k].0 - smin) / sspan, (st[k].1 - tmin) / tspan];
     let mut vertices = Vec::with_capacity((contour.len() - 2) * 3);
-    let mut uvs = Vec::with_capacity((contour.len() - 2) * 3);
     for k in 1..contour.len() - 1 {
         for &idx in &[0usize, k, k + 1] {
             vertices.push(contour[idx].to_array());
-            uvs.push(uv(idx));
         }
     }
-    Some(Scene3dTexturedMesh {
-        pixels,
-        width: res as u32,
-        height: res as u32,
+    // silx cutplane.py: a nearest-sampled plane lying exactly on a voxel edge
+    // (axis normal, integer plane point) is nudged by `normal * 1e-6` so it
+    // lands in the voxel on the normal's side.
+    let on_voxel_edge = cut_plane.interpolation == ImageInterpolation::Nearest
+        && [
+            (Vec3::new(1.0, 0.0, 0.0), point.x),
+            (Vec3::new(0.0, 1.0, 0.0), point.y),
+            (Vec3::new(0.0, 0.0, 1.0), point.z),
+        ]
+        .iter()
+        .any(|&(axis, c)| normal == axis && c.trunc() == c);
+    let tex_offset = if on_voxel_edge {
+        (normal * 1e-6).to_array()
+    } else {
+        [0.0; 3]
+    };
+    Some(Scene3dSliceMesh {
+        volume: Scene3dVolume {
+            data: data.clone(),
+            depth,
+            height,
+            width,
+        },
+        tex_coords: vertices.clone(),
         vertices,
-        uvs,
         interpolation: cut_plane.interpolation,
+        colormap: slice_colormap(&cut_plane.colormap),
+        display_values_below_min: cut_plane.display_values_below_min,
+        tex_offset,
     })
 }
 
@@ -2873,7 +2933,7 @@ fn resolve_cut_plane_colormap(cut_plane: &mut CutPlane, data: &[f32]) {
 /// and the current projection of a [`ComplexField3D`].
 #[derive(Clone, Debug, Default)]
 struct Volume {
-    data: Vec<f32>,
+    data: Arc<Vec<f32>>,
     depth: usize,
     height: usize,
     width: usize,
@@ -2888,7 +2948,7 @@ impl Volume {
         if depth < 2 || height < 2 || width < 2 || data.len() != depth * height * width {
             return false;
         }
-        self.data = data.to_vec();
+        self.data = Arc::new(data.to_vec());
         self.depth = depth;
         self.height = height;
         self.width = width;
@@ -3306,7 +3366,7 @@ fn append_colormapped_isosurface(
 /// `ComplexCutPlane._syncDataWithParent`).
 fn append_cut_plane(
     geometry: &mut Scene3dGeometry,
-    data: &[f32],
+    data: &Arc<Vec<f32>>,
     depth: usize,
     height: usize,
     width: usize,
@@ -3314,7 +3374,7 @@ fn append_cut_plane(
     raw_bounds: Option<(Vec3, Vec3)>,
 ) {
     if let Some(mesh) = build_cut_plane_mesh(data, depth, height, width, cut_plane) {
-        geometry.add_textured_mesh(mesh);
+        geometry.add_slice_mesh(mesh);
     }
     // Border stroke: the plane/box intersection contour as a closed line loop
     // (silx PlaneInGroup.contourVertices, primitives.py:1082-1101
@@ -3334,6 +3394,7 @@ fn append_cut_plane(
                     b.to_array(),
                     cut_plane.stroke_color,
                     PLANE_OUTLINE_WIDTH_PX,
+                    true,
                 );
             }
         }
@@ -3575,14 +3636,19 @@ impl ComplexIsosurface {
         self.iso.set_level(level);
     }
 
-    /// Set the auto-level function (silx `setAutoLevelFunction`).
-    pub fn set_auto_level(&mut self, auto: fn(&[f32]) -> f32) {
-        self.iso.set_auto_level(auto);
-    }
-
     /// True when the level is computed by an auto-level function.
     pub fn is_auto_level(&self) -> bool {
         self.iso.is_auto_level()
+    }
+
+    /// The auto-level function, if any (silx `getAutoLevelFunction`).
+    pub fn auto_level_function(&self) -> Option<fn(&[f32]) -> f32> {
+        self.iso.auto_level_function()
+    }
+
+    /// Crate-private for the reason of [`Isosurface::set_auto_level`].
+    pub(crate) fn set_auto_level(&mut self, auto: fn(&[f32]) -> f32) {
+        self.iso.set_auto_level(auto);
     }
 
     /// The colour mode used to colour the surface.
@@ -3751,12 +3817,10 @@ impl ComplexCutPlane {
     /// The samples this plane slices: its own mode's projection, or the field's
     /// current one (silx `_syncDataWithParent`: `getData(mode)` and
     /// `getDataRange(mode)`).
-    fn data_of<'a>(&self, field: &'a ComplexField3D) -> std::borrow::Cow<'a, [f32]> {
+    fn data_of(&self, field: &ComplexField3D) -> Arc<Vec<f32>> {
         match self.mode {
-            Some(m) if m != field.mode => {
-                std::borrow::Cow::Owned(field.projected_data(m).unwrap_or_default())
-            }
-            _ => std::borrow::Cow::Borrowed(&field.volume.data),
+            Some(m) if m != field.mode => Arc::new(field.projected_data(m).unwrap_or_default()),
+            _ => field.volume.data.clone(),
         }
     }
 }
@@ -3782,7 +3846,7 @@ impl SceneItem for ComplexCutPlane {
     }
     fn parent_changed(&mut self, parent: &dyn SceneItem) {
         if let Some(field) = parent.as_any().downcast_ref::<ComplexField3D>() {
-            let data = self.data_of(field).into_owned();
+            let data = self.data_of(field);
             resolve_cut_plane_colormap(&mut self.cut, &data);
         }
     }
@@ -4415,8 +4479,125 @@ impl SceneItem for ComplexField3D {
 
 #[cfg(test)]
 mod tests {
+    /// Column sums and sample vertices of silx `Box`/`Cylinder`/`Hexagon`
+    /// meshes for two volumes rotated 30° about (1, 1, 0).
+    #[test]
+    fn cylindrical_volumes_match_silx_vertices_and_normals() {
+        fn check(
+            mesh: &Mesh3D,
+            n: usize,
+            psum: [f64; 3],
+            nsum: [f64; 3],
+            p5: [f32; 3],
+            n5: [f32; 3],
+        ) {
+            let p = mesh.position_data();
+            let nr = mesh.normal_data().expect("normals");
+            assert_eq!(p.len(), n);
+            let sum = |v: &[[f32; 3]]| {
+                (0..3)
+                    .map(|k| v.iter().map(|r| f64::from(r[k])).sum::<f64>())
+                    .collect::<Vec<_>>()
+            };
+            for k in 0..3 {
+                assert!((sum(p)[k] - psum[k]).abs() < 1e-3, "psum {k}");
+                assert!((sum(nr)[k] - nsum[k]).abs() < 1e-3, "nsum {k}");
+                assert!((p[5][k] - p5[k]).abs() < 1e-4, "p5 {k}");
+                assert!((nr[5][k] - n5[k]).abs() < 1e-4, "n5 {k}");
+            }
+        }
+        let pos = [[0.0, 0.0, 0.0], [2.0, 3.0, 4.0]];
+        let red = [Color32::RED];
+        let rot = (30.0, [1.0, 1.0, 0.0]);
+        let mut b = Box3D::new();
+        assert!(b.set_data([2.0, 1.0, 3.0], &red, &pos, rot));
+        check(
+            &b.mesh,
+            96,
+            [96.0, 144.0, 192.0],
+            [-2.828_427, 2.828_427, -6.928_204],
+            [1.429_849_1, -0.929_849_1, 0.768_708],
+            [2.799_038_2, 0.200_961_86, -1.060_660_2],
+        );
+        let mut c = Cylinder3D::new();
+        assert!(c.set_data(1.5, 2.0, &red, 7, &pos, rot));
+        check(
+            &c.mesh,
+            168,
+            [168.0, 252.0, 336.0],
+            [-8.707_203, 8.707_205, -21.328_207],
+            [1.753_072_5, -0.253_072_44, 0.335_695_33],
+            [1.399_519_1, 0.100_480_95, -0.530_330_1],
+        );
+        let mut h = Hexagon3D::new();
+        assert!(h.set_data(1.5, 2.0, &red, &pos, rot));
+        check(
+            &h.mesh,
+            144,
+            [144.0, 216.0, 288.0],
+            [-8.267_027, 8.267_027, -20.25],
+            [1.753_072_5, -0.253_072_44, 0.335_695_33],
+            [2.524_519, 1.573_557_1, -0.388_228_53],
+        );
+    }
+
+    /// silx `Scatter2D.setLineWidth` asserts `width >= 1`, so a smaller (or
+    /// NaN) width raises and the previous width stays.
+    #[test]
+    fn scatter2d_line_width_below_one_is_rejected_not_clamped() {
+        let mut s = Scatter2D::new();
+        assert_eq!(s.line_width(), 1.0);
+        s.set_line_width(2.5);
+        for bad in [0.0, -1.0, 0.99, f32::NAN] {
+            s.set_line_width(bad);
+            assert_eq!(s.line_width(), 2.5, "{bad} replaced the width");
+        }
+        s.set_line_width(1.0);
+        assert_eq!(s.line_width(), 1.0);
+    }
+
     use super::*;
     use crate::render::scene3d_tree::{ItemId, SceneTree};
+
+    /// silx `Geometry.__init__` asserts a non-empty vertex stream has at least
+    /// 3 vertices, and a multiple of 3 for `triangles`.
+    #[test]
+    fn mesh_set_data_rejects_vertex_counts_the_draw_mode_cannot_form() {
+        let p = |n: usize| vec![[0.0, 0.0, 0.0]; n];
+        let white = || MeshColor::Uniform(Color32::WHITE);
+        let cases = [
+            (MeshDrawMode::Triangles, 4, None, false),
+            (MeshDrawMode::Triangles, 6, None, true),
+            (MeshDrawMode::Triangles, 2, None, false),
+            (MeshDrawMode::TriangleStrip, 2, None, false),
+            (MeshDrawMode::TriangleStrip, 4, None, true),
+            (MeshDrawMode::Fan, 2, None, false),
+            (MeshDrawMode::Fan, 3, None, true),
+            (MeshDrawMode::Triangles, 0, None, true),
+            // The stream is the index list when there is one.
+            (MeshDrawMode::Triangles, 3, Some(vec![0, 1, 2, 0]), false),
+            (
+                MeshDrawMode::Triangles,
+                3,
+                Some(vec![0, 1, 2, 2, 1, 0]),
+                true,
+            ),
+        ];
+        for (mode, n, idx, ok) in cases {
+            let mut m = Mesh3D::new();
+            assert_eq!(
+                m.set_data(&p(n), white(), None, mode, idx.as_deref()),
+                ok,
+                "Mesh3D {mode:?} n={n} idx={idx:?}"
+            );
+            let mut c = ColormapMesh3D::new();
+            assert_eq!(
+                c.set_data(&p(n), &vec![0.0; n], None, mode, idx.as_deref()),
+                ok,
+                "ColormapMesh3D {mode:?} n={n} idx={idx:?}"
+            );
+        }
+    }
 
     #[test]
     fn data_getters_return_what_was_set() {
@@ -4596,6 +4777,18 @@ mod tests {
         let mut img = ImageData3D::new();
         img.set_data(&[-5.0, 0.0, 5.0, 15.0], 2, 2);
         assert_eq!((img.colormap().vmin, img.colormap().vmax), (-5.0, 15.0));
+    }
+
+    #[test]
+    fn scatter3d_single_values_are_broadcast_to_every_point() {
+        let mut s = Scatter3D::new();
+        assert!(s.set_data(&[0.0, 1.0, 2.0], &[5.0], &[6.0], &[7.0]));
+        assert_eq!(s.y_data(), &[5.0, 5.0, 5.0]);
+        assert_eq!(s.z_data(), &[6.0, 6.0, 6.0]);
+        assert_eq!(s.value_data(), &[7.0, 7.0, 7.0]);
+        // Any other length is still rejected and leaves the data.
+        assert!(!s.set_data(&[0.0, 1.0, 2.0], &[1.0, 2.0], &[6.0], &[7.0]));
+        assert_eq!(s.x_data().len(), 3);
     }
 
     #[test]
@@ -4849,7 +5042,7 @@ mod tests {
     #[test]
     fn set_data_rejects_length_mismatch() {
         let mut s = Scatter3D::new();
-        assert!(!s.set_data(&[0.0, 1.0], &[0.0], &[0.0, 1.0], &[0.0, 1.0]));
+        assert!(!s.set_data(&[0.0, 1.0], &[0.0, 1.0, 2.0], &[0.0, 1.0], &[0.0, 1.0]));
         assert!(s.is_empty(), "rejected data must not be partially stored");
         assert!(s.set_data(&[0.0, 1.0], &[2.0, 3.0], &[4.0, 5.0], &[6.0, 7.0]));
         assert_eq!(s.len(), 2);
@@ -4942,6 +5135,17 @@ mod tests {
         assert!(s.is_empty(), "rejected data must not be partially stored");
         assert!(s.set_data(&[0.0, 1.0], &[2.0, 3.0], &[4.0, 5.0]));
         assert_eq!(s.len(), 2);
+    }
+
+    #[test]
+    fn scatter2d_single_value_is_broadcast_to_every_point() {
+        // silx `Scatter2D.setData`: a single scalar value is accepted.
+        let mut s = Scatter2D::new();
+        assert!(s.set_data(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0], &[7.0]));
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.value_data(), &[7.0, 7.0, 7.0]);
+        // A longer, wrong-length value array is still rejected.
+        assert!(!s.set_data(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0], &[1.0, 2.0]));
     }
 
     #[test]
@@ -5604,6 +5808,18 @@ mod tests {
     }
 
     #[test]
+    fn auto_level_function_is_readable_until_a_fixed_level_replaces_it() {
+        fn mean(d: &[f32]) -> f32 {
+            d.iter().sum::<f32>() / d.len() as f32
+        }
+        let mut iso = Isosurface::new_auto(mean, Color32::RED);
+        let f = iso.auto_level_function().expect("auto function");
+        assert_eq!(f(&[1.0, 3.0]), 2.0);
+        iso.set_level(5.0);
+        assert!(iso.auto_level_function().is_none());
+    }
+
+    #[test]
     fn auto_level_resolves_when_the_child_joins_and_when_the_data_changes() {
         let (data, d, h, w) = blob_field();
         let expect = mean_plus_std(&data);
@@ -5732,7 +5948,7 @@ mod tests {
         let mut rig = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
         assert!(!rig.tree.is_visible(rig.cut), "cut plane hidden by default");
         let g = rig.geometry();
-        assert!(g.textured_meshes.is_empty(), "hidden cut plane → no mesh");
+        assert!(g.slices.is_empty(), "hidden cut plane → no slice");
     }
 
     #[test]
@@ -5742,28 +5958,9 @@ mod tests {
         cp.set_point(Vec3::new(1.0, 2.0, 3.0));
         cp.set_normal(Vec3::new(0.0, 0.0, 2.0)); // normalised to (0,0,1)
         cp.set_interpolation(ImageInterpolation::Nearest);
-        cp.set_resolution(0); // clamps to ≥1
         assert_eq!(sf.cut().plane().point().to_array(), [1.0, 2.0, 3.0]);
         assert_eq!(sf.cut().plane().normal().to_array(), [0.0, 0.0, 1.0]);
         assert_eq!(sf.cut().interpolation(), ImageInterpolation::Nearest);
-        assert_eq!(sf.cut().resolution(), 1);
-    }
-
-    #[test]
-    fn plane_basis_is_orthonormal() {
-        for n in [
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(0.0, 1.0, 0.0),
-            Vec3::new(1.0, 0.0, 0.0),
-            Vec3::new(1.0, 2.0, 3.0).normalized(),
-        ] {
-            let (e1, e2) = plane_basis(n);
-            assert!((e1.length() - 1.0).abs() < 1e-5, "e1 unit");
-            assert!((e2.length() - 1.0).abs() < 1e-5, "e2 unit");
-            assert!(e1.dot(n).abs() < 1e-5, "e1 ⟂ n");
-            assert!(e2.dot(n).abs() < 1e-5, "e2 ⟂ n");
-            assert!(e1.dot(e2).abs() < 1e-5, "e1 ⟂ e2");
-        }
     }
 
     #[test]
@@ -5812,18 +6009,20 @@ mod tests {
             let cp = sf.cut_mut();
             cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
             cp.set_point(Vec3::new(2.5, 2.5, 2.5));
-            cp.set_resolution(16);
         }
         sf.show(true);
         let g = sf.geometry();
-        assert_eq!(g.textured_meshes.len(), 1, "one cut-plane mesh");
-        let m = &g.textured_meshes[0];
+        assert_eq!(g.slices.len(), 1, "one cut-plane slice");
+        let m = &g.slices[0];
         // The z=2.5 plane ∩ the box is a square (4 contour verts) → fan = 2
         // triangles = 6 vertices.
         assert_eq!(m.vertices.len(), 6);
-        assert_eq!(m.uvs.len(), 6);
-        assert_eq!((m.width, m.height), (16, 16));
-        assert_eq!(m.pixels.len(), 16 * 16 * 4, "res×res premultiplied RGBA8");
+        assert_eq!(
+            m.tex_coords, m.vertices,
+            "texture coordinate = voxel-frame position"
+        );
+        assert_eq!((m.volume.width, m.volume.height, m.volume.depth), (5, 5, 5));
+        assert_eq!(m.volume.data.len(), 125);
         // Every vertex lies on z=2.5 and the contour spans the full box face.
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for v in &m.vertices {
@@ -5838,51 +6037,35 @@ mod tests {
     }
 
     #[test]
-    fn cut_plane_discards_below_min_texels_when_display_off() {
-        // R2-51: silx CutPlane.setDisplayValuesBelowMin(False) runs `if (value ==
-        // 0.) { discard; }` on the normalized value, punching texels whose raw
-        // value clamps to vmin (or below) out of the slice.
-        let (data, d, h, w) = blob_field(); // background 0.0, central block 1.0
+    fn cut_plane_slice_carries_the_below_min_flag() {
+        // The discard itself runs in the slice shader; see
+        // `tests/it/scene3d_cutplane_texture.rs` for the rendered behaviour.
+        let (data, d, h, w) = blob_field();
         let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
-        {
-            let cp = sf.cut_mut();
-            // vmin 0.5 → the 0.0 background (and the block/background trilinear
-            // fringe below 0.5) normalizes to 0.
-            cp.set_colormap(Colormap::new(ColormapName::Gray, 0.5, 1.0));
-            cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
-            cp.set_point(Vec3::new(2.5, 2.5, 2.5)); // z=2.5 slices the block
-            cp.set_resolution(16);
-        }
+        sf.cut_mut().set_normal(Vec3::new(0.0, 0.0, 1.0));
+        sf.cut_mut().set_point(Vec3::new(2.5, 2.5, 2.5));
         sf.show(true);
-        let transparent = |sf: &mut Rig| -> usize {
-            let g = sf.geometry();
-            g.textured_meshes[0]
-                .pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .filter(|c| c[3] == 0)
-                .count()
-        };
-        // Default (display on): below-min texels are drawn opaque, none discarded.
-        assert_eq!(
-            transparent(&mut sf),
-            0,
-            "default draws below-min texels opaque"
-        );
+        assert!(sf.geometry().slices[0].display_values_below_min);
         sf.cut_mut().set_display_values_below_min(false);
-        let holes = transparent(&mut sf);
-        assert!(holes > 0, "below-min discard punches transparent texels");
-        // The above-vmin block core stays opaque (not everything discarded).
-        let g = sf.geometry();
-        let opaque = g.textured_meshes[0]
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|c| c[3] == 255)
-            .count();
-        assert!(opaque > 0, "above-min block texels stay opaque");
+        assert!(!sf.geometry().slices[0].display_values_below_min);
+    }
+
+    #[test]
+    fn cut_plane_nearest_on_a_voxel_edge_is_nudged_like_silx() {
+        // cutplane.py:318-333: nearest + axis normal + integer plane point →
+        // textureOffset = normal * 1e-6; otherwise zero.
+        let (data, d, h, w) = blob_field();
+        let mut sf = Rig::new(ScalarField3D::new().with_data(&data, d, h, w));
+        sf.cut_mut().set_normal(Vec3::new(0.0, 0.0, 1.0));
+        sf.cut_mut().set_interpolation(ImageInterpolation::Nearest);
+        sf.show(true);
+        sf.cut_mut().set_point(Vec3::new(2.5, 2.5, 2.0));
+        assert_eq!(sf.geometry().slices[0].tex_offset, [0.0, 0.0, 1e-6]);
+        sf.cut_mut().set_point(Vec3::new(2.5, 2.5, 2.5));
+        assert_eq!(sf.geometry().slices[0].tex_offset, [0.0; 3]);
+        sf.cut_mut().set_interpolation(ImageInterpolation::Linear);
+        sf.cut_mut().set_point(Vec3::new(2.5, 2.5, 2.0));
+        assert_eq!(sf.geometry().slices[0].tex_offset, [0.0; 3]);
     }
 
     #[test]
@@ -5912,10 +6095,7 @@ mod tests {
         }
         sf.show(true);
         let g = sf.geometry();
-        assert!(
-            g.textured_meshes.is_empty(),
-            "plane misses the volume → no mesh"
-        );
+        assert!(g.slices.is_empty(), "plane misses the volume → no slice");
         assert!(g.lines.is_empty(), "plane misses the volume → no stroke");
     }
 
@@ -6015,13 +6195,13 @@ mod tests {
         sf.cut_mut().set_stroke_visible(false);
         let g2 = sf.geometry();
         assert!(outline(&g2).is_empty(), "stroke hidden → no loop");
-        assert_eq!(g2.textured_meshes.len(), 1, "slice still drawn");
+        assert_eq!(g2.slices.len(), 1, "slice still drawn");
 
         // Hidden plane: neither slice nor stroke.
         sf.cut_mut().set_stroke_visible(true);
         sf.show(false);
         let g3 = sf.geometry();
-        assert!(outline(&g3).is_empty() && g3.textured_meshes.is_empty());
+        assert!(outline(&g3).is_empty() && g3.slices.is_empty());
     }
 
     /// A 2×2×2 complex field with one distinctive sample (`3 + 4i`) so each
@@ -6102,6 +6282,73 @@ mod tests {
         assert!((ComplexMode::Phase.to_scalar(3.0, 4.0) - 4.0f32.atan2(3.0)).abs() < 1e-6);
         // The two hue-display modes have no scalar (project to 0.0).
         assert_eq!(ComplexMode::AmplitudePhase.to_scalar(3.0, 4.0), 0.0);
+    }
+
+    /// silx `ComplexField3D.getData(mode=...)` / `getDataRange(mode)` of the
+    /// 2×2×2 field `[3+4j, -1, -2j, -3-3j, 1+1j, 0, 2-1j, -0.5+0.25j]`.
+    #[test]
+    fn complex_field_modes_match_silx_numbers() {
+        let re = [3.0, -1.0, 0.0, -3.0, 1.0, 0.0, 2.0, -0.5];
+        let im = [4.0, 0.0, -2.0, -3.0, 1.0, 0.0, -1.0, 0.25];
+        let cf = ComplexField3D::new().with_data(&re, &im, 2, 2, 2);
+        type Case = (ComplexMode, [f32; 8], (f32, f32, f32));
+        let cases: [Case; 5] = [
+            (ComplexMode::Real, re, (-3.0, 1.0, 3.0)),
+            (ComplexMode::Imaginary, im, (-3.0, 0.25, 4.0)),
+            (
+                ComplexMode::Absolute,
+                [
+                    5.0,
+                    1.0,
+                    2.0,
+                    4.242_640_5,
+                    std::f32::consts::SQRT_2,
+                    0.0,
+                    2.236_068,
+                    0.559_017,
+                ],
+                (0.0, 0.559_017, 5.0),
+            ),
+            (
+                ComplexMode::Phase,
+                [
+                    0.927_295_2,
+                    std::f32::consts::PI,
+                    -1.570_796_4,
+                    -2.356_194_5,
+                    std::f32::consts::FRAC_PI_4,
+                    0.0,
+                    -0.463_647_63,
+                    2.677_945,
+                ],
+                (
+                    -2.356_194_5,
+                    std::f32::consts::FRAC_PI_4,
+                    std::f32::consts::PI,
+                ),
+            ),
+            // numpy: `abs(z) ** 2` squares the float32 amplitude.
+            (
+                ComplexMode::SquareAmplitude,
+                [25.0, 1.0, 4.0, 17.999_998, 1.999_999_9, 0.0, 5.0, 0.3125],
+                (0.0, 0.3125, 25.0),
+            ),
+        ];
+        for (mode, want, range) in cases {
+            let got = cf.projected_data(mode).unwrap();
+            if matches!(mode, ComplexMode::Phase | ComplexMode::SquareAmplitude) {
+                // f32 `atan2` differs by one ulp between libm and numpy, and
+                // `ComplexMode::to_scalar` (core/complex.rs, shared with the 2D
+                // views) squares `re² + im²` where numpy squares the rounded
+                // amplitude: 18 vs 17.999998.
+                for (g, w) in got.iter().zip(want) {
+                    assert!((g - w).abs() <= 2.5e-6, "{mode:?} {g} vs {w}");
+                }
+                continue;
+            }
+            assert_eq!(got, want, "{mode:?} data");
+            assert_eq!(cf.data_range_for(mode), Some(range), "{mode:?} range");
+        }
     }
 
     #[test]
@@ -6327,13 +6574,13 @@ mod tests {
             .set_point(Vec3::new(0.0, 1.5, 0.0));
 
         let g_default = rig.geometry();
-        assert_eq!(g_default.textured_meshes.len(), 1, "field-mode slice");
+        assert_eq!(g_default.slices.len(), 1, "field-mode slice");
 
         rig.cut_mut().set_complex_mode(Some(ComplexMode::Real));
         let g_real = rig.geometry();
-        assert_eq!(g_real.textured_meshes.len(), 1);
+        assert_eq!(g_real.slices.len(), 1);
         assert_ne!(
-            g_default.textured_meshes[0].pixels, g_real.textured_meshes[0].pixels,
+            g_default.slices[0].volume.data, g_real.slices[0].volume.data,
             "own-mode slice differs from the field-mode slice"
         );
 
@@ -6341,7 +6588,7 @@ mod tests {
         rig.cut_mut().set_complex_mode(Some(ComplexMode::Absolute));
         let g_same = rig.geometry();
         assert_eq!(
-            g_same.textured_meshes[0].pixels, g_default.textured_meshes[0].pixels,
+            g_same.slices[0].volume.data, g_default.slices[0].volume.data,
             "own mode equal to the field mode uses the field slice"
         );
     }

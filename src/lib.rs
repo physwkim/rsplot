@@ -129,12 +129,12 @@ pub use crate::render::save::{
 };
 pub use crate::render::scene3d_items::{
     Box3D, ClipPlane, ColormapMesh3D, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane,
-    Cylinder3D, DEFAULT_CUT_PLANE_RESOLUTION, DEFAULT_ISOSURFACE_COLOR,
-    DEFAULT_SCATTER2D_LINE_WIDTH, DEFAULT_SCATTER3D_SIZE, GeometryItem, HeightMapData,
-    HeightMapRGBA, Hexagon3D, ImageData3D, ImageRgba3D, Isosurface, Mesh3D, MeshColor,
-    MeshDrawMode, ScalarField3D, Scatter2D, Scatter2DVisualization, Scatter3D, SelectedRegion,
-    mean_plus_std,
+    Cylinder3D, DEFAULT_ISOSURFACE_COLOR, DEFAULT_SCATTER2D_LINE_WIDTH, DEFAULT_SCATTER3D_SIZE,
+    GeometryItem, HeightMapData, HeightMapRGBA, Hexagon3D, ImageData3D, ImageRgba3D, Isosurface,
+    Mesh3D, MeshColor, MeshDrawMode, ScalarField3D, Scatter2D, Scatter2DProperty,
+    Scatter2DVisualization, Scatter3D, SelectedRegion, mean_plus_std,
 };
+pub use crate::render::scene3d_slice::{Scene3dSliceColormap, Scene3dSliceMesh, Scene3dVolume};
 pub use crate::render::scene3d_tree::{
     HighlightMode, ItemId, SceneItem, SceneSelection, SceneTree, TreeHit,
 };
