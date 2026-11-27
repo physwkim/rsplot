@@ -141,3 +141,15 @@ fn plot1d_options_menu_toggles_the_legends_window() {
     h.run();
     assert!(app.borrow().legends_open());
 }
+
+#[test]
+fn plot1d_options_menu_toggles_the_curves_stats_window() {
+    let (app, mut h) = plot1d_with_toolbar();
+    h.run();
+    assert!(!app.borrow().stats_open());
+    h.get_by_label("…").click();
+    h.run();
+    h.get_by_label("Curves stats").click();
+    h.run();
+    assert!(app.borrow().stats_open());
+}

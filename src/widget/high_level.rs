@@ -732,6 +732,9 @@ pub struct ToolbarResponse {
     /// The "Legends" entry of the options menu was clicked (silx legends dock
     /// toggle); `Plot1D` toggles its legends window.
     pub legends_clicked: bool,
+    /// The "Curves stats" entry of the options menu was clicked (silx stats
+    /// dock toggle); `Plot1D` toggles its statistics window.
+    pub stats_clicked: bool,
     /// The profile mode the profile button or its menu asked for (silx
     /// `ProfileToolBar` multi-mode action); `Plot2D` applies it.
     pub profile_mode: Option<ProfileMode>,
@@ -829,6 +832,7 @@ impl Default for ToolChecks {
             roi: false,
             fit: false,
             legends: false,
+            stats: false,
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
             profile_clearable: false,
@@ -847,6 +851,7 @@ struct ToolChecks {
     roi: bool,
     fit: bool,
     legends: bool,
+    stats: bool,
     /// The active profile mode, and the one the profile button toggles back to.
     profile: ProfileMode,
     profile_chosen: ProfileMode,
@@ -8214,6 +8219,11 @@ impl PlotWidget {
                 if ui.checkbox(&mut legends, "Legends").changed() {
                     out.legends_clicked = true;
                 }
+                // silx `PlotOptionButton` entry: the stats dock toggle.
+                let mut stats = self.tool_checked.stats;
+                if ui.checkbox(&mut stats, "Curves stats").changed() {
+                    out.stats_clicked = true;
+                }
             }
             // silx `PanWithArrowKeysAction` (a control-menu entry).
             let mut pan = self.pan_with_arrow_keys();
@@ -11314,6 +11324,8 @@ pub struct Plot1D {
     curves_roi: crate::widget::curves_roi_widget::CurvesRoiWidget,
     curves_roi_open: bool,
     legends_open: bool,
+    stats_open: bool,
+    stats: crate::widget::stats_widget::StatsWidget,
     fit: crate::widget::fit_widget::FitWidget,
     /// The curve the fit window fits (silx `FitAction` fitted item).
     fit_item: Option<ItemHandle>,
@@ -11352,6 +11364,8 @@ impl Plot1D {
             curves_roi: Default::default(),
             curves_roi_open: false,
             legends_open: false,
+            stats_open: false,
+            stats: crate::widget::stats_widget::StatsWidget::new(),
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
             fit_item: None,
             x_range_updated_on_zoom: false,
@@ -11705,6 +11719,16 @@ impl Plot1D {
         self.legends_open = open;
     }
 
+    /// Whether the statistics window the options menu opens is shown.
+    pub fn stats_open(&self) -> bool {
+        self.stats_open
+    }
+
+    /// Show or hide the statistics window (silx stats dock).
+    pub fn set_stats_open(&mut self, open: bool) {
+        self.stats_open = open;
+    }
+
     /// Whether the ROI table window the toolbar's ROI button opens is shown.
     pub fn curves_roi_open(&self) -> bool {
         self.curves_roi_open
@@ -11764,6 +11788,7 @@ impl Plot1D {
         ToolChecks {
             roi: self.curves_roi_open,
             legends: self.legends_open,
+            stats: self.stats_open,
             fit: self.fit.is_open(),
             ..ToolChecks::default()
         }
@@ -11837,6 +11862,29 @@ impl Plot1D {
         }
         if out.legends_clicked {
             self.legends_open = !self.legends_open;
+        }
+        if out.stats_clicked {
+            self.stats_open = !self.stats_open;
+        }
+        if self.stats_open {
+            let id = egui::Id::new(self.inner.plot().id).with("stats_window");
+            let viewport = (
+                self.inner.x_limits(),
+                self.inner.y_limits(YAxis::Left).unwrap_or((0.0, 1.0)),
+            );
+            let inner = &self.inner;
+            let stats = &mut self.stats;
+            let signals = crate::widget::detached::show_detached(
+                ui.ctx(),
+                id,
+                "Curves stats",
+                egui::vec2(560.0, 220.0),
+                None,
+                |ui| inner.show_all_stats_widget(ui, stats, Some(viewport)),
+            );
+            if signals.close_requested {
+                self.stats_open = false;
+            }
         }
         if self.legends_open {
             let id = egui::Id::new(self.inner.plot().id).with("legends_window");
@@ -13091,6 +13139,7 @@ impl Plot2D {
             roi: false,
             fit: false,
             legends: false,
+            stats: false,
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
             profile_clearable: self.profile.mode != ProfileMode::None
