@@ -678,6 +678,9 @@ struct LineStats {
     control_visible: bool,
     /// silx `showRadioButtons`: the auto / manual radio buttons are shown.
     radio_visible: bool,
+    /// The data-range option changed: refresh at the next [`Self::observe`]
+    /// even in manual mode (silx `setStatsOnVisibleData` -> `_updateAllStats`).
+    refresh_pending: bool,
 }
 
 impl LineStats {
@@ -690,6 +693,15 @@ impl LineStats {
             values: vec![String::new(); STAT_COLUMNS.len()],
             control_visible: true,
             radio_visible: false,
+            refresh_pending: false,
+        }
+    }
+
+    /// silx `setStatsOnVisibleData`: a change refreshes the values at once.
+    fn set_on_visible_data(&mut self, on: bool) {
+        if self.table.on_visible_data() != on {
+            self.table.set_on_visible_data(on);
+            self.refresh_pending = true;
         }
     }
 
@@ -734,6 +746,9 @@ impl LineStats {
     /// `_updateItemObserve`: like [`Self::update_all`] but blanks the values
     /// when no item of the kind is active; does nothing in manual mode.
     fn observe(&mut self, inputs: &[(&str, StatsInput<'_>)], active: &[&str], vp: Viewport) {
+        if std::mem::take(&mut self.refresh_pending) {
+            self.update_all(inputs, active, vp);
+        }
         if self.table.update_mode() == UpdateMode::Manual {
             return;
         }
@@ -809,7 +824,7 @@ impl BasicGridStatsWidget {
 
     /// silx `setStatsOnVisibleData`.
     pub fn set_stats_on_visible_data(&mut self, on: bool) {
-        self.core.table.set_on_visible_data(on);
+        self.core.set_on_visible_data(on);
     }
 
     /// The `name:` labels in display order.
@@ -921,7 +936,7 @@ impl BasicLineStatsWidget {
 
     /// silx `setStatsOnVisibleData`.
     pub fn set_stats_on_visible_data(&mut self, on: bool) {
-        self.core.table.set_on_visible_data(on);
+        self.core.set_on_visible_data(on);
     }
 
     /// The `name:` labels in display order.
@@ -1922,5 +1937,19 @@ mod table_tests {
         w.set_update_mode(UpdateMode::Auto);
         w.update(&items, &[], None);
         assert!(w.values().iter().all(String::is_empty));
+    }
+    #[test]
+    fn basic_line_refreshes_on_the_data_range_toggle_even_in_manual_mode() {
+        // `_BaseLineStatsWidget._updateAllStats` has no manual-mode guard and
+        // `setStatsOnVisibleData` calls it (StatsWidget.py:475-489, 1416-1427).
+        let mut w = BasicLineStatsWidget::new("curve");
+        w.set_update_mode(UpdateMode::Manual);
+        let items = curve_and_image();
+        w.request_update(&items, &["c"], None);
+        let before = w.values().to_vec();
+        w.set_stats_on_visible_data(true);
+        let vp = Some(((100.0, 101.0), (100.0, 101.0)));
+        w.update(&items, &["c"], vp);
+        assert_ne!(w.values(), before, "refreshed without a request");
     }
 }
