@@ -372,6 +372,19 @@ impl PlotItemKind {
         matches!(self, Self::Curve | Self::Histogram | Self::Scatter)
     }
 
+    /// `true` for silx's `item` kind (shapes, bounding rect, axis extents) plus
+    /// triangle overlays: what `clear_items` removes.
+    pub fn is_overlay_item(self) -> bool {
+        matches!(
+            self,
+            Self::Shape
+                | Self::Triangles
+                | Self::XAxisExtent
+                | Self::YAxisExtent
+                | Self::BoundingRect
+        )
+    }
+
     /// `true` for item families that live on the image layer (Image, Mask).
     pub fn is_image_like(self) -> bool {
         matches!(self, Self::Image | Self::Mask)
@@ -6350,16 +6363,7 @@ impl PlotWidget {
     /// Remove all shape and triangle overlay items, and the invisible extent
     /// and bounding-rect items (silx `clearItems` = `remove(kind='item')`).
     pub fn clear_items(&mut self) {
-        self.remove_records_by_kinds(|kind| {
-            matches!(
-                kind,
-                PlotItemKind::Shape
-                    | PlotItemKind::Triangles
-                    | PlotItemKind::XAxisExtent
-                    | PlotItemKind::YAxisExtent
-                    | PlotItemKind::BoundingRect
-            )
-        });
+        self.remove_records_by_kinds(PlotItemKind::is_overlay_item);
     }
 
     /// Remove all marker items.
@@ -6424,11 +6428,9 @@ impl PlotWidget {
         self.remove_if_kind(handle, |kind| kind == PlotItemKind::Marker)
     }
 
-    /// Remove a shape or triangle overlay item by handle.
+    /// Remove a shape, triangle, extent or bounding-rect item by handle.
     pub fn remove_overlay_item(&mut self, handle: ItemHandle) -> bool {
-        self.remove_if_kind(handle, |kind| {
-            matches!(kind, PlotItemKind::Shape | PlotItemKind::Triangles)
-        })
+        self.remove_if_kind(handle, PlotItemKind::is_overlay_item)
     }
 
     /// Return every backend item handle in draw order.
