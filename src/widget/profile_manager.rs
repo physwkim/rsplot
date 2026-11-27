@@ -912,17 +912,22 @@ impl ProfileManager {
         self.item.as_ref()
     }
 
-    /// Set the profiled item (`None` clears it), then recompute every profile
-    /// (silx `setPlotItem`).
+    /// Set the profiled item (`None` clears it), then recompute every profile.
+    /// Setting the item already held does nothing (silx `setPlotItem`
+    /// returns early for `previous is item`).
     pub fn set_item(&mut self, item: Option<ProfileItem>) {
+        if self.item == item {
+            return;
+        }
         self.item = item;
         self.update_all();
     }
 
     /// The item changed in place — data, mask, position or scale (silx
-    /// `_pendingRunners` on `ItemChangedType.DATA`/…).
+    /// `_pendingRunners` on `ItemChangedType.DATA`/…): always recomputes.
     pub fn item_changed(&mut self, item: ProfileItem) {
-        self.set_item(Some(item));
+        self.item = Some(item);
+        self.update_all();
     }
 
     /// The plot axis labels and limits changed (silx `requestUpdateAllProfile`
@@ -2426,6 +2431,22 @@ mod tests {
             panic!("no profile");
         };
         assert_eq!(c.title, "Rows = 4; Columns = [0, 20]");
+    }
+
+    #[test]
+    fn setting_the_same_item_again_recomputes_nothing_but_item_changed_does() {
+        // silx `setPlotItem` returns early for the item it already has;
+        // an item that changed in place still refreshes every profile.
+        let mut m = image_manager();
+        let id = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        m.entry_mut(id).expect("added").data = None;
+        m.set_item(Some(ProfileItem::Image(image())));
+        assert!(m.profile(id).is_none(), "same item: no recompute");
+        m.item_changed(ProfileItem::Image(image()));
+        assert!(m.profile(id).is_some(), "item changed: recompute");
     }
 
     #[test]
