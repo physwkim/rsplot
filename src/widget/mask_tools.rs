@@ -1074,38 +1074,41 @@ impl MaskToolsWidget {
             self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
             self.tool_button(
                 ui,
-                MaskTool::Pencil,
-                Some("draw-pencil"),
-                "Pencil",
-                "Draw mask (hold Ctrl to erase)",
-            );
-            self.tool_button(
-                ui,
-                MaskTool::Eraser,
-                None,
-                "Eraser",
-                "Erase mask (hold Ctrl to draw)",
-            );
-            self.tool_button(
-                ui,
                 MaskTool::Rectangle,
                 Some("shape-rectangle"),
                 "Rectangle",
-                "Draw a rectangular region with the Mask/Unmask state",
-            );
-            self.tool_button(
-                ui,
-                MaskTool::Polygon,
-                Some("shape-polygon"),
-                "Polygon",
-                "Draw a polygonal region with the Mask/Unmask state",
+                "Rectangle selection tool: (Un)Mask a rectangular region R",
             );
             self.tool_button(
                 ui,
                 MaskTool::Ellipse,
                 Some("shape-ellipse"),
                 "Ellipse",
-                "Draw an elliptical region with the Mask/Unmask state",
+                "Elipse selection tool: (Un)Mask a elipse region R",
+            );
+            self.tool_button(
+                ui,
+                MaskTool::Polygon,
+                Some("shape-polygon"),
+                "Polygon",
+                "Polygon selection tool: (Un)Mask a polygonal region S\n\
+                 Left-click to place new polygon corners\n\
+                 Left-click on first corner to close the polygon",
+            );
+            self.tool_button(
+                ui,
+                MaskTool::Pencil,
+                Some("draw-pencil"),
+                "Pencil",
+                "Pencil tool: (Un)Mask using a pencil P",
+            );
+            // No silx counterpart: silx erases with the Unmask radio.
+            self.tool_button(
+                ui,
+                MaskTool::Eraser,
+                None,
+                "Eraser",
+                "Erase mask (hold Ctrl to draw)",
             );
 
             // Mask vs. unmask direction for the shape draws (silx
@@ -2917,6 +2920,31 @@ mod tests {
         assert!(!toolbar_shows(MaskTool::None, "Pencil size"));
         assert!(!toolbar_shows(MaskTool::Rectangle, "Pencil size"));
         assert!(toolbar_shows(MaskTool::Pencil, "Pencil size"));
+    }
+
+    /// silx `_initDrawGroupBox`: browse, rectangle, ellipse, polygon, pencil,
+    /// each with its silx tooltip.
+    #[test]
+    fn draw_tools_follow_the_silx_order_and_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 200.0))
+            .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+        h.run();
+        let tips = [
+            "Rectangle selection tool: (Un)Mask a rectangular region R",
+            "Elipse selection tool: (Un)Mask a elipse region R",
+            "Polygon selection tool: (Un)Mask a polygonal region S\n\
+             Left-click to place new polygon corners\n\
+             Left-click on first corner to close the polygon",
+            "Pencil tool: (Un)Mask using a pencil P",
+        ];
+        let xs: Vec<f32> = tips
+            .iter()
+            .map(|t| h.get_by_label(t).rect().left())
+            .collect();
+        assert!(xs.windows(2).all(|p| p[0] < p[1]), "tool order: {xs:?}");
     }
 
     #[test]
