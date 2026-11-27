@@ -42,6 +42,7 @@ mod curve_draw_order_render;
 mod curve_legends_wiring;
 mod curve_line_aa_render;
 mod curve_no_caps_joins;
+mod curve_segment_pick;
 mod curve_size_points_render;
 mod curve_symbol_orientation_render;
 mod default_colormap_gray;

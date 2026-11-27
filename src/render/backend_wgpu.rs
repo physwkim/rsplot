@@ -452,6 +452,8 @@ impl BackendItem {
 /// silx `Curve._DEFAULT_Z_LAYER` (also histograms and scatters); images,
 /// shapes and markers default to 0.
 const CURVE_DEFAULT_Z: f32 = 1.0;
+/// silx `BackendOpenGL._PICK_OFFSET`.
+const CURVE_PICK_OFFSET_PX: f32 = 3.0;
 /// silx `addShape` default layer.
 const SHAPE_DEFAULT_Z: f32 = 2.0;
 
@@ -1006,7 +1008,7 @@ impl Backend for WgpuBackend {
                 let transform = self
                     .transform_for(data.y_axis)
                     .or_else(|| self.transform_for(YAxis::Left))?;
-                nearest_curve_point(data, &transform, p, 3.0)
+                pick_curve(data, &transform, p)
             }
             BackendItem::Image { data, .. } => {
                 let transform = self.transform_for(YAxis::Left)?;
@@ -1219,25 +1221,99 @@ fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
     marker
 }
 
-fn nearest_curve_point(
-    data: &CurveData,
-    transform: &Transform,
-    cursor: Pos2,
-    threshold_px: f32,
-) -> Option<PickResult> {
-    let mut best: Option<(usize, f64, f64, f32)> = None;
-    for (index, (&x, &y)) in data.x.iter().zip(&data.y).enumerate() {
-        let dist_px = transform.data_to_pixel(x, y).distance(cursor);
-        if dist_px <= threshold_px && best.is_none_or(|(_, _, _, best_dist)| dist_px < best_dist) {
-            best = Some((index, x, y, dist_px));
+/// silx `__pickCurves` + `GLPlotCurve2D.pick`: the pick box is the cursor ±
+/// `max(3 px, symbol size / 2, line width / 2)`, clipped to the data area. A
+/// vertex inside it is picked; with a line, so is the lower vertex of a segment
+/// crossing it. A curve with neither line nor symbol is never picked. Of the
+/// picked indices the one closest to the cursor is returned.
+fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<PickResult> {
+    let has_line = data.line_style != crate::core::items::LineStyle::None;
+    let has_symbol = data.symbol.is_some();
+    if !has_line && !has_symbol {
+        return None;
+    }
+    let mut offset = CURVE_PICK_OFFSET_PX;
+    if has_symbol {
+        offset = offset.max(data.marker_size / 2.0);
+    }
+    if has_line {
+        offset = offset.max(data.width / 2.0);
+    }
+    let area = transform.area;
+    let pick = Rect::from_min_max(
+        Pos2::new(
+            (cursor.x - offset).max(area.left()).min(area.right()),
+            (cursor.y - offset).max(area.top()).min(area.bottom()),
+        ),
+        Pos2::new(
+            (cursor.x + offset).max(area.left()).min(area.right()),
+            (cursor.y + offset).max(area.top()).min(area.bottom()),
+        ),
+    );
+    let pixels: Vec<Option<Pos2>> = data
+        .x
+        .iter()
+        .zip(&data.y)
+        .map(|(&x, &y)| {
+            let p = transform.data_to_pixel(x, y);
+            (p.x.is_finite() && p.y.is_finite()).then_some(p)
+        })
+        .collect();
+    let mut best: Option<(usize, f32)> = None;
+    let mut consider = |index: usize, dist: f32| {
+        if best.is_none_or(|(_, d)| dist < d) {
+            best = Some((index, dist));
+        }
+    };
+    for (index, p) in pixels.iter().enumerate() {
+        if let Some(p) = p
+            && pick.contains(*p)
+        {
+            consider(index, p.distance(cursor));
         }
     }
-    best.map(|(index, x, y, distance_px)| PickResult::CurvePoint {
+    if has_line {
+        for (index, pair) in pixels.windows(2).enumerate() {
+            let (Some(a), Some(b)) = (pair[0], pair[1]) else {
+                continue;
+            };
+            if !pick.contains(a) && !pick.contains(b) && segment_crosses_rect(a, b, pick) {
+                consider(index, distance_to_segment(cursor, a, b));
+            }
+        }
+    }
+    best.map(|(index, distance_px)| PickResult::CurvePoint {
         index,
-        x,
-        y,
+        x: data.x[index],
+        y: data.y[index],
         distance_px,
     })
+}
+
+/// Whether the segment `a`-`b` meets `rect` (Liang-Barsky clip).
+fn segment_crosses_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    let d = b - a;
+    for (p, q) in [
+        (-d.x, a.x - rect.left()),
+        (d.x, rect.right() - a.x),
+        (-d.y, a.y - rect.top()),
+        (d.y, rect.bottom() - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    t0 <= t1
 }
 
 fn pick_image_pixel(data: &ImageData, transform: &Transform, cursor: Pos2) -> Option<(u32, u32)> {
