@@ -452,6 +452,8 @@ impl BackendItem {
 /// silx `Curve._DEFAULT_Z_LAYER` (also histograms and scatters); images,
 /// shapes and markers default to 0.
 const CURVE_DEFAULT_Z: f32 = 1.0;
+/// silx `addShape` default layer.
+const SHAPE_DEFAULT_Z: f32 = 2.0;
 
 /// Retained wgpu implementation of the backend-facing API.
 ///
@@ -575,7 +577,7 @@ impl WgpuBackend {
     }
 
     /// Allocate a handle with silx's default z for the item kind (`z` is 1 for
-    /// curves, histograms and scatters, 0 for everything else) and stamp its
+    /// curves, histograms and scatters, 2 for shapes, 0 for everything else) and stamp its
     /// insertion order.
     fn alloc_handle(&mut self, z: f32) -> ItemHandle {
         let handle = self.next_handle;
@@ -884,7 +886,7 @@ impl Backend for WgpuBackend {
     }
 
     fn add_shape(&mut self, shape: ShapeSpec<'_>) -> ItemHandle {
-        let handle = self.alloc_handle(0.0);
+        let handle = self.alloc_handle(SHAPE_DEFAULT_Z);
         let mut data = shape_from_spec(shape);
         data.seq = self.stack_key(handle);
         self.items.push(BackendItem::Shape { handle, data });
