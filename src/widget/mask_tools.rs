@@ -943,11 +943,13 @@ impl MaskToolsWidget {
             // Mask vs. unmask direction for the shape draws (silx
             // `maskStateGroup`); Ctrl inverts it during a draw (silx
             // `_isMasking()`). The hover texts mirror silx's radio tooltips.
-            ui.separator();
-            ui.selectable_value(&mut self.mask_state, true, "Mask")
-                .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
-            ui.selectable_value(&mut self.mask_state, false, "Unmask")
-                .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
+            if self.active_tool != MaskTool::None {
+                ui.separator();
+                ui.selectable_value(&mut self.mask_state, true, "Mask")
+                    .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
+                ui.selectable_value(&mut self.mask_state, false, "Unmask")
+                    .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
+            }
 
             // A `Slider` with text lays itself out in a non-wrapping child ui, so
             // it overflows the window when it starts mid-row; each slider
@@ -2691,6 +2693,27 @@ pub(crate) fn pencil_steps(
 
 #[cfg(test)]
 mod tests {
+    fn toolbar_shows(tool: MaskTool, label: &str) -> bool {
+        use egui_kittest::kittest::Queryable;
+        let mut w = MaskToolsWidget::new(4, 4);
+        w.active_tool = tool;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(w));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+        h.run();
+        h.query_all_by_label(label).next().is_some()
+    }
+
+    /// silx `_updateInteractiveMode`: the Mask/Unmask radios show only while a
+    /// drawing tool is active.
+    #[test]
+    fn mask_state_radios_follow_the_drawing_tool() {
+        assert!(!toolbar_shows(MaskTool::None, "Unmask"));
+        assert!(toolbar_shows(MaskTool::Rectangle, "Unmask"));
+        assert!(toolbar_shows(MaskTool::Pencil, "Unmask"));
+    }
+
     #[test]
     fn invert_clear_and_load_are_icon_buttons_with_the_silx_tooltips() {
         // silx `_BaseMaskToolsWidget`: `QToolButton`s whose default action has an
