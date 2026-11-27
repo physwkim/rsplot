@@ -979,7 +979,9 @@ impl ProfileManager {
         self.color_from_cursor = enabled;
     }
 
-    fn default_color(&self) -> [u8; 4] {
+    /// The colour new ROIs take (silx `getDefaultColor`): the colormap's
+    /// cursor colour, pink without a named colormap.
+    pub fn default_color(&self) -> [u8; 4] {
         const PINK: [u8; 4] = [255, 192, 203, 255];
         // Without the cursor colour silx leaves the ROI's own colour, red.
         const ROI_DEFAULT: [u8; 4] = [255, 0, 0, 255];

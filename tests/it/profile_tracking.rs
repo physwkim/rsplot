@@ -88,3 +88,17 @@ fn without_active_item_tracking_the_profile_keeps_its_item() {
     h.step();
     assert_eq!(row(&app), 116.0);
 }
+
+/// silx `ProfileManager.getDefaultColor`: pink without a named colormap, the
+/// colormap's cursor colour with one, silx's red when the cursor colour is
+/// switched off.
+#[test]
+fn default_color_follows_the_colormap_cursor_color() {
+    use rsplot::widget::profile_manager::ProfileManager;
+    let mut m = ProfileManager::new();
+    assert_eq!(m.default_color(), [255, 192, 203, 255]);
+    m.set_colormap(Some(&Colormap::new(ColormapName::Viridis, 0.0, 1.0)));
+    assert_eq!(m.default_color(), ColormapName::Viridis.cursor_color());
+    m.set_default_color_from_cursor_color(false);
+    assert_eq!(m.default_color(), [255, 0, 0, 255]);
+}
