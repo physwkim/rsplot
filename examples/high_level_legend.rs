@@ -7,8 +7,8 @@
 
 use eframe::egui;
 use rsplot::{
-    Colormap, GraphGrid, ImageGeometry, LineStyle, PlotEvent, PlotInteractionMode, PlotItemKind,
-    PlotWidget, ShapeSpec, Symbol, YAxis,
+    Colormap, CurveSpec, GraphGrid, ImageGeometry, LineStyle, PlotEvent, PlotInteractionMode,
+    PlotItemKind, PlotWidget, ShapeSpec, Symbol, YAxis,
 };
 
 const WIDTH: u32 = 120;
@@ -100,12 +100,14 @@ impl LegendDemoApp {
             .enumerate()
             .map(|(i, x)| -0.2 + (x * 1.4).cos() * 0.7 + (i % 3) as f64 * 0.18)
             .collect();
-        plot.add_scatter_with_legend(
+        let markers = plot.add_curve_spec(CurveSpec::markers(
             &scatter_x,
             &scatter_y,
             egui::Color32::from_rgb(80, 190, 255),
-            "scatter",
-        );
+            Symbol::Circle,
+            6.0,
+        ));
+        plot.set_item_legend(markers, "scatter");
 
         let edges: Vec<f64> = (0..=13).map(|i| i as f64 * 0.9).collect();
         let counts: Vec<f64> = edges

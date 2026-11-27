@@ -18,7 +18,7 @@ fn plot2d_harness() -> (Rc<RefCell<Plot2D>>, Harness<'static>) {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = p.clone();
     let h = Harness::builder()
-        .with_size(egui::vec2(1400.0, 100.0))
+        .with_size(egui::vec2(1400.0, 130.0))
         .renderer(renderer)
         .build_ui(move |ui| {
             let mut p = pc.borrow_mut();
@@ -314,22 +314,32 @@ fn plot1d_roi_window_buttons_add_delete_reset_save_load() {
         p.set_curves_roi_open(true);
     }
     h.run();
-    // The first ROI is the default one, spanning all the curves (silx `_add`).
-    h.get_by_label("Add ROI").click();
-    h.run();
+    // Showing the empty table adds the default ROI, spanning all the curves
+    // (silx `_add`).
     assert_eq!(roi_names(&p), ["ICR"]);
     assert_eq!(p.borrow().curves_roi_widget().rows()[0].from, 0.0);
     assert_eq!(p.borrow().curves_roi_widget().rows()[0].to, 9.0);
     h.get_by_label("Add ROI").click();
     h.run();
     assert_eq!(roi_names(&p), ["ICR", "newroi 1"]);
-    // Delete removes the selected row; with none selected it does nothing.
+    // Delete removes the selected row; a new ROI is the selected one (silx
+    // `ROITable.addRoi`), and with none selected it does nothing.
+    h.get_by_label("ICR").click();
+    h.run();
     h.get_by_label("Delete ROI").click();
     h.run();
-    assert_eq!(roi_names(&p).len(), 2);
+    assert_eq!(roi_names(&p), ["newroi 1"]);
+    h.get_by_label("Delete ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["newroi 1"]);
+    h.get_by_label("Add ROI").click();
+    h.run();
     h.get_by_label("newroi 1").click();
     h.run();
     h.get_by_label("Delete ROI").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["newroi 2"]);
+    p.borrow_mut().reset_curves_rois();
     h.run();
     assert_eq!(roi_names(&p), ["ICR"]);
 
@@ -516,19 +526,163 @@ fn plot2d_mask_threshold_group_has_mode_buttons() {
         .unwrap();
     h.run();
     h.run();
-    for b in ["Below", "Between", "Above", "Mask below", "Min:"] {
+    for b in [
+        rsplot::ThresholdMode::Below.tooltip(),
+        rsplot::ThresholdMode::Between.tooltip(),
+        rsplot::ThresholdMode::Above.tooltip(),
+        "Mask below",
+        "Min:",
+    ] {
         assert!(h.query_by_label(b).is_some(), "{b}");
     }
     assert!(h.query_by_label("Max:").is_none());
-    h.get_by_label("Between").click();
+    h.get_by_label(rsplot::ThresholdMode::Between.tooltip())
+        .click();
     h.run();
     h.run();
 
     assert!(h.query_by_label("Mask between").is_some());
     assert!(h.query_by_label("Max:").is_some());
-    h.get_by_label("Above").click();
+    h.get_by_label(rsplot::ThresholdMode::Above.tooltip())
+        .click();
     h.run();
     h.run();
     assert!(h.query_by_label("Mask above").is_some());
     assert!(h.query_by_label("Min:").is_none());
+}
+
+/// silx `ROITable._updateRoiInfo` with no active curve keeps the ROI rows and
+/// shows `????????` for counts and areas.
+#[test]
+fn plot1d_roi_table_keeps_its_rows_without_an_active_curve() {
+    use rsplot::CurvesRoiColumn as C;
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+        p.add_managed_roi(rsplot::ManagedRoi::new(rsplot::Roi::VRange {
+            x: (2.0, 5.0),
+        }));
+        p.set_curves_roi_open(true);
+    }
+    h.run();
+    p.borrow_mut().set_active_item(None);
+    h.run();
+    let p = p.borrow();
+    let w = p.curves_roi_widget();
+    assert_eq!(w.rows().len(), 1);
+    let row = w.rows()[0].clone();
+    assert_eq!(w.cell_text(&row, C::RawCounts), "????????");
+    assert_eq!(w.cell_text(&row, C::From), "2.0");
+}
+
+/// silx `CurvesROIWidget._add`: the ICR ROI is of type `Default`, the others
+/// take the X axis label; the Type column shows it.
+#[test]
+fn plot1d_roi_table_shows_the_roi_type() {
+    use rsplot::CurvesRoiColumn as C;
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        p.set_graph_x_label("Energy");
+        let curve = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+        p.add_curves_roi();
+        p.add_curves_roi();
+        p.set_curves_roi_open(true);
+    }
+    h.run();
+    let p = p.borrow();
+    let w = p.curves_roi_widget();
+    let rows = w.rows().to_vec();
+    assert_eq!(w.cell_text(&rows[0], C::Type), "Default");
+    assert_eq!(w.cell_text(&rows[1], C::Type), "Energy");
+}
+
+/// silx `ROITable._updateRoiInfo`: the ICR ROI follows the X range of the
+/// active curve, not of all the curves.
+#[test]
+fn plot1d_icr_roi_follows_the_active_curve() {
+    let (p, mut h) = plot1d_harness();
+    let xa: Vec<f64> = (0..10).map(f64::from).collect();
+    let xb: Vec<f64> = (0..=100).map(f64::from).collect();
+    let b = {
+        let mut p = p.borrow_mut();
+        let a = p.add_curve_with_legend(&xa, &xa, egui::Color32::BLUE, "a");
+        let b = p.add_curve_with_legend(&xb, &xb, egui::Color32::RED, "b");
+        p.set_active_item(Some(a));
+        p.add_curves_roi();
+        p.set_curves_roi_open(true);
+        b
+    };
+    h.run();
+    let span = |p: &Rc<RefCell<rsplot::Plot1D>>| {
+        let w = p.borrow();
+        let r = &w.curves_roi_widget().rows()[0];
+        (r.from, r.to)
+    };
+    assert_eq!(span(&p), (0.0, 9.0));
+    p.borrow_mut().set_active_item(Some(b));
+    h.run();
+    assert_eq!(span(&p), (0.0, 100.0));
+}
+
+/// silx `_RoiMarkerHandler`: only the selected ROI shows its markers (all of
+/// them with "show all ROI"); the ICR markers are black and not draggable,
+/// the others blue.
+#[test]
+fn plot1d_roi_markers_follow_the_selection_and_the_icr_rules() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+        p.add_curves_roi();
+        p.add_curves_roi();
+        p.set_curves_roi_open(true);
+    }
+    h.run();
+    let visible = |p: &Rc<RefCell<rsplot::Plot1D>>| -> Vec<bool> {
+        p.borrow().rois().iter().map(|r| r.visible).collect()
+    };
+    // A new ROI becomes the selected one.
+    assert_eq!(visible(&p), [false, true]);
+    {
+        let p = p.borrow();
+        assert!(!p.rois()[0].editable);
+        assert!(p.rois()[1].editable);
+        assert_eq!(p.rois()[0].color, Some(egui::Color32::BLACK));
+        assert_eq!(p.rois()[1].color, Some(egui::Color32::BLUE));
+    }
+    h.get_by_label("ICR").click();
+    h.run();
+    assert_eq!(visible(&p), [true, false]);
+    h.get_by_label("show all ROI").click();
+    h.run();
+    assert_eq!(visible(&p), [true, true]);
+}
+
+/// silx `CurvesROIWidget` adds the default ICR ROI when it is shown with an
+/// empty table; the toolbar button opens it the same way.
+#[test]
+fn plot1d_roi_window_adds_the_icr_roi_when_shown_empty() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+    }
+    h.run();
+    h.get_by_label("Regions Of Interest").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+    p.borrow_mut().set_curves_roi_open(false);
+    p.borrow_mut().set_curves_roi_open(true);
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"], "a non-empty table is left alone");
 }

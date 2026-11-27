@@ -737,14 +737,10 @@ impl ScatterMaskWidget {
     fn show_threshold(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         ui.collapsing("Threshold", |ui| {
             ui.horizontal(|ui| {
-                for (mode, icon) in [
-                    (ThresholdMode::Below, "plot-roi-below"),
-                    (ThresholdMode::Between, "plot-roi-between"),
-                    (ThresholdMode::Above, "plot-roi-above"),
-                ] {
+                for mode in ThresholdMode::ALL {
                     if icons::icon_button(
                         ui,
-                        icon,
+                        mode.icon(),
                         self.threshold.mode == mode,
                         true,
                         mode.tooltip(),

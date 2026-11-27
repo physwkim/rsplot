@@ -6,7 +6,7 @@
 //! Run with: `cargo run --example high_level_clear_action`
 
 use eframe::egui;
-use rsplot::{GraphGrid, Plot1D, PlotWidget};
+use rsplot::{CurveSpec, GraphGrid, Plot1D, PlotWidget, Symbol};
 
 struct ClearActionApp {
     plot: Plot1D,
@@ -62,7 +62,14 @@ fn populate(plot: &mut PlotWidget) {
 
     let sx: Vec<f64> = (0..32).map(|i| i as f64 / 31.0 * 12.0).collect();
     let sy: Vec<f64> = sx.iter().map(|x| 0.7 * (x * 1.8).cos()).collect();
-    plot.add_scatter_with_legend(&sx, &sy, egui::Color32::LIGHT_BLUE, "scatter");
+    let markers = plot.add_curve_spec(CurveSpec::markers(
+        &sx,
+        &sy,
+        egui::Color32::LIGHT_BLUE,
+        Symbol::Circle,
+        6.0,
+    ));
+    plot.set_item_legend(markers, "scatter");
 
     let edges: Vec<f64> = (0..=16).map(|i| i as f64 * 12.0 / 16.0).collect();
     let counts: Vec<f64> = edges

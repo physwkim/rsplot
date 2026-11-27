@@ -186,6 +186,12 @@ impl CurvesRoiWidget {
         self.selected
     }
 
+    /// Select a ROI (silx `ROITable.setActiveRoi`), as an index in the plot's
+    /// ROI list.
+    pub fn select(&mut self, index: Option<usize>) {
+        self.selected = index;
+    }
+
     /// Whether every ROI's markers are drawn (silx `showAllMarkers`).
     pub fn show_all_markers(&self) -> bool {
         self.show_all_markers

@@ -215,6 +215,7 @@ pub use crate::widget::profile_window::{ProfileLabels, ProfileWindow};
 pub use crate::widget::radar_view::{
     DataRect, RadarMapping, RadarResponse, RadarView, clamp_viewport, point_in_rect,
 };
+pub use crate::widget::range_slider::{RangeSlider, RangeSliderError};
 pub use crate::widget::roi_manager::{
     CreateRoiModeAction, ModeChange, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
 };

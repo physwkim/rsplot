@@ -184,14 +184,7 @@ impl PositionInfo {
     /// `cursor` is the current cursor position in data coordinates, or `None`
     /// when the cursor is outside the plot area (silx shows `"------"`).
     pub fn ui(&self, ui: &mut egui::Ui, cursor: Option<[f64; 2]>) {
-        ui.horizontal(|ui| {
-            let values = self.values(cursor);
-            for ((label, _func), value) in self.converters.iter().zip(values) {
-                ui.strong(format!("{label}:"));
-                ui.label(value);
-                ui.add_space(8.0);
-            }
-        });
+        self.ui_with_extra(ui, cursor, true, &[]);
     }
 
     /// Render the readout bar, reddening the value labels when `snapped` is
@@ -204,9 +197,28 @@ impl PositionInfo {
     /// snap.is_some()`. When snapping is *disabled*, call the plain [`Self::ui`]
     /// instead — silx only reddens once snapping is engaged but unmatched.
     pub fn ui_snapped(&self, ui: &mut egui::Ui, cursor: Option<[f64; 2]>, snapped: bool) {
+        self.ui_with_extra(ui, cursor, snapped, &[]);
+    }
+
+    /// [`Self::ui_snapped`] with `extra` `(label, value)` columns after the
+    /// converter columns, for fields that read plot state the converters
+    /// cannot borrow (silx `PlotWindow` `Plot2D`'s `Data` / `Dims`).
+    pub fn ui_with_extra(
+        &self,
+        ui: &mut egui::Ui,
+        cursor: Option<[f64; 2]>,
+        snapped: bool,
+        extra: &[(&str, String)],
+    ) {
         ui.horizontal(|ui| {
             let values = self.values(cursor);
-            for ((label, _func), value) in self.converters.iter().zip(values) {
+            let columns = self
+                .converters
+                .iter()
+                .map(|(label, _func)| label.as_str())
+                .zip(values)
+                .chain(extra.iter().map(|(label, value)| (*label, value.clone())));
+            for (label, value) in columns {
                 ui.strong(format!("{label}:"));
                 if snapped {
                     ui.label(value);
@@ -221,7 +233,7 @@ impl PositionInfo {
 
 /// The silx empty-field placeholder shown when no cursor is available
 /// (PositionInfo.py:131).
-const EMPTY_PLACEHOLDER: &str = "------";
+pub(crate) const EMPTY_PLACEHOLDER: &str = "------";
 
 /// Format a numeric value like silx `valueToString` (`"%.7g"`,
 /// PositionInfo.py:315): up to 7 significant digits, trailing zeros trimmed,

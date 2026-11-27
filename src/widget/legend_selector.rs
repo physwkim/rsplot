@@ -145,6 +145,9 @@ impl LegendSelector {
             let (rect, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
             self.rects.push(rect);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &row.legend)
+            });
             let bg = if row.active {
                 ui.visuals().selection.bg_fill
             } else if i % 2 == 1 {

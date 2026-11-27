@@ -311,7 +311,7 @@ fn scaled(c: Color32, num: u32, den: u32) -> Color32 {
 /// a 1px outline (`darker(140)`) on the button rect, filled `darker(109)` with
 /// an inner `darker(107)` line when checked or pressed, `lighter(105)` when
 /// only hovered; nothing otherwise and nothing for a disabled button.
-fn paint_frame(ui: &Ui, rect: Rect, checked: bool, hovered: bool, pressed: bool) {
+pub(crate) fn paint_frame(ui: &Ui, rect: Rect, checked: bool, hovered: bool, pressed: bool) {
     let bg = ui.visuals().panel_fill;
     let sunken = checked || pressed;
     if !sunken && !hovered {
