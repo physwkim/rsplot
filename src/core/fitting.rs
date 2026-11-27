@@ -3118,7 +3118,7 @@ pub fn fit_multi_gaussian(
 }
 
 /// `Height i` / `Center i` / `FWHM i` (1-based) for `n_params / 3` peaks.
-fn multi_gaussian_param_names(n_params: usize) -> Vec<String> {
+pub(crate) fn multi_gaussian_param_names(n_params: usize) -> Vec<String> {
     (1..=n_params / 3)
         .flat_map(|i| {
             [

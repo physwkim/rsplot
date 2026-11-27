@@ -557,3 +557,29 @@ fn parameters_are_one_table_with_the_silx_columns() {
         );
     }
 }
+
+/// silx `FitWidget.estimate`: every theory defines an estimate function, so
+/// Estimate fills the table for each choice (Linear and the Gaussians too)
+/// and does not fit.
+#[test]
+fn estimate_fills_the_table_for_every_choice() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    for choice in rsplot::FitModelChoice::ALL {
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(choice);
+        fit.estimate();
+        let table = fit.initial_params().unwrap_or_else(|| {
+            panic!("{}: Estimate left the table empty", choice.label());
+        });
+        assert!(!table.is_empty(), "{}", choice.label());
+        assert!(table.iter().all(|v| v.is_finite()), "{}", choice.label());
+        assert!(
+            fit.fit_curve().is_none(),
+            "{}: Estimate fitted",
+            choice.label()
+        );
+    }
+}

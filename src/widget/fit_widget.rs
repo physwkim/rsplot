@@ -8,8 +8,8 @@ use crate::core::background::{
 use crate::core::fitting::{
     Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction, FitResult,
     GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
-    fit_multi_gaussian_full, fit_multi_gaussian_with_background, fit_peak_from,
-    fit_peak_with_background,
+    estimate_multi_gaussian, fit_multi_gaussian_full, fit_multi_gaussian_with_background,
+    fit_peak_from, fit_peak_with_background, multi_gaussian_param_names,
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
@@ -38,6 +38,15 @@ pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
         Some(v) if v.is_nan() => "   nan".to_string(),
         Some(v) => format!("{v:6.2}"),
     }
+}
+
+/// The estimation of an analytic choice (Linear, Gaussian estimate): its
+/// closed-form parameters, all free.
+fn analytic_seed(fit: Option<FitResult>) -> Option<(Vec<String>, Vec<f64>, Vec<Constraint>)> {
+    fit.map(|r| {
+        let free = vec![Constraint::Free; r.parameters.len()];
+        (r.param_names, r.parameters, free)
+    })
 }
 
 /// silx `FitConfigWidget` "Function" row: the combo and the always-enabled
@@ -1021,6 +1030,10 @@ pub struct FitWidget {
     /// populates it; the next fit then starts from these (possibly edited)
     /// values. Reset on data or model change.
     initial_params: Option<Vec<f64>>,
+    /// Row names of the estimation table for choices without a fixed
+    /// parameter list (Linear, Gaussian estimate, multi-peak Gaussians);
+    /// filled with `initial_params` by [`FitWidget::estimate`].
+    estimation_names: Vec<String>,
     /// silx `bgtheories.CONFIG`: the settings the background theory runs with.
     background_config: BackgroundConfig,
     /// Peak search settings of the multi-gaussian choice (silx `FitConfig`).
@@ -1065,6 +1078,7 @@ impl FitWidget {
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
             initial_params: None,
+            estimation_names: Vec::new(),
             background_config: BackgroundConfig::default(),
             peak_search: PeakSearchConfig::default(),
             fit_flags: FitConstraintFlags::default(),
@@ -1162,7 +1176,10 @@ impl FitWidget {
 
     /// Set the selected fit model choice.
     pub fn set_selected_choice(&mut self, choice: FitModelChoice) {
-        self.selected_choice = choice;
+        if choice != self.selected_choice {
+            self.selected_choice = choice;
+            self.clear_estimate();
+        }
     }
 
     /// The background theory subtracted before an iterative peak fit (silx
@@ -1176,7 +1193,10 @@ impl FitWidget {
     /// models fit the background-subtracted residual and display the
     /// reconstructed total curve.
     pub fn set_fit_background(&mut self, background: Background) {
-        self.background = background;
+        if background != self.background {
+            self.background = background;
+            self.clear_estimate();
+        }
     }
 
     /// The background settings (silx `bgtheories.CONFIG`).
@@ -1221,14 +1241,8 @@ impl FitWidget {
     /// (the unconstrained default, so the fit can take the byte-identical path).
     fn ensure_constraints_len(&mut self, model: PeakModel) -> bool {
         let n = model.param_names().len();
-        let ranged;
-        let (xs, ys) = if model == PeakModel::Hypermet || self.fit_range.is_some() {
-            ranged = self.ranged_data();
-            (&ranged.0[..], &ranged.1[..])
-        } else {
-            (&self.x_data[..], &self.y_data[..])
-        };
-        let fresh = model.estimate_constraints(&self.estimator_flags(), xs, ys);
+        let (xs, ys) = self.function_data();
+        let fresh = model.estimate_constraints(&self.estimator_flags(), &xs, &ys);
         if self.constraints.len() != n || fresh != self.estimated_constraints {
             self.constraints = fresh.clone();
             self.estimated_constraints = fresh;
@@ -1237,6 +1251,30 @@ impl FitWidget {
             self.initial_params = None;
         }
         self.constraints.iter().all(|c| *c == Constraint::Free)
+    }
+
+    /// Keep the table's per-parameter state sized for `model` without
+    /// re-estimating (silx refills it only on Estimate).
+    fn sync_table_len(&mut self, model: PeakModel) {
+        let n = model.param_names().len();
+        if self.constraints.len() != n {
+            self.constraints = vec![Constraint::Free; n];
+            self.estimated_constraints.clear();
+        }
+        if self.initial_params.as_ref().is_some_and(|p| p.len() != n) {
+            self.initial_params = None;
+        }
+    }
+
+    /// silx `FitWidget.__initialParameters`: a new theory or background
+    /// empties the parameter table and the previous fit.
+    fn clear_estimate(&mut self) {
+        self.clear_fit();
+        self.initial_params = None;
+        self.estimation_names.clear();
+        self.constraints.clear();
+        self.estimated_constraints.clear();
+        self.status = "Ready";
     }
 
     /// The most recent iterative-fit result (covariance / chi-square), if the
@@ -1291,17 +1329,21 @@ impl FitWidget {
             ));
         }
 
-        // Clear previous fit
-        if let Some(handle) = self.fit_handle {
+        self.clear_fit();
+        self.initial_params = None;
+        self.estimation_names.clear();
+        self.estimated_constraints.clear();
+        self.plot.reset_zoom_to_data();
+    }
+
+    /// Drop the previous fit: its curve and results.
+    fn clear_fit(&mut self) {
+        if let Some(handle) = self.fit_handle.take() {
             self.plot.remove(handle);
-            self.fit_handle = None;
         }
         self.fit_result = None;
         self.fit_points = None;
         self.iterative_result = None;
-        self.initial_params = None;
-        self.estimated_constraints.clear();
-        self.plot.reset_zoom_to_data();
     }
 
     /// Restrict the data to the configured fit range, if any, keeping only
@@ -1322,24 +1364,62 @@ impl FitWidget {
         )
     }
 
+    /// The data the selected function is estimated on: the fit-range finite
+    /// samples, minus the background theory for the peak models (silx
+    /// `FitManager.estimate` estimates the function on `y - background`).
+    fn function_data(&self) -> (Vec<f64>, Vec<f64>) {
+        let (xs, mut ys) = self.ranged_data();
+        if self.selected_choice.peak_model().is_some() && self.background != Background::None {
+            let bg = self
+                .background
+                .with(&self.background_config)
+                .compute(&xs, &ys);
+            for (y, b) in ys.iter_mut().zip(bg) {
+                *y -= b;
+            }
+        }
+        (xs, ys)
+    }
+
     /// silx `FitWidget.estimate`: fill the estimation column and the
-    /// constraints from the single-peak model's estimator, without fitting.
+    /// constraints from the selected function's estimator, without fitting.
     pub fn estimate(&mut self) {
-        let Some(model) = self.selected_choice.peak_model() else {
-            self.status = "Function does not define a way to estimate the initial parameters";
-            return;
-        };
         if self.x_data.is_empty() {
             return;
         }
-        self.ensure_constraints_len(model);
-        let (xs, ys) = self.ranged_data();
-        match model.estimate(&xs, &ys, &self.estimator_flags()) {
-            Some(p0) => {
+        let (xs, ys) = self.function_data();
+        let seed: Option<(Vec<String>, Vec<f64>, Vec<Constraint>)> = match self.selected_choice {
+            FitModelChoice::Linear => analytic_seed(LinearFit.fit(&xs, &ys)),
+            FitModelChoice::GaussianEstimate => analytic_seed(GaussianEstimateFit.fit(&xs, &ys)),
+            FitModelChoice::MultiGaussian => estimate_multi_gaussian(
+                &xs,
+                &ys,
+                self.peak_search.search_fwhm(&ys),
+                self.peak_search.search_sensitivity(),
+                &self.estimator_flags(),
+            )
+            .map(|(p0, cons)| (multi_gaussian_param_names(p0.len()), p0, cons)),
+            choice => {
+                let model = choice.peak_model().expect("analytic choices handled above");
+                model.estimate(&xs, &ys, &self.estimator_flags()).map(|p0| {
+                    let cons = model.estimate_constraints(&self.estimator_flags(), &xs, &ys);
+                    (model.param_names(), p0, cons)
+                })
+            }
+        };
+        match seed {
+            Some((names, p0, constraints)) => {
+                self.estimation_names = names;
                 self.initial_params = Some(p0);
+                self.constraints = constraints.clone();
+                self.estimated_constraints = constraints;
                 self.status = "Ready to Fit";
             }
-            None => self.status = "Estimate failed",
+            None => {
+                self.initial_params = None;
+                self.estimation_names.clear();
+                self.status = "Estimate failed";
+            }
         }
     }
 
@@ -1666,14 +1746,20 @@ impl FitWidget {
         let size = self.win.size();
         let signals =
             crate::widget::detached::show_detached(ctx, id, "Fit Widget", size, pos, |ui| {
-                if function_row(ui, &mut self.selected_choice) {
+                let mut choice = self.selected_choice;
+                let configure = function_row(ui, &mut choice);
+                self.set_selected_choice(choice);
+                if configure {
                     self.open_config_dialog(ConfigTab::Constraints);
                 }
 
                 // Background theory (silx `FitWidget` background combo). Applies
                 // to the iterative peak models; the analytical Linear /
                 // Gaussian-estimate choices ignore it.
-                if background_row(ui, &mut self.background) {
+                let mut background = self.background;
+                let configure = background_row(ui, &mut background);
+                self.set_fit_background(background);
+                if configure {
                     // silx: Strip and Snip have the BackgroundDialog, every
                     // other theory the FitConfig dialog.
                     if matches!(self.background, Background::Strip | Background::Snip) {
@@ -1716,36 +1802,49 @@ impl FitWidget {
                 // (`infodict["uncertainties"]`, fitmanager.py:904-909).
                 let peak_model = self.selected_choice.peak_model();
                 if let Some(model) = peak_model {
-                    self.ensure_constraints_len(model);
+                    self.sync_table_len(model);
                 }
-                let names: Vec<String> = match (peak_model, &self.fit_result) {
-                    (Some(model), _) => model.param_names().to_vec(),
-                    (None, Some(result)) => result.param_names.clone(),
-                    (None, None) => Vec::new(),
+                let names: Vec<String> = match peak_model {
+                    Some(model) => model.param_names(),
+                    None if !self.estimation_names.is_empty() => self.estimation_names.clone(),
+                    None => self
+                        .fit_result
+                        .as_ref()
+                        .map(|r| r.param_names.clone())
+                        .unwrap_or_default(),
                 };
                 if !names.is_empty() {
-                    let errors: Option<Vec<f64>> = self
-                        .iterative_result
+                    // With a background theory the fit's parameter vector is
+                    // the background's parameters first; the table lists the
+                    // function's, which are the tail.
+                    let n = names.len();
+                    let fitted = self
+                        .fit_result
                         .as_ref()
-                        .map(|ir| ir.uncertainties().to_vec());
+                        .filter(|r| r.parameters.len() >= n)
+                        .map(|r| &r.parameters[r.parameters.len() - n..]);
+                    let errors: Option<&[f64]> = self.iterative_result.as_ref().and_then(|ir| {
+                        let u = ir.uncertainties();
+                        (u.len() >= n).then(|| &u[u.len() - n..])
+                    });
                     egui::Grid::new("fit_params_grid")
                         .num_columns(TABLE_COLUMNS.len())
                         .show(ui, |ui| {
                             parameters_header(ui, &TABLE_COLUMNS);
                             for (i, name) in names.iter().enumerate() {
                                 ui.label(name);
-                                match (peak_model, self.initial_params.as_mut()) {
-                                    (Some(_), Some(p0)) => {
+                                match self.initial_params.as_mut() {
+                                    Some(p0) if p0.len() == n => {
                                         ui.add(egui::DragValue::new(&mut p0[i]).speed(0.1));
                                     }
                                     _ => {
                                         ui.label("—");
                                     }
                                 }
-                                match &self.fit_result {
-                                    Some(r) if r.parameters.len() == names.len() => {
-                                        ui.label(format!("{:.6}", r.parameters[i]));
-                                        match errors.as_ref().and_then(|e| e.get(i)) {
+                                match fitted {
+                                    Some(values) => {
+                                        ui.label(format!("{:.6}", values[i]));
+                                        match errors.and_then(|e| e.get(i)) {
                                             Some(&err) if err.is_finite() => {
                                                 ui.label(format!("{err:.6}"));
                                             }
@@ -1754,12 +1853,12 @@ impl FitWidget {
                                             }
                                         }
                                     }
-                                    _ => {
+                                    None => {
                                         ui.label("");
                                         ui.label("");
                                     }
                                 }
-                                if peak_model.is_some() {
+                                if self.constraints.len() == n {
                                     constraint_cell(ui, i, &names, &mut self.constraints);
                                 } else {
                                     ui.label("");
