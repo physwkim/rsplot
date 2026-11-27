@@ -209,4 +209,21 @@ mod tests {
         assert_eq!(crc32(b"IEND"), 0xAE42_6082);
         assert_eq!(png_chunk(b"MEND", b"")[8..], crc32(b"MEND").to_be_bytes());
     }
+
+    #[test]
+    fn mng_signature_header_and_footer_match_silx_bytes() {
+        // Captured from silx `mng.convert` of one 5x3 image, nb_images=100.
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(
+            hex(&mng_header((5, 3), 100)),
+            "8a4d4e470d0a1a0a0000001c4d484452000000050000000300000019000000650000006400000064\
+             00000001f211dd2c"
+        );
+        assert_eq!(hex(&png_chunk(b"MEND", b"")), "000000004d454e442120f7d5");
+        let png = png_rgb(&[0; 45], 5, 3).unwrap();
+        assert!(
+            hex(&mng_image_chunks(&png))
+                .starts_with("0000000d4948445200000005000000030802000000d45452af")
+        );
+    }
 }
