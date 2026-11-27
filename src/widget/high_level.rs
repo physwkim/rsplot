@@ -2601,70 +2601,84 @@ fn retained_curve_xy(data: &RetainedItemData) -> Option<(&[f64], &[f64])> {
     }
 }
 
-/// Build one [`RoiStatsRow`] per ROI by reducing the active item's retained
-/// `data` inside each ROI, for a [`RoiStatsWidget`] (silx `ROIStatsWidget`
-/// table). An image is reduced with the proper per-pixel `roi.contains` test +
-/// integral ([`image_roi_stats`]); a curve over its `x`-span
-/// ([`curve_roi_stats`]). The row label is the ROI's name, or `ROI {index}`
-/// when the name is empty. Pure (no GPU), so the row building is unit-testable.
+/// The label a ROI row carries: its name, or `ROI {index}` when unnamed.
+fn roi_stats_label(index: usize, managed: &ManagedRoi) -> String {
+    if managed.name.is_empty() {
+        format!("ROI {index}")
+    } else {
+        managed.name.clone()
+    }
+}
+
+/// Whether silx's `_GetROIItemCoupleDialog._getCompatibleRois` pairs an item
+/// of `kind` with `roi`: a 2D region (`RegionOfInterest`) goes with an image
+/// or a scatter, an x-span ROI (`CurvesROIWidget.ROI`, here `VRange`) with a
+/// curve or a histogram.
+fn roi_stats_compatible(kind: PlotItemKind, roi: &Roi) -> bool {
+    let span = matches!(roi, Roi::VRange { .. });
+    match kind {
+        PlotItemKind::Image | PlotItemKind::Scatter => !span,
+        PlotItemKind::Curve | PlotItemKind::Histogram => span,
+        _ => false,
+    }
+}
+
+/// Reduce an item's retained `data` inside one ROI into a
+/// [`RoiStatsRow`] (silx `_StatsROITable._updateStats`). An image is reduced
+/// with the per-pixel `roi.contains` test + integral ([`image_roi_stats`]); a
+/// curve or histogram over the ROI's `x`-span ([`curve_roi_stats`]); a scatter
+/// over its value array. Pure (no GPU), so it is unit-testable.
 ///
 /// [`RoiStatsRow`]: crate::widget::roi_stats_widget::RoiStatsRow
-/// [`RoiStatsWidget`]: crate::widget::roi_stats_widget::RoiStatsWidget
 /// [`image_roi_stats`]: crate::widget::roi_stats::image_roi_stats
 /// [`curve_roi_stats`]: crate::widget::roi_stats::curve_roi_stats
-fn roi_stats_rows(
-    rois: &[ManagedRoi],
+fn roi_stats_row(
+    legend: String,
+    kind: PlotItemKind,
+    label: String,
+    roi: &Roi,
     data: &RetainedItemData,
-) -> Vec<crate::widget::roi_stats_widget::RoiStatsRow> {
+) -> crate::widget::roi_stats_widget::RoiStatsRow {
     use crate::widget::roi_stats::{curve_roi_stats, image_roi_stats, scatter_roi_stats};
     use crate::widget::roi_stats_widget::RoiStatsRow;
 
-    rois.iter()
-        .enumerate()
-        .map(|(index, managed)| {
-            let stats = match data {
-                RetainedItemData::Image {
-                    data,
-                    width,
-                    height,
-                    origin,
-                    scale,
-                    ..
-                } => {
-                    // image_roi_stats reduces f32 pixels; the retained pixels are
-                    // f64 narrowed from the originally-f32 image, so the cast back
-                    // to f32 is lossless.
-                    let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
-                    image_roi_stats(
-                        &managed.roi,
-                        &pixels,
-                        *width,
-                        *height,
-                        [origin.0, origin.1],
-                        [scale.0, scale.1],
-                    )
-                }
-                RetainedItemData::Curve { x, y } => curve_roi_stats(&managed.roi, x, y),
-                // silx _HistogramContext under an ROI masks the N counts on
-                // their bin-anchor x positions (stats.py:395-401), the same
-                // x-span reduction as a curve.
-                RetainedItemData::Histogram { x, counts, .. } => {
-                    curve_roi_stats(&managed.roi, x, counts)
-                }
-                // silx _ScatterContext under an ROI masks the value array on
-                // the points' x positions (stats.py:477-483).
-                RetainedItemData::Scatter { x, y, values } => {
-                    scatter_roi_stats(&managed.roi, x, y, values)
-                }
-            };
-            let label = if managed.name.is_empty() {
-                format!("ROI {index}")
-            } else {
-                managed.name.clone()
-            };
-            RoiStatsRow { label, stats }
-        })
-        .collect()
+    let stats = match data {
+        RetainedItemData::Image {
+            data,
+            width,
+            height,
+            origin,
+            scale,
+            ..
+        } => {
+            // image_roi_stats reduces f32 pixels; the retained pixels are
+            // f64 narrowed from the originally-f32 image, so the cast back
+            // to f32 is lossless.
+            let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
+            image_roi_stats(
+                roi,
+                &pixels,
+                *width,
+                *height,
+                [origin.0, origin.1],
+                [scale.0, scale.1],
+            )
+        }
+        RetainedItemData::Curve { x, y } => curve_roi_stats(roi, x, y),
+        // silx _HistogramContext under an ROI masks the N counts on
+        // their bin-anchor x positions (stats.py:395-401), the same
+        // x-span reduction as a curve.
+        RetainedItemData::Histogram { x, counts, .. } => curve_roi_stats(roi, x, counts),
+        // silx _ScatterContext under an ROI masks the value array on
+        // the points' x positions (stats.py:477-483).
+        RetainedItemData::Scatter { x, y, values } => scatter_roi_stats(roi, x, y, values),
+    };
+    RoiStatsRow {
+        legend,
+        kind: kind.as_str().to_owned(),
+        label,
+        stats,
+    }
 }
 
 /// One row per curve ROI (those with an `x`-span) over the active curve's
@@ -7836,35 +7850,83 @@ impl PlotWidget {
             .collect()
     }
 
-    /// Compute per-ROI statistics over the active item's retained data and store
-    /// them in `widget` (silx `ROIStatsWidget` bound to the active item): one
-    /// row per ROI on the plot, reduced inside that ROI via [`image_roi_stats`]
-    /// (image) / [`curve_roi_stats`] (curve). Returns `true` when there is an
-    /// active item with retained data to reduce; `false` otherwise (the widget
-    /// is then cleared).
-    ///
-    /// [`image_roi_stats`]: crate::widget::roi_stats::image_roi_stats
-    /// [`curve_roi_stats`]: crate::widget::roi_stats::curve_roi_stats
+    /// Add the couple (`item`, ROI number `roi`) to `widget` (silx
+    /// `ROIStatsWidget.addItem`). `false`, and nothing added, when the item or
+    /// ROI does not exist, the item is not a curve, histogram, scatter or
+    /// image, the ROI does not suit the item kind (silx
+    /// `_getCompatibleRois`), or the couple is already shown.
+    pub fn add_roi_stats_item(
+        &self,
+        widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
+        item: ItemHandle,
+        roi: usize,
+    ) -> bool {
+        use crate::widget::roi_stats_widget::RoiStatsPair;
+        let (Some(kind), Some(managed)) = (self.item_kind(item), self.rois().get(roi)) else {
+            return false;
+        };
+        roi_stats_compatible(kind, &managed.roi)
+            && widget.push_pair(RoiStatsPair {
+                item,
+                roi: roi_stats_label(roi, managed),
+            })
+    }
+
+    /// Remove the couple (`item`, the ROI labelled `roi`) from `widget` (silx
+    /// `ROIStatsWidget.removeItem`). `false` when it is not shown.
+    pub fn remove_roi_stats_item(
+        &self,
+        widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
+        item: ItemHandle,
+        roi: &str,
+    ) -> bool {
+        let before = widget.pairs().len();
+        widget.retain_pairs(|pair| !(pair.item == item && pair.roi == roi));
+        widget.pairs().len() != before
+    }
+
+    /// Compute the statistics of each couple of `widget` from the live item
+    /// data and ROI geometry and store them as its rows (silx
+    /// `_StatsROITable._updateAllStats`). A couple whose item or ROI is gone
+    /// from the plot is dropped. Returns `true` when any row remains.
     pub fn feed_roi_stats(
         &self,
         widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
     ) -> bool {
-        match self.current.and_then(|handle| self.retained_data(handle)) {
-            Some(data) => {
-                widget.set_rows(roi_stats_rows(self.rois(), data));
-                true
-            }
-            None => {
-                widget.set_rows(Vec::new());
-                false
-            }
-        }
+        let rois = self.rois();
+        let find_roi = |label: &str| {
+            rois.iter()
+                .enumerate()
+                .find(|(i, m)| roi_stats_label(*i, m) == label)
+        };
+        widget.retain_pairs(|pair| {
+            self.item_record(pair.item)
+                .is_some_and(|r| r.data.is_some())
+                && find_roi(&pair.roi).is_some()
+        });
+        let rows: Vec<_> = widget
+            .pairs()
+            .iter()
+            .filter_map(|pair| {
+                let record = self.item_record(pair.item)?;
+                let (index, managed) = find_roi(&pair.roi)?;
+                Some(roi_stats_row(
+                    self.legend_label(record),
+                    record.kind,
+                    roi_stats_label(index, managed),
+                    &managed.roi,
+                    record.data.as_ref()?,
+                ))
+            })
+            .collect();
+        let any = !rows.is_empty();
+        widget.set_rows(rows);
+        any
     }
 
-    /// Feed the active item's per-ROI statistics into `widget` and render its
-    /// table (silx `ROIStatsWidget`). Combines [`Self::feed_roi_stats`] with
-    /// [`RoiStatsWidget::ui`]; the table follows the active item and the live
-    /// ROI list.
+    /// Feed the couples' statistics into `widget` and render its table (silx
+    /// `ROIStatsWidget`). Combines [`Self::feed_roi_stats`] with
+    /// [`RoiStatsWidget::ui`].
     ///
     /// [`RoiStatsWidget::ui`]: crate::widget::roi_stats_widget::RoiStatsWidget::ui
     pub fn show_roi_stats_widget(
@@ -21906,6 +21968,24 @@ mod tests {
         assert_eq!(rebuilt.alpha_map, Some(am.as_slice()));
     }
 
+    fn rows_of(
+        rois: &[ManagedRoi],
+        data: &RetainedItemData,
+    ) -> Vec<crate::widget::roi_stats_widget::RoiStatsRow> {
+        rois.iter()
+            .enumerate()
+            .map(|(i, m)| {
+                roi_stats_row(
+                    "item".to_owned(),
+                    PlotItemKind::Curve,
+                    roi_stats_label(i, m),
+                    &m.roi,
+                    data,
+                )
+            })
+            .collect()
+    }
+
     #[test]
     fn roi_stats_rows_image_match_image_roi_stats_per_roi() {
         // Item 110: one row per ROI, each reduced over the active image's pixels
@@ -21938,7 +22018,7 @@ mod tests {
             }),
         ];
 
-        let rows = roi_stats_rows(&rois, &data);
+        let rows = rows_of(&rois, &data);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].label, "left");
         assert_eq!(rows[1].label, "ROI 1");
@@ -21970,7 +22050,7 @@ mod tests {
             }),
         ];
 
-        let rows = roi_stats_rows(&rois, &data);
+        let rows = rows_of(&rois, &data);
         assert_eq!(rows.len(), 2);
         for (row, managed) in rows.iter().zip(rois.iter()) {
             assert_eq!(row.stats, curve_roi_stats(&managed.roi, &x, &y));
@@ -21986,7 +22066,7 @@ mod tests {
             values: vec![1.0, 2.0, 4.0, 8.0].into(),
         };
         let rois = vec![ManagedRoi::new(Roi::VRange { x: (0.5, 2.0) })];
-        let rows = roi_stats_rows(&rois, &data);
+        let rows = rows_of(&rois, &data);
         assert_eq!(rows[0].stats.count, 2);
         assert_eq!(rows[0].stats.sum, 6.0);
     }
@@ -21998,7 +22078,7 @@ mod tests {
             x: vec![0.0, 1.0],
             y: vec![1.0, 2.0],
         };
-        assert!(roi_stats_rows(&[], &data).is_empty());
+        assert!(rows_of(&[], &data).is_empty());
     }
 
     #[test]

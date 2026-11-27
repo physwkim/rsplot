@@ -6,7 +6,7 @@
 //! Run with: `cargo run --example high_level_roi_stats`
 
 use eframe::egui;
-use rsplot::{Colormap, Plot2D, PlotWidget, Roi, RoiStatsWidget};
+use rsplot::{Colormap, ItemHandle, Plot2D, PlotWidget, Roi, RoiStatsWidget};
 
 const WIDTH: u32 = 180;
 const HEIGHT: u32 = 140;
@@ -14,6 +14,7 @@ const HEIGHT: u32 = 140;
 struct RoiStatsApp {
     plot: Plot2D,
     roi_stats: RoiStatsWidget,
+    image_handle: ItemHandle,
 }
 
 impl RoiStatsApp {
@@ -40,9 +41,14 @@ impl RoiStatsApp {
         plot.add_roi(Roi::VRange { x: (115.0, 145.0) });
         plot.drain_events();
 
+        let mut roi_stats = RoiStatsWidget::new();
+        for roi in [0, 1] {
+            plot.add_roi_stats_item(&mut roi_stats, image_handle, roi);
+        }
         Self {
             plot,
-            roi_stats: RoiStatsWidget::new(),
+            roi_stats,
+            image_handle,
         }
     }
 }
@@ -54,18 +60,25 @@ impl eframe::App for RoiStatsApp {
             .default_size(320.0)
             .show(ui, |ui| {
                 ui.heading("ROI stats");
-                // One row per ROI, reduced over the active image's pixels inside
-                // each ROI (silx ROIStatsWidget). The table follows the active
-                // item and the live ROI list.
+                // One row per (item, ROI) couple added to the widget, reduced
+                // over the item's data inside the ROI (silx ROIStatsWidget).
                 self.plot.show_roi_stats_widget(ui, &mut self.roi_stats);
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            let mut reset = false;
             self.plot.show_toolbar_with(ui, |ui, plot| {
                 if ui.button("Reset ROIs").clicked() {
                     reset_rois(plot);
+                    reset = true;
                 }
             });
+            if reset {
+                for roi in [0, 1] {
+                    self.plot
+                        .add_roi_stats_item(&mut self.roi_stats, self.image_handle, roi);
+                }
+            }
             self.plot.show(ui);
         });
     }
