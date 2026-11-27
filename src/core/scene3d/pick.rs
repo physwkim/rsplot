@@ -62,6 +62,10 @@ pub fn picking_segment_in(
     ndc: (f32, f32),
     z_range: (f32, f32),
 ) -> Option<(Vec3, Vec3)> {
+    // silx windowToNdc(checkInside=True): no picking outside the viewport.
+    if !(-1.0..=1.0).contains(&ndc.0) || !(-1.0..=1.0).contains(&ndc.1) {
+        return None;
+    }
     let inv = camera.matrix().inverse()?;
     let near = inv.transform_point(Vec3::new(ndc.0, ndc.1, z_range.0), true);
     let far = inv.transform_point(Vec3::new(ndc.0, ndc.1, z_range.1), true);
@@ -238,6 +242,23 @@ mod tests {
         let s0 = Vec3::new(0.0, 0.0, 1.0);
         let s1 = Vec3::new(1.0, 1.0, 1.0);
         assert!(segment_triangles_intersection((s0, s1), &[tri]).is_empty());
+    }
+
+    #[test]
+    fn picking_segment_is_none_outside_the_viewport() {
+        let cam = Camera::new(
+            30.0,
+            0.1,
+            100.0,
+            (4.0, 3.0),
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        assert!(picking_segment(&cam, (1.0, -1.0)).is_some());
+        for ndc in [(1.01, 0.0), (-1.01, 0.0), (0.0, 1.01), (0.0, -1.01)] {
+            assert!(picking_segment(&cam, ndc).is_none(), "{ndc:?}");
+        }
     }
 
     #[test]

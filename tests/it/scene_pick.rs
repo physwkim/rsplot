@@ -862,6 +862,9 @@ fn position_reading_of_a_box_carries_its_centre() {
         (0.0, [0.0, 0.0, 0.0]),
     ));
     w.add_item(b);
+    // Frame both boxes: a click outside the viewport picks nothing.
+    w.camera_mut()
+        .reset_camera((Vec3::new(-0.5, -0.5, -0.5), Vec3::new(2.5, 0.5, 0.5)));
     let r = w
         .pick_reading(ndc_of(&w, Vec3::new(2.0, 0.0, 0.25)))
         .expect("second box under the click");
