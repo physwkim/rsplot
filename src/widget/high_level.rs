@@ -6711,10 +6711,7 @@ impl PlotWidget {
                 self.set_active_slot(ActiveKind::Curve, None);
             }
             ActiveCurveSelectionMode::Legacy if self.active.curve.is_none() => {
-                let curves = self.handles_by_kind(PlotItemKind::Curve);
-                if let [only] = curves.as_slice()
-                    && self.backend.is_item_visible(*only)
-                {
+                if let [only] = self.get_all_curves().as_slice() {
                     self.set_active_slot(ActiveKind::Curve, Some(*only));
                 }
             }

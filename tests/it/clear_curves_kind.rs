@@ -46,3 +46,16 @@ fn clear_items_removes_extent_and_bounding_rect_items() {
     assert!(!p.get_items().contains(&x));
     assert!(!p.get_items().contains(&r));
 }
+
+#[test]
+fn legacy_mode_counts_only_visible_curves() {
+    use rsplot::ActiveCurveSelectionMode as Mode;
+    let mut p = plot();
+    p.set_active_curve_selection_mode(Mode::None);
+    let a = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
+    let b = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::BLUE);
+    p.set_item_visible(b, false);
+    assert_eq!(p.active_curve(), None);
+    p.set_active_curve_selection_mode(Mode::Legacy);
+    assert_eq!(p.active_curve(), Some(a));
+}
