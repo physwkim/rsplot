@@ -320,3 +320,18 @@ fn removing_the_current_roi_reports_the_selection_change() {
         "{events:?}"
     );
 }
+
+#[test]
+fn clearing_no_rois_reports_nothing() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut plot = PlotWidget::new(&rs, 0);
+    assert!(!plot.clear_rois(), "silx `clear` returns False when empty");
+    assert!(plot.drain_events().is_empty());
+    plot.add_roi(rect(0.0));
+    plot.drain_events();
+    assert!(plot.clear_rois());
+    assert!(matches!(
+        plot.drain_events().as_slice(),
+        [PlotEvent::RoisCleared]
+    ));
+}

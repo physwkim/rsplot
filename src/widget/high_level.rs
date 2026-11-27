@@ -10399,11 +10399,17 @@ impl PlotWidget {
         &mut self.backend.plot_mut().rois
     }
 
-    pub fn clear_rois(&mut self) {
+    /// Remove every ROI; `false`, and no event, when there was none (silx
+    /// `RegionOfInterestManager.clear`).
+    pub fn clear_rois(&mut self) -> bool {
+        if self.backend.plot().rois.is_empty() {
+            return false;
+        }
         self.backend.plot_mut().clear_rois();
         // The ruler line (hidden or shown) is gone with everything else.
         self.ruler_roi = None;
         self.events.push(PlotEvent::RoisCleared);
+        true
     }
 
     /// Remove the ROI at `index`, keeping the current-ROI selection consistent
