@@ -1264,12 +1264,6 @@ impl GestureFrame {
             .iter()
             .any(|e| matches!(*e, interaction::GestureEvent::EndDrag { button, .. } if button == b))
     }
-
-    pub(crate) fn drag_started(&self) -> bool {
-        self.events
-            .iter()
-            .any(|e| matches!(e, interaction::GestureEvent::BeginDrag { .. }))
-    }
 }
 
 /// silx `setInteractiveMode` cancels the old handler: when the mode differs from
@@ -1883,13 +1877,6 @@ fn apply_interaction(
         && !roi_dragging
         && gesture.dragged_by(Btn::Left);
     if gesture.dragged_by(Btn::Middle) || gesture.dragged_by(Btn::Right) || primary_pan {
-        // Push the pre-pan view once, at the start of the pan gesture, so
-        // zoom-back can restore it (silx pushes on box-zoom; here the limits
-        // history also captures pan gestures — push on drag-start, not every
-        // frame).
-        if gesture.drag_started() {
-            plot.push_limits();
-        }
         let delta = gesture.drag_delta;
         if delta != egui::Vec2::ZERO {
             // Pan the whole view: silx `Pan.drag` shifts x, left-y, AND y2 in
@@ -3032,6 +3019,26 @@ mod tests {
                 "{mode:?}: rightward middle drag must move the X window left, got {x0}"
             );
         }
+    }
+
+    #[test]
+    fn pan_drag_pushes_no_limits_history() {
+        // silx pushes the limits history only from `Zoom._zoom`
+        // (PlotInteraction.py:440); `Pan` never does, so Zoom Back after a
+        // pan must not step through pan positions.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::Pan;
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let start = area.center();
+        let end = start + egui::vec2(20.0, 0.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, start));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, end));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, end));
+        assert!(plot.limits.0 < -1e-9, "the pan moved the view");
+        assert_eq!(plot.limits_history_len(), 0);
     }
 
     #[test]
