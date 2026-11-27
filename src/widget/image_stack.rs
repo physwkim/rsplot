@@ -1156,16 +1156,16 @@ impl ImageStack {
     ///
     /// Returns the egui [`Response`](egui::Response) of the plot area.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> egui::Response {
-        if self.show_table {
-            self.frame_table_ui(ui);
-        }
-        // Same rows as `show_toolbar`: the shared Plot2D control toolbar
-        // (zoom in/out, axis invert, keep-aspect, reset, grid, save/copy)
-        // above the frame-navigation row — callers going through `ui()`
-        // (rather than a separate `show_toolbar` + `show`) get the plot
-        // controls too. The buttons self-apply to the plot.
+        // silx `ImageStack` is a `QMainWindow`: the plot (with its toolbar)
+        // is the central widget, the URL table docks on the right and the
+        // slider/browser docks at the bottom.
         let _ = self.plot.show_toolbar(ui);
-        self.navigation_ui(ui);
+        if self.show_table {
+            egui::Panel::right("image_stack_table")
+                .resizable(true)
+                .show(ui, |ui| self.frame_table_ui(ui));
+        }
+        egui::Panel::bottom("image_stack_slider").show(ui, |ui| self.navigation_ui(ui));
 
         // Lazy path: pull in any finished loads, then dispatch loads for the
         // (possibly just-changed) current slot and its prefetch neighbours.
