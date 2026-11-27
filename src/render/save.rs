@@ -1131,10 +1131,15 @@ impl SaveFormat {
 
     /// Infer the format from a path's extension via [`Self::from_extension`].
     pub fn from_path(path: &Path) -> Option<Self> {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .and_then(Self::from_extension)
+        path_extension(path).and_then(Self::from_extension)
     }
+}
+
+/// The text after the last `.` of the file name (silx
+/// `filename.rsplit(".")[-1]`), so a hidden file such as `.png` has the
+/// extension `png`, which `Path::extension` does not report.
+pub(crate) fn path_extension(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()?.rsplit_once('.').map(|(_, e)| e)
 }
 
 /// Render the plot's current view to a `size = (width, height)` pixel image and
@@ -1446,6 +1451,19 @@ mod tests {
     fn save_format_rejects_still_unsupported_and_unknown_extensions() {
         assert_eq!(SaveFormat::from_extension("bmp"), None);
         assert_eq!(SaveFormat::from_extension(""), None);
+    }
+
+    #[test]
+    fn a_hidden_file_named_after_its_format_resolves_to_it() {
+        assert_eq!(
+            SaveFormat::from_path(Path::new("/tmp/.png")),
+            Some(SaveFormat::Png)
+        );
+        assert_eq!(
+            crate::widget::actions::io::SaveTarget::from_path(Path::new(".csv")),
+            Some(crate::widget::actions::io::SaveTarget::CurveCsv)
+        );
+        assert_eq!(SaveFormat::from_path(Path::new("/tmp/noext")), None);
     }
 
     #[test]

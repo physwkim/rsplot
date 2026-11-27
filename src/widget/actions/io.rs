@@ -247,9 +247,7 @@ impl SaveTarget {
 
     /// Resolve a path's extension to a save target via [`Self::from_extension`].
     pub fn from_path(path: &Path) -> Option<Self> {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .and_then(Self::from_extension)
+        crate::render::save::path_extension(path).and_then(Self::from_extension)
     }
 }
 
