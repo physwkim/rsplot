@@ -819,3 +819,28 @@ fn colour_dialog_applies_live_ok_keeps_cancel_restores() {
         assert!(h.query_by_role_and_label(Role::Button, "OK").is_none());
     }
 }
+
+/// silx `initVolumeNode`: the cut plane first, then a static "Isosurfaces" row
+/// that holds the iso-surfaces followed by the "+" button.
+#[test]
+fn a_volume_lists_its_cut_plane_then_an_isosurfaces_group_ending_in_plus() {
+    let mut t = SceneTree::new();
+    let field = ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
+    let id = t.add_to_root(field);
+    let cut = t.children(id)[0];
+    let iso = t.add(id, Isosurface::new(3.0, rsplot::egui::Color32::BLUE));
+    assert!(iso.is_some());
+    t.sync_children();
+    let cut_label = t.label(cut).unwrap().to_owned();
+    let iso_label = t.label(t.children(id)[1]).unwrap().to_owned();
+    let (_tree, mut h) = harness(t);
+    h.run();
+    let y = |n: egui_kittest::Node<'_>| n.rect().min.y;
+    let cut_y = y(h.get_by_label(&cut_label));
+    let group_y = y(h.get_by_label("Isosurfaces"));
+    let iso_y = y(h.get_by_label(&iso_label));
+    let plus_y = y(h.get_by_role_and_label(Role::Button, "+"));
+    assert!(cut_y < group_y, "cut plane before the Isosurfaces row");
+    assert!(group_y < iso_y, "iso-surface inside the Isosurfaces row");
+    assert!(iso_y < plus_y, "+ after the iso-surfaces");
+}

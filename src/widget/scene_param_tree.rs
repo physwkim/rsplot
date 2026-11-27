@@ -308,13 +308,26 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                 removed = true;
                 return;
             }
-            add_isosurface_row(ui, tree, id);
             cut_plane_rows(ui, tree, id);
             interpolation_row(ui, tree, id);
             symbol_rows(ui, tree, id);
             scatter2d_rows(ui, tree, id);
+            let is_volume = tree.item::<ScalarField3D>(id).is_some()
+                || tree.item::<ComplexField3D>(id).is_some();
+            let is_iso = |tree: &SceneTree, c: ItemId| {
+                tree.item::<Isosurface>(c).is_some() || tree.item::<ComplexIsosurface>(c).is_some()
+            };
+            // silx `initVolumeNode`: the cut plane, then the "Isosurfaces" row.
             for child in tree.children(id) {
-                node_ui(ui, tree, child);
+                if !(is_volume && is_iso(tree, child)) {
+                    node_ui(ui, tree, child);
+                }
+            }
+            if is_volume {
+                egui::CollapsingHeader::new("Isosurfaces")
+                    .id_salt(("isosurfaces", id))
+                    .default_open(true)
+                    .show(ui, |ui| isosurfaces_group(ui, tree, id, is_iso));
             }
         });
     if removed {
@@ -613,13 +626,34 @@ fn commit_slider(
     (r.changed() || r.drag_stopped()).then_some(v)
 }
 
-/// A volume node's "+" button (silx `IsoSurfaceAddRemoveWidget`): a new
-/// iso-surface at the mean of the data range (`[0, 1]` without data), blue.
-/// A complex field also has the "Complex Mode" row of `VolumeIsoSurfacesRow`.
-fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
-    let range = if let Some(field) = tree.item::<ScalarField3D>(id) {
-        field.data_range()
-    } else if let Some(field) = tree.item::<ComplexField3D>(id) {
+/// silx `VolumeIsoSurfacesRow`: the "Complex Mode" row of a complex field,
+/// the iso-surface nodes, then the "+" button.
+fn isosurfaces_group(
+    ui: &mut Ui,
+    tree: &mut SceneTree,
+    id: ItemId,
+    is_iso: impl Fn(&SceneTree, ItemId) -> bool,
+) {
+    if !add_isosurface_row(ui, tree, id, true) {
+        return;
+    }
+    for child in tree.children(id) {
+        if is_iso(tree, child) {
+            node_ui(ui, tree, child);
+        }
+    }
+    add_isosurface_row(ui, tree, id, false);
+}
+
+/// One half of `VolumeIsoSurfacesRow`: with `mode_row` a complex field's
+/// "Complex Mode" combo, else the "+" button (silx `IsoSurfaceAddRemoveWidget`):
+/// a new iso-surface at the mean of the data range (`[0, 1]` without data),
+/// blue. Returns false when a mode change replaced the iso-surfaces.
+fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId, mode_row: bool) -> bool {
+    if mode_row {
+        let Some(field) = tree.item::<ComplexField3D>(id) else {
+            return true;
+        };
         let mode = field.complex_mode();
         let mut picked = mode;
         ComboBox::from_label("Complex Mode")
@@ -631,11 +665,16 @@ fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             });
         if picked != mode {
             tree.set_complex_mode(id, picked);
-            return;
+            return false;
         }
-        field.data_range_for(mode)
+        return true;
+    }
+    let range = if let Some(field) = tree.item::<ScalarField3D>(id) {
+        field.data_range()
+    } else if let Some(field) = tree.item::<ComplexField3D>(id) {
+        field.data_range_for(field.complex_mode())
     } else {
-        return;
+        return true;
     };
     if ui.button("+").clicked() {
         let (min, max) = range.map_or((0.0, 1.0), |(lo, _, hi)| (lo, hi));
@@ -644,6 +683,7 @@ fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             tree.sync_children();
         }
     }
+    true
 }
 
 /// What the iso-surface rows ask the node to do after they are drawn.
