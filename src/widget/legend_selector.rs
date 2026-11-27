@@ -175,7 +175,11 @@ impl LegendSelector {
             for shape in legend_icon_shapes(&entry, icon_rect) {
                 painter.add(shape);
             }
-            painter.text(
+            let label_rect = Rect::from_min_max(
+                pos2(label_x, rect.top()),
+                pos2(rect.right() - 20.0, rect.bottom()),
+            );
+            painter.with_clip_rect(label_rect).text(
                 pos2(label_x, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 &row.legend,
@@ -395,6 +399,30 @@ mod tests {
             got,
             vec![LegendSelectorAction::SetVisible("second".into(), false)]
         );
+    }
+
+    #[test]
+    fn label_is_clipped_to_the_silx_label_rect() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let mut w = LegendSelector::new();
+        let rows = [row(
+            "a very long curve name that cannot possibly fit in the row",
+        )];
+        frame(&ctx, &mut w, &rows, vec![]);
+        let r = w.rects[0];
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show(ui, &rows);
+        });
+        let clip = out
+            .shapes
+            .iter()
+            .find(|c| matches!(c.shape, egui::epaint::Shape::Text(_)))
+            .unwrap()
+            .clip_rect;
+        // silx labelRect: x = left + iconWidth + 10, width = rect.width - iconWidth - 30.
+        assert_eq!(clip.left(), r.left() + 60.0);
+        assert_eq!(clip.right(), r.right() - 20.0);
     }
 
     #[test]
