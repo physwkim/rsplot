@@ -66,6 +66,21 @@ impl CurvesRoiColumn {
         Self::NetArea,
     ];
 
+    /// Header tooltip (silx `ROITable.__setTooltip`; the area columns have none).
+    pub(crate) fn tooltip(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Roi => "Region of interest identifier",
+            Self::Type => "Type of the ROI",
+            Self::From => "X-value of the min point",
+            Self::To => "X-value of the max point",
+            Self::RawCounts => "Estimation of the integral between y=0 and the selected curve",
+            Self::NetCounts => {
+                "Estimation of the integral between the segment [maxPt, minPt] and the selected curve"
+            }
+            Self::Id | Self::RawArea | Self::NetArea => return None,
+        })
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Id => "ID",
@@ -404,10 +419,11 @@ impl CurvesRoiWidget {
                         _ => "",
                     };
                     let title = egui::RichText::new(format!("{}{arrow}", column.title())).strong();
-                    if ui
-                        .add(egui::Label::new(title).sense(egui::Sense::click()))
-                        .clicked()
-                    {
+                    let mut header = ui.add(egui::Label::new(title).sense(egui::Sense::click()));
+                    if let Some(tip) = column.tooltip() {
+                        header = header.on_hover_text(tip);
+                    }
+                    if header.clicked() {
                         clicked_header = Some(column);
                     }
                 }
@@ -609,5 +625,16 @@ mod tests {
         assert!(h.query_by_label("show all ROI").is_some());
         assert!(h.query_by_label("ROIs").is_some());
         assert!(h.query_by_label("ID").is_none());
+    }
+
+    #[test]
+    fn header_tooltips_follow_silx() {
+        assert_eq!(C::Roi.tooltip(), Some("Region of interest identifier"));
+        assert_eq!(C::Type.tooltip(), Some("Type of the ROI"));
+        assert_eq!(C::From.tooltip(), Some("X-value of the min point"));
+        assert_eq!(C::To.tooltip(), Some("X-value of the max point"));
+        assert!(C::RawCounts.tooltip().unwrap().contains("between y=0"));
+        assert!(C::NetCounts.tooltip().unwrap().contains("[maxPt, minPt]"));
+        assert_eq!(C::RawArea.tooltip(), None);
     }
 }
