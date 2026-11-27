@@ -317,6 +317,8 @@ pub fn pixel_intensity_histogram(pixels: &[f64], n_bins: Option<usize>) -> Optio
         if !v.is_finite() {
             continue; // NaN/inf excluded from counts.
         }
+        // silx histograms `astype(numpy.float32)` data against the f64 range.
+        let v = v as f32 as f64;
         if v < g_min {
             continue; // Below range: discarded.
         }
@@ -801,6 +803,15 @@ mod tests {
     }
 
     // ---- pixel_intensity_histogram ----
+
+    /// silx bins `array.ravel().astype(numpy.float32)`, so the weighted sums
+    /// accumulate the float32 value of each pixel.
+    #[test]
+    fn histogram_bins_and_weights_use_float32_pixels() {
+        let pixels = [0.0, 0.1, 1.0];
+        let h = pixel_intensity_histogram(&pixels, Some(2)).expect("finite pixels");
+        assert_eq!(h.weighted[0], 0.1_f32 as f64);
+    }
 
     /// The default bin formula: 100 finite pixels -> floor(sqrt(100)) = 10 bins.
     #[test]

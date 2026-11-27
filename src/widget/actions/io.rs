@@ -83,6 +83,7 @@ const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
         &["eps"],
         BuiltinFilter::Figure(SaveFormat::Eps),
     ),
+    ("PS figure", &["ps"], BuiltinFilter::Figure(SaveFormat::Ps)),
     (
         "PDF figure",
         &["pdf"],
@@ -246,9 +247,7 @@ impl SaveTarget {
 
     /// Resolve a path's extension to a save target via [`Self::from_extension`].
     pub fn from_path(path: &Path) -> Option<Self> {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .and_then(Self::from_extension)
+        crate::render::save::path_extension(path).and_then(Self::from_extension)
     }
 }
 
@@ -1243,8 +1242,11 @@ mod tests {
             SaveTarget::from_extension("jpeg"),
             Some(SaveTarget::Figure(SaveFormat::Jpeg))
         );
-        // Still-unsupported / unknown extensions are rejected.
-        assert_eq!(SaveTarget::from_extension("ps"), None);
+        assert_eq!(
+            SaveTarget::from_extension("ps"),
+            Some(SaveTarget::Figure(SaveFormat::Ps))
+        );
+        // Unknown extensions are rejected.
         assert_eq!(SaveTarget::from_extension("xyz"), None);
     }
 

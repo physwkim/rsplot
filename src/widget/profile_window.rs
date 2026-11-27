@@ -17,48 +17,7 @@ use crate::widget::high_level::{
 /// outside `[1e-4, 1e6)`. Integer-valued coords render without a decimal point
 /// (e.g. `3`, `-2`).
 pub(crate) fn format_g(v: f64) -> String {
-    if v == 0.0 {
-        return "0".to_string();
-    }
-    if !v.is_finite() {
-        return if v.is_nan() {
-            "nan".to_string()
-        } else if v > 0.0 {
-            "inf".to_string()
-        } else {
-            "-inf".to_string()
-        };
-    }
-    // Normalized decimal exponent via Rust's `{:e}` (reliable at powers of ten,
-    // unlike `log10().floor()`).
-    let exp: i32 = {
-        let s = format!("{:e}", v.abs());
-        s.split_once('e')
-            .and_then(|(_, e)| e.parse().ok())
-            .unwrap_or(0)
-    };
-    let p: i32 = 6;
-    if exp < -4 || exp >= p {
-        let s = format!("{:.*e}", (p - 1) as usize, v);
-        let (mant, e) = s.split_once('e').unwrap_or((s.as_str(), "0"));
-        let mant = strip_trailing_zeros(mant);
-        let e_num: i32 = e.parse().unwrap_or(0);
-        let sign = if e_num < 0 { '-' } else { '+' };
-        format!("{mant}e{sign}{:02}", e_num.abs())
-    } else {
-        let prec = (p - 1 - exp).max(0) as usize;
-        strip_trailing_zeros(&format!("{:.*}", prec, v))
-    }
-}
-
-/// Drop trailing zeros (and a bare trailing dot) from a fixed-point string,
-/// leaving integer-free-of-dot strings untouched.
-fn strip_trailing_zeros(s: &str) -> String {
-    if s.contains('.') {
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    } else {
-        s.to_string()
-    }
+    crate::widget::stats_widget::format_g_python(v, 6)
 }
 
 /// `%+g`: [`format_g`] with an explicit sign — silx `{b:+g}` for a diagonal
@@ -1012,6 +971,15 @@ mod tests {
         assert_eq!(format_g(1_234_567.0), "1.23457e+06");
         // '%g' % 0.00001234 == '1.234e-05'.
         assert_eq!(format_g(0.00001234), "1.234e-05");
+    }
+
+    /// C/Python `%g` picks fixed vs exponential from the exponent after
+    /// rounding to 6 significant digits.
+    #[test]
+    fn format_g_classifies_the_rounded_exponent() {
+        assert_eq!(format_g(999_999.5), "1e+06");
+        assert_eq!(format_g(0.000_099_999_95), "0.0001");
+        assert_eq!(format_g(-0.0), "-0");
     }
 
     #[test]

@@ -19151,7 +19151,10 @@ mod tests {
         );
         // Still-unsupported (ps) / extensionless paths are not save targets,
         // so save_to_path returns Ok(false) for them.
-        assert_eq!(SaveTarget::from_path(Path::new("/tmp/fig.ps")), None);
+        assert_eq!(
+            SaveTarget::from_path(Path::new("/tmp/fig.ps")),
+            Some(SaveTarget::Figure(SaveFormat::Ps))
+        );
         assert_eq!(SaveTarget::from_path(Path::new("/tmp/noext")), None);
     }
 

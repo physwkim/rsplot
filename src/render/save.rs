@@ -977,9 +977,23 @@ fn push_ascii_hex(s: &mut String, data: &[u8]) {
 /// whitespace-tolerant ASCII hex. Pure over the RGBA pixels (no GPU /
 /// filesystem) so it is directly testable.
 pub fn encode_eps(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    encode_postscript(rgba, width, height, true)
+}
+
+/// Plain PostScript (silx `"ps"`): the [`encode_eps`] document without the
+/// EPSF marker.
+pub fn encode_ps(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    encode_postscript(rgba, width, height, false)
+}
+
+fn encode_postscript(rgba: &[u8], width: u32, height: u32, epsf: bool) -> Vec<u8> {
     let rgb = rgba_to_rgb(rgba, width, height);
     let mut s = String::with_capacity(200 + rgb.len() * 2);
-    s.push_str("%!PS-Adobe-3.0 EPSF-3.0\n");
+    s.push_str(if epsf {
+        "%!PS-Adobe-3.0 EPSF-3.0\n"
+    } else {
+        "%!PS-Adobe-3.0\n"
+    });
     s.push_str(&format!("%%BoundingBox: 0 0 {width} {height}\n"));
     s.push_str("%%EndComments\n");
     s.push_str("gsave\n");
@@ -1096,6 +1110,8 @@ pub enum SaveFormat {
     Jpeg,
     /// Encapsulated PostScript embedding the raster (RGB), via [`encode_eps`].
     Eps,
+    /// PostScript embedding the raster (RGB), via [`encode_ps`].
+    Ps,
     /// Single-page PDF embedding the raster (RGB), via [`encode_pdf`].
     Pdf,
 }
@@ -1103,28 +1119,27 @@ pub enum SaveFormat {
 impl SaveFormat {
     /// Map a file extension (case-insensitive, no leading dot) to a format.
     ///
-    /// Recognizes silx's raster extensions `png`, `ppm`, `svg`, `tif`/`tiff`,
-    /// `jpg`/`jpeg` plus `eps`/`pdf` (raster-embedding). Returns `None` for
-    /// still-unsupported extensions (`ps`).
+    /// Reads the one extension table, `BUILTIN_FILTERS` in
+    /// `widget::actions::io`; `None` for extensions it does not list as a
+    /// figure.
     pub fn from_extension(ext: &str) -> Option<Self> {
-        match ext.to_ascii_lowercase().as_str() {
-            "png" => Some(SaveFormat::Png),
-            "ppm" => Some(SaveFormat::Ppm),
-            "svg" => Some(SaveFormat::Svg),
-            "tif" | "tiff" => Some(SaveFormat::Tiff),
-            "jpg" | "jpeg" => Some(SaveFormat::Jpeg),
-            "eps" => Some(SaveFormat::Eps),
-            "pdf" => Some(SaveFormat::Pdf),
+        match crate::widget::actions::io::FileFilters::builtin_for_extension(ext) {
+            Some(crate::widget::actions::io::BuiltinFilter::Figure(format)) => Some(format),
             _ => None,
         }
     }
 
     /// Infer the format from a path's extension via [`Self::from_extension`].
     pub fn from_path(path: &Path) -> Option<Self> {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .and_then(Self::from_extension)
+        path_extension(path).and_then(Self::from_extension)
     }
+}
+
+/// The text after the last `.` of the file name (silx
+/// `filename.rsplit(".")[-1]`), so a hidden file such as `.png` has the
+/// extension `png`, which `Path::extension` does not report.
+pub(crate) fn path_extension(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()?.rsplit_once('.').map(|(_, e)| e)
 }
 
 /// Render the plot's current view to a `size = (width, height)` pixel image and
@@ -1254,6 +1269,10 @@ pub fn save_graph_with_format(
         }
         SaveFormat::Eps => {
             let bytes = encode_eps(&rgba, w, h);
+            std::fs::write(path, bytes)?;
+        }
+        SaveFormat::Ps => {
+            let bytes = encode_ps(&rgba, w, h);
             std::fs::write(path, bytes)?;
         }
         SaveFormat::Pdf => {
@@ -1422,12 +1441,29 @@ mod tests {
     }
 
     #[test]
+    fn ps_is_plain_postscript_without_the_epsf_marker() {
+        let text = String::from_utf8(encode_ps(&[255, 0, 0, 255], 1, 1)).unwrap();
+        assert!(text.starts_with("%!PS-Adobe-3.0\n"));
+        assert!(text.contains("colorimage"));
+    }
+
+    #[test]
     fn save_format_rejects_still_unsupported_and_unknown_extensions() {
-        // PostScript (`ps`) is not wired → still unsupported. (EPS, PDF, and
-        // JPEG are now covered by the hand-written encoders.)
-        assert_eq!(SaveFormat::from_extension("ps"), None);
         assert_eq!(SaveFormat::from_extension("bmp"), None);
         assert_eq!(SaveFormat::from_extension(""), None);
+    }
+
+    #[test]
+    fn a_hidden_file_named_after_its_format_resolves_to_it() {
+        assert_eq!(
+            SaveFormat::from_path(Path::new("/tmp/.png")),
+            Some(SaveFormat::Png)
+        );
+        assert_eq!(
+            crate::widget::actions::io::SaveTarget::from_path(Path::new(".csv")),
+            Some(crate::widget::actions::io::SaveTarget::CurveCsv)
+        );
+        assert_eq!(SaveFormat::from_path(Path::new("/tmp/noext")), None);
     }
 
     #[test]

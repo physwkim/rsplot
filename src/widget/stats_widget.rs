@@ -1019,7 +1019,8 @@ pub fn format_significant(value: f64, digits: usize) -> String {
         return "--".to_owned();
     }
     if value == 0.0 {
-        return "0".to_owned();
+        // C `%g` keeps the sign of negative zero.
+        return if value.is_sign_negative() { "-0" } else { "0" }.to_owned();
     }
     let digits = digits.clamp(1, 17);
     // C `%g` decides fixed-vs-exponential from the exponent the value has
