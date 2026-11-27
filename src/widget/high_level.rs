@@ -4091,21 +4091,18 @@ impl PlotWidget {
         }
     }
 
-    /// silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-` (window
-    /// context); Save `Ctrl+S`, Print `Ctrl+P`, Copy `Ctrl+C` are
-    /// `WidgetShortcut` actions, so they fire only while the plot has focus.
+    /// silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-`, Save `Ctrl+S`,
+    /// Print `Ctrl+P`, Copy `Ctrl+C` are `WidgetShortcut` actions of the
+    /// PlotWindow, so they fire only while the plot has focus.
     fn handle_action_shortcuts(&mut self, ui: &mut egui::Ui, plot_focused: bool) {
         use egui::{Key, Modifiers};
-        if ui.ctx().egui_wants_keyboard_input() && !plot_focused {
+        if !plot_focused {
             return;
         }
         let (zoom_in, zoom_out, save, print, copy) = ui.input_mut(|i| {
             let m = Modifiers::COMMAND;
             let zoom_in = i.consume_key(m, Key::Plus) || i.consume_key(m, Key::Equals);
             let zoom_out = i.consume_key(m, Key::Minus);
-            if !plot_focused {
-                return (zoom_in, zoom_out, false, false, false);
-            }
             let copy_event = i.events.iter().position(|e| matches!(e, egui::Event::Copy));
             if let Some(at) = copy_event {
                 i.events.remove(at);

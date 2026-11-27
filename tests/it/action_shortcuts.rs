@@ -1,6 +1,6 @@
-//! silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-` (window context);
-//! Save `Ctrl+S`, Print `Ctrl+P`, Copy `Ctrl+C` (`WidgetShortcut`: the plot
-//! must have the focus).
+//! silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-`, Save `Ctrl+S`,
+//! Print `Ctrl+P`, Copy `Ctrl+C`. All are `WidgetShortcut` actions of the
+//! PlotWindow, so the plot must have the focus.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -41,8 +41,15 @@ fn x_span(p: &Rc<RefCell<PlotWidget>>) -> f64 {
 }
 
 #[test]
-fn ctrl_plus_and_minus_zoom_the_plot() {
+fn ctrl_plus_and_minus_zoom_the_plot_only_while_it_has_the_focus() {
     let (mut h, p) = harness(false);
+    h.key_combination_modifiers(Modifiers::COMMAND, &[Key::Plus]);
+    h.run();
+    assert!(
+        (x_span(&p) - 10.0).abs() < 1e-9,
+        "unfocused plot ignores Ctrl++"
+    );
+    let (mut h, p) = harness(true);
     h.key_combination_modifiers(Modifiers::COMMAND, &[Key::Plus]);
     h.run();
     assert!(x_span(&p) < 10.0 - 1e-9, "Ctrl++ zooms in");
