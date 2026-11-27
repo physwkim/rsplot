@@ -669,48 +669,14 @@ pub fn roi_description(roi: &Roi) -> String {
         // silx `BandROI.__str__` formats with `%g`, not `%f`.
         Roi::Band { begin, end, width } => format!(
             "begin=({}, {}), end=({}, {}), width={}",
-            fmt_g(begin.0),
-            fmt_g(begin.1),
-            fmt_g(end.0),
-            fmt_g(end.1),
-            fmt_g(*width)
+            crate::widget::stats_widget::format_g_python(begin.0, 6),
+            crate::widget::stats_widget::format_g_python(begin.1, 6),
+            crate::widget::stats_widget::format_g_python(end.0, 6),
+            crate::widget::stats_widget::format_g_python(end.1, 6),
+            crate::widget::stats_widget::format_g_python(*width, 6)
         ),
     };
     title_case(&s)
-}
-
-/// Python `"%g"`: six significant digits, trailing zeros dropped, exponent
-/// form below 1e-4 and from 1e6.
-fn fmt_g(v: f64) -> String {
-    if v == 0.0 || !v.is_finite() {
-        return if v == 0.0 { "0".into() } else { format!("{v}") };
-    }
-    let exp = format!("{v:.5e}")
-        .split('e')
-        .nth(1)
-        .and_then(|e| e.parse::<i32>().ok())
-        .unwrap_or(0);
-    if !(-4..6).contains(&exp) {
-        let sci = format!("{v:.5e}");
-        let (mantissa, _) = sci.split_once('e').unwrap_or((&sci, ""));
-        let mantissa = if mantissa.contains('.') {
-            mantissa.trim_end_matches('0').trim_end_matches('.')
-        } else {
-            mantissa
-        };
-        return format!(
-            "{mantissa}e{}{:02}",
-            if exp < 0 { '-' } else { '+' },
-            exp.abs()
-        );
-    }
-    let decimals = (5 - exp).max(0) as usize;
-    let fixed = format!("{v:.decimals$}");
-    if fixed.contains('.') {
-        fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
-    } else {
-        fixed
-    }
 }
 
 /// Python `str.title()`: the first letter of each alphabetic run upper-cased,
@@ -951,6 +917,20 @@ mod tests {
                 vertices: vec![(0.0, 1.0), (2.0, 3.0)]
             }),
             "0.000000 1.000000; 2.000000 3.000000"
+        );
+    }
+
+    #[test]
+    fn band_description_prints_signed_zero_and_non_finite_like_percent_g() {
+        // Python `"%g" % -0.0` is "-0"; `"%g" % nan` is "nan".
+        let band = Roi::Band {
+            begin: (-0.0, f64::NAN),
+            end: (f64::INFINITY, 1e-5),
+            width: 1234567.0,
+        };
+        assert_eq!(
+            roi_description(&band),
+            "Begin=(-0, Nan), End=(Inf, 1E-05), Width=1.23457E+06"
         );
     }
 
