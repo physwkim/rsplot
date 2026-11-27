@@ -84,6 +84,35 @@ fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
     );
 }
 
+/// silx `ConstraintsPage`: the checkable "Set constraints" group box; its
+/// force-checkboxes stay visible but disabled while it is unchecked.
+fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
+    ui.group(|ui| {
+        let mut set = !c.no_constraints;
+        if ui
+            .checkbox(&mut set, "Set constraints")
+            .on_hover_text(
+                "Disable 'Set constraints' to remove all constraints on all fit parameters",
+            )
+            .changed()
+        {
+            c.no_constraints = !set;
+        }
+        ui.add_enabled_ui(set, |ui| {
+            ui.checkbox(&mut c.positive_height_area, "Force positive height/area")
+                .on_hover_text("Fit must find positive peaks");
+            ui.checkbox(&mut c.quoted_position, "Force position in interval")
+                .on_hover_text("Fit must position peak within X limits");
+            ui.checkbox(&mut c.positive_fwhm, "Force positive FWHM")
+                .on_hover_text("Fit must find a positive FWHM");
+            ui.checkbox(&mut c.same_fwhm, "Force same FWHM for all peaks")
+                .on_hover_text("Fit must find same FWHM for all peaks");
+            ui.checkbox(&mut c.quoted_eta, "Force Eta between 0 and 1")
+                .on_hover_text("Fit must find Eta between 0 and 1 for pseudo-Voigt function");
+        });
+    });
+}
+
 /// The finite x extent of `x_data` as a `(min, max)` fit window, or `(0.0, 1.0)`
 /// when there is no finite sample. Used to seed the FitWidget's xmin/xmax when
 /// the user first enables range limiting (silx defaults them to the curve's x
@@ -1317,18 +1346,11 @@ impl FitWidget {
                         )
                         .on_hover_text("Strip/smoothing widths are the Background settings below");
                     });
-                    ui.collapsing("Constraints", |ui| {
-                        let c = &mut self.fit_flags;
-                        ui.checkbox(&mut c.no_constraints, "No constraints");
-                        ui.add_enabled_ui(!c.no_constraints, |ui| {
-                            ui.checkbox(&mut c.positive_height_area, "Force positive height/area");
-                            ui.checkbox(&mut c.positive_fwhm, "Force positive FWHM");
-                            ui.checkbox(&mut c.same_fwhm, "Force same FWHM");
-                            ui.checkbox(&mut c.quoted_position, "Force position within data range");
-                        });
-                        ui.checkbox(&mut c.force_peak_presence, "Force peak presence");
-                        ui.checkbox(&mut c.quoted_eta, "Quote pseudo-Voigt eta to [0, 1]");
-                    });
+                    constraints_group(ui, &mut self.fit_flags);
+                    ui.checkbox(
+                        &mut self.fit_flags.force_peak_presence,
+                        "Force peak presence",
+                    );
                 }
 
                 // Background theory (silx `FitWidget` background combo). Applies
@@ -1563,6 +1585,39 @@ mod tests {
                 "Use the uncertainties (sigma) if provided, else use sqrt(y)."
             )
             .is_some()
+        );
+    }
+
+    fn labels_of(add: impl FnMut(&mut egui::Ui) + 'static) -> egui_kittest::Harness<'static> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui(add);
+        h.run();
+        h
+    }
+
+    /// silx `ConstraintsPage`: a checkable "Set constraints" group box holding
+    /// the five force-checkboxes, disabled while the group is unchecked.
+    #[test]
+    fn constraints_group_is_the_silx_set_constraints_page() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut flags = FitConstraintFlags::default();
+        flags.no_constraints = true;
+        let h = labels_of(move |ui| constraints_group(ui, &mut flags));
+        for label in [
+            "Set constraints",
+            "Force positive height/area",
+            "Force position in interval",
+            "Force positive FWHM",
+            "Force same FWHM for all peaks",
+            "Force Eta between 0 and 1",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+        assert!(
+            h.get_by_label("Force positive FWHM")
+                .accesskit_node()
+                .is_disabled()
         );
     }
 
