@@ -1,8 +1,12 @@
 //! silx `ComplexImageView` API: supported modes, change signals, empty data.
 
-use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use egui_kittest::Harness;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{ComplexImageView, ComplexMode, ComplexViewEvent};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn view() -> (rsplot::egui_wgpu::RenderState, ComplexImageView) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -43,4 +47,27 @@ fn a_mode_change_reports_the_mode_then_the_data() {
             ComplexMode::Phase
         )]
     );
+}
+
+/// `setData(None)` stores an empty array and the backend draws nothing.
+#[test]
+fn empty_data_removes_the_displayed_image() {
+    let (rs, mut v) = view();
+    v.set_data(2, 2, &[(1.0, 0.0); 4]).unwrap();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(400.0, 300.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            app.borrow_mut().show(ui);
+        });
+    h.step();
+    h.step();
+    assert_eq!(v.borrow().plot().get_all_images().len(), 1);
+    v.borrow_mut().set_data(0, 0, &[]).unwrap();
+    h.step();
+    h.step();
+    assert!(v.borrow().plot().get_all_images().is_empty());
 }

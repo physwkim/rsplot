@@ -720,7 +720,14 @@ impl ComplexImageView {
     /// Render the complex image in `ui`, rebuilding the displayed image first
     /// if the data or mode changed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
-        if self.dirty && !self.state.data.is_empty() {
+        if self.dirty && self.state.data.is_empty() {
+            // silx: an empty array is stored and the backend draws nothing.
+            if let Some(handle) = self.image_handle.take() {
+                self.plot.remove_image(handle);
+            }
+            self.dirty = false;
+        }
+        if self.dirty {
             self.rebuild_image();
             self.dirty = false;
             if std::mem::take(&mut self.reset_zoom) {
