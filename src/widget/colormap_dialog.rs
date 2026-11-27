@@ -645,7 +645,7 @@ impl ColormapDialog {
                     );
                 }
                 ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Name:");
+                    crate::widget::form::label(ui, LABEL_W, "Colormap:");
                     let prev_name = self.name;
                     egui::ComboBox::from_id_salt("cmap_name")
                         .selected_text(self.name.label())
@@ -1895,5 +1895,15 @@ mod tests {
         d.edit_bound(Bound::Min, 9.0);
         assert_eq!(d.vmin, 9.0, "an autoscaling opposite bound does not limit");
         assert!(!d.vmin_auto);
+    }
+
+    /// silx `ColormapDialog` labels the first row "Colormap:".
+    #[test]
+    fn colormap_row_is_labelled_colormap() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let h = dialog_harness(&dialog, &[1.0, 2.0]);
+        assert!(h.query_by_label("Colormap:").is_some());
+        assert!(h.query_by_label("Name:").is_none());
     }
 }
