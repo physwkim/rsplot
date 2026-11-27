@@ -205,6 +205,59 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
+        // silx `PlaneColormapItem`: the combo lists `CUT_PLANE_COLORMAPS` and
+        // `Colormap.setName` rebuilds the LUT, keeping the range. The picker
+        // reads the colormap itself (`Colormap.getName`), so it follows
+        // changes made outside the panel.
+        let current = view.cut_plane().colormap().name();
+        let mut picked: Option<&str> = None;
+        egui::ComboBox::from_id_salt("scalar_field_cmap")
+            .selected_text(current.clone().unwrap_or_default())
+            .show_ui(ui, |ui| {
+                for n in CUT_PLANE_COLORMAPS {
+                    if ui
+                        .selectable_label(current.as_deref() == Some(n), n)
+                        .clicked()
+                    {
+                        picked = Some(n);
+                    }
+                }
+            });
+        if let Some(named) = picked
+            .filter(|n| current.as_deref() != Some(*n))
+            .and_then(|n| Colormap::from_name(n, 0.0, 1.0))
+        {
+            let cm = view.cut_plane_mut().colormap_mut();
+            cm.lut = named.lut;
+            cm.cursor_color = named.cursor_color;
+            changed = true;
+        }
+
+        // Normalization (silx NormalizationNode: keeps the name and the range).
+        let norm = view.cut_plane().colormap().normalization;
+        let mut chosen = norm;
+        egui::ComboBox::from_id_salt("scalar_field_norm")
+            .selected_text(
+                NORMALIZATIONS
+                    .iter()
+                    .find(|(n, _)| *n == norm)
+                    .map_or("", |(_, l)| *l),
+            )
+            .show_ui(ui, |ui| {
+                for (n, label) in NORMALIZATIONS {
+                    ui.selectable_value(&mut chosen, n, label);
+                }
+            });
+        if chosen != norm {
+            // silx re-applies the colormap with its bounds, so an autoscaled
+            // range is resolved again under the new normalization.
+            let mut cm = view.cut_plane().colormap().clone();
+            if cm.set_normalization(chosen).is_ok() {
+                view.set_cut_plane_colormap(cm);
+                changed = true;
+            }
+        }
+
         // Orientation (silx PlaneOrientationItem: "Plane 0/1/2" along the data axes).
         ui.horizontal(|ui| {
             let normal = view.cut_plane().plane().normal();
@@ -259,76 +312,6 @@ impl ScalarFieldProperties {
             changed = true;
         }
 
-        // silx PlaneDisplayBelowMinItem.
-        let mut below = view.cut_plane().display_values_below_min();
-        let below_changed = ui
-            .horizontal(|ui| {
-                ui.label("Values<=Min");
-                {
-                    let text = if below { "Displayed" } else { "Hidden" };
-                    ui.checkbox(&mut below, text)
-                }
-                .changed()
-            })
-            .inner;
-        if below_changed {
-            view.cut_plane_mut().set_display_values_below_min(below);
-            changed = true;
-        }
-
-        // silx `PlaneColormapItem`: the combo lists `CUT_PLANE_COLORMAPS` and
-        // `Colormap.setName` rebuilds the LUT, keeping the range. The picker
-        // reads the colormap itself (`Colormap.getName`), so it follows
-        // changes made outside the panel.
-        let current = view.cut_plane().colormap().name();
-        let mut picked: Option<&str> = None;
-        egui::ComboBox::from_id_salt("scalar_field_cmap")
-            .selected_text(current.clone().unwrap_or_default())
-            .show_ui(ui, |ui| {
-                for n in CUT_PLANE_COLORMAPS {
-                    if ui
-                        .selectable_label(current.as_deref() == Some(n), n)
-                        .clicked()
-                    {
-                        picked = Some(n);
-                    }
-                }
-            });
-        if let Some(named) = picked
-            .filter(|n| current.as_deref() != Some(*n))
-            .and_then(|n| Colormap::from_name(n, 0.0, 1.0))
-        {
-            let cm = view.cut_plane_mut().colormap_mut();
-            cm.lut = named.lut;
-            cm.cursor_color = named.cursor_color;
-            changed = true;
-        }
-
-        // Normalization (silx NormalizationNode: keeps the name and the range).
-        let norm = view.cut_plane().colormap().normalization;
-        let mut chosen = norm;
-        egui::ComboBox::from_id_salt("scalar_field_norm")
-            .selected_text(
-                NORMALIZATIONS
-                    .iter()
-                    .find(|(n, _)| *n == norm)
-                    .map_or("", |(_, l)| *l),
-            )
-            .show_ui(ui, |ui| {
-                for (n, label) in NORMALIZATIONS {
-                    ui.selectable_value(&mut chosen, n, label);
-                }
-            });
-        if chosen != norm {
-            // silx re-applies the colormap with its bounds, so an autoscaled
-            // range is resolved again under the new normalization.
-            let mut cm = view.cut_plane().colormap().clone();
-            if cm.set_normalization(chosen).is_ok() {
-                view.set_cut_plane_colormap(cm);
-                changed = true;
-            }
-        }
-
         // Auto / User range (silx PlaneAutoScaleItem).
         let mut auto = view.cut_plane().colormap().is_autoscale();
         let auto_changed = ui
@@ -374,6 +357,23 @@ impl ScalarFieldProperties {
                 changed = true;
             }
         });
+
+        // silx PlaneDisplayBelowMinItem.
+        let mut below = view.cut_plane().display_values_below_min();
+        let below_changed = ui
+            .horizontal(|ui| {
+                ui.label("Values<=Min");
+                {
+                    let text = if below { "Displayed" } else { "Hidden" };
+                    ui.checkbox(&mut below, text)
+                }
+                .changed()
+            })
+            .inner;
+        if below_changed {
+            view.cut_plane_mut().set_display_values_below_min(below);
+            changed = true;
+        }
 
         // Autoscale the colormap over the volume data.
         ui.horizontal(|ui| {

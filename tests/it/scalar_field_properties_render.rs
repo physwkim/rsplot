@@ -662,3 +662,36 @@ fn style_background_dialog_restores_on_cancel() {
     harness.run();
     assert_eq!(app.borrow().view.scene().background(), before);
 }
+
+#[test]
+fn cutting_plane_rows_follow_silx_order() {
+    // silx SFViewParamTree PlaneGroup: Visible, Colormap, Normalization,
+    // Orientation, Interpolation, Autoscale, Min, Max, Values<=Min.
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    harness.run();
+    let y = |label: &str| harness.get_by_label(label).rect().min.y;
+    let rows = [
+        y("Visible"),
+        harness.get_by_value("gray").rect().min.y,
+        harness.get_by_value("linear").rect().min.y,
+        y("Plane 0"),
+        y("Interpolation"),
+        y("Autoscale"),
+        y("Min"),
+        y("Max"),
+        y("Values<=Min"),
+    ];
+    assert!(
+        rows.windows(2).all(|w| w[0] < w[1]),
+        "rows must descend in silx order; y = {rows:?}"
+    );
+}
