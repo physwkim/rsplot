@@ -11982,17 +11982,17 @@ impl HistogramWidget {
         self.statistics
     }
 
-    /// The controls, the stats line and the plot. Returns whether a control
-    /// changed, so the caller re-reads the item.
-    fn ui(&mut self, ui: &mut egui::Ui) -> bool {
+    /// The controls row, the statistic indicators and the plot, laid out as
+    /// silx `HistogramWidget` (the controls and indicators show even with no
+    /// histogram). Returns whether a control changed, so the caller re-reads
+    /// the item.
+    pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        let Some(resolved) = self.shown.as_ref().map(|(h, _)| h.n_bins) else {
-            ui.label("No image with finite pixels.");
-            return false;
-        };
         // Seeded with the resolved count so it shows the silx default.
-        let mut bins = self.n_bins.unwrap_or(resolved).max(2);
+        let resolved = self.shown.as_ref().map(|(h, _)| h.n_bins);
+        let mut bins = self.n_bins.or(resolved).unwrap_or(2).max(2);
         ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Histogram:").strong());
             ui.label("N. bins:");
             if ui
                 .add(egui::DragValue::new(&mut bins).range(2..=9999))
@@ -12003,19 +12003,23 @@ impl HistogramWidget {
             }
             changed |= ui.checkbox(&mut self.use_weights, "Use weights").changed();
         });
-        // Stats line (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
+        // Indicators (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
         // "inf"/"nan" spellings for the non-finite mean/std/sum).
         use crate::widget::stats_widget::format_g_python;
         let show = |v: Option<f64>| v.map_or("-".to_owned(), |v| format_g_python(v, 5));
         let s = self.statistics;
-        ui.label(format!(
-            "min {}  max {}  mean {}  std {}  sum {}",
-            show(s.min),
-            show(s.max),
-            show(s.mean),
-            show(s.std),
-            show(s.sum),
-        ));
+        ui.horizontal(|ui| {
+            for (name, value) in [
+                ("Min:", s.min),
+                ("Max:", s.max),
+                ("Mean:", s.mean),
+                ("Std:", s.std),
+                ("Sum:", s.sum),
+            ] {
+                ui.label(egui::RichText::new(name).strong());
+                ui.label(show(value));
+            }
+        });
         if let Some(plot) = &mut self.plot {
             plot.show(ui);
         }
@@ -12068,10 +12072,10 @@ impl PixelHistogramWindow {
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
                 egui::Id::new(widget.id).with("pixel_histogram_window"),
-                "Pixel intensity",
+                "Histogram",
                 egui::vec2(520.0, 480.0),
                 None,
-                |ui| changed = widget.ui(ui),
+                |ui| changed = widget.show(ui),
             );
             if changed {
                 feed(&mut self.widget);

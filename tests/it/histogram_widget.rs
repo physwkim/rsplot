@@ -97,3 +97,31 @@ fn plot2d_pixel_histogram_follows_the_active_image() {
     let counts = plot.pixel_histogram().expect("counts of the active image");
     assert_eq!(counts.iter().sum::<f64>(), 16.0);
 }
+
+/// silx `HistogramWidget` always lays out its controls row ("Histogram:",
+/// "N. bins:", "Use weights") and one "<Name>:" indicator per statistic.
+#[test]
+fn controls_and_statistic_labels_are_silx_s_even_without_an_item() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let rs = render_state();
+    let mut plot = PlotWidget::new(&rs, 0);
+    let image = plot.add_image_spec(image_spec(&pixels()));
+    let mut w = HistogramWidget::new(&rs, 1);
+    let mut harness = Harness::new_ui_state(
+        |ui, w: &mut HistogramWidget| {
+            w.show(ui);
+        },
+        std::mem::replace(&mut w, HistogramWidget::new(&rs, 2)),
+    );
+    harness.run();
+    for label in ["Histogram:", "N. bins:", "Use weights"] {
+        assert!(harness.query_by_label(label).is_some(), "{label} (no item)");
+    }
+    harness.state_mut().set_item(&plot, Some(image));
+    harness.run();
+    for label in ["Min:", "Max:", "Mean:", "Std:", "Sum:"] {
+        assert!(harness.query_by_label(label).is_some(), "{label}");
+    }
+}
