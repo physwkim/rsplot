@@ -641,7 +641,24 @@ fn an_isosurface_labels_its_level_and_color_rows() {
         .unwrap();
     let (_tree, mut h) = harness(t);
     h.run();
-    h.get_by_label("Level");
+    h.get_by_role_and_label(Role::Slider, "Level");
     h.get_by_label("Color");
     h.get_by_role_and_label(Role::Slider, "Opacity");
+}
+
+/// silx `IsosurfaceRow` "Level": a 0..1000 slider over the volume's data
+/// range, the level written when the value is committed.
+#[test]
+fn isosurface_level_is_a_slider_over_the_data_range() {
+    use rsplot::egui::Key;
+    let (t, _field, iso) = field_with_isosurface();
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::Slider, "Level").focus();
+    h.run();
+    h.key_press(Key::ArrowRight);
+    h.run();
+    // 3.0 of [0, 7] is slider value 428 (int truncation), +1 -> 429.
+    let level = tree.borrow().item::<Isosurface>(iso).unwrap().level();
+    assert!((level - 7.0 * 429.0 / 1000.0).abs() < 1e-5, "{level}");
 }

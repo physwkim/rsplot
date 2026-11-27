@@ -427,10 +427,18 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     };
     let (mut level, mut color) = (iso.level(), iso.color());
     let before = (level, color);
-    ui.horizontal(|ui| {
-        ui.label("Level");
-        ui.add(DragValue::new(&mut level).speed(0.01));
-    });
+    // silx `IsosurfaceRow._getValueForLevelSlider` / `_setLevelFromSliderValue`.
+    if let Some((lo, hi)) = tree.parent(id).and_then(|p| volume_range(tree, p)) {
+        let offset = if hi != lo {
+            (level - lo) / (hi - lo)
+        } else {
+            0.0
+        };
+        let current = (LEVEL_SLIDER_MAX as f32 * offset) as i32;
+        if let Some(v) = commit_slider(ui, id, "Level", current, 0..=LEVEL_SLIDER_MAX) {
+            level = lo + (hi - lo) * (v as f32 / LEVEL_SLIDER_MAX as f32);
+        }
+    }
     ui.horizontal(|ui| {
         ui.label("Color");
         ui.color_edit_button_srgba(&mut color);
@@ -459,6 +467,41 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     } else {
         IsosurfaceEdit::None
     }
+}
+
+/// silx `IsosurfaceRow._LEVEL_SLIDER_RANGE` upper bound.
+const LEVEL_SLIDER_MAX: i32 = 1000;
+
+/// `(min, max)` of the data range of a volume node (silx `getDataRange`).
+fn volume_range(tree: &SceneTree, field: ItemId) -> Option<(f32, f32)> {
+    let r = if let Some(f) = tree.item::<ScalarField3D>(field) {
+        f.data_range()
+    } else {
+        let f = tree.item::<ComplexField3D>(field)?;
+        f.data_range_for(f.complex_mode())
+    };
+    r.map(|(lo, _, hi)| (lo, hi))
+}
+
+/// silx `ParamTreeView` `IntSliderEditor`: the value is committed when the
+/// slider is released (`sliderReleased`), or at once for a key/click edit.
+/// While dragging the value is held in egui memory, not written back.
+fn commit_slider(
+    ui: &mut Ui,
+    id: ItemId,
+    label: &str,
+    current: i32,
+    range: std::ops::RangeInclusive<i32>,
+) -> Option<i32> {
+    let key = ui.id().with((id, label));
+    let mut v = ui.data(|d| d.get_temp::<i32>(key)).unwrap_or(current);
+    let r = ui.add(egui::Slider::new(&mut v, range).text(label));
+    if r.dragged() {
+        ui.data_mut(|d| d.insert_temp(key, v));
+        return None;
+    }
+    ui.data_mut(|d| d.remove_temp::<i32>(key));
+    (r.changed() || r.drag_stopped()).then_some(v)
 }
 
 /// A volume node's "+" button (silx `IsoSurfaceAddRemoveWidget`): a new
