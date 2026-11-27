@@ -760,12 +760,19 @@ impl Roi {
                     RoiEdge::Vertex(0) => {
                         *radius = (dx - cx).hypot(dy - cy);
                     }
-                    // Weight handle (Vertex 1) → thickness, symmetric about the
-                    // central radius (silx `_getWeightFromHandle`:
-                    // `weight = 2·|d − radius|`, `d = |center − handle|`).
+                    // Weight handle (Vertex 1): silx constrains the handle to the
+                    // mid direction (`_arcCurvatureMarkerConstraint`), at a
+                    // distance clipped to [radius, 2·radius], then takes
+                    // `weight = 2·|distance − radius|` (`_getWeightFromHandle`).
                     RoiEdge::Vertex(1) => {
-                        let d = (dx - cx).hypot(dy - cy);
-                        *weight = 2.0 * (d - *radius).abs();
+                        let mid = if arc_is_closed(*start_angle, *end_angle) {
+                            *start_angle + std::f64::consts::FRAC_PI_2
+                        } else {
+                            (*start_angle + *end_angle) * 0.5
+                        };
+                        let along = mid.cos() * (dx - cx) + mid.sin() * (dy - cy);
+                        let dist = along.max(*radius).min(*radius * 2.0);
+                        *weight = 2.0 * (dist - *radius).abs();
                     }
                     // Start / end handles (Vertex 2 / 3) → sweep angles (silx
                     // `withStartAngle` / `withEndAngle`), accumulated with the
@@ -2456,10 +2463,12 @@ mod tests {
             panic!("not an arc");
         }
 
-        // Weight handle → weight 2·|d − radius|. d = 6, radius = 3 → weight 6
-        // (radius unchanged); reported inner clamps to 0, outer 6.
+        // Weight handle → weight 2·|d − radius| with d the distance along the
+        // mid direction (π/4). d = 6, radius = 3 → weight 6 (radius unchanged);
+        // reported inner clamps to 0, outer 6.
         let mut roi = base.clone();
-        roi.move_edge(RoiEdge::Vertex(1), (6.0, 0.0));
+        let (s, c) = (PI / 4.0).sin_cos();
+        roi.move_edge(RoiEdge::Vertex(1), (6.0 * c, 6.0 * s));
         if let Roi::Arc { radius, weight, .. } = roi {
             approx(radius, 3.0, "weight keeps radius");
             approx(weight, 6.0, "weight");
@@ -2531,18 +2540,17 @@ mod tests {
         use std::f64::consts::FRAC_PI_2;
         let approx =
             |a: f64, b: f64, what: &str| assert!((a - b).abs() < 1e-9, "{what}: {a} vs {b}");
+        // A weight past 2·radius (set by `setGeometry`; the handle cannot drag
+        // there): the reported inner clamps to 0, the stored weight stays 14.
         let mut roi = Roi::Arc {
             center: (0.0, 0.0),
             radius: 3.0,
-            weight: 2.0,
+            weight: 14.0,
             start_angle: 0.0,
             end_angle: FRAC_PI_2,
         };
-        // Fatten past 2·radius: d = 10 → weight 2·|10 − 3| = 14. The reported inner
-        // clamps to 0, but the stored weight is the true 14 (not the clamped 10).
-        roi.move_edge(RoiEdge::Vertex(1), (10.0, 0.0));
         if let Roi::Arc { radius, weight, .. } = roi {
-            approx(radius, 3.0, "radius unchanged by the weight drag");
+            approx(radius, 3.0, "radius unchanged");
             approx(weight, 14.0, "true weight stored, not the clamped 10");
             approx(
                 arc_inner_radius(radius, weight),
@@ -2932,6 +2940,37 @@ mod tests {
         };
         assert_eq!(radii, (2.0, 10.0));
         assert!((orientation - FRAC_PI_2).abs() < 1e-12, "{orientation}");
+    }
+
+    #[test]
+    fn arc_weight_handle_is_projected_onto_the_mid_bisector_between_radius_and_twice_it() {
+        use std::f64::consts::{PI, TAU};
+        // silx `_arcCurvatureMarkerConstraint` clips the handle's distance along
+        // the mid direction to [radius, 2·radius]; the weight is twice the excess
+        // over the radius (values from silx `ArcROI.handleDragUpdated`).
+        let weight_after = |center, start_angle, end_angle, to| {
+            let mut roi = Roi::Arc {
+                center,
+                radius: 4.0,
+                weight: 2.0,
+                start_angle,
+                end_angle,
+            };
+            roi.move_edge(RoiEdge::Vertex(1), to);
+            let Roi::Arc { weight, .. } = roi else {
+                unreachable!()
+            };
+            weight
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} != {b}");
+        near(weight_after((0.0, 0.0), 0.0, PI, (3.0, 20.0)), 8.0);
+        near(weight_after((0.0, 0.0), 0.0, PI, (0.0, 1.0)), 0.0);
+        near(weight_after((0.0, 0.0), 0.0, PI, (1.0, 6.0)), 4.0);
+        near(weight_after((0.0, 0.0), 0.0, PI, (-2.0, 5.0)), 2.0);
+        near(weight_after((1.0, 2.0), 0.0, TAU, (3.0, 20.0)), 8.0);
+        near(weight_after((1.0, 2.0), 0.0, TAU, (0.0, 1.0)), 0.0);
+        near(weight_after((0.0, 0.0), 1.0, -2.0, (10.0, -3.0)), 8.0);
+        near(weight_after((0.0, 0.0), 1.0, -2.0, (3.0, 20.0)), 0.0);
     }
 
     #[test]
