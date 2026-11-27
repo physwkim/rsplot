@@ -1110,44 +1110,24 @@ pub(crate) fn preview_outline_shapes(path: &[Pos2], color: egui::Color32) -> Vec
     shapes
 }
 
-/// Paint silx's polygon "first_point" close target: an unfilled dashed box of
-/// half-size `threshold_px` (the snap radius) centered on the first vertex
-/// `first` (data space), marking where to click to close the polygon (silx
-/// `SelectPolygon.updateFirstPoint`, `PlotInteraction.py:505-522`, `fill=None`).
-/// Shown throughout the polygon draw, like silx (drawn from `enterState` on).
+/// Paint silx's polygon "first_point" marker (`SelectPolygon.updateFirstPoint`,
+/// `PlotInteraction.py:510-518`), shown from the first vertex on.
 fn draw_polygon_first_point(
     painter: &egui::Painter,
     transform: &Transform,
     first: (f64, f64),
-    threshold_px: f32,
     color: egui::Color32,
 ) {
-    let corners = polygon_first_point_box(transform, first, threshold_px);
-    draw_selection_polygon(
-        painter,
-        &corners,
-        true,
-        interaction::SelectionStyle::new(interaction::FillMode::None, color),
-    );
-}
-
-/// The four pixel-space corners of the polygon first-point close target: a
-/// square of half-size `threshold_px` centered on the first vertex `first`
-/// (silx `updateFirstPoint` builds `(x±offset, y±offset)`,
-/// `PlotInteraction.py:510-515`, with `offset = dragThreshold`).
-fn polygon_first_point_box(
-    transform: &Transform,
-    first: (f64, f64),
-    threshold_px: f32,
-) -> [Pos2; 4] {
-    let c = transform.data_to_pixel(first.0, first.1);
-    let off = threshold_px;
-    [
-        Pos2::new(c.x - off, c.y - off),
-        Pos2::new(c.x - off, c.y + off),
-        Pos2::new(c.x + off, c.y + off),
-        Pos2::new(c.x + off, c.y - off),
-    ]
+    // silx `updateFirstPoint`: an "o" marker of the default marker size at
+    // the first vertex, colour (r, g, b, 0.5).
+    let ppp = painter.ctx().pixels_per_point();
+    let radius = crate::core::items::Symbol::Circle.render_size_px(15.0, ppp) / ppp / 2.0;
+    let fill = crate::core::color::with_alpha(color, 128);
+    painter.add(egui::Shape::circle_filled(
+        transform.data_to_pixel(first.0, first.1),
+        radius,
+        fill,
+    ));
 }
 
 /// Paint the in-progress draw preview (rubber band) for a [`DrawState`]: the
@@ -1170,13 +1150,7 @@ pub(crate) fn paint_draw_preview(
         if draw.mode() == interaction::DrawMode::Polygon
             && let Some(&first) = points.first()
         {
-            draw_polygon_first_point(
-                painter,
-                transform,
-                first,
-                draw.close_threshold_px(),
-                style.color,
-            );
+            draw_polygon_first_point(painter, transform, first, style.color);
         }
     } else if let Some(interaction::DrawEvent::InProgress { mode, points, .. }) = event {
         draw_overlay(painter, transform, *mode, points, style);
@@ -4424,10 +4398,9 @@ mod tests {
     }
 
     #[test]
-    fn polygon_first_point_box_is_centered_on_first_vertex() {
-        // silx's polygon close target (updateFirstPoint) is a box of half-size
-        // dragThreshold centered on the first vertex's pixel. Verify the corner
-        // geometry: centered on data_to_pixel(first), side = 2 * threshold.
+    fn polygon_first_point_is_a_translucent_circle_marker() {
+        // silx `updateFirstPoint`: an "o" marker (15 pt = 20 px at 96 dpi) at
+        // the first vertex, colour (r, g, b, 0.5).
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
@@ -4438,14 +4411,38 @@ mod tests {
             screen_input(egui::vec2(200.0, 200.0)),
         );
         let t = r0.transform;
-        let first = (3.0, 4.0);
-        let off = 4.0_f32;
-        let bb = Rect::from_points(&polygon_first_point_box(&t, first, off));
-        let c = t.data_to_pixel(first.0, first.1);
-        assert!((bb.center().x - c.x).abs() < 1e-3, "cx {bb:?} vs {c:?}");
-        assert!((bb.center().y - c.y).abs() < 1e-3, "cy {bb:?} vs {c:?}");
-        assert!((bb.width() - 2.0 * off).abs() < 1e-3, "w {}", bb.width());
-        assert!((bb.height() - 2.0 * off).abs() < 1e-3, "h {}", bb.height());
+        let mut draw = interaction::DrawState::new(interaction::DrawMode::Polygon);
+        let first = Pos2::new(60.0, 70.0);
+        let input = interaction::DrawInput::from_pixel(&t, first);
+        draw.on_press(input);
+        draw.on_release(input);
+        let style = interaction::SelectionStyle::new(
+            interaction::FillMode::Hatch,
+            egui::Color32::from_rgb(200, 0, 0),
+        );
+        let out = ctx.run_headless(screen_input(egui::vec2(200.0, 200.0)), |ui| {
+            paint_draw_preview(ui.painter(), &t, &draw, None, style);
+        });
+        fn circles(s: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| circles(s, out)),
+                egui::Shape::Circle(c) => out.push(*c),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for c in &out.shapes {
+            circles(&c.shape, &mut found);
+        }
+        assert_eq!(found.len(), 1, "{found:?}");
+        let c = &found[0];
+        let centre = t.data_to_pixel(input.data.0, input.data.1);
+        assert!((c.center - centre).length() < 1e-3);
+        assert!((c.radius - 10.0).abs() < 1e-3, "radius {}", c.radius);
+        assert_eq!(
+            c.fill,
+            egui::Color32::from_rgba_unmultiplied(200, 0, 0, 128)
+        );
     }
 
     #[test]
