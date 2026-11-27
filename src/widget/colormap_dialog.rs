@@ -798,7 +798,9 @@ impl ColormapDialog {
                     }
                 });
 
-                // silx `_AutoScaleButton`: checked when both bounds autoscale.
+                // silx "Scale:" row: the `_AutoScaleButton`, checked when both
+                // bounds autoscale, beside the autoscale mode combo; the
+                // percentile slider below is enabled for Percentile only.
                 ui.horizontal(|ui| {
                     crate::widget::form::label(ui, LABEL_W, "Scale:");
                     let both = self.vmin_auto && self.vmax_auto;
@@ -806,33 +808,28 @@ impl ColormapDialog {
                         self.set_all_auto(!both);
                         changed = true;
                     }
+                    let prev_mode = self.colormap.autoscale_mode;
+                    egui::ComboBox::from_id_salt("cmap_autoscale_mode")
+                        .selected_text(autoscale_mode_label(self.colormap.autoscale_mode))
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for mode in AutoscaleMode::ALL {
+                                ui.selectable_value(
+                                    &mut self.colormap.autoscale_mode,
+                                    mode,
+                                    autoscale_mode_label(mode),
+                                );
+                            }
+                        });
+                    if self.colormap.autoscale_mode != prev_mode {
+                        changed = true;
+                    }
                 });
-                // The autoscale mode/percentiles drive whichever bound(s)
-                // autoscale (silx `Colormap.setAutoscaleMode`).
-                if self.vmin_auto || self.vmax_auto {
-                    ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Mode:");
-                        let prev_mode = self.colormap.autoscale_mode;
-                        egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                            .selected_text(autoscale_mode_label(self.colormap.autoscale_mode))
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                for mode in AutoscaleMode::ALL {
-                                    ui.selectable_value(
-                                        &mut self.colormap.autoscale_mode,
-                                        mode,
-                                        autoscale_mode_label(mode),
-                                    );
-                                }
-                            });
-                        if self.colormap.autoscale_mode != prev_mode {
-                            changed = true;
-                        }
-                    });
-
-                    if self.colormap.autoscale_mode == AutoscaleMode::Percentile {
-                        // silx `ColormapPercentilesWidget`: a slider with
-                        // tracking off, so the colormap follows on release.
+                // silx `ColormapPercentilesWidget`: a slider with tracking
+                // off, so the colormap follows on release.
+                ui.add_enabled_ui(
+                    self.colormap.autoscale_mode == AutoscaleMode::Percentile,
+                    |ui| {
                         let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
                         let resp = ui.add(egui::Slider::new(&mut saturation, 0..=100).suffix("%"));
                         if resp.dragged() {
@@ -844,8 +841,8 @@ impl ColormapDialog {
                                 changed = true;
                             }
                         }
-                    }
-                }
+                    },
+                );
 
                 // Data-distribution histogram behind the colormap range (silx
                 // ColormapDialog histogram mode). Only shown when a histogram is
@@ -2023,5 +2020,25 @@ mod tests {
         h.run();
         let d = dialog.borrow();
         assert!(d.vmin_auto && d.vmax_auto);
+    }
+
+    /// silx always lists the autoscale mode and the percentiles; they stay
+    /// when both bounds are pinned (the mode is the colormap's own setting).
+    #[test]
+    fn autoscale_mode_stays_listed_with_pinned_bounds() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        dialog.borrow_mut().set_range_pinned(1.0, 2.0);
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(
+            h.get_all_by_role(egui::accesskit::Role::ComboBox).count(),
+            3
+        );
+        dialog.borrow_mut().colormap.autoscale_mode = AutoscaleMode::Percentile;
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        assert!(
+            h.query_by_role(egui::accesskit::Role::Slider).is_some(),
+            "percentile slider"
+        );
     }
 }
