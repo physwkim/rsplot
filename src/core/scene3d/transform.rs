@@ -223,7 +223,7 @@ impl Item3DTransform {
     }
 }
 
-/// The axis-aligned bounding box of `(min, max)`'s eight corners mapped
+/// through `m`, with the perspective divide (silx `Transform.transformBounds`).
 /// through `m` (silx `Transform.transformBounds`).
 pub fn transform_aabb(m: &Mat4, (mn, mx): (Vec3, Vec3)) -> (Vec3, Vec3) {
     let mut lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
@@ -238,7 +238,7 @@ pub fn transform_aabb(m: &Mat4, (mn, mx): (Vec3, Vec3)) -> (Vec3, Vec3) {
         Vec3::new(mn.x, mx.y, mx.z),
         Vec3::new(mx.x, mx.y, mx.z),
     ] {
-        let p = m.transform_point(corner, false);
+        let p = m.transform_point(corner, true);
         lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
         hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
     }
@@ -381,5 +381,27 @@ mod tests {
         let raw = (Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0));
         assert_eq!(id.transform_bounds(Some(raw)), Some(raw));
         assert_eq!(id.transform_bounds(None), None);
+    }
+
+    #[test]
+    fn transform_aabb_divides_by_w_like_silx_transform_bounds() {
+        use crate::core::scene3d::mat4::{mat4_look_at_dir, mat4_perspective};
+        // silx Transform.transformBounds on perspective * lookAtDir (values
+        // from silx run headless); the corners go through the perspective divide.
+        let m = mat4_perspective(35.0, 640.0, 480.0, 0.5, 40.0)
+            * mat4_look_at_dir(
+                Vec3::new(1.0, 2.0, -8.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            );
+        let (lo, hi) = transform_aabb(&m, (Vec3::new(-1.0, -2.0, 0.0), Vec3::new(1.0, 2.0, 3.0)));
+        let (lo, hi) = (lo.to_array(), hi.to_array());
+        for (got, want) in lo
+            .iter()
+            .chain(&hi)
+            .zip([0.0, -1.5858, 0.89873, 0.59467, 0.0, 0.93326])
+        {
+            assert!((got - want).abs() < 1e-3, "{lo:?} {hi:?}");
+        }
     }
 }
