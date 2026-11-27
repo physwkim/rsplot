@@ -386,6 +386,31 @@ impl ColormapDialog {
         self.scale_to_bounds(plot, bounds)
     }
 
+    /// An edit of a bound's field (silx `_minValueUpdated` /
+    /// `_maxValueUpdated`): the bound is pinned and cannot cross a pinned
+    /// opposite bound.
+    pub(crate) fn edit_bound(&mut self, bound: Bound, value: f64) {
+        match bound {
+            Bound::Min => {
+                self.vmin = if self.vmax_auto {
+                    value
+                } else {
+                    value.min(self.vmax)
+                };
+                self.vmin_auto = false;
+            }
+            Bound::Max => {
+                self.vmax = if self.vmin_auto {
+                    value
+                } else {
+                    value.max(self.vmin)
+                };
+                self.vmax_auto = false;
+            }
+            Bound::Gamma => {}
+        }
+    }
+
     /// Move one bound to `value` from a histogram drag; the bound is pinned
     /// and cannot cross the other one.
     pub(crate) fn drag_bound(&mut self, bound: Bound, value: f64) {
@@ -713,14 +738,13 @@ impl ColormapDialog {
                     if self.vmin_auto != prev {
                         changed = true;
                     }
-                    let prev_vmin = self.vmin;
+                    let mut edited = self.vmin;
                     ui.add_enabled(
                         !self.vmin_auto,
-                        egui::DragValue::new(&mut self.vmin)
-                            .prefix("Min: ")
-                            .speed(0.1),
+                        egui::DragValue::new(&mut edited).prefix("Min: ").speed(0.1),
                     );
-                    if !self.vmin_auto && self.vmin != prev_vmin {
+                    if !self.vmin_auto && edited != self.vmin {
+                        self.edit_bound(Bound::Min, edited);
                         changed = true;
                     }
                 });
@@ -730,14 +754,13 @@ impl ColormapDialog {
                     if self.vmax_auto != prev {
                         changed = true;
                     }
-                    let prev_vmax = self.vmax;
+                    let mut edited = self.vmax;
                     ui.add_enabled(
                         !self.vmax_auto,
-                        egui::DragValue::new(&mut self.vmax)
-                            .prefix("Max: ")
-                            .speed(0.1),
+                        egui::DragValue::new(&mut edited).prefix("Max: ").speed(0.1),
                     );
-                    if !self.vmax_auto && self.vmax != prev_vmax {
+                    if !self.vmax_auto && edited != self.vmax {
+                        self.edit_bound(Bound::Max, edited);
                         changed = true;
                     }
                 });
@@ -1854,5 +1877,23 @@ mod tests {
         let d = dialog.borrow();
         assert!(!d.vmin_auto && d.vmax_auto);
         assert_eq!(d.vmin, 1.0, "the pinned min is the value that was shown");
+    }
+
+    /// silx `_minValueUpdated` / `_maxValueUpdated`: an edited bound cannot
+    /// cross a pinned opposite bound, and is pinned itself.
+    #[test]
+    fn an_edited_bound_stops_at_the_pinned_opposite_bound() {
+        let mut d = ColormapDialog::new();
+        d.set_range_pinned(2.0, 5.0);
+        d.edit_bound(Bound::Min, 9.0);
+        assert_eq!((d.vmin, d.vmax), (5.0, 5.0));
+        d.set_range_pinned(2.0, 5.0);
+        d.edit_bound(Bound::Max, -1.0);
+        assert_eq!((d.vmin, d.vmax), (2.0, 2.0));
+        d.vmax_auto = true;
+        d.vmax = 5.0;
+        d.edit_bound(Bound::Min, 9.0);
+        assert_eq!(d.vmin, 9.0, "an autoscaling opposite bound does not limit");
+        assert!(!d.vmin_auto);
     }
 }
