@@ -8357,7 +8357,22 @@ impl PlotWidget {
     /// Draw an egui-native plot toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
-        toolbar_row(ui, |ui| self.show_toolbar_controls(ui, &mut out));
+        toolbar_row(ui, |ui| self.show_toolbar_controls(ui, &mut out, None));
+        out
+    }
+
+    /// The standard toolbar with `tools` drawn as a toolbar of its own between
+    /// the output buttons and the profile tools (silx `insertToolBar(
+    /// getProfileToolbar(), toolBar)`, as `ComplexImageView` does).
+    pub(crate) fn show_toolbar_inserting(
+        &mut self,
+        ui: &mut egui::Ui,
+        tools: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        let mut out = ToolbarResponse::default();
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, Some(tools))
+        });
         out
     }
 
@@ -8425,7 +8440,7 @@ impl PlotWidget {
         let mut out = ToolbarResponse::default();
         let mut extra = None;
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out);
+            self.show_toolbar_controls(ui, &mut out, None);
             icons::toolbar_separator(ui);
             extra = Some(add_contents(ui, self));
         });
@@ -8456,7 +8471,12 @@ impl PlotWidget {
     /// The window's silx toolbars in one row, `toolbars.rs` being the only
     /// place the buttons are drawn: interactive mode, then the plot toolbar
     /// of this kind (`PlotWindow` / `Plot1D` / `Plot2D`), output, profile.
-    fn show_toolbar_controls(&mut self, ui: &mut egui::Ui, out: &mut ToolbarResponse) {
+    fn show_toolbar_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        out: &mut ToolbarResponse,
+        inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
+    ) {
         use crate::widget::toolbars::{CurveToolBar, InteractiveModeToolBar, OutputToolBar};
         let kind = self.toolbar_kind;
         let mut image = self.image_toolbar;
@@ -8490,6 +8510,10 @@ impl PlotWidget {
         self.image_toolbar = image;
         icons::toolbar_separator(ui);
         OutputToolBar::new().draw(ui, self, out);
+        if let Some(tools) = inserted {
+            icons::toolbar_separator(ui);
+            tools(ui);
+        }
         if kind == ToolbarKind::Image {
             icons::toolbar_separator(ui);
             for item in [
@@ -13641,9 +13665,10 @@ impl Plot2D {
     pub(crate) fn show_toolbar_without_colormap_dialog(
         &mut self,
         ui: &mut egui::Ui,
+        tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
-        let out = self.inner.show_toolbar(ui);
+        let out = self.inner.show_toolbar_inserting(ui, tools);
         self.finish_toolbar_tools(ui, &out);
         out
     }

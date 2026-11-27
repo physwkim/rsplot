@@ -827,12 +827,20 @@ impl ComplexImageView {
         self.position_info(self.cursor).ui(ui, self.cursor);
     }
 
-    /// Draw `Plot2D`'s toolbar and its tool windows. The colormap dialog edits
+    /// Draw `Plot2D`'s toolbar with the complex mode button inserted before
+    /// the profile tools (silx `insertToolBar`), and its tool windows. The colormap dialog edits
     /// the displayed mode's colormap in place through [`Self::colormap_mut`]
     /// (silx's `ColormapAction` acts on the active `ImageComplexData`, whose
     /// scalar modes share one colormap). Call before [`Self::show`].
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
-        let out = self.plot.show_toolbar_without_colormap_dialog(ui);
+        let mut event = ModeToolbarEvent::default();
+        let current = self.state.mode;
+        let out = self
+            .plot
+            .show_toolbar_without_colormap_dialog(ui, &mut |ui| {
+                event = mode_toolbar_ui(ui, current);
+            });
+        self.apply_mode_event(ui, event);
         let mut dialog = std::mem::take(self.plot.colormap_dialog_mut());
         if dialog.open {
             if self.dialog_mode != Some(self.state.mode) {
@@ -904,6 +912,11 @@ impl ComplexImageView {
     /// Call before [`Self::show`].
     pub fn show_mode_toolbar(&mut self, ui: &mut egui::Ui) -> ComplexMode {
         let event = mode_toolbar_ui(ui, self.state.mode);
+        self.apply_mode_event(ui, event);
+        self.state.mode
+    }
+
+    fn apply_mode_event(&mut self, ui: &egui::Ui, event: ModeToolbarEvent) {
         if let Some(picked) = event.mode {
             self.set_mode(picked);
         }
@@ -911,7 +924,6 @@ impl ComplexImageView {
             self.open_amplitude_range_dialog();
         }
         self.show_amplitude_range_dialog(ui.ctx());
-        self.state.mode
     }
 
     /// Open silx's "Set Displayed Amplitude Range" dialog
