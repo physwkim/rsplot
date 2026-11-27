@@ -2,6 +2,7 @@
 //! colormap, autoscaled over the difference.
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{CompareImages, CompareMode};
 
@@ -157,4 +158,71 @@ fn the_colormap_dialog_edits_the_compare_colormap() {
     h.get_by_label("Logarithmic").click();
     h.run();
     assert_eq!(v.borrow().colormap().normalization, Normalization::Log);
+}
+
+/// silx `VisualizationModeToolButton`: the menu order, tooltips and the
+/// A/B/V/H/C/Y/W shortcuts.
+#[test]
+fn visualization_modes_follow_the_silx_menu() {
+    use rsplot::egui::Key;
+    let got: Vec<_> = CompareMode::MENU
+        .iter()
+        .map(|m| (m.tooltip(), m.shortcut()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("Display the first image only", Key::A),
+            ("Display the second image only", Key::B),
+            ("Vertical compare mode", Key::V),
+            ("Horizontal compare mode", Key::H),
+            ("Blue/red compare mode (additive mode)", Key::C),
+            ("Yellow/cyan compare mode (subtractive mode)", Key::Y),
+            ("Raw A minus B compare mode", Key::W),
+        ]
+    );
+    assert_eq!(
+        CompareMode::MENU,
+        [
+            CompareMode::OnlyA,
+            CompareMode::OnlyB,
+            CompareMode::HalfHalf,
+            CompareMode::SplitHorizontal,
+            CompareMode::RedBlueGray,
+            CompareMode::RedBlueGrayNeg,
+            CompareMode::Subtract,
+        ]
+    );
+}
+
+#[test]
+fn a_shortcut_key_selects_its_visualization_mode() {
+    use egui_kittest::{Harness, wgpu::WgpuTestRenderer};
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 1), &[1.0, 10.0]).unwrap();
+    v.set_image2((2, 1), &[2.0, 20.0]).unwrap();
+    let v = Rc::new(RefCell::new(v));
+    let app = v.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs.clone()))
+        .build_ui(move |ui| {
+            let mut v = app.borrow_mut();
+            v.show_toolbar(ui);
+            v.show(ui);
+        });
+    h.step();
+    for (key, mode) in [
+        (egui::Key::B, CompareMode::OnlyB),
+        (egui::Key::W, CompareMode::Subtract),
+        (egui::Key::H, CompareMode::SplitHorizontal),
+    ] {
+        h.key_press(key);
+        h.run();
+        assert_eq!(v.borrow().mode(), mode, "{key:?}");
+    }
 }

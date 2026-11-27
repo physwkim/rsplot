@@ -13983,6 +13983,57 @@ pub enum CompareMode {
     RedBlueGrayNeg,
 }
 
+impl CompareMode {
+    /// The modes in the order of silx's `VisualizationModeToolButton` menu.
+    pub const MENU: [CompareMode; 7] = [
+        Self::OnlyA,
+        Self::OnlyB,
+        Self::HalfHalf,
+        Self::SplitHorizontal,
+        Self::RedBlueGray,
+        Self::RedBlueGrayNeg,
+        Self::Subtract,
+    ];
+
+    /// The menu action's tooltip in silx.
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::OnlyA => "Display the first image only",
+            Self::OnlyB => "Display the second image only",
+            Self::HalfHalf => "Vertical compare mode",
+            Self::SplitHorizontal => "Horizontal compare mode",
+            Self::RedBlueGray => "Blue/red compare mode (additive mode)",
+            Self::RedBlueGrayNeg => "Yellow/cyan compare mode (subtractive mode)",
+            Self::Subtract => "Raw A minus B compare mode",
+        }
+    }
+
+    /// The menu action's keyboard shortcut in silx.
+    pub fn shortcut(self) -> egui::Key {
+        match self {
+            Self::OnlyA => egui::Key::A,
+            Self::OnlyB => egui::Key::B,
+            Self::HalfHalf => egui::Key::V,
+            Self::SplitHorizontal => egui::Key::H,
+            Self::RedBlueGray => egui::Key::C,
+            Self::RedBlueGrayNeg => egui::Key::Y,
+            Self::Subtract => egui::Key::W,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OnlyA => "A",
+            Self::OnlyB => "B",
+            Self::HalfHalf => "½",
+            Self::SplitHorizontal => "═",
+            Self::RedBlueGray => "R/B",
+            Self::RedBlueGrayNeg => "R/B⁻",
+            Self::Subtract => "A-B",
+        }
+    }
+}
+
 /// How the two compared images are placed on a common grid when they differ in
 /// shape, mirroring silx `AlignmentMode` (`tools/compare/core.py`).
 ///
@@ -14421,39 +14472,22 @@ impl CompareImages {
         let mut split_changed = false;
         let mut keypoints = self.keypoints_visible;
         let has_data = !self.data_a.is_empty();
+        if !ui.ctx().egui_wants_keyboard_input() {
+            for m in CompareMode::MENU {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, m.shortcut())) {
+                    mode = m;
+                }
+            }
+        }
         self.inner.tool_checked.colormap = self.colormap_dialog.open;
         let mut colormap_out = ToolbarResponse::default();
         let _ = self.inner.show_toolbar_with(ui, |ui, plot| {
             // silx `ImageToolBar` colormap action.
             plot.show_toolbar_item(ui, ToolbarItem::Colormap, &mut colormap_out);
-            for (label, tooltip, m) in [
-                ("A", "Show only image A", CompareMode::OnlyA),
-                ("B", "Show only image B", CompareMode::OnlyB),
-                (
-                    "½",
-                    "Vertical split: A left / B right (drag the separator or slider)",
-                    CompareMode::HalfHalf,
-                ),
-                (
-                    "═",
-                    "Horizontal split: A top / B bottom (drag the separator or slider)",
-                    CompareMode::SplitHorizontal,
-                ),
-                ("A-B", "Subtract: A minus B", CompareMode::Subtract),
-                (
-                    "R/B",
-                    "Composite: A in red, B in blue, half-sum in green",
-                    CompareMode::RedBlueGray,
-                ),
-                (
-                    "R/B⁻",
-                    "Negative composite: red-blue channels inverted",
-                    CompareMode::RedBlueGrayNeg,
-                ),
-            ] {
+            for m in CompareMode::MENU {
                 if ui
-                    .selectable_label(mode == m, label)
-                    .on_hover_text(tooltip)
+                    .selectable_label(mode == m, m.label())
+                    .on_hover_text(format!("{} ({:?})", m.tooltip(), m.shortcut()))
                     .clicked()
                 {
                     mode = m;
