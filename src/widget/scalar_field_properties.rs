@@ -174,7 +174,7 @@ impl ScalarFieldProperties {
         data_rows(ui, view);
         ui.separator();
 
-        ui.label("Cut plane");
+        ui.label("Cutting Plane");
 
         // Visibility.
         let mut visible = view.cut_plane_visible();
@@ -221,7 +221,18 @@ impl ScalarFieldProperties {
 
         // Interpolation: linear when checked, nearest otherwise (silx PlaneInterpolationItem).
         let mut linear = view.cut_plane().interpolation() == ImageInterpolation::Linear;
-        if ui.checkbox(&mut linear, "Linear interpolation").changed() {
+        let linear_changed = ui
+            .horizontal(|ui| {
+                ui.label("Interpolation");
+                // silx shows the mode's name as the checkbox text.
+                {
+                    let text = if linear { "Linear" } else { "Nearest" };
+                    ui.checkbox(&mut linear, text)
+                }
+                .changed()
+            })
+            .inner;
+        if linear_changed {
             let mode = if linear {
                 ImageInterpolation::Linear
             } else {
@@ -233,7 +244,17 @@ impl ScalarFieldProperties {
 
         // silx PlaneDisplayBelowMinItem.
         let mut below = view.cut_plane().display_values_below_min();
-        if ui.checkbox(&mut below, "Display values <= min").changed() {
+        let below_changed = ui
+            .horizontal(|ui| {
+                ui.label("Values<=Min");
+                {
+                    let text = if below { "Displayed" } else { "Hidden" };
+                    ui.checkbox(&mut below, text)
+                }
+                .changed()
+            })
+            .inner;
+        if below_changed {
             view.cut_plane_mut().set_display_values_below_min(below);
             changed = true;
         }
@@ -292,7 +313,17 @@ impl ScalarFieldProperties {
 
         // Auto / User range (silx PlaneAutoScaleItem).
         let mut auto = view.cut_plane().colormap().is_autoscale();
-        if ui.checkbox(&mut auto, "Auto range").changed() {
+        let auto_changed = ui
+            .horizontal(|ui| {
+                ui.label("Autoscale");
+                {
+                    let text = if auto { "Auto" } else { "User" };
+                    ui.checkbox(&mut auto, text)
+                }
+                .changed()
+            })
+            .inner;
+        if auto_changed {
             let range = view.field().data_range();
             set_range_auto(view.cut_plane_mut().colormap_mut(), auto, range);
             changed = true;
@@ -304,19 +335,26 @@ impl ScalarFieldProperties {
             (cm.vmin, cm.vmax)
         };
         ui.add_enabled_ui(!auto, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Range");
-                let r_min = ui.add(egui::DragValue::new(&mut vmin).speed(0.01));
-                let r_max = ui.add(egui::DragValue::new(&mut vmax).speed(0.01));
-                let cm = view.cut_plane_mut().colormap_mut();
-                if r_min.changed() {
-                    set_range_bound(cm, vmin, true);
-                    changed = true;
-                } else if r_max.changed() {
-                    set_range_bound(cm, vmax, false);
-                    changed = true;
-                }
-            });
+            let r_min = ui
+                .horizontal(|ui| {
+                    ui.label("Min");
+                    ui.add(egui::DragValue::new(&mut vmin).speed(0.01))
+                })
+                .inner;
+            let r_max = ui
+                .horizontal(|ui| {
+                    ui.label("Max");
+                    ui.add(egui::DragValue::new(&mut vmax).speed(0.01))
+                })
+                .inner;
+            let cm = view.cut_plane_mut().colormap_mut();
+            if r_min.changed() {
+                set_range_bound(cm, vmin, true);
+                changed = true;
+            } else if r_max.changed() {
+                set_range_bound(cm, vmax, false);
+                changed = true;
+            }
         });
 
         // Autoscale the colormap over the volume data.
@@ -333,7 +371,7 @@ impl ScalarFieldProperties {
             if mode != cm.autoscale_mode() {
                 cm.set_autoscale_mode(mode);
             }
-            if ui.button("Autoscale").clicked() {
+            if ui.button("Rescale").clicked() {
                 view.autoscale_cut_plane_colormap();
                 changed = true;
             }
@@ -344,7 +382,10 @@ impl ScalarFieldProperties {
         colorbar.ui(ui, egui::vec2(64.0, 160.0));
 
         ui.separator();
-        ui.label("Iso-surfaces");
+        ui.horizontal(|ui| {
+            ui.label("Isosurfaces");
+            ui.label(view.isosurfaces().len().to_string());
+        });
 
         // Snapshot the iso-surfaces, render editable rows, then apply the edits
         // (the rows borrow the field immutably; the edits need it mutably).
@@ -412,6 +453,9 @@ impl ScalarFieldProperties {
                 {
                     color_edits.push((i, Color32::from_rgba_unmultiplied(r, g, b, alpha)));
                 }
+                // silx `IsoSurfaceAlphaLegendItem`: "0" … "1" under the slider.
+                ui.label("0");
+                ui.label("1");
                 if ui.button("Remove").clicked() {
                     self.confirm_remove = Some(i);
                 }
@@ -562,29 +606,26 @@ impl ScalarFieldProperties {
                 .set_orientation_indicator_visible(indicator);
             changed = true;
         }
-        // Light direction (silx DirectionalLightGroup: Azimuth / Altitude).
-        let (mut azimuth, mut altitude) = view.scene().light_angles();
-        ui.horizontal(|ui| {
-            ui.label("Light azimuth");
-            changed |= ui
-                .add(
-                    egui::DragValue::new(&mut azimuth)
-                        .range(-90.0..=90.0)
-                        .suffix("°"),
-                )
-                .changed();
-        });
-        ui.horizontal(|ui| {
-            ui.label("Light altitude");
-            changed |= ui
-                .add(
-                    egui::DragValue::new(&mut altitude)
-                        .range(-90.0..=90.0)
-                        .suffix("°"),
-                )
-                .changed();
-        });
-        view.scene_mut().set_light_angles(azimuth, altitude);
+        // silx `DirectionalLightGroup`: Azimuth / Altitude integer sliders.
+        ui.label("Light Direction");
+        let (azimuth, altitude) = view.scene().light_angles();
+        let (mut az, mut alt) = (azimuth.round() as i32, altitude.round() as i32);
+        let az_changed = ui
+            .horizontal(|ui| {
+                ui.label("Azimuth");
+                ui.add(egui::Slider::new(&mut az, -90..=90)).changed()
+            })
+            .inner;
+        let alt_changed = ui
+            .horizontal(|ui| {
+                ui.label("Altitude");
+                ui.add(egui::Slider::new(&mut alt, -90..=90)).changed()
+            })
+            .inner;
+        if az_changed || alt_changed {
+            view.scene_mut().set_light_angles(az as f32, alt as f32);
+            changed = true;
+        }
         changed
     }
 }

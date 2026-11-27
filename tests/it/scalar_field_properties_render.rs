@@ -82,7 +82,7 @@ fn scalar_field_properties_panel_drives_the_view() {
     );
 
     // Autoscale the colormap over the volume: [5, 10] -> the data range [0, 1].
-    harness.get_by_label("Autoscale").click();
+    harness.get_by_label("Rescale").click();
     harness.run();
     {
         let borrow = app.borrow();
@@ -134,7 +134,7 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
         app.borrow().view.cut_plane().interpolation(),
         rsplot::ImageInterpolation::Linear
     );
-    harness.get_by_label("Linear interpolation").click();
+    harness.get_by_label("Linear").click();
     harness.run();
     assert_eq!(
         app.borrow().view.cut_plane().interpolation(),
@@ -143,7 +143,7 @@ fn panel_edits_cut_plane_interpolation_below_min_and_orientation() {
 
     // silx PlaneDisplayBelowMinItem: checkable, displayed by default.
     assert!(app.borrow().view.cut_plane().display_values_below_min());
-    harness.get_by_label("Display values <= min").click();
+    harness.get_by_label("Displayed").click();
     harness.run();
     assert!(!app.borrow().view.cut_plane().display_values_below_min());
 
@@ -232,9 +232,9 @@ fn light_azimuth_editor_is_limited_to_plus_minus_90() {
     harness.step();
 
     let rect = harness
-        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .get_all_by_role(egui::accesskit::Role::Slider)
         .find(|n| n.accesskit_node().numeric_value() == Some(90.0))
-        .expect("the azimuth drag-value shows 90")
+        .expect("the azimuth slider shows 90")
         .rect();
     let start = rect.center();
     let end = egui::pos2(start.x + 80.0, start.y);
@@ -356,6 +356,47 @@ fn removing_an_isosurface_asks_first_and_only_ok_removes_it() {
     harness.get_by_label("OK").click();
     harness.run();
     assert_eq!(count(), 0, "OK removes it");
+}
+
+/// silx `SFViewParamTree` row names and value texts.
+#[test]
+fn panel_uses_the_silx_row_names_and_value_texts() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    for name in [
+        "Values<=Min",
+        "Autoscale",
+        "Min",
+        "Max",
+        "Interpolation",
+        "Light Direction",
+        "Azimuth",
+        "Altitude",
+        "Isosurfaces",
+        "Cutting Plane",
+    ] {
+        harness.get_by_label(name);
+    }
+    harness.get_by_label("Displayed");
+    harness.get_by_label("User");
+    // The Isosurfaces row shows the count.
+    harness.get_by_label("0");
+    harness.get_by_label("Add iso-surface").click();
+    harness.run();
+    // The count and the Opacity legend's right end.
+    assert_eq!(harness.get_all_by_label("1").count(), 2);
+    harness.get_by_label("0");
+    harness.get_by_label("Displayed").click();
+    harness.run();
+    harness.get_by_label("Hidden");
 }
 
 /// silx `ParamTreeView.keyReleaseEvent`: Delete asks to remove the selected
@@ -480,12 +521,12 @@ fn the_isosurface_level_slider_spans_the_data_range() {
         .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
     harness.step();
     // The blob's data range is [0, 1]; the opacity slider comes first, the
-    // level slider on its own row after it.
+    // level slider on its own row after it, then the light's two.
     let sliders = harness.get_all_by_role(Role::Slider).count();
-    assert_eq!(sliders, 2, "level and opacity");
+    assert_eq!(sliders, 4, "opacity, level, azimuth, altitude");
     harness
         .get_all_by_role(Role::Slider)
-        .last()
+        .nth(1)
         .unwrap()
         .click();
     harness.run();
