@@ -367,3 +367,22 @@ fn hidden_active_curve_does_not_snap() {
     plot.borrow_mut().set_item_visible(handle, false);
     assert!(plot.borrow().snap_cursor([5.0, 5.0], mode).is_none());
 }
+
+#[test]
+fn cursor_outside_the_plot_area_never_snaps() {
+    // silx `pickItem` returns None when the mouse is outside the plot area
+    // (BackendOpenGL.py:1366). The vertex (2, 2) sits on the left edge; a
+    // cursor one pixel outside it must not snap to it.
+    let (plot, mut harness) = plot_with_line();
+    {
+        let mut plot = plot.borrow_mut();
+        plot.set_graph_x_limits(2.0, 8.0);
+    }
+    harness.step();
+    harness.step();
+    let plot = plot.borrow();
+    let inside = cursor_at_pixel_offset(&plot, [2.0, 2.0], [1.0, 0.0], 1.0);
+    let outside = cursor_at_pixel_offset(&plot, [2.0, 2.0], [-1.0, 0.0], 1.0);
+    assert!(plot.snap_cursor(inside, SnappingMode::CURVE).is_some());
+    assert!(plot.snap_cursor(outside, SnappingMode::CURVE).is_none());
+}

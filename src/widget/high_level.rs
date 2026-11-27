@@ -10172,6 +10172,11 @@ impl PlotWidget {
         }
 
         let cursor_px = self.data_to_pixel(cursor[0], cursor[1], YAxis::Left)?;
+        // silx `pickItem` picks nothing outside the plot area
+        // (BackendOpenGL.py:1366).
+        if !self.plot_bounds_in_pixels()?.contains(cursor_px) {
+            return None;
+        }
         let (cx, cy) = (f64::from(cursor_px.x), f64::from(cursor_px.y));
 
         // Live squared radius: (SNAP_THRESHOLD_DIST * devicePixelRatio)²
