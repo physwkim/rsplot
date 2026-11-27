@@ -97,9 +97,9 @@ pub struct MedianFilterParams {
 
 impl Default for MedianFilterParams {
     fn default() -> Self {
-        // silx MedianFilterDialog defaults to a 3x3 kernel, conditional off.
+        // silx MedianFilterDialog: spinbox value 1, conditional off.
         Self {
-            kernel_width: 3,
+            kernel_width: 1,
             conditional: false,
         }
     }
@@ -13063,19 +13063,14 @@ impl Plot2D {
         }
     }
 
-    /// Draw the median-filter controls (silx `MedianFilterDialog`): an odd
-    /// kernel-width drag, a conditional checkbox, and an Apply button.
+    /// Draw the median-filter controls (silx `MedianFilterDialog`): a
+    /// "filter width:" spinbox (min 1, step 2) and a "conditional" checkbox.
+    /// As in silx there is no Apply button: every change of an option with an
+    /// odd width refilters the original active image (`MedianFilter2DAction`,
+    /// square `(width, width)` kernel) in place, and an even width is ignored.
     ///
     /// `params` holds the popup state (held by the caller, e.g. in egui
-    /// temp-memory); the widgets mutate it. On Apply this runs
-    /// [`PlotWidget::apply_median_filter`] on the active image (square
-    /// `(width, width)` kernel, silx `MedianFilter2DAction`, default
-    /// `mode='nearest'`), replacing it in place, and returns `true`. Returns
-    /// `false` on any frame Apply was not clicked or no scalar image was active.
-    ///
-    /// Render it into any `Ui`; the toolbar shows it in a detachable native
-    /// window via [`crate::widget::detached::show_detached`] for the silx popup
-    /// feel:
+    /// temp-memory). Returns `true` on a frame the image was refiltered.
     ///
     /// ```ignore
     /// plot.show_median_filter(ui, &mut params);
@@ -13085,40 +13080,38 @@ impl Plot2D {
         ui: &mut egui::Ui,
         params: &mut MedianFilterParams,
     ) -> bool {
+        let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("Kernel width:");
-            // silx MedianFilterDialog spinbox: min 1, step 2.
+            ui.label("filter width:");
             let mut width = params.kernel_width.max(1);
             if ui
                 .add(egui::DragValue::new(&mut width).range(1..=99).speed(2.0))
+                .on_hover_text("radius width of the pixel including in the filter\nfor each pixel")
                 .changed()
             {
                 params.kernel_width = width;
+                changed = true;
             }
+            changed |= ui
+                .checkbox(&mut params.conditional, "conditional")
+                .changed();
         });
-        ui.checkbox(&mut params.conditional, "Conditional")
-            .on_hover_text("Replace a pixel only if it is the window min or max");
-
-        let mut applied = false;
-        let has_image = self.get_image_pixels_raw().is_some();
-        if ui
-            .add_enabled(has_image, egui::Button::new("Apply"))
-            .on_hover_text("Replace the active image with its median-filtered copy")
-            .clicked()
-        {
-            applied = self.apply_median_filter(params.kernel_width, params.conditional);
+        if !changed {
+            return false;
         }
-        applied
+        // silx only warns for an even width and leaves the image alone.
+        params.kernel_width % 2 == 1
+            && self.apply_median_filter(params.kernel_width, params.conditional)
     }
 
     /// Draw a median-filter toolbar button that toggles a popup window with the
-    /// kernel/conditional/Apply controls (silx `MedianFilterAction`, a checkable
+    /// filter width and conditional controls (silx `MedianFilterAction`, a checkable
     /// toolbar action opening `MedianFilterDialog`).
     ///
     /// The popup open-state and [`MedianFilterParams`] are stored in egui
     /// temp-memory keyed by this plot's id, so the button is self-contained:
-    /// callers can drop it into any toolbar row. Returns `true` on a frame the
-    /// Apply button replaced the active image.
+    /// callers can drop it into any toolbar row. Returns `true` on a frame an
+    /// option change refiltered the active image.
     ///
     /// Place it inside [`PlotWidget::show_toolbar_with`] to share the standard
     /// toolbar row:
@@ -13158,8 +13151,8 @@ impl Plot2D {
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
                 open_id.with("window"),
-                "Median filter",
-                egui::vec2(320.0, 220.0),
+                "Median filter options",
+                egui::vec2(320.0, 120.0),
                 None,
                 |ui| {
                     applied = self.show_median_filter(ui, &mut params);
