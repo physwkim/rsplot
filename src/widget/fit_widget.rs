@@ -532,7 +532,7 @@ impl FitModelChoice {
             FitModelChoice::IterativeStepDown => "Step Down (Iterative)",
             FitModelChoice::IterativeStepUp => "Step Up (Iterative)",
             FitModelChoice::IterativeSlit => "Slit (Iterative)",
-            FitModelChoice::IterativeAtanStepUp => "Arctan Step Up (Iterative)",
+            FitModelChoice::IterativeAtanStepUp => "Atan",
             FitModelChoice::IterativeHypermet => "Hypermet (Iterative)",
             FitModelChoice::IterativePolynomial2 => "Degree 2 Polynomial",
             FitModelChoice::IterativePolynomial3 => "Degree 3 Polynomial",
@@ -1810,6 +1810,12 @@ mod tests {
         // A non-default parameterisation falls back to the generic name.
         let custom = Background::Polynomial { degree: 9 };
         assert_eq!(background_label(custom), custom.name());
+    }
+
+    #[test]
+    fn the_atan_choice_is_labelled_with_silx_theory_name() {
+        // silx has one "Atan" theory and no iterative variant.
+        assert_eq!(FitModelChoice::IterativeAtanStepUp.label(), "Atan");
     }
 
     #[test]
