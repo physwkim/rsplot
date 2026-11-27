@@ -48,20 +48,20 @@ fn click<W>(h: &mut Harness<'_>, _w: &Rc<RefCell<W>>, label: &str) {
     h.run();
 }
 
-const ZOOM_PAN: [&str; 2] = ["Box zoom", "Pan"];
+const ZOOM_PAN: [&str; 2] = ["Zoom-in on mouse selection", "Pan the view"];
 const OUTPUT: [&str; 3] = [
-    "Copy figure to clipboard",
-    "Save figure or curve data",
-    "Print figure",
+    "Copy a snapshot of the plot into the clipboard",
+    "Save curve/image/plot snapshot dialog",
+    "Open print dialog",
 ];
 const CURVE: [&str; 7] = [
     "Auto-scale the graph",
-    "Auto-scale X axis on reset zoom",
-    "Auto-scale Y axis on reset zoom",
+    "Enable x-axis auto-scale when checked.\nIf unchecked, x-axis does not change when reseting zoom.",
+    "Enable y-axis auto-scale when checked.\nIf unchecked, y-axis does not change when reseting zoom.",
     "X-axis scale is linear",
     "Y-axis scale is linear",
-    "Toggle grid",
-    "Cycle active curve line style",
+    "Toggle grid (on/off)",
+    "Change curve line and markers style",
 ];
 const ASPECT_ORIGINS: [&str; 3] = [
     "Aspect ratio is not kept",
@@ -90,8 +90,8 @@ fn plot_window_order_is_interactive_curve_aspect_origins_output() {
         },
     );
     let mut curve = CURVE;
-    curve[3] = "Toggle X log scale";
-    curve[4] = "Toggle Y log scale";
+    curve[3] = "Logarithmic x-axis when checked";
+    curve[4] = "Logarithmic y-axis when checked";
     assert_eq!(
         main_row(&h),
         expect(&[&ZOOM_PAN, &curve, &ASPECT_ORIGINS, &OUTPUT])
@@ -109,7 +109,7 @@ fn plot1d_order_is_interactive_with_axes_curve_origin_roi_fit_output() {
     assert_eq!(
         main_row(&h),
         expect(&[
-            &["Box zoom", "Zoom axes", "Pan"],
+            &["Zoom-in on mouse selection", "Zoom axes", "Pan the view"],
             &CURVE,
             &["X-axis origin is on the left"],
             &["Regions Of Interest", "Open a fit dialog"],
@@ -140,8 +140,8 @@ fn plot2d_order_is_interactive_image_tools_output_profile() {
             &ZOOM_PAN,
             &IMAGE,
             &[
-                "Show/hide axes",
-                "Show/hide colorbar",
+                "Show plot axis when checked, otherwise hide them",
+                "Show/Hide the colorbar",
                 "Display/hide mask tools"
             ],
             &OUTPUT,
@@ -195,11 +195,18 @@ fn scatter_view_order_is_interactive_scatter_extras_output() {
     assert_eq!(l[2], "Auto-scale the graph", "{l:?}");
     assert_eq!(
         &l[3..5],
-        &["Toggle X log scale", "Toggle Y log scale"],
+        &[
+            "Logarithmic x-axis when checked",
+            "Logarithmic y-axis when checked"
+        ],
         "{l:?}"
     );
     assert_eq!(l[5], "Aspect ratio is not kept", "{l:?}");
-    assert_eq!(&l[6..8], &["Toggle grid", "Change colormap"], "{l:?}");
+    assert_eq!(
+        &l[6..8],
+        &["Toggle grid (on/off)", "Change colormap"],
+        "{l:?}"
+    );
     assert!(l[8].starts_with("Set scatter visualization"), "{l:?}");
     assert_eq!(&l[l.len() - 3..], &OUTPUT, "{l:?}");
 }
@@ -212,15 +219,15 @@ fn plot_window_buttons_trigger_their_actions() {
             p.show_toolbar(ui);
         },
     );
-    click(&mut h, &w, "Pan");
+    click(&mut h, &w, "Pan the view");
     assert_eq!(w.borrow().interaction_mode(), PlotInteractionMode::Pan);
-    click(&mut h, &w, "Box zoom");
+    click(&mut h, &w, "Zoom-in on mouse selection");
     assert_eq!(w.borrow().interaction_mode(), PlotInteractionMode::Zoom);
-    click(&mut h, &w, "Toggle X log scale");
+    click(&mut h, &w, "Logarithmic x-axis when checked");
     assert!(w.borrow().is_x_logarithmic());
-    click(&mut h, &w, "Toggle Y log scale");
+    click(&mut h, &w, "Logarithmic y-axis when checked");
     assert!(w.borrow().is_y_logarithmic());
-    click(&mut h, &w, "Toggle grid");
+    click(&mut h, &w, "Toggle grid (on/off)");
     assert!(w.borrow().graph_grid());
 }
 
@@ -265,7 +272,11 @@ fn plot1d_zoom_axes_is_the_zoom_buttons_dropdown() {
         },
     );
     let rect = |label: &str| h.get_by_label(label).rect();
-    let (zoom, arrow, pan) = (rect("Box zoom"), rect("Zoom axes"), rect("Pan"));
+    let (zoom, arrow, pan) = (
+        rect("Zoom-in on mouse selection"),
+        rect("Zoom axes"),
+        rect("Pan the view"),
+    );
     assert_eq!(zoom.size(), egui::vec2(32.0, 31.0));
     assert_eq!(arrow.size(), egui::vec2(12.0, 31.0));
     assert_eq!(arrow.min.x - zoom.max.x, 0.0);

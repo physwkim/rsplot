@@ -942,6 +942,45 @@ impl ToolbarIcon {
         Some(button.icon_name(scale))
     }
 
+    /// Tooltip of the silx action this button stands for (`actions/control.py`,
+    /// `mode.py`, `io.py`, `histogram.py`, `medfilt.py`); the text of the
+    /// rsplot-only buttons where silx has none.
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Home => "Auto-scale the graph",
+            Self::Select => "Select items and edit handles",
+            Self::Pan => "Pan the view",
+            Self::Zoom => "Zoom-in on mouse selection",
+            Self::Cursor => "Enable crosshair cursor when checked",
+            Self::Grid => "Toggle grid (on/off)",
+            Self::MinorGrid => "Toggle minor grid",
+            Self::LogX => "Logarithmic x-axis when checked",
+            Self::LogY => "Logarithmic y-axis when checked",
+            Self::ScaleX | Self::ScaleY => "",
+            Self::ShowAxis => "Show plot axis when checked, otherwise hide them",
+            Self::Colorbar => "Show/Hide the colorbar",
+            Self::Colormap => "Change colormap",
+            Self::Mask => "Display/hide mask tools",
+            Self::Roi => "Regions Of Interest",
+            Self::Fit => "Open a fit dialog",
+            Self::CurveStyle => "Change curve line and markers style",
+            Self::ZoomIn => "Zoom in the plot",
+            Self::ZoomOut => "Zoom out the plot",
+            Self::ZoomBack => "Zoom back the plot",
+            Self::Save => "Save curve/image/plot snapshot dialog",
+            Self::Copy => "Copy a snapshot of the plot into the clipboard",
+            Self::Print => "Open print dialog",
+            Self::AutoscaleX => {
+                "Enable x-axis auto-scale when checked.\nIf unchecked, x-axis does not change when reseting zoom."
+            }
+            Self::AutoscaleY => {
+                "Enable y-axis auto-scale when checked.\nIf unchecked, y-axis does not change when reseting zoom."
+            }
+            Self::MedianFilter => "Apply a median filter on the image",
+            Self::PixelHistogram => "Compute image intensity distribution",
+        }
+    }
+
     /// The silx icon the matching silx action uses. `None` for the variant
     /// silx has no icon for (`MinorGrid`).
     fn silx_icon(self) -> Option<&'static str> {
@@ -8213,7 +8252,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::Zoom,
                     mode == PlotInteractionMode::Zoom,
-                    "Box zoom",
+                    ToolbarIcon::Zoom.tooltip(),
                 )
                 .clicked()
                 {
@@ -8227,7 +8266,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::Pan,
                     mode == PlotInteractionMode::Pan,
-                    "Pan",
+                    ToolbarIcon::Pan.tooltip(),
                 )
                 .clicked()
                 {
@@ -8236,19 +8275,40 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::ZoomIn => {
-                if toolbar_icon_button(ui, ToolbarIcon::ZoomIn, false, "Zoom in").clicked() {
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::ZoomIn,
+                    false,
+                    ToolbarIcon::ZoomIn.tooltip(),
+                )
+                .clicked()
+                {
                     crate::widget::actions::control::zoom_in(self);
                     out.zoom_in = true;
                 }
             }
             ToolbarItem::ZoomOut => {
-                if toolbar_icon_button(ui, ToolbarIcon::ZoomOut, false, "Zoom out").clicked() {
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::ZoomOut,
+                    false,
+                    ToolbarIcon::ZoomOut.tooltip(),
+                )
+                .clicked()
+                {
                     crate::widget::actions::control::zoom_out(self);
                     out.zoom_out = true;
                 }
             }
             ToolbarItem::ZoomBack => {
-                if toolbar_icon_button(ui, ToolbarIcon::ZoomBack, false, "Zoom back").clicked() {
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::ZoomBack,
+                    false,
+                    ToolbarIcon::ZoomBack.tooltip(),
+                )
+                .clicked()
+                {
                     crate::widget::actions::control::zoom_back(self);
                     out.zoom_back = true;
                 }
@@ -8259,7 +8319,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::Select,
                     mode == PlotInteractionMode::Select,
-                    "Select items and edit handles",
+                    ToolbarIcon::Select.tooltip(),
                 )
                 .clicked()
                 {
@@ -8277,7 +8337,7 @@ impl PlotWidget {
                     }
                 } else {
                     let mut x_log = self.is_x_logarithmic();
-                    if toolbar_icon_button(ui, icon, x_log, "Toggle X log scale").clicked() {
+                    if toolbar_icon_button(ui, icon, x_log, ToolbarIcon::LogX.tooltip()).clicked() {
                         x_log = !x_log;
                         self.set_x_log(x_log);
                         out.x_log_changed = true;
@@ -8293,7 +8353,7 @@ impl PlotWidget {
                     }
                 } else {
                     let mut y_log = self.is_y_logarithmic();
-                    if toolbar_icon_button(ui, icon, y_log, "Toggle Y log scale").clicked() {
+                    if toolbar_icon_button(ui, icon, y_log, ToolbarIcon::LogY.tooltip()).clicked() {
                         y_log = !y_log;
                         self.set_y_log(y_log);
                         out.y_log_changed = true;
@@ -8306,7 +8366,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::AutoscaleX,
                     x_auto,
-                    "Auto-scale X axis on reset zoom",
+                    ToolbarIcon::AutoscaleX.tooltip(),
                 )
                 .clicked()
                 {
@@ -8320,7 +8380,7 @@ impl PlotWidget {
                     ui,
                     ToolbarIcon::AutoscaleY,
                     y_auto,
-                    "Auto-scale Y axis on reset zoom",
+                    ToolbarIcon::AutoscaleY.tooltip(),
                 )
                 .clicked()
                 {
@@ -8330,7 +8390,9 @@ impl PlotWidget {
             }
             ToolbarItem::Grid => {
                 let mut grid = self.graph_grid();
-                if toolbar_icon_button(ui, ToolbarIcon::Grid, grid, "Toggle grid").clicked() {
+                if toolbar_icon_button(ui, ToolbarIcon::Grid, grid, ToolbarIcon::Grid.tooltip())
+                    .clicked()
+                {
                     grid = !grid;
                     // silx's deployed GridAction uses gridMode="both": toggling the grid
                     // on shows major AND minor lines, not major only
@@ -8360,8 +8422,13 @@ impl PlotWidget {
             }
             ToolbarItem::Cursor => {
                 let mut cursor = self.graph_cursor();
-                if toolbar_icon_button(ui, ToolbarIcon::Cursor, cursor, "Show cursor coordinates")
-                    .clicked()
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::Cursor,
+                    cursor,
+                    ToolbarIcon::Cursor.tooltip(),
+                )
+                .clicked()
                 {
                     cursor = !cursor;
                     // Toggle only; keep the look the caller configured.
@@ -8372,8 +8439,13 @@ impl PlotWidget {
             }
             ToolbarItem::ShowAxis => {
                 let show_axis = self.plot().axes_displayed();
-                if toolbar_icon_button(ui, ToolbarIcon::ShowAxis, show_axis, "Show/hide axes")
-                    .clicked()
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::ShowAxis,
+                    show_axis,
+                    ToolbarIcon::ShowAxis.tooltip(),
+                )
+                .clicked()
                 {
                     crate::widget::actions::control::show_axis_toggle(self);
                     out.show_axis_changed = true;
@@ -8381,8 +8453,13 @@ impl PlotWidget {
             }
             ToolbarItem::Colorbar => {
                 let shown = self.show_colorbar();
-                if toolbar_icon_button(ui, ToolbarIcon::Colorbar, shown, "Show/hide colorbar")
-                    .clicked()
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::Colorbar,
+                    shown,
+                    ToolbarIcon::Colorbar.tooltip(),
+                )
+                .clicked()
                 {
                     self.set_show_colorbar(!shown);
                     out.colorbar_changed = true;
@@ -8390,7 +8467,13 @@ impl PlotWidget {
             }
             ToolbarItem::Colormap => {
                 let open = self.tool_checked.colormap;
-                if toolbar_icon_button(ui, ToolbarIcon::Colormap, open, "Change colormap").clicked()
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::Colormap,
+                    open,
+                    ToolbarIcon::Colormap.tooltip(),
+                )
+                .clicked()
                 {
                     out.colormap_clicked = true;
                 }
@@ -8494,7 +8577,7 @@ impl PlotWidget {
                             ui,
                             ToolbarIcon::CurveStyle,
                             false,
-                            "Cycle active curve line style",
+                            ToolbarIcon::CurveStyle.tooltip(),
                         )
                     })
                     .inner;
@@ -8504,7 +8587,7 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::Save => {
-                if toolbar_icon_button(ui, ToolbarIcon::Save, false, "Save figure or curve data")
+                if toolbar_icon_button(ui, ToolbarIcon::Save, false, ToolbarIcon::Save.tooltip())
                     .clicked()
                 {
                     // The save dialog + GPU readback are native shims; ignore the
@@ -8514,7 +8597,7 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::Copy => {
-                if toolbar_icon_button(ui, ToolbarIcon::Copy, false, "Copy figure to clipboard")
+                if toolbar_icon_button(ui, ToolbarIcon::Copy, false, ToolbarIcon::Copy.tooltip())
                     .clicked()
                 {
                     // GPU readback + clipboard are native shims; ignore the result here.
@@ -8523,7 +8606,9 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::Print => {
-                if toolbar_icon_button(ui, ToolbarIcon::Print, false, "Print figure").clicked() {
+                if toolbar_icon_button(ui, ToolbarIcon::Print, false, ToolbarIcon::Print.tooltip())
+                    .clicked()
+                {
                     // silx `PrintAction` opens QPrintDialog; here the click opens the
                     // printer-selection dialog (printer list + "Save to file…"), and the
                     // dialog's choice is applied by `show_toolbar_controls`, which pumps
@@ -11924,7 +12009,7 @@ impl PixelHistogramWindow {
                     ui,
                     ToolbarIcon::PixelHistogram,
                     self.open,
-                    "Pixel intensity",
+                    ToolbarIcon::PixelHistogram.tooltip(),
                 )
             })
             .inner;
@@ -13008,7 +13093,12 @@ impl Plot2D {
 
         let button = ui
             .add_enabled_ui(has_image, |ui| {
-                toolbar_icon_button(ui, ToolbarIcon::MedianFilter, open, "Median filter")
+                toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::MedianFilter,
+                    open,
+                    ToolbarIcon::MedianFilter.tooltip(),
+                )
             })
             .inner;
         if button.clicked() {
@@ -18698,6 +18788,45 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn toolbar_tooltips_are_silx_action_tooltips() {
+        use super::ToolbarIcon as I;
+        // silx actions/control.py, mode.py, io.py, histogram.py, medfilt.py.
+        for (icon, want) in [
+            (I::Zoom, "Zoom-in on mouse selection"),
+            (I::Pan, "Pan the view"),
+            (I::ZoomIn, "Zoom in the plot"),
+            (I::ZoomOut, "Zoom out the plot"),
+            (I::ZoomBack, "Zoom back the plot"),
+            (
+                I::AutoscaleX,
+                "Enable x-axis auto-scale when checked.\nIf unchecked, x-axis does not change when reseting zoom.",
+            ),
+            (
+                I::AutoscaleY,
+                "Enable y-axis auto-scale when checked.\nIf unchecked, y-axis does not change when reseting zoom.",
+            ),
+            (I::LogX, "Logarithmic x-axis when checked"),
+            (I::LogY, "Logarithmic y-axis when checked"),
+            (I::Grid, "Toggle grid (on/off)"),
+            (I::CurveStyle, "Change curve line and markers style"),
+            (I::Colormap, "Change colormap"),
+            (I::Colorbar, "Show/Hide the colorbar"),
+            (I::Cursor, "Enable crosshair cursor when checked"),
+            (
+                I::ShowAxis,
+                "Show plot axis when checked, otherwise hide them",
+            ),
+            (I::Save, "Save curve/image/plot snapshot dialog"),
+            (I::Print, "Open print dialog"),
+            (I::Copy, "Copy a snapshot of the plot into the clipboard"),
+            (I::MedianFilter, "Apply a median filter on the image"),
+            (I::PixelHistogram, "Compute image intensity distribution"),
+        ] {
+            assert_eq!(icon.tooltip(), want, "{icon:?}");
+        }
+    }
+
     #[test]
     fn profile_menu_uses_silx_action_text_and_tooltips() {
         use super::{ProfileMode as M, profile_mode_texts};
