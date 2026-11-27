@@ -1368,7 +1368,11 @@ impl Colormap {
         }
         let lo = self.normalization.transform(self.vmin);
         let hi = self.normalization.transform(self.vmax);
-        if !(lo.is_finite() && hi.is_finite() && hi > lo) {
+        // silx `GammaNormalization.apply_double` maps every value to 0 when
+        // vmin == vmax; the other normalizations keep `compute_cmap`'s
+        // `<= vmin` / `>= vmax` split, which an empty range still makes.
+        let degenerate_gamma = self.normalization == Normalization::Gamma && self.vmin == self.vmax;
+        if !(lo.is_finite() && hi.is_finite() && hi >= lo) || degenerate_gamma {
             return 0;
         }
         let value = self.normalization.transform(v);
@@ -2046,6 +2050,27 @@ mod tests {
     /// silx `preferredColormaps()` defaults, `setPreferredColormaps` dropping
     /// unavailable names and refusing an empty result, and `registerLUT`
     /// appending (colors.py:1076-1133).
+    #[test]
+    fn equal_bounds_split_the_data_at_the_bound_like_silx_compute_cmap() {
+        // silx `compute_cmap`: with normalized vmin == vmax, `value <= vmin`
+        // takes the first color and anything above takes the last. (Gamma
+        // normalizes every value to 0 when vmin == vmax, so all take the first.)
+        for norm in [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+            Normalization::Arcsinh,
+        ] {
+            let cm = Colormap::new(ColormapName::Viridis, 3.0, 3.0).with_normalization(norm);
+            assert_eq!(cm.lut_index(2.0), 0, "{norm:?} below");
+            assert_eq!(cm.lut_index(3.0), 0, "{norm:?} at");
+            assert_eq!(cm.lut_index(4.0), 255, "{norm:?} above");
+        }
+        let cm =
+            Colormap::new(ColormapName::Viridis, 3.0, 3.0).with_normalization(Normalization::Gamma);
+        assert_eq!(cm.lut_index(4.0), 0);
+    }
+
     #[test]
     fn preferred_colormaps_follow_silx() {
         let default = [
@@ -3343,12 +3368,11 @@ mod tests {
     }
 
     #[test]
-    fn color_at_degenerate_range_maps_infinity_to_low_color() {
-        // A degenerate range (vmin == vmax) makes norm_bounds return one_over_range
-        // 0; a +inf sample then hits the low LUT entry (not nan_color), matching
-        // silx's degenerate-range fallback (everything → low color).
+    fn color_at_degenerate_range_splits_infinity_at_the_bound() {
+        // vmin == vmax: silx `compute_cmap` sends `value <= vmin` to the first
+        // entry and everything above to the last, so +inf is the top color.
         let cmap = Colormap::new(ColormapName::Viridis, 2.0, 2.0).with_nan_color([1, 2, 3, 4]);
-        assert_eq!(cmap.color_at(f64::INFINITY), cmap.lut[0]);
+        assert_eq!(cmap.color_at(f64::INFINITY), cmap.lut[255]);
         assert_eq!(cmap.color_at(f64::NEG_INFINITY), cmap.lut[0]);
         // NaN still uses the nan color.
         assert_eq!(cmap.color_at(f64::NAN), [1, 2, 3, 4]);
