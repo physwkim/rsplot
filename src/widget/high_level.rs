@@ -4910,23 +4910,37 @@ impl PlotWidget {
     /// `_utils/panzoom.py:49-75`).
     fn set_limits_internal(
         &mut self,
-        xmin: f64,
-        xmax: f64,
-        ymin: f64,
-        ymax: f64,
+        (xmin, xmax, ymin, ymax): (f64, f64, f64, f64),
         y2: Option<(f64, f64)>,
         keep: Option<KeepDim>,
+        margins: Option<DataMargins>,
     ) {
         let x_log = self.backend.plot().x_scale == Scale::Log10;
         let y_log = self.backend.plot().y_scale == Scale::Log10;
         let (xmin, xmax) = clamp_axis_limits(xmin, xmax, x_log);
         let (ymin, ymax) = clamp_axis_limits(ymin, ymax, y_log);
+        let y2 = y2.map(|(lo, hi)| clamp_axis_limits(lo, hi, y_log));
+        // silx `setLimits` adds the margins after `_checkLimits`
+        // (`addMarginsToLimits`); y2 reuses the Y ratios and left-Y scale.
+        let (xmin, xmax, ymin, ymax, y2) = match margins {
+            None => (xmin, xmax, ymin, ymax, y2),
+            Some(m) => {
+                let (x_scale, y_scale) = {
+                    let p = self.backend.plot();
+                    (p.x_scale, p.y_scale)
+                };
+                let (xmin, xmax) = DataMargins::expand_axis(xmin, xmax, m.x_min, m.x_max, x_scale);
+                let (ymin, ymax) = DataMargins::expand_axis(ymin, ymax, m.y_min, m.y_max, y_scale);
+                let y2 =
+                    y2.map(|(lo, hi)| DataMargins::expand_axis(lo, hi, m.y_min, m.y_max, y_scale));
+                (xmin, xmax, ymin, ymax, y2)
+            }
+        };
         // silx `setLimits` ends with `_viewConstrains.normalize` (x and y only).
         let (xmin, xmax) = self.backend.plot().x_constraints.apply(xmin, xmax);
         let (ymin, ymax) = self.backend.plot().y_constraints.apply(ymin, ymax);
         // silx scales the right axis with the left Y log state (`setLimits`
         // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
-        let y2 = y2.map(|(lo, hi)| clamp_axis_limits(lo, hi, y_log));
         let before = self.limits_snapshot();
         self.backend.set_limits(xmin, xmax, ymin, ymax, y2, keep);
         self.push_limits_changed_if(before);
@@ -8465,7 +8479,21 @@ impl PlotWidget {
         ymax: f64,
         y2: Option<(f64, f64)>,
     ) {
-        self.set_limits_internal(xmin, xmax, ymin, ymax, y2, None);
+        self.set_limits_internal((xmin, xmax, ymin, ymax), y2, None, None);
+    }
+
+    /// [`Self::set_limits`] with data margins added around the limits (silx
+    /// `setLimits(margins=...)`; pass [`Self::data_margins`] for `margins=True`).
+    pub fn set_limits_with_margins(
+        &mut self,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+        y2: Option<(f64, f64)>,
+        margins: DataMargins,
+    ) {
+        self.set_limits_internal((xmin, xmax, ymin, ymax), y2, None, Some(margins));
     }
 
     /// Reset the displayed limits from accumulated data bounds.
@@ -8499,12 +8527,10 @@ impl PlotWidget {
     pub fn set_graph_x_limits(&mut self, xmin: f64, xmax: f64) {
         let (_, _, ymin, ymax) = self.backend.plot().limits;
         self.set_limits_internal(
-            xmin,
-            xmax,
-            ymin,
-            ymax,
+            (xmin, xmax, ymin, ymax),
             self.backend.plot().y2,
             Some(KeepDim::X),
+            None,
         );
     }
 
@@ -8525,12 +8551,10 @@ impl PlotWidget {
             YAxis::Left => {
                 let (xmin, xmax, _, _) = self.backend.plot().limits;
                 self.set_limits_internal(
-                    xmin,
-                    xmax,
-                    ymin,
-                    ymax,
+                    (xmin, xmax, ymin, ymax),
                     self.backend.plot().y2,
                     Some(KeepDim::Y),
+                    None,
                 );
             }
             YAxis::Right => {
@@ -8538,12 +8562,10 @@ impl PlotWidget {
                 // repair X and Y get; X/Y are re-committed unchanged.
                 let (xmin, xmax, cur_ymin, cur_ymax) = self.backend.plot().limits;
                 self.set_limits_internal(
-                    xmin,
-                    xmax,
-                    cur_ymin,
-                    cur_ymax,
+                    (xmin, xmax, cur_ymin, cur_ymax),
                     Some((ymin, ymax)),
                     Some(KeepDim::Y),
+                    None,
                 );
             }
             YAxis::Extra(n) => {
@@ -10789,6 +10811,22 @@ impl PlotWidget {
         self.apply_limits_from_data_bounds();
     }
 
+    /// [`Self::reset_zoom_to_data`] with the given margins in place of the
+    /// plot's data margins (silx `resetZoom(dataMargins=...)`).
+    pub fn reset_zoom_with_margins(&mut self, margins: DataMargins) {
+        self.refit_to_data_bounds(margins);
+    }
+
+    /// The plot's default data margins (silx `getDataMargins`).
+    pub fn data_margins(&self) -> DataMargins {
+        self.backend.plot().data_margins()
+    }
+
+    /// Set the default data margins used by reset-zoom (silx `setDataMargins`).
+    pub fn set_data_margins(&mut self, margins: DataMargins) {
+        self.backend.plot_mut().set_data_margins(margins);
+    }
+
     fn apply_auto_limits(&mut self) {
         // Content-change guard (rsplot's `auto_reset_zoom` extension — silx
         // has no refit-on-content-change): with no data at all, adding or
@@ -10929,6 +10967,10 @@ impl PlotWidget {
     }
 
     fn apply_limits_from_data_bounds(&mut self) {
+        self.refit_to_data_bounds(self.backend.plot().data_margins());
+    }
+
+    fn refit_to_data_bounds(&mut self, margins: DataMargins) {
         // Refit the extra axes first: each autoscale-on extra axis fits its
         // own curves (the multi-axis sibling of the left/right refit). Extra
         // axes are not part of the limits-history snapshot (interactive
@@ -10950,7 +10992,9 @@ impl PlotWidget {
         // spans via silx `checkAxisLimits` before applying margins.
         let range = self.reset_data_range();
         let before = self.limits_snapshot();
-        self.backend.plot_mut().reset_zoom_to_data_range(range);
+        self.backend
+            .plot_mut()
+            .reset_zoom_with_margins(range, margins);
         self.push_limits_changed_if(before);
     }
 }

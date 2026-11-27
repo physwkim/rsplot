@@ -322,7 +322,13 @@ impl DataMargins {
     /// scale space, mirroring silx `_addMargins` (`_utils/__init__.py`): limits
     /// invalid on the scale (a non-positive log bound) and results outside its
     /// safe range leave the limits unchanged.
-    fn expand_axis(lo: f64, hi: f64, low_ratio: f64, high_ratio: f64, scale: Scale) -> (f64, f64) {
+    pub(crate) fn expand_axis(
+        lo: f64,
+        hi: f64,
+        low_ratio: f64,
+        high_ratio: f64,
+        scale: Scale,
+    ) -> (f64, f64) {
         if !scale.is_valid(lo) || !scale.is_valid(hi) {
             return (lo, hi);
         }
@@ -1436,6 +1442,12 @@ impl Plot {
     /// or right-axis data is present; a `None` y2 on a y2-less plot stays
     /// `None` rather than conjuring an axis.
     pub fn force_reset_zoom_to_data_range(&mut self, data: DataRange) {
+        self.force_reset_zoom_with_margins(data, self.data_margins);
+    }
+
+    /// [`Self::force_reset_zoom_to_data_range`] with explicit margins instead
+    /// of the stored ones (silx `resetZoom(dataMargins=...)`).
+    pub fn force_reset_zoom_with_margins(&mut self, data: DataRange, m: DataMargins) {
         // Cross-axis defaults (silx _forceResetZoom, PlotWidget.py:3326-3335).
         let (mut x_min, mut x_max) = data.x.unwrap_or((1.0, 100.0));
         let (mut y_min, mut y_max) = data.y.unwrap_or((1.0, 100.0));
@@ -1449,7 +1461,6 @@ impl Plot {
             }
         };
 
-        let m = self.data_margins;
         let x_is_log = self.x_scale == Scale::Log10;
         let y_is_log = self.y_scale == Scale::Log10;
 
@@ -1506,11 +1517,17 @@ impl Plot {
     /// `data` accumulation (its `DataBounds`) and calls this with the current
     /// range.
     pub fn reset_zoom_to_data_range(&mut self, data: DataRange) {
+        self.reset_zoom_with_margins(data, self.data_margins);
+    }
+
+    /// [`Self::reset_zoom_to_data_range`] with explicit margins (silx
+    /// `resetZoom(dataMargins=...)`).
+    pub fn reset_zoom_with_margins(&mut self, data: DataRange, m: DataMargins) {
         let (x_auto, y_auto, y2_auto) = self.reset_axes_auto();
         if !(x_auto || y_auto || y2_auto) {
             return;
         }
-        self.force_reset_zoom_to_data_range(data);
+        self.force_reset_zoom_with_margins(data, m);
         // NB: this low-level refit deliberately does NOT arm `reset_scroll_guard`.
         // It is the shared path for the widget's autoscale-refit-on-content-change
         // (every add/clear/remove), which is not a user gesture and must not

@@ -70,6 +70,7 @@ mod invisible_bounds_items;
 mod item_changed_types;
 mod legend_selector_wiring;
 mod limits_history_lifecycle;
+mod limits_margins;
 mod limits_toolbar_commit;
 mod log_aspect_toggle;
 mod log_reset_zoom;
