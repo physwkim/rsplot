@@ -9552,8 +9552,8 @@ impl PlotWidget {
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
         // silx "Mask not finite values" button (_BaseMaskToolsWidget.py:296-304).
         if ui
-            .add_enabled(matches, egui::Button::new("Mask not finite"))
-            .on_hover_text("Mask all NaN / infinite pixels at the current level")
+            .add_enabled(matches, egui::Button::new("Mask not finite values"))
+            .on_hover_text("Mask Not a Number and infinite values")
             .clicked()
         {
             mask.mask_not_finite(&pixels);
@@ -19383,6 +19383,32 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    /// silx `_initOtherToolsGroupBox`: the button reads "Mask not finite
+    /// values".
+    #[test]
+    fn mask_panel_names_the_not_finite_button_as_silx() {
+        use egui_kittest::kittest::Queryable;
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = super::Plot2D::new(&rs, 0);
+        plot.add_image_spec(super::ImageSpec::scalar(
+            4,
+            4,
+            &[0.0; 16],
+            super::Colormap::new(super::ColormapName::Gray, 0.0, 1.0),
+        ));
+        let state = plot.inner.mask_panel_state();
+        let mut mask = crate::widget::mask_tools::MaskToolsWidget::new(4, 4);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui(move |ui| plot.inner.show_mask_data_controls(ui, &mut mask, state));
+        h.run();
+        assert!(h.query_by_label("Mask not finite values").is_some());
+    }
+
     #[test]
     fn toolbar_tooltips_are_silx_action_tooltips() {
         use super::ToolbarIcon as I;
