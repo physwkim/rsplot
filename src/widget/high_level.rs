@@ -15938,7 +15938,14 @@ impl ImageView {
     /// `ImageView.getColorBarWidget`, ImageView.py:501). The bar's value limits
     /// track the colormap's `vmin`/`vmax`.
     pub fn colorbar(&self) -> crate::widget::colorbar::ColorBarWidget {
-        image_view_colorbar(&self.colormap)
+        use crate::widget::colorbar::ColorBarWidget;
+        // silx `ColorBarWidget._activeImageChanged`: the bar follows the plot's
+        // active image; an RGB(A) image or none leaves it without a colormap.
+        match self.image_plot.colorbar_colormap() {
+            Some(colormap) => image_view_colorbar(colormap),
+            None if self.image_plot.colorbar_is_empty() => ColorBarWidget::empty(),
+            None => image_view_colorbar(&self.colormap),
+        }
     }
 
     /// Render the image + side histogram panels.

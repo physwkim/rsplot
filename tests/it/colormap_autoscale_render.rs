@@ -164,3 +164,34 @@ fn autoscale_scatter_points_span_their_value_range() {
         "value maximum must map to the bright end, got {gray:?}"
     );
 }
+
+#[test]
+fn image_view_colorbar_is_empty_for_an_rgba_or_removed_active_image() {
+    // silx `ColorBarWidget._activeImageChanged`: RGB(A) image -> no colormap;
+    // no active image -> no colormap.
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
+        .expect("image data");
+    assert!(view.colorbar().colormap.is_some());
+
+    let rgba = view
+        .image_plot_mut()
+        .add_image_spec(rsplot::ImageSpec::rgba(1, 1, &[[255, 0, 0, 255]]));
+    view.image_plot_mut().set_active_image(Some(rgba));
+    assert!(view.colorbar().colormap.is_none(), "RGBA gives no colormap");
+
+    view.image_plot_mut().remove(rgba);
+    assert!(view.colorbar().colormap.is_none(), "removed image");
+}
+
+#[test]
+fn image_view_colorbar_tracks_a_colormap_change() {
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
+        .expect("image data");
+    view.set_colormap(Colormap::new(ColormapName::Gray, 12.0, 18.0));
+    let cm = view.colorbar().colormap.expect("colormap");
+    assert_eq!((cm.vmin, cm.vmax), (12.0, 18.0));
+}
