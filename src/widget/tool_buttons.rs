@@ -359,7 +359,8 @@ fn deferred_slider<T: egui::emath::Numeric>(
     text: &str,
 ) -> Option<T> {
     let mut shown = pending.unwrap_or(value);
-    let mut slider = egui::Slider::new(&mut shown, range);
+    // silx sliders are `QSlider`s, which step by whole numbers.
+    let mut slider = egui::Slider::new(&mut shown, range).integer();
     if !text.is_empty() {
         slider = slider.text(text);
     }
@@ -955,11 +956,11 @@ mod tests {
             modifiers: Default::default(),
         });
         harness.run();
-        harness.hover_at(egui::pos2(press + 40.0, y));
+        harness.hover_at(egui::pos2(press + 33.0, y));
         harness.run();
         assert!(changes.borrow().is_empty(), "still dragging");
         harness.event(egui::Event::PointerButton {
-            pos: egui::pos2(press + 40.0, y),
+            pos: egui::pos2(press + 33.0, y),
             button: egui::PointerButton::Primary,
             pressed: false,
             modifiers: Default::default(),
@@ -967,7 +968,8 @@ mod tests {
         harness.run();
         let changes = changes.borrow();
         assert!(
-            matches!(changes.as_slice(), [SymbolToolChange::Size(s)] if *s > SymbolToolButton::MIN_SIZE),
+            matches!(changes.as_slice(), [SymbolToolChange::Size(s)]
+                if *s > SymbolToolButton::MIN_SIZE && s.fract() == 0.0),
             "one change on release: {changes:?}"
         );
     }
