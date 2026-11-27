@@ -621,3 +621,44 @@ fn the_isosurface_level_slider_spans_the_data_range() {
         "slider centre is mid-range, got {level}"
     );
 }
+
+/// silx `ColorEditor`: the Style colours open a modal dialog that applies
+/// live and restores the original colour on Cancel.
+#[test]
+fn style_background_dialog_restores_on_cancel() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::By;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let before = app.borrow().view.scene().background();
+    harness
+        .get_by_role_and_label(Role::ColorWell, "Select Background")
+        .click();
+    harness.run();
+    let spins: Vec<_> = harness
+        .query_all(By::new().role(Role::SpinButton))
+        .collect();
+    let r = &spins[spins.len() - 4];
+    r.focus();
+    harness.run();
+    let spins: Vec<_> = harness
+        .query_all(By::new().role(Role::SpinButton))
+        .collect();
+    spins[spins.len() - 4].type_text("77");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_ne!(app.borrow().view.scene().background(), before);
+    harness
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .click();
+    harness.run();
+    assert_eq!(app.borrow().view.scene().background(), before);
+}

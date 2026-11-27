@@ -27,6 +27,60 @@ use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
 use crate::widget::scene_widget::{FogMode, LightMode, SceneWidget};
 
+/// silx `ColorEditor`: a swatch that opens a modal `QColorDialog`. The colour
+/// applies while the dialog is open (the caller sees `true` on each change),
+/// OK keeps it and Cancel or Escape restores the colour it opened with.
+pub(crate) fn colour_dialog_button(
+    ui: &mut Ui,
+    id: egui::Id,
+    name: &str,
+    color: &mut Color32,
+    alpha: egui::color_picker::Alpha,
+) -> bool {
+    let open_id = id.with("colour_dialog");
+    let original: Option<Color32> = ui.data(|d| d.get_temp(open_id));
+    let swatch = ui.add(
+        egui::Button::new("")
+            .fill(*color)
+            .min_size(egui::vec2(32.0, ui.spacing().interact_size.y)),
+    );
+    swatch.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::ColorButton,
+            true,
+            format!("Select {name}"),
+        )
+    });
+    if swatch.clicked() && original.is_none() {
+        ui.data_mut(|d| d.insert_temp(open_id, *color));
+    }
+    let Some(original) = ui.data(|d| d.get_temp::<Color32>(open_id)) else {
+        return false;
+    };
+    let mut changed = false;
+    let mut outcome = None;
+    egui::Modal::new(open_id).show(ui.ctx(), |ui| {
+        ui.heading(name);
+        changed = egui::color_picker::color_picker_color32(ui, color, alpha);
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                outcome = Some(true);
+            }
+            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                outcome = Some(false);
+            }
+        });
+    });
+    if outcome == Some(false) {
+        changed |= *color != original;
+        *color = original;
+    }
+    if outcome.is_some() {
+        ui.data_mut(|d| d.remove::<Color32>(open_id));
+    }
+    changed
+}
+
 /// Show every node of `tree` from its root (silx `ParamTreeView` over
 /// `SceneModel`'s scene group). Clicking a label makes the node current.
 pub fn scene_param_tree(ui: &mut Ui, tree: &mut SceneTree) {
@@ -40,7 +94,14 @@ pub fn scene_settings(ui: &mut Ui, widget: &mut SceneWidget) {
     let colour_row = |ui: &mut Ui, name: &str, mut c: Color32| -> Option<Color32> {
         ui.horizontal(|ui| {
             ui.label(name);
-            ui.color_edit_button_srgba(&mut c).changed()
+            let id = ui.id().with(name);
+            colour_dialog_button(
+                ui,
+                id,
+                name,
+                &mut c,
+                egui::color_picker::Alpha::BlendOrAdditive,
+            )
         })
         .inner
         .then_some(c)
@@ -456,7 +517,18 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     level = level_slider(ui, tree, id, level);
     ui.horizontal(|ui| {
         ui.label("Color");
-        ui.color_edit_button_srgba(&mut color);
+        let [_, _, _, a] = color.to_srgba_unmultiplied();
+        let mut picked = Color32::from_rgb(color.r(), color.g(), color.b());
+        let dialog_id = ui.id().with(("iso_colour", id));
+        if colour_dialog_button(
+            ui,
+            dialog_id,
+            "Color",
+            &mut picked,
+            egui::color_picker::Alpha::Opaque,
+        ) {
+            color = Color32::from_rgba_unmultiplied(picked.r(), picked.g(), picked.b(), a);
+        }
     });
     // silx `IsosurfaceRow` "Opacity": a 0-255 row on the colour's alpha.
     let [r, g, b, a] = color.to_srgba_unmultiplied();

@@ -165,7 +165,7 @@ fn editing_an_isosurface_colour_keeps_its_auto_level() {
     h.get_by_role(Role::ColorWell).click();
     h.run();
     let spins: Vec<_> = h.query_all(By::new().role(Role::SpinButton)).collect();
-    let red = &spins[spins.len() - 4];
+    let red = &spins[spins.len() - 3];
     red.focus();
     h.run();
     h.key_press(Key::ArrowDown);
@@ -787,4 +787,36 @@ fn opacity_slider_applies_on_release_not_while_dragging() {
     });
     h.run();
     assert!(alpha(&tree) < 255, "release commits the dragged value");
+}
+
+/// silx `ColorEditor` is a modal `QColorDialog`: the colour applies while the
+/// dialog is open, OK keeps it and Cancel restores the colour it opened with.
+#[test]
+fn colour_dialog_applies_live_ok_keeps_cancel_restores() {
+    use rsplot::egui::Key;
+    for ok in [true, false] {
+        let (t, _field, iso) = field_with_isosurface();
+        let (tree, mut h) = harness(t);
+        h.run();
+        let red = |tree: &Rc<RefCell<SceneTree>>| {
+            tree.borrow().item::<Isosurface>(iso).unwrap().color().r()
+        };
+        let before = red(&tree);
+        h.get_by_role(Role::ColorWell).click();
+        h.run();
+        let spins: Vec<_> = h.query_all(By::new().role(Role::SpinButton)).collect();
+        spins[spins.len() - 3].focus();
+        h.run();
+        let spins: Vec<_> = h.query_all(By::new().role(Role::SpinButton)).collect();
+        spins[spins.len() - 3].type_text("9");
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert_eq!(red(&tree), before - 1, "the dialog did not apply live");
+        h.get_by_role_and_label(Role::Button, if ok { "OK" } else { "Cancel" })
+            .click();
+        h.run();
+        assert_eq!(red(&tree), if ok { before - 1 } else { before });
+        assert!(h.query_by_role_and_label(Role::Button, "OK").is_none());
+    }
 }

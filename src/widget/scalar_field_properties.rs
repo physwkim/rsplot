@@ -23,6 +23,7 @@
 
 use crate::core::scene3d::mat4::Vec3;
 use crate::render::gpu_scene3d::ImageInterpolation;
+use crate::widget::scene_param_tree::colour_dialog_button;
 use egui::Color32;
 
 use crate::core::colormap::{AutoscaleMode, Colormap, Normalization};
@@ -451,13 +452,13 @@ impl ScalarFieldProperties {
                 // silx `IsoSurfaceColorItem`: the editor is opaque, the alpha
                 // belongs to the Opacity slider.
                 let mut col = opaque(*color);
-                if egui::color_picker::color_edit_button_srgba(
+                if colour_dialog_button(
                     ui,
+                    ui.id().with(("iso_colour", i)),
+                    "Color",
                     &mut col,
                     egui::color_picker::Alpha::Opaque,
-                )
-                .changed()
-                {
+                ) {
                     color_edits.push((i, with_alpha_of(col, *color)));
                 }
                 // silx IsoSurfaceAlphaItem: a 0-255 slider on the colour's alpha.
@@ -600,7 +601,14 @@ impl ScalarFieldProperties {
         let mut background = view.scene().background();
         ui.horizontal(|ui| {
             ui.label("Background");
-            if ui.color_edit_button_srgba(&mut background).changed() {
+            let id = ui.id().with("background");
+            if colour_dialog_button(
+                ui,
+                id,
+                "Background",
+                &mut background,
+                egui::color_picker::Alpha::BlendOrAdditive,
+            ) {
                 view.scene_mut().set_background(background);
                 changed = true;
             }
@@ -608,7 +616,14 @@ impl ScalarFieldProperties {
         let mut foreground = view.foreground_color();
         ui.horizontal(|ui| {
             ui.label("Foreground");
-            if ui.color_edit_button_srgba(&mut foreground).changed() {
+            let id = ui.id().with("foreground");
+            if colour_dialog_button(
+                ui,
+                id,
+                "Foreground",
+                &mut foreground,
+                egui::color_picker::Alpha::BlendOrAdditive,
+            ) {
                 view.set_foreground_color(foreground);
                 changed = true;
             }
@@ -616,7 +631,14 @@ impl ScalarFieldProperties {
         let mut highlight = view.highlight_color();
         ui.horizontal(|ui| {
             ui.label("Highlight");
-            if ui.color_edit_button_srgba(&mut highlight).changed() {
+            let id = ui.id().with("highlight");
+            if colour_dialog_button(
+                ui,
+                id,
+                "Highlight",
+                &mut highlight,
+                egui::color_picker::Alpha::BlendOrAdditive,
+            ) {
                 view.set_highlight_color(highlight);
                 changed = true;
             }
