@@ -291,4 +291,65 @@ mod tests {
         assert_eq!(hits[1].triangle, 0);
         assert!(hits[0].t < hits[1].t);
     }
+
+    #[test]
+    fn clip_and_triangle_hits_match_silx_numbers() {
+        // Values from silx `clipSegmentToBounds` / `segmentTrianglesIntersection`.
+        let v = |a: [f32; 3]| Vec3::new(a[0], a[1], a[2]);
+        let bounds = (v([0.0; 3]), v([2.0, 3.0, 4.0]));
+        let clip = |a, b| clip_segment_to_bounds((v(a), v(b)), bounds);
+        let same = |got: Option<(Vec3, Vec3)>, want: Option<([f32; 3], [f32; 3])>| match (got, want)
+        {
+            (None, None) => {}
+            (Some((a, b)), Some((wa, wb))) => {
+                approx_vec(a, v(wa));
+                approx_vec(b, v(wb));
+            }
+            other => panic!("{other:?}"),
+        };
+        same(
+            clip([-1.0, 1.0, 1.0], [5.0, 2.0, 2.0]),
+            Some(([0.0, 7.0 / 6.0, 7.0 / 6.0], [2.0, 1.5, 1.5])),
+        );
+        same(
+            clip([1.0, 1.0, -2.0], [1.0, 1.0, 9.0]),
+            Some(([1.0, 1.0, 0.0], [1.0, 1.0, 4.0])),
+        );
+        same(
+            clip([-1.0, -1.0, -1.0], [3.0, 4.0, 5.0]),
+            Some(([0.0, 0.25, 0.5], [2.0, 2.75, 3.5])),
+        );
+        // silx clips the *line*: a segment beyond the box is pulled back onto it.
+        same(clip([5.0; 3], [6.0; 3]), Some(([5.0; 3], [2.0; 3])));
+        same(
+            clip([0.5, 1.0, 1.0], [1.5, 2.0, 3.0]),
+            Some(([0.5, 1.0, 1.0], [1.5, 2.0, 3.0])),
+        );
+
+        let tris = [
+            [v([0.0, 0.0, 0.0]), v([4.0, 0.0, 0.0]), v([0.0, 4.0, 0.0])],
+            [v([0.0, 0.0, 1.0]), v([4.0, 0.0, 1.0]), v([0.0, 4.0, 1.0])],
+            [v([1.0, 1.0, -1.0]), v([3.0, 1.0, 2.0]), v([1.0, 3.0, 0.5])],
+            [
+                v([10.0, 10.0, 0.0]),
+                v([11.0, 10.0, 0.0]),
+                v([10.0, 11.0, 0.0]),
+            ],
+        ];
+        let hits =
+            segment_triangles_intersection((v([1.0, 1.0, 3.0]), v([1.5, 1.25, -2.0])), &tris);
+        let want: [(usize, f32, [f32; 3]); 3] = [
+            (1, 0.4, [0.425, 0.3, 0.275]),
+            (0, 0.6, [0.3875, 0.325, 0.2875]),
+            (2, 0.673_684_2, [0.747_368_4, 0.168_421_05, 0.084_210_53]),
+        ];
+        assert_eq!(hits.len(), 3);
+        for (h, (i, t, bc)) in hits.iter().zip(want) {
+            assert_eq!(h.triangle, i);
+            approx(h.t, t);
+            for (got, want) in h.barycentric.into_iter().zip(bc) {
+                approx(got, want);
+            }
+        }
+    }
 }
