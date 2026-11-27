@@ -14895,13 +14895,13 @@ impl CompareImages {
             CompareMode::HalfHalf => {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
-                let split_col = (self.vline_split * cw as f32).round() as usize;
+                let split_col = split_pixel(self.vline_split, cw);
                 split_composite(&rgba_a, &rgba_b, w, h, split_col, false)
             }
             CompareMode::SplitHorizontal => {
                 let rgba_a = shown1();
                 let rgba_b = shown2();
-                let split_row = (self.hline_split * ch as f32).round() as usize;
+                let split_row = split_pixel(self.hline_split, ch);
                 split_composite(&rgba_a, &rgba_b, w, h, split_row, true)
             }
             CompareMode::Subtract => {
@@ -15296,6 +15296,13 @@ fn red_blue_gray_composite(
             }
         })
         .collect()
+}
+
+/// The separator's whole-pixel position for `split` of `extent` pixels (silx
+/// `__separatorMoved`: `pos = int(pos)`); the epsilon absorbs the `f32` rounding
+/// of a fraction that came from an integer position.
+fn split_pixel(split: f32, extent: u32) -> usize {
+    (f64::from(split) * f64::from(extent) + 1e-3).floor() as usize
 }
 
 /// Composite two colormapped RGBA images along a straight separator, mirroring
