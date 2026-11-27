@@ -4836,7 +4836,9 @@ impl PlotWidget {
                 row,
                 button,
             },
-            PickResult::Item { .. } => PlotEvent::ItemClicked { handle, button },
+            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => {
+                PlotEvent::ItemClicked { handle, button }
+            }
         }
     }
 

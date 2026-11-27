@@ -1037,7 +1037,11 @@ impl Backend for WgpuBackend {
             }
             BackendItem::Triangles { handle, data } => {
                 let transform = self.transform_for(YAxis::Left)?;
-                pick_triangles(data, &transform, p).then_some(PickResult::Item { handle: *handle })
+                let points = pick_triangles(data, &transform, p);
+                (!points.is_empty()).then_some(PickResult::TrianglePoints {
+                    handle: *handle,
+                    points,
+                })
             }
             BackendItem::Shape { handle, data } => {
                 let transform = self.transform_for(YAxis::Left)?;
@@ -1356,28 +1360,37 @@ fn image_pixel_pickable(data: &ImageData, col: u32, row: u32) -> bool {
     }
 }
 
-fn pick_triangles(data: &Triangles, transform: &Transform, cursor: Pos2) -> bool {
-    data.indices.iter().any(|tri| {
-        let [a, b, c] = *tri;
-        let a = a as usize;
-        let b = b as usize;
-        let c = c as usize;
-        let Some((&ax, &ay)) = data.x.get(a).zip(data.y.get(a)) else {
-            return false;
+/// silx `GLPlotTriangles.pick`: the unique vertex indices of the triangles
+/// containing the cursor, ordered from furthest to closest (data distance).
+fn pick_triangles(data: &Triangles, transform: &Transform, cursor: Pos2) -> Vec<usize> {
+    let (cx, cy) = transform.pixel_to_data(cursor);
+    let vertex = |i: u32| {
+        let i = i as usize;
+        data.x.get(i).zip(data.y.get(i)).map(|(&x, &y)| (x, y))
+    };
+    let mut points: Vec<usize> = Vec::new();
+    for &[a, b, c] in &data.indices {
+        let (Some(pa), Some(pb), Some(pc)) = (vertex(a), vertex(b), vertex(c)) else {
+            continue;
         };
-        let Some((&bx, &by)) = data.x.get(b).zip(data.y.get(b)) else {
-            return false;
-        };
-        let Some((&cx, &cy)) = data.x.get(c).zip(data.y.get(c)) else {
-            return false;
-        };
-        point_in_triangle(
+        let inside = point_in_triangle(
             cursor,
-            transform.data_to_pixel(ax, ay),
-            transform.data_to_pixel(bx, by),
-            transform.data_to_pixel(cx, cy),
-        )
-    })
+            transform.data_to_pixel(pa.0, pa.1),
+            transform.data_to_pixel(pb.0, pb.1),
+            transform.data_to_pixel(pc.0, pc.1),
+        );
+        if inside {
+            points.extend([a, b, c].map(|i| i as usize));
+        }
+    }
+    points.sort_unstable();
+    points.dedup();
+    let dist = |i: usize| {
+        let (x, y) = vertex(i as u32).unwrap_or((cx, cy));
+        (x - cx).powi(2) + (y - cy).powi(2)
+    };
+    points.sort_by(|&a, &b| dist(b).total_cmp(&dist(a)));
+    points
 }
 
 fn pick_shape(shape: &Shape, transform: &Transform, cursor: Pos2) -> bool {
@@ -2088,7 +2101,35 @@ mod tests {
             vec![[0, 1, 2]],
             vec![Color32::RED, Color32::GREEN, Color32::BLUE],
         );
-        assert!(pick_triangles(&tris, &transform, pos2(25.0, 75.0)));
-        assert!(!pick_triangles(&tris, &transform, pos2(90.0, 10.0)));
+        // Inside: all three corners, furthest first (data (2.5, 2.5)).
+        assert_eq!(
+            pick_triangles(&tris, &transform, pos2(25.0, 75.0)),
+            vec![1, 2, 0]
+        );
+        assert!(pick_triangles(&tris, &transform, pos2(90.0, 10.0)).is_empty());
+    }
+
+    #[test]
+    fn pick_triangles_sorts_unique_points_furthest_to_closest() {
+        let transform = Transform::new(
+            0.0,
+            10.0,
+            0.0,
+            10.0,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)),
+        );
+        // Two triangles sharing the edge 1-2; the cursor at data (5, 1) is in
+        // the first only. Vertex 3 belongs to the unpicked triangle.
+        let tris = Triangles::new(
+            vec![0.0, 8.0, 0.0, 8.0],
+            vec![0.0, 0.0, 8.0, 8.0],
+            vec![[0, 1, 2], [1, 3, 2]],
+            vec![Color32::RED; 4],
+        );
+        // Distances from (5, 1): v1 = 3.16, v0 = 5.10, v2 = 8.54.
+        assert_eq!(
+            pick_triangles(&tris, &transform, pos2(50.0, 90.0)),
+            vec![2, 0, 1]
+        );
     }
 }

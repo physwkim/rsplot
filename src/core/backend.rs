@@ -229,7 +229,7 @@ pub struct MarkerSpec<'a> {
 }
 
 /// Result of backend item picking.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PickResult {
     /// A curve vertex was picked.
     CurvePoint {
@@ -240,6 +240,12 @@ pub enum PickResult {
     },
     /// An image pixel was picked: `(column, row)`.
     ImagePixel { col: u32, row: u32 },
+    /// Triangles were picked: the vertex indices of the triangles under the
+    /// cursor, furthest to closest (silx `GLPlotTriangles.pick`).
+    TrianglePoints {
+        handle: ItemHandle,
+        points: Vec<usize>,
+    },
     /// A non-indexed overlay item was picked.
     Item { handle: ItemHandle },
 }
