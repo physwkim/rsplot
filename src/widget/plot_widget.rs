@@ -406,6 +406,10 @@ pub struct PlotResponse {
     /// single-owner pattern as [`Self::marker_moved`]. The colorbar handles
     /// already paint at the dragged level, so there is no visual lag.
     pub colorbar_dragged_levels: Option<(f64, f64)>,
+    /// New colormap gamma when the interactive colorbar's Gamma marker was
+    /// dragged this frame, clipped to silx's spin-box `[0.01, 100]`; applied by
+    /// the caller like [`Self::colorbar_dragged_levels`].
+    pub colorbar_dragged_gamma: Option<f64>,
 }
 
 /// What [`PlotView::show_with_draw`] returns: the [`PlotResponse`] plus the
@@ -814,6 +818,7 @@ impl<'a> PlotView<'a> {
         // to the data-area guides so it aligns with the frame (`with_bar_bounds`).
         // The drag is surfaced for the caller to apply (single-owner).
         let mut colorbar_dragged_levels = None;
+        let mut colorbar_dragged_gamma = None;
         if let (Some(cbar), Some(cmap)) = (chrome_layout.colorbar, plot.colormap.as_ref()) {
             if plot.colorbar_interactive {
                 let range = plot.colorbar_value_range.unwrap_or((cmap.vmin, cmap.vmax));
@@ -822,7 +827,9 @@ impl<'a> PlotView<'a> {
                     .with_histogram(plot.colorbar_histogram.clone())
                     .with_levels(cmap.vmin, cmap.vmax)
                     .with_bar_bounds(cbar.top(), cbar.bottom());
-                colorbar_dragged_levels = bar.ui_at(ui, cbar).dragged_levels;
+                let dragged = bar.ui_at(ui, cbar);
+                colorbar_dragged_levels = dragged.dragged_levels;
+                colorbar_dragged_gamma = dragged.dragged_gamma;
             } else {
                 chrome::draw_colorbar(painter, cbar, cmap, &style);
             }
@@ -955,6 +962,7 @@ impl<'a> PlotView<'a> {
             draw_event,
             interaction_mode,
             colorbar_dragged_levels,
+            colorbar_dragged_gamma,
         }
     }
 
@@ -2486,6 +2494,54 @@ mod tests {
         ] {
             assert_eq!(mode.roi_creation_message(2), None, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn dragging_the_colorbar_gamma_marker_reports_dragged_gamma() {
+        use crate::core::colormap::Normalization;
+        use crate::widget::histogram_colorbar::{axis_range, gamma_marker_value, value_to_frac};
+        let ctx = egui::Context::default();
+        let screen = egui::vec2(400.0, 300.0);
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mut cm = crate::core::colormap::Colormap::viridis(0.0, 1.0);
+        cm.normalization = Normalization::Gamma;
+        cm.gamma = 1.0;
+        plot.colormap = Some(cm);
+        plot.colorbar_interactive = true;
+        plot.colorbar_value_range = Some((0.0, 1.0));
+        let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+
+        let (lo, hi) = axis_range((0.0, 1.0), Normalization::Gamma);
+        let marker = gamma_marker_value(0.0, 1.0, 1.0);
+        let frac = value_to_frac(marker, lo, hi, Normalization::Gamma) as f32;
+        let x = area.right() + 30.0;
+        let y_of = |f: f32| area.bottom() - f * area.height();
+        let from = egui::pos2(x, y_of(frac));
+        let to = egui::pos2(x, y_of(0.25));
+        let mut last = None;
+        for events in [
+            vec![egui::Event::PointerMoved(from)],
+            vec![egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+            vec![egui::Event::PointerMoved(egui::pos2(x, y_of(0.4)))],
+            vec![egui::Event::PointerMoved(to)],
+        ] {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            last = run_frame(&ctx, &mut plot, raw).0.colorbar_dragged_gamma;
+        }
+        let v = lo + 0.25 * (hi - lo);
+        let want = 0.5_f64.ln() / v.ln();
+        let got = last.expect("gamma drag reported");
+        assert!((got - want).abs() < 1e-3 * want, "{got} vs {want}");
     }
 
     #[test]

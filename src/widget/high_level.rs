@@ -9130,6 +9130,21 @@ impl PlotWidget {
     /// bare `Plot2D`/`Plot1D` updates its contrast live. Returns `true` when a
     /// scalar image with retained data was updated, `false` otherwise.
     pub fn set_active_image_levels(&mut self, vmin: f64, vmax: f64) -> bool {
+        self.edit_active_image_colormap(|cm| cm.set_vrange(vmin, vmax))
+    }
+
+    /// Set the active image's colormap gamma exponent, re-uploading the image
+    /// like [`Self::set_active_image_levels`] (silx `ColormapDialog` gamma
+    /// marker drag -> `Colormap.setGammaNormalizationParameter`). Feed it
+    /// [`PlotResponse::colorbar_dragged_gamma`]. Returns `true` when a scalar
+    /// image with retained data was updated.
+    pub fn set_active_image_gamma(&mut self, gamma: f64) -> bool {
+        self.edit_active_image_colormap(|cm| cm.gamma = gamma as f32)
+    }
+
+    /// Re-upload the active scalar image with `edit` applied to its colormap,
+    /// preserving the pixels, geometry and display attributes.
+    fn edit_active_image_colormap(&mut self, edit: impl FnOnce(&mut Colormap)) -> bool {
         let Some(handle) = self.active.image else {
             return false;
         };
@@ -9151,7 +9166,7 @@ impl PlotWidget {
             ),
             _ => return false,
         };
-        cm.set_vrange(vmin, vmax);
+        edit(&mut cm);
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
         let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
         attrs.apply(&mut spec);
@@ -15207,6 +15222,7 @@ impl ImageView {
         // applied to the image after the row is laid out (single-owner pattern,
         // mirroring the radar drag above).
         let mut dragged_levels: Option<(f64, f64)> = None;
+        let mut dragged_gamma: Option<f64> = None;
         let response = ui.horizontal(|ui| {
             let response = ui
                 .allocate_ui(egui::vec2(img_w, img_h), |ui| self.image_plot.show(ui))
@@ -15232,7 +15248,9 @@ impl ImageView {
                     .with_histogram(self.value_histogram.clone())
                     .with_levels(self.colormap.vmin, self.colormap.vmax)
                     .with_bar_bounds(guides.top(), guides.bottom());
-                    dragged_levels = bar.ui(ui, egui::vec2(colorbar_w, img_h)).dragged_levels;
+                    let dragged = bar.ui(ui, egui::vec2(colorbar_w, img_h));
+                    dragged_levels = dragged.dragged_levels;
+                    dragged_gamma = dragged.dragged_gamma;
                 } else {
                     self.colorbar().ui(ui, egui::vec2(colorbar_w, img_h));
                 }
@@ -15245,6 +15263,12 @@ impl ImageView {
         // re-upload, not a recompute of the pixel data.
         if let Some((vmin, vmax)) = dragged_levels {
             self.colormap.set_vrange(vmin, vmax);
+            self.image_plot.set_default_colormap(self.colormap.clone());
+            self.upload_image();
+        }
+        // The Gamma marker drag (silx ColormapDialog) sets the exponent the same way.
+        if let Some(gamma) = dragged_gamma {
+            self.colormap.gamma = gamma as f32;
             self.image_plot.set_default_colormap(self.colormap.clone());
             self.upload_image();
         }

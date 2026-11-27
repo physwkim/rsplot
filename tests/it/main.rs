@@ -25,6 +25,7 @@ mod alpha_slider_binding;
 mod asinh_scale_render;
 mod axis_scale_api;
 mod click_selection_selectable;
+mod colorbar_gamma_drag;
 mod colormap_autoscale_render;
 mod compare_auto;
 mod compare_images_lines;
