@@ -340,42 +340,51 @@ const BACKGROUND_CHOICES: [(Background, &str); 9] = [
     (Background::Polynomial { degree: 5 }, "Degree 5 Polynomial"),
 ];
 
-/// The editors for every [`BackgroundConfig`] field.
-fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig) {
-    egui::Grid::new("fit_background_strip").show(ui, |ui| {
-        ui.label("Strip width (in samples)");
-        ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
-            .on_hover_text("Width, in number of samples, of the strip operator");
-        ui.end_row();
-        ui.label("Number of iterations");
-        ui.add(egui::DragValue::new(&mut c.strip_iterations).range(1..=999_999))
-            .on_hover_text("Number of iterations of the strip algorithm");
-        ui.end_row();
-        ui.label("Strip threshold factor");
-        ui.add(egui::DragValue::new(&mut c.strip_threshold_factor).speed(0.01))
-            .on_hover_text(
-                "Factor used by the strip algorithm to decide whether a sample value should \
-                 be stripped.\nThe value must be higher than the average of the 2 samples at \
-                 +- w times this factor.\n",
-            );
-        ui.end_row();
-    });
+/// The editors for every [`BackgroundConfig`] field. silx `BackgroundPage`
+/// is the checkable "Subtract strip background prior to estimation" group
+/// (`strip`) holding the strip and smoothing fields, disabled while unchecked.
+fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &mut bool) {
     ui.group(|ui| {
-        ui.checkbox(&mut c.smoothing, "Apply smoothing prior to strip")
+        ui.checkbox(strip, "Subtract strip background prior to estimation")
             .on_hover_text(
-                "Apply a smoothing before subtracting strip background in fit and estimate processes",
+                "The strip algorithm strips away peaks to compute the signal background.\n\n\
+                 Use these controls to configure the strip algorithm.",
             );
-        ui.add_enabled_ui(c.smoothing, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Smoothing width (Savitsky-Golay)");
-                ui.add(
-                    egui::DragValue::new(&mut c.smoothing_width)
-                        .range(3..=101)
-                        .speed(0.1),
-                )
+        ui.add_enabled_ui(*strip, |ui| {
+            egui::Grid::new("fit_background_strip").show(ui, |ui| {
+                ui.label("Strip width (in samples)");
+                ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
+                    .on_hover_text("Width, in number of samples, of the strip operator");
+                ui.end_row();
+                ui.label("Number of iterations");
+                ui.add(egui::DragValue::new(&mut c.strip_iterations).range(1..=999_999))
+                    .on_hover_text("Number of iterations of the strip algorithm");
+                ui.end_row();
+                ui.label("Strip threshold factor");
+                ui.add(egui::DragValue::new(&mut c.strip_threshold_factor).speed(0.01))
+                    .on_hover_text(
+                        "Factor used by the strip algorithm to decide whether a sample value \
+                         should be stripped.\nThe value must be higher than the average of the \
+                         2 samples at +- w times this factor.\n",
+                    );
+                ui.end_row();
+            });
+            ui.checkbox(&mut c.smoothing, "Apply smoothing prior to strip")
                 .on_hover_text(
-                    "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
+                    "Apply a smoothing before subtracting strip background in fit and estimate processes",
                 );
+            ui.add_enabled_ui(c.smoothing, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Smoothing width (Savitsky-Golay)");
+                    ui.add(
+                        egui::DragValue::new(&mut c.smoothing_width)
+                            .range(3..=101)
+                            .speed(0.1),
+                    )
+                    .on_hover_text(
+                        "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
+                    );
+                });
             });
         });
     });
@@ -1432,11 +1441,6 @@ impl FitWidget {
 
                 if self.selected_choice == FitModelChoice::MultiGaussian {
                     peak_search_group(ui, &mut self.peak_search, &mut self.fit_flags);
-                    ui.checkbox(
-                        &mut self.fit_flags.strip.enabled,
-                        "Subtract strip background before seeding",
-                    )
-                    .on_hover_text("Strip/smoothing widths are the Background settings below");
                     constraints_group(ui, &mut self.fit_flags);
                     ui.checkbox(
                         &mut self.fit_flags.force_peak_presence,
@@ -1455,7 +1459,11 @@ impl FitWidget {
                 egui::CollapsingHeader::new("Background settings")
                     .default_open(false)
                     .show(ui, |ui| {
-                        show_background_config(ui, &mut self.background_config)
+                        show_background_config(
+                            ui,
+                            &mut self.background_config,
+                            &mut self.fit_flags.strip.enabled,
+                        )
                     });
 
                 // silx `FitConfig` WeightFlag: weight by sqrt(y) uncertainties.
@@ -1743,7 +1751,8 @@ mod tests {
     fn background_page_carries_the_silx_labels() {
         use egui_kittest::kittest::Queryable;
         let mut c = BackgroundConfig::default();
-        let h = labels_of(move |ui| show_background_config(ui, &mut c));
+        let mut on = true;
+        let h = labels_of(move |ui| show_background_config(ui, &mut c, &mut on));
         for label in [
             "Strip width (in samples)",
             "Number of iterations",
@@ -1753,6 +1762,27 @@ mod tests {
         ] {
             assert!(h.query_by_label(label).is_some(), "{label}");
         }
+    }
+
+    /// silx `BackgroundPage`: a checkable group titled "Subtract strip
+    /// background prior to estimation" whose strip and smoothing fields are
+    /// disabled while it is unchecked.
+    #[test]
+    fn background_page_is_the_subtract_strip_group() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut c = BackgroundConfig::default();
+        let mut on = false;
+        let h = labels_of(move |ui| show_background_config(ui, &mut c, &mut on));
+        let title = h.get_by_label("Subtract strip background prior to estimation");
+        assert_eq!(
+            title.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::False)
+        );
+        assert!(
+            h.get_by_label("Apply smoothing prior to strip")
+                .accesskit_node()
+                .is_disabled()
+        );
     }
 
     /// silx `ParametersTab` column headers and tooltips.

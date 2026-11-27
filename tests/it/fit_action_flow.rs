@@ -375,7 +375,9 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
 
     harness.get_by_label("Background settings").click();
     harness.run();
-    harness.get_by_label("Apply smoothing prior to strip").click();
+    harness
+        .get_by_label("Apply smoothing prior to strip")
+        .click();
     harness.run();
     assert!(fit.borrow().background_config().smoothing);
 
@@ -392,7 +394,9 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
     harness.run();
     assert!(!fit.borrow().background_config().estimate_poly_on_strip);
 
-    harness.get_by_label("Apply smoothing prior to strip").click();
+    harness
+        .get_by_label("Apply smoothing prior to strip")
+        .click();
     harness.run();
     assert!(!fit.borrow().background_config().smoothing);
 }
