@@ -534,16 +534,17 @@ impl ColormapDialog {
     /// [`DisplayMode::Range`] one bin over the normalized data range (silx
     /// `_updateDisplayMode`: `addHistogram([1], [xmin, xmax])`).
     fn displayed_bins(&self) -> Option<(Vec<u64>, Vec<f64>)> {
-        let (counts, edges) = self.histogram.as_ref()?;
         if self.display_mode == DisplayMode::Histogram {
+            let (counts, edges) = self.histogram.as_ref()?;
             return Some((counts.clone(), edges.clone()));
         }
-        let (lo, hi) = match self.data_range {
-            Some(r) => range_for_norm(r, self.normalization)?,
-            None => {
+        let (lo, hi) = match (self.data_range, self.histogram.as_ref()) {
+            (Some(r), _) => range_for_norm(r, self.normalization)?,
+            (None, Some((counts, edges))) => {
                 let first = first_valid_bin(edges, counts.len(), self.normalization)?;
                 (edges[first], *edges.last()?)
             }
+            (None, None) => return None,
         };
         Some((vec![1], vec![lo, hi]))
     }
@@ -853,7 +854,7 @@ impl ColormapDialog {
                 // Data-distribution histogram behind the colormap range (silx
                 // ColormapDialog histogram mode). Only shown when a histogram is
                 // available (user-set or auto-derived from the active image).
-                if self.histogram.is_some() {
+                if self.histogram.is_some() || self.data_range.is_some() {
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.display_mode, DisplayMode::Range, "Range");
@@ -2100,5 +2101,16 @@ mod tests {
         assert!(show(Some(px), bounds));
         assert!(!show(Some(px), None), "no view rectangle");
         assert!(!show(None, bounds), "no image");
+    }
+
+    /// silx `_updateDisplayMode` draws the range bar from `setDataRange`
+    /// alone, with no data or histogram behind it.
+    #[test]
+    fn range_bar_needs_only_the_data_range() {
+        let mut d = ColormapDialog::new();
+        d.set_data_range(Some([0.0, 1.0, 10.0]));
+        assert_eq!(d.displayed_bins(), Some((vec![1], vec![0.0, 10.0])));
+        d.normalization = Normalization::Log;
+        assert_eq!(d.displayed_bins(), Some((vec![1], vec![1.0, 10.0])));
     }
 }
