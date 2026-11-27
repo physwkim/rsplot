@@ -18,9 +18,10 @@ struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) cam_z: f32,
-    // Screen-space distance from the segment start, in pixels, and the dash
-    // [on, off] lengths (off == 0: solid). Linear in screen space.
-    @location(2) @interpolate(linear) dist: f32,
+    // Line start in `gl_FragCoord` space (lower-left, pixel centre at .5, plus
+    // the 0.5 px shift silx adds, `primitives.py:569`) and the dash [on, off]
+    // lengths (off == 0: solid).
+    @location(2) @interpolate(flat) origin: vec2<f32>,
     @location(3) @interpolate(flat) dash: vec2<f32>,
 };
 
@@ -54,7 +55,7 @@ fn vs_main(
         out.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         out.color = ca;
         out.cam_z = 0.0;
-        out.dist = 0.0;
+        out.origin = vec2<f32>(0.0, 0.0);
         out.dash = vec2<f32>(0.0, 0.0);
         return out;
     }
@@ -86,14 +87,14 @@ fn vs_main(
     out.color = mix(ca, cb, end);
     out.cam_z = mix(za, zb, end);
     // Dashes count from where the line started before clipping moved `a`.
-    var lead = 0.0;
+    var origin_ndc = sa / half;
     if (dash_t0 > 0.0 && dash_t0 < 1.0) {
         let origin = params.mvp * vec4<f32>((pa - dash_t0 * pb) / (1.0 - dash_t0), 1.0);
         if (origin.w >= W_MIN) {
-            lead = length(sa - origin.xy / origin.w * half);
+            origin_ndc = origin.xy / origin.w;
         }
     }
-    out.dist = lead + end * length(sb - sa);
+    out.origin = (origin_ndc + vec2<f32>(1.0, 1.0)) * half + vec2<f32>(0.5, 0.5);
     out.dash = dash;
     return out;
 }
@@ -111,7 +112,11 @@ fn apply_fog(color: vec4<f32>, cam_z: f32) -> vec4<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let period = in.dash.x + in.dash.y;
-    if (period > 0.0 && (in.dist - floor(in.dist / period) * period) >= in.dash.x) {
+    // silx: `mod(distance(vOriginFragCoord, gl_FragCoord.xy), on + off) > on`;
+    // wgpu's framebuffer y runs down, GL's up.
+    let frag = vec2<f32>(in.clip.x, params.viewport.y - in.clip.y);
+    let dist = distance(in.origin, frag);
+    if (period > 0.0 && (dist - floor(dist / period) * period) > in.dash.x) {
         discard;
     }
     return apply_fog(in.color, in.cam_z);
