@@ -1279,8 +1279,8 @@ impl MaskToolsWidget {
         let ctx = &response.ctx;
         let events = ctx.input(|i| i.events.clone());
         let mut active = self.stroke_active;
-        let steps = pencil_steps(&events, &mut active, |pos| {
-            response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id)
+        let steps = pencil_steps(&events, &mut active, plot_response.transform.area, |pos| {
+            ctx.layer_id_at(pos) == Some(response.layer_id)
         });
         let base_do_mask = self.brush_masks();
         for (pos, finished) in steps {
@@ -1444,18 +1444,17 @@ impl MaskToolsWidget {
             return;
         }
         let area = plot_response.transform.area;
-        // Current pointer: hover_pos while idle, interact_pointer_pos while
-        // painting (the pointer is captured by the drag).
-        let Some(cursor) = plot_response
-            .response
-            .hover_pos()
-            .or_else(|| plot_response.response.interact_pointer_pos())
-        else {
+        // The latest pointer position: egui keeps reporting it while a stroke
+        // holds the button, even outside the plot.
+        let response = &plot_response.response;
+        let pointer = response.hover_pos().or_else(|| {
+            self.stroke_active
+                .then(|| response.ctx.input(|i| i.pointer.latest_pos()))
+                .flatten()
+        });
+        let Some(cursor) = pencil_preview_cursor(pointer, area, self.stroke_active) else {
             return;
         };
-        if !area.contains(cursor) {
-            return;
-        }
         let center = plot_response.transform.pixel_to_data(cursor);
         let radius = self.brush_size as f64 / 2.0;
         let circle = pencil_preview_circle(center, radius, PENCIL_PREVIEW_SEGMENTS);
@@ -2816,14 +2815,17 @@ pub fn line_coords(row0: i64, col0: i64, row1: i64, col1: i64, width: i64) -> (V
 }
 
 /// The pencil samples a frame's raw pointer events amount to, in order, as
-/// `(pixel, finished)`: a primary press on the plot starts a stroke and paints
+/// `(pixel, finished)`: a primary press inside `area` starts a stroke and paints
 /// at once, every move while it lasts paints, and the release paints the last
-/// sample and finishes (silx `DrawFreeHand`, no drag threshold). `active` is
-/// whether a stroke is already running and is updated.
+/// sample and finishes (silx `DrawFreeHand`, no drag threshold). Samples are
+/// clamped to `area`, as silx `PlotWidget.onMouseMove` does for a held button.
+/// `active` is whether a stroke is already running and is updated; `on_layer`
+/// tells whether the press landed on this plot rather than something over it.
 pub(crate) fn pencil_steps(
     events: &[egui::Event],
     active: &mut bool,
-    on_plot: impl Fn(egui::Pos2) -> bool,
+    area: egui::Rect,
+    on_layer: impl Fn(egui::Pos2) -> bool,
 ) -> Vec<(egui::Pos2, bool)> {
     let mut steps = Vec::new();
     for event in events {
@@ -2833,11 +2835,11 @@ pub(crate) fn pencil_steps(
                 button: egui::PointerButton::Primary,
                 pressed: true,
                 ..
-            } if !*active && on_plot(pos) => {
+            } if !*active && area.contains(pos) && on_layer(pos) => {
                 *active = true;
                 steps.push((pos, false));
             }
-            egui::Event::PointerMoved(pos) if *active => steps.push((pos, false)),
+            egui::Event::PointerMoved(pos) if *active => steps.push((area.clamp(pos), false)),
             egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -2845,12 +2847,29 @@ pub(crate) fn pencil_steps(
                 ..
             } if *active => {
                 *active = false;
-                steps.push((pos, true));
+                steps.push((area.clamp(pos), true));
             }
             _ => {}
         }
     }
     steps
+}
+
+/// Where the brush preview is drawn for the pointer at `pointer`: during a
+/// stroke the pointer clamped to `area` (silx `Select.onMove`), otherwise the
+/// pointer itself and only inside `area` (silx `Idle.onLeave` cancels the
+/// preview once the pointer leaves).
+pub(crate) fn pencil_preview_cursor(
+    pointer: Option<egui::Pos2>,
+    area: egui::Rect,
+    stroke_active: bool,
+) -> Option<egui::Pos2> {
+    let pointer = pointer?;
+    if stroke_active {
+        Some(area.clamp(pointer))
+    } else {
+        area.contains(pointer).then_some(pointer)
+    }
 }
 
 #[cfg(test)]
@@ -4737,6 +4756,8 @@ mod tests {
             modifiers: egui::Modifiers::default(),
         };
         let p = |x: f32| egui::pos2(x, 5.0);
+        const AREA: egui::Rect =
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(50.0, 50.0));
         let events = [
             button(p(10.0), true),
             egui::Event::PointerMoved(p(11.0)),
@@ -4745,18 +4766,65 @@ mod tests {
         let mut active = false;
         // The press itself paints; a 1 px move paints; the release finishes.
         assert_eq!(
-            pencil_steps(&events, &mut active, |_| true),
+            pencil_steps(&events, &mut active, AREA, |_| true),
             vec![(p(10.0), false), (p(11.0), false), (p(11.0), true)]
         );
         assert!(!active);
         // A press off the plot, and a move with no stroke, paint nothing.
         let events = [button(p(10.0), true), egui::Event::PointerMoved(p(11.0))];
-        assert!(pencil_steps(&events, &mut active, |_| false).is_empty());
+        assert!(pencil_steps(&events, &mut active, AREA, |_| false).is_empty());
         // A stroke carried over from the previous frame continues.
         let mut active = true;
         assert_eq!(
-            pencil_steps(&[egui::Event::PointerMoved(p(3.0))], &mut active, |_| false),
+            pencil_steps(
+                &[egui::Event::PointerMoved(p(3.0))],
+                &mut active,
+                AREA,
+                |_| false
+            ),
             vec![(p(3.0), false)]
         );
+    }
+
+    /// silx `onMouseMove` hands the interaction the pointer clamped to the plot
+    /// area while a button is held, and a press outside the area is not
+    /// delivered at all.
+    #[test]
+    fn pencil_stroke_follows_the_pointer_clamped_to_the_data_area() {
+        let button = |pos: egui::Pos2, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let area = egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(50.0, 50.0));
+        let mut active = false;
+        let events = [
+            button(egui::pos2(5.0, 30.0), true),
+            button(egui::pos2(20.0, 30.0), true),
+            egui::Event::PointerMoved(egui::pos2(80.0, -4.0)),
+            button(egui::pos2(-9.0, 70.0), false),
+        ];
+        assert_eq!(
+            pencil_steps(&events, &mut active, area, |_| true),
+            vec![
+                (egui::pos2(20.0, 30.0), false),
+                (egui::pos2(50.0, 10.0), false),
+                (egui::pos2(10.0, 50.0), true),
+            ]
+        );
+        // The preview follows the same clamp during a stroke, and is absent
+        // outside the area when idle (silx `Idle.onLeave` cancels it).
+        let out = Some(egui::pos2(80.0, 30.0));
+        assert_eq!(
+            pencil_preview_cursor(out, area, true),
+            Some(egui::pos2(50.0, 30.0))
+        );
+        assert_eq!(pencil_preview_cursor(out, area, false), None);
+        assert_eq!(
+            pencil_preview_cursor(Some(egui::pos2(20.0, 20.0)), area, false),
+            Some(egui::pos2(20.0, 20.0))
+        );
+        assert_eq!(pencil_preview_cursor(None, area, true), None);
     }
 }
