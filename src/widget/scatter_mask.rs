@@ -670,7 +670,7 @@ impl ScatterMaskWidget {
                 }
                 if self.tool != MaskTool::None {
                     ui.end_row();
-                    ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Brush size"));
+                    ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Pencil size"));
                     ui.add(egui::DragValue::new(&mut self.brush_size).range(1..=1024));
                 }
                 if ui
@@ -1879,6 +1879,20 @@ mod tests {
             });
         h.run();
         h
+    }
+
+    #[test]
+    fn pencil_size_label_follows_silx() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().tool = MaskTool::Pencil;
+        let h = panel_harness(&m);
+        assert!(
+            h.query_all_by_label_contains("Pencil size")
+                .next()
+                .is_some()
+        );
+        assert!(h.query_all_by_label_contains("Brush size").next().is_none());
     }
 
     #[test]

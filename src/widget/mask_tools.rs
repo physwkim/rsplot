@@ -1003,7 +1003,7 @@ impl MaskToolsWidget {
                 // :822-846, synced via _pencilWidthChanged). Both edit the same
                 // `brush_size`, so egui keeps them in lockstep.
                 ui.end_row();
-                ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Brush size"));
+                ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Pencil size"));
                 ui.add(
                     egui::DragValue::new(&mut self.brush_size)
                         .range(1..=1024)
