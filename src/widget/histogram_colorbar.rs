@@ -310,15 +310,21 @@ impl HistogramColorBar {
                 pos2(rect.right(), y + HANDLE_GRAB_HALF),
             )
         };
+        // silx ColormapDialog: markers are draggable only if the colormap is editable.
+        let sense = if self.colormap.is_editable() {
+            Sense::drag()
+        } else {
+            Sense::hover()
+        };
         let min_resp = ui.interact(
             grab(y_of_frac(vmin_frac)),
             response.id.with("hcb_min"),
-            Sense::drag(),
+            sense,
         );
         let max_resp = ui.interact(
             grab(y_of_frac(vmax_frac)),
             response.id.with("hcb_max"),
-            Sense::drag(),
+            sense,
         );
 
         let mut dragged_levels = None;
@@ -348,7 +354,7 @@ impl HistogramColorBar {
                 hi,
             ));
         }
-        if min_resp.hovered() || max_resp.hovered() || min_resp.dragged() || max_resp.dragged() {
+        if self.colormap.is_editable() && (min_resp.hovered() || max_resp.hovered()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
 
@@ -859,6 +865,58 @@ mod tests {
                 gutter.right()
             );
         }
+    }
+
+    /// Drag the vmin handle (levels 0.25..1.0 on a 0..1 axis, bar y 20..220)
+    /// from its position up to the half-way y; returns the last frame's
+    /// `dragged_levels`.
+    fn drag_min_handle(colormap: Colormap) -> Option<(f64, f64)> {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let gutter = Rect::from_min_max(pos2(10.0, 10.0), pos2(70.0, 230.0));
+        let from = pos2(40.0, 170.0);
+        let to = pos2(40.0, 120.0);
+        let mut last = None;
+        let frames = [
+            vec![Event::PointerMoved(from)],
+            vec![Event::PointerButton {
+                pos: from,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+            vec![Event::PointerMoved(pos2(40.0, 150.0))],
+            vec![Event::PointerMoved(to)],
+        ];
+        for events in frames {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                let bar = HistogramColorBar::new(colormap.clone())
+                    .with_data_range((0.0, 1.0))
+                    .with_levels(0.25, 1.0)
+                    .with_bar_bounds(20.0, 220.0);
+                last = bar.ui_at(ui, gutter).dragged_levels;
+            });
+        }
+        last
+    }
+
+    #[test]
+    fn dragging_the_min_handle_reports_the_new_level() {
+        let (vmin, vmax) = drag_min_handle(Colormap::viridis(0.25, 1.0)).expect("drag reported");
+        assert!((vmin - 0.5).abs() < 1e-6, "vmin {vmin}");
+        assert_eq!(vmax, 1.0);
+    }
+
+    #[test]
+    fn a_non_editable_colormap_cannot_be_dragged() {
+        // silx ColormapDialog: `marker.setDraggable(colormap.isEditable())`.
+        let mut cm = Colormap::viridis(0.25, 1.0);
+        cm.set_editable(false);
+        assert_eq!(drag_min_handle(cm), None);
     }
 
     #[test]
