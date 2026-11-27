@@ -4247,6 +4247,16 @@ impl PlotWidget {
         plot.active_y2_label = y2;
     }
 
+    /// Data bounds of the visible items (silx `getDataRange`).
+    pub fn data_range(&self) -> crate::core::plot::DataRange {
+        self.backend.plot().data_range()
+    }
+
+    /// Show or hide the axes (silx `setAxesDisplayed`).
+    pub fn set_axes_displayed(&mut self, displayed: bool) {
+        self.backend.plot_mut().set_axes_displayed(displayed);
+    }
+
     /// Access the underlying plot model.
     pub fn plot(&self) -> &Plot {
         self.backend.plot()
