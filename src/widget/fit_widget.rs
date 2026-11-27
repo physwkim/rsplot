@@ -181,6 +181,42 @@ fn constraints_group(ui: &mut egui::Ui, c: &mut FitConstraintFlags) {
     });
 }
 
+/// silx `ParametersTab` column headers and tooltips (`Parameters.py:116-132`).
+const PARAMETER_HEADERS: [(&str, &str); 7] = [
+    ("Parameter", "Fit parameter name"),
+    (
+        "Estimation",
+        "Estimated value for fit parameter. You can edit this column.",
+    ),
+    ("Fit Value", "Actual value for parameter, after fit"),
+    ("Sigma", "Uncertainty (same unit as the parameter)"),
+    (
+        "Constraints",
+        "Constraint to be applied to the parameter for fit",
+    ),
+    (
+        "Min/Parame",
+        "First parameter for constraint (name of another param or min value)",
+    ),
+    (
+        "Max/Factor/Delta",
+        "Second parameter for constraint (max value, or factor/delta)",
+    ),
+];
+/// The `PARAMETER_HEADERS` columns of the estimation / constraint table.
+const INPUT_COLUMNS: [usize; 3] = [0, 1, 4];
+/// The `PARAMETER_HEADERS` columns of the fit result table.
+const RESULT_COLUMNS: [usize; 3] = [0, 2, 3];
+
+/// One header row of a parameter table, then `end_row`.
+fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
+    for &c in columns {
+        let (label, tip) = PARAMETER_HEADERS[c];
+        ui.label(label).on_hover_text(tip);
+    }
+    ui.end_row();
+}
+
 /// The finite x extent of `x_data` as a `(min, max)` fit window, or `(0.0, 1.0)`
 /// when there is no finite sample. Used to seed the FitWidget's xmin/xmax when
 /// the user first enables range limiting (silx defaults them to the curve's x
@@ -1462,10 +1498,7 @@ impl FitWidget {
                         egui::Grid::new("fit_params_input_grid")
                             .num_columns(3)
                             .show(ui, |ui| {
-                                ui.label("Parameter");
-                                ui.label("Initial");
-                                ui.label("Constraint");
-                                ui.end_row();
+                                parameters_header(ui, &INPUT_COLUMNS);
                                 for (i, name) in names.iter().enumerate() {
                                     ui.label(name);
                                     match self.initial_params.as_mut() {
@@ -1562,10 +1595,7 @@ impl FitWidget {
                         egui::Grid::new("fit_params_grid")
                             .num_columns(3)
                             .show(ui, |ui| {
-                                ui.label("Parameter");
-                                ui.label("Value");
-                                ui.label("Error");
-                                ui.end_row();
+                                parameters_header(ui, &RESULT_COLUMNS);
                                 for (i, (name, val)) in result
                                     .param_names
                                     .iter()
@@ -1721,6 +1751,31 @@ mod tests {
         ] {
             assert!(h.query_by_label(label).is_some(), "{label}");
         }
+    }
+
+    /// silx `ParametersTab` column headers and tooltips.
+    #[test]
+    fn parameter_tables_use_the_silx_column_headers() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = labels_of(|ui| {
+            egui::Grid::new("a").show(ui, |ui| parameters_header(ui, &INPUT_COLUMNS));
+            egui::Grid::new("b").show(ui, |ui| parameters_header(ui, &RESULT_COLUMNS));
+        });
+        for label in [
+            "Parameter",
+            "Estimation",
+            "Constraints",
+            "Fit Value",
+            "Sigma",
+        ] {
+            assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+        }
+        h.get_by_label("Sigma").hover();
+        h.run();
+        assert!(
+            h.query_by_label("Uncertainty (same unit as the parameter)")
+                .is_some()
+        );
     }
 
     #[test]
