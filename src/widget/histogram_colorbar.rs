@@ -164,10 +164,11 @@ pub fn auto_range_levels(data_range: (f64, f64)) -> Option<(f64, f64)> {
     (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
 }
 
-/// Apply a dragged `handle` to `value` and return the new `(vmin, vmax)` pair.
-/// The dragged handle is clamped into `[lo, hi]` and may not cross the other
-/// handle: `vmin + min_sep <= vmax` always holds, and the non-dragged level is
-/// preserved. `min_sep` is a value-space minimum separation.
+/// Apply a dragged `handle` to `value` and return the new `(vmin, vmax)` pair
+/// (silx `ColormapDialog._plotMinMarkerConstraint` / `_plotMaxMarkerConstraint`):
+/// the min handle may reach `vmax` and the max handle `vmin`, with no minimum
+/// separation. `[lo, hi]` is the visible axis, which bounds the pointer; the
+/// non-dragged level is preserved.
 pub fn apply_handle_drag(
     handle: Handle,
     value: f64,
@@ -175,18 +176,10 @@ pub fn apply_handle_drag(
     vmax: f64,
     lo: f64,
     hi: f64,
-    min_sep: f64,
 ) -> (f64, f64) {
     match handle {
-        Handle::Min => {
-            // Upper bound never drops below `lo`, so `clamp` sees lo <= upper.
-            let upper = (vmax - min_sep).max(lo);
-            (value.clamp(lo, upper), vmax)
-        }
-        Handle::Max => {
-            let lower = (vmin + min_sep).min(hi);
-            (vmin, value.clamp(lower, hi))
-        }
+        Handle::Min => (value.clamp(lo, vmax.max(lo)), vmax),
+        Handle::Max => (vmin, value.clamp(vmin.min(hi), hi)),
     }
 }
 
@@ -331,7 +324,6 @@ impl HistogramColorBar {
             Sense::drag(),
         );
 
-        let min_sep = ((hi - lo).abs() * 0.005).max(f64::MIN_POSITIVE);
         let mut dragged_levels = None;
         let frac_at = |y: f32| ((bar_bottom - y) / bar_height).clamp(0.0, 1.0) as f64;
         if min_resp.dragged()
@@ -345,7 +337,6 @@ impl HistogramColorBar {
                 self.vmax,
                 lo,
                 hi,
-                min_sep,
             ));
         } else if max_resp.dragged()
             && let Some(p) = max_resp.interact_pointer_pos()
@@ -358,7 +349,6 @@ impl HistogramColorBar {
                 self.vmax,
                 lo,
                 hi,
-                min_sep,
             ));
         }
         if min_resp.hovered() || max_resp.hovered() || min_resp.dragged() || max_resp.dragged() {
@@ -697,29 +687,29 @@ mod tests {
     #[test]
     fn apply_handle_drag_min_clamps_to_lo_and_below_vmax() {
         // Drag min below lo -> clamps to lo; vmax untouched.
-        let (a, b) = apply_handle_drag(Handle::Min, -100.0, 2.0, 8.0, 0.0, 10.0, 0.5);
+        let (a, b) = apply_handle_drag(Handle::Min, -100.0, 2.0, 8.0, 0.0, 10.0);
         assert_eq!((a, b), (0.0, 8.0));
-        // Drag min up past vmax -> stops min_sep below vmax.
-        let (a, b) = apply_handle_drag(Handle::Min, 20.0, 2.0, 8.0, 0.0, 10.0, 0.5);
-        assert!((a - 7.5).abs() < 1e-12, "{a}");
-        assert_eq!(b, 8.0);
+        // Drag min up past vmax -> stops at vmax itself (silx
+        // `_plotMinMarkerConstraint`: `min(x, vmax)`, no separation).
+        let (a, b) = apply_handle_drag(Handle::Min, 20.0, 2.0, 8.0, 0.0, 10.0);
+        assert_eq!((a, b), (8.0, 8.0));
     }
 
     #[test]
     fn apply_handle_drag_max_clamps_to_hi_and_above_vmin() {
         // Drag max above hi -> clamps to hi; vmin untouched.
-        let (a, b) = apply_handle_drag(Handle::Max, 100.0, 2.0, 8.0, 0.0, 10.0, 0.5);
+        let (a, b) = apply_handle_drag(Handle::Max, 100.0, 2.0, 8.0, 0.0, 10.0);
         assert_eq!((a, b), (2.0, 10.0));
-        // Drag max down past vmin -> stops min_sep above vmin.
-        let (a, b) = apply_handle_drag(Handle::Max, -5.0, 2.0, 8.0, 0.0, 10.0, 0.5);
-        assert_eq!(a, 2.0);
-        assert!((b - 2.5).abs() < 1e-12, "{b}");
+        // Drag max down past vmin -> stops at vmin itself (silx
+        // `_plotMaxMarkerConstraint`: `max(x, vmin)`).
+        let (a, b) = apply_handle_drag(Handle::Max, -5.0, 2.0, 8.0, 0.0, 10.0);
+        assert_eq!((a, b), (2.0, 2.0));
     }
 
     #[test]
     fn apply_handle_drag_does_not_panic_when_levels_touch_lo() {
         // vmax already at lo: upper bound is max(vmax-sep, lo) == lo, clamp(lo,lo).
-        let (a, b) = apply_handle_drag(Handle::Min, 5.0, 0.0, 0.0, 0.0, 10.0, 0.5);
+        let (a, b) = apply_handle_drag(Handle::Min, 5.0, 0.0, 0.0, 0.0, 10.0);
         assert_eq!(a, 0.0);
         assert_eq!(b, 0.0);
     }
