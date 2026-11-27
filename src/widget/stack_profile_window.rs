@@ -30,6 +30,15 @@ fn profile_image_extent(coords: &[f64], columns: usize) -> ((f64, f64), (f64, f6
     }
 }
 
+/// silx `ProfileWindow.__init__` titles every profile window "Profile window".
+const WINDOW_TITLE: &str = "Profile window";
+
+fn viewport_builder(size: egui::Vec2) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size(size)
+}
+
 /// A window widget showing the stacked 2D profile of a [`StackView`] as a
 /// colormapped image (silx `Profile3DToolBar` 2D profile window).
 ///
@@ -203,9 +212,7 @@ impl StackProfileWindow {
         }
 
         let viewport_id = egui::ViewportId::from_hash_of(self.window_id);
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title("Profile over stack")
-            .with_inner_size(self.size);
+        let mut builder = viewport_builder(self.size);
         if let Some(pos) = self.placement {
             builder = builder.with_position(pos);
         }
@@ -246,5 +253,11 @@ mod tests {
         );
         assert_eq!(profile_image_extent(&[], 3), ((0.0, 0.0), (1.0, 1.0)));
         assert_eq!(Y_LABEL, "Frame index (depth)");
+    }
+
+    #[test]
+    fn window_is_titled_like_silx_profile_window() {
+        let builder = viewport_builder(egui::vec2(420.0, 320.0));
+        assert_eq!(builder.title.as_deref(), Some("Profile window"));
     }
 }
