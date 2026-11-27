@@ -3898,6 +3898,24 @@ fn nx_error_values(e: &crate::core::items::ErrorBars, n: usize) -> (Vec<f64>, bo
     }
 }
 
+/// A scatter error as it is written: a broadcast scalar is `float32` (silx
+/// `_saveScatter`), anything else keeps its values.
+enum ScatterErrors {
+    Broadcast(Vec<f32>),
+    Values((Vec<f64>, bool)),
+}
+
+impl ScatterErrors {
+    fn as_nx(&self) -> crate::widget::actions::io::NxErrors<'_> {
+        use crate::widget::actions::io::NxErrors;
+        match self {
+            ScatterErrors::Broadcast(v) => NxErrors::Symmetric32(v),
+            ScatterErrors::Values((v, true)) => NxErrors::Asymmetric(v),
+            ScatterErrors::Values((v, false)) => NxErrors::Symmetric(v),
+        }
+    }
+}
+
 fn as_nx_errors(e: &Option<(Vec<f64>, bool)>) -> Option<crate::widget::actions::io::NxErrors<'_>> {
     use crate::widget::actions::io::NxErrors;
     e.as_ref().map(|(v, asym)| {
@@ -10432,24 +10450,31 @@ impl PlotWidget {
         };
         let (xlabel, ylabel) = self.save_axes_labels(Some(record));
         let curve_data = record.curve_data.as_ref();
+        // silx broadcasts a scalar error into a float32 array here.
+        let scatter_errors = |e: &crate::core::items::ErrorBars| match e {
+            crate::core::items::ErrorBars::Symmetric(v) => {
+                ScatterErrors::Broadcast(vec![*v as f32; x.len()])
+            }
+            other => ScatterErrors::Values(nx_error_values(other, x.len())),
+        };
         let xerr = curve_data
             .and_then(|c| c.x_error.as_ref())
-            .map(|e| nx_error_values(e, x.len()));
+            .map(scatter_errors);
         let yerr = curve_data
             .and_then(|c| c.y_error.as_ref())
-            .map(|e| nx_error_values(e, x.len()));
+            .map(scatter_errors);
         let axes = [
             NxAxis {
                 name: "x",
                 data: x,
                 long_name: Some(&xlabel),
-                errors: as_nx_errors(&xerr),
+                errors: xerr.as_ref().map(ScatterErrors::as_nx),
             },
             NxAxis {
                 name: "y",
                 data: y,
                 long_name: Some(&ylabel),
-                errors: as_nx_errors(&yerr),
+                errors: yerr.as_ref().map(ScatterErrors::as_nx),
             },
         ];
         let data = NxData {

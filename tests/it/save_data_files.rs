@@ -316,7 +316,9 @@ fn a_scatter_is_saved_as_nxdata_with_its_errors() {
     assert_eq!(read("values"), [0.25, 0.5, 0.75]);
     assert_eq!(read("x"), [0.0, 1.0, 2.0]);
     assert_eq!(read("y"), [5.0, 6.0, 7.0]);
-    assert_eq!(read("x_errors"), [0.5; 3]);
+    // silx broadcasts the scalar into numpy.ones(..., float32).
+    let xe = f.dataset("entry/data0/x_errors").unwrap();
+    assert_eq!(xe.read_raw::<f32>().unwrap(), [0.5f32; 3]);
     assert_eq!(read("y_errors"), [0.1, 0.2, 0.3]);
     let x = f.dataset("entry/data0/x").unwrap();
     assert_eq!(x.attr("long_name").unwrap().read_string().unwrap(), "xs");

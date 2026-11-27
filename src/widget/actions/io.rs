@@ -926,6 +926,9 @@ pub enum NxErrors<'a> {
     Scalar(f64),
     /// One error per point, shape `(N,)`.
     Symmetric(&'a [f64]),
+    /// One `float32` error per point: the `numpy.ones(shape, float32) * scalar`
+    /// silx's scatter save broadcasts a scalar error into.
+    Symmetric32(&'a [f32]),
     /// Row-major `(2, N)`: below then above.
     Asymmetric(&'a [f64]),
 }
@@ -935,6 +938,9 @@ impl NxErrors<'_> {
         match *self {
             NxErrors::Scalar(v) => Ok((vec![], vec![v])),
             NxErrors::Symmetric(v) => Ok((vec![v.len()], v.to_vec())),
+            NxErrors::Symmetric32(v) => {
+                Ok((vec![v.len()], v.iter().map(|&e| f64::from(e)).collect()))
+            }
             NxErrors::Asymmetric(v) if v.len() % 2 == 0 => Ok((vec![2, v.len() / 2], v.to_vec())),
             NxErrors::Asymmetric(_) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1108,14 +1114,24 @@ pub fn save_nxdata(path: &Path, entry: &str, data: &NxData<'_>) -> std::io::Resu
             set_str_attr(&ds, "long_name", long)?;
         }
     }
-    if let Some(errors) = data.signal_errors {
+    let write_errors = |name: &str, errors: NxErrors<'_>| {
+        if let NxErrors::Symmetric32(v) = errors {
+            let ds = group
+                .new_dataset::<f32>()
+                .shape([v.len()])
+                .create(name)
+                .map_err(to_io)?;
+            return ds.write_raw(v).map_err(to_io);
+        }
         let (shape, values) = errors.shape_and_values()?;
-        write_f64("errors", &values, &shape)?;
+        write_f64(name, &values, &shape).map(|_| ())
+    };
+    if let Some(errors) = data.signal_errors {
+        write_errors("errors", errors)?;
     }
     for axis in data.axes {
         if let Some(errors) = axis.errors {
-            let (shape, values) = errors.shape_and_values()?;
-            write_f64(&format!("{}_errors", axis.name), &values, &shape)?;
+            write_errors(&format!("{}_errors", axis.name), errors)?;
         }
     }
     if !entry_attrs.iter().any(|a| a == "default") {
