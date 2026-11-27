@@ -538,9 +538,12 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     }
     // Each property is written on its own, as silx's rows do: `set_level`
     // drops an auto-level function, which a colour edit must not.
-    if (level, color) != before {
+    // Bitwise: an unresolved auto level is NaN, and NaN != NaN would read as
+    // an edit.
+    let level_edited = level.to_bits() != before.0.to_bits();
+    if level_edited || color != before.1 {
         let iso = tree.item_mut::<Isosurface>(id).expect("iso-surface");
-        if level != before.0 {
+        if level_edited {
             iso.set_level(level);
         }
         if color != before.1 {

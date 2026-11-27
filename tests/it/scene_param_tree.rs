@@ -157,8 +157,7 @@ fn editing_an_isosurface_colour_keeps_its_auto_level() {
     let mut t = SceneTree::new();
     let field = ScalarField3D::new().with_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2, 2, 2);
     let id = t.add_to_root(field);
-    let mut iso = Isosurface::new(3.0, rsplot::egui::Color32::RED);
-    iso.set_auto_level(|d| d[0]);
+    let iso = Isosurface::new_auto(|d| d[0], rsplot::egui::Color32::RED);
     let iso = t.add(id, iso).unwrap();
     let (tree, mut h) = harness(t);
     h.run();
