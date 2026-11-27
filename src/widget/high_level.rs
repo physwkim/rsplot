@@ -12122,8 +12122,8 @@ impl HistogramWidget {
         let (id, rs) = (self.id, &self.render_state);
         self.plot.get_or_insert_with(|| {
             let mut plot = Plot1D::new(rs, id);
-            // silx `HistogramWidget` is a bare `PlotWidget`: no position bar.
-            plot.set_position_visible(false);
+            // silx `posInfo.setSnappingMode(posInfo.SNAPPING_CURVE)`.
+            plot.position.info.set_snapping_mode(SnappingMode::CURVE);
             plot.set_graph_x_label("Value");
             plot.plot_mut().set_data_margins(DataMargins {
                 x_min: 0.1,
@@ -22963,5 +22963,16 @@ mod tests {
         plot.sync_pixel_histogram();
         assert_eq!(plot.pixel_histogram_widget().item(), Some(scatter));
         assert_eq!(plot.pixel_histogram_widget().statistics().max, Some(30.0));
+    }
+
+    /// silx `HistogramWidget`: the position bar snaps to the curve only.
+    #[test]
+    fn histogram_widget_position_bar_snaps_to_the_curve_only() {
+        let rs = histogram_render_state();
+        let mut w = HistogramWidget::new(&rs, 0);
+        w.set_histogram(&[1.0, 2.0], &[0.0, 1.0, 2.0]).unwrap();
+        let plot = w.plot().unwrap();
+        assert!(plot.position_visible());
+        assert_eq!(plot.position.info.snapping_mode(), SnappingMode::CURVE);
     }
 }
