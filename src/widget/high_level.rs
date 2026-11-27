@@ -29,7 +29,9 @@ use crate::core::shape::{Shape, ShapeKind};
 use crate::core::sift_align::{
     AffineTransformation, MatchedKeypoint, SiftAlignment, sift_auto_align,
 };
-use crate::core::transform::{AxisSide, Margins, Scale, Transform, YAxis, clamp_axis_limits};
+use crate::core::transform::{
+    AxisSide, KeepDim, Margins, Scale, Transform, YAxis, clamp_axis_limits,
+};
 use crate::core::triangles::Triangles;
 use crate::render::backend_wgpu::WgpuBackend;
 use crate::render::gpu_curve::CurveData;
@@ -4907,6 +4909,7 @@ impl PlotWidget {
         ymin: f64,
         ymax: f64,
         y2: Option<(f64, f64)>,
+        keep: Option<KeepDim>,
     ) {
         let x_log = self.backend.plot().x_scale == Scale::Log10;
         let y_log = self.backend.plot().y_scale == Scale::Log10;
@@ -4919,7 +4922,7 @@ impl PlotWidget {
         // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
         let y2 = y2.map(|(lo, hi)| clamp_axis_limits(lo, hi, y_log));
         let before = self.limits_snapshot();
-        self.backend.set_limits(xmin, xmax, ymin, ymax, y2);
+        self.backend.set_limits(xmin, xmax, ymin, ymax, y2, keep);
         self.push_limits_changed_if(before);
     }
 
@@ -8456,7 +8459,7 @@ impl PlotWidget {
         ymax: f64,
         y2: Option<(f64, f64)>,
     ) {
-        self.set_limits_internal(xmin, xmax, ymin, ymax, y2);
+        self.set_limits_internal(xmin, xmax, ymin, ymax, y2, None);
     }
 
     /// Reset the displayed limits from accumulated data bounds.
@@ -8489,7 +8492,14 @@ impl PlotWidget {
     /// Set the X axis display limits.
     pub fn set_graph_x_limits(&mut self, xmin: f64, xmax: f64) {
         let (_, _, ymin, ymax) = self.backend.plot().limits;
-        self.set_limits_internal(xmin, xmax, ymin, ymax, self.backend.plot().y2);
+        self.set_limits_internal(
+            xmin,
+            xmax,
+            ymin,
+            ymax,
+            self.backend.plot().y2,
+            Some(KeepDim::X),
+        );
     }
 
     /// Return the current Y axis limits `(min, max)` for `axis`, or `None` if
@@ -8508,13 +8518,27 @@ impl PlotWidget {
         match axis {
             YAxis::Left => {
                 let (xmin, xmax, _, _) = self.backend.plot().limits;
-                self.set_limits_internal(xmin, xmax, ymin, ymax, self.backend.plot().y2);
+                self.set_limits_internal(
+                    xmin,
+                    xmax,
+                    ymin,
+                    ymax,
+                    self.backend.plot().y2,
+                    Some(KeepDim::Y),
+                );
             }
             YAxis::Right => {
                 // Route through the owner so y2 gets the same `_checkLimits`
                 // repair X and Y get; X/Y are re-committed unchanged.
                 let (xmin, xmax, cur_ymin, cur_ymax) = self.backend.plot().limits;
-                self.set_limits_internal(xmin, xmax, cur_ymin, cur_ymax, Some((ymin, ymax)));
+                self.set_limits_internal(
+                    xmin,
+                    xmax,
+                    cur_ymin,
+                    cur_ymax,
+                    Some((ymin, ymax)),
+                    Some(KeepDim::Y),
+                );
             }
             YAxis::Extra(n) => {
                 // Extra axes carry their own scale, so they repair against it.

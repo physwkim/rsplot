@@ -14,7 +14,7 @@ use crate::core::colormap::Colormap;
 use crate::core::items::{Baseline, DEFAULT_PLOT_SYMBOL_SIZE, ErrorBars, LineStyle, Symbol};
 use crate::core::marker::MarkerConstraint;
 use crate::core::shape::ShapeKind;
-use crate::core::transform::{Margins, Scale, YAxis};
+use crate::core::transform::{KeepDim, Margins, Scale, YAxis};
 use crate::render::gpu_image::{AggregationMode, InterpolationMode};
 use crate::render::save::SaveFormat;
 
@@ -255,7 +255,17 @@ pub trait Backend {
     fn add_marker(&mut self, marker: MarkerSpec<'_>) -> ItemHandle;
     fn remove(&mut self, item: ItemHandle) -> bool;
 
-    fn set_limits(&mut self, xmin: f64, xmax: f64, ymin: f64, ymax: f64, y2: Option<(f64, f64)>);
+    /// `keep` is the dimension a keep-aspect fit leaves alone (silx
+    /// `_setPlotBounds(keepDim)`); `None` picks it from the data range.
+    fn set_limits(
+        &mut self,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+        y2: Option<(f64, f64)>,
+        keep: Option<KeepDim>,
+    );
     fn x_limits(&self) -> (f64, f64);
     fn y_limits(&self, axis: YAxis) -> Option<(f64, f64)>;
     fn set_x_scale(&mut self, scale: Scale);

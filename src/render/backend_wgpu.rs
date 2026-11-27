@@ -19,7 +19,7 @@ use crate::core::backend::{
 use crate::core::marker::Marker;
 use crate::core::plot::{Plot, PlotId};
 use crate::core::shape::{DrawSeq, Shape, ShapeKind};
-use crate::core::transform::{Margins, OrthoMatrix, Scale, Transform, YAxis};
+use crate::core::transform::{KeepDim, Margins, OrthoMatrix, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
 use crate::render::gpu_curve::{CurveData, CurvePipeline, GpuCurve, gpu_color};
 use crate::render::gpu_image::{
@@ -929,10 +929,18 @@ impl Backend for WgpuBackend {
         removed
     }
 
-    fn set_limits(&mut self, xmin: f64, xmax: f64, ymin: f64, ymax: f64, y2: Option<(f64, f64)>) {
+    fn set_limits(
+        &mut self,
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+        y2: Option<(f64, f64)>,
+        keep: Option<KeepDim>,
+    ) {
         self.plot.limits = (xmin, xmax, ymin, ymax);
         self.plot.y2 = y2;
-        self.plot.refit_aspect();
+        self.plot.refit_aspect_keeping(keep);
     }
 
     fn x_limits(&self) -> (f64, f64) {

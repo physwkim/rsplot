@@ -34,6 +34,7 @@ fn shown_plot() -> (Harness<'static>, Rc<RefCell<PlotWidget>>) {
 fn set_limits_returns_the_aspect_adjusted_range() {
     let (_h, app) = shown_plot();
     let mut p = app.borrow_mut();
+    p.add_curve(&[0.0, 1.0], &[0.0, 100.0], egui::Color32::RED);
     p.set_keep_data_aspect_ratio(true);
     let area = p.plot_bounds_in_pixels().unwrap();
     let (w, h) = (f64::from(area.width()), f64::from(area.height()));
@@ -82,6 +83,7 @@ fn a_resize_refits_the_stored_limits_and_resizing_back_restores_them() {
     let (mut h, app) = shown_plot();
     {
         let mut p = app.borrow_mut();
+        p.add_curve(&[0.0, 1.0], &[0.0, 100.0], egui::Color32::RED);
         p.set_keep_data_aspect_ratio(true);
         p.set_limits(0.0, 10.0, 0.0, 10.0, None);
     }
@@ -121,5 +123,55 @@ fn reset_zoom_and_zoom_back_store_the_displayed_range() {
     p.reset_zoom();
     assert_stored_is_displayed(&p);
     p.set_limits(0.0, 4.0, 0.0, 4.0, None);
+    assert_stored_is_displayed(&p);
+}
+
+/// silx `_ensureAspectRatio(None)`: the dimension kept is chosen from the
+/// plot's data range, not from the limits being written.
+#[test]
+fn set_limits_keeps_the_dimension_the_data_range_picks() {
+    // Data is 100x wider than tall: keep X, whatever the written limits' ratio.
+    let (_h, app) = shown_plot();
+    let mut p = app.borrow_mut();
+    p.add_curve(&[0.0, 100.0], &[0.0, 1.0], egui::Color32::RED);
+    p.set_keep_data_aspect_ratio(true);
+    p.set_limits(0.0, 10.0, 0.0, 10.0, None);
+    assert_eq!(p.x_limits(), (0.0, 10.0));
+    assert_stored_is_displayed(&p);
+}
+
+#[test]
+fn a_resize_keeps_the_dimension_the_data_range_picks() {
+    let (mut h, app) = shown_plot();
+    {
+        let mut p = app.borrow_mut();
+        p.add_curve(&[0.0, 100.0], &[0.0, 1.0], egui::Color32::RED);
+        p.set_keep_data_aspect_ratio(true);
+        p.set_limits(0.0, 10.0, 0.0, 10.0, None);
+    }
+    h.set_size(egui::vec2(300.0, 300.0));
+    h.run();
+    h.run();
+    let p = app.borrow();
+    assert_eq!(p.x_limits(), (0.0, 10.0));
+    assert_stored_is_displayed(&p);
+}
+
+#[test]
+fn set_graph_x_limits_keeps_x_and_set_graph_y_limits_keeps_y() {
+    // Tall data would keep Y for a plain write; the per-axis setters override.
+    let (_h, app) = shown_plot();
+    let mut p = app.borrow_mut();
+    p.add_curve(&[0.0, 1.0], &[0.0, 100.0], egui::Color32::RED);
+    p.set_keep_data_aspect_ratio(true);
+    p.set_graph_x_limits(0.0, 10.0);
+    assert_eq!(p.x_limits(), (0.0, 10.0));
+    assert_stored_is_displayed(&p);
+
+    // Wide data would keep X for a plain write.
+    p.clear();
+    p.add_curve(&[0.0, 100.0], &[0.0, 1.0], egui::Color32::RED);
+    p.set_graph_y_limits(0.0, 10.0, YAxis::Left);
+    assert_eq!(p.y_limits(YAxis::Left), Some((0.0, 10.0)));
     assert_stored_is_displayed(&p);
 }

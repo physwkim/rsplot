@@ -1529,9 +1529,13 @@ impl Plot {
     /// every frame, and every limits write inside the crate ends in
     /// `refit_aspect`.
     ///
-    /// A resize reuses the dimension the last write kept, so shrinking and
-    /// growing the window gives the range back instead of compounding.
+    /// A resize re-derives the dimension from the data range (silx `resizeGL`
+    /// → `_ensureAspectRatio(None)`); an unchanged area reuses the one the
+    /// last write kept.
     pub fn fit_aspect(&mut self, area: Rect) {
+        if self.aspect_area != Some(area) {
+            self.aspect_keep = None;
+        }
         self.aspect_area = Some(area);
         let keep = self.aspect_keep;
         let ((limits, y2), keep) = self.aspect_fitted_with(area, keep);
@@ -1540,16 +1544,22 @@ impl Plot {
         self.aspect_keep = keep;
     }
 
-    /// Fit after a limits write (silx `_setPlotBounds`): the dimension kept is
-    /// chosen afresh from the written limits — the one that is relatively wider
-    /// than the plot, so nothing the caller asked to see is cut — and
-    /// remembered for resizes. A no-op before the first frame, as silx's
-    /// `setLimits` is before the plot has a size.
-    pub fn refit_aspect(&mut self) {
-        self.aspect_keep = None;
+    /// Fit after a limits write (silx `_setPlotBounds(keepDim)`): `keep` is the
+    /// dimension the caller pins (`set_graph_x_limits` X, `set_graph_y_limits`
+    /// Y); `None` picks it from the data range like `setLimits` and the
+    /// keep-aspect toggle. Remembered for the frames until the next resize. A
+    /// no-op before the first frame, as silx's `setLimits` is before the plot
+    /// has a size.
+    pub fn refit_aspect_keeping(&mut self, keep: Option<KeepDim>) {
+        self.aspect_keep = keep;
         if let Some(area) = self.aspect_area {
             self.fit_aspect(area);
         }
+    }
+
+    /// [`Self::refit_aspect_keeping`] with the dimension picked from the data range.
+    pub fn refit_aspect(&mut self) {
+        self.refit_aspect_keeping(None);
     }
 
     /// The `(limits, y2)` [`Self::fit_aspect`] would store for `area`, without
@@ -1566,14 +1576,9 @@ impl Plot {
         if !self.keeps_data_aspect() {
             return ((self.limits, self.y2), keep);
         }
-        let (x0, x1, y0, y1) = self.limits;
         let keep = keep.unwrap_or_else(|| {
-            find_dim_to_keep(
-                area.width() as f64,
-                area.height() as f64,
-                Some((x0, x1)),
-                Some((y0, y1)),
-            )
+            let data = self.data_range();
+            find_dim_to_keep(area.width() as f64, area.height() as f64, data.x, data.y)
         });
         (
             ensure_aspect_ratio(self.limits, self.y2, area, keep),
@@ -2604,6 +2609,12 @@ mod tests {
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.keep_aspect = true;
         plot.y2 = Some((0.0, 5.0));
+        // Tall data: the Y dimension is kept, so X is the one expanded.
+        plot.set_data_range(DataRange {
+            x: Some((0.0, 1.0)),
+            y: Some((0.0, 100.0)),
+            y2: None,
+        });
         plot.fit_aspect(area());
         let left = plot.transform(area());
         let right = plot.transform_y2(area()).expect("y2 transform");
