@@ -625,8 +625,8 @@ pub struct Plot {
     /// Foreground color of axes/frame/ticks/labels (silx `setForegroundColor`).
     /// Defaults to black, whatever the host theme.
     pub foreground: Color32,
-    /// Grid-line color override (silx `setGridColor`). `None` uses a faint tint
-    /// of the foreground color.
+    /// Grid-line color (silx `setGridColor`); defaults to silx's grey 0.7.
+    /// `None` follows the foreground color.
     pub grid_color: Option<Color32>,
     /// Grid lines drawn in the data area (`setGraphGrid`).
     pub grid: GraphGrid,
@@ -844,7 +844,7 @@ impl Plot {
             active_y_label: None,
             active_y2_label: None,
             foreground: Color32::BLACK,
-            grid_color: None,
+            grid_color: Some(Color32::from_gray(179)),
             grid: GraphGrid::None,
             x_constraints: AxisConstraints::default(),
             y_constraints: AxisConstraints::default(),
@@ -2209,11 +2209,17 @@ mod tests {
     }
 
     #[test]
-    fn grid_color_defaults_none_and_follows_foreground() {
+    fn grid_color_defaults_to_silx_grey() {
+        // silx PlotWidget `_gridColor = 0.7, 0.7, 0.7, 1.0`.
         let plot = Plot::new(0);
-        assert_eq!(plot.grid_color(), None);
+        assert_eq!(plot.grid_color(), Some(Color32::from_gray(179)));
+    }
+
+    #[test]
+    fn grid_color_none_follows_foreground() {
+        let mut plot = Plot::new(0);
+        plot.set_grid_color(None);
         let fg = Color32::from_rgb(200, 200, 200);
-        // No explicit grid color -> effective is the foreground.
         assert_eq!(plot.effective_grid_color(fg), fg);
     }
 
@@ -2231,8 +2237,8 @@ mod tests {
     #[test]
     fn set_grid_color_change_marks_full_dirty() {
         let mut plot = Plot::new(0);
-        // Setting to the same value (None) is a no-op for dirty.
-        plot.set_grid_color(None);
+        // Setting to the same value is a no-op for dirty.
+        plot.set_grid_color(plot.grid_color());
         assert_eq!(plot.dirty(), DirtyState::Clean);
         // A real change marks dirty (silx _foregroundColorsUpdated).
         plot.set_grid_color(Some(Color32::RED));

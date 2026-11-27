@@ -42,12 +42,12 @@ pub struct Style {
 
 impl Style {
     /// Axes, frame, ticks and label text take `foreground`; the grid takes
-    /// `grid` or, when `None`, a faint tint of the foreground (silx
-    /// `setForegroundColor` / `setGridColor`); the readout sits on `background`.
+    /// `grid` or, when `None`, the foreground (silx `setForegroundColor` /
+    /// `setGridColor`); the readout sits on `background`.
     pub fn new(foreground: Color32, background: Color32, grid: Option<Color32>) -> Self {
         Self {
             axis: foreground,
-            grid: grid.unwrap_or_else(|| crate::core::color::with_alpha(foreground, 28)),
+            grid: grid.unwrap_or(foreground),
             text: foreground,
             readout_bg: crate::core::color::with_alpha(background, 210),
         }
