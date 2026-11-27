@@ -15977,7 +15977,7 @@ impl ImageView {
 
     /// Display an RGB(A) image (silx `ImageView.setImage` with an `(h, w, 4)`
     /// array). It carries no colormap, so the colorbar goes empty; the side
-    /// profiles, which sum scalar values, are emptied.
+    /// side sums run over its intensity.
     pub fn set_image_rgba(
         &mut self,
         width: u32,
@@ -15998,7 +15998,15 @@ impl ImageView {
         }
         self.width = width;
         self.height = height;
-        self.pixels.clear();
+        // silx `ImageRgba._getValueData`: the intensity (BT.601 luma scaled by
+        // alpha) is the image's value data, which the side sums run over.
+        self.pixels = pixels
+            .iter()
+            .map(|&[r, g, b, a]| {
+                (f32::from(r) * 0.299 + f32::from(g) * 0.587 + f32::from(b) * 0.114)
+                    * (f32::from(a) / 255.0)
+            })
+            .collect();
         self.histogram_norm = None;
         self.value_histogram = None;
         let spec = ImageSpec::rgba(width, height, pixels);
@@ -16009,14 +16017,7 @@ impl ImageView {
             None => self.image_handle = Some(self.image_plot.add_image_spec(spec)),
         }
         self.image_is_rgba = true;
-        for (plot, curve, empty) in [
-            (&mut self.histo_h, self.histo_h_curve, Color32::YELLOW),
-            (&mut self.histo_v, self.histo_v_curve, Color32::LIGHT_BLUE),
-        ] {
-            if let Some(curve) = curve {
-                plot.update_curve_data(curve, &CurveData::new(Vec::new(), Vec::new(), empty));
-            }
-        }
+        self.rebuild_histograms();
         Ok(())
     }
 
@@ -16035,7 +16036,7 @@ impl ImageView {
     /// through one spec keeps the alpha (silx `ActiveImageAlphaSlider`) in sync
     /// with the displayed image.
     fn upload_image(&mut self) {
-        if self.width == 0 || self.pixels.is_empty() {
+        if self.image_is_rgba || self.width == 0 || self.pixels.is_empty() {
             return;
         }
         // Mask path (silx `getValueData`): when the mask editor has any masked
@@ -16669,6 +16670,10 @@ impl ImageView {
     /// The cursor is updated each frame by [`Self::show`] from the live pointer.
     pub fn value_changed(&self) -> Option<(f64, f64, f64)> {
         let [x, y] = self.cursor?;
+        // silx emits the RGB(A) tuple there; a single value cannot carry it.
+        if self.image_is_rgba {
+            return None;
+        }
         image_value_at(
             x,
             y,

@@ -313,3 +313,24 @@ fn image_view_shows_rgba_data_without_a_colormap() {
     assert!(view.colorbar().colormap.is_some());
     assert_eq!(view.image_plot().get_all_images().len(), 1);
 }
+
+#[test]
+fn image_view_rgba_side_histograms_sum_the_intensity() {
+    // silx `ImageRgba._getValueData`: (0.299 R + 0.587 G + 0.114 B) * A / 255,
+    // summed per column / row by `computeProfileSumOnRange`.
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image_rgba(2, 1, &[[100, 0, 0, 255], [0, 200, 0, 128]])
+        .expect("rgba data");
+    let cols = view
+        .histogram(rsplot::ImageHistogramAxis::X)
+        .expect("histogram");
+    let expected = [100.0 * 0.299, 200.0 * 0.587 * 128.0 / 255.0];
+    for (got, want) in cols.data.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-3, "got {got}, want {want}");
+    }
+    let rows = view
+        .histogram(rsplot::ImageHistogramAxis::Y)
+        .expect("histogram");
+    assert!((rows.data[0] - (expected[0] + expected[1])).abs() < 1e-3);
+}
