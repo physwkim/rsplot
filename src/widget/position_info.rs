@@ -640,7 +640,7 @@ pub struct SnapItem {
 /// Faithful asymmetry: in the all-items path silx's `CURVE` kind list is
 /// `(Curve, Histogram)` (:217-219); the [`SnappingMode::ACTIVE_ONLY`] path
 /// instead takes `getActiveCurve()` (a `Curve`, never a histogram) and
-/// `getActiveScatter()` (:202-213). Both paths need a visible item: the
+/// `getActiveScatter()` (:202-213), in that order. Both paths need a visible item: the
 /// all-items path filters on `isVisible()` (:225) and the active path reaches
 /// `Item.pick`, which returns `None` for a hidden item (items/core.py:526).
 /// [`SnappingMode::SYMBOLS_ONLY`] then drops items without a symbol on either
@@ -658,7 +658,7 @@ pub fn snapping_candidates(mode: SnappingMode, items: &[SnapItem]) -> Vec<usize>
     let active_only = mode.contains(SnappingMode::ACTIVE_ONLY);
     let symbols_only = mode.contains(SnappingMode::SYMBOLS_ONLY);
 
-    items
+    let mut selected: Vec<usize> = items
         .iter()
         .enumerate()
         .filter(|(_, item)| {
@@ -682,7 +682,12 @@ pub fn snapping_candidates(mode: SnappingMode, items: &[SnapItem]) -> Vec<usize>
             true
         })
         .map(|(i, _)| i)
-        .collect()
+        .collect();
+    if active_only {
+        // silx lists the active curve before the active scatter (:202-213).
+        selected.sort_by_key(|&i| items[i].kind == SnapItemKind::Scatter);
+    }
+    selected
 }
 
 #[cfg(test)]
@@ -931,6 +936,23 @@ mod tests {
                 &items
             ),
             vec![3]
+        );
+    }
+
+    #[test]
+    fn snapping_active_only_lists_the_curve_before_the_scatter() {
+        // silx builds [activeCurve, activeScatter] (:202-213), whatever the
+        // item order; the later item wins an equal-distance tie.
+        let items = [
+            item(SnapItemKind::Scatter, true, false, true),
+            item(SnapItemKind::Curve, true, false, true),
+        ];
+        assert_eq!(
+            snapping_candidates(
+                SnappingMode::CURVE | SnappingMode::SCATTER | SnappingMode::ACTIVE_ONLY,
+                &items
+            ),
+            vec![1, 0]
         );
     }
 
