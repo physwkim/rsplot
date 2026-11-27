@@ -17941,6 +17941,9 @@ pub struct StackView {
     image_handle: Option<ItemHandle>,
     current_frame: usize,
     dirty: bool,
+    /// Whether [`Self::perspective_ui`] and [`Self::show_frame_controls`]
+    /// draw (silx `setOptionVisible`).
+    options_visible: bool,
     /// The source 3D volume (`flat data`, `[d0, d1, d2]`) when loaded via
     /// [`set_volume`](Self::set_volume); `None` in flat-frames mode
     /// ([`set_stack`](Self::set_stack)). Re-sliced when the perspective changes.
@@ -18001,6 +18004,7 @@ impl StackView {
             image_handle: None,
             current_frame: 0,
             dirty: false,
+            options_visible: true,
             volume: None,
             perspective: StackPerspective::default(),
             dim_labels: [
@@ -18739,12 +18743,22 @@ impl StackView {
         self.mark_dirty();
     }
 
+    /// Show or hide the browsing options (silx `setOptionVisible`): the plane
+    /// selector and the frame browser.
+    pub fn set_option_visible(&mut self, visible: bool) {
+        self.options_visible = visible;
+    }
+
+    pub fn is_option_visible(&self) -> bool {
+        self.options_visible
+    }
+
     /// Show a perspective selector — a combo box choosing which volume
     /// dimension the frame slider browses (silx `PlaneSelectionWidget`). Only
     /// meaningful after [`set_volume`](Self::set_volume); a no-op in flat-frames
     /// mode. Typically called before [`Self::show_frame_controls`].
     pub fn perspective_ui(&mut self, ui: &mut egui::Ui) {
-        if self.volume.is_none() {
+        if !self.options_visible || self.volume.is_none() {
             return;
         }
         let labels = self.dim_labels.clone();
@@ -18785,7 +18799,7 @@ impl StackView {
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
-        if self.frames.is_empty() {
+        if !self.options_visible || self.frames.is_empty() {
             return;
         }
         let n = self.frames.len();
