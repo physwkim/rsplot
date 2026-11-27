@@ -223,4 +223,22 @@ mod tests {
         assert_eq!(g(1.5), "1.5");
         assert_eq!(g(-0.25), "-0.25");
     }
+
+    #[test]
+    fn readout_text_matches_python_percent_g_on_edge_values() {
+        // Captured from CPython `"%g"` / `"%.3g"`.
+        for (v, g6, g3) in [
+            (f64::NAN, "nan", "nan"),
+            (f64::NEG_INFINITY, "-inf", "-inf"),
+            (1e-5, "1e-05", "1e-05"),
+            (123456789.0, "1.23457e+08", "1.23e+08"),
+            (0.0001234, "0.0001234", "0.000123"),
+        ] {
+            let mut r = a_pick();
+            r.data = vec![v];
+            assert_eq!(r.data_text(), g6, "%g of {v}");
+            r.data = vec![v, v];
+            assert_eq!(r.data_text(), format!("{g3} {g3}"), "%.3g of {v}");
+        }
+    }
 }
