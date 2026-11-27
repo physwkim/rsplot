@@ -53,3 +53,44 @@ fn clearing_an_empty_slot_does_not_notify() {
     p.set_active_curve(None);
     assert!(active_events(&mut p).is_empty());
 }
+
+#[test]
+fn removing_the_active_curve_deactivates_it_before_item_removed() {
+    let mut p = plot();
+    let c = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
+    p.set_active_curve(Some(c));
+    p.drain_events();
+    p.remove(c);
+    let order: Vec<&str> = p
+        .drain_events()
+        .iter()
+        .filter_map(|e| match e {
+            PlotEvent::ItemAboutToBeRemoved { .. } => Some("about"),
+            PlotEvent::ActiveItemChanged { .. } => Some("active"),
+            PlotEvent::ItemRemoved { .. } => Some("removed"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["about", "active", "removed"]);
+}
+
+#[test]
+fn clearing_curves_deactivates_each_before_its_removal() {
+    let mut p = plot();
+    let a = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
+    let _b = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], Color32::BLUE);
+    p.set_active_curve(Some(a));
+    p.drain_events();
+    p.clear_curves();
+    let order: Vec<&str> = p
+        .drain_events()
+        .iter()
+        .filter_map(|e| match e {
+            PlotEvent::ItemAboutToBeRemoved { .. } => Some("about"),
+            PlotEvent::ActiveItemChanged { .. } => Some("active"),
+            PlotEvent::ItemRemoved { .. } => Some("removed"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["about", "active", "removed", "about", "removed"]);
+}

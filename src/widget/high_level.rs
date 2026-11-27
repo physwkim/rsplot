@@ -5053,26 +5053,45 @@ impl PlotWidget {
 
     /// silx removes an item between `sigItemAboutToBeRemoved` and
     /// `sigItemRemoved`; the queue keeps that pair together, in that order.
-    fn push_item_removed(&mut self, handle: ItemHandle, kind: PlotItemKind) {
+    /// Remove one item the way silx `removeItem` does: about-to-be-removed,
+    /// then the active slot it holds is emptied, then the item goes and
+    /// `ItemRemoved` follows. `false` when `handle` is not in the plot.
+    fn drop_item(&mut self, handle: ItemHandle) -> bool {
+        let Some(kind) = self.item_kind(handle) else {
+            return false;
+        };
         self.events
             .push(PlotEvent::ItemAboutToBeRemoved { handle, kind });
+        if let Some(active) = kind.active_kind()
+            && self.active.slot(active) == Some(handle)
+        {
+            self.set_active_slot(active, None);
+        }
+        self.backend.remove(handle);
+        self.item_records.retain(|record| record.handle != handle);
+        // Drop a median-filter original captured for the removed item
+        // (handles are never reused; this only frees the buffer early).
+        if self
+            .median_filter_original
+            .as_ref()
+            .is_some_and(|(h, _)| *h == handle)
+        {
+            self.median_filter_original = None;
+        }
         self.events.push(PlotEvent::ItemRemoved { handle, kind });
+        true
     }
 
     fn remove_records_by_kinds(&mut self, predicate: impl Fn(PlotItemKind) -> bool) {
-        let removed: Vec<(ItemHandle, PlotItemKind)> = self
+        let removed: Vec<ItemHandle> = self
             .item_records
             .iter()
-            .filter_map(|record| predicate(record.kind).then_some((record.handle, record.kind)))
+            .filter_map(|record| predicate(record.kind).then_some(record.handle))
             .collect();
-        for (handle, _) in &removed {
-            self.backend.remove(*handle);
+        for handle in removed {
+            self.drop_item(handle);
         }
-        self.item_records.retain(|record| !predicate(record.kind));
-        for (handle, kind) in removed {
-            self.push_item_removed(handle, kind);
-        }
-        self.clear_active_if_missing();
+        self.clear_current_if_missing();
         self.reset_curve_cycle_if_no_curves();
         self.recompute_data_bounds();
         self.apply_auto_limits();
@@ -5186,18 +5205,8 @@ impl PlotWidget {
             .update_curve(handle, curve_spec_from_data(&effective));
     }
 
-    /// Empty the slot of every active item that is no longer in the plot
-    /// (silx `removeItem`, PlotWidget.py:1052).
-    fn clear_active_if_missing(&mut self) {
-        for kind in [ActiveKind::Curve, ActiveKind::Image, ActiveKind::Scatter] {
-            if self
-                .active
-                .slot(kind)
-                .is_some_and(|handle| !self.has_item(handle))
-            {
-                self.set_active_slot(kind, None);
-            }
-        }
+    /// Drop a current item that is no longer in the plot.
+    fn clear_current_if_missing(&mut self) {
         if self.current.is_some_and(|handle| !self.has_item(handle)) {
             let before = self.selected_items();
             self.set_current(None, before);
@@ -6334,23 +6343,9 @@ impl PlotWidget {
 
     /// Remove an item by handle.
     pub fn remove(&mut self, handle: ItemHandle) -> bool {
-        let kind = self.item_record(handle).map(|record| record.kind);
-        let removed = self.backend.remove(handle);
+        let removed = self.drop_item(handle);
         if removed {
-            self.item_records.retain(|record| record.handle != handle);
-            // Drop a median-filter original captured for the removed item
-            // (handles are never reused; this only frees the buffer early).
-            if self
-                .median_filter_original
-                .as_ref()
-                .is_some_and(|(h, _)| *h == handle)
-            {
-                self.median_filter_original = None;
-            }
-            if let Some(kind) = kind {
-                self.push_item_removed(handle, kind);
-            }
-            self.clear_active_if_missing();
+            self.clear_current_if_missing();
             self.reset_curve_cycle_if_no_curves();
             self.recompute_data_bounds();
             self.apply_auto_limits();
@@ -6360,18 +6355,12 @@ impl PlotWidget {
 
     /// Remove all items.
     pub fn clear(&mut self) {
-        let removed: Vec<(ItemHandle, PlotItemKind)> = self
-            .item_records
-            .iter()
-            .map(|record| (record.handle, record.kind))
-            .collect();
-        self.backend.clear_items();
-        self.item_records.clear();
-        self.median_filter_original = None;
-        for (handle, kind) in removed {
-            self.push_item_removed(handle, kind);
+        let removed: Vec<ItemHandle> = self.item_records.iter().map(|r| r.handle).collect();
+        for handle in removed {
+            self.drop_item(handle);
         }
-        self.clear_active_if_missing();
+        self.backend.clear_items();
+        self.clear_current_if_missing();
         self.reset_curve_cycle_if_no_curves();
         self.recompute_data_bounds();
     }
