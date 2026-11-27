@@ -1291,7 +1291,7 @@ impl Scene3dGeometry {
         self.add_mesh_triangle([a, b, c], color, [n; 3]);
     }
 
-    /// Append the twelve edges of the box `bounds` in `color` (silx
+    /// Append the twelve edges of the box `bounds` in `color`, 2 px aliased lines (silx
     /// `primitives.Box` stroke, the item bounding box of `GroupBBox`).
     pub fn add_wire_box(&mut self, bounds: (Vec3, Vec3), color: Color32) {
         let (lo, hi) = bounds;
@@ -1305,7 +1305,7 @@ impl Scene3dGeometry {
         for i in 0..8usize {
             for bit in [1usize, 2, 4] {
                 if i & bit == 0 {
-                    self.add_line(c(i), c(i | bit), color);
+                    self.add_wide_line(c(i), c(i | bit), color, 2.0, false);
                 }
             }
         }
@@ -3637,6 +3637,20 @@ mod tests {
         assert_eq!(blit_entry_point(F::Rgba16Float), "fs_main_gamma_target");
         assert_eq!(blit_entry_point(F::Rgba8UnormSrgb), "fs_main_linear_target");
         assert_eq!(blit_entry_point(F::Bgra8UnormSrgb), "fs_main_linear_target");
+    }
+
+    #[test]
+    fn a_wire_box_is_twelve_aliased_two_pixel_lines() {
+        // silx `GroupBBox`: `strokeWidth = 2.0`, `_box.strokeSmooth = False`.
+        let mut g = Scene3dGeometry::new();
+        g.add_wire_box((Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0)), Color32::WHITE);
+        assert!(g.lines.is_empty());
+        assert_eq!(g.wide_lines.len(), 12);
+        assert!(
+            g.wide_lines
+                .iter()
+                .all(|l| l.width == 2.0 && l.smooth == 0.0)
+        );
     }
 
     #[test]
