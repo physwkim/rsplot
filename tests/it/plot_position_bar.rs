@@ -166,3 +166,53 @@ fn plot1d_legends_window_is_the_legend_selector_with_its_context_menu() {
     assert!(h.query_by_label("Map to left").is_some());
     assert!(h.query_by_label("Rename curve").is_some());
 }
+
+#[test]
+fn plot1d_crosshair_toggle_applies_the_plot_window_action_look() {
+    // silx PlotWindow.getCrosshairAction: CrosshairAction(color="red"),
+    // which applies colour, width 1 and "-" every time it is triggered.
+    let (app, mut h) = plot1d_with_toolbar();
+    h.run();
+    h.get_by_label("…").click();
+    h.run();
+    h.get_by_label("Enable crosshair cursor when checked")
+        .click();
+    h.run();
+    let app = app.borrow();
+    let look = app.graph_cursor_style().expect("crosshair on");
+    assert_eq!(look.color, egui::Color32::RED);
+    assert_eq!(look.linewidth, 1.0);
+}
+
+#[test]
+fn plot1d_curve_style_button_cycles_the_defaults_without_an_active_curve() {
+    // silx CurveStyleAction is always enabled and cycles the plot defaults.
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let app = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 500.0))
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show_with_toolbar(ui);
+        });
+    h.run();
+    assert_eq!(
+        (
+            app.borrow().is_default_plot_lines(),
+            app.borrow().is_default_plot_points()
+        ),
+        (true, false)
+    );
+    h.get_by_label("Change curve line and markers style")
+        .click();
+    h.run();
+    assert_eq!(
+        (
+            app.borrow().is_default_plot_lines(),
+            app.borrow().is_default_plot_points()
+        ),
+        (true, true)
+    );
+}

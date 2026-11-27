@@ -935,9 +935,19 @@ enum ToolbarIcon {
 impl ToolbarIcon {
     /// Whether the silx action is checkable, so `selected` draws the
     /// checked background. The scale buttons swap their icon instead
-    /// (`XAxisScaleToolButton`).
+    /// (`XAxisScaleToolButton`); Reset Zoom, Zoom In/Out/Back and Curve style
+    /// are `checkable=False` in `actions/control.py`.
     fn is_checkable(self) -> bool {
-        !matches!(self, Self::ScaleX | Self::ScaleY)
+        !matches!(
+            self,
+            Self::ScaleX
+                | Self::ScaleY
+                | Self::Home
+                | Self::ZoomIn
+                | Self::ZoomOut
+                | Self::ZoomBack
+                | Self::CurveStyle
+        )
     }
 
     /// The icon of an X/Y scale button for the axis scale (silx
@@ -4105,21 +4115,18 @@ impl PlotWidget {
         }
     }
 
-    /// silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-` (window
-    /// context); Save `Ctrl+S`, Print `Ctrl+P`, Copy `Ctrl+C` are
-    /// `WidgetShortcut` actions, so they fire only while the plot has focus.
+    /// silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-`, Save `Ctrl+S`,
+    /// Print `Ctrl+P`, Copy `Ctrl+C` are `WidgetShortcut` actions of the
+    /// PlotWindow, so they fire only while the plot has focus.
     fn handle_action_shortcuts(&mut self, ui: &mut egui::Ui, plot_focused: bool) {
         use egui::{Key, Modifiers};
-        if ui.ctx().egui_wants_keyboard_input() && !plot_focused {
+        if !plot_focused {
             return;
         }
         let (zoom_in, zoom_out, save, print, copy) = ui.input_mut(|i| {
             let m = Modifiers::COMMAND;
-            let zoom_in = i.consume_key(m, Key::Plus) || i.consume_key(m, Key::Equals);
+            let zoom_in = i.consume_key(m, Key::Plus);
             let zoom_out = i.consume_key(m, Key::Minus);
-            if !plot_focused {
-                return (zoom_in, zoom_out, false, false, false);
-            }
             let copy_event = i.events.iter().position(|e| matches!(e, egui::Event::Copy));
             if let Some(at) = copy_event {
                 i.events.remove(at);
@@ -8482,15 +8489,20 @@ impl PlotWidget {
         out: &mut ToolbarResponse,
         dropdown: bool,
     ) {
-        let mut zoom_x = self.plot().zoom_x_enabled();
-        let mut zoom_y = self.plot().zoom_y_enabled();
+        let mut axes = self.plot().zoom_enabled_axes();
         let tooltip = "Choose which axes a box zoom affects";
         let zoom = self.interaction_mode() == PlotInteractionMode::Zoom;
         let mut menu = |ui: &mut egui::Ui| {
-            let cx = ui.checkbox(&mut zoom_x, "X axis").changed();
-            let cy = ui.checkbox(&mut zoom_y, "Y axis").changed();
-            if cx || cy {
-                self.plot_mut().set_zoom_enabled_axes(zoom_x, zoom_y);
+            ui.label(egui::RichText::new("Enabled axes").weak());
+            let cx = ui.checkbox(&mut axes.x, "X axis (Alt+Wheel)").changed();
+            let cy = ui
+                .checkbox(&mut axes.y, "Y left axis (Shift+Wheel)")
+                .changed();
+            let cy2 = ui
+                .checkbox(&mut axes.y2, "Y right axis (Shift+Wheel)")
+                .changed();
+            if cx || cy || cy2 {
+                self.plot_mut().set_zoom_enabled_axes(axes);
                 out.zoom_axes_changed = true;
             }
         };
@@ -8710,8 +8722,12 @@ impl PlotWidget {
                 .clicked()
                 {
                     cursor = !cursor;
-                    // Toggle only; keep the look the caller configured.
-                    let look = self.backend.plot().crosshair_style.clone();
+                    // silx PlotWindow.getCrosshairAction: CrosshairAction(color="red"),
+                    // which applies its own look on every trigger.
+                    let look = GraphCursor {
+                        color: Color32::RED,
+                        ..GraphCursor::default()
+                    };
                     self.set_graph_cursor_with(cursor, look);
                     out.cursor_changed = true;
                 }
@@ -8849,18 +8865,15 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::CurveStyle => {
-                let has_curve = self.active_curve().is_some();
-                let curve_style_response = ui
-                    .add_enabled_ui(has_curve, |ui| {
-                        toolbar_icon_button(
-                            ui,
-                            ToolbarIcon::CurveStyle,
-                            false,
-                            ToolbarIcon::CurveStyle.tooltip(),
-                        )
-                    })
-                    .inner;
-                if curve_style_response.clicked() {
+                // silx CurveStyleAction is never disabled: it cycles the plot defaults.
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::CurveStyle,
+                    false,
+                    ToolbarIcon::CurveStyle.tooltip(),
+                )
+                .clicked()
+                {
                     crate::widget::actions::control::curve_style_cycle(self);
                     out.curve_style_changed = true;
                 }
@@ -19651,6 +19664,17 @@ mod tests {
         }
         assert_eq!(ToolbarIcon::Grid.scale_icon(Scale::Asinh), None);
         assert!(!ToolbarIcon::ScaleX.is_checkable());
+        // silx control.py: these actions are `checkable=False`.
+        for icon in [
+            ToolbarIcon::Home,
+            ToolbarIcon::ZoomIn,
+            ToolbarIcon::ZoomOut,
+            ToolbarIcon::ZoomBack,
+            ToolbarIcon::CurveStyle,
+        ] {
+            assert!(!icon.is_checkable(), "{icon:?}");
+        }
+        assert!(ToolbarIcon::Grid.is_checkable());
         for kind in [ToolbarKind::Curves, ToolbarKind::Image] {
             assert_eq!(kind.log_icons(), (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY));
         }
