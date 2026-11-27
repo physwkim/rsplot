@@ -478,6 +478,16 @@ impl SceneWindow {
         if response.contains_pointer() && ui.input(|i| copy_shortcut_pressed(&i.events)) {
             log_failure("copy", self.copy_snapshot(render_state, self.scene_size_px));
         }
+        // `SceneWindow` also adds the output toolbar's Save and Print actions
+        // (`addActions(toolbar.actions())`), with the same widget shortcut context.
+        if response.contains_pointer() {
+            if ui.input(|i| command_key_pressed(&i.events, egui::Key::S)) {
+                log_failure("save", self.save_snapshot_dialog(render_state).map(|_| ()));
+            }
+            if ui.input(|i| command_key_pressed(&i.events, egui::Key::P)) {
+                self.print_dialog.open_with_system_printers();
+            }
+        }
 
         // Update the readout from a left click on the scene while the
         // "Selection" toggle is on (silx `PickingModeAction.sigSceneClicked`).
@@ -500,17 +510,22 @@ impl SceneWindow {
 /// `QKeySequence.Copy`): egui turns Ctrl/Cmd+C into [`egui::Event::Copy`], and
 /// a backend that does not still delivers the key press.
 fn copy_shortcut_pressed(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| matches!(e, egui::Event::Copy))
+        || command_key_pressed(events, egui::Key::C)
+}
+
+/// Whether `events` hold Ctrl/Cmd+`key` (silx `QKeySequence.Save` / `.Print`).
+fn command_key_pressed(events: &[egui::Event], key: egui::Key) -> bool {
     events.iter().any(|e| {
-        matches!(e, egui::Event::Copy)
-            || matches!(
-                e,
-                egui::Event::Key {
-                    key: egui::Key::C,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers.command && !modifiers.shift && !modifiers.alt
-            )
+        matches!(
+            e,
+            egui::Event::Key {
+                key: k,
+                pressed: true,
+                modifiers,
+                ..
+            } if *k == key && modifiers.command && !modifiers.shift && !modifiers.alt
+        )
     })
 }
 
@@ -551,5 +566,17 @@ mod tests {
             egui::Modifiers::COMMAND
         )]));
         assert!(!copy_shortcut_pressed(&[egui::Event::Cut]));
+    }
+
+    #[test]
+    fn save_and_print_shortcuts_are_ctrl_s_and_ctrl_p() {
+        let ctrl = |k| [key(k, egui::Modifiers::COMMAND)];
+        assert!(command_key_pressed(&ctrl(egui::Key::S), egui::Key::S));
+        assert!(command_key_pressed(&ctrl(egui::Key::P), egui::Key::P));
+        assert!(!command_key_pressed(&ctrl(egui::Key::S), egui::Key::P));
+        assert!(!command_key_pressed(
+            &[key(egui::Key::S, egui::Modifiers::NONE)],
+            egui::Key::S
+        ));
     }
 }
