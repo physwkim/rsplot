@@ -15304,13 +15304,15 @@ fn image_view_colorbar(colormap: &Colormap) -> crate::widget::colorbar::ColorBar
 
 /// Build the [`ScatterView`] side colorbar from its retained value colormap
 /// (silx `ScatterView.getColorBarWidget`, ScatterView.py:83-88). Returns `None`
-/// when no data has been uploaded yet (`colormap` is `None`). Split out from
+/// the plot default colormap when no data has been uploaded yet (`colormap` is
+/// `None`): the empty scatter stays active in silx. Split out from
 /// [`ScatterView::colorbar`] so the colormap→colorbar mapping is unit-testable
 /// without a GPU backend.
 fn scatter_view_colorbar(
     colormap: Option<&Colormap>,
-) -> Option<crate::widget::colorbar::ColorBarWidget> {
-    colormap.map(image_view_colorbar)
+    default: &Colormap,
+) -> crate::widget::colorbar::ColorBarWidget {
+    image_view_colorbar(colormap.unwrap_or(default))
 }
 
 /// Project a [`crate::widget::scatter_mask::ScatterMaskWidget`]'s per-point
@@ -17750,12 +17752,12 @@ impl ScatterView {
     /// A [`ColorBarWidget`] for the scatter's value colormap, used by
     /// [`Self::show`] to render the side colorbar (silx
     /// `ScatterView.getColorBarWidget`, ScatterView.py:83-88). The bar's value
-    /// limits track the colormap's `vmin`/`vmax`. Returns `None` before any data
-    /// has been uploaded.
+    /// limits track the colormap's `vmin`/`vmax`. Before any data it shows the
+    /// plot default colormap.
     ///
     /// [`ColorBarWidget`]: crate::widget::colorbar::ColorBarWidget
-    pub fn colorbar(&self) -> Option<crate::widget::colorbar::ColorBarWidget> {
-        scatter_view_colorbar(self.colormap.as_ref())
+    pub fn colorbar(&self) -> crate::widget::colorbar::ColorBarWidget {
+        scatter_view_colorbar(self.colormap.as_ref(), self.inner.default_colormap())
     }
 
     /// The scatter mask, sized to the point count of the last [`Self::set_data`]
@@ -18131,11 +18133,11 @@ impl ScatterView {
     ///
     /// The colorbar occupies a fixed-width column on the right, synced to the
     /// value colormap's limits (silx `ScatterView` grid colorbar,
-    /// ScatterView.py:83-88). Before any data is uploaded no colorbar is drawn.
+    /// ScatterView.py:83-88). Before any data it shows the plot default colormap.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         let avail = ui.available_size();
         let colorbar = self.colorbar();
-        let colorbar_w = colorbar_column_width(self.show_colorbar, colorbar.is_some());
+        let colorbar_w = colorbar_column_width(self.show_colorbar, true);
         // Subtract the inter-child gap `ui.horizontal` inserts before the
         // colorbar, or the row overflows the window and the colorbar's value
         // labels clip at the window's right edge (see `row_content_width`).
@@ -18146,13 +18148,11 @@ impl ScatterView {
                 let response = ui
                     .allocate_ui(egui::vec2(plot_w, avail.y), |ui| self.inner.show(ui))
                     .inner;
-                if colorbar_w > 0.0
-                    && let Some(bar) = colorbar
-                {
+                if colorbar_w > 0.0 {
                     // silx `ScatterView` gives its colorbar a white background.
                     egui::Frame::new().fill(Color32::WHITE).show(ui, |ui| {
                         ui.visuals_mut().override_text_color = Some(Color32::BLACK);
-                        bar.ui(ui, egui::vec2(colorbar_w, avail.y));
+                        colorbar.ui(ui, egui::vec2(colorbar_w, avail.y));
                     });
                 }
                 response
@@ -21813,15 +21813,14 @@ mod tests {
 
     #[test]
     fn scatter_view_colorbar_tracks_value_colormap_limits() {
-        // Item 1: the ScatterView side colorbar is synced to the value
-        // colormap's limits, and is absent before any data is uploaded (silx
-        // ScatterView.getColorBarWidget).
-        assert!(
-            scatter_view_colorbar(None).is_none(),
-            "no colorbar before set_data"
-        );
+        // The ScatterView side colorbar is synced to the value colormap's
+        // limits; before any data it shows the plot default colormap, as the
+        // empty active scatter of silx `__createEmptyScatter` does.
+        let default = Colormap::autoscale(ColormapName::Gray);
+        let bar = scatter_view_colorbar(None, &default);
+        assert_eq!(bar.colormap.as_ref(), Some(&default));
         let cmap = Colormap::viridis(2.5, 41.0);
-        let bar = scatter_view_colorbar(Some(&cmap)).expect("colorbar after set_data");
+        let bar = scatter_view_colorbar(Some(&cmap), &default);
         assert_eq!(bar.colormap.as_ref().unwrap().vmin, 2.5);
         assert_eq!(bar.colormap.as_ref().unwrap().vmax, 41.0);
         assert_eq!(

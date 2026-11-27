@@ -145,7 +145,7 @@ fn autoscale_scatter_points_span_their_value_range() {
         )
         .expect("scatter data");
     scatter.set_visualization(ScatterVisualization::Points);
-    let bar = scatter.colorbar().expect("colorbar after set_data");
+    let bar = scatter.colorbar();
     assert_eq!(
         (
             bar.colormap.as_ref().unwrap().vmin,
