@@ -17,6 +17,7 @@ mod marker_item_setters;
 mod public_exports;
 mod reset_interactive_mode_sites;
 mod scene_root_exports;
+mod stats_basic_widgets_exported;
 mod common {
     pub mod marker_cov;
 }
