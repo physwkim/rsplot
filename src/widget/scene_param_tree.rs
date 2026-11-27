@@ -248,6 +248,7 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             add_isosurface_row(ui, tree, id);
             cut_plane_rows(ui, tree, id);
             interpolation_row(ui, tree, id);
+            symbol_rows(ui, tree, id);
             scatter2d_rows(ui, tree, id);
             for child in tree.children(id) {
                 node_ui(ui, tree, child);
@@ -680,6 +681,50 @@ fn interpolation_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     }
 }
 
+/// silx `SymbolRow` ("Marker") and `SymbolSizeRow` ("Marker size", 1..20);
+/// the size row is disabled when the item has one size per point.
+fn marker_widgets(ui: &mut Ui, marker: &mut PointMarker, size: &mut f32, size_enabled: bool) {
+    let shown = MARKER_NAMES
+        .iter()
+        .find(|(m, _)| m == marker)
+        .map_or("", |(_, n)| n);
+    ComboBox::from_label("Marker")
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (m, n) in MARKER_NAMES {
+                ui.selectable_value(marker, m, n);
+            }
+        });
+    ui.add_enabled(
+        size_enabled,
+        egui::Slider::new(size, 1.0..=MAX_MARKER_SIZE as f32)
+            .step_by(1.0)
+            .text("Marker size"),
+    );
+    if !size_enabled {
+        ui.label("From data");
+    }
+}
+
+/// silx `nodeFromItem` `SymbolMixIn`: the Marker rows of a Scatter3D.
+fn symbol_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+    let Some(sc) = tree.item::<Scatter3D>(id) else {
+        return;
+    };
+    let (mut marker, mut size) = (sc.marker(), sc.size());
+    let before = (marker, size);
+    marker_widgets(ui, &mut marker, &mut size, sc.sizes().is_none());
+    if (marker, size) != before {
+        let sc = tree.item_mut::<Scatter3D>(id).expect("scatter3d");
+        if marker != before.0 {
+            sc.set_marker(marker);
+        }
+        if size != before.1 {
+            sc.set_size(size);
+        }
+    }
+}
+
 /// silx `initScatter2DNode`: Mode, Height map, Marker, Marker size and Line
 /// width; the last three follow `isPropertyEnabled` for the current mode.
 fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
@@ -704,22 +749,7 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     ui.checkbox(&mut height, "Height map");
     let points = mode == Scatter2DVisualization::Points;
     ui.add_enabled_ui(points, |ui| {
-        let shown = MARKER_NAMES
-            .iter()
-            .find(|(m, _)| *m == marker)
-            .map_or("", |(_, n)| n);
-        ComboBox::from_label("Marker")
-            .selected_text(shown)
-            .show_ui(ui, |ui| {
-                for (m, n) in MARKER_NAMES {
-                    ui.selectable_value(&mut marker, m, n);
-                }
-            });
-        ui.add(
-            egui::Slider::new(&mut size, 1.0..=MAX_MARKER_SIZE as f32)
-                .step_by(1.0)
-                .text("Marker size"),
-        );
+        marker_widgets(ui, &mut marker, &mut size, true)
     });
     ui.add_enabled_ui(mode == Scatter2DVisualization::Lines, |ui| {
         ui.add(

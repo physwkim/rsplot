@@ -530,31 +530,6 @@ fn scatter2d_marker_rows_use_silx_names() {
     assert!(h.query_by_label("Symbol size").is_none());
 }
 
-/// silx `InterpolationRow` offers "Nearest" and "Linear" (Title-case).
-#[test]
-fn interpolation_combo_offers_title_case_nearest() {
-    use rsplot::ImageInterpolation;
-    let mut t = SceneTree::new();
-    let id = t.add_to_root(rsplot::ImageData3D::new());
-    t.item_mut::<rsplot::ImageData3D>(id)
-        .unwrap()
-        .set_interpolation(ImageInterpolation::Linear);
-    let (tree, mut h) = harness(t);
-    h.run();
-    h.get_by_role_and_label(Role::ComboBox, "Interpolation")
-        .click();
-    h.run();
-    h.get_by_label("Nearest").click();
-    h.run();
-    assert_eq!(
-        tree.borrow()
-            .item::<rsplot::ImageData3D>(id)
-            .unwrap()
-            .interpolation(),
-        ImageInterpolation::Nearest
-    );
-}
-
 /// silx `initVolumeCutPlaneNode`: a "Plane" combo picks the axis-aligned plane,
 /// "Show <=Min" toggles the values at or below the colormap minimum, and a
 /// complex field's plane has its own "Mode" combo.
@@ -700,4 +675,56 @@ fn a_complex_isosurface_has_color_mode_and_colormap_rows() {
     h.get_by_label("Delete").click();
     h.run();
     assert!(tree.borrow().item::<ComplexIsosurface>(iso).is_none());
+}
+
+/// silx `InterpolationRow` offers "Nearest" and "Linear" (Title-case).
+#[test]
+fn interpolation_combo_offers_title_case_nearest() {
+    use rsplot::ImageInterpolation;
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(rsplot::ImageData3D::new());
+    t.item_mut::<rsplot::ImageData3D>(id)
+        .unwrap()
+        .set_interpolation(ImageInterpolation::Linear);
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Interpolation")
+        .click();
+    h.run();
+    h.get_by_label("Nearest").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::ImageData3D>(id)
+            .unwrap()
+            .interpolation(),
+        ImageInterpolation::Nearest
+    );
+}
+
+/// silx `SymbolMixIn` rows on a Scatter3D: "Marker" and "Marker size".
+#[test]
+fn scatter3d_has_marker_and_marker_size_rows() {
+    use rsplot::egui::Key;
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(scatter());
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Marker").click();
+    h.run();
+    h.get_by_label("Square").click();
+    h.run();
+    assert_eq!(
+        tree.borrow().item::<Scatter3D>(id).unwrap().marker(),
+        rsplot::PointMarker::Square
+    );
+    let before = tree.borrow().item::<Scatter3D>(id).unwrap().size();
+    h.get_by_role_and_label(Role::Slider, "Marker size").focus();
+    h.run();
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(
+        tree.borrow().item::<Scatter3D>(id).unwrap().size(),
+        before + 1.0
+    );
 }
