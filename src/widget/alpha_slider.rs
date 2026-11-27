@@ -122,7 +122,7 @@ fn alpha_from_u8(value: u8) -> f32 {
 /// `round(255 * alpha)` (silx `round(255 * alpha)`).
 fn u8_from_alpha(alpha: f32) -> u8 {
     let clamped = alpha.clamp(0.0, 1.0);
-    (clamped * 255.0).round() as u8
+    (f64::from(clamped) * 255.0).round_ties_even() as u8
 }
 
 /// An [`AlphaSlider`] bound to a [`PlotWidget`]'s **active image** (silx
@@ -302,6 +302,14 @@ impl NamedItemAlphaSlider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn alpha_to_u8_follows_python_round_on_float64() {
+        // Python: round(255 * 0.6098039150238037) == 155 (float64 product);
+        // an f32 product rounded half away from zero gives 156.
+        assert_eq!(u8_from_alpha(0.609_803_9), 155);
+        assert_eq!(u8_from_alpha(0.5), 128);
+    }
+
     use super::*;
 
     // --- u8 <-> f32 conversion boundaries --------------------------------
