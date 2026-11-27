@@ -85,10 +85,14 @@ impl AxisConstraints {
             span = max;
         }
 
-        // 3. Re-center the clamped span on the original midpoint.
-        let mid = (lo + hi) * 0.5;
-        let mut new_lo = mid - span * 0.5;
-        let mut new_hi = mid + span * 0.5;
+        // 3. Re-center the clamped span on the original midpoint, only when
+        //    the span changed (silx edits bounds only to satisfy a constraint).
+        let (mut new_lo, mut new_hi) = if span == hi - lo {
+            (lo, hi)
+        } else {
+            let mid = (lo + hi) * 0.5;
+            (mid - span * 0.5, mid + span * 0.5)
+        };
 
         // 4. Clamp the position window (silx ViewConstraints.normalize,
         //    panzoom.py:337-363). Both ends out -> snap to the window so the
@@ -1735,6 +1739,19 @@ mod tests {
         let c = AxisConstraints::default();
         assert_eq!(c.apply(0.0, 10.0), (0.0, 10.0));
         assert!(c.is_unconstrained());
+    }
+
+    #[test]
+    fn axis_constraints_leave_a_satisfying_range_bit_exact() {
+        // silx `normalize` only edits a bound that violates a constraint; a
+        // re-centred midpoint would turn (1.17e-38, 10) into (0, 10).
+        let tiny = 1.1754943508222875e-38;
+        assert_eq!(AxisConstraints::default().apply(tiny, 10.0), (tiny, 10.0));
+        let c = AxisConstraints {
+            min_pos: Some(-1.0e9),
+            ..AxisConstraints::default()
+        };
+        assert_eq!(c.apply(tiny, 10.0), (tiny, 10.0));
     }
 
     #[test]
