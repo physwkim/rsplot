@@ -165,6 +165,37 @@ fn autoscale_scatter_points_span_their_value_range() {
     );
 }
 
+#[test]
+fn image_view_colorbar_is_empty_for_an_rgba_or_removed_active_image() {
+    // silx `ColorBarWidget._activeImageChanged`: RGB(A) image -> no colormap;
+    // no active image -> no colormap.
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
+        .expect("image data");
+    assert!(view.colorbar().colormap.is_some());
+
+    let rgba = view
+        .image_plot_mut()
+        .add_image_spec(rsplot::ImageSpec::rgba(1, 1, &[[255, 0, 0, 255]]));
+    view.image_plot_mut().set_active_image(Some(rgba));
+    assert!(view.colorbar().colormap.is_none(), "RGBA gives no colormap");
+
+    view.image_plot_mut().remove(rgba);
+    assert!(view.colorbar().colormap.is_none(), "removed image");
+}
+
+#[test]
+fn image_view_colorbar_tracks_a_colormap_change() {
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
+        .expect("image data");
+    view.set_colormap(Colormap::new(ColormapName::Gray, 12.0, 18.0));
+    let cm = view.colorbar().colormap.expect("colormap");
+    assert_eq!((cm.vmin, cm.vmax), (12.0, 18.0));
+}
+
 /// silx `ScatterView` fills the colorbar with a white background.
 #[test]
 fn scatter_view_colorbar_has_a_white_background() {
@@ -194,4 +225,15 @@ fn scatter_view_colorbar_has_a_white_background() {
     // Right of the gradient, clear of the tick labels.
     let at = (8 * W + 370) * 4;
     assert_eq!(&raw[at..at + 3], &[255, 255, 255]);
+}
+
+#[test]
+fn image_view_colorbar_before_any_image_shows_the_plot_default_colormap() {
+    // silx `ColorBarWidget._connectPlot`: no active image or scatter syncs the
+    // bar with the plot's default colormap (gray), not a private viridis.
+    let rs = new_render_state();
+    let view = ImageView::new(&rs, 0);
+    let cm = view.colorbar().colormap.expect("default colormap bar");
+    assert_eq!(cm.name(), view.image_plot().default_colormap().name());
+    assert_eq!(cm.name(), Some("gray".to_owned()));
 }

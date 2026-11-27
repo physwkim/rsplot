@@ -3247,6 +3247,10 @@ struct ItemRecord {
     y_label: Option<String>,
     stats: Option<ItemStats>,
     visual: LegendVisual,
+    /// The colormap a [`PlotWidget::add_scatter`] scatter is drawn with, as
+    /// resolved over its values (silx `Scatter.getColormap`); the side
+    /// colorbar shows it while the scatter is active and no image is.
+    scatter_colormap: Option<Colormap>,
     /// Retained raw data for live stats/fit consumers; `None` for items whose
     /// data is not retained (RGBA images, triangles, shapes, markers).
     data: Option<RetainedItemData>,
@@ -5196,6 +5200,7 @@ impl PlotWidget {
             y_label: None,
             stats,
             visual,
+            scatter_colormap: None,
             data: None,
             data_revision: 0,
             rgba: None,
@@ -5244,6 +5249,7 @@ impl PlotWidget {
                 y_label: None,
                 stats,
                 visual,
+                scatter_colormap: None,
                 data: None,
                 data_revision: 0,
                 rgba: None,
@@ -5517,8 +5523,8 @@ impl PlotWidget {
             return true;
         }
         *self.active.slot_mut(kind) = item;
-        if kind == ActiveKind::Image {
-            self.backend.set_colorbar_item(item);
+        if kind != ActiveKind::Curve {
+            self.sync_colorbar_source();
         }
         // Re-apply the highlight through the single owner (silx
         // `_setActiveItem`: setHighlighted(False) on the old curve, True on
@@ -5828,7 +5834,26 @@ impl PlotWidget {
             y: y.into(),
             values: values.into(),
         };
-        self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained))
+        let handle = self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained));
+        if let Some(record) = self.item_record_mut(handle) {
+            record.scatter_colormap = Some(rendering);
+        }
+        self.sync_colorbar_source();
+        handle
+    }
+
+    /// Point the side colorbar at what silx `ColorBarWidget` follows: the
+    /// active image; with none, the active scatter's colormap; with neither,
+    /// no colormap (`_activeImageChanged` / `_activeScatterChanged`).
+    fn sync_colorbar_source(&mut self) {
+        let scatter_colormap = match (self.active.image, self.active.scatter) {
+            (None, Some(scatter)) => self
+                .item_record(scatter)
+                .and_then(|record| record.scatter_colormap.clone()),
+            _ => None,
+        };
+        self.backend
+            .set_colorbar_source(self.active.image, scatter_colormap);
     }
 
     /// Add a histogram from bin edges and bin counts.
@@ -9611,7 +9636,8 @@ impl PlotWidget {
         // silx `ColorBarWidget._defaultColormapChanged`: the bar follows the
         // default only while no image and no scatter is active.
         if self.active.image.is_none() && self.active.scatter.is_none() {
-            self.backend.set_colorbar_default(colormap.clone());
+            self.backend
+                .set_colorbar_source(None, Some(colormap.clone()));
         }
         self.default_colormap = colormap;
     }
@@ -15784,6 +15810,10 @@ impl ImageView {
         // a second, built-in colorbar — suppress it so only the dedicated one
         // shows.
         image_plot.set_show_colorbar(false);
+        // silx `ColorBarWidget._connectPlot`: with no image the bar shows the
+        // plot's default colormap.
+        let colormap = image_plot.default_colormap().clone();
+        image_plot.set_default_colormap(colormap.clone());
 
         // Side profile plots mirror silx `_SideHistogram` (ImageView.py:168): a
         // bare plot with no graph title, no axis labels, and no grid so the full
@@ -15842,7 +15872,7 @@ impl ImageView {
             width: 0,
             height: 0,
             pixels: Vec::new(),
-            colormap: Colormap::viridis(0.0, 1.0),
+            colormap,
             alpha: crate::widget::alpha_slider::AlphaSlider::default(),
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
@@ -16258,7 +16288,13 @@ impl ImageView {
     /// `ImageView.getColorBarWidget`, ImageView.py:501). The bar's value limits
     /// track the colormap's `vmin`/`vmax`.
     pub fn colorbar(&self) -> crate::widget::colorbar::ColorBarWidget {
-        image_view_colorbar(&self.colormap)
+        use crate::widget::colorbar::ColorBarWidget;
+        // silx `ColorBarWidget._activeImageChanged`: the bar follows the plot's
+        // active image; an RGB(A) image or none leaves it without a colormap.
+        match self.image_plot.colorbar_colormap() {
+            Some(colormap) => image_view_colorbar(colormap),
+            None => ColorBarWidget::empty(),
+        }
     }
 
     /// Render the image + side histogram panels.
