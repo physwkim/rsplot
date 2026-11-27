@@ -1648,8 +1648,7 @@ fn arc_shape_points(
     let at = |r: f64, a: f64| (center.0 + a.cos() * r, center.1 + a.sin() * r);
     let inner = radius - weight * 0.5;
     let outer = radius + weight * 0.5;
-    let closed = (end - start).abs() >= std::f64::consts::TAU;
-    if closed {
+    if arc_is_closed(start, end) {
         let angles: Vec<f64> = (0..50)
             .map(|i| i as f64 * std::f64::consts::TAU / 49.0)
             .collect();
@@ -1693,9 +1692,16 @@ fn arc_shape_points(
     }
 }
 
+/// silx `_ArcGeometry.isClosed`: the sweep is `numpy.isclose` to a full turn
+/// (`|Δ − 2π| <= 1e-8 + 1e-5·2π`).
+fn arc_is_closed(start: f64, end: f64) -> bool {
+    let turn = std::f64::consts::TAU;
+    ((end - start).abs() - turn).abs() <= 1e-8 + 1e-5 * turn
+}
+
 /// Data-space position of arc shape-vertex `index`, mirroring silx `ArcROI`'s
 /// handle layout: 0 = mid (at the central `radius`, mid angle), 1 = outer/weight
-/// (the outer radius at the mid angle), 2 = start point, 3 = end point. Returns
+/// (the outer radius at the mid angle; a quarter turn past the start when closed), 2 = start point, 3 = end point. Returns
 /// `None` for any other index or a non-arc ROI.
 fn arc_vertex_pos(roi: &Roi, index: usize) -> Option<(f64, f64)> {
     let Roi::Arc {
@@ -1708,11 +1714,21 @@ fn arc_vertex_pos(roi: &Roi, index: usize) -> Option<(f64, f64)> {
     else {
         return None;
     };
-    let mid_angle = (start_angle + end_angle) * 0.5;
+    // silx `_updateMidHandle` / `_updateWeightHandle`: a closed arc has its mid
+    // handle opposite the start and its weight handle a quarter turn past it.
+    let (mid_angle, weight_angle) = if arc_is_closed(*start_angle, *end_angle) {
+        (
+            start_angle + std::f64::consts::PI,
+            start_angle + std::f64::consts::FRAC_PI_2,
+        )
+    } else {
+        let mid = (start_angle + end_angle) * 0.5;
+        (mid, mid)
+    };
     let at = |r: f64, a: f64| (center.0 + r * a.cos(), center.1 + r * a.sin());
     Some(match index {
         0 => at(*radius, mid_angle),
-        1 => at(arc_outer_radius(*radius, *weight), mid_angle),
+        1 => at(arc_outer_radius(*radius, *weight), weight_angle),
         2 => at(*radius, *start_angle),
         3 => at(*radius, *end_angle),
         _ => return None,
@@ -2459,6 +2475,33 @@ mod tests {
         } else {
             panic!("not an arc");
         }
+    }
+
+    #[test]
+    fn closed_arc_weight_handle_sits_a_quarter_turn_after_the_start() {
+        // silx `_updateWeightHandle`: a closed arc (sweep isclose 2π) puts the
+        // weight handle at `startAngle + π/2`, not at the mid angle.
+        let arc = Roi::Arc {
+            center: (1.0, 1.0),
+            radius: 2.0,
+            weight: 2.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU,
+        };
+        let weight = arc_vertex_pos(&arc, 1).unwrap();
+        assert!((weight.0 - 1.0).abs() < 1e-9 && (weight.1 - 4.0).abs() < 1e-9);
+        let mid = arc_vertex_pos(&arc, 0).unwrap();
+        assert!((mid.0 + 1.0).abs() < 1e-9 && (mid.1 - 1.0).abs() < 1e-9);
+        // numpy.isclose(delta, 2π): a sweep a hair under a full turn is closed too.
+        let almost = Roi::Arc {
+            center: (1.0, 1.0),
+            radius: 2.0,
+            weight: 2.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU - 1e-7,
+        };
+        let weight = arc_vertex_pos(&almost, 1).unwrap();
+        assert!((weight.0 - 1.0).abs() < 1e-6 && (weight.1 - 4.0).abs() < 1e-6);
     }
 
     #[test]
