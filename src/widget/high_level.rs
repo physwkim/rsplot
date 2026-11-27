@@ -5842,6 +5842,15 @@ impl PlotWidget {
         handle
     }
 
+    /// Replace the colormap the scatter `handle` shows on the colorbar (silx
+    /// `Scatter.setColormap`); the bar follows it while the scatter is active.
+    fn set_scatter_colormap(&mut self, handle: ItemHandle, colormap: Colormap) {
+        if let Some(record) = self.item_record_mut(handle) {
+            record.scatter_colormap = Some(colormap);
+        }
+        self.sync_colorbar_source();
+    }
+
     /// Point the side colorbar at what silx `ColorBarWidget` follows: the
     /// active image; with none, the active scatter's colormap; with neither,
     /// no colormap (`_activeImageChanged` / `_activeScatterChanged`).
@@ -15328,19 +15337,6 @@ fn image_view_colorbar(colormap: &Colormap) -> crate::widget::colorbar::ColorBar
     crate::widget::colorbar::ColorBarWidget::new(colormap.clone())
 }
 
-/// Build the [`ScatterView`] side colorbar from its retained value colormap
-/// (silx `ScatterView.getColorBarWidget`, ScatterView.py:83-88). Returns `None`
-/// the plot default colormap when no data has been uploaded yet (`colormap` is
-/// `None`): the empty scatter stays active in silx. Split out from
-/// [`ScatterView::colorbar`] so the colormap→colorbar mapping is unit-testable
-/// without a GPU backend.
-fn scatter_view_colorbar(
-    colormap: Option<&Colormap>,
-    default: &Colormap,
-) -> crate::widget::colorbar::ColorBarWidget {
-    image_view_colorbar(colormap.unwrap_or(default))
-}
-
 /// Project a [`crate::widget::scatter_mask::ScatterMaskWidget`]'s per-point
 /// level buffer onto the boolean point selection applied to the scatter (silx
 /// `ScatterView` mask: a point is selected when its level is non-zero). Split
@@ -17084,10 +17080,6 @@ pub struct ScatterView {
     /// The curve drawing the mask over the data scatter (silx `_mask_scatter`),
     /// and the per-point colours last uploaded to it.
     mask_overlay: Option<(ItemHandle, Vec<Color32>)>,
-    /// Whether the side colorbar column is shown (silx `ColorBarAction`,
-    /// ScatterView's `ColorBarWidget` visibility). Defaults to `true`; even when
-    /// `true` the column is only reserved once data with a colormap exists.
-    show_colorbar: bool,
     /// Optional per-point alpha in `[0, 1]` (silx `Scatter` `alpha` array,
     /// scatter.py:1051-1060). When set, it scales each point's colormap RGBA
     /// alpha in the `Points` visualization (silx
@@ -17118,8 +17110,8 @@ impl ScatterView {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_cursor(true);
         // silx `__createEmptyScatter`: the scatter item always exists.
-        let scatter_handle = inner.add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
-        inner.set_item_legend(scatter_handle, SCATTER_VIEW_LEGEND);
+        let scatter_handle =
+            inner.add_scatter_with_legend(&[], &[], &[], None, SCATTER_VIEW_LEGEND);
         Self {
             inner,
             scatter_handle,
@@ -17136,7 +17128,6 @@ impl ScatterView {
             grid: Default::default(),
             scatter_toolbar: crate::widget::toolbars::ScatterToolBar::new(),
             mask: crate::widget::scatter_mask::ScatterMaskWidget::new(0),
-            show_colorbar: true,
             alpha: None,
             cursor: None,
             profile: ProfileHost::new(render_state, id),
@@ -17170,18 +17161,6 @@ impl ScatterView {
             CurveSpec::new(&[], &[], Color32::WHITE),
         );
         self.inner.set_retained_data(self.scatter_handle, None);
-    }
-
-    /// Whether the side colorbar column is shown (silx `ColorBarAction`).
-    pub fn show_colorbar(&self) -> bool {
-        self.show_colorbar
-    }
-
-    /// Show or hide the side colorbar column (silx `ColorBarAction`). When
-    /// hidden, [`Self::show`] does not reserve the colorbar column and the
-    /// scatter plot fills the freed width.
-    pub fn set_show_colorbar(&mut self, show: bool) {
-        self.show_colorbar = show;
     }
 
     /// The retained per-point alpha array in `[0, 1]` (silx `Scatter` `alpha`),
@@ -17296,11 +17275,9 @@ impl ScatterView {
         self.clear_data();
         self.inner.clear();
         self.mask_overlay = None;
-        self.scatter_handle = self
-            .inner
-            .add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
-        self.inner
-            .set_item_legend(self.scatter_handle, SCATTER_VIEW_LEGEND);
+        self.scatter_handle =
+            self.inner
+                .add_scatter_with_legend(&[], &[], &[], None, SCATTER_VIEW_LEGEND);
     }
 
     /// Reset the scatter to no data (silx `ScatterView.setData(None, None, None)`).
@@ -17314,6 +17291,9 @@ impl ScatterView {
         self.sync_profile_colormap();
         self.mask.reset_len(0);
         self.blank_scatter_item();
+        let default = self.inner.default_colormap().clone();
+        self.inner
+            .set_scatter_colormap(self.scatter_handle, default);
         for handle in [self.grid_handle.take(), self.triangles_handle.take()]
             .into_iter()
             .flatten()
@@ -17608,6 +17588,8 @@ impl ScatterView {
         // pixels, so it is drawn with the pinned copy.
         let (resolved, colormap) = scatter_rendering_colormap(&colormap, colormapped);
         self.colormap = Some(resolved);
+        self.inner
+            .set_scatter_colormap(self.scatter_handle, colormap.clone());
 
         match self.visualization {
             ScatterVisualization::Points => {
@@ -17783,17 +17765,6 @@ impl ScatterView {
     /// data has been uploaded.
     pub fn colormap(&self) -> Option<&Colormap> {
         self.colormap.as_ref()
-    }
-
-    /// A [`ColorBarWidget`] for the scatter's value colormap, used by
-    /// [`Self::show`] to render the side colorbar (silx
-    /// `ScatterView.getColorBarWidget`, ScatterView.py:83-88). The bar's value
-    /// limits track the colormap's `vmin`/`vmax`. Before any data it shows the
-    /// plot default colormap.
-    ///
-    /// [`ColorBarWidget`]: crate::widget::colorbar::ColorBarWidget
-    pub fn colorbar(&self) -> crate::widget::colorbar::ColorBarWidget {
-        scatter_view_colorbar(self.colormap.as_ref(), self.inner.default_colormap())
     }
 
     /// The scatter mask, sized to the point count of the last [`Self::set_data`]
@@ -18083,7 +18054,7 @@ impl ScatterView {
     /// ScatterView.py:128), then output.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         use crate::widget::toolbars::{InteractiveModeToolBar, OutputToolBar};
-        let show_colorbar = self.show_colorbar;
+        let show_colorbar = self.inner.show_colorbar();
         let mask_open = self.mask_open;
         let mut toggle = false;
         let mut toggle_mask = false;
@@ -18165,35 +18136,10 @@ impl ScatterView {
         }
     }
 
-    /// Render the scatter plot with the value colorbar beside it.
-    ///
-    /// The colorbar occupies a fixed-width column on the right, synced to the
-    /// value colormap's limits (silx `ScatterView` grid colorbar,
-    /// ScatterView.py:83-88). Before any data it shows the plot default colormap.
+    /// Render the scatter plot; its side colorbar is the plot's own, following
+    /// the scatter item (silx `ScatterView`'s `ColorBarWidget` on the plot).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
-        let avail = ui.available_size();
-        let colorbar = self.colorbar();
-        let colorbar_w = colorbar_column_width(self.show_colorbar, true);
-        // Subtract the inter-child gap `ui.horizontal` inserts before the
-        // colorbar, or the row overflows the window and the colorbar's value
-        // labels clip at the window's right edge (see `row_content_width`).
-        let spacing = ui.spacing().item_spacing.x;
-        let plot_w = row_content_width(avail.x, colorbar_w, u32::from(colorbar_w > 0.0), spacing);
-        let response = ui
-            .horizontal(|ui| {
-                let response = ui
-                    .allocate_ui(egui::vec2(plot_w, avail.y), |ui| self.inner.show(ui))
-                    .inner;
-                if colorbar_w > 0.0 {
-                    // silx `ScatterView` gives its colorbar a white background.
-                    egui::Frame::new().fill(Color32::WHITE).show(ui, |ui| {
-                        ui.visuals_mut().override_text_color = Some(Color32::BLACK);
-                        colorbar.ui(ui, egui::vec2(colorbar_w, avail.y));
-                    });
-                }
-                response
-            })
-            .inner;
+        let response = self.inner.show(ui);
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).
         self.show_profile(ui, &response);
@@ -21841,24 +21787,6 @@ mod tests {
         let bar = image_view_colorbar(&cmap);
         assert_eq!(bar.colormap.as_ref().unwrap().vmin, -3.0);
         assert_eq!(bar.colormap.as_ref().unwrap().vmax, 9.5);
-        assert_eq!(
-            bar.orientation,
-            crate::widget::colorbar::ColorBarOrientation::Vertical
-        );
-    }
-
-    #[test]
-    fn scatter_view_colorbar_tracks_value_colormap_limits() {
-        // The ScatterView side colorbar is synced to the value colormap's
-        // limits; before any data it shows the plot default colormap, as the
-        // empty active scatter of silx `__createEmptyScatter` does.
-        let default = Colormap::autoscale(ColormapName::Gray);
-        let bar = scatter_view_colorbar(None, &default);
-        assert_eq!(bar.colormap.as_ref(), Some(&default));
-        let cmap = Colormap::viridis(2.5, 41.0);
-        let bar = scatter_view_colorbar(Some(&cmap), &default);
-        assert_eq!(bar.colormap.as_ref().unwrap().vmin, 2.5);
-        assert_eq!(bar.colormap.as_ref().unwrap().vmax, 41.0);
         assert_eq!(
             bar.orientation,
             crate::widget::colorbar::ColorBarOrientation::Vertical
