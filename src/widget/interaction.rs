@@ -690,9 +690,11 @@ impl DrawState {
     pub fn on_release(&mut self, input: DrawInput) -> Option<DrawEvent> {
         match self.mode {
             DrawMode::Rectangle | DrawMode::Ellipse | DrawMode::Line => match &mut self.phase {
-                Phase::TwoPoint { selecting, .. } if !*selecting => {
+                Phase::TwoPoint { start, selecting } if !*selecting => {
+                    // silx Start.onRelease -> Select.enterState -> select().
                     *selecting = true;
-                    None
+                    let start = *start;
+                    Some(self.two_point_progress(start, input))
                 }
                 Phase::TwoPoint { start, .. } => {
                     let start = *start;
@@ -3135,6 +3137,21 @@ mod tests {
                 assert_eq!(points, vec![(0.0, 0.0), (6.0, 6.0), (7.0, 7.0)]);
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn two_point_release_in_the_start_state_reports_progress() {
+        // silx Select2Points: Start.onRelease goes to Select, whose enterState
+        // calls select() -> drawingProgress; the shape is not finished yet.
+        for mode in [DrawMode::Rectangle, DrawMode::Line, DrawMode::Ellipse] {
+            let mut s = DrawState::new(mode);
+            let a = di((2.0, 2.0), (20.0, 80.0));
+            assert!(s.on_press(a).is_none());
+            assert!(
+                matches!(s.on_release(a), Some(DrawEvent::InProgress { .. })),
+                "{mode:?}"
+            );
         }
     }
 
