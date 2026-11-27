@@ -167,6 +167,23 @@ pub(crate) enum Bound {
     Gamma,
 }
 
+/// The normalization combo box entries, in silx's order
+/// (`ColormapDialog.__init__`).
+const NORMALIZATIONS: [(Normalization, &str); 5] = [
+    (Normalization::Linear, "Linear"),
+    (Normalization::Gamma, "Gamma correction"),
+    (Normalization::Arcsinh, "Arcsinh"),
+    (Normalization::Log, "Logarithmic"),
+    (Normalization::Sqrt, "Square root"),
+];
+
+fn normalization_label(norm: Normalization) -> &'static str {
+    NORMALIZATIONS
+        .iter()
+        .find(|(n, _)| *n == norm)
+        .map_or("", |(_, label)| label)
+}
+
 /// Limits of the gamma spin box (silx `_gammaSpinBox.setRange(0.01, 100.0)`).
 const GAMMA_RANGE: (f32, f32) = (0.01, 100.0);
 
@@ -664,30 +681,12 @@ impl ColormapDialog {
                     crate::widget::form::label(ui, LABEL_W, "Normalization:");
                     let prev_norm = self.normalization;
                     egui::ComboBox::from_id_salt("cmap_norm")
-                        .selected_text(format!("{:?}", self.normalization))
+                        .selected_text(normalization_label(self.normalization))
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.normalization,
-                                Normalization::Linear,
-                                "Linear",
-                            );
-                            ui.selectable_value(&mut self.normalization, Normalization::Log, "Log");
-                            ui.selectable_value(
-                                &mut self.normalization,
-                                Normalization::Sqrt,
-                                "Sqrt",
-                            );
-                            ui.selectable_value(
-                                &mut self.normalization,
-                                Normalization::Gamma,
-                                "Gamma",
-                            );
-                            ui.selectable_value(
-                                &mut self.normalization,
-                                Normalization::Arcsinh,
-                                "Arcsinh",
-                            );
+                            for (norm, label) in NORMALIZATIONS {
+                                ui.selectable_value(&mut self.normalization, norm, label);
+                            }
                         });
                     if self.normalization != prev_norm {
                         changed = true;
@@ -1905,5 +1904,37 @@ mod tests {
         let h = dialog_harness(&dialog, &[1.0, 2.0]);
         assert!(h.query_by_label("Colormap:").is_some());
         assert!(h.query_by_label("Name:").is_none());
+    }
+
+    /// silx normalization combo: Linear, Gamma correction, Arcsinh,
+    /// Logarithmic, Square root (`ColormapDialog.__init__`).
+    #[test]
+    fn normalization_combo_lists_the_silx_names_in_order() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0]);
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .nth(1)
+            .expect("normalization combo")
+            .click();
+        h.run();
+        let ys: Vec<f32> = [
+            "Linear",
+            "Gamma correction",
+            "Arcsinh",
+            "Logarithmic",
+            "Square root",
+        ]
+        .iter()
+        .map(|l| {
+            h.get_all_by_label(l)
+                .last()
+                .unwrap_or_else(|| panic!("{l} missing"))
+                .rect()
+                .min
+                .y
+        })
+        .collect();
+        assert!(ys.windows(2).all(|w| w[0] < w[1]), "order: {ys:?}");
     }
 }
