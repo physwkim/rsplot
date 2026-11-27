@@ -352,3 +352,38 @@ fn image_view_accepts_rgb_without_alpha_as_opaque() {
     assert!(view.set_image_rgb(2, 1, 2, &[0; 4]).is_err(), "2 channels");
     assert!(view.set_image_rgb(2, 1, 3, &[0; 5]).is_err(), "length");
 }
+
+/// Pixels that read as opaque red in an `ImageView` showing one red RGBA image
+/// at `alpha`.
+fn opaque_red_pixels(alpha: f32) -> usize {
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image_rgb(1, 1, 4, &[255, 0, 0, 255])
+        .expect("rgba data");
+    view.set_alpha(alpha);
+    let app = Rc::new(RefCell::new(view));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui, None, None);
+        });
+    harness.step();
+    harness.step();
+    let image = harness.render().expect("headless wgpu render");
+    image
+        .pixels()
+        .filter(|p| p.0[0] > 230 && p.0[1] < 40 && p.0[2] < 40)
+        .count()
+}
+
+#[test]
+fn image_view_alpha_slider_applies_to_an_rgba_image() {
+    // silx `ImageRgba._addBackendRenderer` passes `alpha=self.getAlpha()`, and
+    // `ActiveImageAlphaSlider` sets it on the active image.
+    let solid = opaque_red_pixels(1.0);
+    assert!(solid > 100, "opaque image is solid red, got {solid}");
+    assert_eq!(opaque_red_pixels(0.5), 0, "half alpha blends with the page");
+}

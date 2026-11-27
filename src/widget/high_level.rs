@@ -15621,6 +15621,8 @@ pub struct ImageView {
     image_handle: Option<ItemHandle>,
     /// The image at `image_handle` is an RGB(A) one ([`ImageView::set_image_rgb`]).
     image_is_rgba: bool,
+    /// The pixels of the RGB(A) image, kept to re-upload it when its alpha changes.
+    rgba_pixels: Vec<[u8; 4]>,
     histo_h_curve: Option<ItemHandle>,
     /// The profile curves shown in the side plots when
     /// [`ProfileWindowBehavior::Embedded`].
@@ -15870,6 +15872,7 @@ impl ImageView {
             sync_y: crate::widget::sync::SyncAxes::new().with_sync_x(false),
             image_handle: None,
             image_is_rgba: false,
+            rgba_pixels: Vec::new(),
             histo_h_curve: None,
             histo_v_curve: None,
             histo_h_profile: None,
@@ -16008,6 +16011,7 @@ impl ImageView {
             .map(|px| [px[0], px[1], px[2], px.get(3).copied().unwrap_or(255)])
             .collect();
         let pixels = rgba.as_slice();
+        self.rgba_pixels.clone_from(&rgba);
         if !self.image_is_rgba
             && let Some(handle) = self.image_handle.take()
         {
@@ -16026,16 +16030,24 @@ impl ImageView {
             .collect();
         self.histogram_norm = None;
         self.value_histogram = None;
-        let spec = ImageSpec::rgba(width, height, pixels);
+        self.image_is_rgba = true;
+        self.upload_rgba_image();
+        self.image_is_rgba = true;
+        self.rebuild_histograms();
+        Ok(())
+    }
+
+    /// Add or update the RGB(A) image with the slider's alpha (silx
+    /// `ImageRgba._addBackendRenderer` passes `alpha=self.getAlpha()`).
+    fn upload_rgba_image(&mut self) {
+        let mut spec = ImageSpec::rgba(self.width, self.height, &self.rgba_pixels);
+        spec.alpha = self.alpha.alpha();
         match self.image_handle {
             Some(handle) => {
                 self.image_plot.update_image_spec(handle, spec);
             }
             None => self.image_handle = Some(self.image_plot.add_image_spec(spec)),
         }
-        self.image_is_rgba = true;
-        self.rebuild_histograms();
-        Ok(())
     }
 
     /// Remove an RGB(A) image so a scalar one takes its place.
@@ -16053,7 +16065,11 @@ impl ImageView {
     /// through one spec keeps the alpha (silx `ActiveImageAlphaSlider`) in sync
     /// with the displayed image.
     fn upload_image(&mut self) {
-        if self.image_is_rgba || self.width == 0 || self.pixels.is_empty() {
+        if self.image_is_rgba {
+            self.upload_rgba_image();
+            return;
+        }
+        if self.width == 0 || self.pixels.is_empty() {
             return;
         }
         // Mask path (silx `getValueData`): when the mask editor has any masked
