@@ -2511,7 +2511,9 @@ impl Isosurface {
     /// change). Fixed levels are left unchanged.
     pub fn resolve(&mut self, data: &[f32]) {
         if let Some(f) = self.auto {
-            self.level = f(data);
+            // silx `_update`: no data leaves an auto level NaN, the function
+            // is not called.
+            self.level = if data.is_empty() { f32::NAN } else { f(data) };
         }
     }
 }
