@@ -460,8 +460,7 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     });
     // silx `IsosurfaceRow` "Opacity": a 0-255 row on the colour's alpha.
     let [r, g, b, a] = color.to_srgba_unmultiplied();
-    let mut alpha = a;
-    ui.add(egui::Slider::new(&mut alpha, 0..=255).text("Opacity"));
+    let alpha = commit_slider(ui, id, "Opacity", i32::from(a), 0..=255).map_or(a, |v| v as u8);
     if alpha != a {
         color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
     }
@@ -703,7 +702,13 @@ fn interpolation_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
 
 /// silx `SymbolRow` ("Marker") and `SymbolSizeRow` ("Marker size", 1..20);
 /// the size row is disabled when the item has one size per point.
-fn marker_widgets(ui: &mut Ui, marker: &mut PointMarker, size: &mut f32, size_enabled: bool) {
+fn marker_widgets(
+    ui: &mut Ui,
+    id: ItemId,
+    marker: &mut PointMarker,
+    size: &mut f32,
+    size_enabled: bool,
+) {
     let shown = MARKER_NAMES
         .iter()
         .find(|(m, _)| m == marker)
@@ -715,12 +720,12 @@ fn marker_widgets(ui: &mut Ui, marker: &mut PointMarker, size: &mut f32, size_en
                 ui.selectable_value(marker, m, n);
             }
         });
-    ui.add_enabled(
-        size_enabled,
-        egui::Slider::new(size, 1.0..=MAX_MARKER_SIZE as f32)
-            .step_by(1.0)
-            .text("Marker size"),
-    );
+    ui.add_enabled_ui(size_enabled, |ui| {
+        let range = 1..=MAX_MARKER_SIZE as i32;
+        if let Some(v) = commit_slider(ui, id, "Marker size", *size as i32, range) {
+            *size = v as f32;
+        }
+    });
     if !size_enabled {
         ui.label("From data");
     }
@@ -733,7 +738,7 @@ fn symbol_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     };
     let (mut marker, mut size) = (sc.marker(), sc.size());
     let before = (marker, size);
-    marker_widgets(ui, &mut marker, &mut size, sc.sizes().is_none());
+    marker_widgets(ui, id, &mut marker, &mut size, sc.sizes().is_none());
     if (marker, size) != before {
         let sc = tree.item_mut::<Scatter3D>(id).expect("scatter3d");
         if marker != before.0 {
@@ -769,14 +774,13 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     ui.checkbox(&mut height, "Height map");
     let points = mode == Scatter2DVisualization::Points;
     ui.add_enabled_ui(points, |ui| {
-        marker_widgets(ui, &mut marker, &mut size, true)
+        marker_widgets(ui, id, &mut marker, &mut size, true)
     });
     ui.add_enabled_ui(mode == Scatter2DVisualization::Lines, |ui| {
-        ui.add(
-            egui::Slider::new(&mut width, 1.0..=MAX_LINE_WIDTH as f32)
-                .step_by(1.0)
-                .text("Line width"),
-        );
+        let range = 1..=MAX_LINE_WIDTH as i32;
+        if let Some(v) = commit_slider(ui, id, "Line width", width as i32, range) {
+            width = v as f32;
+        }
     });
     if (new_mode, height, marker, size, width) == before {
         return;
@@ -816,8 +820,8 @@ fn complex_isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> Iso
             }
         });
     colormap_rows(ui, tree, id);
-    let mut new_alpha = alpha;
-    ui.add(egui::Slider::new(&mut new_alpha, 0..=255).text("Opacity"));
+    let new_alpha =
+        commit_slider(ui, id, "Opacity", i32::from(alpha), 0..=255).map_or(alpha, |v| v as u8);
     let iso = tree.item_mut::<ComplexIsosurface>(id).expect("iso-surface");
     if new_level != level {
         iso.set_level(new_level);

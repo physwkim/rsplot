@@ -751,3 +751,40 @@ fn matrix_rows_read_as_semicolon_separated_g_text() {
     h.run();
     h.get_by_label("x:");
 }
+
+/// silx `ParamTreeView` `IntSliderEditor`: tracking is off, so the Opacity
+/// value is applied when the slider is released, not while it is dragged.
+#[test]
+fn opacity_slider_applies_on_release_not_while_dragging() {
+    use rsplot::egui::{Event, Modifiers, PointerButton};
+    let (t, _field, iso) = field_with_isosurface();
+    let (tree, mut h) = harness(t);
+    h.run();
+    let alpha =
+        |tree: &Rc<RefCell<SceneTree>>| tree.borrow().item::<Isosurface>(iso).unwrap().color().a();
+    assert_eq!(alpha(&tree), 255);
+    let rect = h.get_by_role_and_label(Role::Slider, "Opacity").rect();
+    let y = rect.center().y;
+    let start = rsplot::egui::pos2(rect.left() + rect.width() * 0.9, y);
+    let end = rsplot::egui::pos2(rect.left() + rect.width() * 0.2, y);
+    h.event(Event::PointerMoved(start));
+    h.run();
+    h.event(Event::PointerButton {
+        pos: start,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    h.run();
+    h.event(Event::PointerMoved(end));
+    h.run();
+    assert_eq!(alpha(&tree), 255, "a drag in progress writes nothing");
+    h.event(Event::PointerButton {
+        pos: end,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.run();
+    assert!(alpha(&tree) < 255, "release commits the dragged value");
+}
