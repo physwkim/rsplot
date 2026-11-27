@@ -626,3 +626,22 @@ fn a_complex_field_has_a_complex_mode_row_and_an_add_button() {
     );
     assert_eq!(isos(&tree), 0, "a mode change drops the iso-surfaces");
 }
+
+/// silx `IsosurfaceRow`: the rows are labelled "Level", "Color" and "Opacity".
+#[test]
+fn an_isosurface_labels_its_level_and_color_rows() {
+    let mut t = SceneTree::new();
+    let field = t.add_to_root(ScalarField3D::new().with_data(
+        &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        2,
+        2,
+        2,
+    ));
+    t.add(field, Isosurface::new(3.0, rsplot::egui::Color32::RED))
+        .unwrap();
+    let (_tree, mut h) = harness(t);
+    h.run();
+    h.get_by_label("Level");
+    h.get_by_label("Color");
+    h.get_by_role_and_label(Role::Slider, "Opacity");
+}

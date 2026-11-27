@@ -428,7 +428,11 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     let (mut level, mut color) = (iso.level(), iso.color());
     let before = (level, color);
     ui.horizontal(|ui| {
+        ui.label("Level");
         ui.add(DragValue::new(&mut level).speed(0.01));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Color");
         ui.color_edit_button_srgba(&mut color);
     });
     // silx `IsosurfaceRow` "Opacity": a 0-255 row on the colour's alpha.
