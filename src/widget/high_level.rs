@@ -119,6 +119,8 @@ pub enum PlotDataError {
     /// An extent or bounding box needs finite bounds with `min <= max` (silx
     /// `_BaseExtent.setRange` / `BoundingRect.setBounds`).
     InvalidRange { min: f64, max: f64 },
+    /// An RGB(A) image has 3 or 4 channels (silx `ImageRgba.setData`).
+    ImageChannels { channels: usize },
 }
 
 impl fmt::Display for PlotDataError {
@@ -146,6 +148,9 @@ impl fmt::Display for PlotDataError {
             }
             Self::InvalidRange { min, max } => {
                 write!(f, "range [{min}, {max}] is not finite with min <= max")
+            }
+            Self::ImageChannels { channels } => {
+                write!(f, "an RGB(A) image has 3 or 4 channels, got {channels}")
             }
         }
     }
@@ -15614,7 +15619,7 @@ pub struct ImageView {
     sync_x: crate::widget::sync::SyncAxes,
     sync_y: crate::widget::sync::SyncAxes,
     image_handle: Option<ItemHandle>,
-    /// The image at `image_handle` is an RGB(A) one ([`ImageView::set_image_rgba`]).
+    /// The image at `image_handle` is an RGB(A) one ([`ImageView::set_image_rgb`]).
     image_is_rgba: bool,
     histo_h_curve: Option<ItemHandle>,
     /// The profile curves shown in the side plots when
@@ -15975,22 +15980,34 @@ impl ImageView {
         Ok(())
     }
 
-    /// Display an RGB(A) image (silx `ImageView.setImage` with an `(h, w, 4)`
-    /// array). It carries no colormap, so the colorbar goes empty; the side
-    /// side sums run over its intensity.
-    pub fn set_image_rgba(
+    /// Display an RGB (`channels == 3`, opaque) or RGBA (`channels == 4`)
+    /// image from row-major interleaved bytes (silx `ImageView.setImage` with
+    /// an `(h, w, 3|4)` array). It carries no colormap, so the colorbar goes
+    /// empty; the side sums run over its intensity.
+    pub fn set_image_rgb(
         &mut self,
         width: u32,
         height: u32,
-        pixels: &[[u8; 4]],
+        channels: usize,
+        data: &[u8],
     ) -> Result<(), PlotDataError> {
-        let expected = (width as usize).saturating_mul(height as usize);
-        if pixels.len() != expected {
+        if channels != 3 && channels != 4 {
+            return Err(PlotDataError::ImageChannels { channels });
+        }
+        let count = (width as usize).saturating_mul(height as usize);
+        let expected = count.saturating_mul(channels);
+        if data.len() != expected {
             return Err(PlotDataError::ImageDataLength {
                 expected,
-                actual: pixels.len(),
+                actual: data.len(),
             });
         }
+        // silx `_convertImageToRgba32`: RGB gets alpha 255.
+        let rgba: Vec<[u8; 4]> = data
+            .chunks_exact(channels)
+            .map(|px| [px[0], px[1], px[2], px.get(3).copied().unwrap_or(255)])
+            .collect();
+        let pixels = rgba.as_slice();
         if !self.image_is_rgba
             && let Some(handle) = self.image_handle.take()
         {

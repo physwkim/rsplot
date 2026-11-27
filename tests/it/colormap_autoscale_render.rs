@@ -300,12 +300,12 @@ fn image_view_shows_rgba_data_without_a_colormap() {
     let mut view = ImageView::new(&rs, 0);
     view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
         .expect("image data");
-    view.set_image_rgba(1, 1, &[[255, 0, 0, 255]])
+    view.set_image_rgb(1, 1, 4, &[255, 0, 0, 255])
         .expect("rgba data");
     assert!(view.colorbar().colormap.is_none());
     assert_eq!(view.image_plot().get_all_images().len(), 1);
     assert!(
-        view.set_image_rgba(2, 2, &[[0; 4]]).is_err(),
+        view.set_image_rgb(2, 2, 4, &[0; 4]).is_err(),
         "length mismatch is refused"
     );
     view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
@@ -320,7 +320,7 @@ fn image_view_rgba_side_histograms_sum_the_intensity() {
     // summed per column / row by `computeProfileSumOnRange`.
     let rs = new_render_state();
     let mut view = ImageView::new(&rs, 0);
-    view.set_image_rgba(2, 1, &[[100, 0, 0, 255], [0, 200, 0, 128]])
+    view.set_image_rgb(2, 1, 4, &[100, 0, 0, 255, 0, 200, 0, 128])
         .expect("rgba data");
     let cols = view
         .histogram(rsplot::ImageHistogramAxis::X)
@@ -333,4 +333,22 @@ fn image_view_rgba_side_histograms_sum_the_intensity() {
         .histogram(rsplot::ImageHistogramAxis::Y)
         .expect("histogram");
     assert!((rows.data[0] - (expected[0] + expected[1])).abs() < 1e-3);
+}
+
+#[test]
+fn image_view_accepts_rgb_without_alpha_as_opaque() {
+    // silx `setImage` takes (h, w, 3): `_convertImageToRgba32` adds alpha 255.
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image_rgb(2, 1, 3, &[100, 0, 0, 0, 200, 0])
+        .expect("rgb data");
+    assert!(view.colorbar().colormap.is_none());
+    let cols = view
+        .histogram(rsplot::ImageHistogramAxis::X)
+        .expect("histogram");
+    for (got, want) in cols.data.iter().zip([100.0 * 0.299, 200.0 * 0.587]) {
+        assert!((got - want).abs() < 1e-3, "got {got}, want {want}");
+    }
+    assert!(view.set_image_rgb(2, 1, 2, &[0; 4]).is_err(), "2 channels");
+    assert!(view.set_image_rgb(2, 1, 3, &[0; 5]).is_err(), "length");
 }
