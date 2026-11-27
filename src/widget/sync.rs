@@ -66,6 +66,11 @@ pub struct SyncAxes {
     /// (silx `syncCenter`, linear scale only). Exclusive with
     /// [`Self::sync_limits`]. Default `false`.
     pub sync_center: bool,
+    /// Synchronize the zoom (size per pixel) along with the center (silx
+    /// `syncZoom`). Needs [`Self::sync_center`]; alone it synchronizes nothing,
+    /// as silx raises `NotImplementedError`. Exclusive with
+    /// [`Self::sync_limits`]. Default `false`.
+    pub sync_zoom: bool,
     synchronizing: bool,
     /// Per-plot limits seen at the last center sync (the plots keep their own
     /// ranges, so one shared "previous" value cannot detect the changed one).
@@ -88,6 +93,7 @@ impl Default for SyncAxes {
             sync_scale: true,
             sync_direction: true,
             sync_center: false,
+            sync_zoom: false,
             synchronizing: true,
             prev_center_x: Vec::new(),
             prev_center_y: Vec::new(),
@@ -128,6 +134,7 @@ impl SyncAxes {
         self.sync_limits = on;
         if on {
             self.sync_center = false;
+            self.sync_zoom = false;
         }
         self
     }
@@ -137,6 +144,17 @@ impl SyncAxes {
     /// Enabling it disables [`sync_limits`](Self::sync_limits).
     pub fn with_sync_center(mut self, on: bool) -> Self {
         self.sync_center = on;
+        if on {
+            self.sync_limits = false;
+        }
+        self
+    }
+
+    /// Enable or disable zoom synchronization (silx `syncZoom`); use with
+    /// [`with_sync_center`](Self::with_sync_center). Enabling it disables
+    /// [`sync_limits`](Self::sync_limits).
+    pub fn with_sync_zoom(mut self, on: bool) -> Self {
+        self.sync_zoom = on;
         if on {
             self.sync_limits = false;
         }
@@ -203,7 +221,18 @@ impl SyncAxes {
     /// - Otherwise, per aspect, the first plot whose current state differs
     ///   from the previously seen value is used as the source.
     /// - A no-op for empty slices or when nothing is enabled.
+    ///
+    /// The plots carry no pixel size here, so
+    /// [`sync_zoom`](Self::sync_zoom) leaves them out; use
+    /// [`sync_with`](Self::sync_with) for those.
     pub fn sync(&mut self, plots: &mut [&mut Plot]) {
+        let mut targets: Vec<SyncPlot> = plots.iter_mut().map(|p| SyncPlot::new(p)).collect();
+        self.sync_with(&mut targets);
+    }
+
+    /// [`sync`](Self::sync) for plots that report their pixel size
+    /// (see [`SyncPlot`]).
+    pub fn sync_with(&mut self, plots: &mut [SyncPlot]) {
         if self.synchronizing {
             self.run(plots, None);
         }
@@ -212,28 +241,34 @@ impl SyncAxes {
     /// Push plot `main`'s state to all the others now, whatever was seen
     /// before (silx `synchronize(mainAxis)`). Works while stopped too.
     pub fn synchronize(&mut self, plots: &mut [&mut Plot], main: usize) {
-        self.run(plots, Some(main));
+        let mut targets: Vec<SyncPlot> = plots.iter_mut().map(|p| SyncPlot::new(p)).collect();
+        self.run(&mut targets, Some(main));
     }
 
-    fn run(&mut self, plots: &mut [&mut Plot], main: Option<usize>) {
+    fn run(&mut self, plots: &mut [SyncPlot], main: Option<usize>) {
         if plots.is_empty() {
             return;
         }
 
+        let live = vec![true; plots.len()];
+
         if self.sync_x {
+            let axis = Axis::X;
             if self.sync_center {
+                let zoom = self.sync_zoom;
                 sync_center(
                     plots,
+                    &live,
                     main,
                     &mut self.prev_center_x,
-                    |p| (p.limits.0, p.limits.1),
-                    |p| p.x_scale,
-                    |p, (x0, x1)| p.limits = (x0, x1, p.limits.2, p.limits.3),
+                    zoom.then_some(axis),
+                    axis,
                 );
             }
             if self.sync_limits {
                 sync_aspect(
                     plots,
+                    &live,
                     main,
                     &mut self.prev_x,
                     |p| (p.limits.0, p.limits.1),
@@ -243,17 +278,17 @@ impl SyncAxes {
             if self.sync_scale {
                 sync_aspect(
                     plots,
+                    &live,
                     main,
                     &mut self.prev_x_scale,
                     |p| p.x_scale,
-                    |p, s| {
-                        p.x_scale = s;
-                    },
+                    |p, s| p.x_scale = s,
                 );
             }
             if self.sync_direction {
                 sync_aspect(
                     plots,
+                    &live,
                     main,
                     &mut self.prev_x_inverted,
                     |p| p.x_inverted,
@@ -263,19 +298,22 @@ impl SyncAxes {
         }
 
         if self.sync_y {
+            let axis = Axis::Y;
             if self.sync_center {
+                let zoom = self.sync_zoom;
                 sync_center(
                     plots,
+                    &live,
                     main,
                     &mut self.prev_center_y,
-                    |p| (p.limits.2, p.limits.3),
-                    |p| p.y_scale,
-                    |p, (y0, y1)| p.limits = (p.limits.0, p.limits.1, y0, y1),
+                    zoom.then_some(axis),
+                    axis,
                 );
             }
             if self.sync_limits {
                 sync_aspect(
                     plots,
+                    &live,
                     main,
                     &mut self.prev_y,
                     |p| (p.limits.2, p.limits.3),
@@ -285,17 +323,17 @@ impl SyncAxes {
             if self.sync_scale {
                 sync_aspect(
                     plots,
+                    &live,
                     main,
                     &mut self.prev_y_scale,
                     |p| p.y_scale,
-                    |p, s| {
-                        p.y_scale = s;
-                    },
+                    |p, s| p.y_scale = s,
                 );
             }
             if self.sync_direction {
                 sync_aspect(
                     plots,
+                    &live,
                     main,
                     &mut self.prev_y_inverted,
                     |p| p.y_inverted,
@@ -306,62 +344,144 @@ impl SyncAxes {
     }
 }
 
-/// One aspect's per-frame sync: pick the source (the first plot whose state
-/// differs from `prev`, or the first plot when `prev` is unset), write it to
-/// every plot, and remember it.
+/// A plot handed to [`SyncAxes::sync_with`] with what silx reads from the
+/// axis' plot widget: the plot area in pixels (`getPlotBoundsInPixels`) for
+/// `syncZoom`.
+pub struct SyncPlot<'a> {
+    /// The plot to synchronize.
+    pub plot: &'a mut Plot,
+    /// Plot area `(width, height)` in pixels; `None` when not laid out yet
+    /// (treated as 0, which silx skips).
+    pub pixel_size: Option<(f32, f32)>,
+}
+
+impl<'a> SyncPlot<'a> {
+    /// A visible plot with unknown pixel size.
+    pub fn new(plot: &'a mut Plot) -> Self {
+        Self {
+            plot,
+            pixel_size: None,
+        }
+    }
+
+    /// With its plot area in pixels.
+    pub fn with_pixel_size(mut self, width: f32, height: f32) -> Self {
+        self.pixel_size = Some((width, height));
+        self
+    }
+
+    fn pixel_range(&self, axis: Axis) -> f64 {
+        self.pixel_size.map_or(0.0, |(w, h)| match axis {
+            Axis::X => w as f64,
+            Axis::Y => h as f64,
+        })
+    }
+
+    fn limits(&self, axis: Axis) -> (f64, f64) {
+        let l = self.plot.limits;
+        match axis {
+            Axis::X => (l.0, l.1),
+            Axis::Y => (l.2, l.3),
+        }
+    }
+
+    fn set_limits(&mut self, axis: Axis, (a, b): (f64, f64)) {
+        let l = self.plot.limits;
+        self.plot.limits = match axis {
+            Axis::X => (a, b, l.2, l.3),
+            Axis::Y => (l.0, l.1, a, b),
+        };
+    }
+
+    fn scale(&self, axis: Axis) -> Scale {
+        match axis {
+            Axis::X => self.plot.x_scale,
+            Axis::Y => self.plot.y_scale,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Axis {
+    X,
+    Y,
+}
+
+/// One aspect's per-frame sync: pick the source (the first live plot whose
+/// state differs from `prev`, or the first plot when `prev` is unset), write
+/// it to every live plot, and remember it. Returns the source plot.
 fn sync_aspect<T: Copy + PartialEq>(
-    plots: &mut [&mut Plot],
+    plots: &mut [SyncPlot],
+    live: &[bool],
     main: Option<usize>,
     prev: &mut Option<T>,
     get: impl Fn(&Plot) -> T,
     mut set: impl FnMut(&mut Plot, T),
-) {
+) -> Option<usize> {
     let source = match (main, *prev) {
-        (Some(m), _) => Some(get(plots[m])),
-        (None, None) => Some(get(plots[0])),
-        (None, Some(p)) => plots.iter().map(|plot| get(plot)).find(|&v| v != p),
-    };
-    if let Some(value) = source {
-        for plot in plots.iter_mut() {
-            set(plot, value);
+        (Some(m), _) => Some(m),
+        (None, None) => Some(0),
+        (None, Some(p)) => (0..plots.len()).find(|&i| live[i] && get(plots[i].plot) != p),
+    }?;
+    let value = get(plots[source].plot);
+    for (i, plot) in plots.iter_mut().enumerate() {
+        if live[i] {
+            set(plot.plot, value);
         }
-        *prev = Some(value);
     }
+    *prev = Some(value);
+    Some(source)
 }
 
 /// Center sync of one axis kind (silx `__axisCenterChanged`): the source is
-/// the plot forced by `main`, else the first whose limits differ from its own
-/// last-seen ones (the first plot on the first call); every other plot is
-/// moved so its center matches, keeping its own range. A non-linear source
-/// scale is not synchronized (silx raises `NotImplementedError`).
+/// the plot forced by `main`, else the first live one whose limits differ from
+/// its own last-seen ones (the first plot on the first call); every other live
+/// plot is moved so its center matches, keeping its own range. With `zoom`
+/// (silx `__axisCenterAndZoomChanged`) the others instead take the source's
+/// size per pixel, so they show the same data per pixel; a plot without a
+/// pixel size is skipped, as silx skips a source of 0 pixels. A non-linear
+/// source scale is not synchronized (silx raises `NotImplementedError`).
 fn sync_center(
-    plots: &mut [&mut Plot],
+    plots: &mut [SyncPlot],
+    live: &[bool],
     main: Option<usize>,
     prev: &mut Vec<(f64, f64)>,
-    get: impl Fn(&Plot) -> (f64, f64),
-    scale: impl Fn(&Plot) -> Scale,
-    mut set: impl FnMut(&mut Plot, (f64, f64)),
-) {
+    zoom: Option<Axis>,
+    axis: Axis,
+) -> Option<usize> {
     let source = match main {
         Some(m) => Some(m),
         None if prev.len() != plots.len() => Some(0),
-        None => (0..plots.len()).find(|&i| get(plots[i]) != prev[i]),
+        None => (0..plots.len()).find(|&i| live[i] && plots[i].limits(axis) != prev[i]),
     };
-    let Some(source) = source else { return };
-    if scale(plots[source]) == Scale::Linear {
-        let (lo, hi) = get(plots[source]);
+    let source = source?;
+    if plots[source].scale(axis) == Scale::Linear {
+        let (lo, hi) = plots[source].limits(axis);
         let center = (lo + hi) * 0.5;
-        for (i, plot) in plots.iter_mut().enumerate() {
-            if i == source {
-                continue;
+        let source_pixels = plots[source].pixel_range(axis);
+        let pixel_size = (hi - lo) / source_pixels;
+        if zoom.is_none() || source_pixels != 0.0 {
+            for (i, plot) in plots.iter_mut().enumerate() {
+                if i == source || !live[i] {
+                    continue;
+                }
+                let half = if zoom.is_some() {
+                    let pixels = plot.pixel_range(axis);
+                    if pixels == 0.0 {
+                        continue;
+                    }
+                    pixels * 0.5 * pixel_size
+                } else {
+                    let (a, b) = plot.limits(axis);
+                    (b - a) * 0.5
+                };
+                let (a, b) = (center - half, center + half);
+                plot.set_limits(axis, if a > b { (b, a) } else { (a, b) });
             }
-            let (a, b) = get(plot);
-            let half = (b - a) * 0.5;
-            let (a, b) = (center - half, center + half);
-            set(plot, if a > b { (b, a) } else { (a, b) });
         }
     }
-    *prev = plots.iter().map(|p| get(p)).collect();
+    *prev = plots.iter().map(|p| p.limits(axis)).collect();
+    Some(source)
 }
 
 #[cfg(test)]
@@ -602,5 +722,47 @@ mod tests {
         assert!(s.sync_center && !s.sync_limits);
         let s = s.with_sync_limits(true);
         assert!(s.sync_limits && !s.sync_center);
+    }
+
+    // silx syncCenter + syncZoom (axis.py:312-326): the others take the
+    // source's data-per-pixel and its center, whatever their own range.
+    #[test]
+    fn sync_zoom_gives_every_plot_the_source_size_per_pixel() {
+        let mut sync = SyncAxes::new().with_sync_center(true).with_sync_zoom(true);
+        let mut a = plot_with_limits(0.0, 10.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 2.0, 0.0, 1.0);
+        let frame = |sync: &mut SyncAxes, a: &mut Plot, b: &mut Plot| {
+            sync.sync_with(&mut [
+                SyncPlot::new(a).with_pixel_size(100.0, 50.0),
+                SyncPlot::new(b).with_pixel_size(400.0, 50.0),
+            ]);
+        };
+        frame(&mut sync, &mut a, &mut b);
+        // a: 10 units / 100 px = 0.1 per px; b has 400 px -> 40 units wide.
+        assert_eq!((b.limits.0, b.limits.1), (-15.0, 25.0));
+        assert_eq!((a.limits.0, a.limits.1), (0.0, 10.0));
+
+        // Zooming b to 20 units over 400 px (0.05 per px) gives a 5 units.
+        b.limits = (0.0, 20.0, 0.0, 1.0);
+        frame(&mut sync, &mut a, &mut b);
+        assert_eq!((a.limits.0, a.limits.1), (7.5, 12.5));
+    }
+
+    // silx raises on a source of 0 pixels and does nothing (axis.py:318-319).
+    #[test]
+    fn sync_zoom_without_pixel_size_leaves_the_plots_alone() {
+        let mut sync = SyncAxes::new().with_sync_center(true).with_sync_zoom(true);
+        let mut a = plot_with_limits(0.0, 10.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 2.0, 0.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b]);
+        assert_eq!((b.limits.0, b.limits.1), (0.0, 2.0));
+    }
+
+    #[test]
+    fn sync_zoom_and_sync_limits_are_exclusive() {
+        let s = SyncAxes::new().with_sync_zoom(true);
+        assert!(s.sync_zoom && !s.sync_limits);
+        let s = s.with_sync_limits(true);
+        assert!(s.sync_limits && !s.sync_zoom);
     }
 }
