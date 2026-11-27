@@ -1422,12 +1422,7 @@ impl ProfileWindows {
                 continue;
             }
             match window {
-                RoiWindow::Curve(w) => {
-                    // `clear` also closes; the position is remembered, so
-                    // reopening restores it.
-                    w.clear();
-                    w.set_open(true);
-                }
+                RoiWindow::Curve(w) => w.clear(),
                 RoiWindow::Image(w) => w.clear(),
             }
         }

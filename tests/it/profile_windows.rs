@@ -182,3 +182,19 @@ fn windows_follow_the_manager() {
     h.run();
     assert!(app.borrow().windows.rois().is_empty());
 }
+
+#[test]
+fn a_curve_window_stays_open_when_its_item_goes_away() {
+    let (app, mut h) = harness();
+    let id = app.borrow_mut().manager.add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageHLine),
+        ManagedGeometry::Position(25.0),
+    );
+    h.run();
+    assert_eq!(app.borrow().windows.rois(), vec![id]);
+    // silx `requestUpdateProfile` empties the window and leaves it open.
+    app.borrow_mut().manager.set_item(None);
+    h.run();
+    assert_eq!(app.borrow().windows.rois(), vec![id]);
+    assert!(app.borrow_mut().windows.take_closed().is_empty());
+}

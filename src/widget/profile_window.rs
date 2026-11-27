@@ -576,14 +576,13 @@ impl ProfileWindow {
         self.open
     }
 
-    /// Forget the retained profile, remove its curves and close the window
-    /// (silx `ProfileManager.clearProfile`).
+    /// Forget the retained profile and remove its curves, leaving the window
+    /// open and empty (silx `ProfileWindow.setProfile(None)`).
     pub fn clear(&mut self) {
         self.source = None;
         for handle in self.curve_handles.drain(..) {
             self.plot.remove(handle);
         }
-        self.set_open(false);
     }
 
     /// Where the user last left the window (silx
