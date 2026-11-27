@@ -120,10 +120,11 @@ struct Interaction {
     /// caller via `set_roi_interaction_mode` so the `RoiInteractionModeChanged`
     /// event fires; the menu only signals intent.
     roi_set_interaction_mode: Option<(usize, RoiInteractionMode)>,
-    /// This frame's draw-state event in `RoiCreate` mode (silx `drawingProgress`
-    /// / `drawingFinished`), or `None`. Surfaced on `PlotResponse.draw_event` so
-    /// `high_level.rs` can emit the corresponding `PlotEvent`.
-    draw_event: Option<interaction::DrawEvent>,
+    /// This frame's draw-state events in `RoiCreate` mode (silx
+    /// `drawingProgress` / `drawingFinished`), oldest first. Surfaced on
+    /// `PlotResponse.draw_events` so `high_level.rs` can emit the
+    /// corresponding `PlotEvent`s.
+    draw_events: Vec<interaction::DrawEvent>,
     /// Handle of the marker a drag moved this frame (silx `markerMoving`), or
     /// `None`. Set only on the frame the marker actually moved.
     marker_moved: Option<crate::core::backend::ItemHandle>,
@@ -386,15 +387,12 @@ pub struct PlotResponse {
     /// data coordinates are projected through the display [`Transform`]. A
     /// click/double-click takes precedence over a bare move in the same frame.
     pub pointer_event: Option<interaction::PlotPointerEvent>,
-    /// The latest draw-mode event produced this frame (silx `drawingProgress` /
-    /// `drawingFinished`), or `None`. Populated only by
-    /// [`PlotView::show_with_draw`]; the plain [`PlotView::show`] /
-    /// [`PlotView::show_with_interaction`] paths leave it `None` (they run no
-    /// draw state machine).
-    pub draw_event: Option<interaction::DrawEvent>,
-    /// Every draw-mode event this frame, oldest first; [`Self::draw_event`] is
-    /// the last. A freehand drag's first frame carries two, as silx notifies
-    /// `beginDrag` and `drag` separately.
+    /// Every draw-mode event produced this frame, oldest first (silx
+    /// `drawingProgress` / `drawingFinished`). Filled by
+    /// [`PlotView::show_with_draw`] and, in [`PlotInteractionMode::RoiCreate`],
+    /// by the ROI draw; empty on the plain [`PlotView::show`] /
+    /// [`PlotView::show_with_interaction`] paths. A freehand drag's first frame
+    /// carries two, as silx notifies `beginDrag` and `drag` separately.
     pub draw_events: Vec<interaction::DrawEvent>,
     /// The active primary-pointer interaction mode this frame (silx's current
     /// `Interaction.StateMachine` mode), surfaced read-only for status-bar UIs.
@@ -411,15 +409,11 @@ pub struct PlotResponse {
     pub colorbar_dragged_gamma: Option<f64>,
 }
 
-/// What [`PlotView::show_with_draw`] returns: the [`PlotResponse`] plus the
-/// draw-mode event (if any) produced this frame.
+/// What [`PlotView::show_with_draw`] returns: the [`PlotResponse`], whose
+/// [`PlotResponse::draw_events`] carries the draw-mode events of this frame.
 pub struct DrawResponse {
     /// The underlying plot response (egui response + display transform).
     pub plot: PlotResponse,
-    /// The [`DrawEvent`](interaction::DrawEvent) produced this frame: an
-    /// `InProgress` preview while drawing, or `Finished` when the shape
-    /// completes. `None` when nothing changed this frame.
-    pub event: Option<interaction::DrawEvent>,
 }
 
 /// The caller-supplied callbacks [`apply_interaction`] consults.
@@ -617,7 +611,7 @@ impl<'a> PlotView<'a> {
             marker_moved,
             marker_drag_started,
             marker_drag_finished,
-            draw_event,
+            draw_events,
             pointer_event,
         } = apply_interaction(ui, &response, plot, area, &view, interaction_mode, hooks);
 
@@ -937,10 +931,9 @@ impl<'a> PlotView<'a> {
             item_drag,
             pointer_event,
             // Set in `RoiCreate` mode from the draw state machine (silx
-            // drawingProgress / drawingFinished); `None` in other modes.
-            // `show_with_draw` overwrites it with its own draw-state event.
-            draw_events: draw_event.iter().cloned().collect(),
-            draw_event,
+            // drawingProgress / drawingFinished); empty in other modes.
+            // `show_with_draw` overwrites it with its own draw-state events.
+            draw_events,
             interaction_mode,
             colorbar_dragged_levels,
             colorbar_dragged_gamma,
@@ -1011,15 +1004,10 @@ impl<'a> PlotView<'a> {
             style,
         );
 
-        // Surface this frame's draw event through PlotResponse too, so consumers
-        // reading the embedded plot response (not only DrawResponse.event) see
-        // the latest draw event on this path.
-        plot_response.draw_event = event.clone();
         plot_response.draw_events = events;
 
         DrawResponse {
             plot: plot_response,
-            event,
         }
     }
 }
@@ -1319,16 +1307,16 @@ pub(crate) fn pointer_gesture(response: &egui::Response) -> GestureFrame {
 
 /// Feed this frame's primary-pointer press / move / release / bare-hover from
 /// `response` into the draw state machine `draw`, projecting each cursor pixel to
-/// data through `transform`, and return the latest [`DrawEvent`](interaction::DrawEvent)
-/// it produced (silx `Select*` `onPress` / `onMove` / `onRelease`). Shared by
+/// data through `transform`, and return every [`DrawEvent`](interaction::DrawEvent)
+/// it produced, oldest first (silx `Select*` `onPress` / `onMove` / `onRelease`). Shared by
 /// [`PlotView::show_with_draw`] and the [`PlotInteractionMode::RoiCreate`] block
 /// in [`apply_interaction`] so both drive the state machine identically.
 pub(crate) fn feed_draw_state(
     draw: &mut interaction::DrawState,
     response: &egui::Response,
     transform: &Transform,
-) -> Option<interaction::DrawEvent> {
-    feed_draw_state_yielding(draw, response, transform, None).pop()
+) -> Vec<interaction::DrawEvent> {
+    feed_draw_state_yielding(draw, response, transform, None)
 }
 
 /// [`feed_draw_state`] where a left press on an item (`on_item`) belongs to the
@@ -1867,7 +1855,7 @@ fn apply_interaction(
     let mut roi_creation_started = None;
     let mut roi_session_finished = false;
     let mut roi_redo_removals = Vec::new();
-    let mut draw_event = None;
+    let mut draw_events = Vec::new();
     // ROI keyboard shortcut for this frame (silx
     // `InteractiveRegionOfInterestManager.eventFilter`): scan the key events,
     // consuming the first one `roi_key_action` recognizes so it does not leak to
@@ -1905,12 +1893,12 @@ fn apply_interaction(
         // Close-polygon action (silx `ClosePolygonInteractionAction` →
         // `interaction()._validate()`): Enter finishes the polygon at its
         // committed vertices without snapping back to the first point.
-        let event = if roi_key == Some(interaction::RoiKeyAction::Validate) {
+        let events = if roi_key == Some(interaction::RoiKeyAction::Validate) {
             let closed = draw.validate();
             // Enter with no polygon to close is silx's `quit()` in the
             // `ENTER` / `AUTO_ENTER` validation modes.
             roi_session_finished = closed.is_none() && roi_limits.enter_ends();
-            closed
+            closed.into_iter().collect()
         } else {
             feed_draw_state(&mut draw, response, view)
         };
@@ -1918,17 +1906,19 @@ fn apply_interaction(
         // silx `RegionOfInterestManager._handleInteraction`: the ROI is created
         // by the draw's first event, follows every later one through
         // `setFirstShapePoints`, and is finalized by `drawingFinished`.
-        let built = match &event {
-            Some(interaction::DrawEvent::InProgress { shape, .. }) => {
-                interaction::roi_from_first_shape(kind, shape)
-            }
-            Some(interaction::DrawEvent::Finished { params, .. }) => {
-                interaction::roi_from_draw(kind, params)
-            }
-            None => None,
-        };
-        let finished = matches!(event, Some(interaction::DrawEvent::Finished { .. }));
-        if let Some(roi) = built {
+        let mut finished = false;
+        for event in &events {
+            let built = match event {
+                interaction::DrawEvent::InProgress { shape, .. } => {
+                    interaction::roi_from_first_shape(kind, shape)
+                }
+                interaction::DrawEvent::Finished { params, .. } => {
+                    interaction::roi_from_draw(kind, params)
+                }
+            };
+            let event_finished = matches!(event, interaction::DrawEvent::Finished { .. });
+            finished |= event_finished;
+            let Some(roi) = built else { continue };
             let index = match plot.drawn_roi() {
                 Some(index) => {
                     plot.rois[index].roi = roi;
@@ -1949,7 +1939,7 @@ fn apply_interaction(
                     index
                 }
             };
-            if finished {
+            if event_finished {
                 plot.rois[index].set_being_created(false);
                 roi_created = Some(index);
                 // The redo removals named on the first event leave at most `max`.
@@ -1968,7 +1958,7 @@ fn apply_interaction(
         // Surface this frame's draw event (silx drawingProgress / drawingFinished)
         // so `show` can route it onto PlotResponse for high-level consumption,
         // alongside the roi_created derived from it.
-        draw_event = event;
+        draw_events = events;
     }
 
     // Marker cursor (silx size cursor over a draggable marker), taking
@@ -2189,7 +2179,7 @@ fn apply_interaction(
         marker_moved,
         marker_drag_started,
         marker_drag_finished,
-        draw_event,
+        draw_events,
         pointer_event,
     }
 }
@@ -3602,7 +3592,7 @@ mod tests {
     #[test]
     fn freehand_first_drag_frame_surfaces_two_draw_events() {
         // silx notifies beginDrag then drag when a freehand drag starts; the
-        // frame carries both, oldest first, and `draw_event` is the last.
+        // frame carries both, oldest first.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
@@ -3634,13 +3624,12 @@ mod tests {
             })
             .collect();
         assert_eq!(lens, vec![1, 2]);
-        assert_eq!(resp.event.as_ref(), resp.plot.draw_events.last());
     }
 
     #[test]
     fn show_with_draw_surfaces_finished_draw_event_through_plot_response() {
         // A Line draw: press at one point, release at another -> Finished event,
-        // surfaced both via DrawResponse.event AND PlotResponse.draw_event.
+        // surfaced through PlotResponse.draw_events.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
@@ -3678,25 +3667,25 @@ mod tests {
         });
         let (resp, _a) = run_draw_frame(&ctx, &mut plot, &mut draw, f4);
 
-        // The same event is surfaced on both channels.
-        assert_eq!(resp.event, resp.plot.draw_event);
-        match resp.plot.draw_event {
-            Some(interaction::DrawEvent::Finished {
-                mode: interaction::DrawMode::Line,
-                ..
-            }) => {}
-            other => panic!("expected Finished Line draw event, got {other:?}"),
+        match resp.plot.draw_events.as_slice() {
+            [
+                interaction::DrawEvent::Finished {
+                    mode: interaction::DrawMode::Line,
+                    ..
+                },
+            ] => {}
+            other => panic!("expected one Finished Line draw event, got {other:?}"),
         }
     }
 
     #[test]
     fn plain_show_leaves_draw_event_none_and_surfaces_mode() {
-        // The plain show path runs no draw state machine -> draw_event is None,
+        // The plain show path runs no draw state machine -> draw_events is empty,
         // and the interaction mode is surfaced read-only.
         let ctx = egui::Context::default();
         let mut plot = Plot::new(0);
         let (resp, _area) = run_frame(&ctx, &mut plot, screen_input(egui::vec2(200.0, 200.0)));
-        assert!(resp.draw_event.is_none());
+        assert!(resp.draw_events.is_empty());
         assert_eq!(resp.interaction_mode, PlotInteractionMode::Zoom);
     }
 
@@ -4213,7 +4202,7 @@ mod tests {
     #[test]
     fn roi_create_surfaces_draw_event_progress_then_finished() {
         // RoiCreate routes the draw state machine's events onto
-        // PlotResponse.draw_event: InProgress while dragging (silx
+        // PlotResponse.draw_events: InProgress while dragging (silx
         // drawingProgress), Finished on release (silx drawingFinished), the
         // latter on the same frame as roi_created.
         let ctx = egui::Context::default();
@@ -4230,24 +4219,47 @@ mod tests {
         let (mid, _) = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
         assert!(
             matches!(
-                mid.draw_event,
+                mid.draw_events.last(),
                 Some(interaction::DrawEvent::InProgress { .. })
             ),
             "drawingProgress surfaced mid-drag: {:?}",
-            mid.draw_event
+            mid.draw_events
         );
 
         let (end, _) = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
         assert!(
             matches!(
-                end.draw_event,
+                end.draw_events.last(),
                 Some(interaction::DrawEvent::Finished { .. })
             ),
             "drawingFinished surfaced on release: {:?}",
-            end.draw_event
+            end.draw_events
         );
         // The finished draw also created the ROI on the same frame.
         assert_eq!(end.roi_created, Some(0));
+    }
+
+    #[test]
+    fn roi_create_surfaces_every_draw_event_of_a_frame() {
+        // A polygon click is one egui gesture carrying press and release, and
+        // the draw state answers each with an event. RoiCreate must surface
+        // both on `draw_events` (it used to keep only the last).
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center();
+        let mut raw = press_at(screen, a);
+        raw.events.push(egui::Event::PointerButton {
+            pos: a,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, raw);
+        assert_eq!(resp.draw_events.len(), 2, "{:?}", resp.draw_events);
     }
 
     #[test]

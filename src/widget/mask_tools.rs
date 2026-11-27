@@ -1196,10 +1196,10 @@ impl MaskToolsWidget {
     /// [`DrawEvent`] so the caller can paint the rubber-band preview. A no-op
     /// returning `None` when the active tool is not a shape draw
     /// ([`MaskTool::draw_mode`]).
-    pub(crate) fn handle_shape_draw(&mut self, plot_response: &PlotResponse) -> Option<DrawEvent> {
+    pub(crate) fn handle_shape_draw(&mut self, plot_response: &PlotResponse) -> Vec<DrawEvent> {
         let Some(mode) = self.active_tool.draw_mode() else {
             self.shape_draw = None;
-            return None;
+            return Vec::new();
         };
         // (Re)arm the machine for the active shape; reset if the tool changed
         // mode mid-draw so the preview/finish matches the current tool.
@@ -1207,8 +1207,11 @@ impl MaskToolsWidget {
             self.shape_draw = Some(DrawState::new(mode));
         }
         let draw = self.shape_draw.as_mut().expect("armed above");
-        let event = feed_draw_state(draw, &plot_response.response, &plot_response.transform);
-        if let Some(DrawEvent::Finished { params, .. }) = &event {
+        let events = feed_draw_state(draw, &plot_response.response, &plot_response.transform);
+        for event in &events {
+            let DrawEvent::Finished { params, .. } = event else {
+                continue;
+            };
             // Shape draws follow the Mask/Unmask state, inverted while Ctrl is
             // held at the finish (silx `_isMasking()`). `command` is Ctrl on
             // Windows/Linux and Cmd on macOS, matching Qt's `Qt.ControlModifier`.
@@ -1219,7 +1222,7 @@ impl MaskToolsWidget {
             // is left).
             self.shape_draw = Some(DrawState::new(mode));
         }
-        event
+        events
     }
 
     /// Drive the active drawing tool from the plot pointer and paint its live
@@ -1247,8 +1250,8 @@ impl MaskToolsWidget {
                 self.paint_brush_preview(ui, plot_response);
             }
             MaskTool::Rectangle | MaskTool::Polygon | MaskTool::Ellipse => {
-                let event = self.handle_shape_draw(plot_response);
-                self.paint_shape_preview(ui, plot_response, event.as_ref());
+                let events = self.handle_shape_draw(plot_response);
+                self.paint_shape_preview(ui, plot_response, events.last());
             }
             MaskTool::None => {
                 // No tool: end any in-progress brush stroke (handle_interaction

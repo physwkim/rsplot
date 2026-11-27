@@ -837,9 +837,12 @@ impl ScatterMaskWidget {
                     self.shape_draw = Some(DrawState::new(mode));
                 }
                 let draw = self.shape_draw.as_mut().expect("armed above");
-                let event =
+                let events =
                     feed_draw_state(draw, &plot_response.response, &plot_response.transform);
-                if let Some(DrawEvent::Finished { params, .. }) = &event {
+                for event in &events {
+                    let DrawEvent::Finished { params, .. } = event else {
+                        continue;
+                    };
                     let ctrl = ui.input(|i| i.modifiers.command);
                     let do_mask = self.mask_state ^ ctrl;
                     self.apply_shape(params, points.x, points.y, do_mask);
@@ -859,7 +862,7 @@ impl ScatterMaskWidget {
                         plot_response.response.rect,
                         &plot_response.transform,
                         draw,
-                        event.as_ref(),
+                        events.last(),
                         style,
                     );
                 }

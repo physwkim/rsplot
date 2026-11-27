@@ -12467,16 +12467,15 @@ impl Plot2D {
         }
         let response = self.inner.show(ui);
         if self.colormap_dialog.selecting
-            && let Some(DrawEvent::Finished {
-                params:
-                    DrawParams::Rectangle {
-                        x,
-                        y,
-                        width,
-                        height,
-                    },
-                ..
-            }) = response.draw_event
+            && let Some(DrawParams::Rectangle {
+                x,
+                y,
+                width,
+                height,
+            }) = response.draw_events.iter().find_map(|e| match e {
+                DrawEvent::Finished { params, .. } => Some(params.clone()),
+                DrawEvent::InProgress { .. } => None,
+            })
         {
             // The finished rectangle is a selection, not an ROI.
             if response.roi_created.is_some() {
