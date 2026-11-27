@@ -800,7 +800,15 @@ impl DrawState {
             }
             DrawMode::Polygon => self.polygon_on_release(input),
             DrawMode::FreeHand => {
-                if let Phase::FreeHand { points, .. } = &mut self.phase {
+                if let Phase::FreeHand {
+                    points, dragging, ..
+                } = &mut self.phase
+                {
+                    if !*dragging {
+                        // A click records only the release point (silx
+                        // `SelectFreeLine.click`).
+                        points.clear();
+                    }
                     if points.last() != Some(&input.data) {
                         points.push(input.data);
                     }
@@ -3262,6 +3270,22 @@ mod tests {
         // Later moves carry one event.
         assert!(s.on_move(di((2.0, 0.0), (20.0, 0.0))).is_some());
         assert!(s.take_preceding().is_empty());
+    }
+
+    #[test]
+    fn freehand_click_finishes_with_the_release_point_only() {
+        // silx SelectFreeLine.click -> _processEvent(release, isLast): the press
+        // point is never recorded for a click, only for a drag (beginDrag).
+        let mut s = DrawState::new(DrawMode::FreeHand);
+        assert!(s.on_press(di((0.0, 0.0), (0.0, 0.0))).is_none());
+        let done = s.on_release(di((0.1, 0.0), (2.0, 0.0))).expect("finished");
+        match done {
+            DrawEvent::Finished {
+                params: DrawParams::FreeHand { vertices },
+                ..
+            } => assert_eq!(vertices, vec![(0.1, 0.0)]),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
