@@ -446,33 +446,43 @@ pub struct Snap {
 /// sqDistInPixels`, :286). Candidates whose squared distance is not finite are
 /// skipped (silx `numpy.isfinite` guard, :281).
 ///
-/// silx walks items one at a time, shrinking the live threshold to the best
-/// distance found so far (:292); a single pass that keeps the global nearest
-/// within the original threshold is equivalent, since a point only wins when it
-/// is both within `threshold_px²` and no farther than the current best. Ties
-/// resolve to the later candidate, matching silx's `<=` update order.
+/// `items` holds one candidate slice per picked item, in item order. Within an
+/// item the first nearest candidate wins (silx `numpy.nanargmin`); across items
+/// a candidate wins when it is within the live threshold, so an equally near
+/// later item replaces an earlier one (silx `<=`, :286, shrinking the
+/// threshold per item, :292). [`Snap::index`] counts across all `items`.
 ///
 /// Returns `None` when nothing is within the radius — silx then leaves the
 /// readout at the raw cursor and styles the labels red (:200); a `Some` result
 /// is the "snapped" state that clears the style (:288).
 pub fn snap_to_nearest(
     cursor_px: [f64; 2],
-    candidates: &[([f64; 2], [f64; 2])],
+    items: &[&[([f64; 2], [f64; 2])]],
     threshold_px: f64,
 ) -> Option<Snap> {
     let mut best: Option<Snap> = None;
     let mut best_sq = threshold_px * threshold_px;
-    for (index, &(px, data)) in candidates.iter().enumerate() {
-        let dx = px[0] - cursor_px[0];
-        let dy = px[1] - cursor_px[1];
-        let sq = dx * dx + dy * dy;
-        if !sq.is_finite() {
-            continue;
+    let mut offset = 0;
+    for candidates in items {
+        let mut item_best: Option<(usize, f64)> = None;
+        for (index, &(px, _)) in candidates.iter().enumerate() {
+            let dx = px[0] - cursor_px[0];
+            let dy = px[1] - cursor_px[1];
+            let sq = dx * dx + dy * dy;
+            if sq.is_finite() && item_best.is_none_or(|(_, b)| sq < b) {
+                item_best = Some((index, sq));
+            }
         }
-        if sq <= best_sq {
-            best = Some(Snap { index, data });
+        if let Some((index, sq)) = item_best
+            && sq <= best_sq
+        {
+            best = Some(Snap {
+                index: offset + index,
+                data: candidates[index].1,
+            });
             best_sq = sq;
         }
+        offset += candidates.len();
     }
     best
 }
@@ -708,7 +718,7 @@ mod tests {
             ([13.0, 10.0], [1.0, 2.0]), // 3px away
             ([10.0, 12.0], [3.0, 4.0]), // 2px away (closest)
         ];
-        let snap = snap_to_nearest(cursor, &candidates, SNAP_THRESHOLD_DIST).unwrap();
+        let snap = snap_to_nearest(cursor, &[&candidates[..]], SNAP_THRESHOLD_DIST).unwrap();
         assert_eq!(snap.index, 1);
         assert_eq!(snap.data, [3.0, 4.0]);
     }
@@ -719,7 +729,7 @@ mod tests {
         let cursor = [0.0, 0.0];
         let candidates = [([6.0, 0.0], [1.0, 1.0])];
         assert_eq!(
-            snap_to_nearest(cursor, &candidates, SNAP_THRESHOLD_DIST),
+            snap_to_nearest(cursor, &[&candidates[..]], SNAP_THRESHOLD_DIST),
             None
         );
     }
@@ -730,7 +740,7 @@ mod tests {
         // exactly the threshold distance snaps.
         let cursor = [0.0, 0.0];
         let candidates = [([5.0, 0.0], [7.0, 8.0])];
-        let snap = snap_to_nearest(cursor, &candidates, SNAP_THRESHOLD_DIST).unwrap();
+        let snap = snap_to_nearest(cursor, &[&candidates[..]], SNAP_THRESHOLD_DIST).unwrap();
         assert_eq!(snap.data, [7.0, 8.0]);
     }
 
@@ -740,24 +750,30 @@ mod tests {
         // in-range point still wins.
         let cursor = [0.0, 0.0];
         let candidates = [([f64::NAN, 0.0], [9.0, 9.0]), ([2.0, 0.0], [1.0, 1.0])];
-        let snap = snap_to_nearest(cursor, &candidates, SNAP_THRESHOLD_DIST).unwrap();
+        let snap = snap_to_nearest(cursor, &[&candidates[..]], SNAP_THRESHOLD_DIST).unwrap();
         assert_eq!(snap.index, 1);
         assert_eq!(snap.data, [1.0, 1.0]);
     }
 
     #[test]
     fn snap_empty_candidates_is_none() {
-        assert_eq!(snap_to_nearest([0.0, 0.0], &[], SNAP_THRESHOLD_DIST), None);
+        assert_eq!(
+            snap_to_nearest([0.0, 0.0], &[&[]], SNAP_THRESHOLD_DIST),
+            None
+        );
     }
 
     #[test]
-    fn snap_tie_resolves_to_later_candidate() {
-        // Equal distances: silx's `<=` update keeps the later item's point.
+    fn snap_tie_resolves_to_later_item_but_first_within_an_item() {
         let cursor = [0.0, 0.0];
-        let candidates = [([3.0, 0.0], [1.0, 1.0]), ([0.0, 3.0], [2.0, 2.0])];
-        let snap = snap_to_nearest(cursor, &candidates, SNAP_THRESHOLD_DIST).unwrap();
-        assert_eq!(snap.index, 1);
-        assert_eq!(snap.data, [2.0, 2.0]);
+        let a = [([3.0, 0.0], [1.0, 1.0])];
+        let b = [([0.0, 3.0], [2.0, 2.0]), ([3.0, 0.0], [3.0, 3.0])];
+        // Equal distance in two items: silx `<=` keeps the later item's point.
+        let snap = snap_to_nearest(cursor, &[&a[..], &b[..]], SNAP_THRESHOLD_DIST).unwrap();
+        assert_eq!((snap.index, snap.data), (1, [2.0, 2.0]));
+        // Equal distance inside one item: `nanargmin` keeps the first.
+        let snap = snap_to_nearest(cursor, &[&b[..]], SNAP_THRESHOLD_DIST).unwrap();
+        assert_eq!((snap.index, snap.data), (0, [2.0, 2.0]));
     }
 
     fn item(kind: SnapItemKind, visible: bool, has_symbol: bool, active: bool) -> SnapItem {
