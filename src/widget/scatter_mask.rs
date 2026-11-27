@@ -354,20 +354,11 @@ impl ScatterMaskWidget {
     pub fn encode(&self, format: ScatterMaskFormat) -> Vec<u8> {
         match format {
             ScatterMaskFormat::Npy => {
-                const MAGIC: &[u8] = b"\x93NUMPY";
                 let header = format!(
                     "{{'descr': '|u1', 'fortran_order': False, 'shape': ({},), }}",
                     self.mask.len()
                 );
-                let unpadded = MAGIC.len() + 2 + 2 + header.len() + 1;
-                let pad = (64 - unpadded % 64) % 64;
-                let mut out = Vec::with_capacity(unpadded + pad + self.mask.len());
-                out.extend_from_slice(MAGIC);
-                out.extend_from_slice(&[1, 0]);
-                out.extend_from_slice(&((header.len() + pad + 1) as u16).to_le_bytes());
-                out.extend_from_slice(header.as_bytes());
-                out.extend(std::iter::repeat_n(b' ', pad));
-                out.push(b'\n');
+                let mut out = crate::widget::actions::io::npy_preamble_v1(&header, self.mask.len());
                 out.extend_from_slice(&self.mask);
                 out
             }

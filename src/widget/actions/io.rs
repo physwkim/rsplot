@@ -460,17 +460,12 @@ pub fn encode_curve(
             let descr: Vec<String> = all_labels()
                 .map(|l| format!("({}, '<f8')", python_str(&l)))
                 .collect();
-            let mut header = format!(
+            let header = format!(
                 "{{'descr': [{}], 'fortran_order': False, 'shape': ({},), }}",
                 descr.join(", "),
                 rows
             );
-            let total = 10 + header.len() + 1;
-            header.push_str(&" ".repeat((64 - total % 64) % 64));
-            header.push('\n');
-            let mut out = b"\x93NUMPY\x01\x00".to_vec();
-            out.extend_from_slice(&(header.len() as u16).to_le_bytes());
-            out.extend_from_slice(header.as_bytes());
+            let mut out = npy_preamble_v1(&header, rows);
             for i in 0..rows {
                 for v in row(i) {
                     out.extend_from_slice(&v.to_le_bytes());
@@ -598,16 +593,29 @@ pub fn encode_image_text(
     out
 }
 
+/// The `.npy` v1.0 preamble (magic, version, length, header) as numpy's
+/// `_wrap_header` writes it: the dict is first padded for a first-axis length
+/// of up to 21 digits (`GROWTH_AXIS_MAX_DIGITS`, room to append along that
+/// axis), then spaces and a newline bring the preamble to a multiple of 64 --
+/// a full extra 64 bytes when it already is one.
+pub(crate) fn npy_preamble_v1(dict: &str, first_axis_len: usize) -> Vec<u8> {
+    const GROWTH_AXIS_MAX_DIGITS: usize = 21;
+    let growth = GROWTH_AXIS_MAX_DIGITS.saturating_sub(first_axis_len.to_string().len());
+    let hlen = dict.len() + growth + 1;
+    let padlen = 64 - (10 + hlen) % 64;
+    let mut out = b"\x93NUMPY\x01\x00".to_vec();
+    out.extend_from_slice(&((hlen + padlen) as u16).to_le_bytes());
+    out.extend_from_slice(dict.as_bytes());
+    out.extend(std::iter::repeat_n(b' ', growth + padlen));
+    out.push(b'\n');
+    out
+}
+
 /// An image as a 2D `float32` `.npy` (silx `numpy.save(filename, data)`).
 pub fn encode_image_npy(data: &[f32], width: usize, height: usize) -> Vec<u8> {
-    let mut header =
+    let header =
         format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({height}, {width}), }}");
-    let total = 10 + header.len() + 1;
-    header.push_str(&" ".repeat((64 - total % 64) % 64));
-    header.push('\n');
-    let mut out = b"\x93NUMPY\x01\x00".to_vec();
-    out.extend_from_slice(&(header.len() as u16).to_le_bytes());
-    out.extend_from_slice(header.as_bytes());
+    let mut out = npy_preamble_v1(&header, height);
     for v in data.iter().take(width * height) {
         out.extend_from_slice(&v.to_le_bytes());
     }
@@ -1460,6 +1468,32 @@ mod tests {
             "1.000000000000000000e+00  5.000000000000000000e-01"
         );
         assert_eq!(lines.last(), Some(&""));
+    }
+
+    #[test]
+    fn npy_header_of_an_already_aligned_preamble_gets_a_full_extra_block() {
+        // numpy pads `64 - total % 64`, i.e. 64 bytes when `10 + len + 1` is
+        // already a multiple of 64. silx `save1D` of this curve (labels
+        // "X lab" / "Y lab" with both error kinds) writes a 456-byte file:
+        // 256-byte preamble + 5 rows of 5 doubles.
+        let x = [0.1, 0.25, 3.0, 1e-7, 12345.678];
+        let y = [1.5, -2.25, 1e10, 0.0, 7.0];
+        let xe = ErrorBars::PerPoint(vec![0.1, 0.2, 0.3, 0.4, 0.5]);
+        let ye = ErrorBars::Asymmetric {
+            lower: vec![0.1, 0.2, 0.3, 0.4, 0.5],
+            upper: vec![0.5, 0.4, 0.3, 0.2, 0.1],
+        };
+        let out = encode_curve(
+            CurveFormat::Npy,
+            &x,
+            &y,
+            "X lab",
+            "Y lab",
+            Some(&xe),
+            Some(&ye),
+        );
+        assert_eq!(out.len(), 456);
+        assert_eq!(u16::from_le_bytes([out[8], out[9]]), 246);
     }
 
     #[test]
