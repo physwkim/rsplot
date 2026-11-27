@@ -489,6 +489,64 @@ impl NavAction {
     }
 }
 
+/// The frame browser's play button state (silx `HorizontalSliderWithBrowser`
+/// `_playButton`, its `QTimer` and `_PlayButtonContextMenu`): a movie that
+/// advances `step` frames every `1/fps` seconds and unchecks itself at the
+/// last frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PlayState {
+    pub playing: bool,
+    /// Frames per second (menu "FPS:", default 10).
+    pub fps: u32,
+    /// Frames advanced per tick (menu "Step:", default 1).
+    pub step: u32,
+    elapsed: f32,
+}
+
+impl Default for PlayState {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            fps: 10,
+            step: 1,
+            elapsed: 0.0,
+        }
+    }
+}
+
+impl PlayState {
+    /// Seconds between two ticks (silx `int(1 / framerate * 1e3)` ms).
+    pub fn interval(&self) -> f32 {
+        1.0 / self.fps.max(1) as f32
+    }
+
+    /// Start or stop the movie (silx `_playButtonToggled`).
+    pub fn set_playing(&mut self, playing: bool) {
+        self.playing = playing;
+        self.elapsed = 0.0;
+    }
+
+    /// Advance the clock by `dt` seconds. On a tick (silx `_updateState`):
+    /// before the last frame it returns the index `current + step`, clamped to
+    /// `last` as `QSlider.setValue` does; at the last frame it stops.
+    pub fn tick(&mut self, dt: f32, current: usize, last: usize) -> Option<usize> {
+        if !self.playing {
+            return None;
+        }
+        self.elapsed += dt;
+        if self.elapsed < self.interval() {
+            return None;
+        }
+        self.elapsed = 0.0;
+        if current < last {
+            Some((current + self.step.max(1) as usize).min(last))
+        } else {
+            self.playing = false;
+            None
+        }
+    }
+}
+
 /// Render the first/prev slider next/last navigation row with a `cur/len`
 /// counter and return the action the user selected this frame, or `None` if no
 /// control was activated. An empty stack (`len == 0`) renders nothing.
@@ -504,7 +562,12 @@ fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui
     icons::icon_button_sized(ui, name, px, false, true, tooltip)
 }
 
-fn navigation_toolbar_ui(ui: &mut egui::Ui, current: usize, len: usize) -> Option<NavAction> {
+fn navigation_toolbar_ui(
+    ui: &mut egui::Ui,
+    current: usize,
+    len: usize,
+    play: &mut PlayState,
+) -> Option<NavAction> {
     if len == 0 {
         return None;
     }
@@ -540,6 +603,34 @@ fn navigation_toolbar_ui(ui: &mut egui::Ui, current: usize, len: usize) -> Optio
         if nav_icon_button(ui, "last", "").clicked() {
             action = Some(NavAction::Last);
         }
+        // silx `_playButton`: a checkable camera button with a popup menu.
+        let px = ui.text_style_height(&egui::TextStyle::Body);
+        let button = icons::icon_button_sized(
+            ui,
+            "camera",
+            px,
+            play.playing,
+            true,
+            "Display dataset movie.",
+        );
+        if button.clicked() {
+            play.set_playing(!play.playing);
+        }
+        let arrow = icons::dropdown_arrow_button(ui, play.playing, "Play options", "");
+        egui::Popup::menu(&arrow).show(|ui| {
+            ui.horizontal(|ui| {
+                ui.label("FPS:")
+                    .on_hover_text("Display speed in frames per second");
+                ui.add(egui::DragValue::new(&mut play.fps).range(1..=1_000_000))
+                    .on_hover_text("Display speed in frames per second");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Step:")
+                    .on_hover_text("Step between displayed frames");
+                ui.add(egui::DragValue::new(&mut play.step).range(1..=1_000_000))
+                    .on_hover_text("Step between displayed frames");
+            });
+        });
     });
     action
 }
@@ -593,6 +684,7 @@ pub struct ImageStack {
     /// Whether the table lets sources be removed (silx `setUrlsEditable`,
     /// default off).
     urls_editable: bool,
+    play: PlayState,
 }
 
 /// Clone `base` with its value range autoscaled to `data` (the colormap's own
@@ -640,6 +732,7 @@ impl ImageStack {
             announced: None,
             events: Vec::new(),
             urls_editable: false,
+            play: PlayState::default(),
         }
     }
 
@@ -1163,7 +1256,16 @@ impl ImageStack {
     /// via the pure [`navigation_toolbar_ui`] and applies the returned action to
     /// the frame nav.
     fn navigation_ui(&mut self, ui: &mut egui::Ui) {
-        if let Some(action) = navigation_toolbar_ui(ui, self.nav.current, self.nav.len()) {
+        let (current, len) = (self.nav.current, self.nav.len());
+        if self.play.playing && len > 0 {
+            let dt = ui.input(|i| i.unstable_dt);
+            if let Some(next) = self.play.tick(dt, current, len - 1) {
+                self.nav.set_current(next);
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f32(self.play.interval()));
+        }
+        if let Some(action) = navigation_toolbar_ui(ui, current, len, &mut self.play) {
             action.apply(&mut self.nav);
         }
     }
@@ -1681,11 +1783,41 @@ mod tests {
     }
 
     #[test]
+    fn play_advances_by_step_each_interval_and_stops_at_the_last_frame() {
+        let mut p = PlayState::default();
+        assert_eq!((p.fps, p.step), (10, 1));
+        assert_eq!(p.tick(1.0, 0, 4), None, "idle: no movement");
+        p.set_playing(true);
+        p.step = 2;
+        assert_eq!(p.tick(0.05, 0, 4), None, "before 1/fps");
+        assert_eq!(p.tick(0.06, 0, 4), Some(2));
+        assert_eq!(p.tick(0.1, 3, 4), Some(4), "clamped to the last frame");
+        assert!(p.playing);
+        assert_eq!(p.tick(0.1, 4, 4), None);
+        assert!(!p.playing, "unchecks at the end");
+    }
+
+    #[test]
+    fn play_button_is_a_camera_toggle_with_silx_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, play: &mut PlayState| {
+                let _ = navigation_toolbar_ui(ui, 0, 3, play);
+            },
+            PlayState::default(),
+        );
+        h.run();
+        h.get_by_label("Display dataset movie.").click();
+        h.run();
+        assert!(h.state().playing);
+    }
+
+    #[test]
     fn navigation_buttons_paint_silx_icon_textures() {
         let n = icons::textured_meshes(|ui| {
-            let _ = navigation_toolbar_ui(ui, 1, 3);
+            let _ = navigation_toolbar_ui(ui, 1, 3, &mut PlayState::default());
         });
-        assert_eq!(n, 4);
+        assert_eq!(n, 5);
     }
 
     fn run_toolbar(
@@ -1696,7 +1828,7 @@ mod tests {
     ) -> Option<NavAction> {
         let mut action = None;
         let _ = ctx.run_headless(raw, |ui| {
-            action = navigation_toolbar_ui(ui, current, len);
+            action = navigation_toolbar_ui(ui, current, len, &mut PlayState::default());
         });
         action
     }
@@ -1824,7 +1956,7 @@ mod tests {
     fn browser_shows_a_zero_based_index_and_the_limits() {
         use egui_kittest::kittest::Queryable;
         let h = egui_kittest::Harness::new_ui(|ui| {
-            let _ = navigation_toolbar_ui(ui, 1, 5);
+            let _ = navigation_toolbar_ui(ui, 1, 5, &mut PlayState::default());
         });
         assert!(h.query_by_label_contains("limits: 0, 4").is_some());
         assert!(h.query_by_label("2/5").is_none());
