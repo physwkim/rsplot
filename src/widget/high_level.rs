@@ -11229,6 +11229,73 @@ impl PlotWidget {
     }
 }
 
+/// The readout bar a silx `PlotWindow(position=...)` adds below the plot
+/// (PlotWindow.py:280-293): X/Y converters and the legacy-consistent snapping
+/// mode. It draws the previous frame's cursor, as the plot lays out after it.
+struct PositionBar {
+    info: crate::widget::position_info::PositionInfo,
+    cursor: Option<[f64; 2]>,
+    /// silx `position=False`: no bar (`ImageView` shows its value elsewhere).
+    visible: bool,
+}
+
+impl PositionBar {
+    fn new() -> Self {
+        let mut info = crate::widget::position_info::PositionInfo::with_xy();
+        info.set_snapping_mode(
+            SnappingMode::CROSSHAIR
+                | SnappingMode::ACTIVE_ONLY
+                | SnappingMode::SYMBOLS_ONLY
+                | SnappingMode::CURVE
+                | SnappingMode::SCATTER,
+        );
+        Self {
+            info,
+            cursor: None,
+            visible: true,
+        }
+    }
+
+    /// The coordinate the bar reads and whether it is drawn in the normal
+    /// style: snapped to the nearest item vertex when snapping is engaged
+    /// (silx `_updateStatusBar`, PositionInfo.py:196-292), red when engaged but
+    /// nothing is near.
+    fn displayed(&self, plot: &PlotWidget) -> (Option<[f64; 2]>, bool) {
+        let mode = self.info.snapping_mode();
+        let engaged = (mode.contains(SnappingMode::CURVE) || mode.contains(SnappingMode::SCATTER))
+            && (!mode.contains(SnappingMode::CROSSHAIR) || plot.graph_cursor());
+        match (self.cursor, engaged) {
+            (Some(cursor), true) => match plot.snap_cursor(cursor, mode) {
+                Some(snap) => (Some(snap.data), true),
+                None => (Some(cursor), false),
+            },
+            (cursor, _) => (cursor, true),
+        }
+    }
+
+    /// Draw the bar in a bottom panel, so the plot fills the rest of `ui`.
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        plot_id: PlotId,
+        shown: Option<[f64; 2]>,
+        snapped: bool,
+        extra: &[(&str, String)],
+    ) {
+        egui::Panel::bottom(egui::Id::new(plot_id).with("position_bar")).show(ui, |ui| {
+            self.info.ui_with_extra(ui, shown, snapped, extra);
+        });
+    }
+
+    /// Remember the pointer's data position for the next frame (silx
+    /// `sigMouseMoved`).
+    fn track(&mut self, response: &PlotResponse) {
+        if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
+            self.cursor = Some(cursor);
+        }
+    }
+}
+
 /// High-level 1D plot. Methods are inherited from [`PlotWidget`] via `Deref`.
 pub struct Plot1D {
     inner: PlotWidget,
@@ -11247,6 +11314,8 @@ pub struct Plot1D {
         crate::widget::items_selection_dialog::ItemsSelectionDialog,
         Vec<ItemHandle>,
     )>,
+    /// The X/Y readout below the plot (silx `Plot1D` `position=True`).
+    position: PositionBar,
 }
 
 /// The plot a `Plot1D` is built on: curve labels, silx's `Plot1D` toolbar.
@@ -11274,7 +11343,31 @@ impl Plot1D {
             x_range_updated_on_zoom: false,
             fitted_item_updated_from_active_curve: false,
             fit_picker: None,
+            position: PositionBar::new(),
         }
+    }
+
+    /// Draw the plot with its position bar below (silx `PlotWindow`'s
+    /// `_positionWidget`).
+    pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        if self.position.visible {
+            let (shown, snapped) = self.position.displayed(&self.inner);
+            self.position
+                .show(ui, self.inner.plot().id, shown, snapped, &[]);
+        }
+        let response = self.inner.show(ui);
+        self.position.track(&response);
+        response
+    }
+
+    /// Whether the position bar is shown (silx `position` argument).
+    pub fn position_visible(&self) -> bool {
+        self.position.visible
+    }
+
+    /// Show or hide the position bar.
+    pub fn set_position_visible(&mut self, visible: bool) {
+        self.position.visible = visible;
     }
 
     /// Whether the fit range follows the plot's X zoom (silx
@@ -11628,7 +11721,7 @@ impl Plot1D {
     /// Draw the toolbar, its tool windows, then the plot.
     pub fn show_with_toolbar(&mut self, ui: &mut egui::Ui) -> PlotWithToolbarResponse {
         let toolbar = self.show_toolbar(ui);
-        let plot = self.inner.show(ui);
+        let plot = self.show(ui);
         PlotWithToolbarResponse { toolbar, plot }
     }
 
@@ -11639,7 +11732,7 @@ impl Plot1D {
         add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (PlotWithToolbarResponse, R) {
         let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
-        let plot = self.inner.show(ui);
+        let plot = self.show(ui);
         (PlotWithToolbarResponse { toolbar, plot }, extra)
     }
 
@@ -11882,6 +11975,8 @@ impl HistogramWidget {
         let (id, rs) = (self.id, &self.render_state);
         self.plot.get_or_insert_with(|| {
             let mut plot = Plot1D::new(rs, id);
+            // silx `HistogramWidget` is a bare `PlotWidget`: no position bar.
+            plot.set_position_visible(false);
             plot.set_graph_x_label("Value");
             plot.plot_mut().set_data_margins(DataMargins {
                 x_min: 0.1,
@@ -15189,6 +15284,8 @@ impl ImageView {
         // edge. The "sum" axis is histo_h's Y and histo_v's X; the other axis is
         // synced to the image and overrides any margin there.
         let mut histo_h = Plot1D::new(render_state, image_id + 2);
+        // silx `_SideHistogram` is a bare `PlotWidget`: no position bar.
+        histo_h.set_position_visible(false);
         histo_h.clear_graph_x_label();
         histo_h.clear_graph_y_label(YAxis::Left);
         histo_h.set_graph_grid(false);
@@ -15204,6 +15301,8 @@ impl ImageView {
         });
 
         let mut histo_v = Plot1D::new(render_state, image_id + 3);
+        // silx `_SideHistogram` is a bare `PlotWidget`: no position bar.
+        histo_v.set_position_visible(false);
         histo_v.clear_graph_x_label();
         histo_v.clear_graph_y_label(YAxis::Left);
         histo_v.set_graph_grid(false);

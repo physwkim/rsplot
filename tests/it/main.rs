@@ -93,6 +93,7 @@ mod pixel_histogram_window;
 mod plot2d_mask_placement;
 mod plot_default_data_background;
 mod plot_default_view_state;
+mod plot_position_bar;
 mod plot_single_colours;
 mod plot_tools;
 mod point_marker_size_render;
