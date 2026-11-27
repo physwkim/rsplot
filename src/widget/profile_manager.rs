@@ -919,6 +919,14 @@ impl ProfileManager {
         if self.item == item {
             return;
         }
+        // silx `_updateRoiColors`: the colour follows the new item's colormap.
+        // A stack carries its colormap; an image or scatter has it set by the
+        // host through `set_colormap`.
+        match &item {
+            Some(ProfileItem::Stack(s)) => self.set_colormap(Some(&s.colormap)),
+            None => self.set_colormap(None),
+            Some(_) => {}
+        }
         self.item = item;
         self.update_all();
     }
@@ -2386,6 +2394,21 @@ mod tests {
         m.set_default_color_from_cursor_color(false);
         m.set_colormap(Some(&Colormap::new(ColormapName::Magma, 0.0, 1.0)));
         assert_eq!(m.color(cross), want);
+    }
+
+    #[test]
+    fn setting_the_item_recolors_the_rois_from_it() {
+        use crate::core::colormap::ColormapName;
+        let mut m = image_manager();
+        let cross = m.add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
+        // silx `setPlotItem` -> `_updateRoiColors`: a stack takes its own
+        // colormap's cursor colour, no item gives pink.
+        let mut st = stack();
+        st.colormap = Colormap::new(ColormapName::Magma, 0.0, 1.0);
+        m.set_item(Some(ProfileItem::Stack(st)));
+        assert_eq!(m.color(cross), Some(ColormapName::Magma.cursor_color()));
+        m.set_item(None);
+        assert_eq!(m.color(cross), Some([255, 192, 203, 255]));
     }
 
     #[test]
