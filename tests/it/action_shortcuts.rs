@@ -59,6 +59,15 @@ fn ctrl_plus_and_minus_zoom_the_plot_only_while_it_has_the_focus() {
     assert!(x_span(&p) > zoomed + 1e-9, "Ctrl+- zooms out");
 }
 
+/// Qt on xcb binds ZoomIn to `Ctrl++` only (no `Ctrl+=`).
+#[test]
+fn ctrl_equals_does_not_zoom_the_focused_plot() {
+    let (mut h, p) = harness(true);
+    h.key_combination_modifiers(Modifiers::COMMAND, &[Key::Equals]);
+    h.run();
+    assert!((x_span(&p) - 10.0).abs() < 1e-9);
+}
+
 #[test]
 fn ctrl_p_opens_print_only_with_the_plot_focused() {
     let (mut h, _) = harness(false);

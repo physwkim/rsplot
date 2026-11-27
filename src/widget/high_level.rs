@@ -4111,7 +4111,7 @@ impl PlotWidget {
         }
         let (zoom_in, zoom_out, save, print, copy) = ui.input_mut(|i| {
             let m = Modifiers::COMMAND;
-            let zoom_in = i.consume_key(m, Key::Plus) || i.consume_key(m, Key::Equals);
+            let zoom_in = i.consume_key(m, Key::Plus);
             let zoom_out = i.consume_key(m, Key::Minus);
             let copy_event = i.events.iter().position(|e| matches!(e, egui::Event::Copy));
             if let Some(at) = copy_event {
