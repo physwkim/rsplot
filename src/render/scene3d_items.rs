@@ -2471,6 +2471,11 @@ impl Isosurface {
         self.auto.is_some()
     }
 
+    /// The auto-level function, if any (silx `getAutoLevelFunction`).
+    pub fn auto_level_function(&self) -> Option<fn(&[f32]) -> f32> {
+        self.auto
+    }
+
     /// The iso-surface colour.
     pub fn color(&self) -> Color32 {
         self.color
@@ -3583,6 +3588,11 @@ impl ComplexIsosurface {
     /// True when the level is computed by an auto-level function.
     pub fn is_auto_level(&self) -> bool {
         self.iso.is_auto_level()
+    }
+
+    /// The auto-level function, if any (silx `getAutoLevelFunction`).
+    pub fn auto_level_function(&self) -> Option<fn(&[f32]) -> f32> {
+        self.iso.auto_level_function()
     }
 
     /// The colour mode used to colour the surface.
@@ -5601,6 +5611,18 @@ mod tests {
         assert_eq!(rig.isos().len(), 1);
         assert!(rig.tree.remove(a));
         assert!(rig.isos().is_empty());
+    }
+
+    #[test]
+    fn auto_level_function_is_readable_until_a_fixed_level_replaces_it() {
+        fn mean(d: &[f32]) -> f32 {
+            d.iter().sum::<f32>() / d.len() as f32
+        }
+        let mut iso = Isosurface::new_auto(mean, Color32::RED);
+        let f = iso.auto_level_function().expect("auto function");
+        assert_eq!(f(&[1.0, 3.0]), 2.0);
+        iso.set_level(5.0);
+        assert!(iso.auto_level_function().is_none());
     }
 
     #[test]
