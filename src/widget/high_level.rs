@@ -5388,7 +5388,11 @@ impl PlotWidget {
     }
 
     /// Add a curve from the full backend spec.
-    pub fn add_curve_spec(&mut self, spec: CurveSpec<'_>) -> ItemHandle {
+    pub fn add_curve_spec(&mut self, mut spec: CurveSpec<'_>) -> ItemHandle {
+        // silx `addCurve`: a new curve starts from `_defaultPlotPoints`.
+        if spec.symbol.is_none() && self.default_plot_points {
+            spec.symbol = Some(Symbol::Circle);
+        }
         self.add_curve_spec_as_kind(spec, PlotItemKind::Curve)
     }
 

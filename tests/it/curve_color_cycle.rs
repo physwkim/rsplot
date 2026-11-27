@@ -74,3 +74,17 @@ fn without_plot_lines_the_style_is_none() {
     p.set_default_plot_lines(false);
     assert_eq!(next(&mut p), (rgb(COLORS[0]), LineStyle::None));
 }
+
+#[test]
+fn new_curve_takes_the_default_symbol_when_points_are_on() {
+    let mut p = plot();
+    p.set_default_plot_points(true);
+    let h = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], rgb(COLORS[0]));
+    assert_eq!(
+        p.curve_data(h).unwrap().symbol,
+        Some(rsplot::Symbol::Circle)
+    );
+    p.set_default_plot_points(false);
+    let h = p.add_curve(&[0.0, 1.0], &[0.0, 1.0], rgb(COLORS[0]));
+    assert_eq!(p.curve_data(h).unwrap().symbol, None);
+}
