@@ -7,6 +7,8 @@ use crate::core::background::{
 const STRIP_WIDTH_RANGE: (usize, usize) = (1, 100);
 const SNIP_WIDTH_RANGE: (usize, usize) = (0, 300);
 const SMOOTHING_WIDTH_MIN: usize = 3;
+/// `QSpinBox` default maximum; silx sets only the minimum.
+const SMOOTHING_WIDTH_MAX: usize = 99;
 const ANCHOR_MAX: u32 = 16384 * 4;
 
 /// Parameter panel plus a live preview of the strip and SNIP backgrounds
@@ -36,7 +38,9 @@ impl BackgroundWidget {
                 .strip_width
                 .clamp(STRIP_WIDTH_RANGE.0, STRIP_WIDTH_RANGE.1),
             snip_width: p.snip_width.clamp(SNIP_WIDTH_RANGE.0, SNIP_WIDTH_RANGE.1),
-            smoothing_width: p.smoothing_width.max(SMOOTHING_WIDTH_MIN),
+            smoothing_width: p
+                .smoothing_width
+                .clamp(SMOOTHING_WIDTH_MIN, SMOOTHING_WIDTH_MAX),
             anchors: p.anchors.map(|a| a.min(ANCHOR_MAX)),
             strip_threshold: BackgroundParams::default().strip_threshold,
             ..p
@@ -102,7 +106,7 @@ impl BackgroundWidget {
             ui.add_enabled(
                 p.smoothing,
                 egui::DragValue::new(&mut p.smoothing_width)
-                    .range(SMOOTHING_WIDTH_MIN..=usize::MAX / 2),
+                    .range(SMOOTHING_WIDTH_MIN..=SMOOTHING_WIDTH_MAX),
             );
             ui.end_row();
         });
@@ -313,6 +317,12 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(w.parameters().strip_width, 1);
+        // The smoothing QSpinBox keeps Qt's default maximum of 99.
+        w.set_parameters(BackgroundParams {
+            smoothing_width: 500,
+            ..Default::default()
+        });
+        assert_eq!(w.parameters().smoothing_width, 99);
     }
 
     #[test]
