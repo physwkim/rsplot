@@ -7904,6 +7904,14 @@ impl PlotWidget {
                 .is_some_and(|r| r.data.is_some())
                 && find_roi(&pair.roi).is_some()
         });
+        let snapshot = rois
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (roi_stats_label(i, m), m.roi.clone()))
+            .collect();
+        if !widget.take_refresh(snapshot) {
+            return !widget.rows().is_empty();
+        }
         let rows: Vec<_> = widget
             .pairs()
             .iter()

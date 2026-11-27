@@ -115,3 +115,41 @@ fn toolbar_adds_a_couple_through_the_dialog_and_removes_the_selected_row() {
     h.run();
     assert!(h.state().1.pairs().is_empty());
 }
+
+#[test]
+fn manual_update_mode_ignores_data_changes_but_not_roi_changes() {
+    use rsplot::{CurveData, UpdateMode};
+    let mut p = plot();
+    let c = p.add_curve(&[0.0, 1.0, 2.0], &[1.0, 1.0, 1.0], Color32::RED);
+    let r = p.add_roi(Roi::VRange { x: (0.0, 2.0) });
+    let mut w = RoiStatsWidget::new();
+    assert_eq!(w.update_mode(), UpdateMode::Auto);
+    assert!(p.add_roi_stats_item(&mut w, c, r));
+    p.feed_roi_stats(&mut w);
+    let sum = |w: &RoiStatsWidget| w.row_texts(0)[3 + 4].clone();
+    assert_eq!(w.row_texts(0)[3], "3");
+
+    w.set_update_mode(UpdateMode::Manual);
+    p.update_curve_data(
+        c,
+        &CurveData::new(vec![0.0, 1.0, 2.0], vec![5.0, 5.0, 5.0], Color32::RED),
+    );
+    p.feed_roi_stats(&mut w);
+    assert_eq!(sum(&w), "3.000", "data change is not shown in manual mode");
+
+    w.request_update();
+    p.feed_roi_stats(&mut w);
+    assert_eq!(sum(&w), "15.000");
+
+    p.update_curve_data(
+        c,
+        &CurveData::new(vec![0.0, 1.0, 2.0], vec![1.0, 1.0, 1.0], Color32::RED),
+    );
+    p.rois_mut()[r].roi = Roi::VRange { x: (0.0, 1.0) };
+    p.feed_roi_stats(&mut w);
+    assert_eq!(
+        w.row_texts(0)[3],
+        "2",
+        "a ROI change refreshes in manual mode"
+    );
+}

@@ -15,13 +15,14 @@
 //! [`PlotWidget::show_roi_stats_widget`]: crate::widget::high_level::PlotWidget::show_roi_stats_widget
 
 use crate::core::backend::ItemHandle;
+use crate::core::roi::Roi;
 use crate::widget::roi_stats::RoiStats;
 // silx's `ROIStatsWidget` renders coordinate stats through the same
 // `StatFormatter` -> `str(tuple)` path as the main stats table, so both share
 // one coordinate formatter (`(x,)` / `(x, y)`, Python `repr` components, `--`
 // for undefined) rather than the divergent `{:.3}`/bare-1-tuple copy this crate
 // used to carry.
-use crate::widget::stats_widget::{format_coord, format_stat};
+use crate::widget::stats_widget::{UpdateMode, format_coord, format_stat};
 
 /// One ROI's row in the ROI-stats table: a display label plus the statistics
 /// reduced over the item inside that ROI.
@@ -52,6 +53,11 @@ pub struct RoiStatsWidget {
     stats: Vec<RoiStat>,
     /// The (item, ROI) couples shown, one row each (silx `addItem`).
     pairs: Vec<RoiStatsPair>,
+    update_mode: UpdateMode,
+    /// A refresh was requested (silx `_updateAllStats(is_request=True)`).
+    refresh_requested: bool,
+    /// ROIs (label, geometry) the rows were last computed for.
+    roi_snapshot: Vec<(String, Roi)>,
     /// The open "add item/roi" dialog (silx `_addRoiStatsItem`).
     pub(crate) dialog: Option<RoiItemCoupleDialog>,
     /// Selected row (silx `setSelectionBehavior(SelectRows)`).
@@ -64,6 +70,9 @@ impl Default for RoiStatsWidget {
             rows: Vec::new(),
             stats: RoiStat::DEFAULT.to_vec(),
             pairs: Vec::new(),
+            update_mode: UpdateMode::Auto,
+            refresh_requested: false,
+            roi_snapshot: Vec::new(),
             dialog: None,
             selected: None,
         }
@@ -221,6 +230,36 @@ impl RoiStatsWidget {
         }
         self.pairs.push(pair);
         true
+    }
+
+    /// The update mode (silx `ROIStatsWidget._setUpdateMode`).
+    pub fn update_mode(&self) -> UpdateMode {
+        self.update_mode
+    }
+
+    /// In [`UpdateMode::Manual`] the rows follow ROI changes and explicit
+    /// [`Self::request_update`] calls, not item data changes (silx
+    /// `_updateAllStats`, `_plotItemChanged`).
+    pub fn set_update_mode(&mut self, mode: UpdateMode) {
+        self.update_mode = mode;
+    }
+
+    /// Recompute the rows at the next feed whatever the mode (silx
+    /// `_updateAllStats(is_request=True)`).
+    pub fn request_update(&mut self) {
+        self.refresh_requested = true;
+    }
+
+    /// Whether the next feed must recompute, given the ROIs as they are now;
+    /// consumes a pending request.
+    pub(crate) fn take_refresh(&mut self, rois: Vec<(String, Roi)>) -> bool {
+        let moved = self.roi_snapshot != rois;
+        self.roi_snapshot = rois;
+        let requested = std::mem::take(&mut self.refresh_requested);
+        self.update_mode == UpdateMode::Auto
+            || requested
+            || moved
+            || self.rows.len() != self.pairs.len()
     }
 
     /// Remove the couple of the selected row (silx `_removeCurrentRow`).
