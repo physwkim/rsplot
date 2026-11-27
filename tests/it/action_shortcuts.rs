@@ -63,3 +63,36 @@ fn ctrl_p_opens_print_only_with_the_plot_focused() {
     h.run();
     assert!(h.query_by_label("Cancel").is_some(), "focused plot");
 }
+
+/// silx `PanWithArrowKeysAction`: a checkable "Pan with arrow keys" action
+/// (tooltip "Enable pan with arrow keys when checked") that sets
+/// `setPanWithArrowKeys`; the toolbar's overflow menu carries it.
+#[test]
+fn overflow_menu_toggles_pan_with_arrow_keys() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use rsplot::Plot1D;
+    use rsplot::egui_wgpu::RendererOptions;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let rs = egui_kittest::wgpu::create_render_state(
+        egui_kittest::wgpu::default_wgpu_setup(),
+        RendererOptions::default(),
+    );
+    rsplot::install(&rs);
+    let plot = Rc::new(RefCell::new(Plot1D::new(&rs, 0)));
+    let pc = plot.clone();
+    let mut h = Harness::builder()
+        .with_size(rsplot::egui::vec2(1400.0, 300.0))
+        .build_ui(move |ui| {
+            pc.borrow_mut().show_toolbar(ui);
+        });
+    h.run();
+    assert!(plot.borrow().pan_with_arrow_keys());
+    h.get_by_label("…").click();
+    h.run();
+    h.get_by_label("Pan with arrow keys").click();
+    h.run();
+    assert!(!plot.borrow().pan_with_arrow_keys());
+}

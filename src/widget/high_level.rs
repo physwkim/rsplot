@@ -8203,6 +8203,15 @@ impl PlotWidget {
                     self.show_toolbar_item(ui, item, out);
                 }
             });
+            // silx `PanWithArrowKeysAction` (a control-menu entry).
+            let mut pan = self.pan_with_arrow_keys();
+            if ui
+                .checkbox(&mut pan, "Pan with arrow keys")
+                .on_hover_text("Enable pan with arrow keys when checked")
+                .changed()
+            {
+                crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
+            }
         })
         .response
         .on_hover_text("More plot controls");
