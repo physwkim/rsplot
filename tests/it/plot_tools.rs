@@ -314,9 +314,8 @@ fn plot1d_roi_window_buttons_add_delete_reset_save_load() {
         p.set_curves_roi_open(true);
     }
     h.run();
-    // The first ROI is the default one, spanning all the curves (silx `_add`).
-    h.get_by_label("Add ROI").click();
-    h.run();
+    // Showing the empty table adds the default ROI, spanning all the curves
+    // (silx `_add`).
     assert_eq!(roi_names(&p), ["ICR"]);
     assert_eq!(p.borrow().curves_roi_widget().rows()[0].from, 0.0);
     assert_eq!(p.borrow().curves_roi_widget().rows()[0].to, 9.0);
@@ -665,4 +664,25 @@ fn plot1d_roi_markers_follow_the_selection_and_the_icr_rules() {
     h.get_by_label("show all ROI").click();
     h.run();
     assert_eq!(visible(&p), [true, true]);
+}
+
+/// silx `CurvesROIWidget` adds the default ICR ROI when it is shown with an
+/// empty table; the toolbar button opens it the same way.
+#[test]
+fn plot1d_roi_window_adds_the_icr_roi_when_shown_empty() {
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+    }
+    h.run();
+    h.get_by_label("Regions Of Interest").click();
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"]);
+    p.borrow_mut().set_curves_roi_open(false);
+    p.borrow_mut().set_curves_roi_open(true);
+    h.run();
+    assert_eq!(roi_names(&p), ["ICR"], "a non-empty table is left alone");
 }

@@ -11851,7 +11851,13 @@ impl Plot1D {
     }
 
     /// Show or hide the ROI table window.
+    ///
+    /// Showing it with no curve ROI adds the default `ICR` one (silx
+    /// `CurvesROIWidget._visibilityChangedHandler`).
     pub fn set_curves_roi_open(&mut self, open: bool) {
+        if open && !self.curves_roi_open && self.curves_roi_indices().is_empty() {
+            self.add_curves_roi();
+        }
         self.curves_roi_open = open;
     }
 
@@ -11971,7 +11977,7 @@ impl Plot1D {
     /// Apply the toolbar's tool-button clicks and draw the open tool windows.
     fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
         if out.roi_clicked {
-            self.curves_roi_open = !self.curves_roi_open;
+            self.set_curves_roi_open(!self.curves_roi_open);
         }
         if out.fit_clicked {
             self.set_fit_open(!self.fit.is_open());
