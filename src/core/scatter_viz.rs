@@ -583,8 +583,7 @@ pub fn irregular_grid_pick(mesh: &Triangles, px: f64, py: f64) -> Option<usize> 
 
 /// Barycentric coordinates of point `p` within triangle `(a, b, c)`.
 ///
-/// Returns `None` when `p` lies outside the triangle (any coordinate negative
-/// beyond `eps`) or the triangle is degenerate (zero area). Coordinates sum to
+/// Returns `None` when `p` lies outside the triangle (any coordinate negative) or the triangle is degenerate (zero area). Coordinates sum to
 /// `1` and weight `a`, `b`, `c` respectively.
 fn barycentric(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> Option<[f64; 3]> {
     let det = orient2d(a, b, c);
@@ -596,9 +595,9 @@ fn barycentric(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> Option<[f6
     let wa = orient2d(b, c, p) / det;
     let wb = orient2d(c, a, p) / det;
     let wc = orient2d(a, b, p) / det;
-    // Allow a tiny tolerance on edges so vertices/edges sample as inside.
-    let eps = -1e-9;
-    if wa >= eps && wb >= eps && wc >= eps {
+    // Exact test, like matplotlib's trapezoid-map finder: vertices and edges
+    // are inside, anything beyond them is not.
+    if wa >= 0.0 && wb >= 0.0 && wc >= 0.0 {
         Some([wa, wb, wc])
     } else {
         None
@@ -1504,6 +1503,19 @@ mod tests {
     use super::*;
 
     // --- Delaunay triangulation ---------------------------------------------
+
+    #[test]
+    fn interpolate_rejects_a_point_outside_the_hull_by_rounding() {
+        // matplotlib's TrapezoidMapTriFinder is exact: a point 1e-12 outside the
+        // hull edge is masked, not snapped onto the edge.
+        let x = [0.0, 1.0, 0.0];
+        let y = [0.0, 0.0, 1.0];
+        let v = [1.0, 2.0, 3.0];
+        let tri = delaunay(&x, &y);
+        assert_eq!(interpolate(&tri, &x, &y, &v, 0.25, -1e-12), None);
+        assert_eq!(interpolate(&tri, &x, &y, &v, 0.5, 0.0), Some(1.5));
+        assert_eq!(interpolate(&tri, &x, &y, &v, 1.0, 0.0), Some(2.0));
+    }
 
     #[test]
     fn delaunay_three_points_one_triangle() {
