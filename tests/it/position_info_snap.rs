@@ -350,3 +350,20 @@ fn position_info_stores_its_snapping_mode() {
     assert!(!info.set_snapping_mode(mode));
     assert_eq!(info.snapping_mode(), mode);
 }
+
+#[test]
+fn hidden_active_curve_does_not_snap() {
+    // silx `Item.pick` returns None for an invisible item
+    // (items/core.py:526), also on the ACTIVE_ONLY path.
+    let (plot, _harness) = plot_with_line();
+    let mode = SnappingMode::CURVE | SnappingMode::ACTIVE_ONLY;
+    let handle = {
+        let mut plot = plot.borrow_mut();
+        let handle = plot.items_back_to_front()[0];
+        plot.set_active_curve(Some(handle));
+        handle
+    };
+    assert!(plot.borrow().snap_cursor([5.0, 5.0], mode).is_some());
+    plot.borrow_mut().set_item_visible(handle, false);
+    assert!(plot.borrow().snap_cursor([5.0, 5.0], mode).is_none());
+}

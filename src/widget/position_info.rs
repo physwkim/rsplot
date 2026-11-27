@@ -582,11 +582,13 @@ pub struct SnapItem {
 /// [`SnappingMode::SCATTER`] is set (silx engages snapping only then, :197).
 ///
 /// Faithful asymmetry: in the all-items path silx's `CURVE` kind list is
-/// `(Curve, Histogram)` (:217-219) and the candidates are filtered by
-/// `isVisible()` (:225); the [`SnappingMode::ACTIVE_ONLY`] path instead takes
-/// `getActiveCurve()` (a `Curve`, never a histogram) and `getActiveScatter()`
-/// (:202-213) regardless of the visible flag. [`SnappingMode::SYMBOLS_ONLY`]
-/// then drops items without a symbol on either path (:240-244).
+/// `(Curve, Histogram)` (:217-219); the [`SnappingMode::ACTIVE_ONLY`] path
+/// instead takes `getActiveCurve()` (a `Curve`, never a histogram) and
+/// `getActiveScatter()` (:202-213). Both paths need a visible item: the
+/// all-items path filters on `isVisible()` (:225) and the active path reaches
+/// `Item.pick`, which returns `None` for a hidden item (items/core.py:526).
+/// [`SnappingMode::SYMBOLS_ONLY`] then drops items without a symbol on either
+/// path (:240-244).
 ///
 /// The [`SnappingMode::CROSSHAIR`] gate (:198) is a live-cursor precondition the
 /// caller applies; it does not affect which kinds are candidates.
@@ -615,13 +617,7 @@ pub fn snapping_candidates(mode: SnappingMode, items: &[SnapItem]) -> Vec<usize>
             if !kind_match {
                 return false;
             }
-            if active_only {
-                if !item.active {
-                    return false;
-                }
-            } else if !item.visible {
-                // All-items path filters by visibility (silx :225); the
-                // active-only path does not.
+            if !item.visible || (active_only && !item.active) {
                 return false;
             }
             if symbols_only && !item.has_symbol {
@@ -842,21 +838,22 @@ mod tests {
     }
 
     #[test]
-    fn snapping_active_only_ignores_visibility_and_excludes_histograms() {
-        // Active-only uses getActiveCurve/getActiveScatter: the active item is
-        // taken even when invisible, but a histogram is NOT an "active curve".
+    fn snapping_active_only_needs_visibility_and_excludes_histograms() {
+        // Active-only uses getActiveCurve/getActiveScatter, but a hidden item
+        // never picks (items/core.py:526) and a histogram is NOT an "active
+        // curve".
         let items = [
-            item(SnapItemKind::Curve, false, false, true), // active, invisible -> kept
+            item(SnapItemKind::Curve, false, false, true), // active, invisible -> dropped
             item(SnapItemKind::Curve, true, false, false), // not active -> skipped
             item(SnapItemKind::Histogram, true, false, true), // active histogram -> excluded
-            item(SnapItemKind::Scatter, false, false, true), // active scatter -> kept
+            item(SnapItemKind::Scatter, true, false, true), // active scatter -> kept
         ];
         assert_eq!(
             snapping_candidates(
                 SnappingMode::CURVE | SnappingMode::SCATTER | SnappingMode::ACTIVE_ONLY,
                 &items
             ),
-            vec![0, 3]
+            vec![3]
         );
     }
 
