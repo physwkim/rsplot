@@ -545,12 +545,12 @@ fn interpolation_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     let mut picked = current;
     ComboBox::from_label("Interpolation")
         .selected_text(match current {
-            ImageInterpolation::Nearest => "nearest",
-            ImageInterpolation::Linear => "linear",
+            ImageInterpolation::Nearest => "Nearest",
+            ImageInterpolation::Linear => "Linear",
         })
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut picked, ImageInterpolation::Nearest, "nearest");
-            ui.selectable_value(&mut picked, ImageInterpolation::Linear, "linear");
+            ui.selectable_value(&mut picked, ImageInterpolation::Nearest, "Nearest");
+            ui.selectable_value(&mut picked, ImageInterpolation::Linear, "Linear");
         });
     if picked == current {
         return;
@@ -566,7 +566,7 @@ fn interpolation_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     }
 }
 
-/// silx `initScatter2DNode`: Mode, Height map, Symbol, Symbol size and Line
+/// silx `initScatter2DNode`: Mode, Height map, Marker, Marker size and Line
 /// width; the last three follow `isPropertyEnabled` for the current mode.
 fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     let Some(sc) = tree.item::<Scatter2D>(id) else {
@@ -578,14 +578,14 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     let before = (new_mode, height, marker, size, width);
     ComboBox::from_label("Mode")
         .selected_text(match mode {
-            Scatter2DVisualization::Points => "points",
-            Scatter2DVisualization::Lines => "lines",
-            Scatter2DVisualization::Solid => "solid",
+            Scatter2DVisualization::Points => "Points",
+            Scatter2DVisualization::Lines => "Lines",
+            Scatter2DVisualization::Solid => "Solid",
         })
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Points, "points");
-            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Lines, "lines");
-            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Solid, "solid");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Points, "Points");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Lines, "Lines");
+            ui.selectable_value(&mut new_mode, Scatter2DVisualization::Solid, "Solid");
         });
     ui.checkbox(&mut height, "Height map");
     let points = mode == Scatter2DVisualization::Points;
@@ -594,7 +594,7 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             .iter()
             .find(|(m, _)| *m == marker)
             .map_or("", |(_, n)| n);
-        ComboBox::from_label("Symbol")
+        ComboBox::from_label("Marker")
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 for (m, n) in MARKER_NAMES {
@@ -604,7 +604,7 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         ui.add(
             egui::Slider::new(&mut size, 1.0..=MAX_MARKER_SIZE as f32)
                 .step_by(1.0)
-                .text("Symbol size"),
+                .text("Marker size"),
         );
     });
     ui.add_enabled_ui(mode == Scatter2DVisualization::Lines, |ui| {

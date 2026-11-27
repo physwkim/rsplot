@@ -300,7 +300,7 @@ fn scatter2d_mode_combo_sets_the_visualization() {
     h.run();
     h.get_by_role_and_label(Role::ComboBox, "Mode").click();
     h.run();
-    h.get_by_label("lines").click();
+    h.get_by_label("Lines").click();
     h.run();
     assert_eq!(
         tree.borrow()
@@ -391,7 +391,7 @@ fn image_node_interpolation_combo_sets_the_mode() {
         .unwrap()
         .click();
     h.run();
-    h.get_by_label("linear").click();
+    h.get_by_label("Linear").click();
     h.run();
     assert_eq!(
         tree.borrow()
@@ -509,4 +509,47 @@ fn a_colormapped_item_shows_silx_colormap_rows() {
     h.get_by_role_and_label(Role::CheckBox, "Min.").click();
     h.run();
     assert_ne!(pinned(&tree), before);
+}
+
+/// silx `initScatter2DNode`: the marker rows are named "Marker" and "Marker size".
+#[test]
+fn scatter2d_marker_rows_use_silx_names() {
+    let mut t = SceneTree::new();
+    t.add_to_root(scatter2d());
+    let (_tree, mut h) = harness(t);
+    h.run();
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, "Marker")
+            .is_some()
+    );
+    assert!(
+        h.query_by_role_and_label(Role::Slider, "Marker size")
+            .is_some()
+    );
+    assert!(h.query_by_label("Symbol size").is_none());
+}
+
+/// silx `InterpolationRow` offers "Nearest" and "Linear" (Title-case).
+#[test]
+fn interpolation_combo_offers_title_case_nearest() {
+    use rsplot::ImageInterpolation;
+    let mut t = SceneTree::new();
+    let id = t.add_to_root(rsplot::ImageData3D::new());
+    t.item_mut::<rsplot::ImageData3D>(id)
+        .unwrap()
+        .set_interpolation(ImageInterpolation::Linear);
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Interpolation")
+        .click();
+    h.run();
+    h.get_by_label("Nearest").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::ImageData3D>(id)
+            .unwrap()
+            .interpolation(),
+        ImageInterpolation::Nearest
+    );
 }
