@@ -68,3 +68,16 @@ fn programmatic_set_limits_obeys_range_constraints() {
     let (lo, hi) = p.x_limits();
     assert!(hi - lo >= 5.0 - 1e-9, "span {}", hi - lo);
 }
+
+#[test]
+fn set_item_legend_replaces_across_silx_item_kind() {
+    let mut p = plot();
+    let x = p.add_x_axis_extent(0.0, 1000.0).unwrap();
+    let r = p
+        .add_bounding_rect(0.0, 1.0, 0.0, 1.0, rsplot::YAxis::Left)
+        .unwrap();
+    assert!(p.set_item_legend(x, "ext"));
+    assert!(p.set_item_legend(r, "ext"));
+    assert!(!p.get_items().contains(&x));
+    assert!(p.get_items().contains(&r));
+}

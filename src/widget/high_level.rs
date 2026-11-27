@@ -385,6 +385,16 @@ impl PlotItemKind {
         )
     }
 
+    /// `true` when silx's `_getItem(kind, legend)` treats the two as one
+    /// kind: Shape, BoundingRect and the axis extents all share `"item"`.
+    fn shares_legend_namespace(self, other: Self) -> bool {
+        let group = |k: Self| match k {
+            Self::Shape | Self::XAxisExtent | Self::YAxisExtent | Self::BoundingRect => Self::Shape,
+            k => k,
+        };
+        group(self) == group(other)
+    }
+
     /// `true` for item families that live on the image layer (Image, Mask).
     pub fn is_image_like(self) -> bool {
         matches!(self, Self::Image | Self::Mask)
@@ -6533,7 +6543,8 @@ impl PlotWidget {
 
     /// Attach or replace the legend label for an item.
     ///
-    /// A legend names one item per kind (silx `_getItem(kind, legend)`):
+    /// A legend names one item per silx kind (`_getItem(kind, legend)`; Shape,
+    /// BoundingRect and the axis extents are one kind):
     /// another item of the same kind already carrying `legend` is removed first, and its active state passes
     /// to `handle` (silx `addCurve` / `addImage` / `addShape` / `addMarker`
     /// replace the item of that legend).
@@ -6546,7 +6557,9 @@ impl PlotWidget {
             .item_records
             .iter()
             .filter(|r| {
-                r.handle != handle && r.kind == kind && r.legend.as_deref() == Some(legend.as_str())
+                r.handle != handle
+                    && r.kind.shares_legend_namespace(kind)
+                    && r.legend.as_deref() == Some(legend.as_str())
             })
             .map(|r| r.handle)
             .collect();
