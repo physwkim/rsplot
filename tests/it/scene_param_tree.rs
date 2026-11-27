@@ -844,3 +844,18 @@ fn a_volume_lists_its_cut_plane_then_an_isosurfaces_group_ending_in_plus() {
     assert!(group_y < iso_y, "iso-surface inside the Isosurfaces row");
     assert!(iso_y < plus_y, "+ after the iso-surfaces");
 }
+
+/// silx `initScatter2DNode`: Mode, Height map, Colormap, then the symbol rows.
+#[test]
+fn a_scatter2d_lists_its_colormap_between_height_map_and_marker() {
+    let mut t = SceneTree::new();
+    t.add_to_root(scatter2d());
+    let (_tree, mut h) = harness(t);
+    h.run();
+    let y = |n: egui_kittest::Node<'_>| n.rect().min.y;
+    let height = y(h.get_by_label("Height map"));
+    let cmap = y(h.get_by_label("Colormap"));
+    let marker = y(h.get_by_label("Marker"));
+    assert!(height < cmap, "Colormap after Height map");
+    assert!(cmap < marker, "Colormap before Marker");
+}

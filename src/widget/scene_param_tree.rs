@@ -297,7 +297,9 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                 transform_rows(ui, tree, id);
             }
             clip_plane_rows(ui, tree, id);
-            if tree.item::<ComplexIsosurface>(id).is_none() {
+            // A Scatter2D draws its colormap between Height map and Marker.
+            if tree.item::<ComplexIsosurface>(id).is_none() && tree.item::<Scatter2D>(id).is_none()
+            {
                 colormap_rows(ui, tree, id);
             }
             if let IsosurfaceEdit::Delete = isosurface_rows(ui, tree, id) {
@@ -867,7 +869,7 @@ fn symbol_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     }
 }
 
-/// silx `initScatter2DNode`: Mode, Height map, Marker, Marker size and Line
+/// silx `initScatter2DNode`: Mode, Height map, Colormap, Marker, Marker size and Line
 /// width; the last three follow `isPropertyEnabled` for the current mode.
 fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     let Some(sc) = tree.item::<Scatter2D>(id) else {
@@ -889,6 +891,7 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             ui.selectable_value(&mut new_mode, Scatter2DVisualization::Solid, "Solid");
         });
     ui.checkbox(&mut height, "Height map");
+    colormap_rows(ui, tree, id);
     let points = mode == Scatter2DVisualization::Points;
     ui.add_enabled_ui(points, |ui| {
         marker_widgets(ui, id, &mut marker, &mut size, true)
