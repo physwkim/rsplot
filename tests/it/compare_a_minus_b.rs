@@ -293,3 +293,20 @@ fn a_pinned_range_follows_the_data_statistics_across_a_minus_b() {
     v.set_mode(CompareMode::Subtract);
     assert!(v.colormap().vmin_auto && v.colormap().vmax_auto);
 }
+
+/// silx seals the colormap on the finite values of both images
+/// (`_getConcatenatedData`): NaN and infinities do not set the range.
+#[test]
+fn the_autoscale_ignores_non_finite_values() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((3, 1), &[0.0, f32::INFINITY, 4.0]).unwrap();
+    v.set_image2((3, 1), &[f32::NAN, 2.0, f32::NEG_INFINITY])
+        .unwrap();
+    v.set_mode(CompareMode::OnlyA);
+    let px = v.displayed_rgba().0;
+    // Range [0, 4]: 4 -> white, 0 -> black.
+    assert_eq!(px[0], [0, 0, 0, 255]);
+    assert_eq!(px[2], [255, 255, 255, 255]);
+}
