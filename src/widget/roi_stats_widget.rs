@@ -44,6 +44,10 @@ pub struct RoiStatsRow {
 pub struct RoiStatsWidget {
     rows: Vec<RoiStatsRow>,
     stats: Vec<RoiStat>,
+    /// Legend and kind of the item the rows reduce (silx "Legend" and "Kind"
+    /// columns, `_plotWrapper.getLabel` / `getKind`).
+    legend: String,
+    kind: String,
 }
 
 impl Default for RoiStatsWidget {
@@ -51,6 +55,8 @@ impl Default for RoiStatsWidget {
         Self {
             rows: Vec::new(),
             stats: RoiStat::DEFAULT.to_vec(),
+            legend: String::new(),
+            kind: String::new(),
         }
     }
 }
@@ -143,10 +149,18 @@ impl RoiStatsWidget {
         self.rows = rows;
     }
 
-    /// Replace the stat columns (silx `ROIStatsWidget.setStats`); the `Roi`
-    /// column always comes first.
+    /// Replace the stat columns (silx `ROIStatsWidget.setStats`); the `Legend`,
+    /// `Kind` and `Roi` columns always come first.
     pub fn set_stats(&mut self, stats: Vec<RoiStat>) {
         self.stats = stats;
+    }
+
+    /// Set the item the rows reduce: its legend and kind (`curve`, `image`,
+    /// `scatter` or `histogram`), shown in the leading "Legend" and "Kind"
+    /// columns.
+    pub fn set_item(&mut self, legend: impl Into<String>, kind: impl Into<String>) {
+        self.legend = legend.into();
+        self.kind = kind.into();
     }
 
     /// The stat columns, in display order.
@@ -154,11 +168,13 @@ impl RoiStatsWidget {
         &self.stats
     }
 
-    /// The column headers: `Roi` (silx `_ROI_HEADER_DATA.title()`), then each
+    /// The column headers: `Legend`, `Kind`, `Roi` (silx
+    /// `_LEGEND/_KIND/_ROI_HEADER_DATA.title()`), then each
     /// stat of [`Self::stats`] through Python `str.capitalize` as `setStats`
     /// titles them (ROIStatsWidget.py:378).
     pub fn columns(&self) -> Vec<&'static str> {
-        std::iter::once("Roi")
+        ["Legend", "Kind", "Roi"]
+            .into_iter()
             .chain(self.stats.iter().map(|s| s.title()))
             .collect()
     }
@@ -166,7 +182,8 @@ impl RoiStatsWidget {
     /// The cell texts of row `i` in [`Self::columns`] order.
     pub fn row_texts(&self, i: usize) -> Vec<String> {
         let row = &self.rows[i];
-        std::iter::once(row.label.clone())
+        [self.legend.clone(), self.kind.clone(), row.label.clone()]
+            .into_iter()
             .chain(self.stats.iter().map(|s| s.cell(&row.stats)))
             .collect()
     }
@@ -204,6 +221,8 @@ mod tests {
         assert_eq!(
             RoiStatsWidget::new().columns(),
             [
+                "Legend",
+                "Kind",
                 "Roi",
                 "N",
                 "Min",
@@ -224,7 +243,10 @@ mod tests {
         // columns and their order, after the leading `Roi` column.
         let mut w = RoiStatsWidget::new();
         w.set_stats(vec![RoiStat::Sum, RoiStat::N, RoiStat::CoordMax]);
-        assert_eq!(w.columns(), ["Roi", "Sum", "N", "Coords max"]);
+        assert_eq!(
+            w.columns(),
+            ["Legend", "Kind", "Roi", "Sum", "N", "Coords max"]
+        );
         w.set_rows(vec![RoiStatsRow {
             label: "r".to_owned(),
             stats: RoiStats {
@@ -239,12 +261,13 @@ mod tests {
                 coord_max: ComCoord::NONE,
             },
         }]);
-        assert_eq!(w.row_texts(0), ["r", "4.000", "2", "--"]);
+        assert_eq!(w.row_texts(0), ["", "", "r", "4.000", "2", "--"]);
     }
 
     #[test]
     fn row_texts_follow_the_columns() {
         let mut w = RoiStatsWidget::new();
+        w.set_item("img", "image");
         w.set_rows(vec![RoiStatsRow {
             label: "r".to_owned(),
             stats: RoiStats {
@@ -267,7 +290,8 @@ mod tests {
         assert_eq!(
             cells,
             [
-                "r", "2", "1.000", "3.000", "2.000", "4.000", "4.000", "(0.5,)", "--", "--"
+                "img", "image", "r", "2", "1.000", "3.000", "2.000", "4.000", "4.000", "(0.5,)",
+                "--", "--"
             ]
         );
     }
