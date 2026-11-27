@@ -333,3 +333,25 @@ fn set_no_stack_clears_and_reports_an_empty_stack() {
         vec![rsplot::StackViewEvent::StackChanged(0)]
     );
 }
+
+/// silx `StackView.getCurrentView`: the displayed stack plus the display
+/// parameters of its image item.
+#[test]
+fn current_view_returns_the_stack_with_the_image_parameters() {
+    let mut v = view();
+    assert!(v.current_view().is_none());
+    let data: Vec<f32> = (0..24).map(|i| i as f32).collect();
+    v.set_volume(data, [2, 3, 4], Colormap::viridis(0.0, 24.0))
+        .unwrap();
+    v.set_calibrations([
+        rsplot::Calibration::None,
+        rsplot::Calibration::linear(10.0, 2.0),
+        rsplot::Calibration::linear(100.0, 3.0),
+    ]);
+    let cv = v.current_view().expect("a stack is set");
+    assert_eq!(cv.shape, [2, 3, 4]);
+    assert_eq!(cv.data.len(), 24);
+    assert_eq!((cv.origin, cv.scale), ((100.0, 10.0), (3.0, 2.0)));
+    assert_eq!((cv.colormap.vmin, cv.colormap.vmax), (0.0, 24.0));
+    assert!(!cv.selectable && !cv.draggable && cv.info.is_none());
+}

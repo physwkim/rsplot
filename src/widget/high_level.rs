@@ -17893,6 +17893,23 @@ pub enum StackViewEvent {
     },
 }
 
+/// The displayed stack with the display parameters of its image item (silx
+/// `StackView.getCurrentView`, `[data, params]`). silx's `xlabel` / `ylabel`
+/// item labels are never set by `StackView`, so they are not carried.
+#[derive(Debug, Clone)]
+pub struct StackCurrentView {
+    /// Frames first, in the current perspective's order.
+    pub data: Vec<f32>,
+    pub shape: [usize; 3],
+    pub info: Option<String>,
+    pub origin: (f64, f64),
+    pub scale: (f64, f64),
+    pub z: f32,
+    pub selectable: bool,
+    pub draggable: bool,
+    pub colormap: Colormap,
+}
+
 /// A change reported by [`ImageView::drain_image_events`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageViewEvent {
@@ -18630,6 +18647,32 @@ impl StackView {
         }
         let shape = [self.frames.len(), self.height as usize, self.width as usize];
         Some((self.frames.concat(), shape))
+    }
+
+    /// The stack as displayed with its image parameters (silx `getCurrentView`);
+    /// `None` before any stack is set. Before the first [`Self::show`] the image
+    /// item does not exist yet and reports silx's item defaults.
+    pub fn current_view(&self) -> Option<StackCurrentView> {
+        let (data, shape) = self.current_data()?;
+        let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
+        let handle = self.image_handle;
+        Some(StackCurrentView {
+            data,
+            shape,
+            info: handle
+                .and_then(|h| self.inner.item_info(h))
+                .map(str::to_owned),
+            origin,
+            scale,
+            z: handle.map_or(0.0, |h| self.inner.item_z_value(h)),
+            selectable: handle
+                .and_then(|h| self.inner.is_item_selectable(h))
+                .unwrap_or(false),
+            draggable: handle
+                .and_then(|h| self.inner.is_item_draggable(h))
+                .unwrap_or(false),
+            colormap: self.colormap.clone(),
+        })
     }
 
     /// Name the stack in the default title (silx `setStackName`).
