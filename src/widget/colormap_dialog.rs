@@ -1,6 +1,7 @@
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::core::histogram::compute_histogram;
 use crate::widget::high_level::{ImageGeometry, Plot2D};
+use crate::widget::icons;
 
 /// What the histogram area shows (silx `ColormapDialog.DisplayMode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -179,15 +180,6 @@ const NORMALIZATIONS: [(Normalization, &str); 5] = [
     (Normalization::Log, "Logarithmic"),
     (Normalization::Sqrt, "Square root"),
 ];
-
-/// The autoscale mode combo labels (silx `_AutoscaleModeComboBox.DATA`).
-fn autoscale_mode_label(mode: AutoscaleMode) -> &'static str {
-    match mode {
-        AutoscaleMode::MinMax => "Min/max",
-        AutoscaleMode::Stddev3 => "Mean±3std",
-        AutoscaleMode::Percentile => "Percentile",
-    }
-}
 
 fn normalization_label(norm: Normalization) -> &'static str {
     NORMALIZATIONS
@@ -773,15 +765,24 @@ impl ColormapDialog {
                 // disabled while that bound autoscales. This makes "pin vmax, let
                 // vmin track the data" (and its inverse) representable.
                 ui.horizontal(|ui| {
-                    let prev = self.vmin_auto;
-                    ui.checkbox(&mut self.vmin_auto, "Auto");
-                    if self.vmin_auto != prev {
+                    crate::widget::form::label(ui, LABEL_W, "Min");
+                    // silx `_BoundaryWidget._autoToggleAction`: a leading
+                    // scale-auto / scale-fixed icon toggles the bound.
+                    let icon = if self.vmin_auto {
+                        "scale-auto"
+                    } else {
+                        "scale-fixed"
+                    };
+                    if icons::icon_button_sized(ui, icon, 16.0, false, true, "Toggle auto scale")
+                        .clicked()
+                    {
+                        self.vmin_auto = !self.vmin_auto;
                         changed = true;
                     }
                     let mut edited = self.vmin;
                     ui.add_enabled(
                         !self.vmin_auto,
-                        egui::DragValue::new(&mut edited).prefix("Min: ").speed(0.1),
+                        egui::DragValue::new(&mut edited).speed(0.1),
                     );
                     if !self.vmin_auto && edited != self.vmin {
                         self.edit_bound(Bound::Min, edited);
@@ -789,15 +790,24 @@ impl ColormapDialog {
                     }
                 });
                 ui.horizontal(|ui| {
-                    let prev = self.vmax_auto;
-                    ui.checkbox(&mut self.vmax_auto, "Auto");
-                    if self.vmax_auto != prev {
+                    crate::widget::form::label(ui, LABEL_W, "Max");
+                    // silx `_BoundaryWidget._autoToggleAction`: a leading
+                    // scale-auto / scale-fixed icon toggles the bound.
+                    let icon = if self.vmax_auto {
+                        "scale-auto"
+                    } else {
+                        "scale-fixed"
+                    };
+                    if icons::icon_button_sized(ui, icon, 16.0, false, true, "Toggle auto scale")
+                        .clicked()
+                    {
+                        self.vmax_auto = !self.vmax_auto;
                         changed = true;
                     }
                     let mut edited = self.vmax;
                     ui.add_enabled(
                         !self.vmax_auto,
-                        egui::DragValue::new(&mut edited).prefix("Max: ").speed(0.1),
+                        egui::DragValue::new(&mut edited).speed(0.1),
                     );
                     if !self.vmax_auto && edited != self.vmax {
                         self.edit_bound(Bound::Max, edited);
@@ -817,14 +827,14 @@ impl ColormapDialog {
                     }
                     let prev_mode = self.colormap.autoscale_mode;
                     egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                        .selected_text(autoscale_mode_label(self.colormap.autoscale_mode))
+                        .selected_text(self.colormap.autoscale_mode.label())
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
                             for mode in AutoscaleMode::ALL {
                                 ui.selectable_value(
                                     &mut self.colormap.autoscale_mode,
                                     mode,
-                                    autoscale_mode_label(mode),
+                                    mode.label(),
                                 );
                             }
                         });
@@ -1911,6 +1921,19 @@ mod tests {
 
     /// silx `_updateWidgetRange` shows the resolved range in an autoscaling
     /// bound, so un-checking Auto (`_minAutoscaleUpdated`) pins that value.
+    /// silx `_BoundaryWidget`: a "Min"/"Max" label and an icon toggle
+    /// ("Toggle auto scale"); the "auto" checkbox is hidden there.
+    #[test]
+    fn bounds_have_min_max_labels_and_icon_toggles_not_an_auto_checkbox() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(h.query_all_by_label("Toggle auto scale").count(), 2);
+        assert_eq!(h.query_all_by_label("Min").count(), 1);
+        assert_eq!(h.query_all_by_label("Max").count(), 1);
+        assert_eq!(h.query_all_by_label("Auto").count(), 0);
+    }
+
     #[test]
     fn unchecking_auto_pins_the_displayed_bound() {
         use egui_kittest::kittest::Queryable;
@@ -1921,7 +1944,10 @@ mod tests {
             assert!(d.vmin_auto && d.vmax_auto);
             assert_eq!((d.vmin, d.vmax), (1.0, 4.0), "auto bounds show the data");
         }
-        h.get_all_by_label("Auto").next().unwrap().click();
+        h.get_all_by_label("Toggle auto scale")
+            .next()
+            .unwrap()
+            .click();
         h.run();
         let d = dialog.borrow();
         assert!(!d.vmin_auto && d.vmax_auto);

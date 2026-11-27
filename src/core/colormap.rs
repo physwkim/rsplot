@@ -1844,8 +1844,8 @@ impl AutoscaleMode {
     /// Human-readable label.
     pub fn label(self) -> &'static str {
         match self {
-            AutoscaleMode::MinMax => "Min/Max",
-            AutoscaleMode::Stddev3 => "Mean ± 3·std",
+            AutoscaleMode::MinMax => "Min/max",
+            AutoscaleMode::Stddev3 => "Mean±3std",
             AutoscaleMode::Percentile => "Percentile",
         }
     }
@@ -2099,6 +2099,12 @@ pub fn mask_overlay_lut(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn autoscale_mode_labels_are_silx_combo_texts() {
+        let l: Vec<_> = AutoscaleMode::ALL.iter().map(|m| m.label()).collect();
+        assert_eq!(l, ["Min/max", "Mean±3std", "Percentile"]);
+    }
+
     /// silx `preferredColormaps()` defaults, `setPreferredColormaps` dropping
     /// unavailable names and refusing an empty result, and `registerLUT`
     /// appending (colors.py:1076-1133).

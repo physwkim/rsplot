@@ -108,6 +108,9 @@ icon_table!(
     "add-shape-vertical",
     "add-shape-polygon",
     "add-shape-unknown",
+    "scale-auto",
+    "scale-fixed",
+    "camera",
 );
 
 pub(crate) fn svg_source(name: &str) -> Option<&'static str> {
