@@ -438,6 +438,10 @@ pub struct MaskToolsWidget {
     history: MaskHistory,
     mask_handle: Option<ItemHandle>,
     is_dirty: bool,
+    /// Mask level the uploaded overlay was built for; the LUT highlights it
+    /// (silx `_setMaskColors(level, alpha)`), so a different `level` makes the
+    /// overlay stale even though `level` is a public field.
+    uploaded_level: Option<u8>,
     /// Last array cell `(row, col)` painted in the current pencil/eraser
     /// stroke, or `None` between strokes. Mirrors silx `_lastPencilPos`: it
     /// anchors the interpolating line so a fast drag leaves no gap, and is
@@ -507,6 +511,7 @@ impl MaskToolsWidget {
             history,
             mask_handle: None,
             is_dirty: true, // Force initial upload
+            uploaded_level: None,
             last_pencil_pos: None,
             stroke_active: false,
             shape_draw: None,
@@ -868,7 +873,7 @@ impl MaskToolsWidget {
     /// masked levels half. The overlay z is set one above the active image
     /// (silx `MaskToolsWidget.py:482`, `z = activeImage.getZValue() + 1`).
     pub fn apply(&mut self, plot: &mut Plot2D) {
-        if !self.is_dirty {
+        if !self.overlay_stale() {
             return;
         }
 
@@ -929,7 +934,18 @@ impl MaskToolsWidget {
             plot.set_item_z(handle, z);
         }
 
+        self.mark_uploaded();
+    }
+
+    /// Whether the overlay must be rebuilt: the mask, colours, transparency or
+    /// placement changed, or the highlighted level moved.
+    fn overlay_stale(&self) -> bool {
+        self.is_dirty || self.uploaded_level != Some(self.level)
+    }
+
+    fn mark_uploaded(&mut self) {
         self.is_dirty = false;
+        self.uploaded_level = Some(self.level);
     }
 
     /// Upload `rgba` to the overlay item at the mask's origin and scale
@@ -4614,6 +4630,20 @@ mod tests {
         w.level = 4;
         w.reset_mask_colors(Some(4));
         assert_eq!(w.current_mask_color(), w.color);
+    }
+
+    #[test]
+    fn changing_the_level_makes_the_uploaded_overlay_stale() {
+        // silx `levelSpinBox.valueChanged` -> `_updateColors` rebuilds the LUT
+        // so the newly selected level is the highlighted (full alpha) one.
+        let mut w = MaskToolsWidget::new(2, 2);
+        assert!(w.overlay_stale());
+        w.mark_uploaded();
+        assert!(!w.overlay_stale());
+        w.level = 2;
+        assert!(w.overlay_stale());
+        w.mark_uploaded();
+        assert!(!w.overlay_stale());
     }
 
     #[test]
