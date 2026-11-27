@@ -244,6 +244,50 @@ mod tests {
         assert!(segment_triangles_intersection((s0, s1), &[tri]).is_empty());
     }
 
+    /// silx `PickContext.getPickingSegment('scene')` numbers for a perspective
+    /// camera at (2, 1.5, 6) looking along (-0.3, -0.2, -1).
+    #[test]
+    fn picking_segment_matches_silx_numbers() {
+        let cam = Camera::new(
+            30.0,
+            0.1,
+            100.0,
+            (4.0, 3.0),
+            Vec3::new(2.0, 1.5, 6.0),
+            Vec3::new(-0.3, -0.2, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        type Case = ((f32, f32), [f32; 3], [f32; 3]);
+        let cases: [Case; 3] = [
+            (
+                (0.0, 0.0),
+                [1.971_778_4, 1.481_185_6, 5.905_928],
+                [-26.220_98, -17.313_986, -88.069_93],
+            ),
+            (
+                (0.5, -0.25),
+                [1.989_250_4, 1.474_606_5, 5.902_002],
+                [-8.749_309, -23.892_935, -91.995_64],
+            ),
+            (
+                (-0.8, 0.9),
+                [1.943_098_8, 1.504_870_3, 5.909_795],
+                [-54.899_94, 6.370_231_5, -84.203_09],
+            ),
+        ];
+        for (ndc, near, far) in cases {
+            let (n, f) = picking_segment(&cam, ndc).expect("inside the viewport");
+            for (got, want) in [(n, near), (f, far)] {
+                for (g, w) in got.to_array().into_iter().zip(want) {
+                    assert!(
+                        (g - w).abs() <= 1e-3 * w.abs().max(1.0),
+                        "{ndc:?}: {g} vs {w}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn picking_segment_is_none_outside_the_viewport() {
         let cam = Camera::new(
