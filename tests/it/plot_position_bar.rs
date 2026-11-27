@@ -113,3 +113,31 @@ fn image_view_draws_no_position_bar() {
         "silx ImageView position=False"
     );
 }
+
+fn plot1d_with_toolbar() -> (Rc<RefCell<Plot1D>>, Harness<'static>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = Plot1D::new(&rs, 0);
+    plot.add_curve(&[0.0, 1.0, 2.0], &[0.0, 1.0, 4.0], egui::Color32::RED);
+    let app = Rc::new(RefCell::new(plot));
+    let app_ui = app.clone();
+    let h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 500.0))
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show_with_toolbar(ui);
+        });
+    (app, h)
+}
+
+#[test]
+fn plot1d_options_menu_toggles_the_legends_window() {
+    let (app, mut h) = plot1d_with_toolbar();
+    h.run();
+    assert!(!app.borrow().legends_open());
+    h.get_by_label("…").click();
+    h.run();
+    h.get_by_label("Legends").click();
+    h.run();
+    assert!(app.borrow().legends_open());
+}

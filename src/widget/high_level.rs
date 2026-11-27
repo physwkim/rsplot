@@ -729,6 +729,9 @@ pub struct ToolbarResponse {
     /// Fit button was clicked (silx `FitAction`); `Plot1D` toggles its fit
     /// window.
     pub fit_clicked: bool,
+    /// The "Legends" entry of the options menu was clicked (silx legends dock
+    /// toggle); `Plot1D` toggles its legends window.
+    pub legends_clicked: bool,
     /// The profile mode the profile button or its menu asked for (silx
     /// `ProfileToolBar` multi-mode action); `Plot2D` applies it.
     pub profile_mode: Option<ProfileMode>,
@@ -825,6 +828,7 @@ impl Default for ToolChecks {
             mask: false,
             roi: false,
             fit: false,
+            legends: false,
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
             profile_clearable: false,
@@ -842,6 +846,7 @@ struct ToolChecks {
     mask: bool,
     roi: bool,
     fit: bool,
+    legends: bool,
     /// The active profile mode, and the one the profile button toggles back to.
     profile: ProfileMode,
     profile_chosen: ProfileMode,
@@ -8203,6 +8208,13 @@ impl PlotWidget {
                     self.show_toolbar_item(ui, item, out);
                 }
             });
+            if kind == ToolbarKind::Curves {
+                // silx `PlotOptionButton` entry: the legends dock toggle.
+                let mut legends = self.tool_checked.legends;
+                if ui.checkbox(&mut legends, "Legends").changed() {
+                    out.legends_clicked = true;
+                }
+            }
             // silx `PanWithArrowKeysAction` (a control-menu entry).
             let mut pan = self.pan_with_arrow_keys();
             if ui
@@ -11301,6 +11313,7 @@ pub struct Plot1D {
     inner: PlotWidget,
     curves_roi: crate::widget::curves_roi_widget::CurvesRoiWidget,
     curves_roi_open: bool,
+    legends_open: bool,
     fit: crate::widget::fit_widget::FitWidget,
     /// The curve the fit window fits (silx `FitAction` fitted item).
     fit_item: Option<ItemHandle>,
@@ -11338,6 +11351,7 @@ impl Plot1D {
             inner: curves_plot(render_state, id),
             curves_roi: Default::default(),
             curves_roi_open: false,
+            legends_open: false,
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
             fit_item: None,
             x_range_updated_on_zoom: false,
@@ -11681,6 +11695,16 @@ impl Plot1D {
         })
     }
 
+    /// Whether the legends window the options menu opens is shown.
+    pub fn legends_open(&self) -> bool {
+        self.legends_open
+    }
+
+    /// Show or hide the legends window (silx legends dock).
+    pub fn set_legends_open(&mut self, open: bool) {
+        self.legends_open = open;
+    }
+
     /// Whether the ROI table window the toolbar's ROI button opens is shown.
     pub fn curves_roi_open(&self) -> bool {
         self.curves_roi_open
@@ -11739,6 +11763,7 @@ impl Plot1D {
     fn tool_checks(&self) -> ToolChecks {
         ToolChecks {
             roi: self.curves_roi_open,
+            legends: self.legends_open,
             fit: self.fit.is_open(),
             ..ToolChecks::default()
         }
@@ -11809,6 +11834,26 @@ impl Plot1D {
         }
         if out.fit_clicked {
             self.set_fit_open(!self.fit.is_open());
+        }
+        if out.legends_clicked {
+            self.legends_open = !self.legends_open;
+        }
+        if self.legends_open {
+            let id = egui::Id::new(self.inner.plot().id).with("legends_window");
+            let inner = &mut self.inner;
+            let signals = crate::widget::detached::show_detached(
+                ui.ctx(),
+                id,
+                "Legends",
+                egui::vec2(220.0, 200.0),
+                None,
+                |ui| {
+                    inner.show_legend(ui);
+                },
+            );
+            if signals.close_requested {
+                self.legends_open = false;
+            }
         }
         if self.fit.is_open() {
             self.sync_fit();
@@ -13045,6 +13090,7 @@ impl Plot2D {
             mask: self.mask_open,
             roi: false,
             fit: false,
+            legends: false,
             profile: self.profile.mode,
             profile_chosen: self.profile.chosen,
             profile_clearable: self.profile.mode != ProfileMode::None
