@@ -3211,6 +3211,88 @@ impl egui_wgpu::CallbackTrait for Scene3dCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Colormap, ColormapName, Normalization};
+
+    /// silx `function.py Colormap` GLSL `colormap(value)` (`:405-460`) and its
+    /// `setupProgram` uniforms (`:640-690`), in f64, returning the LUT index the
+    /// NEAREST / MIRRORED_REPEAT texture lookup picks (`None` → `nancolor`).
+    fn silx_glsl_lut_index(
+        norm: Normalization,
+        gamma: f64,
+        range: (f64, f64),
+        v: f64,
+    ) -> Option<usize> {
+        let (lo, hi) = match norm {
+            Normalization::Log => (
+                range.0.max(f32::MIN_POSITIVE as f64).log10(),
+                range.1.max(f32::MIN_POSITIVE as f64).log10(),
+            ),
+            Normalization::Sqrt => (range.0.max(0.0).sqrt(), range.1.max(0.0).sqrt()),
+            Normalization::Arcsinh => (range.0.asinh(), range.1.asinh()),
+            _ => range,
+        };
+        let one_over = if hi != lo { 1.0 / (hi - lo) } else { 0.0 };
+        let clamp01 = |x: f64| x.clamp(0.0, 1.0);
+        let value = match norm {
+            Normalization::Log => {
+                if v > 0.0 {
+                    clamp01(one_over * (v.log10() - lo))
+                } else {
+                    0.0
+                }
+            }
+            Normalization::Sqrt => {
+                if v > 0.0 {
+                    clamp01(one_over * (v.sqrt() - lo))
+                } else {
+                    0.0
+                }
+            }
+            Normalization::Gamma => clamp01(one_over * (v - lo)).powf(gamma),
+            Normalization::Arcsinh => clamp01(one_over * (v.asinh() - lo)),
+            Normalization::Linear => clamp01(one_over * (v - lo)),
+        };
+        if v.is_nan() {
+            return None;
+        }
+        Some(((value * 256.0).floor() as usize).min(255))
+    }
+
+    #[test]
+    fn colormap_lookup_matches_silx_glsl_for_every_norm() {
+        let lut: Vec<[u8; 4]> = (0..=255u8).map(|i| [i, 0, 0, 255]).collect();
+        let nan = [9, 8, 7, 0];
+        let cases = [
+            (Normalization::Linear, 1.0, (-3.0, 7.0)),
+            (Normalization::Linear, 1.0, (4.0, 4.0)),
+            (Normalization::Log, 1.0, (0.5, 900.0)),
+            (Normalization::Sqrt, 1.0, (0.0, 50.0)),
+            (Normalization::Sqrt, 1.0, (2.0, 50.0)),
+            (Normalization::Gamma, 2.5, (-3.0, 7.0)),
+            (Normalization::Arcsinh, 1.0, (-40.0, 600.0)),
+        ];
+        for (norm, gamma, (vmin, vmax)) in cases {
+            let cm = Colormap::new(ColormapName::Gray, vmin, vmax)
+                .with_normalization(norm)
+                .with_gamma(gamma as f32)
+                .with_lut(lut.clone())
+                .with_nan_color(nan);
+            let mut v = -60.0;
+            while v < 1000.0 {
+                let v64: f64 = v;
+                let got = cm.color_at(v64);
+                match silx_glsl_lut_index(norm, gamma, (vmin, vmax), v64) {
+                    Some(idx) => assert_eq!(
+                        got[0] as usize, idx,
+                        "{norm:?} range ({vmin},{vmax}) value {v64}"
+                    ),
+                    None => assert_eq!(got, nan),
+                }
+                v += 0.7319;
+            }
+            assert_eq!(cm.color_at(f64::NAN), nan);
+        }
+    }
 
     #[test]
     fn point_and_pixel_symbols_draw_as_silx_scene_symbols() {
