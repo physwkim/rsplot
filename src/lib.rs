@@ -140,9 +140,10 @@ pub use crate::render::scene3d_tree::{
 };
 pub use crate::widget::actions;
 pub use crate::widget::actions::io::{
-    CurveFormat, FileFilters, FilterKind, ImageTextFormat, NxArray, NxAxis, NxData, NxErrors,
-    SaveFunc, SaveTarget, curve_to_csv, encode_curve, encode_image_edf, encode_image_npy,
-    encode_image_png, encode_image_text, encode_image_tiff, save_nxdata,
+    CurveFormat, DefaultFilter, FileFilters, FilterKind, ImageTextFormat, NxArray, NxAxis, NxData,
+    NxErrors, SaveFunc, SaveTarget, SpecCurve, curve_to_csv, default_filters, encode_curve,
+    encode_curves_spec, encode_image_edf, encode_image_npy, encode_image_png, encode_image_text,
+    encode_image_tiff, save_nxdata,
 };
 pub use crate::widget::actions::mode::{mask_draw_mode, pan_mode, select_mode, zoom_mode};
 pub use crate::widget::alpha_slider::{

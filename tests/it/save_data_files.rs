@@ -321,3 +321,84 @@ fn a_scatter_is_saved_as_nxdata_with_its_errors() {
     let x = f.dataset("entry/data0/x").unwrap();
     assert_eq!(x.attr("long_name").unwrap().read_string().unwrap(), "xs");
 }
+
+fn out(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("rsplot-filter-{}-{name}", std::process::id()))
+}
+
+/// The chosen name filter, not the extension, picks the format (silx calls
+/// the selected filter's function): three filters share `.csv`.
+#[test]
+fn a_curve_name_filter_picks_its_delimiter() {
+    let p = plot(true, false);
+    let path = out("semi.csv");
+    assert!(
+        p.save_with_filter(&path, "Curve as \";\"-separated CSV (*.csv)", (64, 64))
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        encode_curve(CurveFormat::Csv(';'), &X, &Y, "xs", "ys", None, None)
+    );
+    let tab = out("tab.csv");
+    assert!(
+        p.save_with_filter(&tab, "Curve as tab-separated CSV (*.csv)", (64, 64))
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read(&tab).unwrap(),
+        encode_curve(CurveFormat::Csv('\t'), &X, &Y, "xs", "ys", None, None)
+    );
+}
+
+/// silx `_saveCurves`: every curve is one scan of one SpecFile.
+#[test]
+fn all_curves_as_specfile_writes_one_scan_per_curve() {
+    let mut p = plot(true, false);
+    p.add_curve(&X, &[1.0, 2.0, 3.0], Color32::BLUE);
+    let path = out("all.dat");
+    assert!(
+        p.save_with_filter(&path, "All curves as SpecFile (*.dat)", (64, 64))
+            .unwrap()
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("\n#S ").count(), 2);
+    assert!(text.contains("#S 1 ys\n") && text.contains("#S 2 ys\n"));
+    assert!(text.starts_with(&format!("#F {}\n", path.display())));
+    assert!(text.contains("\n1  10\n2  20\n3  30\n"));
+}
+
+#[test]
+fn all_curves_as_specfile_without_a_curve_writes_nothing() {
+    let p = plot(false, false);
+    let path = out("none.dat");
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        !p.save_with_filter(&path, "All curves as SpecFile (*.dat)", (64, 64))
+            .unwrap()
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_image_name_filter_picks_its_delimiter() {
+    use rsplot::ImageTextFormat;
+    let p = plot(false, true);
+    let path = out("img-tab.csv");
+    assert!(
+        p.save_with_filter(&path, "Image data as tab-separated CSV (*.csv)", (64, 64))
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        encode_image_text(ImageTextFormat::CsvTab, &IMG, 3, 2).into_bytes()
+    );
+}
+
+#[test]
+fn an_unknown_name_filter_saves_nothing() {
+    let p = plot(true, false);
+    let path = out("unknown.xyz");
+    assert!(!p.save_with_filter(&path, "Nope (*.xyz)", (64, 64)).unwrap());
+    assert!(!path.exists());
+}

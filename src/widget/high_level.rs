@@ -10392,16 +10392,35 @@ impl PlotWidget {
     /// RGB PNG bytes for `ext` (`_saveImage`, actions/io.py:443-540); `None`
     /// for another extension or without an image.
     fn image_file_bytes(&self, ext: &str) -> Result<Option<Vec<u8>>, SaveError> {
+        use crate::widget::actions::io::{DefaultFilter, ImageTextFormat};
+
+        let filter = match ext.to_ascii_lowercase().as_str() {
+            "png" => DefaultFilter::ImagePng,
+            "npy" => DefaultFilter::ImageNpy,
+            "edf" => DefaultFilter::ImageEdf,
+            "tif" | "tiff" => DefaultFilter::ImageTiff,
+            "dat" => DefaultFilter::ImageText(ImageTextFormat::Ascii),
+            "csv" => DefaultFilter::ImageText(ImageTextFormat::CsvComma),
+            _ => return Ok(None),
+        };
+        self.image_filter_bytes(filter)
+    }
+
+    /// The active image in the format of an image name filter
+    /// (`_saveImage`); `None` without an image or for another filter.
+    fn image_filter_bytes(
+        &self,
+        filter: crate::widget::actions::io::DefaultFilter,
+    ) -> Result<Option<Vec<u8>>, SaveError> {
         use crate::widget::actions::io::{
-            ImageTextFormat, encode_image_edf, encode_image_npy, encode_image_png,
-            encode_image_text, encode_image_tiff,
+            DefaultFilter, encode_image_edf, encode_image_npy, encode_image_png, encode_image_text,
+            encode_image_tiff,
         };
 
-        let ext = ext.to_ascii_lowercase();
         let Some(handle) = self.active_image() else {
             return Ok(None);
         };
-        if ext == "png" {
+        if filter == DefaultFilter::ImagePng {
             let Some((rgba, width, height)) = self.displayed_image_rgba(handle) else {
                 return Ok(None);
             };
@@ -10417,18 +10436,98 @@ impl PlotWidget {
             return Ok(None);
         };
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
-        Ok(match ext.as_str() {
-            "npy" => Some(encode_image_npy(&pixels, *width, *height)),
-            "edf" => Some(encode_image_edf(&pixels, *width, *height)),
-            "tif" | "tiff" => Some(encode_image_tiff(&pixels, *width, *height)),
-            "dat" => Some(
-                encode_image_text(ImageTextFormat::Ascii, &pixels, *width, *height).into_bytes(),
-            ),
-            "csv" => Some(
-                encode_image_text(ImageTextFormat::CsvComma, &pixels, *width, *height).into_bytes(),
-            ),
+        Ok(match filter {
+            DefaultFilter::ImageNpy => Some(encode_image_npy(&pixels, *width, *height)),
+            DefaultFilter::ImageEdf => Some(encode_image_edf(&pixels, *width, *height)),
+            DefaultFilter::ImageTiff => Some(encode_image_tiff(&pixels, *width, *height)),
+            DefaultFilter::ImageText(format) => {
+                Some(encode_image_text(format, &pixels, *width, *height).into_bytes())
+            }
             _ => None,
         })
+    }
+
+    /// Every curve as one scan of a SpecFile, as silx `_saveCurves` writes
+    /// it; `false` when there is no curve.
+    fn save_all_curves_spec(&self, path: &Path) -> Result<bool, SaveError> {
+        use crate::widget::actions::io::{SpecCurve, encode_curves_spec};
+
+        let records: Vec<(&ItemRecord, &[f64], &[f64])> = self
+            .get_all_curves()
+            .into_iter()
+            .filter_map(|h| {
+                let record = self.item_record(h)?;
+                let (x, y) = self.retained_data(h).and_then(retained_curve_xy)?;
+                Some((record, x, y))
+            })
+            .collect();
+        if records.is_empty() {
+            return Ok(false);
+        }
+        let labels: Vec<(String, String)> = records
+            .iter()
+            .map(|(r, ..)| self.save_axes_labels(Some(r)))
+            .collect();
+        let curves: Vec<SpecCurve<'_>> = records
+            .iter()
+            .zip(&labels)
+            .map(|((r, x, y), (xlabel, ylabel))| {
+                let data = r.curve_data.as_ref();
+                SpecCurve {
+                    x,
+                    y,
+                    xlabel,
+                    ylabel,
+                    x_error: data.and_then(|c| c.x_error.as_ref()),
+                    y_error: data.and_then(|c| c.y_error.as_ref()),
+                }
+            })
+            .collect();
+        let name = path.to_string_lossy();
+        std::fs::write(path, encode_curves_spec(&name, &curves))?;
+        Ok(true)
+    }
+
+    /// Save to `path` as the name filter `name_filter` says (silx calls the
+    /// selected filter's function): a registered filter, a figure format, or
+    /// one of silx's default curve, image and scatter filters. `Ok(false)`
+    /// when the filter is unknown or there is nothing of its kind to save.
+    pub fn save_with_filter(
+        &self,
+        path: &Path,
+        name_filter: &str,
+        size: (u32, u32),
+    ) -> Result<bool, SaveError> {
+        use crate::widget::actions::io::{DefaultFilter, FileFilters, default_filter_named};
+
+        if let Some(saved) = self
+            .file_filters
+            .save(&self.save_filter_kinds(), name_filter, path)
+        {
+            return Ok(saved);
+        }
+        if let Some(format) = FileFilters::figure_format_named(name_filter) {
+            self.save_graph_with_format(path, size, format, None)?;
+            return Ok(true);
+        }
+        let write = |bytes: Option<Vec<u8>>| -> Result<bool, SaveError> {
+            match bytes {
+                Some(bytes) => {
+                    std::fs::write(path, bytes)?;
+                    Ok(true)
+                }
+                None => Ok(false),
+            }
+        };
+        match default_filter_named(name_filter) {
+            Some(DefaultFilter::Curve(format)) => write(self.curve_file_bytes(format)),
+            Some(DefaultFilter::CurveNxData) => self.save_curve_nxdata(path),
+            Some(DefaultFilter::AllCurvesSpec) => self.save_all_curves_spec(path),
+            Some(DefaultFilter::ImageNxData) => self.save_image_nxdata(path),
+            Some(DefaultFilter::ScatterNxData) => self.save_scatter_nxdata(path),
+            Some(image) => write(self.image_filter_bytes(image)?),
+            None => Ok(false),
+        }
     }
 
     /// The save dialog's registered name filters (silx
