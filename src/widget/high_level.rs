@@ -15614,6 +15614,8 @@ pub struct ImageView {
     sync_x: crate::widget::sync::SyncAxes,
     sync_y: crate::widget::sync::SyncAxes,
     image_handle: Option<ItemHandle>,
+    /// The image at `image_handle` is an RGB(A) one ([`ImageView::set_image_rgba`]).
+    image_is_rgba: bool,
     histo_h_curve: Option<ItemHandle>,
     /// The profile curves shown in the side plots when
     /// [`ProfileWindowBehavior::Embedded`].
@@ -15862,6 +15864,7 @@ impl ImageView {
             sync_x: crate::widget::sync::SyncAxes::new().with_sync_y(false),
             sync_y: crate::widget::sync::SyncAxes::new().with_sync_x(false),
             image_handle: None,
+            image_is_rgba: false,
             histo_h_curve: None,
             histo_v_curve: None,
             histo_h_profile: None,
@@ -15943,6 +15946,7 @@ impl ImageView {
                 actual: pixels.len(),
             });
         }
+        self.drop_rgba_image();
         self.width = width;
         self.height = height;
         self.pixels = pixels.to_vec();
@@ -15969,6 +15973,61 @@ impl ImageView {
         self.upload_image();
         self.rebuild_histograms();
         Ok(())
+    }
+
+    /// Display an RGB(A) image (silx `ImageView.setImage` with an `(h, w, 4)`
+    /// array). It carries no colormap, so the colorbar goes empty; the side
+    /// profiles, which sum scalar values, are emptied.
+    pub fn set_image_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[[u8; 4]],
+    ) -> Result<(), PlotDataError> {
+        let expected = (width as usize).saturating_mul(height as usize);
+        if pixels.len() != expected {
+            return Err(PlotDataError::ImageDataLength {
+                expected,
+                actual: pixels.len(),
+            });
+        }
+        if !self.image_is_rgba
+            && let Some(handle) = self.image_handle.take()
+        {
+            self.image_plot.remove(handle);
+        }
+        self.width = width;
+        self.height = height;
+        self.pixels.clear();
+        self.histogram_norm = None;
+        self.value_histogram = None;
+        let spec = ImageSpec::rgba(width, height, pixels);
+        match self.image_handle {
+            Some(handle) => {
+                self.image_plot.update_image_spec(handle, spec);
+            }
+            None => self.image_handle = Some(self.image_plot.add_image_spec(spec)),
+        }
+        self.image_is_rgba = true;
+        for (plot, curve, empty) in [
+            (&mut self.histo_h, self.histo_h_curve, Color32::YELLOW),
+            (&mut self.histo_v, self.histo_v_curve, Color32::LIGHT_BLUE),
+        ] {
+            if let Some(curve) = curve {
+                plot.update_curve_data(curve, &CurveData::new(Vec::new(), Vec::new(), empty));
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove an RGB(A) image so a scalar one takes its place.
+    fn drop_rgba_image(&mut self) {
+        if self.image_is_rgba {
+            if let Some(handle) = self.image_handle.take() {
+                self.image_plot.remove(handle);
+            }
+            self.image_is_rgba = false;
+        }
     }
 
     /// Build the active image's [`ImageSpec`] from the retained colormap and

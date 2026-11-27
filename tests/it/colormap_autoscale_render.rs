@@ -291,3 +291,25 @@ fn image_view_interactive_colorbar_is_empty_for_an_rgba_active_image() {
         "RGBA image: {rgba} colours in the bar strip vs {scalar} for a scalar image"
     );
 }
+
+#[test]
+fn image_view_shows_rgba_data_without_a_colormap() {
+    // silx `ImageView.setImage` accepts an (h, w, 3|4) array; the bar then
+    // shows no colormap, and a later 2D image brings it back.
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
+        .expect("image data");
+    view.set_image_rgba(1, 1, &[[255, 0, 0, 255]])
+        .expect("rgba data");
+    assert!(view.colorbar().colormap.is_none());
+    assert_eq!(view.image_plot().get_all_images().len(), 1);
+    assert!(
+        view.set_image_rgba(2, 2, &[[0; 4]]).is_err(),
+        "length mismatch is refused"
+    );
+    view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
+        .expect("image data");
+    assert!(view.colorbar().colormap.is_some());
+    assert_eq!(view.image_plot().get_all_images().len(), 1);
+}
