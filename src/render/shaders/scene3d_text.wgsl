@@ -1,6 +1,7 @@
 // 3D text labels — silx `Text2D`: a texture drawn as a screen-aligned,
-// pixel-sized quad centred on a world anchor (align/valign center), depth-tested
-// at the anchor's depth like the rest of the scene. Shares the point pipeline's
+// pixel-sized quad placed on a world anchor, depth-tested at the anchor's depth
+// like the rest of the scene. `offset` is the quad's lower-left corner from the
+// anchor's floored pixel, as silx's `offsetInViewportCoords`. Shares the point pipeline's
 // params block (MVP, fog, viewport).
 
 struct Params {
@@ -26,6 +27,7 @@ fn vs_main(
     @builtin(vertex_index) vi: u32,
     @location(0) anchor: vec3<f32>,
     @location(1) size: vec2<f32>,
+    @location(2) offset: vec2<f32>,
 ) -> VsOut {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0),
@@ -37,10 +39,10 @@ fn vs_main(
     );
     let corner = corners[vi];
     let c = params.mvp * vec4<f32>(anchor, 1.0);
-    // The anchor in framebuffer pixels (y up); the quad's lower-left corner is
-    // snapped to a whole pixel so the glyph texels map one to one.
-    let centre = (c.xy / c.w * 0.5 + vec2<f32>(0.5)) * params.viewport;
-    let lower_left = floor(centre - size * 0.5 + vec2<f32>(0.5));
+    // The anchor floored to a framebuffer pixel (y up), then the alignment
+    // offset: the glyph texels map one to one (silx `text.py:337-342`).
+    let anchor_px = floor((c.xy / c.w * 0.5 + vec2<f32>(0.5)) * params.viewport);
+    let lower_left = anchor_px + offset;
     let px = lower_left + corner * size;
     var out: VsOut;
     let ndc = (px / params.viewport - vec2<f32>(0.5)) * 2.0;

@@ -12,6 +12,8 @@ use egui::{Color32, Context, FontId, RawInput, TextureId};
 pub struct TextBitmap {
     pub width: u32,
     pub height: u32,
+    /// Distance from the bitmap's top to the first line's baseline.
+    pub baseline: f32,
     /// Premultiplied-linear RGBA8, row 0 first.
     pub pixels: Vec<u8>,
 }
@@ -57,6 +59,7 @@ impl Rasterizer {
 
     fn render(&mut self, text: &str, size: f32, color: Color32) -> Option<TextBitmap> {
         let mut galley_size = egui::Vec2::ZERO;
+        let mut baseline = 0.0;
         let mut out = self.ctx.run_ui(RawInput::default(), |ui| {
             let galley = ui.painter().layout_no_wrap(
                 text.to_owned(),
@@ -64,6 +67,11 @@ impl Rasterizer {
                 Color32::WHITE,
             );
             galley_size = galley.size();
+            baseline = galley
+                .rows
+                .first()
+                .and_then(|r| r.row.glyphs.first())
+                .map_or(galley_size.y, |g| g.pos.y);
             ui.painter()
                 .galley(egui::Pos2::ZERO, galley, Color32::WHITE);
         });
@@ -139,6 +147,7 @@ impl Rasterizer {
         Some(TextBitmap {
             width,
             height,
+            baseline,
             pixels,
         })
     }

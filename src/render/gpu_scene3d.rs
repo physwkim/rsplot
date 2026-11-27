@@ -341,13 +341,27 @@ pub struct Scene3dTexturedMesh {
     pub interpolation: ImageInterpolation,
 }
 
+/// Vertical alignment of a [`Scene3dLabel`] on its anchor (silx
+/// `Text2D.valign`; the horizontal alignment is always centre).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextVAlign {
+    /// The bitmap's middle row sits on the anchor.
+    Center,
+    /// The first line's baseline sits on the anchor.
+    Baseline,
+}
+
 /// One text label (silx `Text2D`): a premultiplied-linear RGBA8 bitmap drawn
-/// as a screen-aligned quad of its own pixel size, centred on the world
+/// as a screen-aligned quad of its own pixel size, aligned on the world
 /// position `anchor` and depth-tested there.
 #[derive(Clone, Debug)]
 pub struct Scene3dLabel {
-    /// World position the bitmap is centred on.
+    /// World position the bitmap is aligned on.
     pub anchor: [f32; 3],
+    /// Vertical alignment on `anchor`.
+    pub valign: TextVAlign,
+    /// Distance in pixels from the bitmap's top to the first baseline.
+    pub baseline: f32,
     /// Bitmap width in pixels.
     pub width: u32,
     /// Bitmap height in pixels.
@@ -356,16 +370,32 @@ pub struct Scene3dLabel {
     pub pixels: Vec<u8>,
 }
 
-/// Instance data of one label quad: anchor and size in pixels. `repr(C)` to
-/// match `scene3d_text.wgsl`.
+impl Scene3dLabel {
+    /// Pixel offset of the quad's lower-left corner from the anchor's floored
+    /// framebuffer pixel (silx `Text2D.prepareGL2`, `scene/text.py:266-290`):
+    /// `x = -width // 2` (Python floor division), `y = oy - height` with
+    /// `oy = height // 2` for centre and the baseline ascent for baseline.
+    pub fn quad_offset(&self) -> [f32; 2] {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let oy = match self.valign {
+            TextVAlign::Center => (h / 2) as f32,
+            TextVAlign::Baseline => self.baseline,
+        };
+        [(-w).div_euclid(2) as f32, oy - h as f32]
+    }
+}
+
+/// Instance data of one label quad: anchor, size and lower-left offset in
+/// pixels. `repr(C)` to match `scene3d_text.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Scene3dLabelInstance {
     anchor: [f32; 3],
     size: [f32; 2],
+    offset: [f32; 2],
 }
 
-const SCENE3D_LABEL_ATTRS: [wgpu::VertexAttribute; 2] = [
+const SCENE3D_LABEL_ATTRS: [wgpu::VertexAttribute; 3] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -375,6 +405,11 @@ const SCENE3D_LABEL_ATTRS: [wgpu::VertexAttribute; 2] = [
         format: wgpu::VertexFormat::Float32x2,
         offset: 12,
         shader_location: 1,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x2,
+        offset: 20,
+        shader_location: 2,
     },
 ];
 
@@ -886,9 +921,23 @@ impl Scene3dGeometry {
     /// Append `text` (silx `Text2D`, centred on `anchor`) rasterized at `size`
     /// points in `color`. An empty string adds nothing.
     pub fn add_text(&mut self, anchor: [f32; 3], text: &str, size: f32, color: Color32) {
+        self.add_text_valigned(anchor, text, size, color, TextVAlign::Center);
+    }
+
+    /// [`Self::add_text`] with an explicit vertical alignment.
+    pub fn add_text_valigned(
+        &mut self,
+        anchor: [f32; 3],
+        text: &str,
+        size: f32,
+        color: Color32,
+        valign: TextVAlign,
+    ) {
         if let Some(bitmap) = crate::render::text_raster::rasterize_text(text, size, color) {
             self.labels.push(Scene3dLabel {
                 anchor,
+                valign,
+                baseline: bitmap.baseline,
                 width: bitmap.width,
                 height: bitmap.height,
                 pixels: bitmap.pixels,
@@ -904,8 +953,16 @@ impl Scene3dGeometry {
         chrome: &crate::core::scene3d::axes::AxesChrome,
         color: Color32,
     ) {
-        for label in chrome.axis_labels.iter().chain(&chrome.tick_labels) {
-            self.add_text(label.position.to_array(), &label.text, 10.0, color);
+        // silx sets only `align = "center"` on the axis names (`axes.py:55-65`,
+        // valign stays baseline) and centres both ways on the tick values.
+        for (labels, valign) in [
+            (&chrome.axis_labels, TextVAlign::Baseline),
+            (&chrome.tick_labels, TextVAlign::Center),
+        ] {
+            for label in labels {
+                let anchor = label.position.to_array();
+                self.add_text_valigned(anchor, &label.text, 10.0, color, valign);
+            }
         }
     }
 
@@ -2524,6 +2581,7 @@ fn build_label_gpu(
     let instance = Scene3dLabelInstance {
         anchor: label.anchor,
         size: [label.width as f32, label.height as f32],
+        offset: label.quad_offset(),
     };
     let vbuf = make_vertex_buffer(device, queue, &[instance], "rsplot scene3d label")?;
     Some(Scene3dImageGpu {
@@ -3241,6 +3299,56 @@ impl egui_wgpu::CallbackTrait for Scene3dCallback {
 mod tests {
     use super::*;
     use crate::{Colormap, ColormapName, Normalization};
+
+    /// silx `Text2D` (`scene/text.py:269-290`): the quad's lower-left corner
+    /// is `(-width // 2, oy - height)` from the floored anchor pixel, with
+    /// `oy = height // 2` for valign centre and the baseline ascent for
+    /// baseline. Python floor division: `-7 // 2 == -4`.
+    #[test]
+    fn label_quad_offset_follows_silx_text2d() {
+        let mut g = Scene3dGeometry::default();
+        g.add_text([0.0; 3], "0.25", 10.0, Color32::WHITE);
+        g.add_text_valigned(
+            [0.0; 3],
+            "Depth",
+            10.0,
+            Color32::WHITE,
+            TextVAlign::Baseline,
+        );
+        let [centre, base] = [&g.labels[0], &g.labels[1]];
+        let (w, h) = (centre.width as i32, centre.height as i32);
+        let [ox, oy] = centre.quad_offset();
+        assert_eq!(ox, (-w).div_euclid(2) as f32);
+        assert_eq!(oy, (h / 2 - h) as f32);
+        let (w, h) = (base.width as i32, base.height as i32);
+        let [ox, oy] = base.quad_offset();
+        assert_eq!(ox, (-w).div_euclid(2) as f32);
+        // The baseline lies inside the bitmap, so the quad's bottom is below
+        // the anchor by less than its height and its top is above it.
+        assert!(
+            oy > -(h as f32) && oy < 0.0,
+            "baseline offset {oy} for h {h}"
+        );
+        assert_eq!(oy, base.baseline - h as f32);
+    }
+
+    #[test]
+    fn axes_text_aligns_names_on_the_baseline_and_ticks_on_the_centre() {
+        use crate::core::scene3d::axes::{AxesChrome, AxisLabel};
+        let mut chrome = AxesChrome::default();
+        chrome.axis_labels.push(AxisLabel {
+            position: Vec3::ZERO,
+            text: "X".into(),
+        });
+        chrome.tick_labels.push(AxisLabel {
+            position: Vec3::new(1.0, 1.0, 1.0),
+            text: "1".into(),
+        });
+        let mut g = Scene3dGeometry::default();
+        g.add_axes_text(&chrome, Color32::WHITE);
+        assert_eq!(g.labels[0].valign, TextVAlign::Baseline);
+        assert_eq!(g.labels[1].valign, TextVAlign::Center);
+    }
 
     /// silx `function.py Colormap` GLSL `colormap(value)` (`:405-460`) and its
     /// `setupProgram` uniforms (`:640-690`), in f64, returning the LUT index the
