@@ -7943,7 +7943,7 @@ impl PlotWidget {
         &self,
         widget: &mut crate::widget::curves_roi_widget::CurvesRoiWidget,
     ) -> bool {
-        match self.current.and_then(|handle| self.retained_data(handle)) {
+        let has_curve = match self.current.and_then(|handle| self.retained_data(handle)) {
             Some(RetainedItemData::Curve { x, y }) => {
                 widget.set_rows(curve_roi_rows(self.rois(), x, y));
                 true
@@ -7952,7 +7952,19 @@ impl PlotWidget {
                 widget.set_rows_without_curve(curve_roi_rows(self.rois(), &[], &[]));
                 false
             }
+        };
+        // silx `CurvesROIWidget._add`: ICR is `Default`, the others take the
+        // X axis label.
+        let x_label = self.graph_x_label().unwrap_or("").to_owned();
+        for row in widget.rows().to_vec() {
+            let ty = if row.label == "ICR" {
+                "Default"
+            } else {
+                &x_label
+            };
+            widget.set_roi_type(row.index, Some(ty.to_owned()));
         }
+        has_curve
     }
 
     /// Feed the active curve's per-ROI counts into `widget` and render its table

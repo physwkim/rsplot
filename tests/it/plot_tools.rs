@@ -567,3 +567,27 @@ fn plot1d_roi_table_keeps_its_rows_without_an_active_curve() {
     assert_eq!(w.cell_text(&row, C::RawCounts), "????????");
     assert_eq!(w.cell_text(&row, C::From), "2.0");
 }
+
+/// silx `CurvesROIWidget._add`: the ICR ROI is of type `Default`, the others
+/// take the X axis label; the Type column shows it.
+#[test]
+fn plot1d_roi_table_shows_the_roi_type() {
+    use rsplot::CurvesRoiColumn as C;
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        p.set_graph_x_label("Energy");
+        let curve = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+        p.add_curves_roi();
+        p.add_curves_roi();
+        p.set_curves_roi_open(true);
+    }
+    h.run();
+    let p = p.borrow();
+    let w = p.curves_roi_widget();
+    let rows = w.rows().to_vec();
+    assert_eq!(w.cell_text(&rows[0], C::Type), "Default");
+    assert_eq!(w.cell_text(&rows[1], C::Type), "Energy");
+}
