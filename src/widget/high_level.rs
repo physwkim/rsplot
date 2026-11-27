@@ -8564,8 +8564,12 @@ impl PlotWidget {
                 .clicked()
                 {
                     cursor = !cursor;
-                    // Toggle only; keep the look the caller configured.
-                    let look = self.backend.plot().crosshair_style.clone();
+                    // silx PlotWindow.getCrosshairAction: CrosshairAction(color="red"),
+                    // which applies its own look on every trigger.
+                    let look = GraphCursor {
+                        color: Color32::RED,
+                        ..GraphCursor::default()
+                    };
                     self.set_graph_cursor_with(cursor, look);
                     out.cursor_changed = true;
                 }

@@ -166,3 +166,20 @@ fn plot1d_legends_window_is_the_legend_selector_with_its_context_menu() {
     assert!(h.query_by_label("Map to left").is_some());
     assert!(h.query_by_label("Rename curve").is_some());
 }
+
+#[test]
+fn plot1d_crosshair_toggle_applies_the_plot_window_action_look() {
+    // silx PlotWindow.getCrosshairAction: CrosshairAction(color="red"),
+    // which applies colour, width 1 and "-" every time it is triggered.
+    let (app, mut h) = plot1d_with_toolbar();
+    h.run();
+    h.get_by_label("…").click();
+    h.run();
+    h.get_by_label("Enable crosshair cursor when checked")
+        .click();
+    h.run();
+    let app = app.borrow();
+    let look = app.graph_cursor_style().expect("crosshair on");
+    assert_eq!(look.color, egui::Color32::RED);
+    assert_eq!(look.linewidth, 1.0);
+}
