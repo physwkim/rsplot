@@ -1117,9 +1117,9 @@ impl ProfileManager {
         self.edit_params(id, |p| p.method = method);
     }
 
-    /// silx `setProfileLineWidth` (widths below 1 count as 1).
+    /// silx `setProfileLineWidth`: the width is kept as given; profiles use
+    /// `max(1, width)` (silx `createProfile`).
     pub fn set_line_width(&mut self, id: ProfileRoiId, width: u32) {
-        let width = width.max(1);
         self.stored.line_width = Some(width);
         self.edit_params(id, |p| p.line_width = width);
     }
@@ -2384,6 +2384,32 @@ mod tests {
                 profile_type: StackProfileDimension::TwoD,
             })
         );
+    }
+
+    #[test]
+    fn a_line_width_below_one_is_kept_and_profiles_as_one_pixel() {
+        // silx `setProfileLineWidth` stores the value as given (run at width 0:
+        // `getProfileLineWidth()` is 0, the title reads "width = 0"); only
+        // `createProfile` uses `max(1, width)`.
+        let mut m = image_manager();
+        let a = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        let one = m.profile(a).cloned();
+        m.set_line_width(a, 0);
+        assert_eq!(m.params(a).map(|p| p.line_width), Some(0));
+        let zero = m.profile(a).cloned();
+        let (Some(ProfileData::Curve(one)), Some(ProfileData::Curve(zero))) = (one, zero) else {
+            panic!("no curve profile");
+        };
+        assert_eq!(zero.profile, one.profile);
+        assert_eq!(zero.title, one.title.replace("width = 1", "width = 0"));
+        let b = m.add_roi(
+            ManagedKind::Roi(ImageVLine),
+            ManagedGeometry::Position(22.0),
+        );
+        assert_eq!(m.params(b).map(|p| p.line_width), Some(0));
     }
 
     #[test]
