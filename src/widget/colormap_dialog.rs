@@ -271,13 +271,13 @@ pub(crate) fn pixels_in_bounds(
 impl Default for ColormapDialog {
     fn default() -> Self {
         Self {
-            name: ColormapName::Viridis,
+            name: ColormapName::Gray,
             normalization: Normalization::Linear,
             vmin: 0.0,
             vmax: 1.0,
             vmin_auto: true,
             vmax_auto: true,
-            colormap: Colormap::autoscale(ColormapName::Viridis),
+            colormap: Colormap::autoscale(ColormapName::Gray),
             gamma: 2.0,
             // silx Colormap._DEFAULT_NAN_COLOR = (255, 255, 255, 0).
             nan_color: [255, 255, 255, 0],
@@ -1767,14 +1767,14 @@ mod tests {
         dialog.vmin_auto = false;
         dialog.vmin = 5.0;
         assert!(dialog.reset());
-        assert_eq!(dialog.name, ColormapName::Viridis);
+        assert_eq!(dialog.name, ColormapName::Gray);
         assert!(dialog.vmin_auto);
         assert!(!dialog.reset(), "nothing left to revert");
 
         dialog.name = ColormapName::Magma;
         dialog.open = true;
         assert!(dialog.reject());
-        assert_eq!(dialog.name, ColormapName::Viridis);
+        assert_eq!(dialog.name, ColormapName::Gray);
         assert!(!dialog.open);
     }
 
