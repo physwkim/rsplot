@@ -113,3 +113,46 @@ fn updating_a_curve_refits_to_the_new_points_inside_the_fixed_limits() {
     assert!(p.update_curve_spec(handle, spec));
     assert_eq!(p.y_limits(YAxis::Left).unwrap(), (102.0, 104.0));
 }
+
+fn plot_with_right_curve() -> PlotWidget {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut p = PlotWidget::new(&rs, 0);
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| v * v).collect();
+    let mut spec = rsplot::CurveSpec::new(&x, &y, Color32::RED);
+    spec.y_axis = YAxis::Right;
+    p.add_curve_spec(spec);
+    p
+}
+
+#[test]
+fn fixed_x_fits_the_right_axis_to_the_points_inside_it() {
+    let mut p = plot_with_right_curve();
+    p.set_limits(2.0, 4.0, 0.0, 1.0, Some((0.0, 1.0)));
+    p.plot_mut().set_x_autoscale(false);
+    p.reset_zoom();
+    assert_eq!(p.x_limits(), (2.0, 4.0));
+    assert_eq!(p.y_limits(YAxis::Right).unwrap(), (4.0, 16.0));
+}
+
+#[test]
+fn fixed_right_axis_fits_x_to_the_points_inside_it() {
+    let mut p = plot_with_right_curve();
+    p.set_limits(0.0, 1.0, 0.0, 1.0, Some((10.0, 30.0)));
+    p.plot_mut().set_y2_autoscale(false);
+    p.reset_zoom();
+    assert_eq!(p.x_limits(), (4.0, 5.0));
+    assert_eq!(p.y_limits(YAxis::Right).unwrap(), (10.0, 30.0));
+}
+
+#[test]
+fn fixed_right_axis_does_not_restrict_a_left_axis_curve() {
+    let mut p = plot_with_curve();
+    p.set_limits(0.0, 1.0, 0.0, 1.0, Some((10.0, 30.0)));
+    p.plot_mut().set_y2_autoscale(false);
+    p.reset_zoom();
+    assert_eq!(p.x_limits(), (0.0, 9.0));
+    assert_eq!(p.y_limits(YAxis::Left).unwrap(), (0.0, 81.0));
+    assert_eq!(p.y_limits(YAxis::Right).unwrap(), (10.0, 30.0));
+}
