@@ -898,7 +898,7 @@ pub fn draw_axes_with_x_tick_mode(
         let half_w = galley.size().x * 0.5;
         if x_cull.admit(px - half_w, px + half_w) {
             painter.galley(
-                pos2(px - half_w, area.bottom() + tick_len),
+                pos2(px - half_w, area.bottom() + tick_len + 0.5 / ppp),
                 galley,
                 style.text,
             );
@@ -941,7 +941,10 @@ pub fn draw_axes_with_x_tick_mode(
         let size = galley.size();
         if y_cull.admit(py - size.y * 0.5, py + size.y * 0.5) {
             painter.galley(
-                pos2(area.left() - tick_len - size.x, py - size.y * 0.5),
+                pos2(
+                    area.left() - tick_len - 0.5 / ppp - size.x,
+                    py - size.y * 0.5,
+                ),
                 galley,
                 style.text,
             );
@@ -989,7 +992,7 @@ pub fn draw_y2_ticks(painter: &Painter, t: &Transform, style: &Style, y_max_tick
         let half_h = galley.size().y * 0.5;
         if cull.admit(py - half_h, py + half_h) {
             painter.galley(
-                pos2(area.right() + tick_len, py - half_h),
+                pos2(area.right() + tick_len + 0.5 / ppp, py - half_h),
                 galley,
                 style.text,
             );
@@ -3036,6 +3039,10 @@ mod tests {
     /// alignment, no padding).
     #[test]
     fn tick_labels_start_at_the_tick_end() {
+        // silx measures the 5 px from the frame line, half a device px outside
+        // the data area (ppp 1 here): x label y 515.5, y label right 114.5 for
+        // an area spanning 120..720 x 60..510.
+        const FRAME_HALF: f32 = 0.5;
         let area = Rect::from_min_max(pos2(100.0, 20.0), pos2(460.0, 320.0));
         let texts = |draw: &dyn Fn(&Painter, &Transform, &Style)| {
             let ctx = egui::Context::default();
@@ -3057,15 +3064,15 @@ mod tests {
         let y_labels: Vec<_> = all.iter().filter(|(p, _)| p.y <= area.bottom()).collect();
         assert!(!x_labels.is_empty() && !y_labels.is_empty());
         for (p, _) in &x_labels {
-            assert_eq!(p.y, area.bottom() + TICK_LENGTH);
+            assert_eq!(p.y, area.bottom() + FRAME_HALF + TICK_LENGTH);
         }
         for (p, sz) in &y_labels {
-            assert_eq!(p.x + sz.x, area.left() - TICK_LENGTH);
+            assert_eq!(p.x + sz.x, area.left() - FRAME_HALF - TICK_LENGTH);
         }
         let y2 = texts(&|p, t, s| draw_y2_ticks(p, t, s, None));
         assert!(!y2.is_empty());
         for (p, _) in &y2 {
-            assert_eq!(p.x, area.right() + TICK_LENGTH);
+            assert_eq!(p.x, area.right() + FRAME_HALF + TICK_LENGTH);
         }
         for (side, base) in [(AxisSide::Right, 480.0), (AxisSide::Left, 80.0)] {
             let e = texts(&|p, t, s| draw_extra_y_ticks(p, t, side, base, base, None, s, None));
