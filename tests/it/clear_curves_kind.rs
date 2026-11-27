@@ -34,3 +34,15 @@ fn get_all_curves_skips_hidden_curves() {
     p.set_item_visible(b, false);
     assert_eq!(p.get_all_curves(), vec![a]);
 }
+
+#[test]
+fn clear_items_removes_extent_and_bounding_rect_items() {
+    let mut p = plot();
+    let x = p.add_x_axis_extent(0.0, 1000.0).unwrap();
+    let r = p
+        .add_bounding_rect(0.0, 1.0, 0.0, 1.0, rsplot::YAxis::Left)
+        .unwrap();
+    p.clear_items();
+    assert!(!p.get_items().contains(&x));
+    assert!(!p.get_items().contains(&r));
+}

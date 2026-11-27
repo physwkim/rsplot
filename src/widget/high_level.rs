@@ -6347,10 +6347,18 @@ impl PlotWidget {
         self.remove_records_by_kinds(PlotItemKind::is_image_like);
     }
 
-    /// Remove all shape and triangle overlay items.
+    /// Remove all shape and triangle overlay items, and the invisible extent
+    /// and bounding-rect items (silx `clearItems` = `remove(kind='item')`).
     pub fn clear_items(&mut self) {
         self.remove_records_by_kinds(|kind| {
-            matches!(kind, PlotItemKind::Shape | PlotItemKind::Triangles)
+            matches!(
+                kind,
+                PlotItemKind::Shape
+                    | PlotItemKind::Triangles
+                    | PlotItemKind::XAxisExtent
+                    | PlotItemKind::YAxisExtent
+                    | PlotItemKind::BoundingRect
+            )
         });
     }
 
