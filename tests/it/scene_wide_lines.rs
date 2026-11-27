@@ -58,11 +58,12 @@ fn a_wide_line_is_not_thinner_than_a_plain_one() {
 }
 
 #[test]
-fn a_diagonal_wide_line_keeps_its_perpendicular_width() {
+fn a_diagonal_wide_line_is_width_pixels_along_the_minor_axis() {
     let rgba = render(|g| g.add_wide_line([0.0, 0.0, 0.5], [1.0, 1.0, 0.5], MAGENTA, 6.0));
-    // Across a 45 degree line the vertical run is width * sqrt(2).
+    // GL widens along the minor axis: the vertical run of a 45 degree line is
+    // `width`, not width * sqrt(2) (measured on NVIDIA, see scene3d_lines_gl).
     let n = thickness_at_middle(&rgba) as f32;
-    assert!((n - 6.0 * 2f32.sqrt()).abs() <= 1.5, "{n} px");
+    assert!((n - 6.0).abs() <= 1.0, "{n} px");
 }
 
 /// Pixels differing between two snapshots, counted down the middle column.

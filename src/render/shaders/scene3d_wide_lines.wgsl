@@ -1,6 +1,6 @@
 // 3D wide lines — GL `glLineWidth(w)` for w > 1, which wgpu lines (always 1 px)
 // cannot do. Each segment is one instance, expanded to a screen-space quad
-// `width` pixels across (butt ends, like GL non-antialiased wide lines). Shares
+// `width` pixels across along the minor axis (like GL non-antialiased wide lines). Shares
 // the point pipeline's params block (MVP, fog, viewport).
 
 struct Params {
@@ -77,8 +77,12 @@ fn vs_main(
     if (length(dir) < 1e-6) {
         dir = vec2<f32>(1.0, 0.0);
     }
-    dir = normalize(dir);
-    let normal = vec2<f32>(-dir.y, dir.x);
+    // GL aliased wide lines are `width` pixels along the minor axis (columns of
+    // `width` pixels for an x-major line), not perpendicular to the segment.
+    var normal = vec2<f32>(0.0, 1.0);
+    if (abs(dir.x) < abs(dir.y)) {
+        normal = vec2<f32>(1.0, 0.0);
+    }
 
     let p = mix(a, b, end);
     let offset_px = normal * side * width * 0.5;

@@ -117,6 +117,7 @@ mod scene3d_cutplane_texture;
 mod scene3d_fog_render;
 mod scene3d_image_render;
 mod scene3d_isosurface_render;
+mod scene3d_lines_gl;
 mod scene3d_mesh_render;
 mod scene3d_overview_render;
 mod scene3d_points_render;
