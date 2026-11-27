@@ -1190,7 +1190,11 @@ impl MaskToolsWidget {
 
             ui.end_row();
             if self.multiple_masks == MultipleMasks::Exclusive {
-                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"));
+                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"))
+                    .on_hover_text(
+                        "Choose which mask level is edited.\n\
+                         A mask can have up to 255 non-overlapping levels.",
+                    );
             }
 
             // Per-level overlay color override (silx `getCurrentMaskColor` /
@@ -1234,6 +1238,9 @@ impl MaskToolsWidget {
             {
                 self.set_transparency(alpha);
             }
+            ui.end_row();
+            ui.label(egui::RichText::new("Transparent").small().strong());
+            ui.label(egui::RichText::new("Opaque").small().strong());
 
             if matches!(self.active_tool, MaskTool::Pencil | MaskTool::Eraser) {
                 // silx pencil width: a 1-50 slider for quick adjust plus a 1-1024
@@ -2940,6 +2947,28 @@ mod tests {
             .map(|t| h.get_by_label(t).rect().left())
             .collect();
         assert!(xs.windows(2).all(|p| p[0] < p[1]), "tool order: {xs:?}");
+    }
+
+    /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
+    #[test]
+    fn level_tooltip_and_transparency_captions_are_silx() {
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
+        h.run();
+        assert!(h.query_by_label("Transparent").is_some());
+        assert!(h.query_by_label("Opaque").is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Mask level:")
+            .hover();
+        h.run();
+        assert!(
+            h.query_by_label(
+                "Choose which mask level is edited.\nA mask can have up to 255 non-overlapping levels."
+            )
+            .is_some()
+        );
     }
 
     /// silx `_initMaskGroupBox`: Load, Save, Undo, Redo, Invert, Clear,
