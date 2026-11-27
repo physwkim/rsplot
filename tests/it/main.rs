@@ -58,6 +58,7 @@ mod grid_under_image_render;
 mod histogram_widget;
 mod histogram_y_bounds_include_zero;
 mod hline_marker_label_render;
+mod hover_events;
 mod image_alpha_map;
 mod image_nan_color_render;
 mod image_stack_lazy;

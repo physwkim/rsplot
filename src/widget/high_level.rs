@@ -630,7 +630,7 @@ pub enum PlotEvent {
         handle: ItemHandle,
         button: MouseButton,
     },
-    /// The cursor hovered over an item with no button held (silx `hover` signal,
+    /// The cursor hovered over a marker with no button held (silx `hover` signal,
     /// `prepareHoverSignal`). Mirrors silx's payload: `kind` is the item type,
     /// `label` its name, `x`/`y` the data-space cursor position, `xpixel`/`ypixel`
     /// the pixel cursor position, and `draggable` whether the item can be dragged
@@ -4727,14 +4727,18 @@ impl PlotWidget {
         self.update_image_spec(handle, spec)
     }
 
-    /// Pick the front-most item under `pos`, returning its handle and the
-    /// [`PickResult`] describing what was hit (silx `_pickTopMost`). Single
-    /// owner for both legend/active-item selection and the item-click/hover
-    /// signals.
-    fn pick_topmost(&self, pos: egui::Pos2) -> Option<(ItemHandle, PickResult)> {
-        self.pick_items_where(pos.x, pos.y, |_| true)
-            .into_iter()
-            .next()
+    /// The most interactive marker at `pos` (silx `_getMarkerAt`): the
+    /// top-most draggable one, else selectable, else any.
+    fn marker_at(&self, pos: egui::Pos2) -> Option<ItemHandle> {
+        let pick = |keep: &dyn Fn(&Marker) -> bool| {
+            self.pick_items_where(pos.x, pos.y, |h| self.backend.marker(h).is_some_and(keep))
+                .into_iter()
+                .next()
+                .map(|(handle, _)| handle)
+        };
+        pick(&|m| m.is_draggable)
+            .or_else(|| pick(&|m| m.is_selectable))
+            .or_else(|| pick(&|_| true))
     }
 
     /// Item hits at the pixels the pointer interacts at this frame (hover, press
@@ -4839,10 +4843,9 @@ impl PlotWidget {
     /// Translate this frame's low-level [`PlotPointerEvent`] into item-identified
     /// [`PlotEvent`]s (silx `curveClicked`/`imageClicked`/`markerClicked` and the
     /// hover signal). A primary-button click on an item queues the
-    /// matching click event; a bare hover (no button held) over an item queues
-    /// [`PlotEvent::ItemHovered`]. The pointer pixel is already gated to the data
-    /// area by `detect_pointer_event`, so the only filter here is whether the
-    /// pixel actually picks an item.
+    /// matching click event; a bare hover (no button held) over a marker queues
+    /// [`PlotEvent::ItemHovered`] (silx announces markers only). The pointer
+    /// pixel is already gated to the data area by `detect_pointer_event`.
     fn emit_item_pointer_events(&mut self, response: &PlotResponse) {
         use crate::widget::interaction::PlotPointerEvent;
         let Some(event) = response.pointer_event.as_ref() else {
@@ -4870,7 +4873,7 @@ impl PlotWidget {
                 pixel,
             } => {
                 let pos = egui::pos2(pixel.0, pixel.1);
-                if let Some((handle, _)) = self.pick_topmost(pos)
+                if let Some(handle) = self.marker_at(pos)
                     && let Some(kind) = self.item_kind(handle)
                 {
                     // Assemble the silx prepareHoverSignal payload: label from the
