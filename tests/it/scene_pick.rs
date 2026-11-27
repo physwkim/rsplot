@@ -818,3 +818,46 @@ fn position_reading_of_a_complex_isosurface_carries_the_field_value() {
     assert_eq!(r.item, "ComplexIsosurface");
     assert_eq!(r.data, vec![1.0]);
 }
+
+/// silx `Mesh._pickFull`: the data of a hit is the position of the triangle
+/// corner with the largest barycentric weight, through the vertex indices.
+#[test]
+fn position_reading_of_a_mesh_carries_the_nearest_vertex_position() {
+    let mut w = empty_front_widget(66);
+    // Vertex 3 is unused; the indexed triangle is (2, 0, 1).
+    let pos = [
+        [0.0, 0.0, 0.5],
+        [1.0, 0.0, 0.5],
+        [0.5, 1.0, 0.5],
+        [9.0, 9.0, 9.0],
+    ];
+    w.add_item(rsplot::Mesh3D::new().with_data(
+        &pos,
+        rsplot::MeshColor::Uniform(Color32::WHITE),
+        None,
+        rsplot::MeshDrawMode::Triangles,
+        Some(&[2, 0, 1]),
+    ));
+    let r = w
+        .pick_reading(ndc_of(&w, Vec3::new(0.5, 0.9, 0.5)))
+        .expect("triangle under the click");
+    assert_eq!(r.data, vec![0.5, 1.0, 0.5], "vertex 2, the nearest corner");
+}
+
+/// silx `Box._pickFull`: the data of a hit is the centre of the picked box.
+#[test]
+fn position_reading_of_a_box_carries_its_centre() {
+    let mut w = empty_front_widget(67);
+    let mut b = rsplot::Box3D::new();
+    assert!(b.set_data(
+        [0.5, 0.5, 0.5],
+        &[Color32::WHITE],
+        &[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        (0.0, [0.0, 0.0, 0.0]),
+    ));
+    w.add_item(b);
+    let r = w
+        .pick_reading(ndc_of(&w, Vec3::new(2.0, 0.0, 0.25)))
+        .expect("second box under the click");
+    assert_eq!(r.data, vec![2.0, 0.0, 0.0]);
+}

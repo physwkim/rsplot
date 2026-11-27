@@ -1355,6 +1355,19 @@ fn reading_data(tree: &SceneTree, id: ItemId, pick: &ScenePick) -> Vec<f64> {
             .into_iter()
             .collect();
     }
+    let xyz = |p: Option<[f32; 3]>| p.map_or_else(Vec::new, |p| p.map(f64::from).to_vec());
+    if let Some(m) = tree.item::<Mesh3D>(id) {
+        return point_index.map_or_else(Vec::new, |i| xyz(m.position_at(i)));
+    }
+    if let Some(b) = tree.item::<Box3D>(id) {
+        return point_index.map_or_else(Vec::new, |i| xyz(b.position_at_vertex(i)));
+    }
+    if let Some(c) = tree.item::<Cylinder3D>(id) {
+        return point_index.map_or_else(Vec::new, |i| xyz(c.position_at_vertex(i)));
+    }
+    if let Some(h) = tree.item::<Hexagon3D>(id) {
+        return point_index.map_or_else(Vec::new, |i| xyz(h.position_at_vertex(i)));
+    }
     if let (Some(img), ScenePickKind::Image { row, col, .. }) =
         (tree.item::<ImageData3D>(id), pick.kind)
     {

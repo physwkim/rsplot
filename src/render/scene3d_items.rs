@@ -1001,10 +1001,16 @@ impl Mesh3D {
                             egui::Rgba::from(cs[i2]).to_array(),
                         ],
                     };
-                    g.add_mesh_triangle_rgba(p, rgba, normals);
+                    g.add_mesh_triangle_rgba_indexed(p, rgba, normals, [i0, i1, i2]);
                 }
             },
         );
+    }
+
+    /// Position of vertex `index` (silx `Mesh.getPositionData`, the data of a
+    /// pick).
+    pub fn position_at(&self, index: usize) -> Option<[f32; 3]> {
+        self.positions.get(index).copied()
     }
 }
 
@@ -1328,6 +1334,17 @@ fn volume_color_valid(color: &[Color32], n_positions: usize) -> bool {
     color.len() == 1 || color.len() == n_positions
 }
 
+/// The centre owning vertex `vertex` of a volume mesh of `n_vertices` vertices
+/// split evenly over `positions`.
+fn volume_position_at(
+    positions: &[[f32; 3]],
+    n_vertices: usize,
+    vertex: usize,
+) -> Option<[f32; 3]> {
+    let per_volume = n_vertices.checked_div(positions.len())?;
+    positions.get(vertex.checked_div(per_volume)?).copied()
+}
+
 /// One or many axis-aligned boxes (silx `items.mesh.Box`), a four-segment
 /// `cylindrical_volume_mesh` with faceted faces.
 #[derive(Clone, Debug)]
@@ -1412,6 +1429,12 @@ impl Box3D {
     /// Box centre position(s).
     pub fn positions(&self) -> &[[f32; 3]] {
         &self.positions
+    }
+
+    /// Centre of the volume that owns mesh vertex `vertex` (silx `getPosition`,
+    /// the data of a pick: `triangle // (4 * nbFaces)` picks the volume).
+    pub fn position_at_vertex(&self, vertex: usize) -> Option<[f32; 3]> {
+        volume_position_at(&self.positions, self.mesh.len(), vertex)
     }
 
     /// Box size (dx, dy, dz).
@@ -1532,6 +1555,12 @@ impl Cylinder3D {
         &self.positions
     }
 
+    /// Centre of the volume that owns mesh vertex `vertex` (silx `getPosition`,
+    /// the data of a pick: `triangle // (4 * nbFaces)` picks the volume).
+    pub fn position_at_vertex(&self, vertex: usize) -> Option<[f32; 3]> {
+        volume_position_at(&self.positions, self.mesh.len(), vertex)
+    }
+
     /// Cylinder radius.
     pub fn radius(&self) -> f32 {
         self.radius
@@ -1650,6 +1679,12 @@ impl Hexagon3D {
     /// Prism centre position(s).
     pub fn positions(&self) -> &[[f32; 3]] {
         &self.positions
+    }
+
+    /// Centre of the volume that owns mesh vertex `vertex` (silx `getPosition`,
+    /// the data of a pick: `triangle // (4 * nbFaces)` picks the volume).
+    pub fn position_at_vertex(&self, vertex: usize) -> Option<[f32; 3]> {
+        volume_position_at(&self.positions, self.mesh.len(), vertex)
     }
 
     /// Prism external radius.
