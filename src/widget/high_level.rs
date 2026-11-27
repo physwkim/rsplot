@@ -605,6 +605,20 @@ pub enum PlotEvent {
     /// (silx `endDrag` `markerMoved`). The marker's final position is already
     /// persisted; read it with [`PlotWidget::marker_position`].
     MarkerDragFinished { handle: ItemHandle },
+    /// A selectable marker was clicked (silx `markerClicked`,
+    /// `prepareMarkerSignal`). `label` is the marker's legend, `draggable` /
+    /// `selectable` its flags, `marker` its data position (`None` on the axis a
+    /// line marker does not constrain) and `pixel` the cursor position. silx's
+    /// `x` / `y` equal `marker` for this event, so they are not repeated.
+    MarkerClicked {
+        handle: ItemHandle,
+        button: MouseButton,
+        label: Option<String>,
+        draggable: bool,
+        selectable: bool,
+        marker: (Option<f64>, Option<f64>),
+        pixel: (f32, f32),
+    },
     /// A curve was clicked (silx `curveClicked`). `handle` identifies the
     /// curve; `index`/`x`/`y` locate the nearest picked vertex; `button` is the
     /// mouse button used. `cursor` / `pixel` are the click position in data and
@@ -630,7 +644,8 @@ pub enum PlotEvent {
     },
     /// A non-indexed overlay item (marker, scatter, or shape) was clicked (silx
     /// `markerClicked` and the generic item-pick path). Identify its kind with
-    /// [`PlotWidget::item_kind`]. `cursor` / `pixel` as for
+    /// [`PlotWidget::item_kind`]; markers report [`Self::MarkerClicked`]
+    /// instead. `cursor` / `pixel` as for
     /// [`Self::CurveClicked`].
     ItemClicked {
         handle: ItemHandle,
@@ -5056,6 +5071,25 @@ impl PlotWidget {
         }
     }
 
+    /// The silx `markerClicked` event for `marker` (`prepareMarkerSignal`).
+    fn marker_clicked_event(
+        handle: ItemHandle,
+        marker: &Marker,
+        label: Option<String>,
+        button: MouseButton,
+        pixel: (f32, f32),
+    ) -> PlotEvent {
+        PlotEvent::MarkerClicked {
+            handle,
+            button,
+            label,
+            draggable: marker.is_draggable,
+            selectable: marker.is_selectable,
+            marker: (marker.x_position(), marker.y_position()),
+            pixel,
+        }
+    }
+
     /// Translate this frame's low-level [`PlotPointerEvent`] into item-identified
     /// [`PlotEvent`]s (silx `curveClicked`/`imageClicked`/`markerClicked` and the
     /// hover signal). A primary-button click on an item queues the
@@ -5081,9 +5115,17 @@ impl PlotWidget {
                     .into_iter()
                     .next()
                 {
-                    self.events.push(Self::click_event_for_pick(
-                        handle, &pick, button, data, pixel,
-                    ));
+                    let event = match self.backend.marker(handle) {
+                        Some(marker) => Self::marker_clicked_event(
+                            handle,
+                            marker,
+                            self.item_legend(handle).map(str::to_owned),
+                            button,
+                            pixel,
+                        ),
+                        None => Self::click_event_for_pick(handle, &pick, button, data, pixel),
+                    };
+                    self.events.push(event);
                 }
             }
             PlotPointerEvent::Moved {
