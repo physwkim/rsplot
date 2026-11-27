@@ -138,6 +138,9 @@ pub struct ColormapDialog {
     /// "Selection" toggled on: the next rectangle drawn on the plot is passed
     /// to [`Self::finish_selection`] (silx `_roiForColormapManager`).
     pub selecting: bool,
+    /// The saturation slider's value while it is held (silx tracking off:
+    /// the colormap changes on release).
+    saturation_drag: Option<u8>,
     /// Which histogram marker the current drag holds.
     dragging: Option<Bound>,
     /// The marker whose drag ended this frame, for [`Self::release_bound`].
@@ -295,6 +298,7 @@ impl Default for ColormapDialog {
             stored: None,
             image_geometry: ImageGeometry::default(),
             selecting: false,
+            saturation_drag: None,
             dragging: None,
             released: None,
         }
@@ -410,6 +414,20 @@ impl ColormapDialog {
     pub fn finish_selection(&mut self, plot: &Plot2D, bounds: (f64, f64, f64, f64)) -> bool {
         self.selecting = false;
         self.scale_to_bounds(plot, bounds)
+    }
+
+    /// The percentile pair as silx's single saturation value
+    /// (`fromPercentilesToSaturation`).
+    pub(crate) fn saturation(&self) -> u8 {
+        let (low, high) = self.colormap.autoscale_percentiles;
+        (100.0 - (low + (100.0 - high))).clamp(0.0, 100.0) as u8
+    }
+
+    /// Set the percentiles from a saturation in `0..=100`
+    /// (`fromSaturationToPercentiles`).
+    pub(crate) fn set_saturation(&mut self, saturation: u8) {
+        let ignored = 100.0 - f64::from(saturation.min(100));
+        self.colormap.autoscale_percentiles = (ignored / 2.0, 100.0 - ignored / 2.0);
     }
 
     /// An edit of a bound's field (silx `_minValueUpdated` /
@@ -797,25 +815,19 @@ impl ColormapDialog {
                     });
 
                     if self.colormap.autoscale_mode == AutoscaleMode::Percentile {
-                        ui.horizontal(|ui| {
-                            crate::widget::form::label(ui, LABEL_W, "Percentiles:");
-                            let (prev_lo, prev_hi) = self.colormap.autoscale_percentiles;
-                            ui.add(
-                                egui::DragValue::new(&mut self.colormap.autoscale_percentiles.0)
-                                    .prefix("Low: ")
-                                    .speed(0.5)
-                                    .range(0.0..=100.0),
-                            );
-                            ui.add(
-                                egui::DragValue::new(&mut self.colormap.autoscale_percentiles.1)
-                                    .prefix("High: ")
-                                    .speed(0.5)
-                                    .range(0.0..=100.0),
-                            );
-                            if self.colormap.autoscale_percentiles != (prev_lo, prev_hi) {
+                        // silx `ColormapPercentilesWidget`: a slider with
+                        // tracking off, so the colormap follows on release.
+                        let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
+                        let resp = ui.add(egui::Slider::new(&mut saturation, 0..=100).suffix("%"));
+                        if resp.dragged() {
+                            self.saturation_drag = Some(saturation);
+                        } else {
+                            let released = self.saturation_drag.take().is_some();
+                            if (released || resp.changed()) && saturation != self.saturation() {
+                                self.set_saturation(saturation);
                                 changed = true;
                             }
-                        });
+                        }
                     }
                 }
 
@@ -1961,5 +1973,19 @@ mod tests {
         assert!(h.query_by_label("Min/max").is_some());
         assert!(h.query_by_label("Mean±3std").is_some());
         assert!(h.query_by_label("Percentile").is_some());
+    }
+
+    /// silx `ColormapPercentilesWidget`: one integer saturation `S` stands
+    /// for the symmetric pair `((100 - S) / 2, 100 - (100 - S) / 2)`, and
+    /// shows `int(high - low)` for the pair of the colormap.
+    #[test]
+    fn percentiles_are_edited_as_one_saturation() {
+        let mut d = ColormapDialog::new();
+        assert_eq!(d.saturation(), 98, "default percentiles (1, 99)");
+        d.set_saturation(90);
+        assert_eq!(d.colormap.autoscale_percentiles, (5.0, 95.0));
+        assert_eq!(d.saturation(), 90);
+        d.colormap.autoscale_percentiles = (2.5, 99.0);
+        assert_eq!(d.saturation(), 96, "int(96.5), as silx truncates");
     }
 }
