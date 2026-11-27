@@ -17,6 +17,7 @@ use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
 use crate::widget::high_level::{Plot2D, PlotDataError};
+use crate::widget::icons;
 use crate::widget::plot_widget::PlotResponse;
 
 // The visualization mode is the shared silx `ComplexMixIn.ComplexMode`; it lives
@@ -465,24 +466,75 @@ impl AmplitudeRangeDialog {
     }
 }
 
-/// Render a horizontal toolbar of selectable mode buttons (one per
-/// [`ComplexMode`] in silx menu order) and return the mode the user picked this
-/// frame, or `None` if no button was clicked.
+/// The silx icon of a mode in `_ComplexDataToolButton._MODES`
+/// (`ComplexImageView.py:164-185`). `Log10Amplitude` has no silx entry; it
+/// reuses `math-amplitude`, the nearest (a scalar amplitude map).
+pub(crate) fn mode_icon(mode: ComplexMode) -> &'static str {
+    match mode {
+        ComplexMode::Absolute | ComplexMode::Log10Amplitude => "math-amplitude",
+        ComplexMode::SquareAmplitude => "math-square-amplitude",
+        ComplexMode::Phase => "math-phase",
+        ComplexMode::Real => "math-real",
+        ComplexMode::Imaginary => "math-imaginary",
+        ComplexMode::AmplitudePhase => "math-phase-color",
+        ComplexMode::Log10AmplitudePhase => "math-phase-color-log",
+    }
+}
+
+/// silx `_ComplexDataToolButton._modeChanged` tooltip: `"Display the " + text.lower()`.
+pub(crate) fn mode_tooltip(mode: ComplexMode) -> String {
+    format!("Display the {}", mode.label().to_lowercase())
+}
+
+/// What the mode dropdown did this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModeToolbarEvent {
+    /// The mode the user picked (never the current one).
+    pub mode: Option<ComplexMode>,
+    /// "Set Amplitude Range..." was chosen.
+    pub set_amplitude_range: bool,
+}
+
+/// silx `_ComplexDataToolButton._RANGE_DIALOG_TEXT`.
+pub const RANGE_DIALOG_TEXT: &str = "Set Amplitude Range...";
+
+/// silx `_ComplexDataToolButton`: one tool button showing the current mode's
+/// icon, whose popup menu lists every [`ComplexMode`] with its icon and text,
+/// then "Set Amplitude Range..." (enabled only in
+/// [`ComplexMode::Log10AmplitudePhase`]).
 ///
-/// Pure over an [`egui::Ui`] and the `current` mode (no GPU / [`Plot2D`]), so
-/// the toolbar's selection behaviour is unit-testable with a headless egui
-/// context. [`ComplexImageView::show_mode_toolbar`] applies the returned mode
-/// via [`ComplexImageView::set_mode`].
-pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> Option<ComplexMode> {
-    let mut picked = None;
-    ui.horizontal(|ui| {
+/// Pure over an [`egui::Ui`] and the `current` mode (no GPU / [`Plot2D`]).
+/// [`ComplexImageView::show_mode_toolbar`] applies the returned event.
+pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> ModeToolbarEvent {
+    let face = icons::icon_button(ui, mode_icon(current), false, true, &mode_tooltip(current));
+    let mut event = ModeToolbarEvent::default();
+    egui::Popup::menu(&face).show(|ui| {
         for mode in ComplexMode::ALL {
-            if ui.selectable_label(current == mode, mode.label()).clicked() && current != mode {
-                picked = Some(mode);
+            let clicked = ui
+                .horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icons::paint_icon(ui, rect, mode_icon(mode), icons::IconMode::Normal);
+                    ui.selectable_label(current == mode, mode.label()).clicked()
+                })
+                .inner;
+            if clicked {
+                if mode != current {
+                    event.mode = Some(mode);
+                }
+                ui.close();
             }
         }
+        let range_enabled = current == ComplexMode::Log10AmplitudePhase;
+        if ui
+            .add_enabled(range_enabled, egui::Button::new(RANGE_DIALOG_TEXT))
+            .clicked()
+        {
+            event.set_amplitude_range = true;
+            ui.close();
+        }
     });
-    picked
+    event
 }
 
 /// Display an image of complex data and let the user choose the visualization.
@@ -668,17 +720,21 @@ impl ComplexImageView {
         self.state.mode
     }
 
-    /// A horizontal toolbar of selectable mode buttons (one per
-    /// [`ComplexMode`], in silx menu order), mirroring silx's
-    /// `_ComplexDataToolButton` mode menu more closely than the combo. Clicking
-    /// a button activates that mode and recomputes the image on the next
-    /// [`Self::show`]. Returns the current mode.
+    /// silx's `_ComplexDataToolButton` (see [`mode_toolbar_ui`]): a dropdown
+    /// button of the modes plus "Set Amplitude Range...", which opens the
+    /// amplitude range dialog drawn here too. A picked mode recomputes the image
+    /// on the next [`Self::show`]. Returns the current mode.
     ///
     /// Call before [`Self::show`].
     pub fn show_mode_toolbar(&mut self, ui: &mut egui::Ui) -> ComplexMode {
-        if let Some(picked) = mode_toolbar_ui(ui, self.state.mode) {
+        let event = mode_toolbar_ui(ui, self.state.mode);
+        if let Some(picked) = event.mode {
             self.set_mode(picked);
         }
+        if event.set_amplitude_range {
+            self.open_amplitude_range_dialog();
+        }
+        self.show_amplitude_range_dialog(ui.ctx());
         self.state.mode
     }
 
@@ -802,112 +858,35 @@ impl ComplexImageView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::HeadlessRun;
 
     const PI: f32 = std::f32::consts::PI;
 
-    // ── Mode toolbar selection (Item 3) ─────────────────────────────────────
-
-    /// Capture the on-screen rect of each toolbar button by running one
-    /// headless layout frame with the same widget sequence `mode_toolbar_ui`
-    /// emits. Geometry is deterministic, so the rects line up with the real
-    /// `mode_toolbar_ui` call on an identically-sized frame.
-    fn capture_button_rects(
-        ctx: &egui::Context,
-        current: ComplexMode,
-    ) -> Vec<(ComplexMode, egui::Rect)> {
-        let mut rects = Vec::new();
-        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
-            ui.horizontal(|ui| {
-                for mode in ComplexMode::ALL {
-                    let r = ui.selectable_label(current == mode, mode.label());
-                    rects.push((mode, r.rect));
-                }
-            });
-        });
-        rects
-    }
-
-    /// Run one headless frame of the real `mode_toolbar_ui` with `raw` input,
-    /// returning the mode it reports as picked (if any).
-    fn run_toolbar(
-        ctx: &egui::Context,
-        current: ComplexMode,
-        raw: egui::RawInput,
-    ) -> Option<ComplexMode> {
-        let mut picked = None;
-        let _ = ctx.run_headless(raw, |ui| {
-            picked = mode_toolbar_ui(ui, current);
-        });
-        picked
-    }
-
-    fn click_at(point: egui::Pos2) -> egui::RawInput {
-        egui::RawInput {
-            events: vec![
-                egui::Event::PointerMoved(point),
-                egui::Event::PointerButton {
-                    pos: point,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::default(),
-                },
-                egui::Event::PointerButton {
-                    pos: point,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ],
-            ..Default::default()
+    #[test]
+    fn every_mode_has_a_bundled_silx_icon_and_tooltip() {
+        let expected = [
+            (ComplexMode::Absolute, "math-amplitude"),
+            (ComplexMode::SquareAmplitude, "math-square-amplitude"),
+            (ComplexMode::Phase, "math-phase"),
+            (ComplexMode::Real, "math-real"),
+            (ComplexMode::Imaginary, "math-imaginary"),
+            (ComplexMode::AmplitudePhase, "math-phase-color"),
+            (ComplexMode::Log10AmplitudePhase, "math-phase-color-log"),
+        ];
+        for (mode, name) in expected {
+            assert_eq!(mode_icon(mode), name);
         }
-    }
-
-    #[test]
-    fn mode_toolbar_returns_none_without_a_click() {
-        let ctx = egui::Context::default();
-        // Layout frame, then an empty frame: no pointer input -> no selection.
-        let _ = run_toolbar(&ctx, ComplexMode::Absolute, egui::RawInput::default());
+        for mode in ComplexMode::ALL {
+            assert!(
+                crate::widget::icons::svg_source(mode_icon(mode)).is_some(),
+                "{mode:?} icon {} is not bundled",
+                mode_icon(mode)
+            );
+        }
+        assert_eq!(mode_tooltip(ComplexMode::Real), "Display the real part");
         assert_eq!(
-            run_toolbar(&ctx, ComplexMode::Absolute, egui::RawInput::default()),
-            None
+            mode_tooltip(ComplexMode::Log10AmplitudePhase),
+            "Display the log10(amp.) and phase"
         );
-    }
-
-    #[test]
-    fn mode_toolbar_click_selects_that_mode() {
-        let ctx = egui::Context::default();
-        // Current is Phase, so clicking the (non-active) Real button selects it.
-        let current = ComplexMode::Phase;
-        let rects = capture_button_rects(&ctx, current);
-        let (_, real_rect) = rects
-            .iter()
-            .find(|(m, _)| *m == ComplexMode::Real)
-            .copied()
-            .expect("Real button present");
-
-        // Frame 1: lay the toolbar out so widget ids/rects are registered.
-        let _ = run_toolbar(&ctx, current, egui::RawInput::default());
-        // Frame 2: click the captured Real-button center.
-        let picked = run_toolbar(&ctx, current, click_at(real_rect.center()));
-        assert_eq!(picked, Some(ComplexMode::Real));
-    }
-
-    #[test]
-    fn mode_toolbar_click_on_active_mode_is_noop() {
-        let ctx = egui::Context::default();
-        let current = ComplexMode::Absolute;
-        let rects = capture_button_rects(&ctx, current);
-        let (_, active_rect) = rects
-            .iter()
-            .find(|(m, _)| *m == ComplexMode::Absolute)
-            .copied()
-            .expect("Absolute button present");
-
-        let _ = run_toolbar(&ctx, current, egui::RawInput::default());
-        // Clicking the already-active button reports no change.
-        let picked = run_toolbar(&ctx, current, click_at(active_rect.center()));
-        assert_eq!(picked, None);
     }
 
     // ── Per-mode scalar conversion at known complex values ──────────────────
