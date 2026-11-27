@@ -1127,6 +1127,8 @@ impl MaskToolsWidget {
             let (row, col) = pencil_cell(cx, cy);
             self.paint_pencil_point(row, col, do_mask);
             if finished {
+                // silx commits the stroke on `drawingFinished`.
+                self.commit();
                 self.end_pencil_stroke();
             }
         }
@@ -2827,6 +2829,56 @@ mod tests {
         // Ctrl released: the next segment masks again.
         frame(&mut w, vec![egui::Event::PointerMoved(c)], false);
         assert!(masked(&w) > 0, "releasing Ctrl masks again");
+    }
+
+    /// silx commits the stroke on `drawingFinished`
+    /// (`MaskToolsWidget.py:871-873`): one undo step per stroke.
+    #[test]
+    fn a_finished_pencil_stroke_is_one_undo_step() {
+        use crate::test_util::HeadlessRun;
+        use crate::widget::plot_widget::PlotView;
+        let ctx = egui::Context::default();
+        let mut plot = crate::core::plot::Plot::new(0);
+        plot.limits = (0.0, 20.0, 0.0, 20.0);
+        let mut w = MaskToolsWidget::new(20, 20);
+        w.active_tool = MaskTool::Pencil;
+        let screen = egui::vec2(300.0, 300.0);
+        let mut frame = |w: &mut MaskToolsWidget, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            let mut area = egui::Rect::NOTHING;
+            let _ = ctx.run_headless(raw, |ui| {
+                let resp = PlotView::new().show(ui, &mut plot);
+                area = resp.transform.area;
+                w.handle_interaction(&resp);
+            });
+            area
+        };
+        let area = frame(&mut w, vec![]);
+        let a = area.center() - egui::vec2(60.0, 60.0);
+        let b = area.center() + egui::vec2(60.0, 60.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut w, vec![egui::Event::PointerMoved(a), button(a, true)]);
+        frame(&mut w, vec![egui::Event::PointerMoved(b)]);
+        assert!(
+            !w.can_undo(),
+            "nothing is committed while the button is held"
+        );
+        frame(&mut w, vec![button(b, false)]);
+        assert!(w.can_undo(), "the release commits the stroke");
+        assert!(w.undo());
+        assert!(
+            w.mask.iter().all(|&v| v == 0),
+            "one undo removes the stroke"
+        );
     }
 
     #[test]
