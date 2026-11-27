@@ -66,7 +66,8 @@ fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> bool {
             .selected_text(choice.label())
             .show_ui(ui, |ui| {
                 for c in FitModelChoice::ALL {
-                    ui.selectable_value(choice, c, c.label());
+                    ui.selectable_value(choice, c, c.label())
+                        .on_hover_text(c.description());
                 }
             });
         ui.button("Configure…")
@@ -117,7 +118,8 @@ fn background_row(ui: &mut egui::Ui, background: &mut Background) -> bool {
             .selected_text(background_label(*background))
             .show_ui(ui, |ui| {
                 for (bg, label) in BACKGROUND_CHOICES {
-                    ui.selectable_value(background, bg, label);
+                    ui.selectable_value(background, bg, label)
+                        .on_hover_text(background_description(bg));
                 }
             });
         ui.button("Configure…")
@@ -543,6 +545,33 @@ fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig, strip: &m
     }
 }
 
+/// The theory description silx shows as the background combo item's tooltip
+/// (`bgtheories.THEORY[name].description`).
+fn background_description(background: Background) -> &'static str {
+    match background {
+        Background::None => "No background function",
+        Background::Constant => "Constant background",
+        Background::Linear => "Linear background, parameters 'Constant' and 'Slope'",
+        Background::Strip => {
+            "Compute background using a strip filter\nParameters 'StripWidth', 'StripIterations'"
+        }
+        Background::Snip => "Compute background using a snip filter\nParameter 'SnipWidth'",
+        Background::Polynomial { degree: 2 } => {
+            "Quadratic polynomial background, Parameters 'a', 'b' and 'c'\ny = a*x^2 + b*x +c"
+        }
+        Background::Polynomial { degree: 3 } => {
+            "Cubic polynomial background, Parameters 'a', 'b', 'c' and 'd'\n\
+             y = a*x^3 + b*x^2 + c*x + d"
+        }
+        Background::Polynomial { degree: 4 } => {
+            "Quartic polynomial background\ny = a*x^4 + b*x^3 + c*x^2 + d*x + e"
+        }
+        Background::Polynomial { .. } => {
+            "Quaintic polynomial background\ny = a*x^5 + b*x^4 + c*x^3 + d*x^2 + e*x + f"
+        }
+    }
+}
+
 /// The combo label for `background`: its [`BACKGROUND_CHOICES`] entry, or the
 /// generic [`Background::name`] when it is a non-default parameterisation.
 fn background_label(background: Background) -> &'static str {
@@ -914,6 +943,43 @@ impl FitModelChoice {
             FitModelChoice::IterativePolynomial4 => "Degree 4 Polynomial",
             FitModelChoice::IterativePolynomial5 => "Degree 5 Polynomial",
             FitModelChoice::MultiGaussian => "Gaussians (Multi-peak)",
+        }
+    }
+
+    /// The theory description silx shows as the combo item's tooltip
+    /// (`fittheories.THEORY[name].description`); Linear and Gaussian
+    /// (Estimate) have no silx theory.
+    pub fn description(self) -> &'static str {
+        match self {
+            FitModelChoice::Linear => "Linear function\ny = m*x + c",
+            FitModelChoice::GaussianEstimate => "Gaussian function estimated from the data",
+            FitModelChoice::IterativeGaussian | FitModelChoice::MultiGaussian => {
+                "Gaussian functions"
+            }
+            FitModelChoice::IterativeGaussianArea => "Gaussian functions (area)",
+            FitModelChoice::IterativeSplitGaussian => "Asymmetric gaussian functions",
+            FitModelChoice::IterativeLorentzian => "Lorentzian functions",
+            FitModelChoice::IterativeLorentzianArea => "Lorentzian functions (area)",
+            FitModelChoice::IterativeSplitLorentzian => "Asymmetric lorentzian functions",
+            FitModelChoice::IterativePseudoVoigt => "Pseudo-Voigt functions",
+            FitModelChoice::IterativeAreaPseudoVoigt => "Pseudo-Voigt functions (area)",
+            FitModelChoice::IterativeSplitPseudoVoigt
+            | FitModelChoice::IterativeSplitPseudoVoigt2 => "Asymmetric pseudo-Voigt functions",
+            FitModelChoice::IterativeStepDown => "Step down function",
+            FitModelChoice::IterativeStepUp => "Step up function",
+            FitModelChoice::IterativeSlit => "Slit function",
+            FitModelChoice::IterativeAtanStepUp => "Arctan step up function",
+            FitModelChoice::IterativeHypermet => "Hypermet functions",
+            FitModelChoice::IterativePolynomial2 => "Degree 2 polynomial\ny = a*x^2 + b*x +c",
+            FitModelChoice::IterativePolynomial3 => {
+                "Degree 3 polynomial\ny = a*x^3 + b*x^2 + c*x + d"
+            }
+            FitModelChoice::IterativePolynomial4 => {
+                "Degree 4 polynomial\ny = a*x^4 + b*x^3 + c*x^2 + d*x + e"
+            }
+            FitModelChoice::IterativePolynomial5 => {
+                "Degree 5 polynomial\ny = a*x^5 + b*x^4 + c*x^3 + d*x^2 + e*x + f"
+            }
         }
     }
 
@@ -1831,6 +1897,52 @@ mod tests {
             .build_ui(add);
         h.run();
         h
+    }
+
+    /// silx `FitWidget` sets each combo item's tooltip to the theory
+    /// description (`fitmanager.theories[name].description`).
+    #[test]
+    fn combo_items_carry_the_theory_descriptions() {
+        use egui_kittest::kittest::Queryable;
+        let mut choice = FitModelChoice::Linear;
+        let mut bg = Background::None;
+        let mut h = row_harness(move |ui| {
+            function_row(ui, &mut choice);
+            background_row(ui, &mut bg);
+        });
+        let combos = |h: &egui_kittest::Harness<'_>| {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox).count()
+        };
+        assert_eq!(combos(&h), 2);
+        for (combo, item, tip) in [
+            (
+                0,
+                "Split Gaussian (Iterative)",
+                "Asymmetric gaussian functions",
+            ),
+            (
+                0,
+                "Lorentzian Area (Iterative)",
+                "Lorentzian functions (area)",
+            ),
+            (1, "Snip", "Compute background using a snip filter"),
+            (
+                1,
+                "Linear",
+                "Linear background, parameters 'Constant' and 'Slope'",
+            ),
+        ] {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .nth(combo)
+                .unwrap()
+                .click();
+            h.run();
+            h.get_by_label(item).hover();
+            h.run_steps(10);
+            assert!(h.query_by_label_contains(tip).is_some(), "{item}: {tip}");
+            h.key_press(egui::Key::Escape);
+            h.run();
+        }
     }
 
     /// silx `FitConfigWidget`: labels "Function" / "Background", the weight
