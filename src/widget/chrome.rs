@@ -1144,7 +1144,7 @@ pub fn draw_labels(
         let galley = elided_singleline(painter, t, title_font, style.text, h_max);
         let size = galley.size();
         painter.galley(
-            pos2(area.center().x - size.x * 0.5, full.top() + 2.0),
+            pos2(area.center().x - size.x * 0.5, area.top() - 5.0 - size.y),
             galley,
             style.text,
         );
@@ -2933,6 +2933,41 @@ mod tests {
             .collect();
         assert!(texts.len() >= 10, "{} texts", texts.len());
         texts
+    }
+
+    /// silx puts the main title bottom-aligned 5 px above the plot area, centred
+    /// on it (`GLPlotFrame2D._renderTitle`-equivalent: y = top margin - 5).
+    #[test]
+    fn title_bottom_sits_five_px_above_the_plot_area() {
+        let area = Rect::from_min_max(pos2(120.0, 60.0), pos2(720.0, 510.0));
+        let ctx = egui::Context::default();
+        let style = Style::from_visuals(&egui::Visuals::dark());
+        let labels = Labels {
+            title: Some("T"),
+            x: None,
+            y: None,
+            y2: None,
+        };
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_labels(
+                ui.painter(),
+                area.expand(60.0),
+                area,
+                &labels,
+                false,
+                &style,
+            );
+        });
+        let (pos, size) = out
+            .shapes
+            .into_iter()
+            .find_map(|s| match s.shape {
+                egui::epaint::Shape::Text(t) => Some((t.pos, t.galley.size())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(pos.y + size.y, area.top() - 5.0);
+        assert_eq!(pos.x + size.x * 0.5, area.center().x);
     }
 
     /// silx skips a marker whose coordinate is invalid on its axis scale
