@@ -6,6 +6,7 @@
 //! state is looked up here (`doc/design.md` §3).
 
 pub mod backend_wgpu;
+pub(crate) mod blend;
 pub mod gpu_curve;
 pub mod gpu_image;
 pub mod gpu_scene3d;

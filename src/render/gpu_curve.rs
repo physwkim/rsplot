@@ -37,7 +37,7 @@ const IDENTITY: OrthoMatrix = [
 /// Blend for pipelines whose fragment output is premultiplied (the color is
 /// premultiplied on the CPU, and curve/line-cap shaders also multiply by their
 /// coverage `aa`). Source factor One, so alpha is not applied a second time.
-const SHADER_PREMULTIPLIED_BLEND: wgpu::BlendState = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+const SHADER_PREMULTIPLIED_BLEND: wgpu::BlendState = super::blend::PREMULTIPLIED;
 
 /// Decimation bins per pixel column. silx draws every vertex; one min/max
 /// stroke per column leaves visible gaps where silx's overlapping strokes
