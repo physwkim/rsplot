@@ -3908,6 +3908,9 @@ pub struct PlotWidget {
     /// Owns the creation actions `show_roi_manager` draws (and their single-shot
     /// state).
     roi_manager: crate::widget::roi_manager::RoiManagerWidget,
+    /// The ROI the user is editing, between silx `sigEditingStarted` and
+    /// `sigEditingFinished`.
+    roi_editing: Option<usize>,
     interaction_mode: PlotInteractionMode,
     /// The data-area background set explicitly (silx `_dataBackgroundColor`);
     /// `None` makes it follow the background colour.
@@ -4094,6 +4097,7 @@ impl PlotWidget {
             rename_state: None,
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
             roi_manager: Default::default(),
+            roi_editing: None,
             ruler_active: false,
             select_draw: None,
             graph_cursor_shape: None,
@@ -4233,6 +4237,7 @@ impl PlotWidget {
         self.emit_item_pointer_events(&response);
         self.push_limits_changed_if(before);
         if let Some(index) = response.roi_editing_started {
+            self.roi_editing = Some(index);
             self.events.push(PlotEvent::RoiEditingStarted { index });
         }
         if let Some(index) = response.roi_changed {
@@ -4240,6 +4245,7 @@ impl PlotWidget {
             self.events.push(PlotEvent::RoiRegionChanged { index });
         }
         if let Some(index) = response.roi_editing_finished {
+            self.roi_editing = None;
             self.events.push(PlotEvent::RoiEditingFinished { index });
         }
         self.roi_manager.set_roi_created(response.roi_created);
@@ -7983,6 +7989,21 @@ impl PlotWidget {
         widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
     ) -> bool {
         let rois = self.rois();
+        // silx stops listening to an area ROI's `sigRegionChanged` while it
+        // is edited (`_startFiltering`) and recomputes when the editing
+        // finishes: the edited ROI keeps the geometry of the last refresh.
+        let held = self
+            .roi_editing
+            .and_then(|i| rois.get(i).map(|m| (i, m)))
+            .filter(|(_, m)| !matches!(m.roi, Roi::VRange { .. }))
+            .and_then(|(i, m)| {
+                let label = roi_stats_label(i, m);
+                widget.held_roi(&label).map(|roi| (label, roi))
+            });
+        let geometry = |label: &str, roi: &Roi| match &held {
+            Some((l, h)) if l == label => h.clone(),
+            _ => roi.clone(),
+        };
         let find_roi = |label: &str| {
             rois.iter()
                 .enumerate()
@@ -7996,7 +8017,11 @@ impl PlotWidget {
         let snapshot = rois
             .iter()
             .enumerate()
-            .map(|(i, m)| (roi_stats_label(i, m), m.roi.clone()))
+            .map(|(i, m)| {
+                let label = roi_stats_label(i, m);
+                let roi = geometry(&label, &m.roi);
+                (label, roi)
+            })
             .collect();
         if !widget.take_refresh(snapshot) {
             return !widget.rows().is_empty();
@@ -8011,7 +8036,7 @@ impl PlotWidget {
                     self.legend_label(record),
                     record.kind,
                     roi_stats_label(index, managed),
-                    &managed.roi,
+                    &geometry(&pair.roi, &managed.roi),
                     record.data.as_ref()?,
                 ))
             })
@@ -10305,6 +10330,12 @@ impl PlotWidget {
 
     pub fn rois(&self) -> &[ManagedRoi] {
         &self.backend.plot().rois
+    }
+
+    /// The ROI being edited by the user, from `RoiEditingStarted` to
+    /// `RoiEditingFinished`.
+    pub fn roi_editing(&self) -> Option<usize> {
+        self.roi_editing
     }
 
     pub fn rois_mut(&mut self) -> &mut [ManagedRoi] {

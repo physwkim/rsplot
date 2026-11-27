@@ -116,6 +116,7 @@ mod roi_line_width_render;
 mod roi_manager_render;
 mod roi_selectable;
 mod roi_signals;
+mod roi_stats_editing;
 mod roi_stats_pairs;
 mod ruler;
 mod save_data_files;

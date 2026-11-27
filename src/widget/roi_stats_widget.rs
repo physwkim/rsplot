@@ -255,6 +255,14 @@ impl RoiStatsWidget {
         self.refresh_requested = true;
     }
 
+    /// The geometry the labelled ROI had at the last refresh.
+    pub(crate) fn held_roi(&self, label: &str) -> Option<Roi> {
+        self.roi_snapshot
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, roi)| roi.clone())
+    }
+
     /// Whether the next feed must recompute, given the ROIs as they are now;
     /// consumes a pending request.
     pub(crate) fn take_refresh(&mut self, rois: Vec<(String, Roi)>) -> bool {
