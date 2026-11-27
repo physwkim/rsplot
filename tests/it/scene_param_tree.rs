@@ -274,7 +274,7 @@ fn scalar_field_add_isosurface_button_adds_one_at_the_data_mean() {
     let id = t.add_to_root(field);
     let (tree, mut h) = harness(t);
     h.run();
-    h.get_by_label("Add iso-surface").click();
+    h.get_by_role_and_label(Role::Button, "+").click();
     h.run();
     h.run();
     let tree = tree.borrow();
@@ -578,7 +578,7 @@ fn a_complex_field_has_a_complex_mode_row_and_an_add_button() {
     let field = t.add_to_root(rsplot::ComplexField3D::new().with_data(&re, &re, 2, 2, 2));
     let (tree, mut h) = harness(t);
     h.run();
-    h.get_by_label("Add iso-surface").click();
+    h.get_by_role_and_label(Role::Button, "+").click();
     h.run();
     let isos = |t: &SceneTree| {
         t.children(field)

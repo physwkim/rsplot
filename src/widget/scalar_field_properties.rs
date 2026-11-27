@@ -563,7 +563,17 @@ impl ScalarFieldProperties {
             }
         }
 
-        if ui.button("Add iso-surface").clicked() {
+        // silx `IsoSurfaceAddRemoveWidget`: "+" adds, "-" is the Delete key.
+        let (add, remove) = ui
+            .horizontal(|ui| (ui.button("+").clicked(), ui.button("-").clicked()))
+            .inner;
+        if remove {
+            match self.selected.filter(|&i| i < isos.len()) {
+                Some(i) => self.confirm_remove = Some(i),
+                None => self.select_notice = true,
+            }
+        }
+        if add {
             // Default the level to the middle of the data range (silx's auto
             // levels centre on the data; a fixed midpoint is the simplest stable
             // default), falling back to 0.5 for an empty field.

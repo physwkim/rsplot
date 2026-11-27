@@ -561,7 +561,7 @@ fn add_isosurface_row(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     } else {
         return;
     };
-    if ui.button("Add iso-surface").clicked() {
+    if ui.button("+").clicked() {
         let (min, max) = range.map_or((0.0, 1.0), |(lo, _, hi)| (lo, hi));
         let iso = Isosurface::new(0.5 * (min + max), Color32::from_rgb(0, 0, 255));
         if tree.add(id, iso).is_some() {

@@ -101,7 +101,9 @@ fn scalar_field_properties_panel_drives_the_view() {
         0,
         "no iso-surfaces initially"
     );
-    harness.get_by_label("Add iso-surface").click();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "+")
+        .click();
     harness.run();
     assert_eq!(
         app.borrow().view.isosurfaces().len(),
@@ -434,7 +436,9 @@ fn panel_uses_the_silx_row_names_and_value_texts() {
     harness.get_by_label("User");
     // The Isosurfaces row shows the count.
     harness.get_by_label("0");
-    harness.get_by_label("Add iso-surface").click();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "+")
+        .click();
     harness.run();
     // The count and the Opacity legend's right end.
     assert_eq!(harness.get_all_by_label("1").count(), 2);
@@ -484,6 +488,42 @@ fn delete_key_removes_the_selected_isosurface_or_asks_to_select_one() {
     harness.get_by_label("OK").click();
     harness.run();
     assert_eq!(count(), 0, "OK removes the selected iso-surface");
+}
+
+/// silx `IsoSurfaceAddRemoveWidget`: the "-" button asks to remove the selected
+/// iso-surface, like the Delete key.
+#[test]
+fn minus_button_asks_to_remove_the_selected_isosurface() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let app = Rc::new(RefCell::new(PanelApp::new(&rs)));
+    app.borrow_mut()
+        .view
+        .add_isosurface(0.5, egui::Color32::BLUE);
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(WIN, WIN))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| app_ui.borrow_mut().ui(ui));
+    harness.step();
+    let minus = |h: &Harness<'_>| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "-")
+            .click()
+    };
+    minus(&harness);
+    harness.run();
+    harness.get_by_label("Select an iso-surface to remove it");
+    harness.get_by_label("OK").click();
+    harness.run();
+    harness.get_by_label("#0").click();
+    harness.run();
+    minus(&harness);
+    harness.run();
+    harness.get_by_label("Remove the selected iso-surface?");
+    harness.get_by_label("OK").click();
+    harness.run();
+    assert_eq!(app.borrow().view.isosurfaces().len(), 0);
 }
 
 /// silx `DataSetItem`: dtype, size (width first), offset, matrix and scale of
