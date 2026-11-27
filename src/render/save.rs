@@ -12,8 +12,7 @@
 //! unit-tested; the GPU render + readback runs only with a real device.
 //!
 //! Beyond PNG, the raster snapshot can also be exported as PPM (P6), SVG (a
-//! base64 PNG `<image>`), uncompressed baseline TIFF (with DPI resolution
-//! tags), EPS (an embedded `colorimage` raster), and PDF (a single-page
+//! base64 PNG `<image>`), uncompressed baseline TIFF, EPS (an embedded `colorimage` raster), and PDF (a single-page
 //! `/DeviceRGB` image XObject), mirroring silx `PlotImageFile.saveImageToFile`
 //! / `BackendBase.saveGraph(fileName, fileFormat, dpi)`.
 //! [`save_graph_with_format`] dispatches by [`SaveFormat`], and each `encode_*`
@@ -23,8 +22,8 @@
 //! DEFERRED (not implemented here): true *vector* export of plot primitives
 //! (the SVG/EPS/PDF embed the rendered raster rather than re-emitting geometry,
 //! which would require the backend to record draw ops); and matplotlib-parity
-//! DPI scaling of the actual render (DPI is recorded in the TIFF resolution
-//! tags / JFIF density but does not rescale the rendered pixel grid). JPEG is
+//! DPI scaling of the actual render (DPI does not rescale the rendered pixel grid
+//! and is not recorded in any format). JPEG is
 //! covered by the hand-written baseline encoder in [`crate::render::jpeg`].
 
 use std::fmt;
@@ -855,10 +854,10 @@ pub fn encode_svg(rgba: &[u8], width: u32, height: u32) -> Result<String, png::E
 }
 
 /// Encode tightly packed `width * height` RGBA8 pixels as an uncompressed
-/// baseline TIFF (RGB, alpha dropped) with the requested resolution.
+/// baseline TIFF (RGB, alpha dropped).
 ///
 /// Hand-written little-endian (`II`/42) baseline TIFF — no external crate. The
-/// IFD carries the baseline required tags plus resolution:
+/// IFD carries the baseline required tags:
 ///
 /// - 256 ImageWidth (LONG), 257 ImageLength (LONG)
 /// - 258 BitsPerSample (3 × SHORT = 8,8,8, stored out-of-line)
@@ -868,29 +867,23 @@ pub fn encode_svg(rgba: &[u8], width: u32, height: u32) -> Result<String, png::E
 /// - 277 SamplesPerPixel = 3
 /// - 278 RowsPerStrip = `height`
 /// - 279 StripByteCounts (LONG = width·height·3)
-/// - 282 XResolution (RATIONAL = `dpi`/1), 283 YResolution (RATIONAL)
-/// - 296 ResolutionUnit = 2 (inch)
 ///
-/// Tags are emitted in ascending ID order as the baseline spec requires. This
-/// extends silx's TIFF path (which delegates to fabio's `TiffIO.writeImage`)
-/// with explicit DPI resolution tags, as `saveGraph(..., dpi)` requests.
-pub fn encode_tiff(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Vec<u8> {
+/// No resolution tags are written: silx's TIFF path (fabio `TiffIO.writeImage`)
+/// records none, and `saveGraph` ignores `dpi`. Tags are emitted in ascending
+/// ID order as the baseline spec requires.
+pub fn encode_tiff(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     let rgb = rgba_to_rgb(rgba, width, height);
-    let dpi = dpi.max(1);
 
-    // 12 IFD entries: 256, 257, 258, 259, 262, 273, 277, 278, 279, 282, 283, 296.
-    const N_ENTRIES: u16 = 12;
+    // 9 IFD entries: 256, 257, 258, 259, 262, 273, 277, 278, 279.
+    const N_ENTRIES: u16 = 9;
     // Header (8) + entry count (2) + entries (12·N) + next-IFD offset (4).
     let ifd_start: u32 = 8;
     let ifd_len: u32 = 2 + 12 * (N_ENTRIES as u32) + 4;
     // Out-of-line data that follows the IFD, in the order it is written:
-    //   BitsPerSample (3 × SHORT = 6 bytes),
-    //   XResolution (RATIONAL = 8 bytes), YResolution (RATIONAL = 8 bytes).
+    //   BitsPerSample (3 × SHORT = 6 bytes).
     let after_ifd: u32 = ifd_start + ifd_len;
     let bits_offset: u32 = after_ifd;
-    let xres_offset: u32 = bits_offset + 6;
-    let yres_offset: u32 = xres_offset + 8;
-    let strip_offset: u32 = yres_offset + 8;
+    let strip_offset: u32 = bits_offset + 6;
     let strip_byte_count: u32 = width * height * 3;
 
     let mut out: Vec<u8> = Vec::with_capacity(strip_offset as usize + rgb.len());
@@ -927,9 +920,6 @@ pub fn encode_tiff(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Vec<u8> {
     entry(277, 3, 1, 3, true); // SamplesPerPixel = 3
     entry(278, 4, 1, height, false); // RowsPerStrip = height (one strip)
     entry(279, 4, 1, strip_byte_count, false); // StripByteCounts (LONG)
-    entry(282, 5, 1, xres_offset, false); // XResolution (RATIONAL, out-of-line)
-    entry(283, 5, 1, yres_offset, false); // YResolution (RATIONAL, out-of-line)
-    entry(296, 3, 1, 2, true); // ResolutionUnit = inch
 
     out.extend_from_slice(&0u32.to_le_bytes()); // next IFD offset = 0 (last)
 
@@ -938,12 +928,6 @@ pub fn encode_tiff(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Vec<u8> {
     out.extend_from_slice(&8u16.to_le_bytes());
     out.extend_from_slice(&8u16.to_le_bytes());
     out.extend_from_slice(&8u16.to_le_bytes());
-    // XResolution = dpi/1.
-    out.extend_from_slice(&dpi.to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
-    // YResolution = dpi/1.
-    out.extend_from_slice(&dpi.to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
 
     // --- Image data (single strip) ---
     debug_assert_eq!(out.len() as u32, strip_offset);
@@ -1102,8 +1086,7 @@ pub enum SaveFormat {
     Ppm,
     /// SVG wrapping a base64 PNG `<image>` (RGB), via [`encode_svg`].
     Svg,
-    /// Uncompressed baseline TIFF (RGB) with resolution tags, via
-    /// [`encode_tiff`].
+    /// Uncompressed baseline TIFF (RGB), via [`encode_tiff`].
     Tiff,
     /// Baseline JFIF JPEG (RGB, alpha dropped), via
     /// [`crate::render::jpeg::encode_jpeg`].
@@ -1228,21 +1211,18 @@ pub fn save_graph(
 }
 
 /// Render the plot's current view and save it to `path` in the given
-/// [`SaveFormat`], at the requested `dpi` (used where the format carries
-/// resolution — currently TIFF). Captures the data layer only; chrome is not
-/// included.
+/// [`SaveFormat`]. Captures the data layer only; chrome is not included.
 ///
 /// Faithful to silx `BackendBase.saveGraph(fileName, fileFormat, dpi)`: the
-/// caller chooses the format explicitly and threads DPI through. For raster
-/// formats (PNG/PPM/SVG) `dpi` is recorded only where the container supports it
-/// (SVG width/height stay in px); TIFF writes `XResolution`/`YResolution`.
+/// caller chooses the format explicitly. `dpi` is accepted for that signature
+/// but, as in `BackendOpenGL.saveGraph`, ignored: no format records a resolution.
 pub fn save_graph_with_format(
     render_state: &RenderState,
     plot: &Plot,
     size: (u32, u32),
     path: impl AsRef<Path>,
     format: SaveFormat,
-    dpi: u32,
+    _dpi: u32,
 ) -> Result<(), SaveError> {
     let (w, h) = size;
     let rgba = render_plot_rgba(render_state, plot, size)?;
@@ -1260,11 +1240,11 @@ pub fn save_graph_with_format(
             std::fs::write(path, svg)?;
         }
         SaveFormat::Tiff => {
-            let bytes = encode_tiff(&rgba, w, h, dpi);
+            let bytes = encode_tiff(&rgba, w, h);
             std::fs::write(path, bytes)?;
         }
         SaveFormat::Jpeg => {
-            let bytes = crate::render::jpeg::encode_jpeg(&rgba, w, h, dpi);
+            let bytes = crate::render::jpeg::encode_jpeg(&rgba, w, h);
             std::fs::write(path, bytes)?;
         }
         SaveFormat::Eps => {
@@ -1945,22 +1925,13 @@ mod tests {
         u16::from_le_bytes([v[0], v[1]])
     }
 
-    /// Read a RATIONAL (num/den) given the byte stream and its out-of-line
-    /// offset (stored in the IFD value field).
-    fn read_rational(bytes: &[u8], off: u32) -> (u32, u32) {
-        let o = off as usize;
-        let num = u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
-        let den = u32::from_le_bytes([bytes[o + 4], bytes[o + 5], bytes[o + 6], bytes[o + 7]]);
-        (num, den)
-    }
-
     #[test]
     fn encode_tiff_header_tags_and_pixels_round_trip() {
         // 2×2 RGBA image, distinct pixels.
         let rgba = [
             10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
         ];
-        let tiff = encode_tiff(&rgba, 2, 2, 96);
+        let tiff = encode_tiff(&rgba, 2, 2);
         let (w, h, tags, pixels) = parse_tiff(&tiff);
 
         assert_eq!((w, h), (2, 2));
@@ -1988,26 +1959,19 @@ mod tests {
     }
 
     #[test]
-    fn encode_tiff_resolution_tags_reflect_dpi() {
-        let rgba = [1, 2, 3, 255];
-        let tiff = encode_tiff(&rgba, 1, 1, 300);
+    fn encode_tiff_writes_no_resolution_tags() {
+        // fabio `TiffIO.writeImage` (silx saveImageToFile) emits no
+        // XResolution, YResolution or ResolutionUnit.
+        let tiff = encode_tiff(&[1, 2, 3, 255], 1, 1);
         let (_, _, tags, _) = parse_tiff(&tiff);
-
-        // ResolutionUnit = 2 (inch).
-        assert_eq!(le_short(&tags[&296].2), 2, "ResolutionUnit = inch");
-        // XResolution / YResolution are RATIONAL = 300/1.
-        let xres = read_rational(&tiff, le_u32(&tags[&282].2));
-        let yres = read_rational(&tiff, le_u32(&tags[&283].2));
-        assert_eq!(xres, (300, 1), "XResolution = 300 dpi");
-        assert_eq!(yres, (300, 1), "YResolution = 300 dpi");
+        for tag in [282u16, 283, 296] {
+            assert!(!tags.contains_key(&tag), "tag {tag} must be absent");
+        }
     }
 
     #[test]
-    fn encode_tiff_clamps_zero_dpi_to_one() {
-        // dpi = 0 would write a 0/1 rational; clamp to 1 so the tag is valid.
-        let rgba = [1, 2, 3, 255];
-        let tiff = encode_tiff(&rgba, 1, 1, 0);
-        let (_, _, tags, _) = parse_tiff(&tiff);
-        assert_eq!(read_rational(&tiff, le_u32(&tags[&282].2)), (1, 1));
+    fn encode_png_writes_no_physical_size_chunk() {
+        let png = encode_png(&[1, 2, 3, 255], 1, 1).expect("encode");
+        assert!(!png.windows(4).any(|w| w == b"pHYs"));
     }
 }

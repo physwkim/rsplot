@@ -95,7 +95,7 @@ impl SnapshotFormat {
     fn encode(self, rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, SaveError> {
         match self {
             Self::Png => Ok(encode_png(rgba, w, h)?),
-            Self::Jpeg => Ok(crate::render::jpeg::encode_jpeg(rgba, w, h, 72)),
+            Self::Jpeg => Ok(crate::render::jpeg::encode_jpeg(rgba, w, h)),
         }
     }
 }
