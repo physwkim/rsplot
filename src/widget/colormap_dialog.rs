@@ -226,6 +226,36 @@ pub(crate) fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f32 {
     }
 }
 
+/// silx `_BoundaryWidget`'s `FloatEdit`: a right-aligned text field that is
+/// read-only while the bound autoscales. The text is kept while editing and
+/// committed on Enter or focus loss; returns the new value when it parsed to a
+/// finite number different from `value`.
+fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64) -> Option<f64> {
+    let id = ui.id().with(("cmap_bound_field", bound as u8));
+    let mut text = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| crate::widget::profile_window::format_g(value));
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .interactive(!auto)
+            .horizontal_align(egui::Align::RIGHT)
+            .desired_width(80.0),
+    );
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+        return None;
+    }
+    ui.data_mut(|d| d.remove_temp::<String>(id));
+    if !response.lost_focus() {
+        return None;
+    }
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v != value)
+}
+
 /// The marker nearest to `value` (silx `_RangeSlider` picks the closest
 /// handle); `gamma_pos` is the gamma marker's position, if shown.
 pub(crate) fn grabbed_bound(value: f64, vmin: f64, vmax: f64, gamma_pos: Option<f64>) -> Bound {
@@ -824,12 +854,7 @@ impl ColormapDialog {
                                     *auto = !*auto;
                                     changed = true;
                                 }
-                                let mut edited = value;
-                                ui.add_enabled(
-                                    !*auto,
-                                    egui::DragValue::new(&mut edited).speed(0.1),
-                                );
-                                if !*auto && edited != value {
+                                if let Some(edited) = bound_field(ui, bound, *auto, value) {
                                     edits.push((bound, edited));
                                 }
                             });
@@ -2048,6 +2073,44 @@ mod tests {
             .hover();
         h.run();
         assert!(h.query_by_label("Use the data min/max").is_some());
+    }
+
+    /// silx `_BoundaryWidget` shows each bound in a `FloatEdit` text field:
+    /// read-only while the bound autoscales, committed on Enter otherwise.
+    #[test]
+    fn bound_fields_are_text_fields_read_only_while_auto() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        let type_into_min = |h: &mut egui_kittest::Harness<'static>, text: &str| {
+            let min = h
+                .get_all_by_role(egui::accesskit::Role::TextInput)
+                .next()
+                .unwrap();
+            min.click();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.run();
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .next()
+                .unwrap()
+                .type_text(text);
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+        };
+        type_into_min(&mut h, "-3");
+        assert!(dialog.borrow().vmin_auto, "read-only while auto");
+        assert_eq!(dialog.borrow().vmin, 1.0);
+
+        h.get_all_by_label("Toggle auto scale")
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        type_into_min(&mut h, "-3");
+        assert_eq!(dialog.borrow().vmin, -3.0);
+        assert!(!dialog.borrow().vmin_auto);
     }
 
     /// silx `_syncScaleToButtonsEnabled`: the group needs an editable colormap.
