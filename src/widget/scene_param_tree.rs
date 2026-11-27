@@ -234,8 +234,14 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                 transform_rows(ui, tree, id);
             }
             clip_plane_rows(ui, tree, id);
-            colormap_rows(ui, tree, id);
+            if tree.item::<ComplexIsosurface>(id).is_none() {
+                colormap_rows(ui, tree, id);
+            }
             if let IsosurfaceEdit::Delete = isosurface_rows(ui, tree, id) {
+                removed = true;
+                return;
+            }
+            if let IsosurfaceEdit::Delete = complex_isosurface_rows(ui, tree, id) {
                 removed = true;
                 return;
             }
@@ -243,7 +249,6 @@ fn node_ui(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
             cut_plane_rows(ui, tree, id);
             interpolation_row(ui, tree, id);
             scatter2d_rows(ui, tree, id);
-            complex_isosurface_rows(ui, tree, id);
             for child in tree.children(id) {
                 node_ui(ui, tree, child);
             }
@@ -427,18 +432,7 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
     };
     let (mut level, mut color) = (iso.level(), iso.color());
     let before = (level, color);
-    // silx `IsosurfaceRow._getValueForLevelSlider` / `_setLevelFromSliderValue`.
-    if let Some((lo, hi)) = tree.parent(id).and_then(|p| volume_range(tree, p)) {
-        let offset = if hi != lo {
-            (level - lo) / (hi - lo)
-        } else {
-            0.0
-        };
-        let current = (LEVEL_SLIDER_MAX as f32 * offset) as i32;
-        if let Some(v) = commit_slider(ui, id, "Level", current, 0..=LEVEL_SLIDER_MAX) {
-            level = lo + (hi - lo) * (v as f32 / LEVEL_SLIDER_MAX as f32);
-        }
-    }
+    level = level_slider(ui, tree, id, level);
     ui.horizontal(|ui| {
         ui.label("Color");
         ui.color_edit_button_srgba(&mut color);
@@ -471,6 +465,24 @@ fn isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceE
 
 /// silx `IsosurfaceRow._LEVEL_SLIDER_RANGE` upper bound.
 const LEVEL_SLIDER_MAX: i32 = 1000;
+
+/// silx `IsosurfaceRow` "Level": `_getValueForLevelSlider` /
+/// `_setLevelFromSliderValue`. Returns the (possibly committed) level.
+fn level_slider(ui: &mut Ui, tree: &SceneTree, id: ItemId, level: f32) -> f32 {
+    let Some((lo, hi)) = tree.parent(id).and_then(|p| volume_range(tree, p)) else {
+        return level;
+    };
+    let offset = if hi != lo {
+        (level - lo) / (hi - lo)
+    } else {
+        0.0
+    };
+    let current = (LEVEL_SLIDER_MAX as f32 * offset) as i32;
+    match commit_slider(ui, id, "Level", current, 0..=LEVEL_SLIDER_MAX) {
+        Some(v) => lo + (hi - lo) * (v as f32 / LEVEL_SLIDER_MAX as f32),
+        None => level,
+    }
+}
 
 /// `(min, max)` of the data range of a volume node (silx `getDataRange`).
 fn volume_range(tree: &SceneTree, field: ItemId) -> Option<(f32, f32)> {
@@ -737,20 +749,39 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     }
 }
 
-/// A colormapped complex iso-surface's level (colour comes from its colormap).
-fn complex_isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
+/// silx `ComplexIsosurfaceRow`: Level, "Color Complex Mode", the colormap rows
+/// (which replace Color; the colour mode is never NONE here), Opacity, Delete.
+fn complex_isosurface_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) -> IsosurfaceEdit {
     let Some(iso) = tree.item::<ComplexIsosurface>(id) else {
-        return;
+        return IsosurfaceEdit::None;
     };
-    let mut level = iso.level();
-    let before = level;
-    ui.horizontal(|ui| {
-        ui.add(DragValue::new(&mut level).speed(0.01));
-    });
-    if level != before {
-        tree.item_mut::<ComplexIsosurface>(id)
-            .expect("iso-surface")
-            .set_level(level);
+    let (level, mode, alpha) = (iso.level(), iso.color_mode(), iso.alpha());
+    let new_level = level_slider(ui, tree, id, level);
+    let mut picked = mode;
+    ComboBox::from_label("Color Complex Mode")
+        .selected_text(complex_mode_text(mode))
+        .show_ui(ui, |ui| {
+            for m in ComplexField3D::SUPPORTED_MODES {
+                ui.selectable_value(&mut picked, m, complex_mode_text(m));
+            }
+        });
+    colormap_rows(ui, tree, id);
+    let mut new_alpha = alpha;
+    ui.add(egui::Slider::new(&mut new_alpha, 0..=255).text("Opacity"));
+    let iso = tree.item_mut::<ComplexIsosurface>(id).expect("iso-surface");
+    if new_level != level {
+        iso.set_level(new_level);
+    }
+    if picked != mode {
+        iso.set_color_mode(picked);
+    }
+    if new_alpha != alpha {
+        iso.set_alpha(new_alpha);
+    }
+    if ui.button("Delete").clicked() {
+        IsosurfaceEdit::Delete
+    } else {
+        IsosurfaceEdit::None
     }
 }
 
@@ -769,6 +800,9 @@ fn colormap_of(tree: &SceneTree, id: ItemId) -> Option<Colormap> {
         HeightMapData,
         CutPlane
     );
+    if let Some(i) = tree.item::<ComplexIsosurface>(id) {
+        return Some(i.colormap().clone());
+    }
     tree.item::<ComplexCutPlane>(id)
         .map(|c| c.cut_plane().colormap().clone())
 }
@@ -788,7 +822,9 @@ fn set_colormap_of(tree: &mut SceneTree, id: ItemId, cm: Colormap) {
         HeightMapData,
         CutPlane
     );
-    if let Some(c) = tree.item_mut::<ComplexCutPlane>(id) {
+    if let Some(i) = tree.item_mut::<ComplexIsosurface>(id) {
+        i.set_colormap(cm);
+    } else if let Some(c) = tree.item_mut::<ComplexCutPlane>(id) {
         c.cut_plane_mut().set_colormap(cm);
     }
 }

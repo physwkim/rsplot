@@ -662,3 +662,42 @@ fn isosurface_level_is_a_slider_over_the_data_range() {
     let level = tree.borrow().item::<Isosurface>(iso).unwrap().level();
     assert!((level - 7.0 * 429.0 / 1000.0).abs() < 1e-5, "{level}");
 }
+
+/// silx `ComplexIsosurfaceRow`: Level, "Color Complex Mode", the colormap rows
+/// in place of Color, Opacity and Delete.
+#[test]
+fn a_complex_isosurface_has_color_mode_and_colormap_rows() {
+    use rsplot::{Colormap, ComplexIsosurface, ComplexMode};
+    let mut t = SceneTree::new();
+    let re = [0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let field = t.add_to_root(rsplot::ComplexField3D::new().with_data(&re, &re, 2, 2, 2));
+    let cm = Colormap::from_name("viridis", 0.0, 1.0).unwrap();
+    let iso = t
+        .add(
+            field,
+            ComplexIsosurface::new(3.0, ComplexMode::Absolute, cm, rsplot::egui::Color32::BLUE),
+        )
+        .unwrap();
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::Slider, "Level");
+    assert!(h.query_by_label("Color").is_none());
+    // The field's own cut plane and the iso-surface each have colormap rows.
+    assert_eq!(h.get_all_by_label("Colormap").count(), 2);
+    h.get_by_role_and_label(Role::Slider, "Opacity");
+    h.get_by_role_and_label(Role::ComboBox, "Color Complex Mode")
+        .click();
+    h.run();
+    h.get_by_label("Phase").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<ComplexIsosurface>(iso)
+            .unwrap()
+            .color_mode(),
+        ComplexMode::Phase
+    );
+    h.get_by_label("Delete").click();
+    h.run();
+    assert!(tree.borrow().item::<ComplexIsosurface>(iso).is_none());
+}
