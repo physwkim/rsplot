@@ -1232,8 +1232,9 @@ impl SceneTree {
                             }
                         }
                         // The item's own children sit in its frame and are
-                        // hit by the click when the item's box is.
-                        for sub in self.draw_ordered(&c.children) {
+                        // hit by the click when the item's box is. They are
+                        // listed as `getItems()` does, not in draw order.
+                        for &sub in &c.children {
                             if !(env.pickable)(sub) {
                                 continue;
                             }

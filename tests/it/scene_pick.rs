@@ -889,3 +889,27 @@ fn position_reading_of_a_rotated_image_carries_the_picked_pixel() {
         .expect("image under the click");
     assert_eq!(r.data, vec![40.0]);
 }
+
+/// silx `pickItems` walks `getItems()`, which lists isosurfaces in the order
+/// they were added; the by-level order is only how they are drawn.
+#[test]
+fn pick_items_lists_isosurfaces_in_insertion_order() {
+    let mut w = empty_front_widget(68);
+    let ramp: Vec<f32> = (0..27).map(|i| (i / 9) as f32).collect();
+    let field = w.add_item(rsplot::ScalarField3D::new().with_data(&ramp, 3, 3, 3));
+    w.frame_tree();
+    w.set_viewpoint(CameraFace::Front);
+    let mut add = |level| {
+        w.tree_mut()
+            .add(field, rsplot::Isosurface::new(level, Color32::WHITE))
+            .unwrap()
+    };
+    let (low, high) = (add(0.5), add(1.5));
+    let order: Vec<_> = w
+        .pick_items((0.0, 0.0))
+        .into_iter()
+        .map(|hit| hit.item)
+        .filter(|id| [low, high].contains(id))
+        .collect();
+    assert_eq!(order, vec![low, high]);
+}
