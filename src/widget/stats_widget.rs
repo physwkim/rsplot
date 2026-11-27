@@ -303,7 +303,9 @@ impl StatsWidget {
     pub fn set_active_items(&mut self, legends: &[&str]) {
         if self.active != legends {
             self.active = legends.iter().map(|l| (*l).to_owned()).collect();
-            self.needs_update = true;
+            // Only the active-only table follows the current item
+            // (`_updateCurrentItem`); the all-items one just moves its selection.
+            self.needs_update |= self.display_only_active;
         }
     }
 
@@ -1494,6 +1496,31 @@ mod tests {
         w.request_update();
         w.recompute(&inputs, Some(((0.0, 1.0), (0.0, 4.0))));
         assert_eq!(w.rows()[0].1.included_count, 2);
+    }
+
+    #[test]
+    fn manual_all_items_table_ignores_active_item_changes() {
+        // Without `displayOnlyActItem` the table is wired to `_plotCurrentChanged`
+        // (selection only), not `_updateCurrentItem` (StatsWidget.py:431-437).
+        let mut w = StatsWidget::new();
+        w.set_update_mode(UpdateMode::Manual);
+        let a = |ys: &'static [f64]| {
+            vec![(
+                "c",
+                StatsInput::Curve {
+                    xs: &[0.0, 1.0],
+                    ys,
+                },
+            )]
+        };
+        w.recompute(&a(&[1.0, 2.0]), None);
+        w.set_active_items(&["c"]);
+        w.recompute(&a(&[1.0, 9.0]), None);
+        assert_eq!(w.rows()[0].1.max, Some(2.0), "all-items manual: stale");
+        // In active-only mode the same change rebuilds the table.
+        w.set_display_only_active_item(true);
+        w.recompute(&a(&[1.0, 9.0]), None);
+        assert_eq!(w.rows()[0].1.max, Some(9.0));
     }
 
     #[test]
