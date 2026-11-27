@@ -71,7 +71,13 @@ pub struct SyncAxes {
     /// as silx raises `NotImplementedError`. Exclusive with
     /// [`Self::sync_limits`]. Default `false`.
     pub sync_zoom: bool,
+    /// Leave hidden plots out of the synchronization (silx
+    /// `filterHiddenPlots`); a plot shown again is re-synchronized from the
+    /// last reference plot. Default `false`.
+    pub filter_hidden_plots: bool,
     synchronizing: bool,
+    prev_visible: Vec<bool>,
+    last_main: Option<usize>,
     /// Per-plot limits seen at the last center sync (the plots keep their own
     /// ranges, so one shared "previous" value cannot detect the changed one).
     prev_center_x: Vec<(f64, f64)>,
@@ -94,6 +100,9 @@ impl Default for SyncAxes {
             sync_direction: true,
             sync_center: false,
             sync_zoom: false,
+            filter_hidden_plots: false,
+            prev_visible: Vec::new(),
+            last_main: None,
             synchronizing: true,
             prev_center_x: Vec::new(),
             prev_center_y: Vec::new(),
@@ -161,6 +170,12 @@ impl SyncAxes {
         self
     }
 
+    /// Enable or disable skipping hidden plots (silx `filterHiddenPlots`).
+    pub fn with_filter_hidden_plots(mut self, on: bool) -> Self {
+        self.filter_hidden_plots = on;
+        self
+    }
+
     /// Enable or disable scale synchronization (silx `syncScale`).
     pub fn with_sync_scale(mut self, on: bool) -> Self {
         self.sync_scale = on;
@@ -203,6 +218,7 @@ impl SyncAxes {
     /// Reset the remembered state so the next [`sync`](Self::sync) call
     /// re-initializes from the first plot. Call this when replacing all plots.
     pub fn reset(&mut self) {
+        self.prev_visible.clear();
         self.prev_center_x.clear();
         self.prev_center_y.clear();
         self.prev_x = None;
@@ -222,7 +238,7 @@ impl SyncAxes {
     ///   from the previously seen value is used as the source.
     /// - A no-op for empty slices or when nothing is enabled.
     ///
-    /// The plots carry no pixel size here, so
+    /// The plots carry no pixel size or visibility here, so
     /// [`sync_zoom`](Self::sync_zoom) leaves them out; use
     /// [`sync_with`](Self::sync_with) for those.
     pub fn sync(&mut self, plots: &mut [&mut Plot]) {
@@ -230,8 +246,8 @@ impl SyncAxes {
         self.sync_with(&mut targets);
     }
 
-    /// [`sync`](Self::sync) for plots that report their pixel size
-    /// (see [`SyncPlot`]).
+    /// [`sync`](Self::sync) for plots that report their pixel size and
+    /// visibility (see [`SyncPlot`]).
     pub fn sync_with(&mut self, plots: &mut [SyncPlot]) {
         if self.synchronizing {
             self.run(plots, None);
@@ -250,50 +266,76 @@ impl SyncAxes {
             return;
         }
 
-        let live = vec![true; plots.len()];
+        // silx `__axisVisibilityChanged`: a plot that becomes visible is
+        // brought back in line with the last reference plot.
+        let visible: Vec<bool> = plots.iter().map(|p| p.visible).collect();
+        let shown = self.filter_hidden_plots
+            && main.is_none()
+            && self.prev_visible.len() == visible.len()
+            && visible
+                .iter()
+                .zip(&self.prev_visible)
+                .any(|(&now, &before)| now && !before);
+        self.prev_visible = visible;
+        let main = if shown {
+            Some(self.last_main.unwrap_or(0).min(plots.len() - 1))
+        } else {
+            main
+        };
+        // silx `__axesToUpdate`: hidden plots are neither updated nor used as
+        // the source.
+        let live: Vec<bool> = plots
+            .iter()
+            .map(|p| !self.filter_hidden_plots || p.visible)
+            .collect();
+        let mut source = None;
 
         if self.sync_x {
             let axis = Axis::X;
             if self.sync_center {
                 let zoom = self.sync_zoom;
-                sync_center(
+                source = sync_center(
                     plots,
                     &live,
                     main,
                     &mut self.prev_center_x,
                     zoom.then_some(axis),
                     axis,
-                );
+                )
+                .or(source);
             }
             if self.sync_limits {
-                sync_aspect(
+                source = sync_aspect(
                     plots,
                     &live,
                     main,
                     &mut self.prev_x,
                     |p| (p.limits.0, p.limits.1),
                     |p, (x0, x1)| p.limits = (x0, x1, p.limits.2, p.limits.3),
-                );
+                )
+                .or(source);
             }
             if self.sync_scale {
-                sync_aspect(
+                source = sync_aspect(
                     plots,
                     &live,
                     main,
                     &mut self.prev_x_scale,
                     |p| p.x_scale,
                     |p, s| p.x_scale = s,
-                );
+                )
+                .or(source);
             }
             if self.sync_direction {
-                sync_aspect(
+                source = sync_aspect(
                     plots,
                     &live,
                     main,
                     &mut self.prev_x_inverted,
                     |p| p.x_inverted,
                     |p, v| p.x_inverted = v,
-                );
+                )
+                .or(source);
             }
         }
 
@@ -301,58 +343,69 @@ impl SyncAxes {
             let axis = Axis::Y;
             if self.sync_center {
                 let zoom = self.sync_zoom;
-                sync_center(
+                source = sync_center(
                     plots,
                     &live,
                     main,
                     &mut self.prev_center_y,
                     zoom.then_some(axis),
                     axis,
-                );
+                )
+                .or(source);
             }
             if self.sync_limits {
-                sync_aspect(
+                source = sync_aspect(
                     plots,
                     &live,
                     main,
                     &mut self.prev_y,
                     |p| (p.limits.2, p.limits.3),
                     |p, (y0, y1)| p.limits = (p.limits.0, p.limits.1, y0, y1),
-                );
+                )
+                .or(source);
             }
             if self.sync_scale {
-                sync_aspect(
+                source = sync_aspect(
                     plots,
                     &live,
                     main,
                     &mut self.prev_y_scale,
                     |p| p.y_scale,
                     |p, s| p.y_scale = s,
-                );
+                )
+                .or(source);
             }
             if self.sync_direction {
-                sync_aspect(
+                source = sync_aspect(
                     plots,
                     &live,
                     main,
                     &mut self.prev_y_inverted,
                     |p| p.y_inverted,
                     |p, v| p.y_inverted = v,
-                );
+                )
+                .or(source);
             }
+        }
+        // silx `__lastMainAxis`: the plot a change came from, kept so a plot
+        // shown later can be re-synchronized from it.
+        if let Some(m) = main.or(source) {
+            self.last_main = Some(m);
         }
     }
 }
 
 /// A plot handed to [`SyncAxes::sync_with`] with what silx reads from the
 /// axis' plot widget: the plot area in pixels (`getPlotBoundsInPixels`) for
-/// `syncZoom`.
+/// `syncZoom`, and `isVisible()` for `filterHiddenPlots`.
 pub struct SyncPlot<'a> {
     /// The plot to synchronize.
     pub plot: &'a mut Plot,
     /// Plot area `(width, height)` in pixels; `None` when not laid out yet
     /// (treated as 0, which silx skips).
     pub pixel_size: Option<(f32, f32)>,
+    /// Whether the plot is currently shown. Default `true`.
+    pub visible: bool,
 }
 
 impl<'a> SyncPlot<'a> {
@@ -361,12 +414,19 @@ impl<'a> SyncPlot<'a> {
         Self {
             plot,
             pixel_size: None,
+            visible: true,
         }
     }
 
     /// With its plot area in pixels.
     pub fn with_pixel_size(mut self, width: f32, height: f32) -> Self {
         self.pixel_size = Some((width, height));
+        self
+    }
+
+    /// With its visibility.
+    pub fn with_visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
         self
     }
 
@@ -764,5 +824,51 @@ mod tests {
         assert!(s.sync_zoom && !s.sync_limits);
         let s = s.with_sync_limits(true);
         assert!(s.sync_limits && !s.sync_zoom);
+    }
+
+    // silx filterHiddenPlots (axis.py:268-273): hidden plots are not updated.
+    #[test]
+    fn hidden_plots_are_not_updated_when_filtering() {
+        let mut sync = SyncAxes::new().with_filter_hidden_plots(true);
+        let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 1.0, 0.0, 1.0);
+        sync.sync_with(&mut [
+            SyncPlot::new(&mut a),
+            SyncPlot::new(&mut b).with_visible(false),
+        ]);
+        assert_eq!(b.limits, (0.0, 1.0, 0.0, 1.0));
+    }
+
+    // silx __axisVisibilityChanged (axis.py:275-286): a plot shown again is
+    // synchronized from the last reference plot.
+    #[test]
+    fn a_plot_shown_again_catches_up_with_the_last_changed_plot() {
+        let mut sync = SyncAxes::new().with_filter_hidden_plots(true);
+        let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let frame = |sync: &mut SyncAxes, a: &mut Plot, b: &mut Plot, b_visible| {
+            sync.sync_with(&mut [SyncPlot::new(a), SyncPlot::new(b).with_visible(b_visible)]);
+        };
+        frame(&mut sync, &mut a, &mut b, true);
+        a.limits = (1.0, 2.0, 0.0, 1.0);
+        frame(&mut sync, &mut a, &mut b, false);
+        assert_eq!(b.limits.0, 0.0); // hidden: untouched
+        frame(&mut sync, &mut a, &mut b, true);
+        assert_eq!((b.limits.0, b.limits.1), (1.0, 2.0));
+    }
+
+    // A hidden plot differing from the last-seen value is not a source.
+    #[test]
+    fn a_hidden_plot_is_never_the_source() {
+        let mut sync = SyncAxes::new().with_filter_hidden_plots(true);
+        let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        sync.sync_with(&mut [SyncPlot::new(&mut a), SyncPlot::new(&mut b)]);
+        b.limits = (3.0, 4.0, 0.0, 1.0);
+        sync.sync_with(&mut [
+            SyncPlot::new(&mut a),
+            SyncPlot::new(&mut b).with_visible(false),
+        ]);
+        assert_eq!((a.limits.0, a.limits.1), (0.0, 5.0));
     }
 }
