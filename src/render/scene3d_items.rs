@@ -156,18 +156,27 @@ impl Scatter3D {
         }
     }
 
-    /// Replace the point data (silx `Scatter3D.setData`). The four arrays must be
-    /// the same length; on a length mismatch the data is left unchanged and
-    /// `false` is returned (silx asserts equal lengths).
+    /// Replace the point data (silx `Scatter3D.setData`). `y`, `z` and `values`
+    /// are either `x`'s length or a single value broadcast to every point
+    /// (`x` takes no single value); on a length mismatch the data is left
+    /// unchanged and `false` is returned.
     pub fn set_data(&mut self, x: &[f32], y: &[f32], z: &[f32], values: &[f64]) -> bool {
         let n = x.len();
-        if y.len() != n || z.len() != n || values.len() != n {
+        let fits = |len: usize| len == n || len == 1;
+        if !(fits(y.len()) && fits(z.len()) && fits(values.len())) {
             return false;
         }
+        fn spread<T: Copy>(v: &[T], n: usize) -> Vec<T> {
+            if v.len() == n {
+                v.to_vec()
+            } else {
+                vec![v[0]; n]
+            }
+        }
         self.x = x.to_vec();
-        self.y = y.to_vec();
-        self.z = z.to_vec();
-        self.values = values.to_vec();
+        self.y = spread(y, n);
+        self.z = spread(z, n);
+        self.values = spread(values, n);
         self.resolve_colormap();
         true
     }
@@ -4684,6 +4693,18 @@ mod tests {
     }
 
     #[test]
+    fn scatter3d_single_values_are_broadcast_to_every_point() {
+        let mut s = Scatter3D::new();
+        assert!(s.set_data(&[0.0, 1.0, 2.0], &[5.0], &[6.0], &[7.0]));
+        assert_eq!(s.y_data(), &[5.0, 5.0, 5.0]);
+        assert_eq!(s.z_data(), &[6.0, 6.0, 6.0]);
+        assert_eq!(s.value_data(), &[7.0, 7.0, 7.0]);
+        // Any other length is still rejected and leaves the data.
+        assert!(!s.set_data(&[0.0, 1.0, 2.0], &[1.0, 2.0], &[6.0], &[7.0]));
+        assert_eq!(s.x_data().len(), 3);
+    }
+
+    #[test]
     fn set_data_leaves_a_pinned_colormap_untouched() {
         // A user-pinned colormap must NOT be re-ranged by data (silx keeps a
         // set vmin/vmax across data updates).
@@ -4934,7 +4955,7 @@ mod tests {
     #[test]
     fn set_data_rejects_length_mismatch() {
         let mut s = Scatter3D::new();
-        assert!(!s.set_data(&[0.0, 1.0], &[0.0], &[0.0, 1.0], &[0.0, 1.0]));
+        assert!(!s.set_data(&[0.0, 1.0], &[0.0, 1.0, 2.0], &[0.0, 1.0], &[0.0, 1.0]));
         assert!(s.is_empty(), "rejected data must not be partially stored");
         assert!(s.set_data(&[0.0, 1.0], &[2.0, 3.0], &[4.0, 5.0], &[6.0, 7.0]));
         assert_eq!(s.len(), 2);
