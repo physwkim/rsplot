@@ -83,6 +83,9 @@ const BAR_THICKNESS: f32 = 25.0;
 const TICK_FONT_SIZE: f32 = 11.0;
 /// Gap between a tick mark and its label, in points.
 const TICK_LABEL_GAP: f32 = 3.0;
+/// Height reserved for each min/max end-label row above and below a vertical
+/// bar (silx `ColorScaleBar` grid rows 0 and 2, one `QLabel` line each).
+const END_LABEL_HEIGHT: f32 = 14.0;
 /// Margin kept free at both ends of the bar so edge tick labels fit (silx
 /// `ColorScaleBar._TEXT_MARGIN`, shared by `_ColorScale` and `_TickBar`).
 const TEXT_MARGIN: f32 = 5.0;
@@ -221,11 +224,13 @@ impl ColorBarWidget {
             if self.min_max_visible && !bar_rect.contains(pos) {
                 let (lo, hi) = self.end_label_tooltips();
                 let near_max = match self.orientation {
-                    ColorBarOrientation::Vertical => pos.y < bar_rect.center().y,
+                    ColorBarOrientation::Vertical => pos.y < bar_rect.top(),
                     ColorBarOrientation::Horizontal => pos.x > bar_rect.center().x,
                 };
                 let on_labels = match self.orientation {
-                    ColorBarOrientation::Vertical => pos.x > bar_rect.right(),
+                    ColorBarOrientation::Vertical => {
+                        pos.y < bar_rect.top() || pos.y > bar_rect.bottom()
+                    }
                     ColorBarOrientation::Horizontal => pos.y > bar_rect.bottom(),
                 };
                 if on_labels {
@@ -299,16 +304,28 @@ impl ColorBarWidget {
         }
     }
 
-    /// The gradient strip rect inside `area`: a fixed-thickness band against the
-    /// leading edge, leaving the rest of the cross axis for ticks/labels.
+    /// The gradient strip rect inside `area`: a fixed-thickness band, leaving
+    /// the rest of the cross axis for ticks/labels (to its left when vertical,
+    /// below it when horizontal).
     fn bar_rect(&self, area: Rect) -> Rect {
         let thickness = BAR_THICKNESS.min(match self.orientation {
             ColorBarOrientation::Vertical => area.width(),
             ColorBarOrientation::Horizontal => area.height(),
         });
         match self.orientation {
+            // silx `ColorScaleBar`: the colorscale is the right column, the
+            // tick bar sits to its left, the end labels in the rows above and
+            // below.
             ColorBarOrientation::Vertical => {
-                Rect::from_min_max(area.min, pos2(area.left() + thickness, area.bottom()))
+                let row = if self.min_max_visible {
+                    END_LABEL_HEIGHT
+                } else {
+                    0.0
+                };
+                Rect::from_min_max(
+                    pos2(area.right() - thickness, area.top() + row),
+                    pos2(area.right(), area.bottom() - row),
+                )
             }
             ColorBarOrientation::Horizontal => {
                 Rect::from_min_max(area.min, pos2(area.right(), area.top() + thickness))
@@ -433,8 +450,8 @@ impl ColorBarWidget {
                 let y = self.pos_for_frac(bar_rect, frac);
                 painter.line_segment(
                     [
-                        pos2(bar_rect.right() - line_width, y),
-                        pos2(bar_rect.right(), y),
+                        pos2(bar_rect.left() - line_width, y),
+                        pos2(bar_rect.left(), y),
                     ],
                     stroke,
                 );
@@ -458,7 +475,7 @@ impl ColorBarWidget {
                         y
                     };
                     painter.galley(
-                        pos2(bar_rect.right() + TICK_LABEL_GAP, cy - half_h),
+                        pos2(bar_rect.left() - WIDTH_DISP_VAL, cy - half_h),
                         galley,
                         fg,
                     );
@@ -507,16 +524,17 @@ impl ColorBarWidget {
         };
         match self.orientation {
             ColorBarOrientation::Vertical => {
+                // Right-aligned in their own rows (silx `AlignRight`).
                 painter.text(
-                    pos2(bar_rect.right() + TICK_LABEL_GAP, bar_rect.top()),
-                    Align2::LEFT_TOP,
+                    pos2(bar_rect.right(), bar_rect.top()),
+                    Align2::RIGHT_BOTTOM,
                     max_text,
                     font.clone(),
                     fg,
                 );
                 painter.text(
-                    pos2(bar_rect.right() + TICK_LABEL_GAP, bar_rect.bottom()),
-                    Align2::LEFT_BOTTOM,
+                    pos2(bar_rect.right(), bar_rect.bottom()),
+                    Align2::RIGHT_TOP,
                     min_text,
                     font,
                     fg,
@@ -1145,6 +1163,46 @@ mod tests {
         assert_eq!(g.top(), 25.0);
         assert_eq!(g.bottom(), 25.0 + 200.0 - 2.0 * 5.0 - 1.0);
         assert_eq!((g.left(), g.right()), (10.0, 35.0));
+    }
+
+    // --- vertical layout (ColorScaleBar grid) -----------------------------
+
+    #[test]
+    fn vertical_bar_sits_right_of_its_ticks_between_the_end_label_rows() {
+        // ColorScaleBar: max label row 0, tickbar (col 0, right-aligned) next to
+        // the colorscale (col 1) in row 1, min label row 2.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(120.0, 300.0));
+        let bar = w.bar_rect(rect);
+        assert_eq!(bar.right(), rect.right());
+        assert_eq!(bar.width(), BAR_THICKNESS);
+        assert_eq!(bar.top(), END_LABEL_HEIGHT);
+        assert_eq!(bar.bottom(), 300.0 - END_LABEL_HEIGHT);
+        let hidden = w.with_min_max_visible(false);
+        let bar = hidden.bar_rect(rect);
+        assert_eq!((bar.top(), bar.bottom()), (0.0, 300.0));
+    }
+
+    #[test]
+    fn vertical_tick_lines_end_at_the_bar_and_labels_start_in_the_gutter() {
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(120.0, 300.0));
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.paint(&ui.painter().clone(), rect, Color32::WHITE);
+        });
+        for clipped in out.shapes {
+            if let egui::Shape::LineSegment { points, .. } = clipped.shape {
+                shapes.push(points);
+            }
+        }
+        let bar = w.bar_rect(rect);
+        assert!(!shapes.is_empty(), "ticks are line segments");
+        for p in shapes {
+            assert_eq!(p[1].x, bar.left(), "tick line ends on the bar");
+            assert_eq!(p[0].x, bar.left() - LINE_WIDTH, "major tick is 10 px");
+        }
     }
 
     // --- widget plumbing -------------------------------------------------
