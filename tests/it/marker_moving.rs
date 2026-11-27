@@ -63,6 +63,34 @@ fn marker_moved_carries_the_cursor_of_a_drag_and_none_for_a_programmatic_move() 
     assert!((x - 7.0).abs() < 0.05 && (y - 6.0).abs() < 0.05, "{x} {y}");
     assert_eq!(*pixel, Some((to.x, to.y)));
 
+    // silx `markerMoved` at the release: label, flags and the marker position.
+    frame(&ctx, &mut plot, 0.18, vec![button(to, false)]);
+    let done: Vec<_> = plot
+        .drain_events()
+        .into_iter()
+        .filter(|e| matches!(e, PlotEvent::MarkerDragFinished { .. }))
+        .collect();
+    let [
+        PlotEvent::MarkerDragFinished {
+            handle,
+            label,
+            draggable,
+            selectable,
+            marker,
+        },
+    ] = done.as_slice()
+    else {
+        panic!("{done:?}");
+    };
+    assert_eq!(*handle, h);
+    assert_eq!(*label, plot.item_legend(h).map(str::to_owned));
+    assert!(*draggable && !*selectable);
+    let (mx, my) = (marker.0.expect("x"), marker.1.expect("y"));
+    assert!(
+        (mx - 7.0).abs() < 0.05 && (my - 6.0).abs() < 0.05,
+        "{mx} {my}"
+    );
+
     plot.set_marker_position(h, 1.0, 1.0);
     let moved = plot.drain_events();
     assert!(

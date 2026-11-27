@@ -609,9 +609,16 @@ pub enum PlotEvent {
     /// position with [`PlotWidget::marker_position`].
     MarkerDragStarted { handle: ItemHandle },
     /// A draggable marker's drag ended this frame, i.e. the button was released
-    /// (silx `endDrag` `markerMoved`). The marker's final position is already
-    /// persisted; read it with [`PlotWidget::marker_position`].
-    MarkerDragFinished { handle: ItemHandle },
+    /// (silx `endDrag` `markerMoved`, `prepareMarkerSignal`): `label`, the
+    /// `draggable` / `selectable` flags and the final `marker` data position
+    /// (`None` on the axis a line marker leaves free).
+    MarkerDragFinished {
+        handle: ItemHandle,
+        label: Option<String>,
+        draggable: bool,
+        selectable: bool,
+        marker: (Option<f64>, Option<f64>),
+    },
     /// A selectable marker was clicked (silx `markerClicked`,
     /// `prepareMarkerSignal`). `label` is the marker's legend, `draggable` /
     /// `selectable` its flags, `marker` its data position (`None` on the axis a
@@ -4372,7 +4379,16 @@ impl PlotWidget {
         // is already persisted by the preceding MarkerMoved frames.
         if let Some(handle) = response.marker_drag_finished {
             self.dragged_marker = None;
-            self.events.push(PlotEvent::MarkerDragFinished { handle });
+            if let Some(marker) = self.backend.marker(handle) {
+                let label = self.item_legend(handle).map(str::to_owned);
+                self.events.push(PlotEvent::MarkerDragFinished {
+                    handle,
+                    label,
+                    draggable: marker.is_draggable,
+                    selectable: marker.is_selectable,
+                    marker: (marker.x_position(), marker.y_position()),
+                });
+            }
         }
         response
     }
