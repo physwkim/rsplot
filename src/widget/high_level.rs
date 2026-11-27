@@ -4048,10 +4048,10 @@ impl PlotWidget {
             item_records: Vec::new(),
             data_revisions: 0,
             data_bounds: DataBounds::default(),
-            // silx's plot default colormap is gray with linear normalization
-            // (PlotWidget.setDefaultColormap(None), PlotWidget.py:3056-3062;
+            // silx's plot default colormap is autoscale linear gray, vmin and
+            // vmax None (PlotWidget.setDefaultColormap(None), PlotWidget.py:3103-3128;
             // silx.config.DEFAULT_COLORMAP_NAME = "gray", _config.py:58).
-            default_colormap: Colormap::new(ColormapName::Gray, 0.0, 1.0),
+            default_colormap: Colormap::autoscale(ColormapName::Gray),
             auto_reset_zoom: true,
             interaction_mode: PlotInteractionMode::Zoom,
             data_background_override: None,
@@ -9428,14 +9428,22 @@ impl PlotWidget {
         }
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         ui.add_enabled_ui(state.threshold_enabled(), |ui| {
-            let cm = self.default_colormap();
-            mask.show_threshold_group(ui, &pixels, matches, (cm.vmin as f32, cm.vmax as f32));
+            let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
+            let range = self.mask_threshold_range(data);
+            mask.show_threshold_group(ui, &pixels, matches, range);
         });
     }
 
+    /// The range the mask threshold controls span: the default colormap
+    /// resolved over the image `data` (its autoscale bounds are placeholders).
+    fn mask_threshold_range(&self, data: &[f64]) -> (f32, f32) {
+        let cm = self.default_colormap.resolve(data);
+        (cm.vmin as f32, cm.vmax as f32)
+    }
+
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]
-    /// apply (silx `PlotWidget.getDefaultColormap`). Defaults to gray with
-    /// linear normalization, silx's plot default (PlotWidget.py:3056-3062,
+    /// apply (silx `PlotWidget.getDefaultColormap`). Defaults to autoscale gray
+    /// with linear normalization, silx's plot default (PlotWidget.py:3103-3128,
     /// `DEFAULT_COLORMAP_NAME = "gray"` in _config.py:58).
     pub fn default_colormap(&self) -> &Colormap {
         &self.default_colormap
@@ -22974,5 +22982,31 @@ mod tests {
         let plot = w.plot().unwrap();
         assert!(plot.position_visible());
         assert_eq!(plot.position.info.snapping_mode(), SnappingMode::CURVE);
+    }
+
+    /// silx `setDefaultColormap(None)`: autoscale linear gray, so an item
+    /// added without a colormap spans its own data range.
+    #[test]
+    fn default_colormap_spans_the_data_of_a_scatter_and_an_image() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        assert!(plot.default_colormap().is_autoscale());
+
+        let scatter = plot.add_scatter(&[0.0, 1.0, 2.0], &[0.0; 3], &[10.0, 20.0, 30.0], None);
+        let colors = plot.curve_data(scatter).unwrap().colors.clone().unwrap();
+        assert_eq!(
+            colors[0],
+            Color32::BLACK,
+            "the minimum maps to the first entry"
+        );
+        assert_eq!(
+            colors[2],
+            Color32::WHITE,
+            "the maximum maps to the last entry"
+        );
+
+        let image = plot.add_image_default(2, 1, &[10.0, 30.0]);
+        assert!(plot.image_colormap(image).unwrap().is_autoscale());
+        assert_eq!(plot.mask_threshold_range(&[10.0, 30.0]), (10.0, 30.0));
     }
 }
