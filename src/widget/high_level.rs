@@ -14104,6 +14104,10 @@ impl CompareImages {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_keep_data_aspect_ratio(true);
+        // silx `CompareImages.__init__`.
+        inner.set_axes_displayed(false);
+        inner.set_graph_x_label("Columns");
+        inner.set_graph_y_label("Rows", YAxis::Left);
         Self {
             inner,
             width_a: 0,

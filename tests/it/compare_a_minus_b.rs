@@ -90,3 +90,15 @@ fn the_centred_separator_truncates_to_a_whole_pixel() {
     let a_rows = (0..3).filter(|&r| px[r * 5][0] == 0).count();
     assert_eq!(a_rows, 1);
 }
+
+/// silx `CompareImages.__init__`: `setAxesDisplayed(False)` and the axes are
+/// labelled "Columns" and "Rows".
+#[test]
+fn the_plot_hides_its_axes_and_labels_columns_and_rows() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let v = CompareImages::new(&rs, 0);
+    assert!(!v.plot().axes_displayed());
+    assert_eq!(v.graph_x_label(), Some("Columns"));
+    assert_eq!(v.graph_y_label(rsplot::YAxis::Left), Some("Rows"));
+}
