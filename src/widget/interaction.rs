@@ -457,9 +457,14 @@ pub enum DrawEvent {
     Finished { mode: DrawMode, params: DrawParams },
 }
 
-/// Default polygon close / first-point snap threshold in pixels, mirroring silx
-/// `SelectPolygon.DRAG_THRESHOLD_DIST` (`PlotInteraction.py:488`).
-pub const DRAW_CLOSE_THRESHOLD_PX: f32 = 4.0;
+/// Default polygon close / first-point snap threshold in pixels: silx tests the
+/// first-point marker with `insideMarker`, i.e. `BackendOpenGL._PICK_OFFSET`.
+pub const DRAW_CLOSE_THRESHOLD_PX: f32 = 3.0;
+
+/// A release closer than this on both axes to the previous vertex replaces it
+/// instead of appending: silx `SelectPolygon.DRAG_THRESHOLD_DIST`
+/// (`PlotInteraction.py:488`, appended when `dx >= threshold or dy >= threshold`).
+const DRAW_VERTEX_APPEND_THRESHOLD_PX: f32 = 4.0;
 
 /// Number of preview vertices silx samples for the ellipse/circle rubber band
 /// (`PlotInteraction.py:729`).
@@ -851,7 +856,10 @@ impl DrawState {
         // last vertex (silx PlotInteraction.py:581-588).
         let prev = points.get(points.len().wrapping_sub(2)).map(|p| p.pixel);
         let near_prev = prev
-            .map(|pp| Self::within_threshold(pp, input.pixel, self.close_threshold_px))
+            .map(|pp| {
+                (pp.0 - input.pixel.0).abs() < DRAW_VERTEX_APPEND_THRESHOLD_PX
+                    && (pp.1 - input.pixel.1).abs() < DRAW_VERTEX_APPEND_THRESHOLD_PX
+            })
             .unwrap_or(false);
         if let Some(last) = points.last_mut() {
             *last = input;
@@ -2995,6 +3003,33 @@ mod tests {
         let ev = s.on_release(di((0.0, 0.0), (0.0, 0.0))).expect("progress");
         assert!(matches!(ev, DrawEvent::InProgress { .. }));
         assert!(s.is_active());
+    }
+
+    #[test]
+    fn polygon_close_uses_marker_pick_offset_and_append_uses_drag_threshold() {
+        // silx closes when the release picks the first-point marker
+        // (BackendOpenGL._PICK_OFFSET = 3 px, inclusive), and appends a vertex
+        // when either axis is >= DRAG_THRESHOLD_DIST (4 px) from the previous.
+        let build = || {
+            let mut s = DrawState::new(DrawMode::Polygon);
+            s.on_press(di((0.0, 0.0), (0.0, 0.0)));
+            s.on_release(di((1.0, 0.0), (100.0, 0.0)));
+            s.on_release(di((2.0, 0.0), (200.0, 50.0)));
+            s
+        };
+        // 3 px from the first point: picked -> closes.
+        let mut s = build();
+        let ev = s.on_release(di((0.0, 0.0), (3.0, 3.0))).expect("event");
+        assert!(matches!(ev, DrawEvent::Finished { .. }), "{ev:?}");
+        // 4 px from the first point: not picked -> keeps drawing.
+        let mut s = build();
+        let ev = s.on_release(di((0.0, 0.0), (4.0, 0.0))).expect("event");
+        assert!(matches!(ev, DrawEvent::InProgress { .. }), "{ev:?}");
+        // Exactly 4 px from the previous vertex appends (>= threshold).
+        let mut s = build();
+        let n = s.preview().unwrap().len();
+        s.on_release(di((2.5, 0.0), (204.0, 50.0)));
+        assert_eq!(s.preview().unwrap().len(), n + 1);
     }
 
     #[test]
