@@ -283,3 +283,20 @@ fn plot1d_zoom_axes_is_the_zoom_buttons_dropdown() {
     assert_eq!(arrow.min.y, zoom.min.y);
     assert_eq!(pan.min.x - arrow.max.x, 1.0);
 }
+
+#[test]
+fn plot1d_zoom_axes_menu_has_the_silx_section_and_chord_labels() {
+    // silx `ZoomEnabledAxesMenu`: section "Enabled axes", entries carry the
+    // wheel chord that zooms only that axis (tools/menus.py:54-57).
+    let (mut h, _) = harness(
+        |rs| Plot1D::new(rs, 0),
+        |ui, p| {
+            p.show_toolbar(ui);
+        },
+    );
+    h.get_by_label("Zoom axes").click();
+    h.run();
+    assert!(h.query_by_label("Enabled axes").is_some());
+    assert!(h.query_by_label("X axis (Alt+Wheel)").is_some());
+    assert!(h.query_by_label("Y axis (Shift+Wheel)").is_some());
+}
