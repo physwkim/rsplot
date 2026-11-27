@@ -23,3 +23,28 @@ fn a_minus_b_is_the_difference_through_the_autoscaled_colormap() {
     }
     assert!(px[1][0] < px[2][0]);
 }
+
+/// silx `__matching_keypoints` is set by every alignment mode, and
+/// `setKeypointsVisible` shows it: the origin, the grid centre or the corners
+/// of image A's grid.
+#[test]
+fn keypoints_are_shown_for_every_alignment_mode() {
+    use rsplot::CompareAlignment;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((4, 2), &[0.0; 8]).unwrap();
+    v.set_image2((6, 4), &[0.0; 24]).unwrap();
+    assert!(v.displayed_keypoints().is_empty());
+    v.set_keypoints_visible(true);
+    assert_eq!(v.displayed_keypoints(), vec![(0.0, 0.0)]);
+    v.set_alignment(CompareAlignment::Center);
+    assert_eq!(v.displayed_keypoints(), vec![(3.0, 2.0)]);
+    v.set_alignment(CompareAlignment::Stretch);
+    assert_eq!(
+        v.displayed_keypoints(),
+        vec![(0.0, 0.0), (4.0, 0.0), (4.0, 2.0), (0.0, 2.0)]
+    );
+    v.clear();
+    assert!(v.displayed_keypoints().is_empty());
+}

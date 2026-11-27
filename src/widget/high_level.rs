@@ -14299,9 +14299,8 @@ impl CompareImages {
     }
 
     /// Show or hide the matched SIFT keypoints overlay — silx
-    /// `setKeypointsVisible`. The overlay only ever has points to draw in
-    /// [`CompareAlignment::Auto`] (it is fed by the registration's matched
-    /// keypoints); in the other modes this flag has no visible effect.
+    /// `setKeypointsVisible`; see [`Self::displayed_keypoints`] for the points
+    /// each alignment mode shows.
     pub fn set_keypoints_visible(&mut self, visible: bool) {
         if visible != self.keypoints_visible {
             self.keypoints_visible = visible;
@@ -14481,11 +14480,10 @@ impl CompareImages {
                 }
             }
 
-            // Keypoint-overlay toggle (silx `setKeypointsVisible`); only has
-            // matched keypoints to show in the AUTO alignment.
+            // Keypoint-overlay toggle (silx `setKeypointsVisible`).
             ui.add_space(8.0);
             ui.checkbox(&mut keypoints, "kp")
-                .on_hover_text("Show the matched SIFT keypoints (AUTO alignment)");
+                .on_hover_text("Show the alignment keypoints");
         });
         self.set_mode(mode);
         self.set_alignment(alignment);
@@ -14748,6 +14746,36 @@ impl CompareImages {
         )
     }
 
+    /// The keypoints the overlay shows (silx `__updateKeyPoints`, fed by
+    /// `__matching_keypoints`): empty while hidden or without both images.
+    /// Every alignment sets them in silx: the origin for `Origin`, the grid
+    /// centre for `Center`, the corners of image A's grid for `Stretch`, the
+    /// matched keypoints of image A for `Auto`.
+    pub fn displayed_keypoints(&self) -> Vec<(f64, f64)> {
+        if !self.keypoints_visible || self.data_a.is_empty() || self.data_b.is_empty() {
+            return Vec::new();
+        }
+        let (grid_w, grid_h) = (
+            f64::from(self.width_a.max(self.width_b)),
+            f64::from(self.height_a.max(self.height_b)),
+        );
+        match (self.alignment, self.auto.as_ref()) {
+            (CompareAlignment::Auto, Some(al)) => al
+                .matches
+                .iter()
+                .map(|m| (f64::from(m.ax), f64::from(m.ay)))
+                .collect(),
+            (CompareAlignment::Center, _) => {
+                vec![((grid_w / 2.0).floor(), (grid_h / 2.0).floor())]
+            }
+            (CompareAlignment::Stretch, _) => {
+                let (w, h) = (f64::from(self.width_a), f64::from(self.height_a));
+                vec![(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
+            }
+            _ => vec![(0.0, 0.0)],
+        }
+    }
+
     /// Rebuild the matched-keypoint scatter overlay (silx `__updateKeyPoints`):
     /// remove the previous overlay, then — when keypoints are visible and a SIFT
     /// registration is in effect — add a point scatter at the matched keypoints'
@@ -14757,15 +14785,12 @@ impl CompareImages {
         if let Some(handle) = self.keypoint_overlay.take() {
             self.inner.remove(handle);
         }
-        if !self.keypoints_visible {
+        let points = self.displayed_keypoints();
+        if points.is_empty() {
             return;
         }
-        let Some(al) = self.auto.as_ref() else { return };
-        if al.matches.is_empty() {
-            return;
-        }
-        let xs: Vec<f64> = al.matches.iter().map(|m| m.ax as f64).collect();
-        let ys: Vec<f64> = al.matches.iter().map(|m| m.ay as f64).collect();
+        let xs: Vec<f64> = points.iter().map(|p| p.0).collect();
+        let ys: Vec<f64> = points.iter().map(|p| p.1).collect();
         let handle = self.inner.add_curve_spec(CurveSpec::markers(
             &xs,
             &ys,
