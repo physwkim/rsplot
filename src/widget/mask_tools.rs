@@ -456,13 +456,10 @@ impl MaskToolsWidget {
         self.multiple_masks
     }
 
-    /// Set the multiple-mask mode (silx `setMultipleMasks`). `Single` edits
-    /// level 1 only.
+    /// Set the multiple-mask mode (silx `setMultipleMasks`). The current level
+    /// is left as it is.
     pub fn set_multiple_masks(&mut self, mode: MultipleMasks) {
         self.multiple_masks = mode;
-        if mode == MultipleMasks::Single {
-            self.level = 1;
-        }
     }
 
     /// The mask, row-major, `height` rows of `width` (silx `getSelectionMask`).
@@ -4244,7 +4241,8 @@ mod tests {
         assert_eq!(w.selection_mask(), &[0, 3, 0, 7]);
         w.level = 9;
         w.set_multiple_masks(MultipleMasks::Single);
-        assert_eq!(w.level, 1, "single mode edits level 1 only");
+        // silx `setMultipleMasks` only hides the level widget; the level is kept.
+        assert_eq!(w.level, 9);
         w.set_selection_mask(Some(&[0, 3, 0, 7]), 2, 2);
         assert_eq!(w.selection_mask(), &[0, 1, 0, 1]);
     }
