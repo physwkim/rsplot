@@ -1307,26 +1307,26 @@ where
 // supplies it (see `fit_peak_with_background`).
 // ---------------------------------------------------------------------------
 
-/// Evaluate a Gaussian peak (height parameterisation) (no background term).
+/// Evaluate a sum of Gaussians (height parameterisation) (no background term).
 ///
-/// `params = [height, centroid, fwhm]`. Mirrors C `sum_gauss`:
-/// `sigma = fwhm / (2*sqrt(2*LOG2))`, `y = height*exp(-0.5*((x-c)/sigma)^2)`,
+/// `params` is a flat list of `(height, centroid, fwhm)` triples, one per peak;
+/// a trailing partial triple is ignored. Mirrors C `sum_gauss`:
+/// `sigma = fwhm / (2*sqrt(2*LOG2))`, `y = sum height*exp(-0.5*((x-c)/sigma)^2)`,
 /// with the C guard `(x-c)/sigma <= 20` skipping far-tail terms.
 pub fn gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
-    let (height, centroid, fwhm) = (params[0], params[1], params[2]);
-    let sigma = fwhm / fwhm_to_sigma_factor();
-    x.iter()
-        .map(|&xi| {
-            let mut y = 0.0;
-            if sigma != 0.0 {
-                let dhelp = (xi - centroid) / sigma;
-                if dhelp <= 20.0 {
-                    y += height * (-0.5 * dhelp * dhelp).exp();
-                }
+    let inv = 1.0 / fwhm_to_sigma_factor();
+    let mut y = vec![0.0_f64; x.len()];
+    for triple in params.as_chunks::<3>().0 {
+        let (height, centroid, fwhm) = (triple[0], triple[1], triple[2]);
+        let sigma = fwhm * inv;
+        for (yi, &xi) in y.iter_mut().zip(x.iter()) {
+            let dhelp = (xi - centroid) / sigma;
+            if dhelp <= 20.0 {
+                *yi += height * (-0.5 * dhelp * dhelp).exp();
             }
-            y
-        })
-        .collect()
+        }
+    }
+    y
 }
 
 /// Evaluate a Gaussian peak (area parameterisation) (no background term).
@@ -1341,12 +1341,10 @@ pub fn gaussian_area_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if sigma != 0.0 {
-                let height = area / (sigma * sqrt2pi);
-                let dhelp = (xi - centroid) / sigma;
-                if dhelp <= 35.0 {
-                    y += height * (-0.5 * dhelp * dhelp).exp();
-                }
+            let height = area / (sigma * sqrt2pi);
+            let dhelp = (xi - centroid) / sigma;
+            if dhelp <= 35.0 {
+                y += height * (-0.5 * dhelp * dhelp).exp();
             }
             y
         })
@@ -1362,10 +1360,8 @@ pub fn lorentzian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if fwhm != 0.0 {
-                let dhelp = (xi - centroid) / (0.5 * fwhm);
-                y += height / (1.0 + dhelp * dhelp);
-            }
+            let dhelp = (xi - centroid) / (0.5 * fwhm);
+            y += height / (1.0 + dhelp * dhelp);
             y
         })
         .collect()
@@ -1383,17 +1379,13 @@ pub fn pseudo_voigt_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if fwhm != 0.0 {
-                // Lorentzian term.
-                let dl = (xi - centroid) / (0.5 * fwhm);
-                y += eta * height / (1.0 + dl * dl);
-            }
-            if sigma != 0.0 {
-                // Gaussian term.
-                let dg = (xi - centroid) / sigma;
-                if dg <= 35.0 {
-                    y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
-                }
+            // Lorentzian term.
+            let dl = (xi - centroid) / (0.5 * fwhm);
+            y += eta * height / (1.0 + dl * dl);
+            // Gaussian term.
+            let dg = (xi - centroid) / sigma;
+            if dg <= 35.0 {
+                y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
             }
             y
         })
@@ -1409,10 +1401,8 @@ pub fn lorentzian_area_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if fwhm != 0.0 {
-                let dhelp = (xi - centroid) / (0.5 * fwhm);
-                y += area / (0.5 * std::f64::consts::PI * fwhm * (1.0 + dhelp * dhelp));
-            }
+            let dhelp = (xi - centroid) / (0.5 * fwhm);
+            y += area / (0.5 * std::f64::consts::PI * fwhm * (1.0 + dhelp * dhelp));
             y
         })
         .collect()
@@ -1433,11 +1423,9 @@ pub fn split_gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
             let mut y = 0.0;
             let diff = xi - centroid;
             let sigma = if diff > 0.0 { sigma2 } else { sigma1 };
-            if sigma != 0.0 {
-                let dhelp = diff / sigma;
-                if dhelp <= 20.0 {
-                    y += height * (-0.5 * dhelp * dhelp).exp();
-                }
+            let dhelp = diff / sigma;
+            if dhelp <= 20.0 {
+                y += height * (-0.5 * dhelp * dhelp).exp();
             }
             y
         })
@@ -1456,10 +1444,8 @@ pub fn split_lorentzian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
             let mut y = 0.0;
             let diff = xi - centroid;
             let fwhm = if diff > 0.0 { fwhm2 } else { fwhm1 };
-            if fwhm != 0.0 {
-                let dhelp = diff / (0.5 * fwhm);
-                y += height / (1.0 + dhelp * dhelp);
-            }
+            let dhelp = diff / (0.5 * fwhm);
+            y += height / (1.0 + dhelp * dhelp);
             y
         })
         .collect()
@@ -1480,18 +1466,14 @@ pub fn pseudo_voigt_area_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if fwhm != 0.0 {
-                // Lorentzian term (area-normalised).
-                let dl = (xi - centroid) / (0.5 * fwhm);
-                y += eta * (area / (half_pi * fwhm * (1.0 + dl * dl)));
-            }
-            if sigma != 0.0 {
-                // Gaussian term (area-normalised height).
-                let height = area / (sigma * sqrt2pi);
-                let dg = (xi - centroid) / sigma;
-                if dg <= 35.0 {
-                    y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
-                }
+            // Lorentzian term (area-normalised).
+            let dl = (xi - centroid) / (0.5 * fwhm);
+            y += eta * (area / (half_pi * fwhm * (1.0 + dl * dl)));
+            // Gaussian term (area-normalised height).
+            let height = area / (sigma * sqrt2pi);
+            let dg = (xi - centroid) / sigma;
+            if dg <= 35.0 {
+                y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
             }
             y
         })
@@ -1519,15 +1501,11 @@ pub fn split_pseudo_voigt_model(x: &[f64], params: &[f64]) -> Vec<f64> {
             } else {
                 (fwhm1, sigma1)
             };
-            if fwhm != 0.0 {
-                let dl = diff / (0.5 * fwhm);
-                y += eta * height / (1.0 + dl * dl);
-            }
-            if sigma != 0.0 {
-                let dg = diff / sigma;
-                if dg <= 35.0 {
-                    y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
-                }
+            let dl = diff / (0.5 * fwhm);
+            y += eta * height / (1.0 + dl * dl);
+            let dg = diff / sigma;
+            if dg <= 35.0 {
+                y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
             }
             y
         })
@@ -1556,15 +1534,11 @@ pub fn split_pseudo_voigt2_model(x: &[f64], params: &[f64]) -> Vec<f64> {
             } else {
                 (fwhm1, sigma1, eta1)
             };
-            if fwhm != 0.0 {
-                let dl = (2.0 * diff) / fwhm;
-                y += eta * height / (1.0 + dl * dl);
-            }
-            if sigma != 0.0 {
-                let dg = diff / sigma;
-                if dg <= 35.0 {
-                    y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
-                }
+            let dl = (2.0 * diff) / fwhm;
+            y += eta * height / (1.0 + dl * dl);
+            let dg = diff / sigma;
+            if dg <= 35.0 {
+                y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
             }
             y
         })
@@ -1810,9 +1784,7 @@ pub fn stepdown_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if denom != 0.0 {
-                y += height * 0.5 * erfc((xi - centroid) / denom);
-            }
+            y += height * 0.5 * erfc((xi - centroid) / denom);
             y
         })
         .collect()
@@ -1828,9 +1800,7 @@ pub fn stepup_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if denom != 0.0 {
-                y += height * 0.5 * (1.0 + erf((xi - centroid) / denom));
-            }
+            y += height * 0.5 * (1.0 + erf((xi - centroid) / denom));
             y
         })
         .collect()
@@ -1851,9 +1821,7 @@ pub fn slit_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if denom != 0.0 {
-                y += height * 0.25 * (1.0 + erf((xi - c1) / denom)) * erfc((xi - c2) / denom);
-            }
+            y += height * 0.25 * (1.0 + erf((xi - c1) / denom)) * erfc((xi - c2) / denom);
             y
         })
         .collect()
@@ -1869,9 +1837,7 @@ pub fn atan_stepup_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if width != 0.0 {
-                y += height * (0.5 + ((xi - position) / width).atan() / std::f64::consts::PI);
-            }
+            y += height * (0.5 + ((xi - position) / width).atan() / std::f64::consts::PI);
             y
         })
         .collect()
@@ -1893,8 +1859,8 @@ pub fn atan_stepup_model(x: &[f64], params: &[f64]) -> Vec<f64> {
 /// - long tail: identical to the short tail with the `lt_*` ratios;
 /// - step: `step_height_r * height * 0.5 * erfc((x-pos)/sigma_sqrt2)`.
 ///
-/// Returns zeros when `sigma == 0` (matching rsplot's other edge models, which
-/// contribute nothing when their width collapses).
+/// Returns zeros when `sigma == 0`: C `sum_ahypermet` returns before touching
+/// `y`, which it zero-filled.
 pub fn hypermet_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     let area = params[0];
     let position = params[1];
@@ -2462,15 +2428,17 @@ impl PeakModel {
         self.param_names()
             .iter()
             .map(|name| match name.as_str() {
-                "Height" | "Area" if on && flags.positive_height_area => Constraint::Positive,
-                "Center" if on && flags.quoted_position && xmin <= xmax => Constraint::Quoted {
+                "Height" | "Area" | "G_Area" if on && flags.positive_height_area => {
+                    Constraint::Positive
+                }
+                "Position" if on && flags.quoted_position && xmin <= xmax => Constraint::Quoted {
                     min: xmin,
                     max: xmax,
                 },
-                "FWHM" | "FWHM1" | "FWHM2" | "BeamFWHM" if on && flags.positive_fwhm => {
+                "FWHM" | "LowFWHM" | "HighFWHM" | "BeamFWHM" if on && flags.positive_fwhm => {
                     Constraint::Positive
                 }
-                "Eta" | "Eta1" | "Eta2" if flags.quoted_eta => {
+                "Eta" | "LowEta" | "HighEta" if flags.quoted_eta => {
                     Constraint::Quoted { min: 0.0, max: 1.0 }
                 }
                 _ => Constraint::Free,
@@ -2481,20 +2449,20 @@ impl PeakModel {
     /// Display name for this model.
     pub fn name(self) -> &'static str {
         match self {
-            PeakModel::Gaussian => "Gaussian",
-            PeakModel::GaussianArea => "Gaussian (Area)",
+            PeakModel::Gaussian => "Gaussians",
+            PeakModel::GaussianArea => "Area Gaussians",
             PeakModel::SplitGaussian => "Split Gaussian",
-            PeakModel::Lorentzian => "Lorentzian",
-            PeakModel::LorentzianArea => "Lorentzian (Area)",
-            PeakModel::SplitLorentzian => "Split Lorentzian",
-            PeakModel::PseudoVoigt => "Pseudo-Voigt",
-            PeakModel::AreaPseudoVoigt => "Pseudo-Voigt (Area)",
+            PeakModel::Lorentzian => "Lorentz",
+            PeakModel::LorentzianArea => "Area Lorentz",
+            PeakModel::SplitLorentzian => "Split Lorentz",
+            PeakModel::PseudoVoigt => "Pseudo-Voigt Line",
+            PeakModel::AreaPseudoVoigt => "Area Pseudo-Voigt",
             PeakModel::SplitPseudoVoigt => "Split Pseudo-Voigt",
             PeakModel::SplitPseudoVoigt2 => "Split Pseudo-Voigt 2",
             PeakModel::StepDown => "Step Down",
             PeakModel::StepUp => "Step Up",
             PeakModel::Slit => "Slit",
-            PeakModel::AtanStepUp => "Arctan Step Up",
+            PeakModel::AtanStepUp => "Atan",
             PeakModel::Hypermet => "Hypermet",
             PeakModel::Polynomial2 => "Degree 2 Polynomial",
             PeakModel::Polynomial3 => "Degree 3 Polynomial",
@@ -2507,59 +2475,64 @@ impl PeakModel {
     pub fn param_names(self) -> Vec<String> {
         let owned = |s: &str| s.to_string();
         match self {
-            PeakModel::Gaussian => vec![owned("Height"), owned("Center"), owned("FWHM")],
-            PeakModel::GaussianArea => vec![owned("Area"), owned("Center"), owned("FWHM")],
+            PeakModel::Gaussian => vec![owned("Height"), owned("Position"), owned("FWHM")],
+            PeakModel::GaussianArea => vec![owned("Area"), owned("Position"), owned("FWHM")],
             PeakModel::SplitGaussian | PeakModel::SplitLorentzian => vec![
                 owned("Height"),
-                owned("Center"),
-                owned("FWHM1"),
-                owned("FWHM2"),
+                owned("Position"),
+                owned("LowFWHM"),
+                owned("HighFWHM"),
             ],
-            PeakModel::Lorentzian => vec![owned("Height"), owned("Center"), owned("FWHM")],
-            PeakModel::LorentzianArea => vec![owned("Area"), owned("Center"), owned("FWHM")],
+            PeakModel::Lorentzian => vec![owned("Height"), owned("Position"), owned("FWHM")],
+            PeakModel::LorentzianArea => vec![owned("Area"), owned("Position"), owned("FWHM")],
             PeakModel::PseudoVoigt => vec![
                 owned("Height"),
-                owned("Center"),
+                owned("Position"),
                 owned("FWHM"),
                 owned("Eta"),
             ],
             PeakModel::AreaPseudoVoigt => {
-                vec![owned("Area"), owned("Center"), owned("FWHM"), owned("Eta")]
+                vec![
+                    owned("Area"),
+                    owned("Position"),
+                    owned("FWHM"),
+                    owned("Eta"),
+                ]
             }
             PeakModel::SplitPseudoVoigt => vec![
                 owned("Height"),
-                owned("Center"),
-                owned("FWHM1"),
-                owned("FWHM2"),
+                owned("Position"),
+                owned("LowFWHM"),
+                owned("HighFWHM"),
                 owned("Eta"),
             ],
             PeakModel::SplitPseudoVoigt2 => vec![
                 owned("Height"),
-                owned("Center"),
-                owned("FWHM1"),
-                owned("FWHM2"),
-                owned("Eta1"),
-                owned("Eta2"),
+                owned("Position"),
+                owned("LowFWHM"),
+                owned("HighFWHM"),
+                owned("LowEta"),
+                owned("HighEta"),
             ],
             PeakModel::StepDown | PeakModel::StepUp => {
-                vec![owned("Height"), owned("Center"), owned("FWHM")]
+                vec![owned("Height"), owned("Position"), owned("FWHM")]
             }
             PeakModel::Slit => vec![
                 owned("Height"),
-                owned("Center"),
+                owned("Position"),
                 owned("FWHM"),
                 owned("BeamFWHM"),
             ],
-            PeakModel::AtanStepUp => vec![owned("Height"), owned("Center"), owned("Width")],
+            PeakModel::AtanStepUp => vec![owned("Height"), owned("Position"), owned("Width")],
             PeakModel::Hypermet => vec![
-                owned("Area"),
-                owned("Center"),
+                owned("G_Area"),
+                owned("Position"),
                 owned("FWHM"),
-                owned("ST Area Ratio"),
-                owned("ST Slope Ratio"),
-                owned("LT Area Ratio"),
-                owned("LT Slope Ratio"),
-                owned("Step Height Ratio"),
+                owned("ST_Area"),
+                owned("ST_Slope"),
+                owned("LT_Area"),
+                owned("LT_Slope"),
+                owned("Step_H"),
             ],
             PeakModel::Polynomial2
             | PeakModel::Polynomial3
@@ -2824,22 +2797,7 @@ pub fn fit_in_range(
 /// triple (length not a multiple of 3) is ignored, as silx requires a multiple
 /// of 3.
 pub fn multi_gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
-    let inv = 1.0 / fwhm_to_sigma_factor();
-    let mut y = vec![0.0_f64; x.len()];
-    for triple in params.as_chunks::<3>().0 {
-        let (height, centroid, fwhm) = (triple[0], triple[1], triple[2]);
-        let sigma = fwhm * inv;
-        if sigma == 0.0 {
-            continue;
-        }
-        for (yi, &xi) in y.iter_mut().zip(x.iter()) {
-            let dhelp = (xi - centroid) / sigma;
-            if dhelp <= 20.0 {
-                *yi += height * (-0.5 * dhelp * dhelp).exp();
-            }
-        }
-    }
-    y
+    gaussian_model(x, params)
 }
 
 /// One hypermet tail's seeds and bounds (`Initial*`/`Min*`/`Max*` keys of
@@ -3484,6 +3442,43 @@ mod tests {
         (0..n)
             .map(|i| a + (b - a) * (i as f64) / ((n - 1) as f64))
             .collect()
+    }
+
+    /// With a zero width the C `sum_*` loops divide by zero and keep whatever
+    /// IEEE gives; silx does not special-case it (NaN where 0/0, else the
+    /// limit of the formula).
+    /// silx `sum_gauss` takes any number of (height, centroid, fwhm) triples.
+    #[test]
+    fn gaussian_model_sums_every_triple_like_sum_gauss() {
+        let xs: Vec<f64> = (0..50).map(|i| i as f64 * 0.2).collect();
+        let a = gaussian_model(&xs, &[3.0, 2.0, 1.5]);
+        let b = gaussian_model(&xs, &[1.0, 6.0, 0.7]);
+        let both = gaussian_model(&xs, &[3.0, 2.0, 1.5, 1.0, 6.0, 0.7]);
+        for i in 0..xs.len() {
+            assert_eq!(both[i], a[i] + b[i], "x = {}", xs[i]);
+        }
+    }
+
+    #[test]
+    fn zero_width_models_return_what_the_c_formulas_give() {
+        let x = [-1.0, 0.0, 1.0];
+        let lor = lorentzian_model(&x, &[3.0, 0.0, 0.0]);
+        assert_eq!((lor[0], lor[2]), (0.0, 0.0));
+        assert!(lor[1].is_nan());
+        let up = stepup_model(&x, &[2.0, 0.0, 0.0]);
+        assert_eq!((up[0], up[2]), (0.0, 2.0));
+        assert!(up[1].is_nan());
+        let down = stepdown_model(&x, &[2.0, 0.0, 0.0]);
+        assert_eq!((down[0], down[2]), (2.0, 0.0));
+        let atan = atan_stepup_model(&x, &[2.0, 0.0, 0.0]);
+        assert_eq!((atan[0], atan[2]), (0.0, 2.0));
+        let ga = gaussian_area_model(&x, &[1.0, 0.0, 0.0]);
+        assert!(ga[0].is_nan());
+        assert_eq!(ga[2], 0.0);
+        let pv = pseudo_voigt_model(&x, &[1.0, 0.0, 0.0, 0.5]);
+        assert!(pv[1].is_nan());
+        let multi = multi_gaussian_model(&x, &[1.0, 0.0, 0.0]);
+        assert_eq!(multi, vec![0.0; 3]);
     }
 
     #[test]
@@ -5440,19 +5435,130 @@ mod tests {
     }
 
     #[test]
+    fn peak_model_names_and_parameters_are_silx_theory_labels() {
+        // silx `FitTheories.THEORY` keys and `parameters` (fittheories.py:1323-1530).
+        let cases: [(PeakModel, &str, &[&str]); 19] = [
+            (
+                PeakModel::Gaussian,
+                "Gaussians",
+                &["Height", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::Lorentzian,
+                "Lorentz",
+                &["Height", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::GaussianArea,
+                "Area Gaussians",
+                &["Area", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::LorentzianArea,
+                "Area Lorentz",
+                &["Area", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::PseudoVoigt,
+                "Pseudo-Voigt Line",
+                &["Height", "Position", "FWHM", "Eta"],
+            ),
+            (
+                PeakModel::AreaPseudoVoigt,
+                "Area Pseudo-Voigt",
+                &["Area", "Position", "FWHM", "Eta"],
+            ),
+            (
+                PeakModel::SplitGaussian,
+                "Split Gaussian",
+                &["Height", "Position", "LowFWHM", "HighFWHM"],
+            ),
+            (
+                PeakModel::SplitLorentzian,
+                "Split Lorentz",
+                &["Height", "Position", "LowFWHM", "HighFWHM"],
+            ),
+            (
+                PeakModel::SplitPseudoVoigt,
+                "Split Pseudo-Voigt",
+                &["Height", "Position", "LowFWHM", "HighFWHM", "Eta"],
+            ),
+            (
+                PeakModel::SplitPseudoVoigt2,
+                "Split Pseudo-Voigt 2",
+                &[
+                    "Height", "Position", "LowFWHM", "HighFWHM", "LowEta", "HighEta",
+                ],
+            ),
+            (
+                PeakModel::StepDown,
+                "Step Down",
+                &["Height", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::StepUp,
+                "Step Up",
+                &["Height", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::Slit,
+                "Slit",
+                &["Height", "Position", "FWHM", "BeamFWHM"],
+            ),
+            (
+                PeakModel::AtanStepUp,
+                "Atan",
+                &["Height", "Position", "Width"],
+            ),
+            (
+                PeakModel::Hypermet,
+                "Hypermet",
+                &[
+                    "G_Area", "Position", "FWHM", "ST_Area", "ST_Slope", "LT_Area", "LT_Slope",
+                    "Step_H",
+                ],
+            ),
+            (
+                PeakModel::Polynomial2,
+                "Degree 2 Polynomial",
+                &["a", "b", "c"],
+            ),
+            (
+                PeakModel::Polynomial3,
+                "Degree 3 Polynomial",
+                &["a", "b", "c", "d"],
+            ),
+            (
+                PeakModel::Polynomial4,
+                "Degree 4 Polynomial",
+                &["a", "b", "c", "d", "e"],
+            ),
+            (
+                PeakModel::Polynomial5,
+                "Degree 5 Polynomial",
+                &["a", "b", "c", "d", "e", "f"],
+            ),
+        ];
+        for (model, name, params) in cases {
+            assert_eq!(model.name(), name);
+            assert_eq!(model.param_names(), params, "{name}");
+        }
+    }
+
+    #[test]
     fn peak_model_step_variants_delegate() {
         assert_eq!(PeakModel::StepUp.name(), "Step Up");
         assert_eq!(PeakModel::StepDown.name(), "Step Down");
         assert_eq!(PeakModel::Slit.name(), "Slit");
-        assert_eq!(PeakModel::AtanStepUp.name(), "Arctan Step Up");
+        assert_eq!(PeakModel::AtanStepUp.name(), "Atan");
         assert_eq!(
             PeakModel::StepUp.param_names(),
-            vec!["Height", "Center", "FWHM"]
+            vec!["Height", "Position", "FWHM"]
         );
         assert_eq!(PeakModel::Slit.param_names().len(), 4);
         assert_eq!(
             PeakModel::AtanStepUp.param_names(),
-            vec!["Height", "Center", "Width"]
+            vec!["Height", "Position", "Width"]
         );
         // eval delegates to the matching model function.
         let xs = linspace(-5.0, 5.0, 11);
@@ -6282,7 +6388,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             fit.peak.fit.param_names,
-            ["Constant", "Slope", "Height", "Center", "FWHM"]
+            ["Constant", "Slope", "Height", "Position", "FWHM"]
         );
         assert_matches_silx(
             &fit,
