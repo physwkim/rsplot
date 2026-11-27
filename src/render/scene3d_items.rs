@@ -691,7 +691,7 @@ impl Scatter2D {
                 for i in 0..self.len() {
                     let [r, g, b, a] = self.colormap.color_at(self.values[i]);
                     let (marker, size) = self.symbol_at(i);
-                    geometry.add_point(
+                    geometry.add_point_2d(
                         self.position(i),
                         Color32::from_rgba_unmultiplied(r, g, b, a),
                         size,

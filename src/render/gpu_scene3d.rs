@@ -1039,6 +1039,17 @@ impl Scene3dGeometry {
         self.add_point_rgba_picked(pos, rgba, size, marker, pick_px);
     }
 
+    /// [`Self::add_point`] for `Scatter2D` points: silx `Scatter2D._pickPoints`
+    /// tests `|Δndc| < threshold / viewport`, without the factor 2 of
+    /// `Scatter3D._pickFull`, so the pixel half-extent is half of the
+    /// `max(size / 2, PICK_POINT_MIN_PX)` threshold.
+    pub fn add_point_2d(&mut self, pos: [f32; 3], color: Color32, size: f32, marker: PointMarker) {
+        let rgba = egui::Rgba::from(color).to_array();
+        let (marker, size) = marker.scene_symbol(size);
+        let pick_px = 0.5 * (size / 2.0).max(PICK_POINT_MIN_PX);
+        self.add_point_rgba_picked(pos, rgba, size, marker, pick_px);
+    }
+
     /// Append one scatter point with explicit linear-premultiplied RGBA.
     pub fn add_point_rgba(
         &mut self,

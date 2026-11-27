@@ -481,6 +481,22 @@ fn pick_height_map_vertex_within_one_pixel_like_silx() {
     assert!(w.pick((x, y + 1.25 * px)).is_none());
 }
 
+#[test]
+fn pick_scatter2d_points_use_half_the_scatter3d_window() {
+    // silx `Scatter2D._pickPoints` tests `|Δndc| < threshold / viewport`, with
+    // no factor 2 (Scatter3D's `_pickFull` has it): size 12 → threshold 6 →
+    // 3 px at 200×200 (1 px = 0.01 NDC). Measured on the same scene.
+    let scatter = Scatter2D::new()
+        .with_data(&[0.5, 0.3, 0.7], &[0.5, 0.3, 0.7], &[0.0, 1.0, 2.0])
+        .with_size(12.0);
+    let mut geo = Scene3dGeometry::new();
+    scatter.append_to(&mut geo);
+    let mut w = front_view_widget(29, geo);
+    let (x, y) = ndc_of(&w, Vec3::new(0.5, 0.5, 0.0));
+    assert!(w.pick((x + 0.025, y)).is_some(), "2.5 px off picks");
+    assert!(w.pick((x + 0.035, y)).is_none(), "3.5 px off misses");
+}
+
 /// silx `pickItems` on a SOLID Scatter2D (5 points, 200×200): (px, py, picked
 /// data index, x, y).
 const SILX_SOLID_PICKS: &[(u32, u32, usize, f32, f32)] = &[
