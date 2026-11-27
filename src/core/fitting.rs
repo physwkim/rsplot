@@ -1318,11 +1318,9 @@ pub fn gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if sigma != 0.0 {
-                let dhelp = (xi - centroid) / sigma;
-                if dhelp <= 20.0 {
-                    y += height * (-0.5 * dhelp * dhelp).exp();
-                }
+            let dhelp = (xi - centroid) / sigma;
+            if dhelp <= 20.0 {
+                y += height * (-0.5 * dhelp * dhelp).exp();
             }
             y
         })
@@ -1341,12 +1339,10 @@ pub fn gaussian_area_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if sigma != 0.0 {
-                let height = area / (sigma * sqrt2pi);
-                let dhelp = (xi - centroid) / sigma;
-                if dhelp <= 35.0 {
-                    y += height * (-0.5 * dhelp * dhelp).exp();
-                }
+            let height = area / (sigma * sqrt2pi);
+            let dhelp = (xi - centroid) / sigma;
+            if dhelp <= 35.0 {
+                y += height * (-0.5 * dhelp * dhelp).exp();
             }
             y
         })
@@ -1362,10 +1358,8 @@ pub fn lorentzian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if fwhm != 0.0 {
-                let dhelp = (xi - centroid) / (0.5 * fwhm);
-                y += height / (1.0 + dhelp * dhelp);
-            }
+            let dhelp = (xi - centroid) / (0.5 * fwhm);
+            y += height / (1.0 + dhelp * dhelp);
             y
         })
         .collect()
@@ -1383,17 +1377,13 @@ pub fn pseudo_voigt_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if fwhm != 0.0 {
-                // Lorentzian term.
-                let dl = (xi - centroid) / (0.5 * fwhm);
-                y += eta * height / (1.0 + dl * dl);
-            }
-            if sigma != 0.0 {
-                // Gaussian term.
-                let dg = (xi - centroid) / sigma;
-                if dg <= 35.0 {
-                    y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
-                }
+            // Lorentzian term.
+            let dl = (xi - centroid) / (0.5 * fwhm);
+            y += eta * height / (1.0 + dl * dl);
+            // Gaussian term.
+            let dg = (xi - centroid) / sigma;
+            if dg <= 35.0 {
+                y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
             }
             y
         })
@@ -1409,10 +1399,8 @@ pub fn lorentzian_area_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if fwhm != 0.0 {
-                let dhelp = (xi - centroid) / (0.5 * fwhm);
-                y += area / (0.5 * std::f64::consts::PI * fwhm * (1.0 + dhelp * dhelp));
-            }
+            let dhelp = (xi - centroid) / (0.5 * fwhm);
+            y += area / (0.5 * std::f64::consts::PI * fwhm * (1.0 + dhelp * dhelp));
             y
         })
         .collect()
@@ -1433,11 +1421,9 @@ pub fn split_gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
             let mut y = 0.0;
             let diff = xi - centroid;
             let sigma = if diff > 0.0 { sigma2 } else { sigma1 };
-            if sigma != 0.0 {
-                let dhelp = diff / sigma;
-                if dhelp <= 20.0 {
-                    y += height * (-0.5 * dhelp * dhelp).exp();
-                }
+            let dhelp = diff / sigma;
+            if dhelp <= 20.0 {
+                y += height * (-0.5 * dhelp * dhelp).exp();
             }
             y
         })
@@ -1456,10 +1442,8 @@ pub fn split_lorentzian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
             let mut y = 0.0;
             let diff = xi - centroid;
             let fwhm = if diff > 0.0 { fwhm2 } else { fwhm1 };
-            if fwhm != 0.0 {
-                let dhelp = diff / (0.5 * fwhm);
-                y += height / (1.0 + dhelp * dhelp);
-            }
+            let dhelp = diff / (0.5 * fwhm);
+            y += height / (1.0 + dhelp * dhelp);
             y
         })
         .collect()
@@ -1480,18 +1464,14 @@ pub fn pseudo_voigt_area_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if fwhm != 0.0 {
-                // Lorentzian term (area-normalised).
-                let dl = (xi - centroid) / (0.5 * fwhm);
-                y += eta * (area / (half_pi * fwhm * (1.0 + dl * dl)));
-            }
-            if sigma != 0.0 {
-                // Gaussian term (area-normalised height).
-                let height = area / (sigma * sqrt2pi);
-                let dg = (xi - centroid) / sigma;
-                if dg <= 35.0 {
-                    y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
-                }
+            // Lorentzian term (area-normalised).
+            let dl = (xi - centroid) / (0.5 * fwhm);
+            y += eta * (area / (half_pi * fwhm * (1.0 + dl * dl)));
+            // Gaussian term (area-normalised height).
+            let height = area / (sigma * sqrt2pi);
+            let dg = (xi - centroid) / sigma;
+            if dg <= 35.0 {
+                y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
             }
             y
         })
@@ -1519,15 +1499,11 @@ pub fn split_pseudo_voigt_model(x: &[f64], params: &[f64]) -> Vec<f64> {
             } else {
                 (fwhm1, sigma1)
             };
-            if fwhm != 0.0 {
-                let dl = diff / (0.5 * fwhm);
-                y += eta * height / (1.0 + dl * dl);
-            }
-            if sigma != 0.0 {
-                let dg = diff / sigma;
-                if dg <= 35.0 {
-                    y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
-                }
+            let dl = diff / (0.5 * fwhm);
+            y += eta * height / (1.0 + dl * dl);
+            let dg = diff / sigma;
+            if dg <= 35.0 {
+                y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
             }
             y
         })
@@ -1556,15 +1532,11 @@ pub fn split_pseudo_voigt2_model(x: &[f64], params: &[f64]) -> Vec<f64> {
             } else {
                 (fwhm1, sigma1, eta1)
             };
-            if fwhm != 0.0 {
-                let dl = (2.0 * diff) / fwhm;
-                y += eta * height / (1.0 + dl * dl);
-            }
-            if sigma != 0.0 {
-                let dg = diff / sigma;
-                if dg <= 35.0 {
-                    y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
-                }
+            let dl = (2.0 * diff) / fwhm;
+            y += eta * height / (1.0 + dl * dl);
+            let dg = diff / sigma;
+            if dg <= 35.0 {
+                y += (1.0 - eta) * height * (-0.5 * dg * dg).exp();
             }
             y
         })
@@ -1810,9 +1782,7 @@ pub fn stepdown_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if denom != 0.0 {
-                y += height * 0.5 * erfc((xi - centroid) / denom);
-            }
+            y += height * 0.5 * erfc((xi - centroid) / denom);
             y
         })
         .collect()
@@ -1828,9 +1798,7 @@ pub fn stepup_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if denom != 0.0 {
-                y += height * 0.5 * (1.0 + erf((xi - centroid) / denom));
-            }
+            y += height * 0.5 * (1.0 + erf((xi - centroid) / denom));
             y
         })
         .collect()
@@ -1851,9 +1819,7 @@ pub fn slit_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if denom != 0.0 {
-                y += height * 0.25 * (1.0 + erf((xi - c1) / denom)) * erfc((xi - c2) / denom);
-            }
+            y += height * 0.25 * (1.0 + erf((xi - c1) / denom)) * erfc((xi - c2) / denom);
             y
         })
         .collect()
@@ -1869,9 +1835,7 @@ pub fn atan_stepup_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&xi| {
             let mut y = 0.0;
-            if width != 0.0 {
-                y += height * (0.5 + ((xi - position) / width).atan() / std::f64::consts::PI);
-            }
+            y += height * (0.5 + ((xi - position) / width).atan() / std::f64::consts::PI);
             y
         })
         .collect()
@@ -1893,8 +1857,8 @@ pub fn atan_stepup_model(x: &[f64], params: &[f64]) -> Vec<f64> {
 /// - long tail: identical to the short tail with the `lt_*` ratios;
 /// - step: `step_height_r * height * 0.5 * erfc((x-pos)/sigma_sqrt2)`.
 ///
-/// Returns zeros when `sigma == 0` (matching rsplot's other edge models, which
-/// contribute nothing when their width collapses).
+/// Returns zeros when `sigma == 0`: C `sum_ahypermet` returns before touching
+/// `y`, which it zero-filled.
 pub fn hypermet_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     let area = params[0];
     let position = params[1];
@@ -2829,9 +2793,6 @@ pub fn multi_gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
     for triple in params.as_chunks::<3>().0 {
         let (height, centroid, fwhm) = (triple[0], triple[1], triple[2]);
         let sigma = fwhm * inv;
-        if sigma == 0.0 {
-            continue;
-        }
         for (yi, &xi) in y.iter_mut().zip(x.iter()) {
             let dhelp = (xi - centroid) / sigma;
             if dhelp <= 20.0 {
@@ -3484,6 +3445,31 @@ mod tests {
         (0..n)
             .map(|i| a + (b - a) * (i as f64) / ((n - 1) as f64))
             .collect()
+    }
+
+    /// With a zero width the C `sum_*` loops divide by zero and keep whatever
+    /// IEEE gives; silx does not special-case it (NaN where 0/0, else the
+    /// limit of the formula).
+    #[test]
+    fn zero_width_models_return_what_the_c_formulas_give() {
+        let x = [-1.0, 0.0, 1.0];
+        let lor = lorentzian_model(&x, &[3.0, 0.0, 0.0]);
+        assert_eq!((lor[0], lor[2]), (0.0, 0.0));
+        assert!(lor[1].is_nan());
+        let up = stepup_model(&x, &[2.0, 0.0, 0.0]);
+        assert_eq!((up[0], up[2]), (0.0, 2.0));
+        assert!(up[1].is_nan());
+        let down = stepdown_model(&x, &[2.0, 0.0, 0.0]);
+        assert_eq!((down[0], down[2]), (2.0, 0.0));
+        let atan = atan_stepup_model(&x, &[2.0, 0.0, 0.0]);
+        assert_eq!((atan[0], atan[2]), (0.0, 2.0));
+        let ga = gaussian_area_model(&x, &[1.0, 0.0, 0.0]);
+        assert!(ga[0].is_nan());
+        assert_eq!(ga[2], 0.0);
+        let pv = pseudo_voigt_model(&x, &[1.0, 0.0, 0.0, 0.5]);
+        assert!(pv[1].is_nan());
+        let multi = multi_gaussian_model(&x, &[1.0, 0.0, 0.0]);
+        assert_eq!(multi, vec![0.0; 3]);
     }
 
     #[test]
