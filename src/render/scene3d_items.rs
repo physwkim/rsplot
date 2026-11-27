@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use egui::Color32;
 
-use crate::core::colormap::{Colormap, ColormapName};
+use crate::core::colormap::{Colormap, ColormapName, Normalization};
 use crate::core::complex::ComplexMode;
 use crate::core::scatter_viz::delaunay;
 use crate::core::scene3d::marching_cubes::isosurface as marching_cubes_isosurface;
@@ -2896,12 +2896,18 @@ fn build_cut_plane_mesh(
             let value = sample_field_value(data, depth, height, width, p, cut_plane.interpolation);
             // silx's colormap GLSL discards texels whose *normalized* value clamps
             // to 0 (raw ≤ vmin) when displayValuesBelowMin is off — the discard
-            // runs after normalization but before the isnan test, so NaN still
-            // takes nancolor rather than being punched out (`function.py:462-520`).
+            // runs after normalization but before the isnan test. Linear NaN
+            // stays NaN and takes nancolor; log and sqrt turn NaN into 0.0, so
+            // it is discarded (`function.py:462-520`).
             let color = if !cut_plane.display_values_below_min
-                && !(value as f64).is_nan()
-                && cut_plane.colormap.normalize(value as f64) == 0.0
-            {
+                && if value.is_nan() {
+                    matches!(
+                        cut_plane.colormap.normalization,
+                        Normalization::Log | Normalization::Sqrt
+                    )
+                } else {
+                    cut_plane.colormap.normalize(value as f64) == 0.0
+                } {
                 Color32::TRANSPARENT
             } else {
                 let [r, g, b, a] = cut_plane.colormap.color_at(value as f64);
@@ -6109,6 +6115,41 @@ mod tests {
             .filter(|c| c[3] == 255)
             .count();
         assert!(opaque > 0, "above-min block texels stay opaque");
+    }
+
+    #[test]
+    fn cut_plane_discards_nan_under_log_and_sqrt_when_below_min_is_hidden() {
+        // silx colormap GLSL: log and sqrt set `value = 0.0` for any input that
+        // is not > 0 (NaN included), and the discard runs before the isnan test,
+        // so NaN is dropped rather than drawn in nancolor.
+        for norm in [Normalization::Log, Normalization::Sqrt] {
+            let mut sf = Rig::new(ScalarField3D::new().with_data(&[f32::NAN; 64], 4, 4, 4));
+            {
+                let cp = sf.cut_mut();
+                cp.set_colormap(
+                    Colormap::new(ColormapName::Gray, 1.0, 10.0)
+                        .with_normalization(norm)
+                        .with_nan_color([255, 0, 0, 255]),
+                );
+                cp.set_normal(Vec3::new(0.0, 0.0, 1.0));
+                cp.set_point(Vec3::new(2.0, 2.0, 2.0));
+                cp.set_resolution(8);
+            }
+            sf.show(true);
+            let drawn = |sf: &mut Rig| {
+                let g = sf.geometry();
+                g.textured_meshes[0]
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|c| c[3] != 0)
+                    .count()
+            };
+            assert_eq!(drawn(&mut sf), 64, "{norm:?}: nancolor drawn by default");
+            sf.cut_mut().set_display_values_below_min(false);
+            assert_eq!(drawn(&mut sf), 0, "{norm:?}: NaN discarded like silx");
+        }
     }
 
     #[test]
