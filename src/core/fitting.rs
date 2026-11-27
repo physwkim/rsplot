@@ -2428,15 +2428,17 @@ impl PeakModel {
         self.param_names()
             .iter()
             .map(|name| match name.as_str() {
-                "Height" | "Area" if on && flags.positive_height_area => Constraint::Positive,
-                "Center" if on && flags.quoted_position && xmin <= xmax => Constraint::Quoted {
+                "Height" | "Area" | "G_Area" if on && flags.positive_height_area => {
+                    Constraint::Positive
+                }
+                "Position" if on && flags.quoted_position && xmin <= xmax => Constraint::Quoted {
                     min: xmin,
                     max: xmax,
                 },
-                "FWHM" | "FWHM1" | "FWHM2" | "BeamFWHM" if on && flags.positive_fwhm => {
+                "FWHM" | "LowFWHM" | "HighFWHM" | "BeamFWHM" if on && flags.positive_fwhm => {
                     Constraint::Positive
                 }
-                "Eta" | "Eta1" | "Eta2" if flags.quoted_eta => {
+                "Eta" | "LowEta" | "HighEta" if flags.quoted_eta => {
                     Constraint::Quoted { min: 0.0, max: 1.0 }
                 }
                 _ => Constraint::Free,
@@ -2447,20 +2449,20 @@ impl PeakModel {
     /// Display name for this model.
     pub fn name(self) -> &'static str {
         match self {
-            PeakModel::Gaussian => "Gaussian",
-            PeakModel::GaussianArea => "Gaussian (Area)",
+            PeakModel::Gaussian => "Gaussians",
+            PeakModel::GaussianArea => "Area Gaussians",
             PeakModel::SplitGaussian => "Split Gaussian",
-            PeakModel::Lorentzian => "Lorentzian",
-            PeakModel::LorentzianArea => "Lorentzian (Area)",
-            PeakModel::SplitLorentzian => "Split Lorentzian",
-            PeakModel::PseudoVoigt => "Pseudo-Voigt",
-            PeakModel::AreaPseudoVoigt => "Pseudo-Voigt (Area)",
+            PeakModel::Lorentzian => "Lorentz",
+            PeakModel::LorentzianArea => "Area Lorentz",
+            PeakModel::SplitLorentzian => "Split Lorentz",
+            PeakModel::PseudoVoigt => "Pseudo-Voigt Line",
+            PeakModel::AreaPseudoVoigt => "Area Pseudo-Voigt",
             PeakModel::SplitPseudoVoigt => "Split Pseudo-Voigt",
             PeakModel::SplitPseudoVoigt2 => "Split Pseudo-Voigt 2",
             PeakModel::StepDown => "Step Down",
             PeakModel::StepUp => "Step Up",
             PeakModel::Slit => "Slit",
-            PeakModel::AtanStepUp => "Arctan Step Up",
+            PeakModel::AtanStepUp => "Atan",
             PeakModel::Hypermet => "Hypermet",
             PeakModel::Polynomial2 => "Degree 2 Polynomial",
             PeakModel::Polynomial3 => "Degree 3 Polynomial",
@@ -2473,59 +2475,64 @@ impl PeakModel {
     pub fn param_names(self) -> Vec<String> {
         let owned = |s: &str| s.to_string();
         match self {
-            PeakModel::Gaussian => vec![owned("Height"), owned("Center"), owned("FWHM")],
-            PeakModel::GaussianArea => vec![owned("Area"), owned("Center"), owned("FWHM")],
+            PeakModel::Gaussian => vec![owned("Height"), owned("Position"), owned("FWHM")],
+            PeakModel::GaussianArea => vec![owned("Area"), owned("Position"), owned("FWHM")],
             PeakModel::SplitGaussian | PeakModel::SplitLorentzian => vec![
                 owned("Height"),
-                owned("Center"),
-                owned("FWHM1"),
-                owned("FWHM2"),
+                owned("Position"),
+                owned("LowFWHM"),
+                owned("HighFWHM"),
             ],
-            PeakModel::Lorentzian => vec![owned("Height"), owned("Center"), owned("FWHM")],
-            PeakModel::LorentzianArea => vec![owned("Area"), owned("Center"), owned("FWHM")],
+            PeakModel::Lorentzian => vec![owned("Height"), owned("Position"), owned("FWHM")],
+            PeakModel::LorentzianArea => vec![owned("Area"), owned("Position"), owned("FWHM")],
             PeakModel::PseudoVoigt => vec![
                 owned("Height"),
-                owned("Center"),
+                owned("Position"),
                 owned("FWHM"),
                 owned("Eta"),
             ],
             PeakModel::AreaPseudoVoigt => {
-                vec![owned("Area"), owned("Center"), owned("FWHM"), owned("Eta")]
+                vec![
+                    owned("Area"),
+                    owned("Position"),
+                    owned("FWHM"),
+                    owned("Eta"),
+                ]
             }
             PeakModel::SplitPseudoVoigt => vec![
                 owned("Height"),
-                owned("Center"),
-                owned("FWHM1"),
-                owned("FWHM2"),
+                owned("Position"),
+                owned("LowFWHM"),
+                owned("HighFWHM"),
                 owned("Eta"),
             ],
             PeakModel::SplitPseudoVoigt2 => vec![
                 owned("Height"),
-                owned("Center"),
-                owned("FWHM1"),
-                owned("FWHM2"),
-                owned("Eta1"),
-                owned("Eta2"),
+                owned("Position"),
+                owned("LowFWHM"),
+                owned("HighFWHM"),
+                owned("LowEta"),
+                owned("HighEta"),
             ],
             PeakModel::StepDown | PeakModel::StepUp => {
-                vec![owned("Height"), owned("Center"), owned("FWHM")]
+                vec![owned("Height"), owned("Position"), owned("FWHM")]
             }
             PeakModel::Slit => vec![
                 owned("Height"),
-                owned("Center"),
+                owned("Position"),
                 owned("FWHM"),
                 owned("BeamFWHM"),
             ],
-            PeakModel::AtanStepUp => vec![owned("Height"), owned("Center"), owned("Width")],
+            PeakModel::AtanStepUp => vec![owned("Height"), owned("Position"), owned("Width")],
             PeakModel::Hypermet => vec![
-                owned("Area"),
-                owned("Center"),
+                owned("G_Area"),
+                owned("Position"),
                 owned("FWHM"),
-                owned("ST Area Ratio"),
-                owned("ST Slope Ratio"),
-                owned("LT Area Ratio"),
-                owned("LT Slope Ratio"),
-                owned("Step Height Ratio"),
+                owned("ST_Area"),
+                owned("ST_Slope"),
+                owned("LT_Area"),
+                owned("LT_Slope"),
+                owned("Step_H"),
             ],
             PeakModel::Polynomial2
             | PeakModel::Polynomial3
@@ -5428,19 +5435,130 @@ mod tests {
     }
 
     #[test]
+    fn peak_model_names_and_parameters_are_silx_theory_labels() {
+        // silx `FitTheories.THEORY` keys and `parameters` (fittheories.py:1323-1530).
+        let cases: [(PeakModel, &str, &[&str]); 19] = [
+            (
+                PeakModel::Gaussian,
+                "Gaussians",
+                &["Height", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::Lorentzian,
+                "Lorentz",
+                &["Height", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::GaussianArea,
+                "Area Gaussians",
+                &["Area", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::LorentzianArea,
+                "Area Lorentz",
+                &["Area", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::PseudoVoigt,
+                "Pseudo-Voigt Line",
+                &["Height", "Position", "FWHM", "Eta"],
+            ),
+            (
+                PeakModel::AreaPseudoVoigt,
+                "Area Pseudo-Voigt",
+                &["Area", "Position", "FWHM", "Eta"],
+            ),
+            (
+                PeakModel::SplitGaussian,
+                "Split Gaussian",
+                &["Height", "Position", "LowFWHM", "HighFWHM"],
+            ),
+            (
+                PeakModel::SplitLorentzian,
+                "Split Lorentz",
+                &["Height", "Position", "LowFWHM", "HighFWHM"],
+            ),
+            (
+                PeakModel::SplitPseudoVoigt,
+                "Split Pseudo-Voigt",
+                &["Height", "Position", "LowFWHM", "HighFWHM", "Eta"],
+            ),
+            (
+                PeakModel::SplitPseudoVoigt2,
+                "Split Pseudo-Voigt 2",
+                &[
+                    "Height", "Position", "LowFWHM", "HighFWHM", "LowEta", "HighEta",
+                ],
+            ),
+            (
+                PeakModel::StepDown,
+                "Step Down",
+                &["Height", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::StepUp,
+                "Step Up",
+                &["Height", "Position", "FWHM"],
+            ),
+            (
+                PeakModel::Slit,
+                "Slit",
+                &["Height", "Position", "FWHM", "BeamFWHM"],
+            ),
+            (
+                PeakModel::AtanStepUp,
+                "Atan",
+                &["Height", "Position", "Width"],
+            ),
+            (
+                PeakModel::Hypermet,
+                "Hypermet",
+                &[
+                    "G_Area", "Position", "FWHM", "ST_Area", "ST_Slope", "LT_Area", "LT_Slope",
+                    "Step_H",
+                ],
+            ),
+            (
+                PeakModel::Polynomial2,
+                "Degree 2 Polynomial",
+                &["a", "b", "c"],
+            ),
+            (
+                PeakModel::Polynomial3,
+                "Degree 3 Polynomial",
+                &["a", "b", "c", "d"],
+            ),
+            (
+                PeakModel::Polynomial4,
+                "Degree 4 Polynomial",
+                &["a", "b", "c", "d", "e"],
+            ),
+            (
+                PeakModel::Polynomial5,
+                "Degree 5 Polynomial",
+                &["a", "b", "c", "d", "e", "f"],
+            ),
+        ];
+        for (model, name, params) in cases {
+            assert_eq!(model.name(), name);
+            assert_eq!(model.param_names(), params, "{name}");
+        }
+    }
+
+    #[test]
     fn peak_model_step_variants_delegate() {
         assert_eq!(PeakModel::StepUp.name(), "Step Up");
         assert_eq!(PeakModel::StepDown.name(), "Step Down");
         assert_eq!(PeakModel::Slit.name(), "Slit");
-        assert_eq!(PeakModel::AtanStepUp.name(), "Arctan Step Up");
+        assert_eq!(PeakModel::AtanStepUp.name(), "Atan");
         assert_eq!(
             PeakModel::StepUp.param_names(),
-            vec!["Height", "Center", "FWHM"]
+            vec!["Height", "Position", "FWHM"]
         );
         assert_eq!(PeakModel::Slit.param_names().len(), 4);
         assert_eq!(
             PeakModel::AtanStepUp.param_names(),
-            vec!["Height", "Center", "Width"]
+            vec!["Height", "Position", "Width"]
         );
         // eval delegates to the matching model function.
         let xs = linspace(-5.0, 5.0, 11);
@@ -6270,7 +6388,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             fit.peak.fit.param_names,
-            ["Constant", "Slope", "Height", "Center", "FWHM"]
+            ["Constant", "Slope", "Height", "Position", "FWHM"]
         );
         assert_matches_silx(
             &fit,
