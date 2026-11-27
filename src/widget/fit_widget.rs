@@ -306,28 +306,42 @@ const BACKGROUND_CHOICES: [(Background, &str); 9] = [
 
 /// The editors for every [`BackgroundConfig`] field.
 fn show_background_config(ui: &mut egui::Ui, c: &mut BackgroundConfig) {
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut c.smoothing, "Smoothing");
-        ui.add_enabled(
-            c.smoothing,
-            egui::DragValue::new(&mut c.smoothing_width)
-                .range(1..=101)
-                .prefix("width "),
-        );
+    egui::Grid::new("fit_background_strip").show(ui, |ui| {
+        ui.label("Strip width (in samples)");
+        ui.add(egui::DragValue::new(&mut c.strip_width).range(1..=999_999))
+            .on_hover_text("Width, in number of samples, of the strip operator");
+        ui.end_row();
+        ui.label("Number of iterations");
+        ui.add(egui::DragValue::new(&mut c.strip_iterations).range(1..=999_999))
+            .on_hover_text("Number of iterations of the strip algorithm");
+        ui.end_row();
+        ui.label("Strip threshold factor");
+        ui.add(egui::DragValue::new(&mut c.strip_threshold_factor).speed(0.01))
+            .on_hover_text(
+                "Factor used by the strip algorithm to decide whether a sample value should \
+                 be stripped.\nThe value must be higher than the average of the 2 samples at \
+                 +- w times this factor.\n",
+            );
+        ui.end_row();
     });
-    ui.horizontal(|ui| {
-        ui.label("Strip");
-        ui.add(
-            egui::DragValue::new(&mut c.strip_width)
-                .range(1..=usize::MAX)
-                .prefix("width "),
-        );
-        ui.add(egui::DragValue::new(&mut c.strip_iterations).prefix("iterations "));
-        ui.add(
-            egui::DragValue::new(&mut c.strip_threshold_factor)
-                .speed(0.01)
-                .prefix("threshold "),
-        );
+    ui.group(|ui| {
+        ui.checkbox(&mut c.smoothing, "Apply smoothing prior to strip")
+            .on_hover_text(
+                "Apply a smoothing before subtracting strip background in fit and estimate processes",
+            );
+        ui.add_enabled_ui(c.smoothing, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Smoothing width (Savitsky-Golay)");
+                ui.add(
+                    egui::DragValue::new(&mut c.smoothing_width)
+                        .range(3..=101)
+                        .speed(0.1),
+                )
+                .on_hover_text(
+                    "Width parameter for Savitsky-Golay smoothing (number of samples, must be odd)",
+                );
+            });
+        });
     });
     ui.horizontal(|ui| {
         ui.label("Snip");
@@ -1690,6 +1704,23 @@ mod tests {
             toggled("Define scaling manually"),
             Some(egui::accesskit::Toggled::True)
         );
+    }
+
+    /// silx `BackgroundPage` labels and ranges.
+    #[test]
+    fn background_page_carries_the_silx_labels() {
+        use egui_kittest::kittest::Queryable;
+        let mut c = BackgroundConfig::default();
+        let h = labels_of(move |ui| show_background_config(ui, &mut c));
+        for label in [
+            "Strip width (in samples)",
+            "Number of iterations",
+            "Strip threshold factor",
+            "Apply smoothing prior to strip",
+            "Smoothing width (Savitsky-Golay)",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
     }
 
     #[test]
