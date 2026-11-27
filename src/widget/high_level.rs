@@ -3624,6 +3624,7 @@ fn legend_row_response(
 ) -> LegendRowResult {
     let (rect, row_response) =
         ui.allocate_exact_size(egui::vec2(width, LEGEND_ROW_HEIGHT), egui::Sense::click());
+    row_response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
     let eye_rect = egui::Rect::from_min_max(
         egui::pos2(rect.right() - LEGEND_CHECK_WIDTH, rect.top()),
         rect.right_bottom(),
@@ -7509,8 +7510,7 @@ impl PlotWidget {
                     // Right-click context menu (silx LegendListContextMenu).
                     // The closure both self-applies the action and records it.
                     result.row_response.context_menu(|ui| {
-                        if let Some(action) = self.legend_context_menu_ui(ui, handle, kind, active)
-                        {
+                        if let Some(action) = self.legend_context_menu_ui(ui, handle, kind) {
                             out.context_action = Some((handle, action));
                         }
                     });
@@ -7691,55 +7691,35 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         handle: ItemHandle,
         kind: PlotItemKind,
-        active: bool,
     ) -> Option<LegendAction> {
         let mut fired: Option<LegendAction> = None;
 
-        // Set Active: disabled when the item is already active (silx omits
-        // re-activating the active curve; we degrade to a disabled entry).
-        if ui
-            .add_enabled(!active, egui::Button::new("Set Active"))
-            .clicked()
-        {
+        // silx `LegendListContextMenu` enables every entry: Set Active on the
+        // active curve and Map to the axis the curve is already on do nothing.
+        if ui.button("Set Active").clicked() {
             self.set_active_item(Some(handle));
             fired = Some(LegendAction::SetActive);
             ui.close();
         }
 
-        if matches!(kind, PlotItemKind::Curve) {
-            // Read the live curve state for the checkable / current-axis marks.
-            let (y_axis, symbol_visible, line_visible) = self
+        let is_curve = matches!(kind, PlotItemKind::Curve);
+        if is_curve {
+            let (symbol_visible, line_visible) = self
                 .record_curve_data(handle)
-                .map(|data| {
-                    (
-                        data.y_axis,
-                        data.symbol.is_some(),
-                        data.line_style.draws_line(),
-                    )
-                })
-                .unwrap_or((YAxis::Left, false, false));
+                .map(|data| (data.symbol.is_some(), data.line_style.draws_line()))
+                .unwrap_or((false, false));
 
-            // Map to Y Left / Right: the current axis is disabled (it is already
-            // the target), matching silx's intent of moving to the *other* axis.
-            if ui
-                .add_enabled(y_axis != YAxis::Left, egui::Button::new("Map to Y Left"))
-                .clicked()
-            {
+            if ui.button("Map to left").clicked() {
                 self.set_curve_y_axis(handle, YAxis::Left);
                 fired = Some(LegendAction::MapToLeft);
                 ui.close();
             }
-            if ui
-                .add_enabled(y_axis != YAxis::Right, egui::Button::new("Map to Y Right"))
-                .clicked()
-            {
+            if ui.button("Map to right").clicked() {
                 self.set_curve_y_axis(handle, YAxis::Right);
                 fired = Some(LegendAction::MapToRight);
                 ui.close();
             }
 
-            // Checkable Points / Lines: the checkmark reflects current visibility
-            // read above; clicking toggles to the opposite state.
             let mut points = symbol_visible;
             if ui.checkbox(&mut points, "Points").clicked() {
                 self.set_curve_points_visible(handle, points);
@@ -7753,13 +7733,22 @@ impl PlotWidget {
                 ui.close();
             }
         }
-        // Non-curve items (Image/Scatter/Histogram/Mask/...) degrade gracefully:
-        // only Set Active / Rename / Remove are offered, since Points/Lines/Map-Y
-        // are curve-only (silx's legend is curve-centric).
+        // Non-curve items only offer Set Active / Remove / Rename: Points,
+        // Lines and Map-Y are curve-only (silx's legend is curve-centric).
 
-        ui.separator();
-
-        if ui.button("Rename").clicked() {
+        // silx order: Remove, then Rename.
+        if ui
+            .button(if is_curve { "Remove curve" } else { "Remove" })
+            .clicked()
+        {
+            self.remove(handle);
+            fired = Some(LegendAction::Remove);
+            ui.close();
+        }
+        if ui
+            .button(if is_curve { "Rename curve" } else { "Rename" })
+            .clicked()
+        {
             // Seed the edit buffer with the current label so the popup opens
             // pre-filled (silx RenameCurveDialog sets the line edit text).
             let current = self
@@ -7768,11 +7757,6 @@ impl PlotWidget {
                 .unwrap_or_default();
             self.rename_state = Some((handle, current));
             fired = Some(LegendAction::Rename);
-            ui.close();
-        }
-        if ui.button("Remove").clicked() {
-            self.remove(handle);
-            fired = Some(LegendAction::Remove);
             ui.close();
         }
 

@@ -164,6 +164,7 @@ mod select_draw_mode;
 mod set_limits_keep_aspect;
 mod shape_fill_hatch_render;
 mod shape_overlay_flag;
+mod show_legend_context_menu;
 mod stack_profile_window;
 mod stack_view_data;
 mod stack_view_frame_spin;
