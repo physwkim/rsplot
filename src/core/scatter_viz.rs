@@ -108,7 +108,13 @@ fn in_circumcircle(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> bool {
     let c2 = cx * cx + cy * cy;
 
     let det = ax * (by * c2 - b2 * cy) - ay * (bx * c2 - b2 * cx) + a2 * (bx * cy - by * cx);
-    det > 0.0
+    // Points on the circle give a determinant that is pure rounding noise, and
+    // a noisy "inside" breaks the cavity (overlapping triangles). Treat anything
+    // within the rounding bound of the terms as on the circle, i.e. not inside.
+    let bound = (ax.abs() * ((by * c2).abs() + (b2 * cy).abs()))
+        + (ay.abs() * ((bx * c2).abs() + (b2 * cx).abs()))
+        + (a2 * ((bx * cy).abs() + (by * cx).abs()));
+    det > 1e-12 * bound
 }
 
 /// Bowyer-Watson incremental Delaunay triangulation of 2D points.
@@ -1515,6 +1521,19 @@ mod tests {
         assert_eq!(interpolate(&tri, &x, &y, &v, 0.25, -1e-12), None);
         assert_eq!(interpolate(&tri, &x, &y, &v, 0.5, 0.0), Some(1.5));
         assert_eq!(interpolate(&tri, &x, &y, &v, 1.0, 0.0), Some(2.0));
+    }
+
+    #[test]
+    fn delaunay_cocircular_points_triangulate_without_overlap() {
+        // Eight points on a circle: rounding noise in cos/sin must not make the
+        // triangulation overlap (matplotlib/Qhull: n - 2 = 6 triangles).
+        let (x, y): (Vec<f64>, Vec<f64>) = (0..8)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 8.0;
+                (a.cos(), a.sin())
+            })
+            .unzip();
+        assert_eq!(delaunay(&x, &y).len(), 6);
     }
 
     #[test]
