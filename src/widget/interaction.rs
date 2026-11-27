@@ -11,7 +11,7 @@
 
 use egui::{Pos2, Rect, Vec2};
 
-use crate::core::marker::{Marker, MarkerConstraint, MarkerKind};
+use crate::core::marker::{Marker, MarkerKind};
 use crate::core::roi::{HandleKind, ManagedRoi, Roi, RoiEdge, RoiHandle, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
 // The float32-safe window and the silx `checkAxisLimits` repair live in the
@@ -1152,30 +1152,17 @@ pub fn cursor_for_grab(edge: Option<RoiEdge>, t: &Transform) -> CursorShape {
     edge.map(|e| cursor_for_edge(e, t)).unwrap_or_default()
 }
 
-/// Cursor shape for a draggable marker, reflecting its drag degrees of freedom,
-/// mirroring silx's per-marker size cursor (`PlotInteraction.py`
-/// `_handleMarkerCursor`, `CURSOR_SIZE_*`):
-///
-/// - [`MarkerKind::VLine`] moves only in X → [`CursorShape::SizeHor`].
-/// - [`MarkerKind::HLine`] moves only in Y → [`CursorShape::SizeVer`].
-/// - [`MarkerKind::Point`] with [`MarkerConstraint::None`] moves freely →
-///   [`CursorShape::SizeAll`]; with [`MarkerConstraint::Horizontal`] (pins X,
-///   leaves Y free) it moves only in Y → [`CursorShape::SizeVer`]; with
-///   [`MarkerConstraint::Vertical`] (pins Y, leaves X free) only in X →
-///   [`CursorShape::SizeHor`].
+/// Cursor shape for a draggable marker, mirroring silx `_setCursorForMarker`
+/// (`PlotInteraction.py:1165-1184`): a vertical line shows
+/// [`CursorShape::SizeHor`], a horizontal line [`CursorShape::SizeVer`], any
+/// point [`CursorShape::SizeAll`] (its drag constraint is not consulted).
 ///
 /// Pure, so the mapping is unit-testable without a `Ui`.
 pub fn marker_cursor(marker: &Marker) -> CursorShape {
     match marker.kind {
         MarkerKind::VLine { .. } => CursorShape::SizeHor,
         MarkerKind::HLine { .. } => CursorShape::SizeVer,
-        MarkerKind::Point { .. } => match marker.constraint {
-            MarkerConstraint::None => CursorShape::SizeAll,
-            // Horizontal pins X, leaving Y free: vertical motion only.
-            MarkerConstraint::Horizontal => CursorShape::SizeVer,
-            // Vertical pins Y, leaving X free: horizontal motion only.
-            MarkerConstraint::Vertical => CursorShape::SizeHor,
-        },
+        MarkerKind::Point { .. } => CursorShape::SizeAll,
     }
 }
 
@@ -3559,12 +3546,15 @@ mod tests {
         // Free point moves in both -> SizeAll.
         let p = Marker::point(1.0, 2.0);
         assert_eq!(marker_cursor(&p), CursorShape::SizeAll);
-        // Point + Horizontal constraint pins X, leaving Y free -> SizeVer.
-        let ph = Marker::point(1.0, 2.0).with_constraint(MarkerConstraint::Horizontal);
-        assert_eq!(marker_cursor(&ph), CursorShape::SizeVer);
-        // Point + Vertical constraint pins Y, leaving X free -> SizeHor.
-        let pv = Marker::point(1.0, 2.0).with_constraint(MarkerConstraint::Vertical);
-        assert_eq!(marker_cursor(&pv), CursorShape::SizeHor);
+        // silx `_setCursorForMarker` looks at the marker class only, so a
+        // constrained point keeps the all-direction cursor.
+        for c in [
+            crate::core::marker::MarkerConstraint::Horizontal,
+            crate::core::marker::MarkerConstraint::Vertical,
+        ] {
+            let m = Marker::point(1.0, 2.0).with_constraint(c);
+            assert_eq!(marker_cursor(&m), CursorShape::SizeAll, "{c:?}");
+        }
     }
 
     #[test]
