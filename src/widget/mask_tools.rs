@@ -1,5 +1,6 @@
 use std::io::{self, Read, Write};
 
+use crate::widget::icons;
 use egui::Color32;
 
 use crate::core::backend::{ImageSpec, ItemHandle};
@@ -1030,20 +1031,35 @@ impl MaskToolsWidget {
             // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
             let invert_shortcut =
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-            if ui
-                .button("Invert")
-                .on_hover_text("Invert current mask (Ctrl+I)")
-                .clicked()
+            if icons::icon_button(
+                ui,
+                "mask-invert",
+                false,
+                true,
+                "Invert current mask (Ctrl+I)",
+            )
+            .clicked()
                 || invert_shortcut
             {
                 self.invert();
                 self.commit();
             }
-            if ui.button("Clear").clicked() {
+            if icons::icon_button(
+                ui,
+                "mask-clear",
+                false,
+                true,
+                "Clear current mask level (Del)",
+            )
+            .clicked()
+            {
                 self.clear();
                 self.commit();
             }
-            if self.multiple_masks == MultipleMasks::Exclusive && ui.button("Clear all").clicked() {
+            if self.multiple_masks == MultipleMasks::Exclusive
+                && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
+                    .clicked()
+            {
                 self.clear_all();
                 self.commit();
             }
@@ -1054,10 +1070,7 @@ impl MaskToolsWidget {
             // below. Errors from the native shims are swallowed like silx's
             // QMessageBox warnings (no in-app caller to surface them to here).
             ui.separator();
-            if ui
-                .button("Load...")
-                .on_hover_text("Load mask from file")
-                .clicked()
+            if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked()
             {
                 let _ = self.load_mask_dialog();
             }
@@ -2679,6 +2692,28 @@ pub(crate) fn pencil_steps(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn invert_clear_and_load_are_icon_buttons_with_the_silx_tooltips() {
+        // silx `_BaseMaskToolsWidget`: `QToolButton`s whose default action has an
+        // icon show the icon only; the text lives in the tooltip.
+        use egui_kittest::kittest::Queryable;
+        let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
+        let wc = w.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 200.0))
+            .build_ui(move |ui| wc.borrow_mut().show_toolbar(ui));
+        h.run();
+        for text in ["Invert", "Clear", "Clear all", "Load..."] {
+            assert!(h.query_by_label(text).is_none(), "{text} is icon-only");
+        }
+        h.get_by_label("Clear all mask levels");
+        h.get_by_label("Clear current mask level (Del)");
+        h.get_by_label("Load mask from file");
+        h.get_by_label("Invert current mask (Ctrl+I)").click();
+        h.run();
+        assert!(w.borrow().selection_mask().iter().all(|&v| v != 0));
+    }
+
+    #[test]
     fn draws_land_in_cells_through_the_image_origin_and_scale() {
         // silx `_plotDrawEvent`: `(points - origin) / scale`, `size / scale`.
         let mut w = MaskToolsWidget::new(8, 8);
@@ -2760,10 +2795,11 @@ mod tests {
     #[test]
     fn toolbar_tool_buttons_paint_silx_icon_textures() {
         // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
-        // and pencil are icon-only tool buttons; there is no eraser action.
+        // and pencil are icon-only tool buttons, plus load, invert, clear and
+        // clear all; there is no eraser action.
         let mut w = MaskToolsWidget::new(4, 4);
         let n = crate::widget::icons::textured_meshes(|ui| w.show_toolbar(ui));
-        assert_eq!(n, 5);
+        assert_eq!(n, 9);
     }
 
     use super::*;
