@@ -40,9 +40,16 @@ pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
     }
 }
 
-/// silx `FitConfigWidget` "Function" row plus the Fit button; true when Fit
-/// was clicked.
-fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> bool {
+/// What was clicked in the "Function" row.
+#[derive(Default)]
+struct FunctionRowClicks {
+    fit: bool,
+    configure: bool,
+}
+
+/// silx `FitConfigWidget` "Function" row: the combo, the always-enabled
+/// Configure button and the Fit button.
+fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> FunctionRowClicks {
     ui.horizontal(|ui| {
         ui.label("Function");
         egui::ComboBox::from_id_salt("fit_function_combo")
@@ -52,7 +59,14 @@ fn function_row(ui: &mut egui::Ui, choice: &mut FitModelChoice) -> bool {
                     ui.selectable_value(choice, c, c.label());
                 }
             });
-        ui.button("Fit").clicked()
+        let configure = ui
+            .button("Configure…")
+            .on_hover_text("Open a configuration dialog for the selected function")
+            .clicked();
+        FunctionRowClicks {
+            fit: ui.button("Fit").clicked(),
+            configure,
+        }
     })
     .inner
 }
@@ -339,6 +353,77 @@ const BACKGROUND_CHOICES: [(Background, &str); 9] = [
     (Background::Polynomial { degree: 4 }, "Degree 4 Polynomial"),
     (Background::Polynomial { degree: 5 }, "Degree 5 Polynomial"),
 ];
+
+/// The values silx's `FitConfig` dialog edits: its Peak search, Constraints
+/// and Background pages.
+#[derive(Clone, Debug, PartialEq)]
+struct FitConfigDraft {
+    peak_search: PeakSearchConfig,
+    flags: FitConstraintFlags,
+    background: BackgroundConfig,
+}
+
+/// The tabs of silx `getFitConfigDialog`, in its order.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum ConfigTab {
+    #[default]
+    Constraints,
+    PeakSearch,
+    Background,
+}
+
+/// An open `FitConfig` dialog: the page shown, the values it opened with
+/// ("Undo changes") and the edits so far.
+struct ConfigDialogState {
+    tab: ConfigTab,
+    opened: FitConfigDraft,
+    draft: FitConfigDraft,
+}
+
+const CONFIG_TABS: [(ConfigTab, &str); 3] = [
+    (ConfigTab::Constraints, "Constraints"),
+    (ConfigTab::PeakSearch, "Peak search"),
+    (ConfigTab::Background, "Background"),
+];
+
+/// The body of silx `FitConfig`'s dialog. `opened` is what "Undo changes"
+/// restores. Returns `Some(true)` on OK and `Some(false)` on Cancel.
+fn fit_config_dialog_ui(
+    ui: &mut egui::Ui,
+    tab: &mut ConfigTab,
+    draft: &mut FitConfigDraft,
+    opened: &FitConfigDraft,
+) -> Option<bool> {
+    ui.horizontal(|ui| {
+        for (t, label) in CONFIG_TABS {
+            ui.selectable_value(tab, t, label);
+        }
+    });
+    ui.separator();
+    match *tab {
+        ConfigTab::Constraints => constraints_group(ui, &mut draft.flags),
+        ConfigTab::PeakSearch => {
+            peak_search_group(ui, &mut draft.peak_search, &mut draft.flags);
+        }
+        ConfigTab::Background => {
+            show_background_config(ui, &mut draft.background, &mut draft.flags.strip.enabled)
+        }
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.button("Undo changes").clicked() {
+            *draft = opened.clone();
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Cancel").clicked() {
+                return Some(false);
+            }
+            ui.button("OK").clicked().then_some(true)
+        })
+        .inner
+    })
+    .inner
+}
 
 /// The editors for every [`BackgroundConfig`] field. silx `BackgroundPage`
 /// is the checkable "Subtract strip background prior to estimation" group
@@ -846,6 +931,8 @@ pub struct FitWidget {
     background: Background,
     /// Strip/Snip parameter dialog opened by the Background "Configure" button.
     background_dialog: crate::widget::background_widget::BackgroundDialog,
+    /// silx `FitConfig` dialog while open (`Some`); edits a draft until OK.
+    config_dialog: Option<ConfigDialogState>,
     /// Per-parameter constraints for the current single-peak model (silx
     /// `FitWidget` parameter table). Resynced (cleared to all-`Free`) whenever
     /// the selected model's parameter count changes; empty until first synced.
@@ -898,6 +985,7 @@ impl FitWidget {
             fit_range: None,
             background: Background::None,
             background_dialog: Default::default(),
+            config_dialog: None,
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
             initial_params: None,
@@ -1412,6 +1500,49 @@ impl FitWidget {
         dialog.open();
     }
 
+    /// Open silx's `FitConfig` dialog on `tab` with the current settings.
+    fn open_config_dialog(&mut self, tab: ConfigTab) {
+        let current = FitConfigDraft {
+            peak_search: self.peak_search,
+            flags: self.fit_flags,
+            background: self.background_config.clone(),
+        };
+        self.config_dialog = Some(ConfigDialogState {
+            tab,
+            opened: current.clone(),
+            draft: current,
+        });
+    }
+
+    /// Whether the `FitConfig` dialog is open.
+    pub fn config_dialog_is_open(&self) -> bool {
+        self.config_dialog.is_some()
+    }
+
+    /// Draw the `FitConfig` dialog; OK adopts its draft, Cancel drops it.
+    fn show_config_dialog(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.config_dialog.as_mut() else {
+            return;
+        };
+        let mut outcome = None;
+        egui::Window::new("Fit configuration")
+            .collapsible(false)
+            .show(ctx, |ui| {
+                outcome = fit_config_dialog_ui(ui, &mut state.tab, &mut state.draft, &state.opened);
+            });
+        match outcome {
+            Some(true) => {
+                let draft = state.draft.clone();
+                self.peak_search = draft.peak_search;
+                self.fit_flags = draft.flags;
+                self.background_config = draft.background;
+                self.config_dialog = None;
+            }
+            Some(false) => self.config_dialog = None,
+            None => {}
+        }
+    }
+
     /// Whether the strip/snip parameter dialog is open.
     pub fn background_dialog_is_open(&self) -> bool {
         self.background_dialog.is_open()
@@ -1435,17 +1566,12 @@ impl FitWidget {
         let size = self.win.size();
         let signals =
             crate::widget::detached::show_detached(ctx, id, "Fit Widget", size, pos, |ui| {
-                if function_row(ui, &mut self.selected_choice) {
+                let clicks = function_row(ui, &mut self.selected_choice);
+                if clicks.fit {
                     self.perform_fit_choice();
                 }
-
-                if self.selected_choice == FitModelChoice::MultiGaussian {
-                    peak_search_group(ui, &mut self.peak_search, &mut self.fit_flags);
-                    constraints_group(ui, &mut self.fit_flags);
-                    ui.checkbox(
-                        &mut self.fit_flags.force_peak_presence,
-                        "Force peak presence",
-                    );
+                if clicks.configure {
+                    self.open_config_dialog(ConfigTab::Constraints);
                 }
 
                 // Background theory (silx `FitWidget` background combo). Applies
@@ -1454,17 +1580,6 @@ impl FitWidget {
                 if background_row(ui, &mut self.background) {
                     self.open_background_dialog();
                 }
-
-                // silx `bgtheories.CONFIG` (`FitConfig` background group).
-                egui::CollapsingHeader::new("Background settings")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        show_background_config(
-                            ui,
-                            &mut self.background_config,
-                            &mut self.fit_flags.strip.enabled,
-                        )
-                    });
 
                 // silx `FitConfig` WeightFlag: weight by sqrt(y) uncertainties.
                 weight_checkbox(ui, &mut self.weight_flag);
@@ -1639,6 +1754,7 @@ impl FitWidget {
             });
         self.win.apply_signals(&signals, &mut self.open);
         self.show_background_dialog(ctx);
+        self.show_config_dialog(ctx);
     }
 }
 
@@ -1762,6 +1878,51 @@ mod tests {
         ] {
             assert!(h.query_by_label(label).is_some(), "{label}");
         }
+    }
+
+    /// silx `FitConfigDialog`: tabs Constraints / Peak search / Background and
+    /// the buttons "Undo changes" (back to the values the dialog opened with),
+    /// "OK" and "Cancel".
+    #[test]
+    fn fit_config_dialog_has_silx_tabs_and_buttons() {
+        use egui_kittest::kittest::Queryable;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        let opened = FitConfigDraft {
+            peak_search: PeakSearchConfig::default(),
+            flags: FitConstraintFlags::default(),
+            background: BackgroundConfig::default(),
+        };
+        let draft = Rc::new(RefCell::new(opened.clone()));
+        let outcome = Rc::new(Cell::new(None));
+        let (d, o) = (draft.clone(), outcome.clone());
+        let mut tab = ConfigTab::Constraints;
+        let mut h = labels_of(move |ui| {
+            if let Some(ok) = fit_config_dialog_ui(ui, &mut tab, &mut d.borrow_mut(), &opened) {
+                o.set(Some(ok));
+            }
+        });
+        for label in [
+            "Constraints",
+            "Peak search",
+            "Background",
+            "Undo changes",
+            "OK",
+            "Cancel",
+        ] {
+            assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+        }
+        let was = draft.borrow().flags.positive_fwhm;
+        h.get_by_label("Force positive FWHM").click();
+        h.run();
+        assert_ne!(draft.borrow().flags.positive_fwhm, was);
+        h.get_by_label("Undo changes").click();
+        h.run();
+        assert_eq!(draft.borrow().flags.positive_fwhm, was);
+        assert_eq!(outcome.get(), None);
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(outcome.get(), Some(true));
     }
 
     /// silx `BackgroundPage`: a checkable group titled "Subtract strip

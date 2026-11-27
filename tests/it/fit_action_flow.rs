@@ -373,32 +373,63 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
     assert!(fit.borrow().background_config().anchors.is_none());
     assert!(fit.borrow().background_config().estimate_poly_on_strip);
 
-    harness.get_by_label("Background settings").click();
+    // The settings live in silx's FitConfig dialog: edits apply on OK only.
+    harness
+        .query_all_by_label("Configure…")
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    harness
+        .query_all_by_label("Background")
+        .last()
+        .unwrap()
+        .click();
     harness.run();
     harness
         .get_by_label("Apply smoothing prior to strip")
         .click();
     harness.run();
-    assert!(fit.borrow().background_config().smoothing);
-
+    assert!(
+        !fit.borrow().background_config().smoothing,
+        "not applied before OK"
+    );
     harness.get_by_label("Anchors").click();
     harness.run();
-    assert_eq!(fit.borrow().background_config().anchors, Some(vec![]));
     harness.get_by_label("+ anchor").click();
     harness.run();
-    assert_eq!(fit.borrow().background_config().anchors, Some(vec![0.0]));
-
     harness
         .get_by_label("Fit polynomials on the strip background")
         .click();
     harness.run();
-    assert!(!fit.borrow().background_config().estimate_poly_on_strip);
+    harness.get_by_label("OK").click();
+    harness.run();
+    let c = fit.borrow().background_config().clone();
+    assert!(c.smoothing);
+    assert_eq!(c.anchors, Some(vec![0.0]));
+    assert!(!c.estimate_poly_on_strip);
 
+    // Cancel drops the edits.
+    harness
+        .query_all_by_label("Configure…")
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    harness
+        .query_all_by_label("Background")
+        .last()
+        .unwrap()
+        .click();
+    harness.run();
     harness
         .get_by_label("Apply smoothing prior to strip")
         .click();
     harness.run();
-    assert!(!fit.borrow().background_config().smoothing);
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(fit.borrow().background_config().smoothing);
+    assert!(!fit.borrow().config_dialog_is_open());
 }
 
 #[test]
