@@ -53,9 +53,12 @@ fn update_button_shows_only_in_manual_mode() {
     let mut h = harness(w.clone());
     h.run();
     assert!(h.query_by_label("update statistics").is_none());
+    // silx's _OptionsWidget has no update-mode control, only the API.
+    assert!(h.query_by_label("Auto update").is_none());
     w.borrow_mut().set_update_mode(UpdateMode::Manual);
     h.run();
     assert!(h.query_by_label("update statistics").is_some());
+    assert!(h.query_by_label("Auto update").is_none());
 }
 
 use rsplot::widget::stats_widget::{BasicGridStatsWidget, BasicLineStatsWidget};

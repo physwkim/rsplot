@@ -7,8 +7,8 @@
 //! computed [`Stats`] rows but are not default table columns (silx's default
 //! table has none).
 //!
-//! It carries an auto/manual update toggle (silx `setUpdateMode`,
-//! StatsWidget.py:1258-1263) and a "use visible data range" toggle (silx
+//! It has an auto/manual update mode (silx `setUpdateMode`,
+//! StatsWidget.py:1258-1263, API only) and a "use visible data range" toggle (silx
 //! `setStatsOnVisibleData`, StatsWidget.py:1254) that selects between
 //! [`StatScope::All`] and [`StatScope::OnLimits`].
 //!
@@ -581,15 +581,6 @@ impl StatsWidget {
                 self.set_on_visible_data(true);
             }
             ui.separator();
-            // rsplot-only: silx exposes the update mode through the API only.
-            let mut auto = self.update_mode == UpdateMode::Auto;
-            if ui.checkbox(&mut auto, "Auto update").changed() {
-                self.set_update_mode(if auto {
-                    UpdateMode::Auto
-                } else {
-                    UpdateMode::Manual
-                });
-            }
             if self.update_mode == UpdateMode::Manual
                 && ui
                     .button("update statistics")
