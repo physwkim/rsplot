@@ -63,7 +63,8 @@ pub struct RoiStatsWidget {
     /// Selected row (silx `setSelectionBehavior(SelectRows)`).
     selected: Option<usize>,
     /// Header sort state (silx `setSortingEnabled(True)`): the column and
-    /// whether ascending. `None` until a header is clicked.
+    /// whether ascending. Qt starts at section 0, descending, and re-applies
+    /// it on every update.
     sort: Option<(usize, bool)>,
 }
 
@@ -78,7 +79,7 @@ impl Default for RoiStatsWidget {
             roi_snapshot: Vec::new(),
             dialog: None,
             selected: None,
-            sort: None,
+            sort: Some((0, false)),
         }
     }
 }
@@ -323,8 +324,8 @@ impl RoiStatsWidget {
             .collect()
     }
 
-    /// Data-row indices in display order: insertion order until a header is
-    /// clicked, then sorted by the clicked column's cell text (silx
+    /// Data-row indices in display order: sorted by the header's column cell text,
+    /// column 0 descending until a header is clicked (silx
     /// `QTableWidgetItem` comparison; stable).
     pub fn display_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
@@ -349,7 +350,7 @@ impl RoiStatsWidget {
         };
     }
 
-    /// The sorted column and whether it is ascending, once a header was clicked.
+    /// The sorted column and whether it is ascending, .
     pub fn sort_indicator(&self) -> Option<(usize, bool)> {
         self.sort
     }
@@ -624,12 +625,12 @@ mod tests {
     }
 
     #[test]
-    fn clicking_a_header_sorts_rows_ascending_then_descending() {
+    fn sorts_by_legend_descending_from_the_start_and_keeps_the_sort_on_update() {
         use egui_kittest::kittest::Queryable;
-        let row = |label: &str| RoiStatsRow {
-            legend: String::new(),
+        let row = |legend: &str| RoiStatsRow {
+            legend: legend.to_owned(),
             kind: String::new(),
-            label: label.to_owned(),
+            label: format!("roi-{legend}"),
             stats: RoiStats {
                 count: 1,
                 min: Some(1.0),
@@ -644,29 +645,29 @@ mod tests {
         };
         let mut w = RoiStatsWidget::new();
         w.set_rows(vec![row("b"), row("c"), row("a")]);
-        assert_eq!(w.display_order(), [0, 1, 2], "unsorted until a click");
+        // Qt: header at section 0, descending, applied by setSortingEnabled.
+        assert_eq!(w.sort_indicator(), Some((0, false)));
+        assert_eq!(w.display_order(), [1, 0, 2], "c, b, a");
+        w.set_rows(vec![row("a"), row("d"), row("b")]);
+        assert_eq!(w.display_order(), [1, 2, 0], "an update re-sorts: d, b, a");
         let mut h = egui_kittest::Harness::new_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
         h.run();
-        h.get_by_label("Roi").click();
+        h.get_by_label("Legend").click();
         h.run();
-        assert_eq!(h.state().display_order(), [2, 0, 1]);
-        h.get_by_label("Roi").click();
-        h.run();
-        assert_eq!(h.state().display_order(), [1, 0, 2]);
+        assert_eq!(h.state().display_order(), [0, 2, 1], "same column flips");
         h.get_by_label("N").click();
         h.run();
         assert_eq!(
             h.state().display_order(),
             [0, 1, 2],
-            "new column: ascending, stable"
+            "new column: ascending"
         );
-        h.get_by_label("b").click();
+        h.state_mut().set_rows(vec![row("z"), row("y"), row("x")]);
+        assert_eq!(h.state().sort_indicator(), Some((3, true)));
         h.run();
-        assert_eq!(
-            h.state().selected_row(),
-            Some(0),
-            "selection follows the data row"
-        );
+        h.get_by_label("roi-y").click();
+        h.run();
+        assert_eq!(h.state().selected_row(), Some(1), "selection is a data row");
     }
 
     #[test]
