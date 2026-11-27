@@ -1281,9 +1281,11 @@ impl SceneTree {
             inverse.transform_point(world_ray.0, false),
             inverse.transform_point(world_ray.1, false),
         );
-        let Some(ray) = clip_segment_to_bounds(ray, bounds) else {
-            return; // the ray misses the group's bounds
-        };
+        // silx tests the plane on the full segment; the clip only decides
+        // whether the ray reaches the group's bounds at all.
+        if clip_segment_to_bounds(ray, bounds).is_none() {
+            return;
+        }
         let points = segment_plane_intersect(ray.0, ray.1, plane.normal(), plane.point());
         let (lo, hi) = (bounds.0.to_array(), bounds.1.to_array());
         let picked = match points[..] {
