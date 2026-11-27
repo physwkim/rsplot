@@ -308,15 +308,23 @@ fn enabling_auto_reset_zoom_resets_the_view_at_once() {
         .plot_mut()
         .set_limits(2.0, 3.0, 2.0, 3.0, None);
     harness.step();
-    // Keep-aspect widens the tighter axis about its centre (silx `setLimits`).
-    let (x0, x1) = app.borrow().plot().x_limits();
-    assert!((0.5 * (x0 + x1) - 2.5).abs() < 1e-9);
-    assert_eq!(app.borrow().plot().y_limits(YAxis::Left), Some((2.0, 3.0)));
+    // Keep-aspect widens the tighter axis about its centre (silx `setLimits`);
+    // which axis that is follows the plot area's shape.
+    let assert_square_view = |lo: f64, hi: f64| {
+        let x = app.borrow().plot().x_limits();
+        let y = app.borrow().plot().y_limits(YAxis::Left).unwrap();
+        for (a, b) in [x, y] {
+            assert!(
+                (0.5 * (a + b) - 0.5 * (lo + hi)).abs() < 1e-9,
+                "{x:?} {y:?}"
+            );
+        }
+        assert!(x == (lo, hi) || y == (lo, hi), "{x:?} {y:?}");
+    };
+    assert_square_view(2.0, 3.0);
 
     app.borrow_mut().set_auto_reset_zoom(true);
-    let (x0, x1) = app.borrow().plot().x_limits();
-    assert!((0.5 * (x0 + x1) - 4.0).abs() < 1e-9);
-    assert_eq!(app.borrow().plot().y_limits(YAxis::Left), Some((0.0, 8.0)));
+    assert_square_view(0.0, 8.0);
 }
 
 /// silx `ImageStack` docks the URL table on the right and the slider at the
