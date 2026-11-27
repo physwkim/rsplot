@@ -1368,15 +1368,27 @@ fn reading_data(tree: &SceneTree, id: ItemId, pick: &ScenePick) -> Vec<f64> {
     if let Some(h) = tree.item::<Hexagon3D>(id) {
         return point_index.map_or_else(Vec::new, |i| xyz(h.position_at_vertex(i)));
     }
-    if let (Some(img), ScenePickKind::Image { row, col, .. }) =
-        (tree.item::<ImageData3D>(id), pick.kind)
-    {
+    // A transformed image is drawn as a textured mesh: its pixel follows
+    // from the hit's texture coordinate.
+    let pixel = |(w, h): (usize, usize)| match pick.kind {
+        ScenePickKind::Image { row, col, .. } => Some((row, col)),
+        ScenePickKind::TexturedSurface { uv, .. } => Some((
+            ((uv[1] * h as f32) as usize).min(h.saturating_sub(1)),
+            ((uv[0] * w as f32) as usize).min(w.saturating_sub(1)),
+        )),
+        _ => None,
+    };
+    if let Some(img) = tree.item::<ImageData3D>(id) {
+        let Some((row, col)) = pixel(img.dimensions()) else {
+            return Vec::new();
+        };
         let (w, _) = img.dimensions();
         return img.data().get(row * w + col).copied().into_iter().collect();
     }
-    if let (Some(img), ScenePickKind::Image { row, col, .. }) =
-        (tree.item::<ImageRgba3D>(id), pick.kind)
-    {
+    if let Some(img) = tree.item::<ImageRgba3D>(id) {
+        let Some((row, col)) = pixel(img.dimensions()) else {
+            return Vec::new();
+        };
         return img.pixel(row, col).map_or_else(Vec::new, rgba);
     }
     if let Some(hm) = tree.item::<HeightMapData>(id) {
@@ -1553,10 +1565,12 @@ fn pick_content(
             .collect();
         if let Some(hit) = segment_triangles_intersection(segment, &tris).first() {
             let position = hit.position(segment.0, segment.1);
+            let uv_of = |corner: usize| tm.uvs[hit.triangle * 3 + corner];
+            let hit_uv = [0, 1].map(|k| (0..3).map(|c| hit.barycentric[c] * uv_of(c)[k]).sum());
             consider(ScenePick {
                 position,
                 ndc_depth: mvp.transform_point(position, true).z,
-                kind: ScenePickKind::TexturedSurface { mesh },
+                kind: ScenePickKind::TexturedSurface { mesh, uv: hit_uv },
             });
         }
     }
@@ -1598,7 +1612,8 @@ pub enum ScenePickKind {
     /// every rendered fragment including the cut plane
     /// (`interaction.py:153-156, 228-229, 331` via `viewport._pickNdcZGL`), so
     /// this channel keeps orbit/pan/zoom anchored on the slice.
-    TexturedSurface { mesh: usize },
+    /// `uv` is the texture coordinate of the hit.
+    TexturedSurface { mesh: usize, uv: [f32; 2] },
     /// A [`crate::ClipPlane`] crossed inside its group's bounds (only from
     /// [`SceneWidget::pick_items`]).
     ClipPlane,

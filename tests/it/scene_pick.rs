@@ -209,7 +209,10 @@ fn pick_hits_the_cut_plane_textured_mesh() {
     let pick = w
         .pick((0.0, 0.0))
         .expect("centre ray hits the cut-plane mesh");
-    assert_eq!(pick.kind, ScenePickKind::TexturedSurface { mesh: 0 });
+    assert!(matches!(
+        pick.kind,
+        ScenePickKind::TexturedSurface { mesh: 0, .. }
+    ));
     assert!(
         (pick.position.z - 0.5).abs() < 1e-3,
         "hit z = {} (want 0.5)",
@@ -243,7 +246,10 @@ fn pick_orders_cut_plane_against_data_surface_by_depth() {
     geo.add_textured_mesh(cut_plane_quad(0.8));
     let mut w = front_view_widget(29, geo);
     let pick = w.pick((0.0, 0.0)).expect("centre ray hits geometry");
-    assert_eq!(pick.kind, ScenePickKind::TexturedSurface { mesh: 0 });
+    assert!(matches!(
+        pick.kind,
+        ScenePickKind::TexturedSurface { mesh: 0, .. }
+    ));
     assert!(
         (pick.position.z - 0.8).abs() < 1e-2,
         "nearer cut plane wins, z={}",
@@ -860,4 +866,23 @@ fn position_reading_of_a_box_carries_its_centre() {
         .pick_reading(ndc_of(&w, Vec3::new(2.0, 0.0, 0.25)))
         .expect("second box under the click");
     assert_eq!(r.data, vec![2.0, 0.0, 0.0]);
+}
+
+/// silx `_Image._pickFull` works in the item frame, so a rotated image still
+/// reports the pixel under the click.
+#[test]
+fn position_reading_of_a_rotated_image_carries_the_picked_pixel() {
+    let mut w = empty_front_widget(68);
+    let mut img = rsplot::ImageData3D::new()
+        .with_data(&[10.0, 20.0, 30.0, 40.0], 2, 2)
+        .with_scale([0.2, 0.2]);
+    img.transform_mut()
+        .set_rotation(90.0, Vec3::new(0.0, 0.0, 1.0));
+    w.add_item(img);
+    // Pixel (row 1, col 1) spans (0.2..0.4)² before the turn; its centre
+    // (0.3, 0.3) goes to (-0.3, 0.3).
+    let r = w
+        .pick_reading(ndc_of(&w, Vec3::new(-0.3, 0.3, 0.0)))
+        .expect("image under the click");
+    assert_eq!(r.data, vec![40.0]);
 }
