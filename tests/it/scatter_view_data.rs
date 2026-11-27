@@ -128,3 +128,12 @@ fn scatter_item_legend_is_a_single_space() {
     v.clear();
     assert_eq!(v.item_legend(v.scatter_item()), Some(" "));
 }
+
+/// silx `ScatterView.setColormap` also sets the plot's default colormap.
+#[test]
+fn set_colormap_also_sets_the_plot_default_colormap() {
+    let mut v = view();
+    v.set_colormap(Colormap::viridis(2.0, 5.0));
+    let d = v.default_colormap();
+    assert_eq!((d.vmin, d.vmax), (2.0, 5.0));
+}

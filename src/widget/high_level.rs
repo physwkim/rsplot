@@ -16711,6 +16711,9 @@ impl ScatterView {
 
     /// Replace the value colormap and redraw (silx `Scatter.setColormap`).
     pub fn set_colormap(&mut self, colormap: Colormap) {
+        // silx `ScatterView.setColormap`: also the plot default, so it survives
+        // `PlotWidget.clear`.
+        self.inner.set_default_colormap(colormap.clone());
         self.colormap = Some(colormap);
         self.rebuild_visualization();
         self.sync_profile_colormap();
