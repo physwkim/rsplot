@@ -471,6 +471,9 @@ pub struct WgpuBackend {
     last_data_area: Option<Rect>,
     /// The image whose colormap the colorbar shows (silx: the active image).
     colorbar_item: Option<ItemHandle>,
+    /// The colorbar has been driven by an active-image change at least once
+    /// (silx `ColorBarWidget` connected to the plot).
+    colorbar_engaged: bool,
     /// Visibility state per item. Default `true`. Invisible items are excluded
     /// from every draw pass and from overlay lists, but their handles remain live.
     item_visible: HashMap<ItemHandle, bool>,
@@ -505,6 +508,7 @@ impl WgpuBackend {
             items: Vec::new(),
             last_data_area: None,
             colorbar_item: None,
+            colorbar_engaged: false,
             item_visible: HashMap::new(),
             item_z: HashMap::new(),
             item_seq: HashMap::new(),
@@ -578,6 +582,7 @@ impl WgpuBackend {
     pub fn set_colorbar_item(&mut self, item: Option<ItemHandle>) {
         if self.colorbar_item != item {
             self.colorbar_item = item;
+            self.colorbar_engaged = true;
             self.sync_plot_items();
         }
     }
@@ -763,6 +768,7 @@ impl WgpuBackend {
         self.plot.gpu_stack = gpu_stack;
         self.plot
             .set_overlay_mirror(shapes, markers, marker_handles);
+        self.plot.colorbar_empty = self.colorbar_engaged && colormap.is_none();
         self.plot.colormap = colormap;
     }
 

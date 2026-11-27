@@ -465,6 +465,11 @@ pub struct Plot {
     /// Colormap drawn as the colorbar (mirrors the displayed image's colormap).
     /// `None` hides the colorbar (`doc/design.md` §5·§8).
     pub colormap: Option<Colormap>,
+    /// The colorbar follows the plot's items but has no colormap to show (an
+    /// RGB(A) active image, or the active image removed): draw silx's empty bar
+    /// (a disabled outline) instead of hiding the gutter. Meaningful only while
+    /// [`colormap`](Self::colormap) is `None`.
+    pub colorbar_empty: bool,
     /// Whether the built-in colorbar is drawn when a [`colormap`](Self::colormap)
     /// is present. Defaults to `true`. Composite views that render their own
     /// dedicated colorbar (e.g. `ImageView`, whose internal image plot still
@@ -801,6 +806,7 @@ impl Plot {
             limits: (0.0, 1.0, 0.0, 1.0),
             margins: Margins::ZERO,
             colormap: None,
+            colorbar_empty: false,
             show_colorbar: true,
             colorbar_interactive: false,
             colorbar_histogram: None,

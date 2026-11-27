@@ -2505,6 +2505,18 @@ pub(crate) fn clamp_label_center(center: f32, lo_edge: f32, hi_edge: f32, half: 
     }
 }
 
+/// The colorbar of a plot whose bar has no colormap (silx `_ColorScale` with
+/// `setColormap(None)`): the outline in the Disabled pen, no gradient, ticks or
+/// labels.
+pub fn draw_empty_colorbar(painter: &Painter, rect: Rect, style: &Style) {
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::ZERO,
+        Stroke::new(1.0_f32, style.axis.gamma_multiply(0.4)),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// Draw a vertical colorbar matching `cmap` (top = vmax, bottom = vmin), with a
 /// border and value labels on its right edge.
 pub fn draw_colorbar(painter: &Painter, rect: Rect, cmap: &Colormap, style: &Style) {

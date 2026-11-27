@@ -9404,6 +9404,13 @@ impl PlotWidget {
         self.backend.plot().colormap.as_ref()
     }
 
+    /// The colorbar is followed but shows no colormap (silx
+    /// `ColorBarWidget.setColormap(None)`: an RGB(A) active image, or the
+    /// active image gone): the bar draws as an empty outline.
+    pub fn colorbar_is_empty(&self) -> bool {
+        self.backend.plot().colorbar_empty
+    }
+
     /// The active image's raw scalar pixels as `f64`, row-major (silx
     /// `ImageData.getData`), or `None` when the active item is not a scalar
     /// image with retained data.
