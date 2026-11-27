@@ -102,6 +102,7 @@ mod roi_signals;
 mod ruler;
 mod save_data_files;
 mod save_dialog_filters;
+mod save_graph_dpi_optional;
 mod scalar_field_pick;
 mod scalar_field_plane_pan;
 mod scalar_field_properties_render;

@@ -748,12 +748,6 @@ pub type PlotWindow = PlotWidget;
 /// data-area handle here, so it uses a fixed default).
 const DEFAULT_SAVE_SIZE: (u32, u32) = (1024, 768);
 
-/// Default figure resolution (dots per inch) recorded in formats that carry it
-/// (TIFF resolution tags). Mirrors silx's matplotlib-backend default of 90 dpi;
-/// 96 is the common screen value used here as a sensible default for the raster
-/// snapshot. PNG/PPM/SVG ignore it (px-sized containers).
-const DEFAULT_SAVE_DPI: u32 = 96;
-
 /// Order two axis bounds so the result is `(min, max)`, mirroring silx
 /// `LimitsToolBar._xFloatEditChanged`'s swap when the user types `max < min`.
 /// Pure so the [`PlotWidget::show_limits_toolbar`] swap is unit-testable without
@@ -9990,7 +9984,7 @@ impl PlotWidget {
         self.backend.save_graph(path, size)
     }
 
-    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi`,
+    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi` (`None` = unspecified, like silx),
     /// generalizing [`Self::save_graph`] (PNG-only) over silx's raster save
     /// formats (PNG/PPM/SVG/TIFF) plus the raster-embedding EPS/PDF. Faithful to silx
     /// `BackendBase.saveGraph(fileName, fileFormat, dpi)`. The GPU readback +
@@ -10001,7 +9995,7 @@ impl PlotWidget {
         path: &Path,
         size: (u32, u32),
         format: SaveFormat,
-        dpi: u32,
+        dpi: Option<u32>,
     ) -> Result<(), SaveError> {
         self.backend.save_graph_with_format(path, size, format, dpi)
     }
@@ -10014,7 +10008,8 @@ impl PlotWidget {
     /// target or (for CSV) there is no active curve to save.
     ///
     /// All recognized figure formats are routed through
-    /// [`Self::save_graph_with_format`] at `DEFAULT_SAVE_DPI`; PNG remains
+    /// [`Self::save_graph_with_format`] with no dpi (silx `SaveAction` passes
+    /// none); PNG remains
     /// byte-identical to [`Self::save_graph`] (both go through
     /// [`crate::render::save::encode_png`]). The extension-to-target decision is
     /// the pure, unit-tested [`SaveTarget::from_path`](crate::SaveTarget::from_path).
@@ -10026,7 +10021,7 @@ impl PlotWidget {
         };
         match FileFilters::builtin_for_extension(ext) {
             Some(BuiltinFilter::Figure(format)) => {
-                self.save_graph_with_format(path, size, format, DEFAULT_SAVE_DPI)?;
+                self.save_graph_with_format(path, size, format, None)?;
                 Ok(true)
             }
             // silx picks curve or image by the chosen name filter; a bare path

@@ -1242,10 +1242,13 @@ pub fn save_graph_with_format(
     size: (u32, u32),
     path: impl AsRef<Path>,
     format: SaveFormat,
-    dpi: u32,
+    dpi: Option<u32>,
 ) -> Result<(), SaveError> {
     let (w, h) = size;
     let rgba = render_plot_rgba(render_state, plot, size)?;
+    // The encoders still need a number; they stop requiring one when `dpi`
+    // is optional there (silx writes no resolution for `dpi=None`).
+    let dpi = dpi.unwrap_or(96);
     match format {
         SaveFormat::Png => {
             let bytes = encode_png(&rgba, w, h)?;

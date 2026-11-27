@@ -280,7 +280,7 @@ pub trait Backend {
 
     fn replot(&mut self);
     fn save_graph(&self, path: &Path, size: (u32, u32)) -> Result<(), Self::SaveError>;
-    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi`.
+    /// Render the figure to `path` in the given [`SaveFormat`] at `dpi` (`None` = unspecified).
     ///
     /// Generalizes [`Self::save_graph`] (PNG-only) over silx's raster save
     /// formats (PNG/PPM/SVG/TIFF) plus the raster-embedding EPS/PDF, faithful to
@@ -290,7 +290,7 @@ pub trait Backend {
         path: &Path,
         size: (u32, u32),
         format: SaveFormat,
-        dpi: u32,
+        dpi: Option<u32>,
     ) -> Result<(), Self::SaveError>;
 }
 

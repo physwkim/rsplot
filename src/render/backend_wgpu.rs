@@ -1049,7 +1049,7 @@ impl Backend for WgpuBackend {
         path: &std::path::Path,
         size: (u32, u32),
         format: crate::render::save::SaveFormat,
-        dpi: u32,
+        dpi: Option<u32>,
     ) -> Result<(), Self::SaveError> {
         self.flush_scene();
         crate::render::save::save_graph_with_format(
