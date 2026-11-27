@@ -653,3 +653,32 @@ fn start_fit_seeds_from_the_edited_table() {
         assert_eq!(fitted_center(&fit, nb + 1), 47.0, "{label}");
     }
 }
+
+/// silx `FitManager.get_names`: the parameter names of the table, one per
+/// Estimation value, with a background theory too.
+#[test]
+fn parameter_names_match_the_estimation_column() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    for background in [rsplot::Background::None, rsplot::Background::Constant] {
+        for choice in rsplot::FitModelChoice::ALL {
+            let mut fit = FitWidget::new(&rs, 1);
+            fit.set_data(&x, &y);
+            fit.set_selected_choice(choice);
+            fit.set_fit_background(background);
+            fit.estimate();
+            let names = fit.parameter_names();
+            assert_eq!(
+                names.len(),
+                fit.initial_params().unwrap().len(),
+                "{}",
+                choice.label()
+            );
+        }
+    }
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&x, &y);
+    fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    assert_eq!(fit.parameter_names(), ["Height", "Position", "FWHM"]);
+}

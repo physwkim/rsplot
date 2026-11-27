@@ -1308,6 +1308,20 @@ impl FitWidget {
         self.initial_params = params;
     }
 
+    /// The parameter names of the table's rows (silx `FitManager.get_names`):
+    /// the selected peak model's, else those the last Estimate or fit produced.
+    pub fn parameter_names(&self) -> Vec<String> {
+        match self.selected_choice.peak_model() {
+            Some(model) => model.param_names(),
+            None if !self.estimation_names.is_empty() => self.estimation_names.clone(),
+            None => self
+                .fit_result
+                .as_ref()
+                .map(|r| r.param_names.clone())
+                .unwrap_or_default(),
+        }
+    }
+
     /// Keep the table's per-parameter state sized for `model` without
     /// re-estimating (silx refills it only on Estimate).
     fn sync_table_len(&mut self, model: PeakModel) {
@@ -1795,15 +1809,7 @@ impl FitWidget {
                 if let Some(model) = peak_model {
                     self.sync_table_len(model);
                 }
-                let names: Vec<String> = match peak_model {
-                    Some(model) => model.param_names(),
-                    None if !self.estimation_names.is_empty() => self.estimation_names.clone(),
-                    None => self
-                        .fit_result
-                        .as_ref()
-                        .map(|r| r.param_names.clone())
-                        .unwrap_or_default(),
-                };
+                let names = self.parameter_names();
                 if !names.is_empty() {
                     // With a background theory the fit's parameter vector is
                     // the background's parameters first; the table lists the
