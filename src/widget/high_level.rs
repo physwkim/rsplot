@@ -16481,6 +16481,8 @@ pub struct ScatterView {
     profile_mode: bool,
     /// The toolbar's pixel-intensity histogram window.
     pixel_histogram: PixelHistogramWindow,
+    /// Whether the mask panel is shown (silx `_maskDock`, hidden at start).
+    mask_open: bool,
 }
 
 impl ScatterView {
@@ -16517,7 +16519,18 @@ impl ScatterView {
             profile: ProfileHost::new(render_state, id),
             profile_mode: false,
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
+            mask_open: false,
         }
+    }
+
+    /// Whether the mask panel is shown (silx `_maskAction` checked state).
+    pub fn mask_tools_open(&self) -> bool {
+        self.mask_open
+    }
+
+    /// Show or hide the mask panel (silx `_maskAction`, `Display/hide mask tools`).
+    pub fn set_mask_tools_open(&mut self, open: bool) {
+        self.mask_open = open;
     }
 
     /// The plot item holding the scatter (silx `getScatterItem`); empty while
@@ -17382,7 +17395,9 @@ impl ScatterView {
             values: &values,
             colormap_range,
         };
-        self.mask.show(ui, &points, Some(response));
+        if self.mask_open {
+            self.mask.show(ui, &points, Some(response));
+        }
         self.sync_mask_overlay();
     }
 
@@ -17452,7 +17467,9 @@ impl ScatterView {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         use crate::widget::toolbars::{InteractiveModeToolBar, OutputToolBar};
         let show_colorbar = self.show_colorbar;
+        let mask_open = self.mask_open;
         let mut toggle = false;
+        let mut toggle_mask = false;
         let mut change = None;
         let mut out = ToolbarResponse::default();
         let mut scatter_toolbar = self.scatter_toolbar;
@@ -17476,6 +17493,11 @@ impl ScatterView {
             {
                 toggle = true;
             }
+            if icons::icon_button(ui, "image-mask", mask_open, true, "Display/hide mask tools")
+                .clicked()
+            {
+                toggle_mask = true;
+            }
             pixel_histogram.toolbar_button(ui, points.is_some(), |widget| {
                 widget.set_values(
                     Some(scatter_handle),
@@ -17489,6 +17511,9 @@ impl ScatterView {
         self.scatter_toolbar = scatter_toolbar;
         if toggle {
             crate::widget::actions::control::scatter_colorbar_toggle(self);
+        }
+        if toggle_mask {
+            self.mask_open = !self.mask_open;
         }
         if let Some(change) = change {
             self.apply_tool_change(change);
