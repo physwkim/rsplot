@@ -281,6 +281,12 @@ pub struct SceneWidget {
     pan: Option<PanDrag>,
     /// In-progress pan-plane drag ([`SceneInteractiveMode::PanPlane`]).
     plane_pan: Option<PlanePanDrag>,
+    /// A gesture started during the current left press (silx `ClickOrDrag` left
+    /// its click state); latched until the button is released.
+    press_dragging: bool,
+    /// Ctrl as of the last frame with no button down: silx picks the handler
+    /// set at press, and the drag now starts later, past its threshold.
+    ctrl_before_press: bool,
     plane_pan_available: bool,
     /// Tooltip of the "Pan plane" action: SceneWindow's by default, the field
     /// view's when [`Self::set_plane_pan_tooltip`] says so.
@@ -343,6 +349,8 @@ impl SceneWidget {
             orbit: None,
             pan: None,
             plane_pan: None,
+            press_dragging: false,
+            ctrl_before_press: false,
             plane_pan_available: false,
             plane_pan_tooltip: "Pan selected plane. Press Ctrl to rotate the scene.",
             followed_plane: None,
@@ -1022,21 +1030,6 @@ impl SceneWidget {
 
         // Pointer position in physical pixels relative to the scene rect's origin.
         let to_local = |p: Pos2| ((p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp);
-        // silx reports a click only when the press landed on something
-        // (`ndcZ != 1.0`, interaction.py:140-147).
-        self.scene_click = if self.interaction_mode.selects_on_click()
-            && response.clicked_by(PointerButton::Primary)
-        {
-            response
-                .interact_pointer_pos()
-                .filter(|&p| {
-                    self.pick(window_to_ndc(to_local(p), size_px))
-                        .is_some_and(|hit| hit.ndc_depth != 1.0)
-                })
-                .map(|p| (p.x - rect.min.x, p.y - rect.min.y))
-        } else {
-            None
-        };
         // Where the button went down. A drag is only *recognised* after the pointer
         // clears egui's click-vs-drag threshold, by which point
         // `interact_pointer_pos` has already moved; anchoring the orbit/pan at the
@@ -1060,12 +1053,19 @@ impl SceneWidget {
         // cleared depth buffer — the far plane (NDC z = 1). The right button is
         // unbound in every string mode, as silx (it binds RIGHT only in the
         // separate two-button CameraControl, interaction.py:494-511).
-        if response.drag_started_by(PointerButton::Primary)
+        let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
+        let cursor = ui.ctx().input(|i| i.pointer.latest_pos());
+        // silx starts the drag on the first move past its own threshold, not
+        // egui's click-vs-drag distance.
+        if !self.press_dragging
+            && primary_down
+            && response.is_pointer_button_down_on()
             && let Some(p) = press_origin
+            && let Some(cur) = cursor
+            && silx_drag_started(((cur.x - p.x) * ppp, (cur.y - p.y) * ppp))
         {
-            let ctrl = ui.ctx().input(|i| i.modifiers.command);
             let win = to_local(p);
-            match self.interaction_mode.left_gesture(ctrl) {
+            match self.interaction_mode.left_gesture(self.ctrl_before_press) {
                 Some(LeftGesture::Orbit) => {
                     let pivot = self
                         .pick(window_to_ndc(win, size_px))
@@ -1091,9 +1091,28 @@ impl SceneWidget {
                 }
                 None => {}
             }
+            self.press_dragging =
+                self.orbit.is_some() || self.pan.is_some() || self.plane_pan.is_some();
         }
-        if response.dragged_by(PointerButton::Primary)
-            && let Some(p) = response.interact_pointer_pos()
+        // silx reports a click only when the press landed on something
+        // (`ndcZ != 1.0`, interaction.py:140-147).
+        self.scene_click = if self.interaction_mode.selects_on_click()
+            && !self.press_dragging
+            && response.clicked_by(PointerButton::Primary)
+        {
+            response
+                .interact_pointer_pos()
+                .filter(|&p| {
+                    self.pick(window_to_ndc(to_local(p), size_px))
+                        .is_some_and(|hit| hit.ndc_depth != 1.0)
+                })
+                .map(|p| (p.x - rect.min.x, p.y - rect.min.y))
+        } else {
+            None
+        };
+        if self.press_dragging
+            && primary_down
+            && let Some(p) = cursor
         {
             let local = to_local(p);
             if let Some(orbit) = self.orbit {
@@ -1107,10 +1126,12 @@ impl SceneWidget {
                 drag.current = local;
             }
         }
-        if response.drag_stopped_by(PointerButton::Primary) {
+        if !primary_down {
+            self.press_dragging = false;
             self.orbit = None;
             self.pan = None;
             self.plane_pan = None;
+            self.ctrl_before_press = ui.ctx().input(|i| i.modifiers.command);
         }
 
         // Zoom — wheel while hovering. Un-project the cursor at its own picked
@@ -1597,6 +1618,13 @@ fn overview_geometry() -> Scene3dGeometry {
     g
 }
 
+/// Whether a press-to-cursor displacement in device pixels starts a drag: the
+/// 2D `ClickOrDrag` rule `dx² + dy² >= 5²`. (silx 3D squares the deltas twice,
+/// a bug its own TODO flags; 5 px is its `DRAG_THRESHOLD_SQUARE_DIST` intent.)
+fn silx_drag_started(d: (f32, f32)) -> bool {
+    d.0 * d.0 + d.1 * d.1 >= 25.0
+}
+
 /// One 3D zoom trigger per raw `MouseWheel` event this frame, in delivery
 /// order: `true` = zoom in (scroll up). silx's `_zoomToPosition` applies its
 /// fixed 0.2 step exactly once per wheel event regardless of the wheel angle
@@ -1880,6 +1908,53 @@ mod tests {
             ],
         );
         assert_eq!(w.scene_click(), None);
+    }
+
+    #[test]
+    fn drag_threshold_is_five_pixels_euclidean() {
+        assert!(!silx_drag_started((4.0, 0.0)));
+        assert!(!silx_drag_started((3.0, 3.0)));
+        assert!(silx_drag_started((5.0, 0.0)));
+        assert!(silx_drag_started((0.0, -5.0)));
+        assert!(silx_drag_started((3.0, 4.0)));
+    }
+
+    /// Press at (60, 40), move `dx` px right, release; whether the orbit began.
+    fn press_move_orbits(id: u64, dx: f32) -> bool {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, id);
+        let mut sheet = Scene3dGeometry::new();
+        sheet.add_triangle(
+            [-900.0, -900.0, 0.0],
+            [900.0, -900.0, 0.0],
+            [0.0, 900.0, 0.0],
+            Color32::from_rgb(40, 90, 200),
+        );
+        w.add_item(GeometryItem::new(sheet));
+        w.set_viewpoint(CameraFace::Front);
+        let before = w.camera().extrinsic.position();
+        let at = egui::pos2(60.0, 40.0);
+        let to = egui::pos2(60.0 + dx, 40.0);
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(at, true)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![],
+                vec![button(to, false)],
+            ],
+        );
+        w.camera().extrinsic.position() != before
+    }
+
+    #[test]
+    fn four_pixels_stay_a_click_and_five_start_a_drag() {
+        assert!(!press_move_orbits(95, 4.0));
+        assert!(press_move_orbits(96, 5.0));
     }
 
     /// silx emits `sigSceneClicked` only when the press hit something
