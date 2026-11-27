@@ -583,3 +583,73 @@ fn estimate_fills_the_table_for_every_choice() {
         );
     }
 }
+
+fn fitted_center(fit: &FitWidget, index: usize) -> f64 {
+    fit.iterative_result().expect("fitted").fit.parameters[index]
+}
+
+/// silx `FitManager.runfit` writes `fitresult` and `sigma` only: the
+/// Estimation column keeps what Estimate produced.
+#[test]
+fn start_fit_leaves_the_estimation_column_alone() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&x, &y);
+    fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    fit.estimate();
+    let estimated = fit.initial_params().unwrap().to_vec();
+    fit.start_fit();
+    assert!(fit.iterative_result().is_some());
+    assert_eq!(fit.initial_params().unwrap(), estimated.as_slice());
+    assert_ne!(fitted_center(&fit, 2), estimated[2], "fit value differs");
+}
+
+/// silx `startFit` runs `runfit` on the table as it is: with no estimate
+/// there is nothing to start from and the fit fails.
+#[test]
+fn start_fit_without_a_table_fails() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&x, &y);
+    fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    fit.start_fit();
+    assert!(fit.fit_curve().is_none());
+}
+
+/// The table's values and constraints seed the fit, for every kind of
+/// function: pinning the center with a Fixed constraint at an edited
+/// estimation must give exactly that center.
+#[test]
+fn start_fit_seeds_from_the_edited_table() {
+    use rsplot::{Background, Constraint, FitModelChoice};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let (x, y) = gaussian_curve();
+    for (choice, background) in [
+        (FitModelChoice::IterativeGaussian, Background::None),
+        (FitModelChoice::IterativeGaussian, Background::Constant),
+        (FitModelChoice::MultiGaussian, Background::None),
+        (FitModelChoice::MultiGaussian, Background::Constant),
+    ] {
+        let label = format!("{} over {background:?}", choice.label());
+        let mut fit = FitWidget::new(&rs, 1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(choice);
+        fit.set_fit_background(background);
+        fit.estimate();
+        let mut table = fit.initial_params().expect(&label).to_vec();
+        table[1] = 47.0;
+        let mut constraints = fit.param_constraints().to_vec();
+        constraints[1] = Constraint::Fixed;
+        fit.set_initial_params(Some(table));
+        fit.set_param_constraints(constraints);
+        fit.start_fit();
+        let nb = fit.iterative_result().expect(&label).fit.parameters.len()
+            - fit.initial_params().unwrap().len();
+        assert_eq!(fitted_center(&fit, nb + 1), 47.0, "{label}");
+    }
+}

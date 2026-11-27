@@ -6,10 +6,10 @@ use crate::core::background::{
     Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
 };
 use crate::core::fitting::{
-    Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction, FitResult,
-    GaussianEstimateFit, IterativeFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
-    estimate_multi_gaussian, fit_multi_gaussian_full, fit_multi_gaussian_with_background,
-    fit_peak_from, fit_peak_with_background, multi_gaussian_param_names,
+    BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitFunction,
+    FitResult, GaussianEstimateFit, IterativeFitResult, LinearFit, PeakModel, SolverOptions,
+    estimate_multi_gaussian, fit_multi_gaussian_from, fit_multi_gaussian_from_with_background,
+    fit_peak_from, fit_peak_from_with_background, multi_gaussian_param_names,
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
@@ -38,6 +38,14 @@ pub fn format_reduced_chisq(reduced_chisq: Option<f64>) -> String {
         Some(v) if v.is_nan() => "   nan".to_string(),
         Some(v) => format!("{v:6.2}"),
     }
+}
+
+/// A background fit as the result to show: the total curve with the
+/// background's parameters first.
+fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
+    let mut peak = bp.peak;
+    peak.fit.y_fit = bp.total;
+    peak
 }
 
 /// The estimation of an analytic choice (Linear, Gaussian estimate): its
@@ -1234,25 +1242,6 @@ impl FitWidget {
         self.initial_params = params;
     }
 
-    /// Ensure the per-parameter state matches a model with `n` parameters:
-    /// `constraints` resets to all-`Free` when its length differs, and a stale
-    /// `initial_params` (wrong length) is dropped (silx clears the parameter
-    /// table on theory change). Returns `true` when every constraint is `Free`
-    /// (the unconstrained default, so the fit can take the byte-identical path).
-    fn ensure_constraints_len(&mut self, model: PeakModel) -> bool {
-        let n = model.param_names().len();
-        let (xs, ys) = self.function_data();
-        let fresh = model.estimate_constraints(&self.estimator_flags(), &xs, &ys);
-        if self.constraints.len() != n || fresh != self.estimated_constraints {
-            self.constraints = fresh.clone();
-            self.estimated_constraints = fresh;
-        }
-        if self.initial_params.as_ref().is_some_and(|p| p.len() != n) {
-            self.initial_params = None;
-        }
-        self.constraints.iter().all(|c| *c == Constraint::Free)
-    }
-
     /// Keep the table's per-parameter state sized for `model` without
     /// re-estimating (silx refills it only on Estimate).
     fn sync_table_len(&mut self, model: PeakModel) {
@@ -1423,200 +1412,136 @@ impl FitWidget {
         }
     }
 
-    /// Perform the fit using the currently selected [`FitModelChoice`].
-    ///
-    /// Iterative peak models are refined with Levenberg-Marquardt and populate
-    /// the results table (per-parameter error + reduced chi-square); the
-    /// analytical Linear / Gaussian-estimate choices keep their original
-    /// behaviour. Honors the configured fit range.
+    /// silx `FitWidget.startFit`: fit the selected function from the table
+    /// (`FitManager.runfit`): the Estimation column and the constraints seed
+    /// the fit, which writes the Fit Value and Sigma columns only. An empty
+    /// table fails, as silx's `runfit` does.
+    pub fn start_fit(&mut self) {
+        if self.x_data.is_empty() || self.y_data.is_empty() {
+            return;
+        }
+        let Some(p0) = self.initial_params.clone() else {
+            self.fail_fit();
+            return;
+        };
+        let Ok(sigma) = self.ranged_sigma() else {
+            self.fail_fit();
+            return;
+        };
+        let (xs, ys) = self.ranged_data();
+        let opts = SolverOptions::weighted(sigma.as_deref());
+        let constraints = if self.constraints.len() == p0.len() {
+            self.constraints.clone()
+        } else {
+            vec![Constraint::Free; p0.len()]
+        };
+        let background = self.background.with(&self.background_config);
+        // The fit curve is drawn over the in-range points so the displayed fit
+        // matches what was fitted. With a background theory the curve is the
+        // total and the solver keeps the background's parameters first.
+        let fitted: Option<IterativeFitResult> = match self.selected_choice {
+            FitModelChoice::Linear => {
+                return self.finish_analytic_fit(LinearFit.fit_weighted(
+                    &xs,
+                    &ys,
+                    sigma.as_deref(),
+                ));
+            }
+            FitModelChoice::GaussianEstimate => {
+                return self.finish_analytic_fit(GaussianEstimateFit.fit_weighted(
+                    &xs,
+                    &ys,
+                    sigma.as_deref(),
+                ));
+            }
+            FitModelChoice::MultiGaussian if self.background == Background::None => {
+                fit_multi_gaussian_from(&xs, &ys, &p0, &constraints, opts)
+            }
+            FitModelChoice::MultiGaussian => fit_multi_gaussian_from_with_background(
+                background,
+                &xs,
+                &ys,
+                &p0,
+                &constraints,
+                opts,
+            )
+            .map(total_curve),
+            choice => {
+                let model = choice.peak_model().expect("analytic choices handled above");
+                if self.background == Background::None {
+                    fit_peak_from(model, &xs, &ys, &p0, &constraints, opts)
+                } else {
+                    fit_peak_from_with_background(
+                        model,
+                        background,
+                        &xs,
+                        &ys,
+                        &p0,
+                        &constraints,
+                        opts,
+                    )
+                    .map(total_curve)
+                }
+            }
+        };
+        match fitted {
+            Some(ir) => {
+                let fit = ir.fit.clone();
+                self.iterative_result = Some(ir);
+                self.show_fit(fit);
+            }
+            None => self.fail_fit(),
+        }
+    }
+
+    /// The closed-form choices: no solver diagnostics, nothing to seed.
+    fn finish_analytic_fit(&mut self, fit: Option<FitResult>) {
+        self.iterative_result = None;
+        match fit {
+            Some(fit) => self.show_fit(fit),
+            None => self.fail_fit(),
+        }
+    }
+
+    /// Draw `result` as the fit curve and report "Ready".
+    fn show_fit(&mut self, result: FitResult) {
+        let (cx, cy) =
+            fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
+        let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
+        if let Some(handle) = self.fit_handle {
+            self.plot.update_curve_data(handle, &curve);
+        } else {
+            self.fit_handle = Some(
+                self.plot
+                    .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
+            );
+        }
+        self.fit_points = Some((cx, cy));
+        self.fit_result = Some(result);
+        self.status = "Ready";
+    }
+
+    /// silx `FitManager.state == "Fit failed"`: drop the previous fit.
+    fn fail_fit(&mut self) {
+        self.status = "Fit failed";
+        self.clear_fit();
+    }
+
+    /// Estimate and fit in one step (silx `FitManager.fit`). A table already
+    /// filled (by Estimate or [`Self::set_initial_params`]) is fitted as it
+    /// is; otherwise the function is estimated first.
     pub fn perform_fit_choice(&mut self) {
         if self.x_data.is_empty() || self.y_data.is_empty() {
             return;
         }
-        let (xs, ys) = self.ranged_data();
-        let Ok(sigma) = self.ranged_sigma() else {
-            self.status = "Fit failed";
-            self.iterative_result = None;
-            self.fit_result = None;
-            self.fit_points = None;
-            if let Some(handle) = self.fit_handle.take() {
-                self.plot.remove(handle);
-            }
-            return;
-        };
-        let sigma = sigma.as_deref();
-        // The fit curve is drawn over the in-range points so the displayed fit
-        // matches what was fitted.
-        let result: Option<FitResult> = match self.selected_choice {
-            FitModelChoice::Linear => {
-                self.iterative_result = None;
-                LinearFit.fit_weighted(&xs, &ys, sigma)
-            }
-            FitModelChoice::GaussianEstimate => {
-                self.iterative_result = None;
-                GaussianEstimateFit.fit_weighted(&xs, &ys, sigma)
-            }
-            FitModelChoice::MultiGaussian => {
-                // Auto peak-search multi-Gaussian (silx `sum_gauss` theory):
-                // seed the search width from the data (`guess_fwhm`) and fit all
-                // located peaks simultaneously with the FitManager default
-                // sensitivity (DEFAULT_CONFIG["Sensitivity"] = 2.5,
-                // fittheories.py:107, passed as search_sens at :338/:356). The
-                // peaks are seeded on the raw data (the default strip
-                // background is applied inside the estimation only); with a
-                // background theory selected its parameters are refined in the
-                // same `leastsq` (silx `fitfunction = background + theory`).
-                let search_fwhm = self.peak_search.search_fwhm(&ys);
-                let sensitivity = self.peak_search.search_sensitivity();
-                let ir = match self.background {
-                    Background::None => fit_multi_gaussian_full(
-                        &xs,
-                        &ys,
-                        search_fwhm,
-                        sensitivity,
-                        &self.estimator_flags(),
-                        SolverOptions::weighted(sigma),
-                    ),
-                    bg => fit_multi_gaussian_with_background(
-                        bg.with(&self.background_config),
-                        &xs,
-                        &ys,
-                        search_fwhm,
-                        sensitivity,
-                        &self.estimator_flags(),
-                        SolverOptions::weighted(sigma),
-                    )
-                    .map(|bp| {
-                        let mut peak = bp.peak;
-                        peak.fit.y_fit = bp.total;
-                        peak
-                    }),
-                };
-                match ir {
-                    Some(ir) => {
-                        let fit = ir.fit.clone();
-                        self.iterative_result = Some(ir);
-                        Some(fit)
-                    }
-                    None => {
-                        self.iterative_result = None;
-                        None
-                    }
-                }
-            }
-            choice => {
-                // One of the iterative peak models.
-                let peak_model = choice
-                    .peak_model()
-                    .expect("non-analytical choice has a peak model");
-                match self.background {
-                    // No background: start from edited initial parameters and/or
-                    // apply per-parameter constraints when set, else the original
-                    // unconstrained estimate→fit path (byte-identical).
-                    Background::None => {
-                        let all_free = self.ensure_constraints_len(peak_model);
-                        let fitted = match (&self.initial_params, all_free) {
-                            // Default: no edited start, no constraints.
-                            (None, true) => {
-                                let mut fit = IterativeFit::new(peak_model);
-                                fit.sigma = sigma.map(<[f64]>::to_vec);
-                                fit.fit_full(&xs, &ys)
-                            }
-                            // Edited initial parameters → start the fit from them.
-                            (Some(p0), _) => fit_peak_from(
-                                peak_model,
-                                &xs,
-                                &ys,
-                                p0,
-                                &self.constraints,
-                                SolverOptions::weighted(sigma),
-                            ),
-                            // Constraints only → estimate then constrained fit.
-                            (None, false) => peak_model
-                                .estimate(&xs, &ys, &self.estimator_flags())
-                                .and_then(|p0| {
-                                    fit_peak_from(
-                                        peak_model,
-                                        &xs,
-                                        &ys,
-                                        &p0,
-                                        &self.constraints,
-                                        SolverOptions::weighted(sigma),
-                                    )
-                                }),
-                        };
-                        match fitted {
-                            Some(ir) => {
-                                let fit = ir.fit.clone();
-                                // Populate the editable value column with the
-                                // fitted parameters (silx: the table shows the
-                                // last fit; a re-fit starts from these).
-                                self.initial_params = Some(fit.parameters.clone());
-                                self.iterative_result = Some(ir);
-                                Some(fit)
-                            }
-                            None => {
-                                self.iterative_result = None;
-                                None
-                            }
-                        }
-                    }
-                    // Background theory selected: fit the peak on the
-                    // background-subtracted residual and draw the reconstructed
-                    // total curve, keeping the peak's solver diagnostics for the
-                    // results table (silx background-then-peak workflow).
-                    bg => match fit_peak_with_background(
-                        peak_model,
-                        bg.with(&self.background_config),
-                        &xs,
-                        &ys,
-                        &self.estimator_flags(),
-                        SolverOptions::weighted(sigma),
-                    ) {
-                        Some(bp) => {
-                            let mut fit = bp.peak.fit.clone();
-                            fit.y_fit = bp.total;
-                            self.iterative_result = Some(bp.peak);
-                            Some(fit)
-                        }
-                        None => {
-                            self.iterative_result = None;
-                            None
-                        }
-                    },
-                }
-            }
-        };
-
-        match result {
-            Some(result) => {
-                let (cx, cy) =
-                    fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
-                let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
-                if let Some(handle) = self.fit_handle {
-                    self.plot.update_curve_data(handle, &curve);
-                } else {
-                    self.fit_handle =
-                        Some(
-                            self.plot
-                                .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
-                        );
-                }
-                self.fit_points = Some((cx, cy));
-                self.fit_result = Some(result);
-                self.status = "Ready";
-            }
-            None => {
-                self.status = "Fit failed";
-                self.fit_result = None;
-                self.fit_points = None;
-                self.iterative_result = None;
-                if let Some(handle) = self.fit_handle {
-                    self.plot.remove(handle);
-                    self.fit_handle = None;
-                }
+        if self.initial_params.is_none() {
+            self.estimate();
+            if self.initial_params.is_none() {
+                self.fail_fit();
+                return;
             }
         }
+        self.start_fit();
     }
 
     /// Perform the fit using the currently selected function.
@@ -1880,7 +1805,7 @@ impl FitWidget {
                     self.estimate();
                 }
                 if clicks.start_fit {
-                    self.perform_fit_choice();
+                    self.start_fit();
                 }
                 if clicks.dismiss {
                     self.open = false;
