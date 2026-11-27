@@ -694,153 +694,172 @@ impl ColormapDialog {
                         "Image data does not contain any real value",
                     );
                 }
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Colormap:");
-                    let prev_name = self.name;
-                    egui::ComboBox::from_id_salt("cmap_name")
-                        .selected_text(self.name.label())
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for &name in &ColormapName::ALL {
-                                ui.selectable_value(&mut self.name, name, name.label());
-                            }
-                        });
-                    if self.name != prev_name {
-                        changed = true;
-                    }
-                });
+                // silx `_applyColormap`: every editing control follows
+                // `colormap.isEditable()`.
+                let editable = self.colormap.editable;
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "Colormap:");
+                        let prev_name = self.name;
+                        egui::ComboBox::from_id_salt("cmap_name")
+                            .selected_text(self.name.label())
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for &name in &ColormapName::ALL {
+                                    ui.selectable_value(&mut self.name, name, name.label());
+                                }
+                            });
+                        if self.name != prev_name {
+                            changed = true;
+                        }
+                    });
 
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Normalization:");
-                    let prev_norm = self.normalization;
-                    egui::ComboBox::from_id_salt("cmap_norm")
-                        .selected_text(normalization_label(self.normalization))
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for (norm, label) in NORMALIZATIONS {
-                                ui.selectable_value(&mut self.normalization, norm, label);
-                            }
-                        });
-                    if self.normalization != prev_norm {
-                        changed = true;
-                    }
-                });
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "Normalization:");
+                        let prev_norm = self.normalization;
+                        egui::ComboBox::from_id_salt("cmap_norm")
+                            .selected_text(normalization_label(self.normalization))
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for (norm, label) in NORMALIZATIONS {
+                                    ui.selectable_value(&mut self.normalization, norm, label);
+                                }
+                            });
+                        if self.normalization != prev_norm {
+                            changed = true;
+                        }
+                    });
 
-                // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Gamma:");
-                    let prev = self.gamma;
-                    ui.add_enabled(
-                        self.normalization == Normalization::Gamma,
-                        egui::DragValue::new(&mut self.gamma)
-                            .speed(0.1)
-                            .max_decimals(4)
-                            // silx _gammaSpinBox.setRange(0.01, 100.0)
-                            // (ColormapDialog.py:947).
-                            .range(0.01..=100.0),
-                    );
-                    if self.gamma != prev {
-                        changed = true;
-                    }
-                });
+                    // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "Gamma:");
+                        let prev = self.gamma;
+                        ui.add_enabled(
+                            self.normalization == Normalization::Gamma,
+                            egui::DragValue::new(&mut self.gamma)
+                                .speed(0.1)
+                                .max_decimals(4)
+                                // silx _gammaSpinBox.setRange(0.01, 100.0)
+                                // (ColormapDialog.py:947).
+                                .range(0.01..=100.0),
+                        );
+                        if self.gamma != prev {
+                            changed = true;
+                        }
+                    });
 
-                // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
-                // for Not-A-Number samples. The picker round-trips through an
-                // egui Color32 (unmultiplied sRGBA) so the stored bytes match the
-                // colormap's `nan_color` exactly.
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "NaN color:");
-                    let [r, g, b, a] = self.nan_color;
-                    let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-                    if ui.color_edit_button_srgba(&mut color).changed() {
-                        self.nan_color = color.to_array();
-                        changed = true;
-                    }
-                });
+                    // NaN color picker (silx Colormap.setNaNColor): the RGBA shown
+                    // for Not-A-Number samples. The picker round-trips through an
+                    // egui Color32 (unmultiplied sRGBA) so the stored bytes match the
+                    // colormap's `nan_color` exactly.
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "NaN color:");
+                        let [r, g, b, a] = self.nan_color;
+                        let mut color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+                        if ui.color_edit_button_srgba(&mut color).changed() {
+                            self.nan_color = color.to_array();
+                            changed = true;
+                        }
+                    });
 
-                ui.separator();
+                    ui.separator();
 
-                // Per-bound "Auto scale" (silx `_BoundaryWidget`, one per bound):
-                // each bound has its own toggle and a manual DragValue that is
-                // disabled while that bound autoscales. This makes "pin vmax, let
-                // vmin track the data" (and its inverse) representable.
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Min");
-                    // silx `_BoundaryWidget._autoToggleAction`: a leading
-                    // scale-auto / scale-fixed icon toggles the bound.
-                    let icon = if self.vmin_auto {
-                        "scale-auto"
-                    } else {
-                        "scale-fixed"
-                    };
-                    if icons::icon_button_sized(ui, icon, 16.0, false, true, "Toggle auto scale")
+                    // Per-bound "Auto scale" (silx `_BoundaryWidget`, one per bound):
+                    // each bound has its own toggle and a manual DragValue that is
+                    // disabled while that bound autoscales. This makes "pin vmax, let
+                    // vmin track the data" (and its inverse) representable.
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "Min");
+                        // silx `_BoundaryWidget._autoToggleAction`: a leading
+                        // scale-auto / scale-fixed icon toggles the bound.
+                        let icon = if self.vmin_auto {
+                            "scale-auto"
+                        } else {
+                            "scale-fixed"
+                        };
+                        if icons::icon_button_sized(
+                            ui,
+                            icon,
+                            16.0,
+                            false,
+                            true,
+                            "Toggle auto scale",
+                        )
                         .clicked()
-                    {
-                        self.vmin_auto = !self.vmin_auto;
-                        changed = true;
-                    }
-                    let mut edited = self.vmin;
-                    ui.add_enabled(
-                        !self.vmin_auto,
-                        egui::DragValue::new(&mut edited).speed(0.1),
-                    );
-                    if !self.vmin_auto && edited != self.vmin {
-                        self.edit_bound(Bound::Min, edited);
-                        changed = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Max");
-                    // silx `_BoundaryWidget._autoToggleAction`: a leading
-                    // scale-auto / scale-fixed icon toggles the bound.
-                    let icon = if self.vmax_auto {
-                        "scale-auto"
-                    } else {
-                        "scale-fixed"
-                    };
-                    if icons::icon_button_sized(ui, icon, 16.0, false, true, "Toggle auto scale")
+                        {
+                            self.vmin_auto = !self.vmin_auto;
+                            changed = true;
+                        }
+                        let mut edited = self.vmin;
+                        ui.add_enabled(
+                            !self.vmin_auto,
+                            egui::DragValue::new(&mut edited).speed(0.1),
+                        );
+                        if !self.vmin_auto && edited != self.vmin {
+                            self.edit_bound(Bound::Min, edited);
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "Max");
+                        // silx `_BoundaryWidget._autoToggleAction`: a leading
+                        // scale-auto / scale-fixed icon toggles the bound.
+                        let icon = if self.vmax_auto {
+                            "scale-auto"
+                        } else {
+                            "scale-fixed"
+                        };
+                        if icons::icon_button_sized(
+                            ui,
+                            icon,
+                            16.0,
+                            false,
+                            true,
+                            "Toggle auto scale",
+                        )
                         .clicked()
-                    {
-                        self.vmax_auto = !self.vmax_auto;
-                        changed = true;
-                    }
-                    let mut edited = self.vmax;
-                    ui.add_enabled(
-                        !self.vmax_auto,
-                        egui::DragValue::new(&mut edited).speed(0.1),
-                    );
-                    if !self.vmax_auto && edited != self.vmax {
-                        self.edit_bound(Bound::Max, edited);
-                        changed = true;
-                    }
-                });
+                        {
+                            self.vmax_auto = !self.vmax_auto;
+                            changed = true;
+                        }
+                        let mut edited = self.vmax;
+                        ui.add_enabled(
+                            !self.vmax_auto,
+                            egui::DragValue::new(&mut edited).speed(0.1),
+                        );
+                        if !self.vmax_auto && edited != self.vmax {
+                            self.edit_bound(Bound::Max, edited);
+                            changed = true;
+                        }
+                    });
 
-                // silx "Scale:" row: the `_AutoScaleButton`, checked when both
-                // bounds autoscale, beside the autoscale mode combo; the
-                // percentile slider below is enabled for Percentile only.
-                ui.horizontal(|ui| {
-                    crate::widget::form::label(ui, LABEL_W, "Scale:");
-                    let both = self.vmin_auto && self.vmax_auto;
-                    if ui.selectable_label(both, "Autoscale").clicked() {
-                        self.set_all_auto(!both);
-                        changed = true;
-                    }
-                    let prev_mode = self.colormap.autoscale_mode;
-                    egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                        .selected_text(self.colormap.autoscale_mode.label())
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for mode in AutoscaleMode::ALL {
-                                ui.selectable_value(
-                                    &mut self.colormap.autoscale_mode,
-                                    mode,
-                                    mode.label(),
-                                );
-                            }
-                        });
-                    if self.colormap.autoscale_mode != prev_mode {
-                        changed = true;
-                    }
+                    // silx "Scale:" row: the `_AutoScaleButton`, checked when both
+                    // bounds autoscale, beside the autoscale mode combo; the
+                    // percentile slider below is enabled for Percentile only.
+                    ui.horizontal(|ui| {
+                        crate::widget::form::label(ui, LABEL_W, "Scale:");
+                        let both = self.vmin_auto && self.vmax_auto;
+                        if ui.selectable_label(both, "Autoscale").clicked() {
+                            self.set_all_auto(!both);
+                            changed = true;
+                        }
+                        let prev_mode = self.colormap.autoscale_mode;
+                        egui::ComboBox::from_id_salt("cmap_autoscale_mode")
+                            .selected_text(self.colormap.autoscale_mode.label())
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for mode in AutoscaleMode::ALL {
+                                    ui.selectable_value(
+                                        &mut self.colormap.autoscale_mode,
+                                        mode,
+                                        mode.label(),
+                                    );
+                                }
+                            });
+                        if self.colormap.autoscale_mode != prev_mode {
+                            changed = true;
+                        }
+                    });
                 });
                 // silx `ColormapPercentilesWidget`: a slider with tracking
                 // off, so the colormap follows on release.
@@ -914,7 +933,10 @@ impl ColormapDialog {
                         }
                         let modified = self.is_modified();
                         if ui
-                            .add_enabled(modified, egui::Button::new("Reset"))
+                            .add_enabled(
+                                modified && self.colormap.editable,
+                                egui::Button::new("Reset"),
+                            )
                             .clicked()
                         {
                             changed |= self.reset();
@@ -1070,6 +1092,7 @@ impl ColormapDialog {
         cmap.vmax_auto = self.vmax_auto;
         cmap.autoscale_mode = self.colormap.autoscale_mode;
         cmap.autoscale_percentiles = self.colormap.autoscale_percentiles;
+        cmap.editable = self.colormap.editable;
         cmap
     }
 
@@ -1970,6 +1993,28 @@ mod tests {
         d.edit_bound(Bound::Min, 9.0);
         assert_eq!(d.vmin, 9.0, "an autoscaling opposite bound does not limit");
         assert!(!d.vmin_auto);
+    }
+
+    /// silx `_applyColormap`: every editing control follows
+    /// `colormap.isEditable()`, and `_updateResetButton` keeps Reset off.
+    #[test]
+    fn a_non_editable_colormap_disables_the_editing_controls() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut cmap = Colormap::autoscale(ColormapName::Gray);
+        cmap.set_editable(false);
+        dialog.borrow_mut().set_colormap(&cmap);
+        dialog.borrow_mut().set_range_pinned(1.0, 3.0);
+        let h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        for combo in h.get_all_by_role(egui::accesskit::Role::ComboBox) {
+            assert!(combo.accesskit_node().is_disabled());
+        }
+        for toggle in h.get_all_by_label("Toggle auto scale") {
+            assert!(toggle.accesskit_node().is_disabled());
+        }
+        assert!(h.get_by_label("Autoscale").accesskit_node().is_disabled());
+        assert!(h.get_by_label("Reset").accesskit_node().is_disabled());
+        assert!(!dialog.borrow().colormap().editable);
     }
 
     /// silx `ColormapDialog` labels the first row "Colormap:".
