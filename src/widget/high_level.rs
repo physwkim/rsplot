@@ -4059,6 +4059,50 @@ impl PlotWidget {
         }
     }
 
+    /// silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-` (window
+    /// context); Save `Ctrl+S`, Print `Ctrl+P`, Copy `Ctrl+C` are
+    /// `WidgetShortcut` actions, so they fire only while the plot has focus.
+    fn handle_action_shortcuts(&mut self, ui: &mut egui::Ui, plot_focused: bool) {
+        use egui::{Key, Modifiers};
+        if ui.ctx().egui_wants_keyboard_input() && !plot_focused {
+            return;
+        }
+        let (zoom_in, zoom_out, save, print, copy) = ui.input_mut(|i| {
+            let m = Modifiers::COMMAND;
+            let zoom_in = i.consume_key(m, Key::Plus) || i.consume_key(m, Key::Equals);
+            let zoom_out = i.consume_key(m, Key::Minus);
+            if !plot_focused {
+                return (zoom_in, zoom_out, false, false, false);
+            }
+            let copy_event = i.events.iter().position(|e| matches!(e, egui::Event::Copy));
+            if let Some(at) = copy_event {
+                i.events.remove(at);
+            }
+            (
+                zoom_in,
+                zoom_out,
+                i.consume_key(m, Key::S),
+                i.consume_key(m, Key::P),
+                copy_event.is_some() || i.consume_key(m, Key::C),
+            )
+        });
+        if zoom_in {
+            crate::widget::actions::control::zoom_in(self);
+        }
+        if zoom_out {
+            crate::widget::actions::control::zoom_out(self);
+        }
+        if save {
+            let _ = self.save_dialog(DEFAULT_SAVE_SIZE);
+        }
+        if print {
+            self.print_dialog.open_with_system_printers();
+        }
+        if copy {
+            let _ = self.copy_to_clipboard(DEFAULT_SAVE_SIZE);
+        }
+    }
+
     /// Render the widget in `ui`, handling interaction and plot item selection.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         self.show_inner(ui, None)
@@ -4127,6 +4171,7 @@ impl PlotWidget {
         };
         self.backend
             .set_plot_bounds_in_pixels(response.transform.area);
+        self.handle_action_shortcuts(ui, response.response.has_focus());
         if let Some(step) = response.item_drag {
             self.translate_image(
                 step.handle,

@@ -1,0 +1,65 @@
+//! silx action shortcuts: ZoomIn `Ctrl++`, ZoomOut `Ctrl+-` (window context);
+//! Save `Ctrl+S`, Print `Ctrl+P`, Copy `Ctrl+C` (`WidgetShortcut`: the plot
+//! must have the focus).
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::PlotWidget;
+use rsplot::egui::{self, Key, Modifiers};
+use rsplot::egui_wgpu::RendererOptions;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+fn harness(focus_plot: bool) -> (Harness<'static>, Rc<RefCell<PlotWidget>>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    plot.set_limits(0.0, 10.0, 0.0, 10.0, None);
+    let plot = Rc::new(RefCell::new(plot));
+    let first = Rc::new(Cell::new(focus_plot));
+    let (p, f) = (plot.clone(), first);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, 600.0))
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            let mut p = p.borrow_mut();
+            p.show_toolbar(ui);
+            let r = p.show(ui);
+            if f.replace(false) {
+                ui.memory_mut(|m| m.request_focus(r.response.id));
+            }
+        });
+    h.run();
+    h.run();
+    (h, plot)
+}
+
+fn x_span(p: &Rc<RefCell<PlotWidget>>) -> f64 {
+    let (a, b) = p.borrow().x_limits();
+    b - a
+}
+
+#[test]
+fn ctrl_plus_and_minus_zoom_the_plot() {
+    let (mut h, p) = harness(false);
+    h.key_combination_modifiers(Modifiers::COMMAND, &[Key::Plus]);
+    h.run();
+    assert!(x_span(&p) < 10.0 - 1e-9, "Ctrl++ zooms in");
+    let zoomed = x_span(&p);
+    h.key_combination_modifiers(Modifiers::COMMAND, &[Key::Minus]);
+    h.run();
+    assert!(x_span(&p) > zoomed + 1e-9, "Ctrl+- zooms out");
+}
+
+#[test]
+fn ctrl_p_opens_print_only_with_the_plot_focused() {
+    let (mut h, _) = harness(false);
+    h.key_combination_modifiers(Modifiers::COMMAND, &[Key::P]);
+    h.run();
+    assert!(h.query_by_label("Cancel").is_none(), "unfocused plot");
+    let (mut h, _) = harness(true);
+    h.key_combination_modifiers(Modifiers::COMMAND, &[Key::P]);
+    h.run();
+    assert!(h.query_by_label("Cancel").is_some(), "focused plot");
+}
