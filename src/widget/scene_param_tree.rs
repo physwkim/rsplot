@@ -21,7 +21,7 @@ use crate::render::gpu_scene3d::{ImageInterpolation, PointMarker};
 use crate::render::scene3d_items::{
     ClipPlane, ColormapMesh3D, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane,
     HeightMapData, ImageData3D, ImageRgba3D, Isosurface, ScalarField3D, Scatter2D,
-    Scatter2DVisualization, Scatter3D,
+    Scatter2DProperty, Scatter2DVisualization, Scatter3D,
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
@@ -876,6 +876,9 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         return;
     };
     let mode = sc.visualization();
+    // The marker and its size are used by the same modes.
+    let symbol_on = sc.is_property_enabled(Scatter2DProperty::Symbol, None);
+    let width_on = sc.is_property_enabled(Scatter2DProperty::LineWidth, None);
     let (mut new_mode, mut height) = (mode, sc.is_height_map());
     let (mut marker, mut size, mut width) = (sc.marker(), sc.size(), sc.line_width());
     let before = (new_mode, height, marker, size, width);
@@ -892,11 +895,10 @@ fn scatter2d_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
         });
     ui.checkbox(&mut height, "Height map");
     colormap_rows(ui, tree, id);
-    let points = mode == Scatter2DVisualization::Points;
-    ui.add_enabled_ui(points, |ui| {
+    ui.add_enabled_ui(symbol_on, |ui| {
         marker_widgets(ui, id, &mut marker, &mut size, true)
     });
-    ui.add_enabled_ui(mode == Scatter2DVisualization::Lines, |ui| {
+    ui.add_enabled_ui(width_on, |ui| {
         let range = 1..=MAX_LINE_WIDTH as i32;
         if let Some(v) = commit_slider(ui, id, "Line width", width as i32, range) {
             width = v as f32;

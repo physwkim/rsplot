@@ -367,6 +367,18 @@ pub enum Scatter2DVisualization {
     Solid,
 }
 
+/// A [`Scatter2D`] style property that only some visualization modes use (silx
+/// `Scatter2D.isPropertyEnabled` names: `symbol`, `symbolSize`, `lineWidth`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scatter2DProperty {
+    /// The marker shape.
+    Symbol,
+    /// The marker size.
+    SymbolSize,
+    /// The edge width in pixels.
+    LineWidth,
+}
+
 /// A 2D scatter `(x, y, value)` placed in the 3D scene: the points lie on the
 /// `z = 0` plane, or are lifted to `z = value` in height-map mode. The value
 /// drives a [`Colormap`], and the data is drawn as markers, triangulation edges,
@@ -525,6 +537,26 @@ impl Scatter2D {
     /// The current visualization mode.
     pub fn visualization(&self) -> Scatter2DVisualization {
         self.visualization
+    }
+
+    /// Whether `property` is used by `visualization`, by default the current
+    /// mode (silx `Scatter2D.isPropertyEnabled`): markers by `Points`, the line
+    /// width by `Lines`, nothing by `Solid`.
+    pub fn is_property_enabled(
+        &self,
+        property: Scatter2DProperty,
+        visualization: Option<Scatter2DVisualization>,
+    ) -> bool {
+        match visualization.unwrap_or(self.visualization) {
+            Scatter2DVisualization::Points => {
+                matches!(
+                    property,
+                    Scatter2DProperty::Symbol | Scatter2DProperty::SymbolSize
+                )
+            }
+            Scatter2DVisualization::Lines => property == Scatter2DProperty::LineWidth,
+            Scatter2DVisualization::Solid => false,
+        }
     }
 
     /// Display the value as the `z` coordinate (silx `Scatter2D.setHeightMap`);

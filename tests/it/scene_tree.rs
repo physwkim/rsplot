@@ -269,3 +269,25 @@ fn a_complex_isosurface_follows_an_auto_level_function_set_after_it_joined() {
     assert!(item.is_auto_level());
     assert_eq!(item.level(), 26.0);
 }
+
+#[test]
+fn a_scatter2d_property_is_enabled_only_in_the_modes_that_use_it() {
+    use rsplot::{Scatter2D, Scatter2DProperty as P, Scatter2DVisualization as V};
+    // silx `Scatter2D._VISUALIZATION_PROPERTIES`.
+    let table = [
+        (V::Points, [true, true, false]),
+        (V::Lines, [false, false, true]),
+        (V::Solid, [false, false, false]),
+    ];
+    let props = [P::Symbol, P::SymbolSize, P::LineWidth];
+    for (mode, expected) in table {
+        for (p, want) in props.into_iter().zip(expected) {
+            let s = Scatter2D::new().with_visualization(V::Solid);
+            assert_eq!(s.is_property_enabled(p, Some(mode)), want, "{mode:?} {p:?}");
+        }
+    }
+    // Default: the item's current mode.
+    let lines = Scatter2D::new().with_visualization(V::Lines);
+    assert!(lines.is_property_enabled(P::LineWidth, None));
+    assert!(!lines.is_property_enabled(P::Symbol, None));
+}
