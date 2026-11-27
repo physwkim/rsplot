@@ -790,8 +790,20 @@ fn expand_triangles(
 }
 
 /// Common length/range validation for mesh `setData`: per-vertex `normals` (if
-/// any) must match the vertex count, and every `index` (if any) must be in range.
-fn mesh_attrs_valid(n: usize, normals: Option<&[[f32; 3]]>, indices: Option<&[u32]>) -> bool {
+/// any) must match the vertex count, every `index` (if any) must be in range,
+/// and the vertex count must suit the draw `mode`.
+fn mesh_attrs_valid(
+    n: usize,
+    normals: Option<&[[f32; 3]]>,
+    indices: Option<&[u32]>,
+    mode: MeshDrawMode,
+) -> bool {
+    // silx `Geometry.__init__`: a non-empty vertex stream (the indices when
+    // given) needs at least 3 vertices, a multiple of 3 for `triangles`.
+    let stream = indices.map_or(n, <[u32]>::len);
+    if stream != 0 && (stream < 3 || (mode == MeshDrawMode::Triangles && !stream.is_multiple_of(3))) {
+        return false;
+    }
     if let Some(ns) = normals
         && ns.len() != n
     {
@@ -899,7 +911,7 @@ impl Mesh3D {
         {
             return false;
         }
-        if !mesh_attrs_valid(n, normals, indices) {
+        if !mesh_attrs_valid(n, normals, indices, mode) {
             return false;
         }
         self.positions = positions.to_vec();
@@ -1058,7 +1070,7 @@ impl ColormapMesh3D {
         if values.len() != n {
             return false;
         }
-        if !mesh_attrs_valid(n, normals, indices) {
+        if !mesh_attrs_valid(n, normals, indices, mode) {
             return false;
         }
         self.positions = positions.to_vec();
@@ -4445,6 +4457,46 @@ mod tests {
 
     use super::*;
     use crate::render::scene3d_tree::{ItemId, SceneTree};
+
+    /// silx `Geometry.__init__` asserts a non-empty vertex stream has at least
+    /// 3 vertices, and a multiple of 3 for `triangles`.
+    #[test]
+    fn mesh_set_data_rejects_vertex_counts_the_draw_mode_cannot_form() {
+        let p = |n: usize| vec![[0.0, 0.0, 0.0]; n];
+        let white = || MeshColor::Uniform(Color32::WHITE);
+        let cases = [
+            (MeshDrawMode::Triangles, 4, None, false),
+            (MeshDrawMode::Triangles, 6, None, true),
+            (MeshDrawMode::Triangles, 2, None, false),
+            (MeshDrawMode::TriangleStrip, 2, None, false),
+            (MeshDrawMode::TriangleStrip, 4, None, true),
+            (MeshDrawMode::Fan, 2, None, false),
+            (MeshDrawMode::Fan, 3, None, true),
+            (MeshDrawMode::Triangles, 0, None, true),
+            // The stream is the index list when there is one.
+            (MeshDrawMode::Triangles, 3, Some(vec![0, 1, 2, 0]), false),
+            (
+                MeshDrawMode::Triangles,
+                3,
+                Some(vec![0, 1, 2, 2, 1, 0]),
+                true,
+            ),
+        ];
+        for (mode, n, idx, ok) in cases {
+            let mut m = Mesh3D::new();
+            assert_eq!(
+                m.set_data(&p(n), white(), None, mode, idx.as_deref()),
+                ok,
+                "Mesh3D {mode:?} n={n} idx={idx:?}"
+            );
+            let mut c = ColormapMesh3D::new();
+            assert_eq!(
+                c.set_data(&p(n), &vec![0.0; n], None, mode, idx.as_deref()),
+                ok,
+                "ColormapMesh3D {mode:?} n={n} idx={idx:?}"
+            );
+        }
+    }
 
     #[test]
     fn data_getters_return_what_was_set() {
