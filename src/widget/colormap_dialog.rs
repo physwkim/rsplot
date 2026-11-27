@@ -341,6 +341,12 @@ impl ColormapDialog {
         self.stored = Some(self.settings());
     }
 
+    /// Whether the settings differ from the stored ones (silx
+    /// `_updateResetButton`: `colormap != _colormapStoredState`).
+    fn is_modified(&self) -> bool {
+        self.stored.as_ref().is_some_and(|s| *s != self.settings())
+    }
+
     /// Revert to the stored settings (silx `resetColormap`). Returns whether
     /// anything changed, so the caller knows to re-apply.
     pub fn reset(&mut self) -> bool {
@@ -890,7 +896,11 @@ impl ColormapDialog {
                         if ui.button("Close").clicked() {
                             self.accept();
                         }
-                        if ui.button("Reset").clicked() {
+                        let modified = self.is_modified();
+                        if ui
+                            .add_enabled(modified, egui::Button::new("Reset"))
+                            .clicked()
+                        {
                             changed |= self.reset();
                         }
                     }
@@ -2040,5 +2050,18 @@ mod tests {
             h.query_by_role(egui::accesskit::Role::Slider).is_some(),
             "percentile slider"
         );
+    }
+
+    /// silx `_updateResetButton`: Reset is enabled only once the colormap
+    /// differs from the stored state.
+    #[test]
+    fn reset_is_enabled_only_when_the_colormap_changed() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        assert!(h.get_by_label("Reset").accesskit_node().is_disabled());
+        dialog.borrow_mut().set_range_pinned(2.0, 3.0);
+        h.run();
+        assert!(!h.get_by_label("Reset").accesskit_node().is_disabled());
     }
 }
