@@ -72,6 +72,8 @@ pub enum TickDisplay {
     Scientific,
 }
 
+/// Width of the tick-label gutter (silx `_TickBar._WIDTH_DISP_VAL`).
+const WIDTH_DISP_VAL: f32 = 45.0;
 /// Tick line length in points (silx `_TickBar._LINE_WIDTH`).
 const LINE_WIDTH: f32 = 10.0;
 /// Gradient-strip thickness in points (silx `_ColorScale.setFixedWidth(25)`),
@@ -354,9 +356,14 @@ impl ColorBarWidget {
         }
         let length = self.bar_length(bar_rect) as f64;
         let nticks = self.nb_ticks(length);
-        let layout = self.tick_layout(nticks);
-        let stroke = Stroke::new(1.0_f32, fg);
         let font = FontId::proportional(TICK_FONT_SIZE);
+        let layout = self.tick_layout(nticks, &|text: &str| {
+            painter
+                .layout_no_wrap(text.to_owned(), font.clone(), fg)
+                .size()
+                .x
+        });
+        let stroke = Stroke::new(1.0_f32, fg);
 
         for &v in &layout.sub_ticks {
             self.paint_tick(painter, bar_rect, v, None, stroke, &font, fg);
@@ -538,13 +545,14 @@ impl ColorBarWidget {
 
     /// Compute the tick values, sub-ticks, and label format for the current
     /// range under the colormap's normalization (silx `_TickBar.computeTicks`).
-    fn tick_layout(&self, nticks: usize) -> TickLayout {
+    fn tick_layout(&self, nticks: usize, measure: &dyn Fn(&str) -> f32) -> TickLayout {
         tick_layout_with(
             self.colormap.vmin,
             self.colormap.vmax,
             self.colormap.normalization,
             nticks,
             self.display_type,
+            measure,
         )
     }
 }
@@ -618,7 +626,9 @@ struct TickLayout {
 /// numbers, matching silx where only `LogarithmicNormalization` branches.
 #[cfg(test)]
 fn tick_layout(vmin: f64, vmax: f64, norm: Normalization, nticks: usize) -> TickLayout {
-    tick_layout_with(vmin, vmax, norm, nticks, None)
+    tick_layout_with(vmin, vmax, norm, nticks, None, &|s: &str| {
+        s.len() as f32 * 6.0
+    })
 }
 
 /// [`tick_layout`] with a forced label format (silx `_getFormat`).
@@ -628,6 +638,7 @@ fn tick_layout_with(
     norm: Normalization,
     nticks: usize,
     forced: Option<TickDisplay>,
+    measure: &dyn Fn(&str) -> f32,
 ) -> TickLayout {
     if vmin == vmax {
         // No range: no ticks (silx returns empty tuples).
@@ -645,7 +656,7 @@ fn tick_layout_with(
         }
     };
     let format = match forced {
-        None => guess_format(&ticks, nfrac),
+        None => guess_format(&ticks, nfrac, measure),
         Some(TickDisplay::Standard) => TickFormat::Standard(nfrac),
         Some(TickDisplay::Scientific) => TickFormat::Scientific,
     };
@@ -681,20 +692,15 @@ fn compute_ticks_log(vmin: f64, vmax: f64, nticks: usize) -> (Vec<f64>, Vec<f64>
 }
 
 /// silx `_TickBar._guessType`: keep the standard fixed-point format unless the
-/// widest label would overflow the label gutter, in which case use scientific.
-/// Without font metrics we approximate label width by character count against
-/// the silx `_WIDTH_DISP_VAL - _LINE_WIDTH` budget.
-fn guess_format(ticks: &[f64], nfrac: usize) -> TickFormat {
+/// widest standard label is wider than `_WIDTH_DISP_VAL - _LINE_WIDTH` pixels,
+/// in which case use scientific. `measure` is the rendered width of a label.
+fn guess_format(ticks: &[f64], nfrac: usize, measure: &dyn Fn(&str) -> f32) -> TickFormat {
     let standard = TickFormat::Standard(nfrac);
-    // silx budget: _WIDTH_DISP_VAL (45) - _LINE_WIDTH (10) = 35 px at font
-    // size 10; at ~6 px per glyph that is ~5-6 characters before scientific.
-    const MAX_CHARS: usize = 8;
     let widest = ticks
         .iter()
-        .map(|&t| standard.format(t).len())
-        .max()
-        .unwrap_or(0);
-    if widest > MAX_CHARS {
+        .map(|&t| measure(&standard.format(t)))
+        .fold(0.0_f32, f32::max);
+    if widest > WIDTH_DISP_VAL - LINE_WIDTH {
         TickFormat::Scientific
     } else {
         standard
@@ -977,11 +983,26 @@ mod tests {
     #[test]
     fn guess_format_switches_to_scientific_for_wide_labels() {
         // Short standard labels stay standard.
-        let short = guess_format(&[0.0, 2.0, 4.0], 0);
+        let six_px = |s: &str| 6.0 * s.chars().count() as f32;
+        let short = guess_format(&[0.0, 2.0, 4.0], 0, &six_px);
         assert_eq!(short, TickFormat::Standard(0));
-        // A very large value with many digits overflows the char budget.
-        let wide = guess_format(&[0.0, 123456789.0], 0);
+        let wide = guess_format(&[0.0, 123456789.0], 0, &six_px);
         assert_eq!(wide, TickFormat::Scientific);
+    }
+
+    #[test]
+    fn guess_format_compares_the_widest_label_with_35_px() {
+        // silx: scientific only when the widest label is wider than
+        // _WIDTH_DISP_VAL - _LINE_WIDTH = 35 px.
+        let at = |w: f32| guess_format(&[1.0], 0, &move |_: &str| w);
+        assert_eq!(at(35.0), TickFormat::Standard(0));
+        assert_eq!(at(35.5), TickFormat::Scientific);
+        // The widest of the ticks decides, not the first.
+        let by_len = |s: &str| s.len() as f32 * 5.0;
+        assert_eq!(
+            guess_format(&[1.0, 12345678.0], 0, &by_len),
+            TickFormat::Scientific
+        );
     }
 
     #[test]
@@ -1177,11 +1198,11 @@ mod tests {
     fn forced_display_type_overrides_the_guess() {
         let std = ColorBarWidget::new(Colormap::viridis(0.0, 1e9))
             .with_display_type(Some(TickDisplay::Standard))
-            .tick_layout(5);
+            .tick_layout(5, &|s: &str| s.len() as f32 * 6.0);
         assert!(matches!(std.format, TickFormat::Standard(_)));
         let sci = ColorBarWidget::new(Colormap::viridis(0.0, 1.0))
             .with_display_type(Some(TickDisplay::Scientific))
-            .tick_layout(5);
+            .tick_layout(5, &|s: &str| s.len() as f32 * 6.0);
         assert_eq!(sci.format, TickFormat::Scientific);
     }
 }
