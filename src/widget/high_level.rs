@@ -11925,6 +11925,13 @@ impl HistogramWidget {
         self.update_from_values(values.as_deref());
     }
 
+    /// silx `PixelIntensitiesHistoAction._updateSelectedItem`: follow the
+    /// active image, else the active scatter (silx gives priority to the
+    /// image over the scatter among the selected items).
+    pub fn set_selected_item(&mut self, source: &PlotWidget) {
+        self.set_item(source, source.active.image.or(source.active.scatter));
+    }
+
     /// [`Self::set_item`] for an item whose values the caller holds (the
     /// `ScatterView` keeps its scatter data outside the plot's items).
     pub(crate) fn set_values(&mut self, item: Option<ItemHandle>, values: Option<&[f64]>) {
@@ -22574,5 +22581,43 @@ mod tests {
         );
         h.run();
         assert!(h.query_by_label("Range:").is_some());
+    }
+
+    /// silx `_updateSelectedItem`: the active image wins over the active
+    /// scatter, and a scatter alone is shown when there is no active image.
+    #[test]
+    fn histogram_widget_follows_the_active_image_before_the_active_scatter() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        let pixels: Vec<f32> = (0..16).map(|i| i as f32).collect();
+        let image = plot.add_image_spec(crate::ImageSpec::scalar(
+            4,
+            4,
+            &pixels,
+            crate::Colormap::viridis(0.0, 15.0),
+        ));
+        let scatter = plot.add_scatter(&[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0], Color32::RED);
+        plot.set_retained_data(
+            scatter,
+            Some(RetainedItemData::Scatter {
+                x: Arc::from(vec![0.0, 1.0, 2.0]),
+                y: Arc::from(vec![0.0, 1.0, 2.0]),
+                values: Arc::from(vec![10.0, 20.0, 30.0]),
+            }),
+        );
+        plot.set_active_image(Some(image));
+        plot.set_active_scatter(Some(scatter));
+        let mut w = super::HistogramWidget::new(&rs, 1);
+        w.set_selected_item(&plot);
+        assert_eq!(w.item(), Some(image));
+
+        plot.set_active_image(None);
+        w.set_selected_item(&plot);
+        assert_eq!(w.item(), Some(scatter));
+        assert_eq!(w.statistics().max, Some(30.0));
+
+        plot.set_active_scatter(None);
+        w.set_selected_item(&plot);
+        assert_eq!(w.item(), None);
     }
 }
