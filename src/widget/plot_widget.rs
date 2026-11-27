@@ -120,11 +120,6 @@ struct Interaction {
     /// caller via `set_roi_interaction_mode` so the `RoiInteractionModeChanged`
     /// event fires; the menu only signals intent.
     roi_set_interaction_mode: Option<(usize, RoiInteractionMode)>,
-    /// In-progress ROI-creation preview this frame: the draw mode plus the
-    /// data-space preview vertices, painted by the caller via `draw_overlay`
-    /// (the same overlay the box-zoom selection uses). `None` when no
-    /// `RoiCreate` draw is active.
-    roi_preview: Option<(interaction::DrawMode, Vec<(f64, f64)>)>,
     /// This frame's draw-state event in `RoiCreate` mode (silx `drawingProgress`
     /// / `drawingFinished`), or `None`. Surfaced on `PlotResponse.draw_event` so
     /// `high_level.rs` can emit the corresponding `PlotEvent`.
@@ -615,7 +610,6 @@ impl<'a> PlotView<'a> {
             roi_removed,
             roi_make_current,
             roi_set_interaction_mode,
-            roi_preview,
             marker_moved,
             marker_drag_started,
             marker_drag_finished,
@@ -917,28 +911,6 @@ impl<'a> PlotView<'a> {
                 true,
                 interaction::SelectionStyle::new(interaction::FillMode::None, style.axis),
             );
-        }
-
-        // In-progress ROI-creation rubber band (drawn last, like the box-zoom
-        // selection). Uses the default selection style; the draw overlay renders
-        // the per-mode preview shape (silx `setSelectionArea`).
-        if let Some((mode, points)) = &roi_preview {
-            let sel_style = interaction::SelectionStyle::default();
-            draw_overlay(ui.painter(), &transform, *mode, points, sel_style);
-            // Polygon close target around the first vertex (silx updateFirstPoint).
-            // RoiCreate runs the default-threshold DrawState, so the box is sized
-            // by DRAW_CLOSE_THRESHOLD_PX.
-            if *mode == interaction::DrawMode::Polygon
-                && let Some(&first) = points.first()
-            {
-                draw_polygon_first_point(
-                    ui.painter(),
-                    &transform,
-                    first,
-                    interaction::DRAW_CLOSE_THRESHOLD_PX,
-                    sel_style.color,
-                );
-            }
         }
 
         PlotResponse {
@@ -1897,7 +1869,6 @@ fn apply_interaction(
     let mut roi_creation_started = None;
     let mut roi_session_finished = false;
     let mut roi_redo_removals = Vec::new();
-    let mut roi_preview = None;
     let mut draw_event = None;
     // ROI keyboard shortcut for this frame (silx
     // `InteractiveRegionOfInterestManager.eventFilter`): scan the key events,
@@ -1993,19 +1964,12 @@ fn apply_interaction(
         if finished {
             // Re-arm a fresh DrawState for the next shape (continuous creation).
             draw = interaction::DrawState::new(interaction::roi_draw_mode(kind));
-        } else if let Some(points) = draw.preview() {
-            roi_preview = Some((draw.mode(), points));
-        } else if let Some(interaction::DrawEvent::InProgress {
-            mode: m, points, ..
-        }) = &event
-        {
-            roi_preview = Some((*m, points.clone()));
         }
 
         ui.data_mut(|d| d.insert_temp(draw_id, draw));
         // Surface this frame's draw event (silx drawingProgress / drawingFinished)
         // so `show` can route it onto PlotResponse for high-level consumption,
-        // alongside the roi_created/roi_preview derived from it.
+        // alongside the roi_created derived from it.
         draw_event = event;
     }
 
@@ -2224,7 +2188,6 @@ fn apply_interaction(
         roi_removed,
         roi_make_current,
         roi_set_interaction_mode,
-        roi_preview,
         marker_moved,
         marker_drag_started,
         marker_drag_finished,
@@ -3755,6 +3718,37 @@ mod tests {
         captured.expect("ui ran")
     }
 
+    /// Every stroke colour in `shape` (recursing through `Shape::Vec`).
+    fn stroke_colors(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| stroke_colors(s, out)),
+            egui::Shape::LineSegment { stroke, .. } => out.push(stroke.color),
+            egui::Shape::Path(p) => {
+                if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                    out.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Stroke colours painted in one frame of `mode`.
+    fn frame_stroke_colors(
+        ctx: &egui::Context,
+        plot: &mut Plot,
+        mode: PlotInteractionMode,
+        raw: egui::RawInput,
+    ) -> Vec<egui::Color32> {
+        let out = ctx.run_headless(raw, |ui| {
+            PlotView::new().show_with_interaction(ui, plot, mode);
+        });
+        let mut colors = Vec::new();
+        for clipped in &out.shapes {
+            stroke_colors(&clipped.shape, &mut colors);
+        }
+        colors
+    }
+
     fn press_at(screen: egui::Vec2, p: Pos2) -> egui::RawInput {
         press_button_at(screen, p, egui::PointerButton::Primary)
     }
@@ -3880,6 +3874,29 @@ mod tests {
         // Other modes still allow marker drag.
         assert!(mode_allows_marker_drag(PlotInteractionMode::Select));
         assert!(mode_allows_marker_drag(PlotInteractionMode::Zoom));
+    }
+
+    #[test]
+    fn roi_create_draws_no_first_interaction_rubber_band() {
+        // silx `RegionOfInterest.showFirstInteractionShape()` is False for every
+        // ROI class, so `setInteractiveMode(color=None)` hides the draw preview:
+        // only the ROI being created is shown, never the selection area.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Polygon);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(30.0, 30.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, a));
+        let b = area.center() + egui::vec2(30.0, 10.0);
+        let colors = frame_stroke_colors(&ctx, &mut plot, mode, move_to(screen, b));
+        let selection = interaction::SelectionStyle::default().color;
+        assert!(
+            !colors.contains(&selection),
+            "selection-area outline painted: {colors:?}"
+        );
     }
 
     #[test]
