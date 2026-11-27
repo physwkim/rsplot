@@ -540,3 +540,30 @@ fn plot2d_mask_threshold_group_has_mode_buttons() {
     assert!(h.query_by_label("Mask above").is_some());
     assert!(h.query_by_label("Min:").is_none());
 }
+
+/// silx `ROITable._updateRoiInfo` with no active curve keeps the ROI rows and
+/// shows `????????` for counts and areas.
+#[test]
+fn plot1d_roi_table_keeps_its_rows_without_an_active_curve() {
+    use rsplot::CurvesRoiColumn as C;
+    let (p, mut h) = plot1d_harness();
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    {
+        let mut p = p.borrow_mut();
+        let curve = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "c");
+        p.set_active_item(Some(curve));
+        p.add_managed_roi(rsplot::ManagedRoi::new(rsplot::Roi::VRange {
+            x: (2.0, 5.0),
+        }));
+        p.set_curves_roi_open(true);
+    }
+    h.run();
+    p.borrow_mut().set_active_item(None);
+    h.run();
+    let p = p.borrow();
+    let w = p.curves_roi_widget();
+    assert_eq!(w.rows().len(), 1);
+    let row = w.rows()[0].clone();
+    assert_eq!(w.cell_text(&row, C::RawCounts), "????????");
+    assert_eq!(w.cell_text(&row, C::From), "2.0");
+}

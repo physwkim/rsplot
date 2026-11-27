@@ -7935,8 +7935,8 @@ impl PlotWidget {
     /// and store them in `widget` (silx `CurvesROIWidget`): one row per curve ROI
     /// (those with an `x`-span), reduced via [`curve_roi_counts`]. Returns `true`
     /// when the active item is a curve with retained data; `false` otherwise
-    /// (the active item is an image, or there is none — the widget is cleared,
-    /// since these counts are curve-specific).
+    /// (the active item is an image, or there is none — the ROI rows stay and
+    /// their counts read `????????`, as silx shows with no active curve).
     ///
     /// [`curve_roi_counts`]: crate::widget::roi_stats::curve_roi_counts
     pub fn feed_curves_roi_stats(
@@ -7949,7 +7949,7 @@ impl PlotWidget {
                 true
             }
             _ => {
-                widget.set_rows(Vec::new());
+                widget.set_rows_without_curve(curve_roi_rows(self.rois(), &[], &[]));
                 false
             }
         }
