@@ -627,14 +627,16 @@ pub enum PlotEvent {
         pixel: (f32, f32),
     },
     /// A curve was clicked (silx `curveClicked`). `handle` identifies the
-    /// curve; `index`/`x`/`y` locate the nearest picked vertex; `button` is the
-    /// mouse button used. `cursor` / `pixel` are the click position in data and
-    /// pixel space (silx `x`, `y`, `xpixel`, `ypixel`).
+    /// curve; `indices` are all vertices picked (inside the pick box, or the
+    /// lower end of a crossing segment) with their data coordinates `xdata` /
+    /// `ydata`; `button` is the mouse button used. `cursor` / `pixel` are the
+    /// click position in data and pixel space (silx `x`, `y`, `xpixel`,
+    /// `ypixel`).
     CurveClicked {
         handle: ItemHandle,
-        index: usize,
-        x: f64,
-        y: f64,
+        indices: Vec<usize>,
+        xdata: Vec<f64>,
+        ydata: Vec<f64>,
         button: MouseButton,
         cursor: (f64, f64),
         pixel: (f32, f32),
@@ -5056,20 +5058,20 @@ impl PlotWidget {
         cursor: (f64, f64),
         pixel: (f32, f32),
     ) -> PlotEvent {
-        match *pick {
-            PickResult::CurvePoint { index, x, y, .. } => PlotEvent::CurveClicked {
+        match pick {
+            PickResult::CurvePoints { indices, x, y } => PlotEvent::CurveClicked {
                 handle,
-                index,
-                x,
-                y,
+                indices: indices.clone(),
+                xdata: x.clone(),
+                ydata: y.clone(),
                 button,
                 cursor,
                 pixel,
             },
             PickResult::ImagePixel { col, row } => PlotEvent::ImageClicked {
                 handle,
-                col,
-                row,
+                col: *col,
+                row: *row,
                 button,
                 cursor,
                 pixel,
@@ -21486,15 +21488,14 @@ mod tests {
         // the GPU-bound pick_item cannot exercise headlessly.
         let handle: ItemHandle = 7;
 
-        // CurvePoint carries the picked vertex; distance_px is dropped.
+        // CurvePoints carries every picked vertex.
         assert_eq!(
             PlotWidget::click_event_for_pick(
                 handle,
-                &PickResult::CurvePoint {
-                    index: 4,
-                    x: 1.5,
-                    y: -2.0,
-                    distance_px: 3.0,
+                &PickResult::CurvePoints {
+                    indices: vec![4, 5],
+                    x: vec![1.5, 1.6],
+                    y: vec![-2.0, -2.1],
                 },
                 MouseButton::Left,
                 (1.6, -2.1),
@@ -21502,9 +21503,9 @@ mod tests {
             ),
             PlotEvent::CurveClicked {
                 handle,
-                index: 4,
-                x: 1.5,
-                y: -2.0,
+                indices: vec![4, 5],
+                xdata: vec![1.5, 1.6],
+                ydata: vec![-2.0, -2.1],
                 button: MouseButton::Left,
                 cursor: (1.6, -2.1),
                 pixel: (40.0, 50.0),

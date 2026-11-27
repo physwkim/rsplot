@@ -285,12 +285,14 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::MarkerDragFinished { handle } => format!("marker drag finish #{handle}"),
         PlotEvent::CurveClicked {
             handle,
-            index,
-            x,
-            y,
+            indices,
+            cursor,
             button,
             ..
-        } => format!("curve #{handle} clicked @ pt {index} ({x:.3},{y:.3}) [{button:?}]"),
+        } => format!(
+            "curve #{handle} clicked, pts {indices:?} at ({:.3},{:.3}) [{button:?}]",
+            cursor.0, cursor.1
+        ),
         PlotEvent::ImageClicked {
             handle,
             col,
