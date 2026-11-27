@@ -869,21 +869,28 @@ pub fn encode_svg(rgba: &[u8], width: u32, height: u32) -> Result<String, png::E
 /// - 279 StripByteCounts (LONG = width·height·3)
 ///
 /// No resolution tags are written: silx's TIFF path (fabio `TiffIO.writeImage`)
-/// records none, and `saveGraph` ignores `dpi`. Tags are emitted in ascending
+/// records none, and `saveGraph` ignores `dpi`. Description, Software and
+/// SampleFormat are the tags fabio adds. Tags are emitted in ascending
 /// ID order as the baseline spec requires.
 pub fn encode_tiff(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     let rgb = rgba_to_rgb(rgba, width, height);
 
-    // 9 IFD entries: 256, 257, 258, 259, 262, 273, 277, 278, 279.
-    const N_ENTRIES: u16 = 9;
+    // 12 IFD entries: 256, 257, 258, 259, 262, 270, 273, 277, 278, 279, 305, 339.
+    const N_ENTRIES: u16 = 12;
+    // fabio `TiffIO.writeImage` with `info` ignored and the default software;
+    // no DateTime (`date` is None). The description carries a trailing newline.
+    const DESCRIPTION: &[u8] = b"Title=OpenGL Plot Snapshot\n";
+    const SOFTWARE: &[u8] = b"PyMca.TiffIO";
     // Header (8) + entry count (2) + entries (12·N) + next-IFD offset (4).
     let ifd_start: u32 = 8;
     let ifd_len: u32 = 2 + 12 * (N_ENTRIES as u32) + 4;
-    // Out-of-line data that follows the IFD, in the order it is written:
-    //   BitsPerSample (3 × SHORT = 6 bytes).
+    // Out-of-line data that follows the IFD, in the order fabio writes it:
+    // BitsPerSample (3 × SHORT = 6 bytes), Software, ImageDescription.
     let after_ifd: u32 = ifd_start + ifd_len;
     let bits_offset: u32 = after_ifd;
-    let strip_offset: u32 = bits_offset + 6;
+    let software_offset: u32 = bits_offset + 6;
+    let description_offset: u32 = software_offset + SOFTWARE.len() as u32;
+    let strip_offset: u32 = description_offset + DESCRIPTION.len() as u32;
     let strip_byte_count: u32 = width * height * 3;
 
     let mut out: Vec<u8> = Vec::with_capacity(strip_offset as usize + rgb.len());
@@ -916,10 +923,13 @@ pub fn encode_tiff(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     entry(258, 3, 3, bits_offset, false); // BitsPerSample (3 SHORTs, out-of-line)
     entry(259, 3, 1, 1, true); // Compression = none
     entry(262, 3, 1, 2, true); // Photometric = RGB
+    entry(270, 2, DESCRIPTION.len() as u32, description_offset, false); // ImageDescription
     entry(273, 4, 1, strip_offset, false); // StripOffsets (LONG)
     entry(277, 3, 1, 3, true); // SamplesPerPixel = 3
     entry(278, 4, 1, height, false); // RowsPerStrip = height (one strip)
     entry(279, 4, 1, strip_byte_count, false); // StripByteCounts (LONG)
+    entry(305, 2, SOFTWARE.len() as u32, software_offset, false); // Software
+    entry(339, 3, 1, 1, true); // SampleFormat = unsigned integer
 
     out.extend_from_slice(&0u32.to_le_bytes()); // next IFD offset = 0 (last)
 
@@ -928,6 +938,8 @@ pub fn encode_tiff(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out.extend_from_slice(&8u16.to_le_bytes());
     out.extend_from_slice(&8u16.to_le_bytes());
     out.extend_from_slice(&8u16.to_le_bytes());
+    out.extend_from_slice(SOFTWARE);
+    out.extend_from_slice(DESCRIPTION);
 
     // --- Image data (single strip) ---
     debug_assert_eq!(out.len() as u32, strip_offset);
@@ -1956,6 +1968,27 @@ mod tests {
         // Pixel bytes round-trip as RGB (alpha dropped).
         let expected_rgb = rgba_to_rgb(&rgba, 2, 2);
         assert_eq!(pixels, expected_rgb);
+    }
+
+    #[test]
+    fn encode_tiff_writes_the_fabio_description_software_and_sample_format() {
+        // silx `saveImageToFile`: TiffIO(...).writeImage(data, info={"Title":
+        // "OpenGL Plot Snapshot"}) -> ImageDescription "Title=...\n" (270),
+        // Software "PyMca.TiffIO" (305), SampleFormat = 1 (339); no DateTime
+        // (306: `date` is None).
+        let tiff = encode_tiff(&[1, 2, 3, 255], 1, 1);
+        let (_, _, tags, pixels) = parse_tiff(&tiff);
+        let ascii = |tag: u16| {
+            let (typ, count, val) = tags[&tag];
+            assert_eq!(typ, 2, "tag {tag} is ASCII");
+            let off = le_u32(&val) as usize;
+            tiff[off..off + count as usize].to_vec()
+        };
+        assert_eq!(ascii(270), b"Title=OpenGL Plot Snapshot\n");
+        assert_eq!(ascii(305), b"PyMca.TiffIO");
+        assert_eq!(le_short(&tags[&339].2), 1, "SampleFormat = unsigned int");
+        assert!(!tags.contains_key(&306));
+        assert_eq!(pixels, [1, 2, 3]);
     }
 
     #[test]
