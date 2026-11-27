@@ -182,21 +182,37 @@ impl LegendSelector {
                 egui::FontId::proportional(13.0),
                 fg,
             );
-            let check_rect = Rect::from_center_size(
-                pos2(rect.right() - 14.0, rect.center().y),
-                vec2(18.0, 18.0),
+            // silx cbRect: the 30 px strip at the right edge, full row height.
+            let cell = Rect::from_min_max(pos2(rect.right() - 30.0, rect.top()), rect.max);
+            let cell_response = ui.interact(cell, response.id.with("check"), Sense::click());
+            let boxed = Rect::from_center_size(cell.center(), vec2(14.0, 14.0));
+            let visuals = ui.style().interact(&cell_response);
+            let painter = ui.painter();
+            painter.rect(
+                boxed,
+                2.0,
+                visuals.bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
             );
-            let mut visible = row.visible;
-            if ui
-                .put(check_rect, egui::Checkbox::without_text(&mut visible))
-                .changed()
-            {
-                actions.push(LegendSelectorAction::SetVisible(
-                    row.legend.clone(),
-                    visible,
+            if row.visible {
+                let c = boxed.center();
+                painter.add(egui::Shape::line(
+                    vec![
+                        c + vec2(-4.0, 0.0),
+                        c + vec2(-1.0, 3.0),
+                        c + vec2(4.0, -3.0),
+                    ],
+                    egui::Stroke::new(2.0, visuals.fg_stroke.color),
                 ));
             }
-            if response.clicked() {
+            if cell_response.clicked() {
+                actions.push(LegendSelectorAction::SetVisible(
+                    row.legend.clone(),
+                    !row.visible,
+                ));
+            }
+            if response.clicked() && !cell_response.clicked() {
                 actions.push(LegendSelectorAction::SetActive(row.legend.clone()));
             }
             response.context_menu(|ui| {
@@ -378,6 +394,41 @@ mod tests {
         assert_eq!(
             got,
             vec![LegendSelectorAction::SetVisible("second".into(), false)]
+        );
+    }
+
+    #[test]
+    fn check_box_cell_is_the_30_px_strip_at_the_row_right_edge() {
+        let ctx = egui::Context::default();
+        let mut w = LegendSelector::new();
+        let rows = [row("first")];
+        frame(&ctx, &mut w, &rows, vec![]);
+        let r = w.rects[0];
+        let b = egui::PointerButton::Primary;
+        let m = egui::Modifiers::NONE;
+        // silx cbRect spans right-30 .. right over the full row height.
+        let p = pos2(r.right() - 28.0, r.top() + 1.0);
+        let mut got = Vec::new();
+        for ev in [
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton {
+                pos: p,
+                button: b,
+                pressed: true,
+                modifiers: m,
+            },
+            egui::Event::PointerButton {
+                pos: p,
+                button: b,
+                pressed: false,
+                modifiers: m,
+            },
+        ] {
+            got.extend(frame(&ctx, &mut w, &rows, vec![ev]));
+        }
+        assert_eq!(
+            got,
+            vec![LegendSelectorAction::SetVisible("first".into(), false)]
         );
     }
 
