@@ -237,10 +237,8 @@ const PARAMETER_HEADERS: [(&str, &str); 7] = [
         "Second parameter for constraint (max value, or factor/delta)",
     ),
 ];
-/// The `PARAMETER_HEADERS` columns of the estimation / constraint table.
-const INPUT_COLUMNS: [usize; 3] = [0, 1, 4];
-/// The `PARAMETER_HEADERS` columns of the fit result table.
-const RESULT_COLUMNS: [usize; 3] = [0, 2, 3];
+/// The `PARAMETER_HEADERS` columns the table shows, in silx's order.
+const TABLE_COLUMNS: [usize; 5] = [0, 1, 2, 3, 4];
 
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
@@ -713,6 +711,61 @@ fn make_constraint(
             sum: 0.0,
         },
     })
+}
+
+/// The Constraints cell of silx's `Parameters` table for parameter `i`: a code
+/// combo (`UI_CONSTRAINT_KINDS`) and the payload editor for the selected code
+/// (QUOTED min/max, FACTOR/DELTA/SUM reference picker + value).
+fn constraint_cell(ui: &mut egui::Ui, i: usize, names: &[String], constraints: &mut [Constraint]) {
+    ui.horizontal(|ui| {
+        let current = constraint_kind(constraints[i]);
+        let mut kind = current;
+        egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
+            .selected_text(constraint_kind_label(kind))
+            .show_ui(ui, |ui| {
+                for choice in UI_CONSTRAINT_KINDS {
+                    ui.selectable_value(&mut kind, choice, constraint_kind_label(choice));
+                }
+            });
+        if kind != current {
+            // silx rejects FACTOR/DELTA/SUM when no
+            // related parameter exists; leave it.
+            if let Some(c) = make_constraint(kind, i, constraints) {
+                constraints[i] = c;
+            }
+        }
+        // Reference-picker candidates (snapshot
+        // before the &mut borrow below).
+        let tieable: Vec<bool> = constraints
+            .iter()
+            .enumerate()
+            .map(|(j, c)| j != i && !is_tied(*c))
+            .collect();
+        match &mut constraints[i] {
+            Constraint::Quoted { min, max } => {
+                ui.label("min");
+                ui.add(egui::DragValue::new(min).speed(0.1));
+                ui.label("max");
+                ui.add(egui::DragValue::new(max).speed(0.1));
+            }
+            Constraint::Factor { reference, factor } => {
+                reference_param_combo(ui, i, reference, names, &tieable);
+                ui.label("×");
+                ui.add(egui::DragValue::new(factor).speed(0.1));
+            }
+            Constraint::Delta { reference, delta } => {
+                reference_param_combo(ui, i, reference, names, &tieable);
+                ui.label("+");
+                ui.add(egui::DragValue::new(delta).speed(0.1));
+            }
+            Constraint::Sum { reference, sum } => {
+                reference_param_combo(ui, i, reference, names, &tieable);
+                ui.label("Σ−");
+                ui.add(egui::DragValue::new(sum).speed(0.1));
+            }
+            _ => {}
+        }
+    });
 }
 
 /// A combo that picks the *reference* parameter for a `FACTOR`/`DELTA`/`SUM`
@@ -1655,146 +1708,65 @@ impl FitWidget {
                     }
                 });
 
-                // Per-parameter table (silx `FitWidget`), shown for the
-                // single-peak iterative models: an editable initial-value column
-                // (populated after the first fit; the next fit starts from it)
-                // plus a constraint cell — a code combo (`UI_CONSTRAINT_KINDS`)
-                // and the payload editor for the selected code (QUOTED min/max,
-                // FACTOR/DELTA/SUM reference picker + value), all driving
-                // `core::fitting::leastsq_constrained` (silx `Parameters`
-                // Constraints column + cons1/cons2).
-                if let Some(peak_model) = self.selected_choice.peak_model() {
-                    let names = peak_model.param_names();
-                    self.ensure_constraints_len(peak_model);
-                    ui.collapsing("Parameters", |ui| {
-                        egui::Grid::new("fit_params_input_grid")
-                            .num_columns(3)
-                            .show(ui, |ui| {
-                                parameters_header(ui, &INPUT_COLUMNS);
-                                for (i, name) in names.iter().enumerate() {
-                                    ui.label(name);
-                                    match self.initial_params.as_mut() {
-                                        Some(p0) => {
-                                            ui.add(egui::DragValue::new(&mut p0[i]).speed(0.1));
-                                        }
-                                        None => {
-                                            ui.label("—");
-                                        }
-                                    }
-                                    ui.horizontal(|ui| {
-                                        let current = constraint_kind(self.constraints[i]);
-                                        let mut kind = current;
-                                        egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
-                                            .selected_text(constraint_kind_label(kind))
-                                            .show_ui(ui, |ui| {
-                                                for choice in UI_CONSTRAINT_KINDS {
-                                                    ui.selectable_value(
-                                                        &mut kind,
-                                                        choice,
-                                                        constraint_kind_label(choice),
-                                                    );
-                                                }
-                                            });
-                                        if kind != current {
-                                            // silx rejects FACTOR/DELTA/SUM when no
-                                            // related parameter exists; leave it.
-                                            if let Some(c) =
-                                                make_constraint(kind, i, &self.constraints)
-                                            {
-                                                self.constraints[i] = c;
-                                            }
-                                        }
-                                        // Reference-picker candidates (snapshot
-                                        // before the &mut borrow below).
-                                        let tieable: Vec<bool> = self
-                                            .constraints
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(j, c)| j != i && !is_tied(*c))
-                                            .collect();
-                                        match &mut self.constraints[i] {
-                                            Constraint::Quoted { min, max } => {
-                                                ui.label("min");
-                                                ui.add(egui::DragValue::new(min).speed(0.1));
-                                                ui.label("max");
-                                                ui.add(egui::DragValue::new(max).speed(0.1));
-                                            }
-                                            Constraint::Factor { reference, factor } => {
-                                                reference_param_combo(
-                                                    ui, i, reference, &names, &tieable,
-                                                );
-                                                ui.label("×");
-                                                ui.add(egui::DragValue::new(factor).speed(0.1));
-                                            }
-                                            Constraint::Delta { reference, delta } => {
-                                                reference_param_combo(
-                                                    ui, i, reference, &names, &tieable,
-                                                );
-                                                ui.label("+");
-                                                ui.add(egui::DragValue::new(delta).speed(0.1));
-                                            }
-                                            Constraint::Sum { reference, sum } => {
-                                                reference_param_combo(
-                                                    ui, i, reference, &names, &tieable,
-                                                );
-                                                ui.label("Σ−");
-                                                ui.add(egui::DragValue::new(sum).speed(0.1));
-                                            }
-                                            _ => {}
-                                        }
-                                    });
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                // silx `Parameters`: one table, Parameter / Estimation / Fit Value
+                // / Sigma / Constraints. Estimation is the editable start of the
+                // next fit and Constraints drives `leastsq_constrained`; both
+                // exist for the single-peak iterative models only. Sigma is the
+                // constraint-propagated uncertainty silx shows
+                // (`infodict["uncertainties"]`, fitmanager.py:904-909).
+                let peak_model = self.selected_choice.peak_model();
+                if let Some(model) = peak_model {
+                    self.ensure_constraints_len(model);
                 }
-
-                ui.separator();
-
-                // Show fit parameters if available. Iterative fits add a per
-                // parameter estimated error column and a reduced chi-square row
-                // (silx FitWidget results table). The column shows the
-                // constraint-propagated uncertainties — silx displays
-                // `infodict["uncertainties"]` (fitmanager.py:904-909), not the
-                // raw covariance-diagonal errors.
-                if let Some(result) = &self.fit_result {
+                let names: Vec<String> = match (peak_model, &self.fit_result) {
+                    (Some(model), _) => model.param_names().to_vec(),
+                    (None, Some(result)) => result.param_names.clone(),
+                    (None, None) => Vec::new(),
+                };
+                if !names.is_empty() {
                     let errors: Option<Vec<f64>> = self
                         .iterative_result
                         .as_ref()
                         .map(|ir| ir.uncertainties().to_vec());
-                    ui.group(|ui| {
-                        ui.heading("Fit Parameters");
-                        egui::Grid::new("fit_params_grid")
-                            .num_columns(3)
-                            .show(ui, |ui| {
-                                parameters_header(ui, &RESULT_COLUMNS);
-                                for (i, (name, val)) in result
-                                    .param_names
-                                    .iter()
-                                    .zip(result.parameters.iter())
-                                    .enumerate()
-                                {
-                                    ui.label(name);
-                                    ui.label(format!("{val:.6}"));
-                                    match errors.as_ref().and_then(|e| e.get(i)) {
-                                        Some(&err) if err.is_finite() => {
-                                            ui.label(format!("{err:.6}"));
-                                        }
-                                        _ => {
-                                            ui.label("");
+                    egui::Grid::new("fit_params_grid")
+                        .num_columns(TABLE_COLUMNS.len())
+                        .show(ui, |ui| {
+                            parameters_header(ui, &TABLE_COLUMNS);
+                            for (i, name) in names.iter().enumerate() {
+                                ui.label(name);
+                                match (peak_model, self.initial_params.as_mut()) {
+                                    (Some(_), Some(p0)) => {
+                                        ui.add(egui::DragValue::new(&mut p0[i]).speed(0.1));
+                                    }
+                                    _ => {
+                                        ui.label("—");
+                                    }
+                                }
+                                match &self.fit_result {
+                                    Some(r) if r.parameters.len() == names.len() => {
+                                        ui.label(format!("{:.6}", r.parameters[i]));
+                                        match errors.as_ref().and_then(|e| e.get(i)) {
+                                            Some(&err) if err.is_finite() => {
+                                                ui.label(format!("{err:.6}"));
+                                            }
+                                            _ => {
+                                                ui.label("");
+                                            }
                                         }
                                     }
-                                    ui.end_row();
+                                    _ => {
+                                        ui.label("");
+                                        ui.label("");
+                                    }
                                 }
-                            });
-                        if let Some(ir) = &self.iterative_result {
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                ui.label("Reduced chisq:");
-                                ui.label(format_reduced_chisq(ir.reduced_chisq()));
-                            });
-                        }
-                    });
+                                if peak_model.is_some() {
+                                    constraint_cell(ui, i, &names, &mut self.constraints);
+                                } else {
+                                    ui.label("");
+                                }
+                                ui.end_row();
+                            }
+                        });
                     ui.separator();
                 }
 
@@ -2028,8 +2000,7 @@ mod tests {
     fn parameter_tables_use_the_silx_column_headers() {
         use egui_kittest::kittest::Queryable;
         let mut h = labels_of(|ui| {
-            egui::Grid::new("a").show(ui, |ui| parameters_header(ui, &INPUT_COLUMNS));
-            egui::Grid::new("b").show(ui, |ui| parameters_header(ui, &RESULT_COLUMNS));
+            egui::Grid::new("a").show(ui, |ui| parameters_header(ui, &TABLE_COLUMNS));
         });
         for label in [
             "Parameter",

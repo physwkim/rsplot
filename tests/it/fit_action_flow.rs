@@ -526,3 +526,34 @@ fn estimate_fills_the_table_then_start_fit_reports_chisq() {
     assert!(h.query_all_by_label(&text).next().is_some(), "{text:?}");
     assert!(h.query_by_label("Ready").is_some());
 }
+
+/// silx `Parameters` is one table: Parameter, Estimation, Fit Value, Sigma and
+/// Constraints share a single header row, visible without expanding anything.
+#[test]
+fn parameters_are_one_table_with_the_silx_columns() {
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    fit.borrow_mut()
+        .set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
+    let mut h = open_fit_window(fit.clone());
+    h.get_by_label("Start Fit").click();
+    h.run();
+    for header in [
+        "Parameter",
+        "Estimation",
+        "Fit Value",
+        "Sigma",
+        "Constraints",
+    ] {
+        assert_eq!(
+            h.query_all_by_label(header).count(),
+            1,
+            "{header} appears once"
+        );
+    }
+}
