@@ -148,7 +148,7 @@ impl LegendSelector {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &row.legend)
             });
-            let bg = if row.active {
+            let bg = if row.active || response.hovered() {
                 ui.visuals().selection.bg_fill
             } else if i % 2 == 1 {
                 Color32::from_gray(240)
@@ -395,6 +395,35 @@ mod tests {
             got,
             vec![LegendSelectorAction::SetVisible("second".into(), false)]
         );
+    }
+
+    #[test]
+    fn hovered_row_is_filled_with_the_selection_colour() {
+        let ctx = egui::Context::default();
+        let mut w = LegendSelector::new();
+        let rows = [row("first"), row("second")];
+        frame(&ctx, &mut w, &rows, vec![]);
+        let r = w.rects[1];
+        let p = pos2(r.left() + 100.0, r.center().y);
+        frame(&ctx, &mut w, &rows, vec![egui::Event::PointerMoved(p)]);
+        let mut shapes = Vec::new();
+        let raw = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(p)],
+            ..Default::default()
+        };
+        let out = {
+            use crate::test_util::HeadlessRun;
+            ctx.run_headless(raw, |ui| {
+                w.show(ui, &rows);
+            })
+        };
+        for c in &out.shapes {
+            if let egui::epaint::Shape::Rect(rs) = &c.shape {
+                shapes.push((rs.rect, rs.fill));
+            }
+        }
+        let fill = shapes.iter().find(|(rect, _)| *rect == r).unwrap().1;
+        assert_eq!(fill, ctx.global_style().visuals.selection.bg_fill);
     }
 
     #[test]
