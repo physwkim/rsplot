@@ -72,6 +72,7 @@ mod legend_selector_wiring;
 mod limits_history_lifecycle;
 mod limits_toolbar_commit;
 mod log_aspect_toggle;
+mod log_reset_zoom;
 mod marker_coverage_caret_heart_render;
 mod marker_coverage_fill_render;
 mod marker_coverage_stroke_render;

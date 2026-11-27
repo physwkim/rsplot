@@ -10863,7 +10863,14 @@ impl PlotWidget {
             y_right: plot.y2.filter(|_| !y2_auto),
         };
         if !fixed.any() {
-            return raw_data_range_from_bounds(&self.data_bounds);
+            let mut range = raw_data_range_from_bounds(&self.data_bounds);
+            // silx `getDataRange` drops points a log axis cannot show, from
+            // both coordinates of the point.
+            if self.is_x_logarithmic() || self.is_y_logarithmic() {
+                range.x = self.positive_data_range(true);
+                range.y = self.positive_data_range(false);
+            }
+            return range;
         }
         let logs = (self.is_x_logarithmic(), self.is_y_logarithmic());
         let mut merged = DataBounds::default();
