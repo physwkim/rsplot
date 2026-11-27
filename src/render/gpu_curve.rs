@@ -925,6 +925,14 @@ fn cumulative_arclen(
     let mut acc = 0.0f32;
     let mut prev: Option<[f32; 2]> = None;
     for (&px, &py) in x.iter().zip(y) {
+        // silx distancesFromArrays: a non-finite point ends the sub-line and the
+        // distance restarts at 0 after it.
+        if !(px.is_finite() && py.is_finite()) {
+            out.push(f32::NAN);
+            acc = 0.0;
+            prev = None;
+            continue;
+        }
         let p = project_px(offset.relative(px, py), &ortho, axis_scale, half_vp);
         if let Some(q) = prev {
             let (dx, dy) = (p[0] - q[0], p[1] - q[1]);
@@ -1903,6 +1911,30 @@ mod tests {
             (total - expected).abs() <= 1e-2,
             "arc length {total} vs pixel distance {expected}"
         );
+    }
+
+    #[test]
+    fn cumulative_arclen_restarts_after_a_non_finite_point() {
+        use crate::core::transform::{Axis, Transform};
+        use egui::{Rect, pos2};
+
+        // silx distancesFromArrays([0,3,6,nan,10,13,16], [0,4,8,1,0,4,8]) =
+        // [0, 5, 10, nan, 0, 5, 10]: the distance restarts after each gap.
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(16.0, 8.0));
+        let t = Transform::with_axes(Axis::linear(0.0, 16.0), Axis::linear(0.0, 8.0), area);
+        let ortho = t.ortho_matrix_f64();
+        let x = vec![0.0, 3.0, 6.0, f64::NAN, 10.0, 13.0, 16.0];
+        let y = vec![0.0, 4.0, 8.0, 1.0, 0.0, 4.0, 8.0];
+        let lens = cumulative_arclen(
+            &x,
+            &y,
+            DataOffset::default(),
+            &ortho,
+            [Scale::Linear; 2],
+            [16.0, 8.0],
+        );
+        assert_eq!(&lens[..3], &[0.0, 5.0, 10.0]);
+        assert_eq!(&lens[4..], &[0.0, 5.0, 10.0]);
     }
 
     #[test]
