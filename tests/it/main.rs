@@ -120,6 +120,7 @@ mod scene3d_isosurface_render;
 mod scene3d_lines_gl;
 mod scene3d_mesh_render;
 mod scene3d_overview_render;
+mod scene3d_point_clip;
 mod scene3d_points_render;
 mod scene3d_render;
 mod scene3d_scatter2d_render;

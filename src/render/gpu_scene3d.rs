@@ -194,7 +194,7 @@ impl PointMarker {
 }
 
 /// One scatter point (one instance): world-space centre, linear-premultiplied
-/// RGBA, pixel diameter, and marker id. `repr(C)` so the 36-byte stride matches
+/// RGBA, pixel diameter, and marker id. `repr(C)` so the 52-byte stride matches
 /// `SCENE3D_POINT_ATTRS` and `scene3d_points.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -207,11 +207,27 @@ pub struct Scene3dPoint {
     pub size: f32,
     /// Marker shape id (see [`PointMarker::id`]).
     pub marker: u32,
+    /// World-space half-space `(n, d)`: a fragment is kept when
+    /// `n·p + d >= 0` (silx clips each sprite fragment, not its centre).
+    /// [`POINT_NOT_CLIPPED`] keeps everything.
+    pub clip: [f32; 4],
+}
+
+/// `Scene3dPoint::clip` of a point no clip plane applies to.
+const POINT_NOT_CLIPPED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+impl Scene3dPoint {
+    /// Whether the point's centre is on the kept side of its clip plane.
+    fn centre_kept(&self) -> bool {
+        let [nx, ny, nz, d] = self.clip;
+        nx * self.pos[0] + ny * self.pos[1] + nz * self.pos[2] + d >= 0.0
+    }
 }
 
 /// Per-instance attributes for [`Scene3dPoint`]: pos at location 0 (offset 0),
-/// color at 1 (offset 12), size at 2 (offset 28), marker at 3 (offset 32).
-const SCENE3D_POINT_ATTRS: [wgpu::VertexAttribute; 4] = [
+/// color at 1 (offset 12), size at 2 (offset 28), marker at 3 (offset 32),
+/// clip plane at 4 (offset 36).
+const SCENE3D_POINT_ATTRS: [wgpu::VertexAttribute; 5] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -231,6 +247,11 @@ const SCENE3D_POINT_ATTRS: [wgpu::VertexAttribute; 4] = [
         format: wgpu::VertexFormat::Uint32,
         offset: 32,
         shader_location: 3,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 36,
+        shader_location: 4,
     },
 ];
 
@@ -476,6 +497,10 @@ struct Scene3dPointParams {
     view_row_z: [f32; 4],
     viewport: [f32; 2],
     _pad: [f32; 2],
+    /// Inverse of `mvp`, to put a sprite corner back in world space for the
+    /// per-fragment clip. Last, because the wide-line and text shaders share
+    /// this block and read only the fields above.
+    inv_mvp: [[f32; 4]; 4],
 }
 
 /// `mesh_data_index` value of a mesh vertex that is not a data point.
@@ -642,6 +667,7 @@ impl Scene3dGeometry {
         self.points
             .iter()
             .zip(&self.point_pick_px)
+            .filter(|(p, _)| p.centre_kept())
             .map(|(p, &pick_px)| (Vec3::from_array(p.pos), pick_px))
             .collect()
     }
@@ -782,8 +808,9 @@ impl Scene3dGeometry {
     /// Keep only the part on the positive side of the plane `(point, normal)`,
     /// cutting lines and triangles at the plane and interpolating colour,
     /// normal and texture coordinate (silx `ClippingPlane`: a fragment is
-    /// discarded when `normal·(p − point) < 1e-4`). Points and pick anchors
-    /// are kept or dropped whole; an image layer the plane crosses becomes a
+    /// discarded when `normal·(p − point) < 1e-4`). A point sprite is cut per
+    /// fragment by its shader and picked by its centre; pick anchors are kept
+    /// or dropped whole; an image layer the plane crosses becomes a
     /// textured mesh.
     pub fn clip_to_half_space(&mut self, point: Vec3, normal: Vec3) {
         let side = |p: [f32; 3]| normal.dot(Vec3::from_array(p) - point) - CLIP_EPSILON;
@@ -877,11 +904,17 @@ impl Scene3dGeometry {
         self.meshes = meshes;
         self.mesh_data_index = mesh_data_index;
 
-        let keep: Vec<bool> = self.points.iter().map(|p| side(p.pos) >= 0.0).collect();
-        let mut flags = keep.iter();
-        self.points.retain(|_| *flags.next().unwrap());
-        let mut flags = keep.iter();
-        self.point_pick_px.retain(|_| *flags.next().unwrap());
+        // A point sprite is cut per fragment in the shader, like silx; its
+        // centre alone decides the pick.
+        let plane = [
+            normal.x,
+            normal.y,
+            normal.z,
+            -normal.dot(point) - CLIP_EPSILON,
+        ];
+        for p in &mut self.points {
+            p.clip = plane;
+        }
         self.line_pick_anchors.retain(|&p| side(p) >= 0.0);
 
         // Image layers the plane crosses become textured meshes so they can be cut.
@@ -1226,6 +1259,7 @@ impl Scene3dGeometry {
             color: rgba,
             size,
             marker: marker.id(),
+            clip: POINT_NOT_CLIPPED,
         });
         self.point_pick_px.push(pick_px);
     }
@@ -3269,6 +3303,13 @@ impl Scene3dFrame {
     }
 }
 
+/// Inverse of a column-major GPU matrix (identity when singular).
+fn invert_gpu_cols(cols: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let rows = std::array::from_fn(|r| std::array::from_fn(|c| cols[c][r]));
+    let inv = Mat4 { rows }.inverse().unwrap_or(Mat4::IDENTITY);
+    std::array::from_fn(|c| std::array::from_fn(|r| inv.rows[r][c]))
+}
+
 /// The orientation indicator's per-frame camera state (silx
 /// `_OverviewViewport`, `Plot3DWidget.py:51-93`): the companion scene to draw
 /// and the slaved camera's matrices, stamped into that scene's uniforms before
@@ -3366,6 +3407,7 @@ fn write_scene_uniforms(
         view_row_z,
         viewport,
         _pad: [0.0, 0.0],
+        inv_mvp: invert_gpu_cols(mvp),
     };
     queue.write_buffer(
         &scene.point_params_buf,
