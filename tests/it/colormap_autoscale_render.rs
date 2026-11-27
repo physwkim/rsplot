@@ -121,7 +121,13 @@ fn image_view_colorbar_shows_the_autoscaled_range() {
     view.set_image(2, 1, &[10.0, 20.0], Colormap::autoscale(ColormapName::Gray))
         .expect("image data");
     let bar = view.colorbar();
-    assert_eq!((bar.colormap.vmin, bar.colormap.vmax), (10.0, 20.0));
+    assert_eq!(
+        (
+            bar.colormap.as_ref().unwrap().vmin,
+            bar.colormap.as_ref().unwrap().vmax
+        ),
+        (10.0, 20.0)
+    );
 }
 
 #[test]
@@ -141,7 +147,10 @@ fn autoscale_scatter_points_span_their_value_range() {
     scatter.set_visualization(ScatterVisualization::Points);
     let bar = scatter.colorbar().expect("colorbar after set_data");
     assert_eq!(
-        (bar.colormap.vmin, bar.colormap.vmax),
+        (
+            bar.colormap.as_ref().unwrap().vmin,
+            bar.colormap.as_ref().unwrap().vmax
+        ),
         (10.0, 20.0),
         "the colorbar shows the autoscaled range"
     );

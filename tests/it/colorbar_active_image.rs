@@ -48,3 +48,68 @@ fn colorbar_follows_the_active_image_not_the_top_one() {
     );
     let _ = a;
 }
+
+#[test]
+fn rgba_active_image_leaves_an_empty_colorbar() {
+    // silx `_activeImageChanged`: an RGB(A) image gives `setColormap(None)`,
+    // the bar stays but shows no colormap.
+    let (mut h, plot) = shown();
+    plot.borrow_mut()
+        .add_image_spec(rsplot::ImageSpec::rgba(1, 1, &[[255, 0, 0, 255]]));
+    h.run();
+    let p = plot.borrow();
+    assert!(p.colorbar_colormap().is_none());
+    assert!(p.colorbar_is_empty(), "the bar is shown, without colormap");
+}
+
+#[test]
+fn removing_the_active_image_empties_the_colorbar() {
+    // `_activeImageChanged(legend=None)` with no scatter: `setColormap(None)`.
+    let (mut h, plot) = shown();
+    let img =
+        plot.borrow_mut()
+            .add_image(1, 1, &[1.0], Colormap::new(ColormapName::Viridis, 0.0, 3.0));
+    h.run();
+    assert!(!plot.borrow().colorbar_is_empty());
+    plot.borrow_mut().remove(img);
+    h.run();
+    assert!(plot.borrow().colorbar_is_empty());
+}
+
+#[test]
+fn a_plot_without_image_events_has_no_colorbar() {
+    let (mut h, plot) = shown();
+    h.run();
+    assert!(!plot.borrow().colorbar_is_empty());
+    assert!(plot.borrow().colorbar_colormap().is_none());
+}
+
+#[test]
+fn default_colormap_change_drives_the_bar_only_without_active_items() {
+    // silx `_defaultColormapChanged`: synced only when there is no active
+    // image and no active scatter.
+    let (mut h, plot) = shown();
+    plot.borrow_mut()
+        .set_default_colormap(Colormap::new(ColormapName::Magma, 0.0, 1.0));
+    h.run();
+    assert_eq!(
+        plot.borrow().colorbar_colormap().unwrap().name(),
+        Some("magma".to_owned())
+    );
+    let img =
+        plot.borrow_mut()
+            .add_image(1, 1, &[1.0], Colormap::new(ColormapName::Viridis, 0.0, 3.0));
+    h.run();
+    plot.borrow_mut()
+        .set_default_colormap(Colormap::new(ColormapName::Gray, 0.0, 1.0));
+    h.run();
+    assert_eq!(
+        plot.borrow().colorbar_colormap().unwrap().name(),
+        Some("viridis".to_owned()),
+        "an active image keeps the bar"
+    );
+    // Image gone: the bar is empty, the default is not re-applied.
+    plot.borrow_mut().remove(img);
+    h.run();
+    assert!(plot.borrow().colorbar_colormap().is_none());
+}

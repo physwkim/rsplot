@@ -9462,11 +9462,23 @@ impl PlotWidget {
     }
 
     pub fn set_default_colormap(&mut self, colormap: Colormap) {
+        // silx `ColorBarWidget._defaultColormapChanged`: the bar follows the
+        // default only while no image and no scatter is active.
+        if self.active.image.is_none() && self.active.scatter.is_none() {
+            self.backend.set_colorbar_default(colormap.clone());
+        }
         self.default_colormap = colormap;
     }
 
     pub fn colorbar_colormap(&self) -> Option<&Colormap> {
         self.backend.plot().colormap.as_ref()
+    }
+
+    /// The colorbar is followed but shows no colormap (silx
+    /// `ColorBarWidget.setColormap(None)`: an RGB(A) active image, or the
+    /// active image gone): the bar draws as an empty outline.
+    pub fn colorbar_is_empty(&self) -> bool {
+        self.backend.plot().colorbar_empty
     }
 
     /// The active image's raw scalar pixels as `f64`, row-major (silx
@@ -21502,8 +21514,8 @@ mod tests {
         // colormap value limits (silx getColorBarWidget).
         let cmap = Colormap::viridis(-3.0, 9.5);
         let bar = image_view_colorbar(&cmap);
-        assert_eq!(bar.colormap.vmin, -3.0);
-        assert_eq!(bar.colormap.vmax, 9.5);
+        assert_eq!(bar.colormap.as_ref().unwrap().vmin, -3.0);
+        assert_eq!(bar.colormap.as_ref().unwrap().vmax, 9.5);
         assert_eq!(
             bar.orientation,
             crate::widget::colorbar::ColorBarOrientation::Vertical
@@ -21521,8 +21533,8 @@ mod tests {
         );
         let cmap = Colormap::viridis(2.5, 41.0);
         let bar = scatter_view_colorbar(Some(&cmap)).expect("colorbar after set_data");
-        assert_eq!(bar.colormap.vmin, 2.5);
-        assert_eq!(bar.colormap.vmax, 41.0);
+        assert_eq!(bar.colormap.as_ref().unwrap().vmin, 2.5);
+        assert_eq!(bar.colormap.as_ref().unwrap().vmax, 41.0);
         assert_eq!(
             bar.orientation,
             crate::widget::colorbar::ColorBarOrientation::Vertical

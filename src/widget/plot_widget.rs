@@ -564,7 +564,7 @@ impl<'a> PlotView<'a> {
 
         // Chrome gutters depend only on which axes/colorbar/labels show, not on
         // limits.
-        let with_colorbar = plot.colormap.is_some() && plot.show_colorbar;
+        let with_colorbar = (plot.colormap.is_some() || plot.colorbar_empty) && plot.show_colorbar;
         let with_y2 = plot.y2.is_some();
         let axes_displayed = plot.axes_displayed();
         let chrome_request = chrome::ChromeRequest {
@@ -814,6 +814,9 @@ impl<'a> PlotView<'a> {
         // The drag is surfaced for the caller to apply (single-owner).
         let mut colorbar_dragged_levels = None;
         let mut colorbar_dragged_gamma = None;
+        if let (Some(cbar), None) = (chrome_layout.colorbar, plot.colormap.as_ref()) {
+            chrome::draw_empty_colorbar(painter, cbar, &style);
+        }
         if let (Some(cbar), Some(cmap)) = (chrome_layout.colorbar, plot.colormap.as_ref()) {
             if plot.colorbar_interactive {
                 let range = plot.colorbar_value_range.unwrap_or((cmap.vmin, cmap.vmax));

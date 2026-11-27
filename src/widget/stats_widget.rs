@@ -7,8 +7,8 @@
 //! computed [`Stats`] rows but are not default table columns (silx's default
 //! table has none).
 //!
-//! It carries an auto/manual update toggle (silx `setUpdateMode`,
-//! StatsWidget.py:1258-1263) and a "use visible data range" toggle (silx
+//! It has an auto/manual update mode (silx `setUpdateMode`,
+//! StatsWidget.py:1258-1263, API only) and a "use visible data range" toggle (silx
 //! `setStatsOnVisibleData`, StatsWidget.py:1254) that selects between
 //! [`StatScope::All`] and [`StatScope::OnLimits`].
 //!
@@ -538,7 +538,7 @@ impl StatsWidget {
         self.needs_update = false;
     }
 
-    /// Render the toolbar (update-mode + visible-data toggles) and the table.
+    /// Render the toolbar (item and data-range choices, update mode) and the table.
     ///
     /// `inputs` is the current set of `(label, data)` items; `viewport` is the
     /// visible data rectangle used when the on-visible-data toggle is on.
@@ -549,23 +549,44 @@ impl StatsWidget {
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
         ui.horizontal(|ui| {
-            let mut auto = self.update_mode == UpdateMode::Auto;
-            if ui.checkbox(&mut auto, "Auto update").changed() {
-                self.set_update_mode(if auto {
-                    UpdateMode::Auto
-                } else {
-                    UpdateMode::Manual
-                });
+            // silx `_OptionsWidget`: two exclusive pairs of choices, the
+            // update action only in manual mode.
+            let all = ui
+                .selectable_label(!self.display_only_active, "All items")
+                .on_hover_text("Display stats for all available items.");
+            let active = ui
+                .selectable_label(self.display_only_active, "Active items only")
+                .on_hover_text("Display stats for active items only.");
+            if all.clicked() {
+                self.set_display_only_active_item(false);
             }
-            let mut on_visible = self.on_visible_data;
-            if ui.checkbox(&mut on_visible, "Visible data only").changed() {
-                self.set_on_visible_data(on_visible);
+            if active.clicked() {
+                self.set_display_only_active_item(true);
             }
-            let mut only_active = self.display_only_active;
-            if ui.checkbox(&mut only_active, "Active item only").changed() {
-                self.set_display_only_active_item(only_active);
+            ui.separator();
+            let full = ui
+                .selectable_label(!self.on_visible_data, "Use the full data range")
+                .on_hover_text("Use the full data range.");
+            let visible = ui
+                .selectable_label(self.on_visible_data, "Use the visible data range")
+                .on_hover_text(
+                    "Use the visible data range.\nIf activated the data is filtered to only \
+                     use visible data of the plot. The filtering is a data sub-sampling. \
+                     No interpolation is made to fit data to boundaries.",
+                );
+            if full.clicked() {
+                self.set_on_visible_data(false);
             }
-            if self.update_mode == UpdateMode::Manual && ui.button("Update").clicked() {
+            if visible.clicked() {
+                self.set_on_visible_data(true);
+            }
+            ui.separator();
+            if self.update_mode == UpdateMode::Manual
+                && ui
+                    .button("update statistics")
+                    .on_hover_text("update statistics")
+                    .clicked()
+            {
                 self.request_update();
             }
         });
@@ -586,12 +607,14 @@ impl StatsWidget {
                                 Some((c, false)) if c == n => " v",
                                 _ => "",
                             };
-                            let response = ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("{title}{arrow}")).strong(),
+                            let response = centered(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("{title}{arrow}")).strong(),
+                                    )
+                                    .sense(egui::Sense::click()),
                                 )
-                                .sense(egui::Sense::click()),
-                            );
+                            });
                             if response.clicked() {
                                 let ascending = !matches!(self.sort, Some((c, true)) if c == n);
                                 self.sort_by_column(Some((n, ascending)));
@@ -608,11 +631,13 @@ impl StatsWidget {
                             let selected = self.selected.as_deref() == Some(legend.as_str());
                             let mut clicked = false;
                             for (n, cell) in cells.iter().enumerate() {
-                                let response = if n == 0 {
-                                    ui.selectable_label(selected, cell)
-                                } else {
-                                    ui.add(egui::Label::new(cell).sense(egui::Sense::click()))
-                                };
+                                let response = centered(ui, |ui| {
+                                    if n == 0 {
+                                        ui.selectable_label(selected, cell)
+                                    } else {
+                                        ui.add(egui::Label::new(cell).sense(egui::Sense::click()))
+                                    }
+                                });
                                 clicked |= response.clicked();
                                 if let Some(tip) = self.cell_tooltip(n) {
                                     response.on_hover_text(tip);
@@ -628,6 +653,15 @@ impl StatsWidget {
     }
 }
 
+/// silx `StatsTable` aligns every cell `AlignHCenter | AlignVCenter`.
+fn centered(
+    ui: &mut egui::Ui,
+    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), add)
+        .inner
+}
+
 /// The label / read-only value pairs shared by [`BasicLineStatsWidget`] and
 /// [`BasicGridStatsWidget`] (silx `_BaseLineStatsWidget`,
 /// StatsWidget.py:1330-1488): the default stats of the active item of one
@@ -638,6 +672,10 @@ struct LineStats {
     table: StatsWidget,
     /// One text per default stat; empty while no item is shown.
     values: Vec<String>,
+    /// silx `showControl`: the update-mode control is shown.
+    control_visible: bool,
+    /// silx `showRadioButtons`: the auto / manual radio buttons are shown.
+    radio_visible: bool,
 }
 
 impl LineStats {
@@ -648,7 +686,39 @@ impl LineStats {
             kind,
             table,
             values: vec![String::new(); STAT_COLUMNS.len()],
+            control_visible: true,
+            radio_visible: false,
         }
+    }
+
+    /// silx `UpdateModeWidget`: optional auto / manual radio buttons and the
+    /// refresh button, which acts only in manual mode.
+    fn control_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        vp: Viewport,
+    ) {
+        if !self.control_visible {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if self.radio_visible {
+                let mode = self.table.update_mode();
+                if ui.radio(mode == UpdateMode::Auto, "auto").clicked() {
+                    self.table.set_update_mode(UpdateMode::Auto);
+                }
+                if ui.radio(mode == UpdateMode::Manual, "manual").clicked() {
+                    self.table.set_update_mode(UpdateMode::Manual);
+                }
+            }
+            if ui.button("↻").on_hover_text("update statistics").clicked()
+                && self.table.update_mode() == UpdateMode::Manual
+            {
+                self.update_all(inputs, active, vp);
+            }
+        });
     }
 
     /// `_updateAllStats`: fills the values from the single active item of the
@@ -778,8 +848,28 @@ impl BasicGridStatsWidget {
         self.core.update_all(inputs, active, viewport);
     }
 
-    /// Draw the label / value grid.
-    pub fn ui(&self, ui: &mut egui::Ui) {
+    /// silx `showControl`.
+    pub fn show_control(&mut self, visible: bool) {
+        self.core.control_visible = visible;
+    }
+
+    /// silx `showRadioButtons` (hidden by default).
+    pub fn show_radio_buttons(&mut self, show: bool) {
+        self.core.radio_visible = show;
+    }
+
+    /// Draw the update control above the label / value grid (silx
+    /// `BasicGridStatsWidget` layout), refreshing from the items first
+    /// ([`Self::update`]).
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        self.core.observe(inputs, active, viewport);
+        self.core.control_ui(ui, inputs, active, viewport);
         egui::Grid::new("basic_grid_stats").show(ui, |ui| {
             for (i, label) in self.labels().iter().enumerate() {
                 ui.label(label);
@@ -862,13 +952,33 @@ impl BasicLineStatsWidget {
         self.core.update_all(inputs, active, viewport);
     }
 
-    /// Draw the wrapping label / value line.
-    pub fn ui(&self, ui: &mut egui::Ui) {
+    /// silx `showControl`.
+    pub fn show_control(&mut self, visible: bool) {
+        self.core.control_visible = visible;
+    }
+
+    /// silx `showRadioButtons` (hidden by default).
+    pub fn show_radio_buttons(&mut self, show: bool) {
+        self.core.radio_visible = show;
+    }
+
+    /// Draw the wrapping label / value line with the update control after it
+    /// (silx `BasicLineStatsWidget` layout), refreshing from the items first
+    /// ([`Self::update`]).
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        inputs: &[(&str, StatsInput<'_>)],
+        active: &[&str],
+        viewport: Option<((f64, f64), (f64, f64))>,
+    ) {
+        self.core.observe(inputs, active, viewport);
         ui.horizontal_wrapped(|ui| {
             for (label, value) in self.labels().iter().zip(&self.core.values) {
                 ui.label(label);
                 ui.label(value);
             }
+            self.core.control_ui(ui, inputs, active, viewport);
         });
     }
 }

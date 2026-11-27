@@ -44,8 +44,9 @@ pub enum ColorBarOrientation {
 /// end labels, and an optional legend.
 #[derive(Clone, Debug)]
 pub struct ColorBarWidget {
-    /// The colormap whose gradient and value range are displayed.
-    pub colormap: Colormap,
+    /// The colormap whose gradient and value range are displayed; `None` is
+    /// silx's "no colormap" bar: a disabled outline, no ticks, empty labels.
+    pub colormap: Option<Colormap>,
     /// Bar orientation.
     pub orientation: ColorBarOrientation,
     /// Legend/title drawn beside the bar (rotated when vertical). Empty hides
@@ -83,6 +84,12 @@ const BAR_THICKNESS: f32 = 25.0;
 const TICK_FONT_SIZE: f32 = 11.0;
 /// Gap between a tick mark and its label, in points.
 const TICK_LABEL_GAP: f32 = 3.0;
+/// Height reserved for each min/max end-label row above and below a vertical
+/// bar (silx `ColorScaleBar` grid rows 0 and 2, one `QLabel` line each).
+const END_LABEL_HEIGHT: f32 = 14.0;
+/// Margin kept free at both ends of the bar so edge tick labels fit (silx
+/// `ColorScaleBar._TEXT_MARGIN`, shared by `_ColorScale` and `_TickBar`).
+const TEXT_MARGIN: f32 = 5.0;
 /// silx default tick density (`_TickBar.DEFAULT_TICK_DENSITY`): ticks per pixel.
 const DEFAULT_TICK_DENSITY: f64 = 0.015;
 
@@ -90,13 +97,22 @@ impl ColorBarWidget {
     /// A vertical colorbar for `colormap` with no legend.
     pub fn new(colormap: Colormap) -> Self {
         Self {
-            colormap,
+            colormap: Some(colormap),
             orientation: ColorBarOrientation::Vertical,
             legend: String::new(),
             min_max_visible: true,
             ticks_number: None,
             ticks_density: DEFAULT_TICK_DENSITY,
             display_type: None,
+        }
+    }
+
+    /// A colorbar with no colormap (silx `ColorScaleBar.setColormap(None)`):
+    /// a disabled outline with no gradient, ticks or end-label text.
+    pub fn empty() -> Self {
+        Self {
+            colormap: None,
+            ..Self::new(Colormap::viridis(0.0, 1.0))
         }
     }
 
@@ -136,11 +152,11 @@ impl ColorBarWidget {
 
     /// The colormap value at fraction `frac` along the bar (0 = `vmin`, 1 =
     /// `vmax`), clipped to `[0, 1]` — silx
-    /// `_ColorScale.getValueFromRelativePosition`.
-    pub fn value_at_frac(&self, frac: f64) -> f64 {
+    /// `_ColorScale.getValueFromRelativePosition`; `None` without a colormap.
+    pub fn value_at_frac(&self, frac: f64) -> Option<f64> {
         let frac = frac.clamp(0.0, 1.0);
-        let cm = &self.colormap;
-        match cm.normalization {
+        let cm = self.colormap.as_ref()?;
+        Some(match cm.normalization {
             // The gamma ratio is `x^gamma` on the linear range.
             Normalization::Gamma => {
                 cm.vmin + (cm.vmax - cm.vmin) * frac.powf(1.0 / f64::from(cm.gamma))
@@ -149,23 +165,24 @@ impl ColorBarWidget {
                 let (lo, hi) = (norm.transform(cm.vmin), norm.transform(cm.vmax));
                 norm.inverse_transform(lo + (hi - lo) * frac)
             }
-        }
+        })
     }
 
     /// Full-precision `repr` of the `(min, max)` values, the end labels'
     /// tooltips (silx `_updateMinMax`: `setToolTip(repr(value))`).
     pub fn end_label_tooltips(&self) -> (String, String) {
         use crate::widget::stats_widget::python_repr_float as repr;
-        (repr(self.colormap.vmin), repr(self.colormap.vmax))
+        match &self.colormap {
+            Some(cm) => (repr(cm.vmin), repr(cm.vmax)),
+            None => (String::new(), String::new()),
+        }
     }
 
     /// The `(min, max)` end-label texts, `None` when hidden.
     fn end_label_texts(&self) -> Option<(String, String)> {
-        self.min_max_visible.then(|| {
-            (
-                format_end_label(self.colormap.vmin),
-                format_end_label(self.colormap.vmax),
-            )
+        self.min_max_visible.then(|| match &self.colormap {
+            Some(cm) => (format_end_label(cm.vmin), format_end_label(cm.vmax)),
+            None => (String::new(), String::new()),
         })
     }
 
@@ -198,25 +215,35 @@ impl ColorBarWidget {
         let bar_rect = self.bar_rect(self.split_legend(rect).0);
         if let Some(pos) = response.hover_pos() {
             if bar_rect.contains(pos) {
+                // silx `_ColorScale._getRelativePosition`: the margin counts
+                // out of the widget height, the value is clipped afterwards.
                 let frac = match self.orientation {
                     ColorBarOrientation::Vertical => {
-                        (bar_rect.bottom() - pos.y) / bar_rect.height()
+                        (bar_rect.bottom() - TEXT_MARGIN - pos.y)
+                            / (bar_rect.height() - 2.0 * TEXT_MARGIN)
                     }
-                    ColorBarOrientation::Horizontal => (pos.x - bar_rect.left()) / bar_rect.width(),
+                    ColorBarOrientation::Horizontal => {
+                        (pos.x - bar_rect.left() - TEXT_MARGIN)
+                            / (bar_rect.width() - 2.0 * TEXT_MARGIN)
+                    }
                 };
-                let text = crate::widget::stats_widget::python_repr_float(
-                    self.value_at_frac(f64::from(frac)),
-                );
-                return response.on_hover_text_at_pointer(text);
+                return match self.value_at_frac(f64::from(frac)) {
+                    Some(v) => response.on_hover_text_at_pointer(
+                        crate::widget::stats_widget::python_repr_float(v),
+                    ),
+                    None => response,
+                };
             }
             if self.min_max_visible && !bar_rect.contains(pos) {
                 let (lo, hi) = self.end_label_tooltips();
                 let near_max = match self.orientation {
-                    ColorBarOrientation::Vertical => pos.y < bar_rect.center().y,
+                    ColorBarOrientation::Vertical => pos.y < bar_rect.top(),
                     ColorBarOrientation::Horizontal => pos.x > bar_rect.center().x,
                 };
                 let on_labels = match self.orientation {
-                    ColorBarOrientation::Vertical => pos.x > bar_rect.right(),
+                    ColorBarOrientation::Vertical => {
+                        pos.y < bar_rect.top() || pos.y > bar_rect.bottom()
+                    }
                     ColorBarOrientation::Horizontal => pos.y > bar_rect.bottom(),
                 };
                 if on_labels {
@@ -236,9 +263,16 @@ impl ColorBarWidget {
         let (bar_area, legend_area) = self.split_legend(rect);
         let bar_rect = self.bar_rect(bar_area);
 
-        self.paint_gradient(painter, bar_rect);
+        let gradient_rect = self.gradient_rect(bar_rect);
+        // No colormap: the Disabled WindowText pen and no gradient.
+        let stroke = if self.colormap.is_some() {
+            self.paint_gradient(painter, gradient_rect);
+            stroke
+        } else {
+            Stroke::new(1.0_f32, fg.gamma_multiply(0.4))
+        };
         painter.rect_stroke(
-            bar_rect,
+            gradient_rect,
             egui::CornerRadius::ZERO,
             stroke,
             egui::StrokeKind::Inside,
@@ -289,20 +323,50 @@ impl ColorBarWidget {
         }
     }
 
-    /// The gradient strip rect inside `area`: a fixed-thickness band against the
-    /// leading edge, leaving the rest of the cross axis for ticks/labels.
+    /// The gradient strip rect inside `area`: a fixed-thickness band, leaving
+    /// the rest of the cross axis for ticks/labels (to its left when vertical,
+    /// below it when horizontal).
     fn bar_rect(&self, area: Rect) -> Rect {
         let thickness = BAR_THICKNESS.min(match self.orientation {
             ColorBarOrientation::Vertical => area.width(),
             ColorBarOrientation::Horizontal => area.height(),
         });
         match self.orientation {
+            // silx `ColorScaleBar`: the colorscale is the right column, the
+            // tick bar sits to its left, the end labels in the rows above and
+            // below.
             ColorBarOrientation::Vertical => {
-                Rect::from_min_max(area.min, pos2(area.left() + thickness, area.bottom()))
+                let row = if self.min_max_visible {
+                    END_LABEL_HEIGHT
+                } else {
+                    0.0
+                };
+                Rect::from_min_max(
+                    pos2(area.right() - thickness, area.top() + row),
+                    pos2(area.right(), area.bottom() - row),
+                )
             }
             ColorBarOrientation::Horizontal => {
                 Rect::from_min_max(area.min, pos2(area.right(), area.top() + thickness))
             }
+        }
+    }
+
+    /// The gradient rect inside `bar_rect`: inset by [`TEXT_MARGIN`] at both
+    /// ends of the value axis and one pixel short of the far end, as silx
+    /// `_ColorScale.paintEvent` draws `QRect(0, margin, w - 1, h - 2*margin - 1)`.
+    fn gradient_rect(&self, bar_rect: Rect) -> Rect {
+        let lead = TEXT_MARGIN;
+        let trail = TEXT_MARGIN + 1.0;
+        match self.orientation {
+            ColorBarOrientation::Vertical => Rect::from_min_max(
+                pos2(bar_rect.left(), bar_rect.top() + lead),
+                pos2(bar_rect.right(), bar_rect.bottom() - trail),
+            ),
+            ColorBarOrientation::Horizontal => Rect::from_min_max(
+                pos2(bar_rect.left() + lead, bar_rect.top()),
+                pos2(bar_rect.right() - trail, bar_rect.bottom()),
+            ),
         }
     }
 
@@ -313,20 +377,25 @@ impl ColorBarWidget {
         match self.orientation {
             // silx `_TickBar._getRelativePosition` returns `1 - frac`, then
             // `height * relPos`: frac=1 (vmax) -> top, frac=0 (vmin) -> bottom.
-            ColorBarOrientation::Vertical => bar_rect.bottom() - frac * bar_rect.height(),
-            ColorBarOrientation::Horizontal => bar_rect.left() + frac * bar_rect.width(),
+            ColorBarOrientation::Vertical => bar_rect.top() + tick_offset(bar_rect.height(), frac),
+            ColorBarOrientation::Horizontal => {
+                bar_rect.left() + tick_offset(bar_rect.width(), 1.0 - frac)
+            }
         }
     }
 
     /// Fill the strip with 256 gradient steps (silx `_ColorScale`,
     /// `_NB_CONTROL_POINTS = 256`). `vmax` is at the high-value end.
     fn paint_gradient(&self, painter: &egui::Painter, bar_rect: Rect) {
+        let Some(colormap) = &self.colormap else {
+            return;
+        };
         let n = 256usize;
         let length = self.bar_length(bar_rect);
         let step = length / n as f32;
         for i in 0..n {
             // i = 0 at the low-value end -> LUT 0 (vmin); i = n-1 -> LUT 255.
-            let c = self.colormap.sample(i, 256);
+            let c = colormap.sample(i, 256);
             let color = Color32::from_rgb(c[0], c[1], c[2]);
             let strip = match self.orientation {
                 ColorBarOrientation::Vertical => {
@@ -351,18 +420,23 @@ impl ColorBarWidget {
 
     /// Draw major ticks (with labels) and minor sub-ticks along the bar.
     fn paint_ticks_and_labels(&self, painter: &egui::Painter, bar_rect: Rect, fg: Color32) {
-        if self.colormap.vmax <= self.colormap.vmin {
+        let Some(colormap) = &self.colormap else {
+            return;
+        };
+        if colormap.vmax <= colormap.vmin {
             return;
         }
         let length = self.bar_length(bar_rect) as f64;
         let nticks = self.nb_ticks(length);
         let font = FontId::proportional(TICK_FONT_SIZE);
-        let layout = self.tick_layout(nticks, &|text: &str| {
+        let Some(layout) = self.tick_layout(nticks, &|text: &str| {
             painter
                 .layout_no_wrap(text.to_owned(), font.clone(), fg)
                 .size()
                 .x
-        });
+        }) else {
+            return;
+        };
         let stroke = Stroke::new(1.0_f32, fg);
 
         for &v in &layout.sub_ticks {
@@ -391,7 +465,10 @@ impl ColorBarWidget {
         // UNCLAMPED fraction (silx `_getRelativePosition`, ColorBar.py:808-820):
         // an out-of-range tick extrapolates past the bar and is clipped by the
         // widget viewport rather than landing on the bar edge with a wrong label.
-        let frac = tick_frac(&self.colormap, v);
+        let Some(colormap) = &self.colormap else {
+            return;
+        };
+        let frac = tick_frac(colormap, v);
         let in_bar = (0.0..=1.0).contains(&frac);
         let line_width = if label.is_some() {
             LINE_WIDTH
@@ -403,8 +480,8 @@ impl ColorBarWidget {
                 let y = self.pos_for_frac(bar_rect, frac);
                 painter.line_segment(
                     [
-                        pos2(bar_rect.right() - line_width, y),
-                        pos2(bar_rect.right(), y),
+                        pos2(bar_rect.left() - line_width, y),
+                        pos2(bar_rect.left(), y),
                     ],
                     stroke,
                 );
@@ -428,7 +505,7 @@ impl ColorBarWidget {
                         y
                     };
                     painter.galley(
-                        pos2(bar_rect.right() + TICK_LABEL_GAP, cy - half_h),
+                        pos2(bar_rect.left() - WIDTH_DISP_VAL, cy - half_h),
                         galley,
                         fg,
                     );
@@ -477,16 +554,17 @@ impl ColorBarWidget {
         };
         match self.orientation {
             ColorBarOrientation::Vertical => {
+                // Right-aligned in their own rows (silx `AlignRight`).
                 painter.text(
-                    pos2(bar_rect.right() + TICK_LABEL_GAP, bar_rect.top()),
-                    Align2::LEFT_TOP,
+                    pos2(bar_rect.right(), bar_rect.top()),
+                    Align2::RIGHT_BOTTOM,
                     max_text,
                     font.clone(),
                     fg,
                 );
                 painter.text(
-                    pos2(bar_rect.right() + TICK_LABEL_GAP, bar_rect.bottom()),
-                    Align2::LEFT_BOTTOM,
+                    pos2(bar_rect.right(), bar_rect.bottom()),
+                    Align2::RIGHT_TOP,
                     min_text,
                     font,
                     fg,
@@ -545,16 +623,24 @@ impl ColorBarWidget {
 
     /// Compute the tick values, sub-ticks, and label format for the current
     /// range under the colormap's normalization (silx `_TickBar.computeTicks`).
-    fn tick_layout(&self, nticks: usize, measure: &dyn Fn(&str) -> f32) -> TickLayout {
-        tick_layout_with(
-            self.colormap.vmin,
-            self.colormap.vmax,
-            self.colormap.normalization,
+    fn tick_layout(&self, nticks: usize, measure: &dyn Fn(&str) -> f32) -> Option<TickLayout> {
+        let cm = self.colormap.as_ref()?;
+        Some(tick_layout_with(
+            cm.vmin,
+            cm.vmax,
+            cm.normalization,
             nticks,
             self.display_type,
             measure,
-        )
+        ))
     }
+}
+
+/// Pixel offset from the start of a bar `length` px long for a tick at `frac`
+/// (0 = `vmin`, 1 = `vmax`, `vmax` first): silx `_TickBar._paintTick`,
+/// `int((length - 2*margin - 1) * (1 - frac) + margin)`.
+fn tick_offset(length: f32, frac: f32) -> f32 {
+    ((length - 2.0 * TEXT_MARGIN - 1.0) * (1.0 - frac) + TEXT_MARGIN).trunc()
 }
 
 /// silx `_TickBar._getOptimalNbTicks`: `max(2, round(density * length))`.
@@ -1087,6 +1173,101 @@ mod tests {
         assert_eq!(optimal_nb_ticks(400.0, DEFAULT_TICK_DENSITY), 6);
     }
 
+    // --- silx 5 px margin (ColorScaleBar._TEXT_MARGIN) ----------------------
+
+    #[test]
+    fn tick_pos_keeps_the_text_margin_and_truncates_like_silx() {
+        // `_TickBar._paintTick`: int((h - 2*margin - 1) * relPos + margin),
+        // relPos = 1 - frac; frac 1 (vmax) -> margin, frac 0 -> h - margin - 1.
+        assert_eq!(tick_offset(200.0, 1.0), 5.0);
+        assert_eq!(tick_offset(200.0, 0.0), 194.0); // 189 + 5
+        assert_eq!(tick_offset(200.0, 0.5), 99.0); // int(94.5 + 5)
+        assert_eq!(tick_offset(200.0, 0.333), 131.0); // int(189 * 0.667 + 5)
+    }
+
+    #[test]
+    fn gradient_rect_is_inset_by_the_text_margin() {
+        // `_ColorScale.paintEvent`: QRect(0, margin, w - 1, h - 2*margin - 1).
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let bar = Rect::from_min_max(pos2(10.0, 20.0), pos2(35.0, 220.0));
+        let g = w.gradient_rect(bar);
+        assert_eq!(g.top(), 25.0);
+        assert_eq!(g.bottom(), 25.0 + 200.0 - 2.0 * 5.0 - 1.0);
+        assert_eq!((g.left(), g.right()), (10.0, 35.0));
+    }
+
+    // --- vertical layout (ColorScaleBar grid) -----------------------------
+
+    #[test]
+    fn vertical_bar_sits_right_of_its_ticks_between_the_end_label_rows() {
+        // ColorScaleBar: max label row 0, tickbar (col 0, right-aligned) next to
+        // the colorscale (col 1) in row 1, min label row 2.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(120.0, 300.0));
+        let bar = w.bar_rect(rect);
+        assert_eq!(bar.right(), rect.right());
+        assert_eq!(bar.width(), BAR_THICKNESS);
+        assert_eq!(bar.top(), END_LABEL_HEIGHT);
+        assert_eq!(bar.bottom(), 300.0 - END_LABEL_HEIGHT);
+        let hidden = w.with_min_max_visible(false);
+        let bar = hidden.bar_rect(rect);
+        assert_eq!((bar.top(), bar.bottom()), (0.0, 300.0));
+    }
+
+    #[test]
+    fn vertical_tick_lines_end_at_the_bar_and_labels_start_in_the_gutter() {
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(120.0, 300.0));
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.paint(&ui.painter().clone(), rect, Color32::WHITE);
+        });
+        for clipped in out.shapes {
+            if let egui::Shape::LineSegment { points, .. } = clipped.shape {
+                shapes.push(points);
+            }
+        }
+        let bar = w.bar_rect(rect);
+        assert!(!shapes.is_empty(), "ticks are line segments");
+        for p in shapes {
+            assert_eq!(p[1].x, bar.left(), "tick line ends on the bar");
+            assert_eq!(p[0].x, bar.left() - LINE_WIDTH, "major tick is 10 px");
+        }
+    }
+
+    // --- no colormap (ColorScaleBar.setColormap(None)) -----------------------
+
+    #[test]
+    fn without_colormap_shows_no_labels_no_ticks_and_no_gradient() {
+        let w = ColorBarWidget::empty();
+        assert!(w.colormap.is_none());
+        // `_updateMinMax` with minVal None: empty text and tooltip.
+        assert_eq!(w.end_label_texts(), Some((String::new(), String::new())));
+        assert_eq!(w.end_label_tooltips(), (String::new(), String::new()));
+        // `computeTicks` with vmin == vmax (both None): no ticks.
+        assert_eq!(w.value_at_frac(0.5), None);
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(120.0, 300.0));
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.paint(&ui.painter().clone(), rect, Color32::WHITE);
+        });
+        let (mut filled, mut ticks) = (0, 0);
+        let mut outline = None;
+        for clipped in out.shapes {
+            match clipped.shape {
+                egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => filled += 1,
+                egui::Shape::Rect(r) => outline = Some(r.stroke.color),
+                egui::Shape::LineSegment { .. } => ticks += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((filled, ticks), (0, 0));
+        // The Disabled WindowText pen: dimmer than the active foreground.
+        assert_ne!(outline, Some(Color32::WHITE));
+        assert!(outline.is_some(), "the empty outline is still drawn");
+    }
+
     // --- widget plumbing -------------------------------------------------
 
     #[test]
@@ -1172,18 +1353,22 @@ mod tests {
     fn value_at_frac_reverts_the_normalization_like_silx() {
         // ColorScaleBar.getValueFromRelativePosition (ColorBar.py:600-620).
         let lin = ColorBarWidget::new(Colormap::viridis(10.0, 20.0));
-        assert_eq!(lin.value_at_frac(0.5), 15.0);
-        assert_eq!(lin.value_at_frac(2.0), 20.0, "frac is clipped to [0, 1]");
+        assert_eq!(lin.value_at_frac(0.5), Some(15.0));
+        assert_eq!(
+            lin.value_at_frac(2.0),
+            Some(20.0),
+            "frac is clipped to [0, 1]"
+        );
         let log = ColorBarWidget::new(
             Colormap::viridis(1.0, 100.0).with_normalization(Normalization::Log),
         );
-        assert!((log.value_at_frac(0.5) - 10.0).abs() < 1e-9);
+        assert!((log.value_at_frac(0.5).unwrap() - 10.0).abs() < 1e-9);
         let gamma = ColorBarWidget::new(
             Colormap::viridis(0.0, 1.0)
                 .with_normalization(Normalization::Gamma)
                 .with_gamma(2.0),
         );
-        assert!((gamma.value_at_frac(0.25) - 0.5).abs() < 1e-6);
+        assert!((gamma.value_at_frac(0.25).unwrap() - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -1216,11 +1401,13 @@ mod tests {
     fn forced_display_type_overrides_the_guess() {
         let std = ColorBarWidget::new(Colormap::viridis(0.0, 1e9))
             .with_display_type(Some(TickDisplay::Standard))
-            .tick_layout(5, &|s: &str| s.len() as f32 * 6.0);
+            .tick_layout(5, &|s: &str| s.len() as f32 * 6.0)
+            .expect("has a colormap");
         assert!(matches!(std.format, TickFormat::Standard(_)));
         let sci = ColorBarWidget::new(Colormap::viridis(0.0, 1.0))
             .with_display_type(Some(TickDisplay::Scientific))
-            .tick_layout(5, &|s: &str| s.len() as f32 * 6.0);
+            .tick_layout(5, &|s: &str| s.len() as f32 * 6.0)
+            .expect("has a colormap");
         assert_eq!(sci.format, TickFormat::Scientific);
     }
 }
