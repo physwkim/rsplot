@@ -270,3 +270,54 @@ fn an_empty_curve_label_falls_back_to_the_axis_label() {
     p.set_curve_x_label(h, "");
     assert_eq!(saved(&p, "empty-label.csv"), curve(CurveFormat::Csv(',')));
 }
+
+/// silx `_saveScatter` (io.py:550): signal `values` over axes `x`, `y`, the
+/// axis labels as long names, the scatter's errors as `<axis>_errors` (a
+/// scalar broadcast to the point count) and the plot title.
+#[test]
+fn a_scatter_is_saved_as_nxdata_with_its_errors() {
+    use rsplot::{ErrorBars, ScatterView};
+    use rust_hdf5::H5File;
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = ScatterView::new(&rs, 0);
+    v.set_graph_x_label("xs");
+    v.set_graph_y_label("ys", YAxis::Left);
+    v.set_graph_title("T");
+    v.set_data_with_errors(
+        &[0.0, 1.0, 2.0],
+        &[5.0, 6.0, 7.0],
+        &[0.25, 0.5, 0.75],
+        Colormap::viridis(0.0, 1.0),
+        Some(ErrorBars::Symmetric(0.5)),
+        Some(ErrorBars::PerPoint(vec![0.1, 0.2, 0.3])),
+    )
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("rsplot-nxs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.h5");
+    let _ = std::fs::remove_file(&path);
+    assert!(v.save_to_path(&path, (64, 64)).unwrap());
+    let f = H5File::open(&path).unwrap();
+    let g = f
+        .root_group()
+        .group("entry")
+        .unwrap()
+        .group("data0")
+        .unwrap();
+    assert_eq!(g.attr_string("signal").unwrap(), "values");
+    assert_eq!(g.attr_string("title").unwrap(), "T");
+    let read = |name: &str| {
+        f.dataset(&format!("entry/data0/{name}"))
+            .unwrap()
+            .read_raw::<f64>()
+            .unwrap()
+    };
+    assert_eq!(read("values"), [0.25, 0.5, 0.75]);
+    assert_eq!(read("x"), [0.0, 1.0, 2.0]);
+    assert_eq!(read("y"), [5.0, 6.0, 7.0]);
+    assert_eq!(read("x_errors"), [0.5; 3]);
+    assert_eq!(read("y_errors"), [0.1, 0.2, 0.3]);
+    let x = f.dataset("entry/data0/x").unwrap();
+    assert_eq!(x.attr("long_name").unwrap().read_string().unwrap(), "xs");
+}

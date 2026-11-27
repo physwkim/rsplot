@@ -3879,6 +3879,31 @@ pub struct PlotWidget {
     tool_checked: ToolChecks,
 }
 
+/// An error as the values silx `getYErrorData` returns and whether they are
+/// the row-major `(2, N)` asymmetric pair. A scalar is broadcast to `(N,)`
+/// (silx writes the scalar, which its own NXdata parser rejects).
+fn nx_error_values(e: &crate::core::items::ErrorBars, n: usize) -> (Vec<f64>, bool) {
+    use crate::core::items::ErrorBars;
+    match e {
+        ErrorBars::Symmetric(v) => (vec![*v; n], false),
+        ErrorBars::PerPoint(v) => (v.clone(), false),
+        ErrorBars::Asymmetric { lower, upper } => {
+            (lower.iter().chain(upper).copied().collect(), true)
+        }
+    }
+}
+
+fn as_nx_errors(e: &Option<(Vec<f64>, bool)>) -> Option<crate::widget::actions::io::NxErrors<'_>> {
+    use crate::widget::actions::io::NxErrors;
+    e.as_ref().map(|(v, asym)| {
+        if *asym {
+            NxErrors::Asymmetric(v)
+        } else {
+            NxErrors::Symmetric(v)
+        }
+    })
+}
+
 fn is_nexus_hdf5_ext(ext: &str) -> bool {
     crate::widget::actions::io::NEXUS_HDF5_EXT
         .iter()
@@ -10089,7 +10114,10 @@ impl PlotWidget {
                 if self.save_curve_nxdata(path)? {
                     return Ok(true);
                 }
-                self.save_image_to_path(path)
+                if self.save_image_to_path(path)? {
+                    return Ok(true);
+                }
+                self.save_scatter_nxdata(path)
             }
             None => Ok(false),
         }
@@ -10243,8 +10271,7 @@ impl PlotWidget {
     /// `_saveCurveAsNXdata` writes it (actions/io.py:310-329): signal `y`,
     /// axis `x`, the Y errors as `errors` and the X errors as `x_errors`.
     fn save_curve_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
-        use crate::core::items::ErrorBars;
-        use crate::widget::actions::io::{NxArray, NxAxis, NxData, NxErrors, save_nxdata};
+        use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
 
         let Some(handle) = self.curve_to_save() else {
             return Ok(false);
@@ -10254,42 +10281,84 @@ impl PlotWidget {
         };
         let record = self.item_record(handle);
         let (xlabel, ylabel) = self.save_axes_labels(record);
-        // A scalar error is broadcast to (N,) (silx writes the scalar, which
-        // its own NXdata parser rejects); an asymmetric one is the row-major
-        // (2, N) `[lower.., upper..]` silx `getYErrorData` returns.
-        let errors = |e: &ErrorBars| -> (Vec<f64>, bool) {
-            match e {
-                ErrorBars::Symmetric(v) => (vec![*v; y.len()], false),
-                ErrorBars::PerPoint(v) => (v.clone(), false),
-                ErrorBars::Asymmetric { lower, upper } => {
-                    (lower.iter().chain(upper).copied().collect(), true)
-                }
-            }
-        };
         let curve_data = record.and_then(|r| r.curve_data.as_ref());
-        let yerr = curve_data.and_then(|c| c.y_error.as_ref()).map(errors);
-        let xerr = curve_data.and_then(|c| c.x_error.as_ref()).map(errors);
-        fn as_nx(e: &Option<(Vec<f64>, bool)>) -> Option<NxErrors<'_>> {
-            e.as_ref().map(|(v, asym)| {
-                if *asym {
-                    NxErrors::Asymmetric(v)
-                } else {
-                    NxErrors::Symmetric(v)
-                }
-            })
-        }
+        let yerr = curve_data
+            .and_then(|c| c.y_error.as_ref())
+            .map(|e| nx_error_values(e, y.len()));
+        let xerr = curve_data
+            .and_then(|c| c.x_error.as_ref())
+            .map(|e| nx_error_values(e, y.len()));
         let axes = [NxAxis {
             name: "x",
             data: x,
             long_name: Some(&xlabel),
-            errors: as_nx(&xerr),
+            errors: as_nx_errors(&xerr),
         }];
         let data = NxData {
             signal_name: "y",
             signal: NxArray::F64(y),
             shape: &[y.len()],
             signal_long_name: Some(&ylabel),
-            signal_errors: as_nx(&yerr),
+            signal_errors: as_nx_errors(&yerr),
+            axes: &axes,
+            title: self.graph_title(),
+            interpretation: None,
+        };
+        save_nxdata(path, "/entry", &data)?;
+        Ok(true)
+    }
+
+    /// The active scatter (else the first one) as an NXdata group, as silx
+    /// `_saveScatter` writes it (actions/io.py:550-586): signal `values`,
+    /// axes `x` and `y` with their errors.
+    fn save_scatter_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
+        use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
+
+        let scatter = |r: &&ItemRecord| {
+            matches!(
+                self.retained_data(r.handle),
+                Some(RetainedItemData::Scatter { .. })
+            )
+        };
+        let Some(record) = self
+            .active_scatter()
+            .and_then(|h| self.item_record(h))
+            .or_else(|| self.item_records.iter().find(scatter))
+        else {
+            return Ok(false);
+        };
+        let Some(RetainedItemData::Scatter { x, y, values }) = self.retained_data(record.handle)
+        else {
+            return Ok(false);
+        };
+        let (xlabel, ylabel) = self.save_axes_labels(Some(record));
+        let curve_data = record.curve_data.as_ref();
+        let xerr = curve_data
+            .and_then(|c| c.x_error.as_ref())
+            .map(|e| nx_error_values(e, x.len()));
+        let yerr = curve_data
+            .and_then(|c| c.y_error.as_ref())
+            .map(|e| nx_error_values(e, x.len()));
+        let axes = [
+            NxAxis {
+                name: "x",
+                data: x,
+                long_name: Some(&xlabel),
+                errors: as_nx_errors(&xerr),
+            },
+            NxAxis {
+                name: "y",
+                data: y,
+                long_name: Some(&ylabel),
+                errors: as_nx_errors(&yerr),
+            },
+        ];
+        let data = NxData {
+            signal_name: "values",
+            signal: NxArray::F64(values),
+            shape: &[values.len()],
+            signal_long_name: None,
+            signal_errors: None,
             axes: &axes,
             title: self.graph_title(),
             interpretation: None,
