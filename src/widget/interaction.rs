@@ -956,11 +956,10 @@ pub struct SelectionStyle {
 
 impl Default for SelectionStyle {
     fn default() -> Self {
-        // silx default selection color is a translucent black; the widget can
-        // override per draw session.
+        // silx `setInteractiveMode(color="black")`: opaque.
         Self {
             fill: FillMode::Hatch,
-            color: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+            color: egui::Color32::BLACK,
         }
     }
 }
@@ -3150,6 +3149,8 @@ mod tests {
         assert_eq!(FillMode::default(), FillMode::Hatch);
         let s = SelectionStyle::default();
         assert_eq!(s.fill, FillMode::Hatch);
+        // silx setInteractiveMode(color="black"): opaque.
+        assert_eq!(s.color, egui::Color32::BLACK);
         let s = SelectionStyle::new(FillMode::Solid, egui::Color32::RED);
         assert_eq!(s.fill, FillMode::Solid);
         assert_eq!(s.color, egui::Color32::RED);
