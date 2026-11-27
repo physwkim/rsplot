@@ -149,10 +149,9 @@ pub struct ColormapDialog {
 struct Settings {
     name: ColormapName,
     normalization: Normalization,
-    vmin: f64,
-    vmax: f64,
-    vmin_auto: bool,
-    vmax_auto: bool,
+    /// `None` while the bound autoscales (silx `getVRange`).
+    vmin: Option<f64>,
+    vmax: Option<f64>,
     autoscale_mode: AutoscaleMode,
     percentiles: (f64, f64),
     gamma: f32,
@@ -297,10 +296,8 @@ impl ColormapDialog {
         Settings {
             name: self.name,
             normalization: self.normalization,
-            vmin: self.vmin,
-            vmax: self.vmax,
-            vmin_auto: self.vmin_auto,
-            vmax_auto: self.vmax_auto,
+            vmin: (!self.vmin_auto).then_some(self.vmin),
+            vmax: (!self.vmax_auto).then_some(self.vmax),
             autoscale_mode: self.colormap.autoscale_mode,
             percentiles: self.colormap.autoscale_percentiles,
             gamma: self.gamma,
@@ -325,10 +322,10 @@ impl ColormapDialog {
         }
         self.name = s.name;
         self.normalization = s.normalization;
-        self.vmin = s.vmin;
-        self.vmax = s.vmax;
-        self.vmin_auto = s.vmin_auto;
-        self.vmax_auto = s.vmax_auto;
+        self.vmin_auto = s.vmin.is_none();
+        self.vmax_auto = s.vmax.is_none();
+        self.vmin = s.vmin.unwrap_or(self.vmin);
+        self.vmax = s.vmax.unwrap_or(self.vmax);
         self.colormap.autoscale_mode = s.autoscale_mode;
         self.colormap.autoscale_percentiles = s.percentiles;
         self.gamma = s.gamma;
@@ -573,9 +570,7 @@ impl ColormapDialog {
         // rebinning the whole image every frame.
         let just_opened = !self.was_open;
         self.was_open = true;
-        if just_opened {
-            self.store_state();
-        }
+        let mut data_changed = just_opened;
         if !self.histogram_user_set {
             if just_opened {
                 self.histogram = None;
@@ -596,7 +591,15 @@ impl ColormapDialog {
                     compute_histogram(&px, Some(range), log)
                 });
                 self.histogram_norm = Some(self.normalization);
+                data_changed = true;
             }
+        }
+        if data_changed {
+            let resolved = self.resolve_range(source);
+            self.sync_auto_bounds(resolved);
+        }
+        if just_opened {
+            self.store_state();
         }
 
         let mut changed = false;
@@ -850,7 +853,9 @@ impl ColormapDialog {
             changed = true;
         }
         if changed {
-            self.apply(colormap, source);
+            let (vmin, vmax) = self.resolve_range(source);
+            self.sync_auto_bounds((vmin, vmax));
+            *colormap = self.build_colormap(vmin, vmax);
         }
         changed
     }
@@ -945,6 +950,18 @@ impl ColormapDialog {
             self.vmax
         };
         (vmin2, vmax2)
+    }
+
+    /// Make an autoscaling bound hold the value it resolves to, so the field
+    /// shows it and un-checking Auto pins it (silx `_updateWidgetRange` /
+    /// `_minAutoscaleUpdated`).
+    fn sync_auto_bounds(&mut self, (vmin, vmax): (f64, f64)) {
+        if self.vmin_auto {
+            self.vmin = vmin;
+        }
+        if self.vmax_auto {
+            self.vmax = vmax;
+        }
     }
 
     /// Re-calculate the dialog's colormap over `source` and store it in
@@ -1795,5 +1812,47 @@ mod tests {
         let edited = cmap.borrow();
         assert_eq!((edited.vmin, edited.vmax), (1.0, 2.0));
         assert!(!edited.vmin_auto && !edited.vmax_auto);
+    }
+
+    /// An open dialog over `pixels`, driven headless.
+    fn dialog_harness(
+        dialog: &std::rc::Rc<std::cell::RefCell<ColormapDialog>>,
+        pixels: &'static [f64],
+    ) -> egui_kittest::Harness<'static> {
+        let d = dialog.clone();
+        d.borrow_mut().open = true;
+        let mut cmap = Colormap::autoscale(ColormapName::Gray);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 700.0))
+            .build_ui(move |ui| {
+                let source = ColormapSource {
+                    pixels: Some(pixels),
+                    image_width: pixels.len(),
+                    stats_range: None,
+                    visible_bounds: None,
+                };
+                d.borrow_mut().show_colormap(ui.ctx(), &mut cmap, &source);
+            });
+        h.run();
+        h
+    }
+
+    /// silx `_updateWidgetRange` shows the resolved range in an autoscaling
+    /// bound, so un-checking Auto (`_minAutoscaleUpdated`) pins that value.
+    #[test]
+    fn unchecking_auto_pins_the_displayed_bound() {
+        use egui_kittest::kittest::Queryable;
+        let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
+        let mut h = dialog_harness(&dialog, &[1.0, 2.0, 3.0, 4.0]);
+        {
+            let d = dialog.borrow();
+            assert!(d.vmin_auto && d.vmax_auto);
+            assert_eq!((d.vmin, d.vmax), (1.0, 4.0), "auto bounds show the data");
+        }
+        h.get_all_by_label("Auto").next().unwrap().click();
+        h.run();
+        let d = dialog.borrow();
+        assert!(!d.vmin_auto && d.vmax_auto);
+        assert_eq!(d.vmin, 1.0, "the pinned min is the value that was shown");
     }
 }
