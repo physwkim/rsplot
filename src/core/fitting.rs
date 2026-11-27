@@ -1307,24 +1307,26 @@ where
 // supplies it (see `fit_peak_with_background`).
 // ---------------------------------------------------------------------------
 
-/// Evaluate a Gaussian peak (height parameterisation) (no background term).
+/// Evaluate a sum of Gaussians (height parameterisation) (no background term).
 ///
-/// `params = [height, centroid, fwhm]`. Mirrors C `sum_gauss`:
-/// `sigma = fwhm / (2*sqrt(2*LOG2))`, `y = height*exp(-0.5*((x-c)/sigma)^2)`,
+/// `params` is a flat list of `(height, centroid, fwhm)` triples, one per peak;
+/// a trailing partial triple is ignored. Mirrors C `sum_gauss`:
+/// `sigma = fwhm / (2*sqrt(2*LOG2))`, `y = sum height*exp(-0.5*((x-c)/sigma)^2)`,
 /// with the C guard `(x-c)/sigma <= 20` skipping far-tail terms.
 pub fn gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
-    let (height, centroid, fwhm) = (params[0], params[1], params[2]);
-    let sigma = fwhm / fwhm_to_sigma_factor();
-    x.iter()
-        .map(|&xi| {
-            let mut y = 0.0;
+    let inv = 1.0 / fwhm_to_sigma_factor();
+    let mut y = vec![0.0_f64; x.len()];
+    for triple in params.as_chunks::<3>().0 {
+        let (height, centroid, fwhm) = (triple[0], triple[1], triple[2]);
+        let sigma = fwhm * inv;
+        for (yi, &xi) in y.iter_mut().zip(x.iter()) {
             let dhelp = (xi - centroid) / sigma;
             if dhelp <= 20.0 {
-                y += height * (-0.5 * dhelp * dhelp).exp();
+                *yi += height * (-0.5 * dhelp * dhelp).exp();
             }
-            y
-        })
-        .collect()
+        }
+    }
+    y
 }
 
 /// Evaluate a Gaussian peak (area parameterisation) (no background term).
@@ -2788,19 +2790,7 @@ pub fn fit_in_range(
 /// triple (length not a multiple of 3) is ignored, as silx requires a multiple
 /// of 3.
 pub fn multi_gaussian_model(x: &[f64], params: &[f64]) -> Vec<f64> {
-    let inv = 1.0 / fwhm_to_sigma_factor();
-    let mut y = vec![0.0_f64; x.len()];
-    for triple in params.as_chunks::<3>().0 {
-        let (height, centroid, fwhm) = (triple[0], triple[1], triple[2]);
-        let sigma = fwhm * inv;
-        for (yi, &xi) in y.iter_mut().zip(x.iter()) {
-            let dhelp = (xi - centroid) / sigma;
-            if dhelp <= 20.0 {
-                *yi += height * (-0.5 * dhelp * dhelp).exp();
-            }
-        }
-    }
-    y
+    gaussian_model(x, params)
 }
 
 /// One hypermet tail's seeds and bounds (`Initial*`/`Min*`/`Max*` keys of
@@ -3450,6 +3440,18 @@ mod tests {
     /// With a zero width the C `sum_*` loops divide by zero and keep whatever
     /// IEEE gives; silx does not special-case it (NaN where 0/0, else the
     /// limit of the formula).
+    /// silx `sum_gauss` takes any number of (height, centroid, fwhm) triples.
+    #[test]
+    fn gaussian_model_sums_every_triple_like_sum_gauss() {
+        let xs: Vec<f64> = (0..50).map(|i| i as f64 * 0.2).collect();
+        let a = gaussian_model(&xs, &[3.0, 2.0, 1.5]);
+        let b = gaussian_model(&xs, &[1.0, 6.0, 0.7]);
+        let both = gaussian_model(&xs, &[3.0, 2.0, 1.5, 1.0, 6.0, 0.7]);
+        for i in 0..xs.len() {
+            assert_eq!(both[i], a[i] + b[i], "x = {}", xs[i]);
+        }
+    }
+
     #[test]
     fn zero_width_models_return_what_the_c_formulas_give() {
         let x = [-1.0, 0.0, 1.0];
