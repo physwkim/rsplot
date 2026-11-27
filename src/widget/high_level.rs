@@ -4836,7 +4836,7 @@ impl PlotWidget {
 
     /// Translate this frame's low-level [`PlotPointerEvent`] into item-identified
     /// [`PlotEvent`]s (silx `curveClicked`/`imageClicked`/`markerClicked` and the
-    /// hover signal). A primary/secondary/middle click on an item queues the
+    /// hover signal). A primary-button click on an item queues the
     /// matching click event; a bare hover (no button held) over an item queues
     /// [`PlotEvent::ItemHovered`]. The pointer pixel is already gated to the data
     /// area by `detect_pointer_event`, so the only filter here is whether the
@@ -4847,7 +4847,10 @@ impl PlotWidget {
             return;
         };
         match *event {
-            PlotPointerEvent::Clicked { button, pixel, .. } => {
+            // silx `ItemsInteraction._handleClick` runs for `LEFT_BTN` only.
+            PlotPointerEvent::Clicked { button, pixel, .. }
+                if button == crate::widget::interaction::MouseButton::Left =>
+            {
                 let pos = egui::pos2(pixel.0, pixel.1);
                 // silx `_pickTopMost(x, y, lambda i: i.isSelectable())`.
                 if let Some((handle, pick)) = self
