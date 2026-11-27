@@ -5,6 +5,9 @@ use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use crate::core::items::{LineStyle, Symbol};
 use crate::widget::legend_symbol::legend_symbol_shapes;
 
+/// Icon size (silx `LegendIconWidget.sizeHint`: 50 x 15).
+const ICON_SIZE: (f32, f32) = (50.0, 15.0);
+
 /// One curve as the legends row shows it (silx `_LegendWidget`).
 #[derive(Clone, Debug)]
 pub struct CurveLegendEntry {
@@ -78,8 +81,10 @@ impl CurveLegendsWidget {
                     .scope(|ui| {
                         ui.add_enabled_ui(e.visible, |ui| {
                             ui.add_space(10.0);
-                            let (rect, _) =
-                                ui.allocate_exact_size(vec2(30.0, 16.0), egui::Sense::hover());
+                            let (rect, _) = ui.allocate_exact_size(
+                                vec2(ICON_SIZE.0, ICON_SIZE.1),
+                                egui::Sense::hover(),
+                            );
                             ui.painter().extend(legend_icon_shapes(e, rect));
                             // Not selectable: a selectable label would take the click that
                             // makes the curve active.
@@ -177,6 +182,17 @@ mod tests {
             ..entry("a")
         };
         assert!(legend_icon_shapes(&none, r).is_empty());
+    }
+
+    #[test]
+    fn legend_icon_is_50_by_15() {
+        let ctx = egui::Context::default();
+        let mut w = CurveLegendsWidget::new();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show(ui, &[entry("")]);
+        });
+        // 10 px leading padding plus the icon; an empty label adds no width.
+        assert_eq!(w.rects[0].width(), 10.0 + 50.0);
     }
 
     #[test]
