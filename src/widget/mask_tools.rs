@@ -81,6 +81,22 @@ pub enum ThresholdMode {
 }
 
 impl ThresholdMode {
+    /// The modes in silx's button order.
+    pub const ALL: [ThresholdMode; 3] = [
+        ThresholdMode::Below,
+        ThresholdMode::Between,
+        ThresholdMode::Above,
+    ];
+
+    /// Text of the mode's selector button (silx `_initThresholdGroupBox`).
+    pub fn button_label(self) -> &'static str {
+        match self {
+            ThresholdMode::Below => "Below",
+            ThresholdMode::Between => "Between",
+            ThresholdMode::Above => "Above",
+        }
+    }
+
     /// Text of the apply button (silx `applyMaskBtn.setText` in
     /// `_thresholdActionGroupTriggered`).
     pub fn apply_label(self) -> &'static str {
@@ -963,12 +979,8 @@ impl MaskToolsWidget {
     ) {
         ui.label("Threshold");
         ui.horizontal(|ui| {
-            for (mode, text) in [
-                (ThresholdMode::Below, "Below"),
-                (ThresholdMode::Between, "Between"),
-                (ThresholdMode::Above, "Above"),
-            ] {
-                ui.selectable_value(&mut self.threshold_mode, mode, text)
+            for mode in ThresholdMode::ALL {
+                ui.selectable_value(&mut self.threshold_mode, mode, mode.button_label())
                     .on_hover_text(mode.tooltip());
             }
             if ui
