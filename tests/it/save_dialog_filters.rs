@@ -86,7 +86,7 @@ fn the_built_in_formats_are_file_filters_and_the_dialog_lists_exactly_those() {
     assert!(
         from_filters
             .iter()
-            .any(|(n, e)| n == "PNG figure" && e == &["png".to_owned()]),
+            .any(|(n, e)| n == "View Snapshot as PNG (*.png)" && e == &["png".to_owned()]),
         "{from_filters:?}"
     );
     // The data formats are silx's per-kind name filters, not built-ins.

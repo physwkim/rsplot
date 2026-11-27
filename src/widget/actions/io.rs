@@ -54,7 +54,7 @@ pub enum BuiltinFilter {
 /// and by `PlotWidget::save_to_path` ([`FileFilters::builtin_for_extension`]).
 const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
     (
-        "PNG figure",
+        "View Snapshot as PNG (*.png)",
         &["png"],
         BuiltinFilter::Figure(SaveFormat::Png),
     ),
@@ -64,7 +64,7 @@ const BUILTIN_FILTERS: &[(&str, &[&str], BuiltinFilter)] = &[
         BuiltinFilter::Figure(SaveFormat::Ppm),
     ),
     (
-        "SVG figure",
+        "Plot Snapshot as SVG (*.svg)",
         &["svg"],
         BuiltinFilter::Figure(SaveFormat::Svg),
     ),
@@ -1795,7 +1795,10 @@ mod tests {
             .filter(|(_, _, f)| matches!(f, BuiltinFilter::Figure(_)))
             .count();
         let (builtin, rest) = dialog.split_at(figures);
-        assert_eq!(builtin[0].0, "PNG figure", "built-ins come first");
+        assert_eq!(
+            builtin[0].0, "View Snapshot as PNG (*.png)",
+            "built-ins come first"
+        );
         // silx's own curve filters precede the registered ones of that kind.
         let (defaults, registered) = rest.split_at(default_filters(FilterKind::Curve).count());
         assert_eq!(defaults[0].0, "Curve as Raw ASCII (*.txt)");
