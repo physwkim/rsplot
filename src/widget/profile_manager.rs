@@ -998,9 +998,9 @@ impl ProfileManager {
         let color = self.default_color();
         let root = self.push(kind, geometry, params, color, None);
         if let Some((h, v)) = kind.cross_lines() {
-            for (k, name) in [(h, "horizontal"), (v, "vertical")] {
+            for k in [h, v] {
                 let child = self.push(ManagedKind::Roi(k), geometry, params, color, Some(root));
-                self.entry_mut(child).expect("just added").name = name.into();
+                self.entry_mut(child).expect("just added").name = String::new();
                 self.entry_mut(root)
                     .expect("just added")
                     .children
@@ -1027,7 +1027,7 @@ impl ProfileManager {
                 kind,
                 geometry,
                 params,
-                name: String::new(),
+                name: "Profile".into(),
                 color,
                 focus_proxy,
                 children: Vec::new(),
@@ -2523,6 +2523,28 @@ mod tests {
             ManagedGeometry::Position(29.0),
         );
         assert_eq!(m.color(a), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn roi_names_follow_silx_profile_roi_and_cross_lines() {
+        // silx `ProfileRoiMixIn.__init__` names every profile ROI "Profile";
+        // `_createSubRois` blanks the cross lines' names, and a surviving line
+        // takes the cross's name back (`__releaseLine`).
+        let mut m = image_manager();
+        let line = m.add_roi(
+            ManagedKind::Roi(ImageHLine),
+            ManagedGeometry::Position(29.0),
+        );
+        assert_eq!(m.name(line), Some("Profile"));
+        let cross = m.add_roi(ManagedKind::ImageCross, ManagedGeometry::Cross(22.0, 29.0));
+        assert_eq!(m.name(cross), Some("Profile"));
+        let [h, v] = m.children(cross)[..] else {
+            panic!("a cross has two lines");
+        };
+        assert_eq!(m.name(h), Some(""));
+        assert_eq!(m.name(v), Some(""));
+        m.remove_roi(h);
+        assert_eq!(m.name(v), Some("Profile"));
     }
 
     #[test]
