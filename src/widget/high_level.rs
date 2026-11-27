@@ -15620,7 +15620,8 @@ pub struct ImageView {
     sync_y: crate::widget::sync::SyncAxes,
     image_handle: Option<ItemHandle>,
     /// The image at `image_handle` is an RGB(A) one ([`ImageView::set_image_rgb`]).
-    image_is_rgba: bool,
+    /// What the retained image is: scalar data, or RGB / RGBA bytes.
+    image_kind: ImageKind,
     /// The pixels of the RGB(A) image, kept to re-upload it when its alpha changes.
     rgba_pixels: Vec<[u8; 4]>,
     histo_h_curve: Option<ItemHandle>,
@@ -15741,6 +15742,54 @@ pub enum ImageHistogramAxis {
     Y,
 }
 
+/// What an [`ImageView`] currently shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageKind {
+    /// Scalar data through a colormap.
+    Scalar,
+    /// `(h, w, 3)` bytes, opaque.
+    Rgb,
+    /// `(h, w, 4)` bytes.
+    Rgba,
+}
+
+impl ImageKind {
+    fn is_colour(self) -> bool {
+        self != Self::Scalar
+    }
+}
+
+/// The data element under the cursor, as silx `ImageView.valueChanged` emits
+/// it: a scalar, or the RGB / RGBA bytes of a colour image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PixelValue {
+    /// Value of a scalar image.
+    Scalar(f64),
+    /// `(r, g, b)` of an RGB image.
+    Rgb([u8; 3]),
+    /// `(r, g, b, a)` of an RGBA image.
+    Rgba([u8; 4]),
+}
+
+impl PixelValue {
+    /// The status-bar text silx `ImageViewMainWindow._formatValueToString`
+    /// shows: `Value: %g`, `RGB: r, g, b` or `RGBA: r, g, b, a` (`.3g`).
+    pub fn status_text(&self) -> String {
+        use crate::widget::stats_widget::format_g_python as g3;
+        let channels = |c: &[u8]| {
+            c.iter()
+                .map(|&v| g3(f64::from(v), 3))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            Self::Scalar(v) => format!("Value: {}", crate::widget::profile_window::format_g(*v)),
+            Self::Rgb(c) => format!("RGB: {}", channels(c)),
+            Self::Rgba(c) => format!("RGBA: {}", channels(c)),
+        }
+    }
+}
+
 /// A side-histogram profile and its index extent, mirroring the silx
 /// `ImageView.getHistogram` dict `{data, extent}`: `data` is the profile sum per
 /// column ([`ImageHistogramAxis::X`]) or per row ([`ImageHistogramAxis::Y`]), and
@@ -15857,7 +15906,7 @@ impl ImageView {
             sync_x: crate::widget::sync::SyncAxes::new().with_sync_y(false),
             sync_y: crate::widget::sync::SyncAxes::new().with_sync_x(false),
             image_handle: None,
-            image_is_rgba: false,
+            image_kind: ImageKind::Scalar,
             rgba_pixels: Vec::new(),
             histo_h_curve: None,
             histo_v_curve: None,
@@ -16000,7 +16049,7 @@ impl ImageView {
             .collect();
         let pixels = rgba.as_slice();
         self.rgba_pixels.clone_from(&rgba);
-        if !self.image_is_rgba
+        if !self.image_kind.is_colour()
             && let Some(handle) = self.image_handle.take()
         {
             self.image_plot.remove(handle);
@@ -16018,9 +16067,12 @@ impl ImageView {
             .collect();
         self.histogram_norm = None;
         self.value_histogram = None;
-        self.image_is_rgba = true;
+        self.image_kind = if channels == 3 {
+            ImageKind::Rgb
+        } else {
+            ImageKind::Rgba
+        };
         self.upload_rgba_image();
-        self.image_is_rgba = true;
         self.profile_sum = None;
         self.update_histograms();
         Ok(())
@@ -16041,11 +16093,11 @@ impl ImageView {
 
     /// Remove an RGB(A) image so a scalar one takes its place.
     fn drop_rgba_image(&mut self) {
-        if self.image_is_rgba {
+        if self.image_kind.is_colour() {
             if let Some(handle) = self.image_handle.take() {
                 self.image_plot.remove(handle);
             }
-            self.image_is_rgba = false;
+            self.image_kind = ImageKind::Scalar;
         }
     }
 
@@ -16054,7 +16106,7 @@ impl ImageView {
     /// through one spec keeps the alpha (silx `ActiveImageAlphaSlider`) in sync
     /// with the displayed image.
     fn upload_image(&mut self) {
-        if self.image_is_rgba {
+        if self.image_kind.is_colour() {
             self.upload_rgba_image();
             return;
         }
@@ -16694,19 +16746,28 @@ impl ImageView {
     /// index. Returns `None` when the cursor is off the image, before an image
     /// is set, or before any pointer move — silx emits nothing in those cases.
     /// The cursor is updated each frame by [`Self::show`] from the live pointer.
-    pub fn value_changed(&self) -> Option<(f64, f64, f64)> {
+    pub fn value_changed(&self) -> Option<(f64, f64, PixelValue)> {
         let [x, y] = self.cursor?;
-        // silx emits the RGB(A) tuple there; a single value cannot carry it.
-        if self.image_is_rgba {
-            return None;
-        }
-        image_value_at(
+        let (col, row, scalar) = image_value_at(
             x,
             y,
             &self.pixels,
             self.width as usize,
             self.height as usize,
-        )
+        )?;
+        // silx emits the raw data element: the colour for RGB(A) data.
+        let value = match self.image_kind {
+            ImageKind::Scalar => PixelValue::Scalar(scalar),
+            ImageKind::Rgb => {
+                let [r, g, b, _] =
+                    self.rgba_pixels[row as usize * self.width as usize + col as usize];
+                PixelValue::Rgb([r, g, b])
+            }
+            ImageKind::Rgba => PixelValue::Rgba(
+                self.rgba_pixels[row as usize * self.width as usize + col as usize],
+            ),
+        };
+        Some((col, row, value))
     }
 
     /// silx `ImageView._updateHistograms`: sum the pixels inside the image

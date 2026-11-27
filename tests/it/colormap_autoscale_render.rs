@@ -436,3 +436,72 @@ fn image_view_side_histograms_cover_the_visible_range() {
     // columns 1-2: (1 + 2, 5 + 6)
     assert_eq!(rows.data, vec![3.0, 11.0]);
 }
+
+/// The `(column, row, value)` and status text under the cursor after hovering
+/// data point `(x, y)` of an `ImageView` that `fill` has loaded.
+fn hovered_value(
+    fill: impl FnOnce(&mut ImageView),
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64, rsplot::PixelValue)> {
+    let rs = new_render_state();
+    let mut view = ImageView::new(&rs, 0);
+    fill(&mut view);
+    let app = Rc::new(RefCell::new(view));
+    let app_ui = app.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(W as f32, H as f32))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui, None, None);
+        });
+    harness.step();
+    harness.step();
+    let at = app
+        .borrow()
+        .image_plot()
+        .data_to_pixel(x, y, rsplot::YAxis::Left)
+        .expect("transform");
+    harness.hover_at(at);
+    harness.step();
+    harness.hover_at(at + egui::vec2(1.0, 0.0));
+    harness.step();
+    app.borrow().value_changed()
+}
+
+#[test]
+fn image_view_pixel_readout_carries_the_colour_of_an_rgba_image() {
+    // silx `valueChanged` emits the raw (h, w, 3|4) element and the status bar
+    // formats it as "RGBA: r, g, b, a" / "RGB: r, g, b" (`%.3g`).
+    let rgba = hovered_value(
+        |v| {
+            v.set_image_rgb(2, 1, 4, &[100, 0, 0, 255, 0, 200, 0, 128])
+                .unwrap()
+        },
+        1.5,
+        0.5,
+    )
+    .expect("over the image");
+    assert_eq!(rgba.2, rsplot::PixelValue::Rgba([0, 200, 0, 128]));
+    assert_eq!(rgba.2.status_text(), "RGBA: 0, 200, 0, 128");
+    let rgb = hovered_value(
+        |v| v.set_image_rgb(2, 1, 3, &[100, 0, 0, 0, 200, 0]).unwrap(),
+        0.5,
+        0.5,
+    )
+    .expect("over the image");
+    assert_eq!(rgb.2, rsplot::PixelValue::Rgb([100, 0, 0]));
+    assert_eq!(rgb.2.status_text(), "RGB: 100, 0, 0");
+    let scalar = hovered_value(
+        |v| {
+            v.set_image(2, 1, &[10.0, 20.5], Colormap::autoscale(ColormapName::Gray))
+                .unwrap()
+        },
+        1.5,
+        0.5,
+    )
+    .expect("over the image");
+    assert_eq!(scalar.2, rsplot::PixelValue::Scalar(20.5));
+    assert_eq!(scalar.2.status_text(), "Value: 20.5");
+}
