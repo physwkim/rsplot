@@ -48,3 +48,27 @@ fn keypoints_are_shown_for_every_alignment_mode() {
     v.clear();
     assert!(v.displayed_keypoints().is_empty());
 }
+
+/// silx `CompareImagesStatusBar._updateStatusBar`: a missing image or a
+/// position outside image A reads `NA`; a position outside image B reads
+/// `No data`; values print as `%f`.
+#[test]
+fn status_bar_texts_follow_silx() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    let na = |a: &str, b: &str| (format!("ImageA: {a}"), format!("ImageB: {b}"));
+    assert_eq!(v.status_bar_texts(None), na("NA", "NA"));
+    v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
+    assert_eq!(v.status_bar_texts(Some([0.5, 0.5])), na("1.000000", "NA"));
+    v.set_image2((1, 1), &[7.0]).unwrap();
+    assert_eq!(
+        v.status_bar_texts(Some([0.5, 0.5])),
+        na("1.000000", "7.000000")
+    );
+    assert_eq!(
+        v.status_bar_texts(Some([1.5, 0.5])),
+        na("2.000000", "No data")
+    );
+    assert_eq!(v.status_bar_texts(Some([5.5, 0.5])), na("NA", "No data"));
+}

@@ -14687,8 +14687,7 @@ impl CompareImages {
         )
     }
 
-    /// Show a status bar with the cursor's data coordinate and the raw A / B
-    /// pixel values under it (silx `CompareImagesStatusBar`, the `ImageA:`/
+    /// Show a status bar with the raw A / B pixel values under the cursor (silx `CompareImagesStatusBar`, the `ImageA:`/
     /// `ImageB:` labels), plus an `Align:` label summarising the SIFT affine when
     /// one is in effect. silx populates that transform only from its `AUTO`/SIFT
     /// alignment ([`Self::transformation`] is `None` for ORIGIN/CENTER/STRETCH),
@@ -14699,24 +14698,35 @@ impl CompareImages {
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            let (a_text, b_text) = match self.cursor {
-                Some([x, y]) => {
-                    ui.label(format!("X: {x:.1}  Y: {y:.1}"));
-                    let (a, b) = self.raw_pixel_data(x, y);
-                    (
-                        format_compare_value(self.data_a.is_empty(), a),
-                        format_compare_value(self.data_b.is_empty(), b),
-                    )
-                }
-                None => ("NA".to_string(), "NA".to_string()),
-            };
-            ui.label(format!("ImageA: {a_text}"));
-            ui.label(format!("ImageB: {b_text}"));
+            let (a_text, b_text) = self.status_bar_texts(self.cursor);
+            ui.label(a_text);
+            ui.label(b_text);
             if let Some(t) = self.transformation() {
                 ui.label(format!("Align: {}", align_summary(&t)))
                     .on_hover_text(align_tooltip(&t));
             }
         });
+    }
+
+    /// The `ImageA:` / `ImageB:` labels of silx `CompareImagesStatusBar` at
+    /// `cursor` (`None` before the pointer has moved over the plot): `NA` for a
+    /// missing image or a position outside image A, `No data` for a position
+    /// outside image B, the value as `%f` otherwise.
+    pub fn status_bar_texts(&self, cursor: Option<[f64; 2]>) -> (String, String) {
+        let Some([x, y]) = cursor else {
+            return ("ImageA: NA".to_owned(), "ImageB: NA".to_owned());
+        };
+        let (a, b) = self.raw_pixel_data(x, y);
+        let a_text = match a {
+            Some(v) if !self.data_a.is_empty() => format!("{v:.6}"),
+            _ => "NA".to_owned(),
+        };
+        let b_text = if self.data_b.is_empty() {
+            "NA".to_owned()
+        } else {
+            b.map_or_else(|| "No data".to_owned(), |v| format!("{v:.6}"))
+        };
+        (format!("ImageA: {a_text}"), format!("ImageB: {b_text}"))
     }
 
     /// Build the composite RGBA pixel array for the current mode and split,
@@ -15140,22 +15150,6 @@ fn compare_aligned_coords(
         // `raw_pixel_data` handles it directly. This identity arm is the fallback
         // for the no-registration case (then AUTO has degraded to ORIGIN).
         CompareAlignment::Auto => ((x, y), (x, y)),
-    }
-}
-
-/// Format one image's status-bar value (silx `CompareImagesStatusBar._formatData`
-/// scalar branch + the empty/out-of-range fallbacks). `no_image` is `true` when
-/// that image has no data at all (silx `raw is None` -> "No image"); otherwise a
-/// value formats as silx `"%f"` (six decimals) and `None` (outside the image) is
-/// "NA". Pure, so the formatting is unit-testable.
-fn format_compare_value(no_image: bool, value: Option<f32>) -> String {
-    if no_image {
-        "no image".to_string()
-    } else {
-        match value {
-            Some(v) => format!("{v:.6}"),
-            None => "NA".to_string(),
-        }
     }
 }
 
@@ -22916,18 +22910,6 @@ mod tests {
         assert_eq!(compare_pixel_at(3, 2, &data, -0.1, 0.0), None);
         // No data -> None.
         assert_eq!(compare_pixel_at(3, 2, &[], 0.0, 0.0), None);
-    }
-
-    #[test]
-    fn format_compare_value_matches_silx_status_bar() {
-        // No image at all -> "no image" (silx `raw is None`).
-        assert_eq!(format_compare_value(true, None), "no image");
-        assert_eq!(format_compare_value(true, Some(1.0)), "no image");
-        // Has data, outside the image -> "NA".
-        assert_eq!(format_compare_value(false, None), "NA");
-        // A value formats as silx "%f" (six decimals).
-        assert_eq!(format_compare_value(false, Some(1.5)), "1.500000");
-        assert_eq!(format_compare_value(false, Some(0.0)), "0.000000");
     }
 
     #[test]
