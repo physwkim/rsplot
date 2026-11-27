@@ -88,6 +88,7 @@ mod profile_item_revision;
 mod profile_tracking;
 mod profile_windows;
 mod reset_zoom_defaults;
+mod reset_zoom_fixed_axes;
 mod roi_band_unbounded_render;
 mod roi_color_stamp;
 mod roi_events;

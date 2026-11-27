@@ -1,0 +1,55 @@
+//! silx `PlotWidget._resetZoom`: axes with fixed limits keep them, and the
+//! auto axes fit only the data inside those limits (`Item._getResetBounds`).
+//! Expected values were read from silx. Needs a GPU (real or software).
+
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+use rsplot::egui::Color32;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{PlotWidget, YAxis};
+
+fn plot_with_curve() -> PlotWidget {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut p = PlotWidget::new(&rs, 0);
+    let x: Vec<f64> = (0..10).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|v| v * v).collect();
+    p.add_curve(&x, &y, Color32::RED);
+    p
+}
+
+#[test]
+fn fixed_x_fits_y_to_the_curve_points_inside_it() {
+    let mut p = plot_with_curve();
+    p.set_limits(2.0, 4.0, 0.0, 1.0, None);
+    p.plot_mut().set_x_autoscale(false);
+    p.reset_zoom();
+    assert_eq!(p.x_limits(), (2.0, 4.0));
+    assert_eq!(p.y_limits(YAxis::Left).unwrap(), (4.0, 16.0));
+}
+
+#[test]
+fn fixed_y_fits_x_to_the_curve_points_inside_it() {
+    let mut p = plot_with_curve();
+    p.set_limits(0.0, 1.0, 10.0, 30.0, None);
+    p.plot_mut().set_y_autoscale(false);
+    p.reset_zoom();
+    assert_eq!(p.x_limits(), (4.0, 5.0));
+    assert_eq!(p.y_limits(YAxis::Left).unwrap(), (10.0, 30.0));
+}
+
+#[test]
+fn fixed_x_fits_y_to_the_histogram_bins_inside_it() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut p = PlotWidget::new(&rs, 0);
+    p.add_histogram(
+        &[0.0, 1.0, 2.0, 3.0, 4.0],
+        &[6.0, 7.0, 9.0, 8.0],
+        Color32::GREEN,
+    )
+    .unwrap();
+    p.set_limits(1.0, 3.0, 0.0, 1.0, None);
+    p.plot_mut().set_x_autoscale(false);
+    p.reset_zoom();
+    assert_eq!(p.y_limits(YAxis::Left).unwrap(), (7.0, 9.0));
+}

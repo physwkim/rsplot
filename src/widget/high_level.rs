@@ -1961,6 +1961,169 @@ fn raw_data_range_from_bounds(bounds: &DataBounds) -> DataRange {
     }
 }
 
+/// Limits of the axes a reset keeps (silx `AxisInfo.auto == False`); an
+/// auto axis is `None`.
+#[derive(Clone, Copy, Debug, Default)]
+struct FixedAxes {
+    x: Option<(f64, f64)>,
+    y_left: Option<(f64, f64)>,
+    y_right: Option<(f64, f64)>,
+}
+
+impl FixedAxes {
+    fn any(&self) -> bool {
+        self.x.is_some() || self.y_left.is_some() || self.y_right.is_some()
+    }
+
+    fn y(&self, axis: YAxis) -> Option<(f64, f64)> {
+        match axis {
+            YAxis::Left => self.y_left,
+            YAxis::Right => self.y_right,
+            YAxis::Extra(_) => None,
+        }
+    }
+}
+
+fn within(v: f64, limits: Option<(f64, f64)>) -> bool {
+    limits.is_none_or(|(lo, hi)| v >= lo && v <= hi)
+}
+
+/// silx `Item._getResetBounds` tail: a fixed axis reports its own limits.
+fn reset_bounds(
+    x: Option<Bounds1D>,
+    y: Option<Bounds1D>,
+    axis: YAxis,
+    fixed: &FixedAxes,
+) -> Option<DataBounds> {
+    let pick = |limits: Option<(f64, f64)>, auto: Option<Bounds1D>| match limits {
+        Some((lo, hi)) => Bounds1D::new(lo, hi),
+        None => auto,
+    };
+    let (x, y) = (pick(fixed.x, x)?, pick(fixed.y(axis), y)?);
+    let mut bounds = DataBounds::default();
+    bounds.include(x, y, axis);
+    Some(bounds)
+}
+
+/// [`error_adjusted_bounds`] over the masked points, keeping only values
+/// `> 0` on a log axis (silx `__minMaxDataWithError(positiveOnly)`).
+fn masked_error_bounds(
+    values: &[f64],
+    error: Option<&ErrorBars>,
+    mask: &[bool],
+    positive_only: bool,
+) -> Option<Bounds1D> {
+    let mut min_ = f64::INFINITY;
+    let mut max_ = f64::NEG_INFINITY;
+    for (i, &v) in values.iter().enumerate().filter(|&(i, _)| mask[i]) {
+        let (lower, upper) = error.map_or((0.0, 0.0), |e| e.magnitudes(i));
+        let low = if lower.is_nan() { v } else { v - lower };
+        if low.is_finite() && (!positive_only || low > 0.0) {
+            min_ = min_.min(low);
+        }
+        let high = if upper.is_nan() { v } else { v + upper };
+        if high.is_finite() && (!positive_only || high > 0.0) {
+            max_ = max_.max(high);
+        }
+    }
+    Bounds1D::new(min_, max_)
+}
+
+/// silx `PointsBase._computeResetBounds`: the points inside the fixed limits
+/// set the range of the auto axes.
+fn points_reset_bounds(
+    x: &[f64],
+    y: &[f64],
+    x_error: Option<&ErrorBars>,
+    y_error: Option<&ErrorBars>,
+    axis: YAxis,
+    fixed: &FixedAxes,
+    (x_log, y_log): (bool, bool),
+) -> Option<DataBounds> {
+    let mask: Vec<bool> = x
+        .iter()
+        .zip(y)
+        .map(|(&xv, &yv)| {
+            xv.is_finite() && yv.is_finite() && within(xv, fixed.x) && within(yv, fixed.y(axis))
+        })
+        .collect();
+    if !mask.contains(&true) {
+        return None;
+    }
+    reset_bounds(
+        masked_error_bounds(x, x_error, &mask, x_log),
+        masked_error_bounds(y, y_error, &mask, y_log),
+        axis,
+        fixed,
+    )
+}
+
+/// silx `Histogram._computeResetBounds`: a bin counts only when both its
+/// edges and its value are inside the fixed limits.
+fn histogram_reset_bounds(
+    edges: &[f64],
+    counts: &[f64],
+    axis: YAxis,
+    fixed: &FixedAxes,
+) -> Option<DataBounds> {
+    let values_ok: Vec<bool> = counts
+        .iter()
+        .map(|&v| v.is_finite() && within(v, fixed.y(axis)))
+        .collect();
+    let edges_ok: Vec<bool> = edges
+        .iter()
+        .map(|&e| e.is_finite() && within(e, fixed.x))
+        .collect();
+    let edge_mask: Vec<bool> = (0..edges.len())
+        .map(|i| {
+            let left = i.checked_sub(1).is_none_or(|j| values_ok[j]);
+            let right = values_ok.get(i).is_none_or(|&ok| ok);
+            edges_ok[i] && left && right
+        })
+        .collect();
+    let value_mask: Vec<bool> = (0..counts.len())
+        .map(|i| values_ok[i] && edges_ok[i] && edges_ok[i + 1])
+        .collect();
+    let edge_bounds = finite_bounds(
+        &edges
+            .iter()
+            .zip(&edge_mask)
+            .filter_map(|(&e, &ok)| ok.then_some(e))
+            .collect::<Vec<_>>(),
+    );
+    let value_bounds = finite_bounds(
+        &counts
+            .iter()
+            .zip(&value_mask)
+            .filter_map(|(&v, &ok)| ok.then_some(v))
+            .collect::<Vec<_>>(),
+    );
+    reset_bounds(edge_bounds?.into(), value_bounds?.into(), axis, fixed)
+}
+
+/// Any other item: dropped when a fixed axis excludes its bounds, otherwise
+/// its bounds with the fixed axes replaced by their limits (silx
+/// `bounds_outside_fixed_limits`).
+fn clip_bounds_to_fixed(bounds: &DataBounds, fixed: &FixedAxes) -> Option<DataBounds> {
+    let outside = |b: Bounds1D, limits: Option<(f64, f64)>| {
+        limits.is_some_and(|(lo, hi)| b.min > hi || b.max < lo)
+    };
+    let slots = [(bounds.y_left, YAxis::Left), (bounds.y_right, YAxis::Right)];
+    let x = bounds.x?;
+    if outside(x, fixed.x) {
+        return None;
+    }
+    let mut out = DataBounds::default();
+    for (slot, axis) in slots {
+        let Some(y) = slot else { continue };
+        if outside(y, fixed.y(axis)) {
+            return None;
+        }
+        out.include_bounds(&reset_bounds(Some(x), Some(y), axis, fixed)?);
+    }
+    Some(out)
+}
+
 /// Keep only the points a silx log-filtered curve keeps (`_logFilterData`,
 /// `items/curve.py`): a point survives when its coordinate is strictly
 /// positive on every log axis (and finite). Returns the `(min, max)` of the
@@ -10444,12 +10607,68 @@ impl PlotWidget {
         if !extra.is_empty() {
             self.backend.plot_mut().reset_extra_axes_to(&extra);
         }
-        let range = raw_data_range_from_bounds(&self.data_bounds);
+        let range = self.reset_data_range();
         let before = self.limits_snapshot();
         self.backend
             .plot_mut()
             .force_reset_zoom_to_data_range(range);
         self.push_limits_changed_if(before);
+    }
+
+    /// The data range a reset fits, silx `_getResetDataRange`: with every axis
+    /// auto it is the whole data; otherwise each item contributes only what
+    /// lies inside the fixed axes' limits ([`FixedAxes`]), and a fixed axis
+    /// reads as its own limits.
+    fn reset_data_range(&self) -> DataRange {
+        let plot = self.backend.plot();
+        let (x_auto, y_auto, y2_auto) = plot.reset_axes_auto();
+        let fixed = FixedAxes {
+            x: (!x_auto).then_some((plot.limits.0, plot.limits.1)),
+            y_left: (!y_auto).then_some((plot.limits.2, plot.limits.3)),
+            y_right: plot.y2.filter(|_| !y2_auto),
+        };
+        if !fixed.any() {
+            return raw_data_range_from_bounds(&self.data_bounds);
+        }
+        let logs = (self.is_x_logarithmic(), self.is_y_logarithmic());
+        let mut merged = DataBounds::default();
+        for record in &self.item_records {
+            let item = match (&record.invisible, &record.data, &record.curve_data) {
+                (Some(invisible), _, _) => {
+                    if !self.backend.is_item_visible(record.handle) {
+                        continue;
+                    }
+                    clip_bounds_to_fixed(&invisible.data_bounds(logs.0, logs.1), &fixed)
+                }
+                (None, _, Some(c)) if record.kind != PlotItemKind::Histogram => {
+                    points_reset_bounds(
+                        &c.x,
+                        &c.y,
+                        c.x_error.as_ref(),
+                        c.y_error.as_ref(),
+                        c.y_axis,
+                        &fixed,
+                        logs,
+                    )
+                }
+                (None, Some(RetainedItemData::Scatter { x, y, .. }), _) => {
+                    points_reset_bounds(x, y, None, None, YAxis::Left, &fixed, logs)
+                }
+                (None, Some(RetainedItemData::Histogram { edges, counts, .. }), _) => {
+                    let axis = if record.bounds.y_right.is_some() {
+                        YAxis::Right
+                    } else {
+                        YAxis::Left
+                    };
+                    histogram_reset_bounds(edges, counts, axis, &fixed)
+                }
+                _ => clip_bounds_to_fixed(&record.bounds, &fixed),
+            };
+            if let Some(item) = item {
+                merged.include_bounds(&item);
+            }
+        }
+        raw_data_range_from_bounds(&merged)
     }
 
     /// Whether no axis has accumulated any data bounds.
@@ -10480,7 +10699,7 @@ impl PlotWidget {
         // of being skipped (the old x/y_left early-return here). The raw
         // range goes in as-is; the owner repairs degenerate/out-of-float32
         // spans via silx `checkAxisLimits` before applying margins.
-        let range = raw_data_range_from_bounds(&self.data_bounds);
+        let range = self.reset_data_range();
         let before = self.limits_snapshot();
         self.backend.plot_mut().reset_zoom_to_data_range(range);
         self.push_limits_changed_if(before);

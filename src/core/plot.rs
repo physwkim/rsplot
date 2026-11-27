@@ -1457,6 +1457,21 @@ impl Plot {
         }
     }
 
+    /// Which axes `reset_zoom` refits: `(x, y, y2)` autoscale flags, each
+    /// forced on for a log axis whose lower limit is `<= 0` (silx
+    /// `__getAxesLimitState`). The axes that are off keep their limits.
+    pub(crate) fn reset_axes_auto(&self) -> (bool, bool, bool) {
+        let (x_lo, _, y_lo, _) = self.limits;
+        let x_auto = self.x_autoscale || (self.x_scale == Scale::Log10 && x_lo <= 0.0);
+        let y_log_force = self.y_scale == Scale::Log10
+            && (y_lo <= 0.0 || self.y2.map(|(lo, _)| lo <= 0.0).unwrap_or(false));
+        (
+            x_auto,
+            self.y_autoscale || y_log_force,
+            self.y2_autoscale || y_log_force,
+        )
+    }
+
     /// Refit the view to `data` honoring the per-axis autoscale flags,
     /// mirroring silx `PlotWidget.resetZoom` (`PlotWidget.py:3347-3399`): run
     /// the forced refit ([`Self::force_reset_zoom_to_data_range`], with its
@@ -1477,14 +1492,7 @@ impl Plot {
     pub fn reset_zoom_to_data_range(&mut self, data: DataRange) {
         let saved = self.limits;
         let saved_y2 = self.y2;
-
-        // Force autoscale on a log axis whose lower limit is <= 0 (silx
-        // resetZoom:3372-3379).
-        let x_auto = self.x_autoscale || (self.x_scale == Scale::Log10 && saved.0 <= 0.0);
-        let y_log_force = self.y_scale == Scale::Log10
-            && (saved.2 <= 0.0 || saved_y2.map(|(lo, _)| lo <= 0.0).unwrap_or(false));
-        let y_auto = self.y_autoscale || y_log_force;
-        let y2_auto = self.y2_autoscale || y_log_force;
+        let (x_auto, y_auto, y2_auto) = self.reset_axes_auto();
 
         // Nothing to autoscale: silx `resetZoom` returns without touching any
         // axis (PlotWidget.py:3380-3383), so the pinned view is not even
