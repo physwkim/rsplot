@@ -13,6 +13,8 @@ pub struct LegendRow {
     pub legend: String,
     pub color: Color32,
     pub line_style: LineStyle,
+    /// The curve's current line width (silx `LegendIcon` pen width).
+    pub line_width: f32,
     pub symbol: Option<Symbol>,
     /// The row's check box: whether the curve is shown.
     pub visible: bool,
@@ -125,6 +127,7 @@ impl LegendSelector {
                 legend: row.legend.clone(),
                 color: row.color,
                 line_style: row.line_style.clone(),
+                line_width: row.line_width,
                 symbol: row.symbol,
                 visible: row.visible,
                 highlighted: row.active,
@@ -264,6 +267,7 @@ mod tests {
             legend: name.into(),
             color: Color32::BLUE,
             line_style: LineStyle::Solid,
+            line_width: 2.0,
             symbol: None,
             visible: true,
             active: false,

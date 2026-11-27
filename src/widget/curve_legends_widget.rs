@@ -11,6 +11,8 @@ pub struct CurveLegendEntry {
     pub legend: String,
     pub color: Color32,
     pub line_style: LineStyle,
+    /// The curve's current line width; the icon line is drawn this thick.
+    pub line_width: f32,
     pub symbol: Option<Symbol>,
     /// An invisible curve's legend is drawn disabled.
     pub visible: bool,
@@ -25,8 +27,8 @@ pub fn legend_icon_shapes(entry: &CurveLegendEntry, rect: Rect) -> Vec<Shape> {
     let color = entry.color;
     let c = rect.center();
     if entry.line_style.draws_line() {
-        let stroke = Stroke::new(2.0, color);
-        let (a, b) = (pos2(rect.left() + 2.0, c.y), pos2(rect.right() - 2.0, c.y));
+        let stroke = Stroke::new(entry.line_width, color);
+        let (a, b) = (pos2(rect.left(), c.y), pos2(rect.right(), c.y));
         match entry.line_style.painter_dashes(stroke.width) {
             None => shapes.push(Shape::line_segment([a, b], stroke)),
             Some((dashes, gaps, offset)) => {
@@ -115,10 +117,26 @@ mod tests {
             legend: name.into(),
             color: Color32::RED,
             line_style: LineStyle::Solid,
+            line_width: 2.0,
             symbol: None,
             visible: true,
             highlighted: false,
         }
+    }
+
+    #[test]
+    fn icon_line_spans_the_icon_and_has_the_curve_width() {
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(30.0, 16.0));
+        let thick = CurveLegendEntry {
+            line_width: 5.0,
+            ..entry("a")
+        };
+        let shapes = legend_icon_shapes(&thick, r);
+        let Shape::LineSegment { points, stroke } = &shapes[0] else {
+            panic!("expected one line segment, got {shapes:?}");
+        };
+        assert_eq!(stroke.width, 5.0);
+        assert_eq!((points[0].x, points[1].x), (r.left(), r.right()));
     }
 
     #[test]
