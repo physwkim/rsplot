@@ -136,19 +136,16 @@ pub fn first_valid_bin(edges: &[f64], norm: Normalization) -> Option<usize> {
 
 /// Which handle (if any) a pointer at `pointer_frac` grabs, given the handle
 /// fractions and a tolerance `tol` (all in `[0, 1]` axis fraction). When both
-/// are within tolerance the nearer one wins.
+/// are within tolerance the max handle wins (silx picks the top-most marker).
 pub fn hit_handle(pointer_frac: f64, vmin_frac: f64, vmax_frac: f64, tol: f64) -> Option<Handle> {
-    let dmin = (pointer_frac - vmin_frac).abs();
-    let dmax = (pointer_frac - vmax_frac).abs();
-    match (dmin <= tol, dmax <= tol) {
-        (true, true) => Some(if dmin <= dmax {
-            Handle::Min
-        } else {
-            Handle::Max
-        }),
-        (true, false) => Some(Handle::Min),
-        (false, true) => Some(Handle::Max),
-        (false, false) => None,
+    // silx `_getMarkerAt` picks the top-most marker; "Max" is added after
+    // "Min", so it wins whenever both are in reach (including vmin == vmax).
+    if (pointer_frac - vmax_frac).abs() <= tol {
+        Some(Handle::Max)
+    } else if (pointer_frac - vmin_frac).abs() <= tol {
+        Some(Handle::Min)
+    } else {
+        None
     }
 }
 
@@ -657,10 +654,13 @@ mod tests {
     }
 
     #[test]
-    fn hit_handle_both_in_tol_takes_closer() {
-        // Handles close together; pointer nearer the max.
+    fn hit_handle_both_in_tol_takes_the_max_marker_like_silx() {
+        // silx `_getMarkerAt` returns the top-most marker under the pointer, and
+        // "Max" is added after "Min": it wins whenever both are in reach, nearer
+        // or not — including when vmin == vmax.
         assert_eq!(hit_handle(0.52, 0.48, 0.53, 0.1), Some(Handle::Max));
-        assert_eq!(hit_handle(0.49, 0.48, 0.53, 0.1), Some(Handle::Min));
+        assert_eq!(hit_handle(0.49, 0.48, 0.53, 0.1), Some(Handle::Max));
+        assert_eq!(hit_handle(0.5, 0.5, 0.5, 0.05), Some(Handle::Max));
     }
 
     // ── auto_range_levels ───────────────────────────────────────────────
