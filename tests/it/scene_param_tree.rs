@@ -405,3 +405,29 @@ fn image_node_interpolation_combo_sets_the_mode() {
         ImageInterpolation::Nearest
     );
 }
+
+/// silx `DataItem3DTransformRow`: Translation, Rotation { Angle, Axis,
+/// Center { X axis, Y axis, Z axis } }, Scale and Matrix.
+#[test]
+fn transform_rows_nest_angle_axis_and_center_under_rotation() {
+    let mut t = SceneTree::new();
+    t.add_to_root(scatter());
+    let (_tree, mut h) = harness(t);
+    h.run();
+    h.get_all_by_label("Transform").nth(1).unwrap().click();
+    h.run();
+    h.get_by_label("Translation");
+    h.get_by_label("Rotation");
+    for hidden in ["Angle", "Axis", "Center", "X axis"] {
+        assert!(
+            h.query_by_label(hidden).is_none(),
+            "{hidden} is inside the closed Rotation group"
+        );
+    }
+    h.get_by_label("Rotation").click();
+    h.run();
+    h.get_by_label("Angle");
+    h.get_by_label("Axis");
+    h.get_by_label("Center");
+    h.get_by_label("Scale");
+}

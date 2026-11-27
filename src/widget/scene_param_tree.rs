@@ -282,23 +282,25 @@ fn transform_ui(ui: &mut Ui, t: &mut Item3DTransform) {
 
     let centre = t.rotation_center();
     let mut next = centre;
-    ui.collapsing("Center", |ui| {
-        for (axis, c) in ["X axis", "Y axis", "Z axis"].iter().zip(next.iter_mut()) {
-            center_row(ui, axis, c);
-        }
+    let (angle, axis) = t.rotation();
+    let mut a = angle;
+    let mut ax = [axis.x, axis.y, axis.z];
+    let mut axis_changed = false;
+    ui.collapsing("Rotation", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Angle");
+            ui.add(DragValue::new(&mut a).suffix("°"));
+        });
+        axis_changed = vec3_row(ui, "Axis", &mut ax);
+        ui.collapsing("Center", |ui| {
+            for (axis, c) in ["X axis", "Y axis", "Z axis"].iter().zip(next.iter_mut()) {
+                center_row(ui, axis, c);
+            }
+        });
     });
     if next != centre {
         t.set_rotation_center(next[0], next[1], next[2]);
     }
-
-    let (angle, axis) = t.rotation();
-    let mut a = angle;
-    let mut ax = [axis.x, axis.y, axis.z];
-    ui.horizontal(|ui| {
-        ui.label("Rotation");
-        ui.add(DragValue::new(&mut a).suffix("°"));
-    });
-    let axis_changed = vec3_row(ui, "Axis", &mut ax);
     if a != angle || axis_changed {
         t.set_rotation(a, Vec3::new(ax[0], ax[1], ax[2]));
     }
