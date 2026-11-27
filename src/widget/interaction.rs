@@ -996,12 +996,12 @@ impl DrawState {
     fn close_polygon(&mut self) -> DrawEvent {
         let vertices = match &mut self.phase {
             Phase::Polygon { points, .. } => {
+                // silx `closePolygon`: the tracked cursor tail becomes the
+                // first point.
                 let mut v: Vec<(f64, f64)> = points.iter().map(|p| p.data).collect();
-                // The tracked last vertex is the cursor; drop it so only the
-                // committed ring remains (silx sets points[-1] = points[0] then
-                // emits; we drop the cursor tail and keep the open ring without a
-                // duplicated first vertex).
-                v.pop();
+                if let Some(last) = v.last_mut() {
+                    *last = points[0].data;
+                }
                 v
             }
             _ => Vec::new(),
@@ -1441,7 +1441,10 @@ pub fn roi_from_draw(kind: RoiDrawKind, params: &DrawParams) -> Option<Roi> {
             | RoiDrawKind::Band,
             DrawParams::Line { start, end },
         ) => two(start, end).to_vec(),
-        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => vertices.clone(),
+        // silx `drawingFinished` for a polygon: `setFirstShapePoints(points[:-1])`.
+        (RoiDrawKind::Polygon, DrawParams::Polygon { vertices }) => {
+            vertices[..vertices.len().saturating_sub(1)].to_vec()
+        }
         (RoiDrawKind::Point | RoiDrawKind::Cross, DrawParams::Point { x, y }) => vec![(*x, *y)],
         (RoiDrawKind::HLine, DrawParams::HLine { y }) => vec![(0.0, *y)],
         (RoiDrawKind::VLine, DrawParams::VLine { x }) => vec![(*x, 0.0)],
@@ -3044,8 +3047,11 @@ mod tests {
                 mode: DrawMode::Polygon,
                 params: DrawParams::Polygon { vertices },
             } => {
-                // Open ring: the three distinct corners, first not duplicated.
-                assert_eq!(vertices, vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+                // silx `closePolygon`: the cursor tail becomes the first point.
+                assert_eq!(
+                    vertices,
+                    vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)]
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -3069,8 +3075,11 @@ mod tests {
                 mode: DrawMode::Polygon,
                 params: DrawParams::Polygon { vertices },
             } => {
-                // The committed ring (cursor tail dropped), like the snap-close path.
-                assert_eq!(vertices, vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+                // Same closed ring as the snap-close path.
+                assert_eq!(
+                    vertices,
+                    vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)]
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -3847,8 +3856,10 @@ mod tests {
 
     #[test]
     fn roi_from_draw_polygon() {
+        // The finished ring repeats the first point; silx drops it
+        // (`setFirstShapePoints(points[:-1])`).
         let p = DrawParams::Polygon {
-            vertices: vec![(0.0, 0.0), (4.0, 0.0), (4.0, 4.0)],
+            vertices: vec![(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 0.0)],
         };
         assert_eq!(
             roi_from_draw(RoiDrawKind::Polygon, &p),

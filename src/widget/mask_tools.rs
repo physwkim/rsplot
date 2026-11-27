@@ -3630,6 +3630,21 @@ mod tests {
     }
 
     #[test]
+    fn polygon_fill_ignores_the_repeated_closing_vertex() {
+        // A finished draw repeats the first point (silx `closePolygon`).
+        let fill = |vertices: Vec<(f64, f64)>| {
+            let mut w = MaskToolsWidget::new(6, 6);
+            w.level = 1;
+            w.fill_from_draw(&DrawParams::Polygon { vertices }, true);
+            w.mask.clone()
+        };
+        let open = vec![(1.0, 1.0), (4.0, 1.0), (4.0, 4.0), (1.0, 4.0)];
+        let mut closed = open.clone();
+        closed.push(open[0]);
+        assert_eq!(fill(closed), fill(open));
+    }
+
+    #[test]
     fn rectangle_fill_clips_to_image_and_skips_fully_outside() {
         // Top-left corner outside image: clipped to the in-image part.
         // row=-1, height=2 -> slice [0 : -1+2+1] = [0:2] (rows 0,1).
