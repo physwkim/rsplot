@@ -40,13 +40,13 @@ fn scatter_with_points_rejects_a_mismatched_mask() {
 fn scatter_item_exists_from_construction_and_survives_clear() {
     let mut v = view();
     let item = v.scatter_item();
-    assert_eq!(v.item_legend(item), Some("scatter"));
+    assert_eq!(v.item_legend(item), Some(" "));
     v.set_data(&[0.0], &[0.0], &[1.0], Colormap::viridis(0.0, 1.0))
         .unwrap();
     assert_eq!(v.scatter_item(), item);
     v.clear_data();
     assert_eq!(v.scatter_item(), item);
-    assert_eq!(v.item_legend(item), Some("scatter"));
+    assert_eq!(v.item_legend(item), Some(" "));
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn clear_leaves_a_live_scatter_item_that_shows_new_data() {
         .unwrap();
     v.clear();
     let item = v.scatter_item();
-    assert_eq!(v.item_legend(item), Some("scatter"));
+    assert_eq!(v.item_legend(item), Some(" "));
     v.set_data(
         &[0.0, 1.0],
         &[0.0, 1.0],

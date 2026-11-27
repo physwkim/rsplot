@@ -117,3 +117,14 @@ fn the_toolbar_draws_with_the_histogram_button() {
     });
     out.textures_delta.clear();
 }
+
+/// silx `ScatterView._SCATTER_LEGEND`: the scatter item is named `" "`.
+#[test]
+fn scatter_item_legend_is_a_single_space() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = ScatterView::new(&rs, 0);
+    assert_eq!(v.item_legend(v.scatter_item()), Some(" "));
+    v.clear();
+    assert_eq!(v.item_legend(v.scatter_item()), Some(" "));
+}

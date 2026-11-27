@@ -16404,6 +16404,9 @@ pub fn scatter_position_info(
 /// sv.show_toolbar(ui);
 /// sv.show(ui);
 /// ```
+/// Legend of the scatter item (silx `ScatterView._SCATTER_LEGEND`).
+const SCATTER_VIEW_LEGEND: &str = " ";
+
 /// The `(x, y, values)` arrays of a scatter, shared by handle.
 type ScatterPoints = (Arc<[f64]>, Arc<[f64]>, Arc<[f64]>);
 
@@ -16491,7 +16494,7 @@ impl ScatterView {
         inner.set_graph_cursor(true);
         // silx `__createEmptyScatter`: the scatter item always exists.
         let scatter_handle = inner.add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
-        inner.set_item_legend(scatter_handle, "scatter");
+        inner.set_item_legend(scatter_handle, SCATTER_VIEW_LEGEND);
         Self {
             inner,
             scatter_handle,
@@ -16660,7 +16663,8 @@ impl ScatterView {
         self.scatter_handle = self
             .inner
             .add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
-        self.inner.set_item_legend(self.scatter_handle, "scatter");
+        self.inner
+            .set_item_legend(self.scatter_handle, SCATTER_VIEW_LEGEND);
     }
 
     /// Reset the scatter to no data (silx `ScatterView.setData(None, None, None)`).
