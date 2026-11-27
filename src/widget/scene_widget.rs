@@ -284,9 +284,9 @@ pub struct SceneWidget {
     /// A gesture started during the current left press (silx `ClickOrDrag` left
     /// its click state); latched until the button is released.
     press_dragging: bool,
-    /// Ctrl as of the last frame with no button down: silx picks the handler
+    /// Ctrl as carried by the latest left press event: silx picks the handler
     /// set at press, and the drag now starts later, past its threshold.
-    ctrl_before_press: bool,
+    ctrl_at_press: bool,
     plane_pan_available: bool,
     /// Tooltip of the "Pan plane" action: SceneWindow's by default, the field
     /// view's when [`Self::set_plane_pan_tooltip`] says so.
@@ -350,7 +350,7 @@ impl SceneWidget {
             pan: None,
             plane_pan: None,
             press_dragging: false,
-            ctrl_before_press: false,
+            ctrl_at_press: false,
             plane_pan_available: false,
             plane_pan_tooltip: "Pan selected plane. Press Ctrl to rotate the scene.",
             followed_plane: None,
@@ -1055,6 +1055,19 @@ impl SceneWidget {
         // separate two-button CameraControl, interaction.py:494-511).
         let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
         let cursor = ui.ctx().input(|i| i.pointer.latest_pos());
+        if let Some(command) = ui.ctx().input(|i| {
+            i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some(modifiers.command),
+                _ => None,
+            })
+        }) {
+            self.ctrl_at_press = command;
+        }
         // silx starts the drag on the first move past its own threshold, not
         // egui's click-vs-drag distance.
         if !self.press_dragging
@@ -1065,7 +1078,7 @@ impl SceneWidget {
             && silx_drag_started(((cur.x - p.x) * ppp, (cur.y - p.y) * ppp))
         {
             let win = to_local(p);
-            match self.interaction_mode.left_gesture(self.ctrl_before_press) {
+            match self.interaction_mode.left_gesture(self.ctrl_at_press) {
                 Some(LeftGesture::Orbit) => {
                     let pivot = self
                         .pick(window_to_ndc(win, size_px))
@@ -1131,7 +1144,6 @@ impl SceneWidget {
             self.orbit = None;
             self.pan = None;
             self.plane_pan = None;
-            self.ctrl_before_press = ui.ctx().input(|i| i.modifiers.command);
         }
 
         // Zoom — wheel while hovering. Un-project the cursor at its own picked
@@ -1953,6 +1965,41 @@ mod tests {
             ],
         );
         w.camera().extrinsic.position() != before
+    }
+
+    /// Ctrl carried only by the press event (never in the frame input
+    /// modifiers) must pick silx's Ctrl handler set: Rotate + Ctrl pans, so
+    /// the camera moves without orbiting (the view direction is unchanged).
+    #[test]
+    fn ctrl_on_the_press_event_selects_the_ctrl_handler() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        let mut w = SceneWidget::new(&rs, 97);
+        w.set_viewpoint(CameraFace::Front);
+        let dir = w.camera().extrinsic.direction();
+        let before = w.camera().extrinsic.position();
+        let at = egui::pos2(60.0, 40.0);
+        let to = egui::pos2(80.0, 40.0);
+        let ctrl_press = egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::COMMAND,
+        };
+        run_frames(
+            &mut w,
+            vec![
+                vec![egui::Event::PointerMoved(at)],
+                vec![ctrl_press],
+                vec![egui::Event::PointerMoved(to)],
+                vec![],
+                vec![button(to, false)],
+            ],
+        );
+        assert_ne!(w.camera().extrinsic.position(), before, "the camera moved");
+        assert_eq!(w.camera().extrinsic.direction(), dir, "a pan, not an orbit");
     }
 
     #[test]
