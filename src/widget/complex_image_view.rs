@@ -640,8 +640,11 @@ impl ComplexImageView {
         if mode != self.state.mode && Self::supported_complex_modes().contains(&mode) {
             self.state.mode = mode;
             self.dirty = true;
+            // silx `setComplexMode`: VISUALIZATION_MODE, then DATA because the
+            // value `getData` returns changed.
             self.events
                 .push(ComplexViewEvent::VisualizationModeChanged(mode));
+            self.events.push(ComplexViewEvent::DataChanged);
         }
     }
 
@@ -685,14 +688,15 @@ impl ComplexImageView {
     /// dialog's "Displayed delta (log10 unit)", `>= 1`). Recomputes the image on
     /// the next [`Self::show`] when in the log composite mode.
     pub fn set_amplitude_range_info(&mut self, max_amplitude: Option<f32>, delta: f32) {
-        if self.state.max_amplitude != max_amplitude || self.state.delta != delta {
-            self.state.max_amplitude = max_amplitude;
-            self.state.delta = delta;
-            // Only the log composite uses this range; flagging dirty is harmless
-            // for other modes (the recomputed image is identical) but avoids a
-            // mode check here.
-            self.dirty = true;
-        }
+        self.state.max_amplitude = max_amplitude;
+        self.state.delta = delta;
+        // Only the log composite uses this range; flagging dirty is harmless
+        // for other modes (the recomputed image is identical) but avoids a
+        // mode check here.
+        self.dirty = true;
+        // silx `_setAmplitudeRangeInfo` always emits VISUALIZATION_MODE.
+        self.events
+            .push(ComplexViewEvent::VisualizationModeChanged(self.state.mode));
     }
 
     /// The displayed amplitude range `(max, delta)` for

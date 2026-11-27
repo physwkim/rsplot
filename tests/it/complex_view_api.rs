@@ -2,7 +2,7 @@
 
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{ComplexImageView, ComplexMode};
+use rsplot::{ComplexImageView, ComplexMode, ComplexViewEvent};
 
 fn view() -> (rsplot::egui_wgpu::RenderState, ComplexImageView) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
@@ -21,4 +21,26 @@ fn the_view_supports_the_seven_silx_modes_only() {
     v.set_mode(ComplexMode::Log10Amplitude);
     assert_eq!(v.mode(), ComplexMode::Absolute);
     assert!(v.drain_events().is_empty());
+}
+
+/// `setComplexMode` emits VISUALIZATION_MODE then DATA (the value of `getData`
+/// changed); `_setAmplitudeRangeInfo` emits VISUALIZATION_MODE alone.
+#[test]
+fn a_mode_change_reports_the_mode_then_the_data() {
+    let (_rs, mut v) = view();
+    v.set_mode(ComplexMode::Phase);
+    assert_eq!(
+        v.drain_events(),
+        vec![
+            ComplexViewEvent::VisualizationModeChanged(ComplexMode::Phase),
+            ComplexViewEvent::DataChanged
+        ]
+    );
+    v.set_amplitude_range_info(Some(3.0), 2.0);
+    assert_eq!(
+        v.drain_events(),
+        vec![ComplexViewEvent::VisualizationModeChanged(
+            ComplexMode::Phase
+        )]
+    );
 }
