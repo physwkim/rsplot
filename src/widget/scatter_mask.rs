@@ -702,8 +702,19 @@ impl ScatterMaskWidget {
                     self.invert();
                     self.commit();
                 }
-                if icons::icon_button(ui, "mask-clear", false, true, "Clear current mask level")
-                    .clicked()
+                // silx `clearAction` shortcut `QKeySequence.Delete`; a focused text
+                // field keeps its own Delete.
+                let clear_key = !ui.ctx().egui_wants_keyboard_input()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+                if icons::icon_button(
+                    ui,
+                    "mask-clear",
+                    false,
+                    true,
+                    "Clear current mask level (Del)",
+                )
+                .clicked()
+                    || clear_key
                 {
                     self.clear();
                     self.commit();
@@ -1947,7 +1958,7 @@ mod tests {
             assert!(h.query_by_label(text).is_none(), "{text} is icon-only");
         }
         h.get_by_label("Clear all mask levels");
-        h.get_by_label("Clear current mask level");
+        h.get_by_label("Clear current mask level (Del)");
         h.get_by_label("Load mask from file");
         h.get_by_label("Invert current mask (Ctrl+I)");
         h.get_by_label("Threshold").click();
@@ -1956,6 +1967,18 @@ mod tests {
             .click();
         h.run();
         assert_eq!(m.borrow().threshold_mode(), ThresholdMode::Above);
+    }
+
+    #[test]
+    fn the_delete_key_clears_the_current_mask_level() {
+        // silx `clearAction.setShortcut(QKeySequence.Delete)`.
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        m.borrow_mut().invert();
+        assert!(m.borrow().mask.iter().all(|&v| v != 0));
+        let mut h = panel_harness(&m);
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert!(m.borrow().mask.iter().all(|&v| v == 0));
     }
 
     #[test]
@@ -1982,7 +2005,7 @@ mod tests {
                 .is_none()
         );
         assert!(
-            h.query_by_label("Clear current mask level").is_some(),
+            h.query_by_label("Clear current mask level (Del)").is_some(),
             "the per-level Clear stays"
         );
     }
