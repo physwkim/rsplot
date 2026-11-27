@@ -10112,7 +10112,7 @@ impl PlotWidget {
         }
     }
 
-    /// Save the active image (else the first one) to `path` by extension (silx
+    /// Save the active image to `path` by extension (silx
     /// `_saveImage`): `npy`, `dat`, `csv`, `edf`, `tif`/`tiff` (the `f32`
     /// data), `png` (the displayed RGB, alpha dropped) or NXdata for an HDF5
     /// extension. [`Self::save_to_path`] reads `png` and `tif` as figure
@@ -10154,18 +10154,13 @@ impl PlotWidget {
         Some((bytes, *width as u32, *height as u32))
     }
 
-    /// The active image (else the first one) as an NXdata group, as silx
+    /// The active image as an NXdata group, as silx
     /// `IMAGE_FILTER_NXDATA` writes it (actions/io.py:485-501): signal
     /// `image`, axes `y` then `x` built from the image origin and scale.
     fn save_image_nxdata(&self, path: &Path) -> Result<bool, SaveError> {
         use crate::widget::actions::io::{NxArray, NxAxis, NxData, save_nxdata};
 
-        let Some(handle) = self.active_image().or_else(|| {
-            self.item_records
-                .iter()
-                .find(|r| r.kind == PlotItemKind::Image && (r.data.is_some() || r.rgba.is_some()))
-                .map(|r| r.handle)
-        }) else {
+        let Some(handle) = self.active_image() else {
             return Ok(false);
         };
         let rgba = self.item_record(handle).and_then(|r| r.rgba.as_ref());
@@ -10343,7 +10338,7 @@ impl PlotWidget {
         ))
     }
 
-    /// The active image (else the first one) as npy, ASCII/CSV, EDF, TIFF or
+    /// The active image as npy, ASCII/CSV, EDF, TIFF or
     /// RGB PNG bytes for `ext` (`_saveImage`, actions/io.py:443-540); `None`
     /// for another extension or without an image.
     fn image_file_bytes(&self, ext: &str) -> Result<Option<Vec<u8>>, SaveError> {
@@ -10353,12 +10348,7 @@ impl PlotWidget {
         };
 
         let ext = ext.to_ascii_lowercase();
-        let Some(handle) = self.active_image().or_else(|| {
-            self.item_records
-                .iter()
-                .find(|r| r.kind == PlotItemKind::Image && (r.data.is_some() || r.rgba.is_some()))
-                .map(|r| r.handle)
-        }) else {
+        let Some(handle) = self.active_image() else {
             return Ok(None);
         };
         if ext == "png" {

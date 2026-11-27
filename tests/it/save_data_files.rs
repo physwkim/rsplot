@@ -248,3 +248,15 @@ fn the_nxdata_writer_types_are_exported_from_the_crate_root() {
         "data0"
     );
 }
+
+/// silx `_saveImage` saves `plot.getActiveImage()` only; with none active it
+/// warns "No image to be saved" and writes nothing.
+#[test]
+fn an_image_is_not_saved_when_none_is_active() {
+    let mut p = plot(false, true);
+    p.set_active_image(None);
+    let path =
+        std::env::temp_dir().join(format!("rsplot-save-noactive-{}.npy", std::process::id()));
+    assert!(!p.save_to_path(&path, (64, 64)).unwrap());
+    assert!(!path.exists());
+}
