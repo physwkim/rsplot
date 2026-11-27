@@ -162,6 +162,7 @@ mod shape_overlay_flag;
 mod stack_profile_window;
 mod stack_view_data;
 mod stack_view_frame_spin;
+mod stack_view_value_changed;
 mod stats_feed_items;
 mod toolbar_grip;
 mod toolbars;

@@ -17837,7 +17837,7 @@ pub fn calibrated_image_z(
 }
 
 /// A change reported by [`StackView::drain_stack_events`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StackViewEvent {
     /// A stack was loaded or re-sliced; carries its element count (silx
     /// `sigStackChanged`).
@@ -17851,6 +17851,14 @@ pub enum StackViewEvent {
     /// The frame aggregation mode changed (silx
     /// `AggregationModeAction.sigAggregationModeChanged`).
     AggregationModeChanged,
+    /// The pointer moved over the plot (silx `valueChanged`): the image
+    /// column and row under it, truncated toward zero, and the displayed
+    /// frame's value there, `None` outside the image.
+    ValueChanged {
+        column: i64,
+        row: i64,
+        value: Option<f32>,
+    },
 }
 
 /// A change reported by [`ImageView::drain_image_events`].
@@ -18739,6 +18747,26 @@ impl StackView {
         });
     }
 
+    /// Queue [`StackViewEvent::ValueChanged`] for a pointer move (silx
+    /// `StackView._plotCallback` on `mouseMoved`).
+    fn report_value_under_pointer(&mut self, response: &PlotResponse) {
+        use crate::widget::interaction::PlotPointerEvent;
+        let Some(PlotPointerEvent::Moved { data, .. }) = response.pointer_event else {
+            return;
+        };
+        let Some(frame) = self.frames.get(self.current_frame) else {
+            return;
+        };
+        let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
+        let column = ((data.0 - origin.0) / scale.0).trunc() as i64;
+        let row = ((data.1 - origin.1) / scale.1).trunc() as i64;
+        let inside = (0..i64::from(self.width)).contains(&column)
+            && (0..i64::from(self.height)).contains(&row);
+        let value = inside.then(|| frame[row as usize * self.width as usize + column as usize]);
+        self.stack_events
+            .push(StackViewEvent::ValueChanged { column, row, value });
+    }
+
     /// Render the currently selected frame.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         if self.dirty && !self.frames.is_empty() {
@@ -18768,6 +18796,7 @@ impl StackView {
             self.dirty = false;
         }
         let response = self.inner.show(ui);
+        self.report_value_under_pointer(&response);
         // Profile3D tool: a drag on the image extracts a profile (1D current
         // frame or 2D stacked over all frames) and shows it in the matching
         // side window (silx `Profile3DToolBar`).
