@@ -14,13 +14,14 @@ use egui::{Color32, ComboBox, DragValue, Ui};
 use crate::core::colormap::{
     AutoscaleMode, Colormap, ColormapName, Normalization, preferred_colormaps,
 };
+use crate::core::complex::ComplexMode;
 use crate::core::scene3d::mat4::Vec3;
 use crate::core::scene3d::transform::{Item3DTransform, RotationCenter};
 use crate::render::gpu_scene3d::{ImageInterpolation, PointMarker};
 use crate::render::scene3d_items::{
-    ClipPlane, ColormapMesh3D, ComplexCutPlane, ComplexIsosurface, CutPlane, HeightMapData,
-    ImageData3D, ImageRgba3D, Isosurface, ScalarField3D, Scatter2D, Scatter2DVisualization,
-    Scatter3D,
+    ClipPlane, ColormapMesh3D, ComplexCutPlane, ComplexField3D, ComplexIsosurface, CutPlane,
+    HeightMapData, ImageData3D, ImageRgba3D, Isosurface, ScalarField3D, Scatter2D,
+    Scatter2DVisualization, Scatter3D,
 };
 use crate::render::scene3d_tree::{ItemId, SceneTree};
 use crate::widget::colormap_dialog::{ColormapDialog, ColormapSource};
@@ -386,24 +387,8 @@ fn clip_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     };
     let (p, n) = (cp.plane().point(), cp.plane().normal());
     let stroke = cp.stroke_visible();
-    let mut equation = cp.plane().parameters();
-    let equation_before = equation;
-    let named = plane_name(&cp.plane().normal());
-    let mut chosen = named;
-    ComboBox::from_label("Plane")
-        .selected_text(named)
-        .show_ui(ui, |ui| {
-            for name in PLANE_NAMES {
-                ui.selectable_value(&mut chosen, name, name);
-            }
-        });
-    ui.horizontal(|ui| {
-        ui.label("Equation");
-        for c in &mut equation {
-            ui.add(DragValue::new(c).speed(0.01));
-        }
-    });
-    ui.label(equation_text(&equation_before));
+    let (chosen, named, equation, equation_before) =
+        plane_rows(ui, &cp.plane().normal(), cp.plane().parameters());
     let (mut point, mut normal, mut outline) = ([p.x, p.y, p.z], [n.x, n.y, n.z], stroke);
     let point_changed = vec3_row(ui, "Point", &mut point);
     let normal_changed = vec3_row(ui, "Normal", &mut normal);
@@ -495,8 +480,37 @@ enum IsosurfaceEdit {
     Delete,
 }
 
-/// A cut-plane node's point and normal (its visibility is the node's own
-/// checkbox); the cut plane of a complex field is the same rows.
+/// silx `PlaneRow`: the "Plane" combo of axis-aligned planes and the
+/// "Equation" parameters. Returns (chosen name, current name, edited
+/// equation, equation before the edit).
+fn plane_rows(
+    ui: &mut Ui,
+    normal: &Vec3,
+    parameters: [f32; 4],
+) -> (&'static str, &'static str, [f32; 4], [f32; 4]) {
+    let mut equation = parameters;
+    let named = plane_name(normal);
+    let mut chosen = named;
+    ComboBox::from_label("Plane")
+        .selected_text(named)
+        .show_ui(ui, |ui| {
+            for name in PLANE_NAMES {
+                ui.selectable_value(&mut chosen, name, name);
+            }
+        });
+    ui.horizontal(|ui| {
+        ui.label("Equation");
+        for c in &mut equation {
+            ui.add(DragValue::new(c).speed(0.01));
+        }
+    });
+    ui.label(equation_text(&parameters));
+    (chosen, named, equation, parameters)
+}
+
+/// silx `initVolumeCutPlaneNode`: the complex "Mode" of a complex field's
+/// plane, the "Plane" rows, and "Show <=Min" (the node's visibility is its own
+/// checkbox; the colormap and interpolation rows follow).
 fn cut_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
     fn plane_of(tree: &mut SceneTree, id: ItemId) -> Option<&mut CutPlane> {
         if tree.item::<CutPlane>(id).is_some() {
@@ -506,26 +520,51 @@ fn cut_plane_rows(ui: &mut Ui, tree: &mut SceneTree, id: ItemId) {
                 .map(ComplexCutPlane::cut_plane_mut)
         }
     }
+    let complex = tree.item::<ComplexCutPlane>(id).map(|c| c.complex_mode());
     let Some(cut) = tree.item::<CutPlane>(id).or_else(|| {
         tree.item::<ComplexCutPlane>(id)
             .map(ComplexCutPlane::cut_plane)
     }) else {
         return;
     };
-    let (p, n) = (cut.plane().point(), cut.plane().normal());
-    let (mut point, mut normal) = ([p.x, p.y, p.z], [n.x, n.y, n.z]);
-    let (point_before, normal_before) = (point, normal);
-    vec3_row(ui, "Cut point", &mut point);
-    vec3_row(ui, "Cut normal", &mut normal);
-    if point != point_before || normal != normal_before {
-        let cut = plane_of(tree, id).expect("cut plane");
-        if point != point_before {
-            cut.set_point(Vec3::new(point[0], point[1], point[2]));
-        }
-        if normal != normal_before {
-            cut.set_normal(Vec3::new(normal[0], normal[1], normal[2]));
-        }
+    let mut show_min = cut.display_values_below_min();
+    let show_before = show_min;
+    let mut mode = complex.flatten();
+    let mode_before = mode;
+    if complex.is_some() {
+        ComboBox::from_label("Mode")
+            .selected_text(mode.map_or_else(String::new, complex_mode_text))
+            .show_ui(ui, |ui| {
+                for m in ComplexField3D::SUPPORTED_MODES {
+                    ui.selectable_value(&mut mode, Some(m), complex_mode_text(m));
+                }
+            });
     }
+    let (chosen, named, equation, before) =
+        plane_rows(ui, &cut.plane().normal(), cut.plane().parameters());
+    ui.checkbox(&mut show_min, "Show <=Min");
+    if mode != mode_before
+        && let Some(c) = tree.item_mut::<ComplexCutPlane>(id)
+    {
+        c.set_complex_mode(mode);
+    }
+    let cut = plane_of(tree, id).expect("cut plane");
+    if chosen != named
+        && let Some(n) = PLANE_NORMALS.iter().find(|(name, _)| *name == chosen)
+    {
+        cut.set_normal(Vec3::new(n.1[0], n.1[1], n.1[2]));
+    }
+    if equation != before {
+        cut.plane_mut().set_parameters(equation);
+    }
+    if show_min != show_before {
+        cut.set_display_values_below_min(show_min);
+    }
+}
+
+/// silx `ComplexModeRow`: `mode.value.replace("_", " ").title()`.
+fn complex_mode_text(m: ComplexMode) -> String {
+    py_title(&m.name().replace('_', " "))
 }
 
 /// silx `InterpolationRow`: the sampling mode of the `InterpolationMixIn`

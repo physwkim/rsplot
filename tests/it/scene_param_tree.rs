@@ -140,8 +140,9 @@ fn a_scalar_field_shows_its_cut_plane_and_isosurfaces_as_child_nodes() {
     assert!(!t.is_visible(cut));
     let (tree, mut h) = harness(t);
     h.run();
-    h.get_by_label("Cut point");
-    h.get_by_label("Cut normal");
+    h.get_by_role_and_label(Role::ComboBox, "Plane");
+    h.get_by_label("Equation");
+    h.get_by_label("Show <=Min");
     h.get_by_label("Isosurface");
     let tree = tree.borrow();
     assert_eq!(tree.parent(iso), Some(id));
@@ -552,4 +553,43 @@ fn interpolation_combo_offers_title_case_nearest() {
             .interpolation(),
         ImageInterpolation::Nearest
     );
+}
+
+/// silx `initVolumeCutPlaneNode`: a "Plane" combo picks the axis-aligned plane,
+/// "Show <=Min" toggles the values at or below the colormap minimum, and a
+/// complex field's plane has its own "Mode" combo.
+#[test]
+fn cut_plane_rows_are_plane_show_min_and_mode() {
+    let mut t = SceneTree::new();
+    let re = [0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let field = t.add_to_root(rsplot::ComplexField3D::new().with_data(&re, &re, 2, 2, 2));
+    let cut = t.children(field)[0];
+    let (tree, mut h) = harness(t);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Plane").click();
+    h.run();
+    h.get_by_label("Plane 1").click();
+    h.run();
+    assert_eq!(
+        tree.borrow()
+            .item::<rsplot::ComplexCutPlane>(cut)
+            .unwrap()
+            .cut_plane()
+            .plane()
+            .normal(),
+        Vec3::new(0.0, 1.0, 0.0)
+    );
+    h.get_by_label("Show <=Min").click();
+    h.run();
+    assert!(
+        !tree
+            .borrow()
+            .item::<rsplot::ComplexCutPlane>(cut)
+            .unwrap()
+            .cut_plane()
+            .display_values_below_min()
+    );
+    h.get_all_by_role_and_label(Role::ComboBox, "Mode")
+        .next()
+        .unwrap();
 }
