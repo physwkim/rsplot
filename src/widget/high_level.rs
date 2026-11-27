@@ -3961,7 +3961,7 @@ pub struct PlotWidget {
     dragged_marker: Option<ItemHandle>,
     /// Open legend rename popup: the item being renamed and its edit buffer
     /// (silx `RenameCurveDialog`). `None` when no rename is in progress.
-    rename_state: Option<(ItemHandle, String)>,
+    rename_state: Option<(ItemHandle, String, Option<String>)>,
     /// Printer-selection dialog opened by the toolbar Print button (silx
     /// `PrintAction`'s `QPrintDialog` analogue).
     print_dialog: crate::widget::print_dialog::PrintDialog,
@@ -7607,6 +7607,21 @@ impl PlotWidget {
         true
     }
 
+    /// silx `RenameCurveDialog.preAccept`: why `new` is not a valid legend for
+    /// `handle`: empty, or taken by another item of its kind.
+    pub fn validate_item_rename(&self, handle: ItemHandle, new: &str) -> Result<(), String> {
+        let Some(kind) = self.item_record(handle).map(|r| r.kind) else {
+            return Err("Invalid Curve Name".into());
+        };
+        let existing: Vec<String> = self
+            .item_records
+            .iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| self.legend_label(r))
+            .collect();
+        crate::widget::legend_selector::validate_rename(new, &existing)
+    }
+
     /// Rename an item's legend. A curve goes through the legend action
     /// ([`Self::apply_legend_action`]'s `Rename`); other items only have
     /// their label replaced.
@@ -7755,7 +7770,7 @@ impl PlotWidget {
                 .item_record(handle)
                 .map(|record| self.legend_label(record))
                 .unwrap_or_default();
-            self.rename_state = Some((handle, current));
+            self.rename_state = Some((handle, current, None));
             fired = Some(LegendAction::Rename);
             ui.close();
         }
@@ -7764,25 +7779,31 @@ impl PlotWidget {
     }
 
     /// Render the legend rename popup (silx `RenameCurveDialog`) when a rename
-    /// is in progress: a single-line text field with Apply / Cancel. Apply
-    /// commits the buffer via [`Self::set_item_legend`] and clears the state;
+    /// is in progress: a single-line text field with OK / Cancel. OK
+    /// commits a name [`Self::validate_item_rename`] accepts and clears the state;
     /// Cancel or Escape clears it without committing. No-op when no rename is
     /// pending.
     fn show_rename_popup(&mut self, ui: &mut egui::Ui) {
-        let Some((handle, mut buffer)) = self.rename_state.take() else {
+        let Some((handle, mut buffer, mut error)) = self.rename_state.take() else {
             return;
         };
         // `keep_open` decides whether the popup state survives this frame; any
-        // terminal action (Apply / Cancel / Escape / window close) leaves it
+        // terminal action (OK / Cancel / Escape / window close) leaves it
         // false so `rename_state` stays cleared.
         let mut keep_open = true;
         let mut apply = false;
+        let title = format!(
+            "Rename Curve {}",
+            self.item_record(handle)
+                .map(|r| self.legend_label(r))
+                .unwrap_or_default()
+        );
         let id = ui.id().with(("legend_rename", handle));
         let signals = crate::widget::detached::show_detached(
             ui.ctx(),
             id,
-            "Rename",
-            egui::vec2(260.0, 110.0),
+            &title,
+            egui::vec2(260.0, 130.0),
             None,
             |ui| {
                 // span the dialog width (a fixed width leaves a ragged gap)
@@ -7793,8 +7814,11 @@ impl PlotWidget {
                 if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     apply = true;
                 }
+                if let Some(e) = &error {
+                    ui.colored_label(egui::Color32::RED, e);
+                }
                 ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
+                    if ui.button("OK").clicked() {
                         apply = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -7807,15 +7831,22 @@ impl PlotWidget {
             keep_open = false;
         }
         if apply {
-            self.rename_item(handle, buffer.clone());
-            keep_open = false;
+            // silx `RenameCurveDialog.preAccept`: a rejected name keeps the
+            // dialog open with the reason.
+            match self.validate_item_rename(handle, &buffer) {
+                Ok(()) => {
+                    self.rename_item(handle, buffer.clone());
+                    keep_open = false;
+                }
+                Err(e) => error = Some(e),
+            }
         }
         // The detached window's own close button is a Cancel.
         if signals.close_requested {
             keep_open = false;
         }
         if keep_open {
-            self.rename_state = Some((handle, buffer));
+            self.rename_state = Some((handle, buffer, error));
         }
     }
 
