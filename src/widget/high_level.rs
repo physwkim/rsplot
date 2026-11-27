@@ -5542,7 +5542,6 @@ impl PlotWidget {
     ) -> Result<ItemHandle, PlotDataError> {
         let (x, y) = histogram_step_values(edges, counts)?;
         let mut spec = CurveSpec::new(&x, &y, color);
-        spec.fill = true;
         spec.baseline = Baseline::Scalar(0.0);
         let retained = histogram_retained_data(edges, counts, align);
         Ok(self.add_curve_spec_retaining(spec, PlotItemKind::Histogram, Some(retained)))
