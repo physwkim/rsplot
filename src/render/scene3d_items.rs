@@ -718,6 +718,7 @@ impl Scatter2D {
                         self.color_rgba(a),
                         self.color_rgba(b),
                         self.line_width,
+                        false,
                     );
                 }
                 // silx picks LINES mode at the data points (5 px square), not
@@ -3361,6 +3362,7 @@ fn append_cut_plane(
                     b.to_array(),
                     cut_plane.stroke_color,
                     PLANE_OUTLINE_WIDTH_PX,
+                    true,
                 );
             }
         }

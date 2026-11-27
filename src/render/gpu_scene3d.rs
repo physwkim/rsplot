@@ -56,7 +56,7 @@ pub struct Scene3dVertex {
 pub(crate) const PLANE_OUTLINE_WIDTH_PX: f32 = 2.0;
 
 /// One wide line segment (one instance): both endpoints and the width in
-/// physical pixels. `repr(C)` so the 72-byte stride matches
+/// physical pixels. `repr(C)` so the 76-byte stride matches
 /// `SCENE3D_WIDE_LINE_ATTRS` and `scene3d_wide_lines.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -71,9 +71,12 @@ pub(crate) struct Scene3dWideLine {
     /// moves `a` along the line, and the dash phase is still counted from where
     /// the line started (silx discards clipped fragments instead of cutting).
     pub dash_t0: f32,
+    /// 1.0 for silx `GL_LINE_SMOOTH` lines (rectangle `width` across, perpendicular
+    /// to the segment), 0.0 for aliased lines (`width` pixels along the minor axis).
+    pub smooth: f32,
 }
 
-const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 7] = [
+const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 8] = [
     wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 0,
@@ -108,6 +111,11 @@ const SCENE3D_WIDE_LINE_ATTRS: [wgpu::VertexAttribute; 7] = [
         format: wgpu::VertexFormat::Float32,
         offset: 68,
         shader_location: 6,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32,
+        offset: 72,
+        shader_location: 7,
     },
 ];
 
@@ -1020,9 +1028,17 @@ impl Scene3dGeometry {
 
     /// Append a line segment `a→b` in one solid [`Color32`], `width` physical
     /// pixels across (GL `glLineWidth`).
-    pub fn add_wide_line(&mut self, a: [f32; 3], b: [f32; 3], color: Color32, width: f32) {
+    /// `smooth` is silx `Lines.smooth` (`GL_LINE_SMOOTH`).
+    pub fn add_wide_line(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        color: Color32,
+        width: f32,
+        smooth: bool,
+    ) {
         let rgba = egui::Rgba::from(color).to_array();
-        self.add_wide_line_gradient(a, b, rgba, rgba, width);
+        self.add_wide_line_gradient(a, b, rgba, rgba, width, smooth);
     }
 
     /// [`Self::add_wide_line`] with per-endpoint linear-premultiplied RGBA.
@@ -1035,12 +1051,25 @@ impl Scene3dGeometry {
         rgba_a: [f32; 4],
         rgba_b: [f32; 4],
         width: f32,
+        smooth: bool,
     ) {
         if width <= 1.0 {
             self.add_line_gradient(a, b, rgba_a, rgba_b);
             return;
         }
-        self.push_wide_line(a, b, rgba_a, rgba_b, width, [0.0, 0.0]);
+        self.push_wide_line(
+            Scene3dVertex {
+                pos: a,
+                color: rgba_a,
+            },
+            Scene3dVertex {
+                pos: b,
+                color: rgba_b,
+            },
+            width,
+            [0.0, 0.0],
+            smooth,
+        );
     }
 
     /// A line segment `a→b` dashed `on` pixels drawn / `off` pixels skipped,
@@ -1052,34 +1081,40 @@ impl Scene3dGeometry {
         b: [f32; 3],
         color: Color32,
         width: f32,
-        on: f32,
-        off: f32,
+        dash: [f32; 2],
+        smooth: bool,
     ) {
         let rgba = egui::Rgba::from(color).to_array();
-        self.push_wide_line(a, b, rgba, rgba, width.max(1.0), [on, off]);
+        self.push_wide_line(
+            Scene3dVertex {
+                pos: a,
+                color: rgba,
+            },
+            Scene3dVertex {
+                pos: b,
+                color: rgba,
+            },
+            width.max(1.0),
+            dash,
+            smooth,
+        );
     }
 
     fn push_wide_line(
         &mut self,
-        a: [f32; 3],
-        b: [f32; 3],
-        rgba_a: [f32; 4],
-        rgba_b: [f32; 4],
+        a: Scene3dVertex,
+        b: Scene3dVertex,
         width: f32,
         dash: [f32; 2],
+        smooth: bool,
     ) {
         self.wide_lines.push(Scene3dWideLine {
-            a: Scene3dVertex {
-                pos: a,
-                color: rgba_a,
-            },
-            b: Scene3dVertex {
-                pos: b,
-                color: rgba_b,
-            },
+            a,
+            b,
             width,
             dash,
             dash_t0: 0.0,
+            smooth: f32::from(u8::from(smooth)),
         });
     }
 
@@ -1317,18 +1352,21 @@ impl Scene3dGeometry {
             verts[1],
             Color32::from_rgb(255, 0, 0),
             BOX_LINE_WIDTH,
+            false,
         );
         self.add_wide_line(
             verts[2],
             verts[3],
             Color32::from_rgb(0, 255, 0),
             BOX_LINE_WIDTH,
+            false,
         );
         self.add_wide_line(
             verts[4],
             verts[5],
             Color32::from_rgb(0, 0, 255),
             BOX_LINE_WIDTH,
+            false,
         );
 
         // The remaining nine box edges (silx `_lineIndices` minus the three axes).
@@ -1344,7 +1382,7 @@ impl Scene3dGeometry {
             (12, 9),
         ];
         for &(a, b) in &BOX_EDGES {
-            self.add_wide_line(verts[a], verts[b], box_color, BOX_LINE_WIDTH);
+            self.add_wide_line(verts[a], verts[b], box_color, BOX_LINE_WIDTH, false);
         }
     }
 }

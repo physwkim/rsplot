@@ -500,7 +500,7 @@ impl SceneTree {
         );
         let chrome = labelled_axes_chrome(bounds, [&names[0], &names[1], &names[2]]);
         for &(a, b) in &chrome.tick_segments {
-            g.add_dashed_line(a.to_array(), b.to_array(), tick, 1.0, 5.0, 10.0);
+            g.add_dashed_line(a.to_array(), b.to_array(), tick, 1.0, [5.0, 10.0], true);
         }
         g.add_axes_text(&chrome, self.foreground);
         Some(g)
@@ -1094,6 +1094,7 @@ impl SceneTree {
                     self.foreground
                 },
                 PLANE_OUTLINE_WIDTH_PX,
+                true,
             );
         }
         Some(g)
@@ -1434,7 +1435,7 @@ mod tests {
 
     fn as_drawn(color: Color32) -> [f32; 4] {
         let mut g = Scene3dGeometry::new();
-        g.add_wide_line([0.0; 3], [1.0; 3], color, 2.0);
+        g.add_wide_line([0.0; 3], [1.0; 3], color, 2.0, true);
         g.wide_lines[0].a.color
     }
 

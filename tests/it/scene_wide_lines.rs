@@ -36,7 +36,8 @@ fn render(build: impl FnOnce(&mut Scene3dGeometry)) -> Vec<u8> {
 #[test]
 fn wide_line_covers_its_width_in_pixels() {
     for width in [2.0f32, 5.0, 8.0] {
-        let rgba = render(|g| g.add_wide_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, width));
+        let rgba =
+            render(|g| g.add_wide_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, width, false));
         let n = thickness_at_middle(&rgba);
         assert!(
             (n as f32 - width).abs() <= 1.0,
@@ -51,7 +52,7 @@ fn a_wide_line_is_not_thinner_than_a_plain_one() {
         g.add_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA);
     }));
     let wide = thickness_at_middle(&render(|g| {
-        g.add_wide_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 4.0);
+        g.add_wide_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 4.0, false);
     }));
     assert!(thin <= 2, "plain line is {thin} px");
     assert!(wide >= thin + 2, "wide {wide} vs plain {thin}");
@@ -59,7 +60,7 @@ fn a_wide_line_is_not_thinner_than_a_plain_one() {
 
 #[test]
 fn a_diagonal_wide_line_is_width_pixels_along_the_minor_axis() {
-    let rgba = render(|g| g.add_wide_line([0.0, 0.0, 0.5], [1.0, 1.0, 0.5], MAGENTA, 6.0));
+    let rgba = render(|g| g.add_wide_line([0.0, 0.0, 0.5], [1.0, 1.0, 0.5], MAGENTA, 6.0, false));
     // GL widens along the minor axis: the vertical run of a 45 degree line is
     // `width`, not width * sqrt(2) (measured on NVIDIA, see scene3d_lines_gl).
     let n = thickness_at_middle(&rgba) as f32;
@@ -131,7 +132,14 @@ fn a_dashed_line_keeps_its_dash_period_in_screen_pixels_at_any_zoom() {
     // A taller blue line in the scene changes the framing, hence the zoom.
     for length in [1.0f32, 3.0] {
         let rgba = render(|g| {
-            g.add_dashed_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 2.0, 5.0, 10.0);
+            g.add_dashed_line(
+                [0.0, 0.5, 0.5],
+                [1.0, 0.5, 0.5],
+                MAGENTA,
+                2.0,
+                [5.0, 10.0],
+                false,
+            );
             g.add_line([0.0, 0.0, 0.5], [0.0, length, 0.5], Color32::BLUE);
         });
         let (runs, gaps) = runs_and_gaps(&rgba);
@@ -164,7 +172,14 @@ fn clipping_the_start_of_a_dashed_line_keeps_the_dash_phase() {
     use rsplot::Vec3;
     let dashed = |clip: bool| {
         lit_columns(&render(|g| {
-            g.add_dashed_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 2.0, 5.0, 10.0);
+            g.add_dashed_line(
+                [0.0, 0.5, 0.5],
+                [1.0, 0.5, 0.5],
+                MAGENTA,
+                2.0,
+                [5.0, 10.0],
+                false,
+            );
             g.add_line([0.0, 0.0, 0.5], [0.0, 1.0, 0.5], Color32::BLUE);
             if clip {
                 g.clip_to_half_space(Vec3::new(0.37, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
@@ -193,7 +208,14 @@ fn dash_pattern_matches_silx_fragment_rule() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     let mut w = SceneWidget::new(&rs, 70);
     let mut g = Scene3dGeometry::new();
-    g.add_dashed_line([0.0, 0.5, 0.5], [1.0, 0.5, 0.5], MAGENTA, 1.0, 5.0, 10.0);
+    g.add_dashed_line(
+        [0.0, 0.5, 0.5],
+        [1.0, 0.5, 0.5],
+        MAGENTA,
+        1.0,
+        [5.0, 10.0],
+        false,
+    );
     g.add_line([0.0, 0.0, 0.5], [0.0, 1.0, 0.5], Color32::BLUE);
     w.add_item(GeometryItem::new(g));
     w.set_viewpoint(CameraFace::Front);

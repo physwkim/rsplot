@@ -960,7 +960,7 @@ impl SceneWidget {
             (self.text_color.a() as f32 * 0.6).round() as u8,
         );
         for &(a, b) in &chrome.tick_segments {
-            geometry.add_dashed_line(a.to_array(), b.to_array(), color, 1.0, 5.0, 10.0);
+            geometry.add_dashed_line(a.to_array(), b.to_array(), color, 1.0, [5.0, 10.0], true);
         }
     }
 
@@ -1691,18 +1691,21 @@ fn overview_geometry() -> Scene3dGeometry {
         [2.5, 0.0, 0.0],
         Color32::from_rgb(255, 0, 0),
         OVERVIEW_AXIS_WIDTH,
+        true,
     );
     g.add_wide_line(
         [0.0; 3],
         [0.0, 2.5, 0.0],
         Color32::from_rgb(0, 255, 0),
         OVERVIEW_AXIS_WIDTH,
+        true,
     );
     g.add_wide_line(
         [0.0; 3],
         [0.0, 0.0, 2.5],
         Color32::from_rgb(0, 0, 255),
         OVERVIEW_AXIS_WIDTH,
+        true,
     );
     g
 }

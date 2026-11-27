@@ -1,6 +1,6 @@
 // 3D wide lines — GL `glLineWidth(w)` for w > 1, which wgpu lines (always 1 px)
 // cannot do. Each segment is one instance, expanded to a screen-space quad
-// `width` pixels across along the minor axis (like GL non-antialiased wide lines). Shares
+// `width` pixels across: along the minor axis for aliased lines, perpendicular for smooth ones. Shares
 // the point pipeline's params block (MVP, fog, viewport).
 
 struct Params {
@@ -39,6 +39,7 @@ fn vs_main(
     @location(4) width: f32,
     @location(5) dash: vec2<f32>,
     @location(6) dash_t0: f32,
+    @location(7) smooth_line: f32,
 ) -> VsOut {
     // Two triangles: (end 0/1, side -1/+1).
     var ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
@@ -78,9 +79,12 @@ fn vs_main(
         dir = vec2<f32>(1.0, 0.0);
     }
     // GL aliased wide lines are `width` pixels along the minor axis (columns of
-    // `width` pixels for an x-major line), not perpendicular to the segment.
+    // `width` pixels for an x-major line); GL_LINE_SMOOTH ones (silx `Lines.smooth`)
+    // are rectangles `width` across the segment.
     var normal = vec2<f32>(0.0, 1.0);
-    if (abs(dir.x) < abs(dir.y)) {
+    if (smooth_line > 0.5) {
+        normal = normalize(vec2<f32>(-dir.y, dir.x));
+    } else if (abs(dir.x) < abs(dir.y)) {
         normal = vec2<f32>(1.0, 0.0);
     }
 
