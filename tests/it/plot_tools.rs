@@ -516,17 +516,25 @@ fn plot2d_mask_threshold_group_has_mode_buttons() {
         .unwrap();
     h.run();
     h.run();
-    for b in ["Below", "Between", "Above", "Mask below", "Min:"] {
+    for b in [
+        rsplot::ThresholdMode::Below.tooltip(),
+        rsplot::ThresholdMode::Between.tooltip(),
+        rsplot::ThresholdMode::Above.tooltip(),
+        "Mask below",
+        "Min:",
+    ] {
         assert!(h.query_by_label(b).is_some(), "{b}");
     }
     assert!(h.query_by_label("Max:").is_none());
-    h.get_by_label("Between").click();
+    h.get_by_label(rsplot::ThresholdMode::Between.tooltip())
+        .click();
     h.run();
     h.run();
 
     assert!(h.query_by_label("Mask between").is_some());
     assert!(h.query_by_label("Max:").is_some());
-    h.get_by_label("Above").click();
+    h.get_by_label(rsplot::ThresholdMode::Above.tooltip())
+        .click();
     h.run();
     h.run();
     assert!(h.query_by_label("Mask above").is_some());
