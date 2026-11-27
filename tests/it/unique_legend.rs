@@ -75,7 +75,7 @@ fn a_legend_is_replaced_only_within_its_kind() {
     // silx `_getItem(kind, legend)`: a scatter "a" does not replace a curve "a".
     let mut p = plot();
     let curve = p.add_curve_with_legend(&[0.0, 1.0], &[0.0, 1.0], Color32::RED, "a");
-    p.add_scatter_with_legend(&[0.0, 1.0], &[0.0, 1.0], Color32::BLUE, "a");
+    p.add_scatter_with_legend(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0], None, "a");
     p.add_histogram_with_legend(&[0.0, 1.0, 2.0], &[1.0, 2.0], Color32::GREEN, "a")
         .unwrap();
     assert_eq!(count(&p, PlotItemKind::Curve), 1);

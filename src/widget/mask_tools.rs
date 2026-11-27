@@ -89,12 +89,12 @@ impl ThresholdMode {
         ThresholdMode::Above,
     ];
 
-    /// Text of the mode's selector button (silx `_initThresholdGroupBox`).
-    pub fn button_label(self) -> &'static str {
+    /// Icon of the mode's selector button (silx `_initThresholdGroupBox`).
+    pub fn icon(self) -> &'static str {
         match self {
-            ThresholdMode::Below => "Below",
-            ThresholdMode::Between => "Between",
-            ThresholdMode::Above => "Above",
+            ThresholdMode::Below => "plot-roi-below",
+            ThresholdMode::Between => "plot-roi-between",
+            ThresholdMode::Above => "plot-roi-above",
         }
     }
 
@@ -978,8 +978,17 @@ impl MaskToolsWidget {
         ui.label("Threshold");
         ui.horizontal(|ui| {
             for mode in ThresholdMode::ALL {
-                ui.selectable_value(&mut self.threshold_mode, mode, mode.button_label())
-                    .on_hover_text(mode.tooltip());
+                if icons::icon_button(
+                    ui,
+                    mode.icon(),
+                    self.threshold_mode == mode,
+                    true,
+                    mode.tooltip(),
+                )
+                .clicked()
+                {
+                    self.threshold_mode = mode;
+                }
             }
             if ui
                 .button("Set min-max from colormap")
@@ -3794,8 +3803,12 @@ mod tests {
                         .show_threshold_group(ui, &[0.0; 4], true, (0.0, 1.0));
                 });
             h.run();
-            for b in ["Below", "Between", "Above", apply] {
+            for b in ThresholdMode::ALL.map(ThresholdMode::tooltip) {
                 assert!(h.query_by_label(b).is_some(), "{apply}: {b}");
+            }
+            assert!(h.query_by_label(apply).is_some(), "{apply}");
+            for text in ["Below", "Between", "Above"] {
+                assert!(h.query_by_label(text).is_none(), "{apply}: text {text}");
             }
             assert_eq!(h.query_by_label("Min:").is_some(), min, "{apply}: Min");
             assert_eq!(h.query_by_label("Max:").is_some(), max, "{apply}: Max");
@@ -3814,7 +3827,7 @@ mod tests {
                     .show_threshold_group(ui, &[0.0; 4], true, (0.0, 1.0));
             });
         h.run();
-        h.get_by_label("Above").click();
+        h.get_by_label(ThresholdMode::Above.tooltip()).click();
         h.run();
         assert_eq!(m.borrow().threshold_mode, ThresholdMode::Above);
     }

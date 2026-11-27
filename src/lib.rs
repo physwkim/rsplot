@@ -173,13 +173,13 @@ pub use crate::widget::high_level::{
     ItemChangedType, ItemStats, LegendAction, LegendResponse, MedianFilterParams, Plot1D, Plot2D,
     PlotDataError, PlotEvent, PlotItemKind, PlotWidget, PlotWindow, PlotWithToolbarResponse,
     ProfileMethod, ProfileMode, ProfileWindowBehavior, ScatterData, ScatterPick, ScatterView,
-    ScatterVisualization, StackPerspective, StackProfile, StackProfileDimension, StackView,
-    StackViewEvent, ToolbarResponse, ValueStats, aligned_profile_values, compare_pixel_at,
-    default_dimension_label, dimension_axis_labels, histogram_edges, histogram_step_values,
-    horizontal_profile_values, line_profile_band, line_profile_values, pick_histogram,
-    rect_profile_values, revert_compute_edges, scatter_pick_pixels, scatter_position_info,
-    stack_aligned_profile, stack_frame, stack_frame_count, stack_line_profile,
-    vertical_profile_values,
+    ScatterVisualization, StackCurrentView, StackPerspective, StackProfile, StackProfileDimension,
+    StackView, StackViewEvent, ToolbarResponse, ValueStats, aligned_profile_values,
+    compare_pixel_at, default_dimension_label, dimension_axis_labels, histogram_edges,
+    histogram_step_values, horizontal_profile_values, line_profile_band, line_profile_values,
+    pick_histogram, rect_profile_values, revert_compute_edges, scatter_pick_pixels,
+    scatter_position_info, stack_aligned_profile, stack_frame, stack_frame_count,
+    stack_line_profile, vertical_profile_values,
 };
 pub use crate::widget::histogram_colorbar::{
     Handle as HistogramColorBarHandle, HistogramColorBar, HistogramColorBarResponse,
@@ -215,13 +215,14 @@ pub use crate::widget::profile_window::{ProfileLabels, ProfileWindow};
 pub use crate::widget::radar_view::{
     DataRect, RadarMapping, RadarResponse, RadarView, clamp_viewport, point_in_rect,
 };
+pub use crate::widget::range_slider::{RangeSlider, RangeSliderError};
 pub use crate::widget::roi_manager::{
     CreateRoiModeAction, ModeChange, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
 };
 pub use crate::widget::roi_stats::{
     CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_stats, image_roi_stats, roi_x_span,
 };
-pub use crate::widget::roi_stats_widget::{RoiStat, RoiStatsRow, RoiStatsWidget};
+pub use crate::widget::roi_stats_widget::{RoiStat, RoiStatsPair, RoiStatsRow, RoiStatsWidget};
 pub use crate::widget::scalar_field_properties::ScalarFieldProperties;
 pub use crate::widget::scalar_field_view::{
     CutPlaneImage, FieldPick, FieldPickItem, ScalarFieldView,

@@ -234,27 +234,50 @@ pub struct PixelHistogram {
 /// Returns `None` when there is no finite pixel (silx `HistogramWidget.reset`
 /// on all-not-finite data).
 pub fn pixel_intensity_histogram(pixels: &[f64], n_bins: Option<usize>) -> Option<PixelHistogram> {
+    pixel_intensity_histogram_in_range(pixels, n_bins, None)
+}
+
+/// Finite `(min, max)` of `pixels` (silx `min_max(finite=True)`), `None`
+/// when no pixel is finite.
+pub fn finite_min_max(pixels: &[f64]) -> Option<(f64, f64)> {
+    let mut range: Option<(f64, f64)> = None;
+    for &v in pixels.iter().filter(|v| v.is_finite()) {
+        let (lo, hi) = range.get_or_insert((v, v));
+        *lo = lo.min(v);
+        *hi = hi.max(v);
+    }
+    range
+}
+
+/// silx `HistogramWidget._updateFromItem`'s slider range: a degenerate
+/// `min == max` range is enlarged (`(-0.01, 0.01)` for 0, else `v * 0.99` and
+/// `v * 1.01` sorted).
+pub fn histogram_range(min: f64, max: f64) -> (f64, f64) {
+    if min != max {
+        (min, max)
+    } else if min == 0.0 {
+        (-0.01, 0.01)
+    } else {
+        let (a, b) = (min * 0.99, min * 1.01);
+        if a <= b { (a, b) } else { (b, a) }
+    }
+}
+
+/// [`pixel_intensity_histogram`] over `range` instead of the finite
+/// `(min, max)` (silx `Histogramnd(histo_range=rangeSlider.getValues())`);
+/// pixels outside it are not counted, the statistics still cover all pixels.
+pub fn pixel_intensity_histogram_in_range(
+    pixels: &[f64],
+    n_bins: Option<usize>,
+    range: Option<(f64, f64)>,
+) -> Option<PixelHistogram> {
     // Finite pass: range bounds + reset gate only. silx takes the range from
     // `min_max(finite=True)` and resets when no pixel is finite
     // (histogram.py:246-249).
-    let mut finite_count: usize = 0;
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for &v in pixels {
-        if v.is_finite() {
-            finite_count += 1;
-            if v < min {
-                min = v;
-            }
-            if v > max {
-                max = v;
-            }
-        }
-    }
-    if finite_count == 0 {
+    let Some((min, max)) = finite_min_max(pixels) else {
         // All-not-finite data: silx resets (no histogram).
         return None;
-    }
+    };
 
     // Stats pass: silx computes mean/std/sum with `numpy.nanmean`/`nanstd`/
     // `nansum` (histogram.py:296-298), which skip NaN but PROPAGATE +/-inf —
@@ -288,25 +311,16 @@ pub fn pixel_intensity_histogram(pixels: &[f64], n_bins: Option<usize>) -> Optio
     let guessed = (pixels.len() as f64).sqrt().floor() as usize;
     let nbins = n_bins.unwrap_or_else(|| guessed.min(1024)).max(2);
 
-    // Histogram range: enlarge a degenerate (min == max) range as silx does.
-    let (g_min, g_max) = if min == max {
-        if min == 0.0 {
-            (-0.01, 0.01)
-        } else {
-            let a = min * 0.99;
-            let b = min * 1.01;
-            if a <= b { (a, b) } else { (b, a) }
-        }
-    } else {
-        (min, max)
-    };
-    let range = g_max - g_min;
+    // Histogram range: the slider's, else the finite range enlarged if
+    // degenerate.
+    let (g_min, g_max) = range.unwrap_or_else(|| histogram_range(min, max));
+    let span = g_max - g_min;
 
     // Bin edges: silx Histogramnd builds edge[k] = g_min + k*(range/n_bins) for
     // k in 0..n_bins, and sets the final edge exactly to g_max.
     let mut edges = Vec::with_capacity(nbins + 1);
     for k in 0..nbins {
-        edges.push(g_min + k as f64 * (range / nbins as f64));
+        edges.push(g_min + k as f64 * (span / nbins as f64));
     }
     edges.push(g_max);
 
@@ -325,7 +339,7 @@ pub fn pixel_intensity_histogram(pixels: &[f64], n_bins: Option<usize>) -> Optio
         let bin = if v < g_max {
             // floor((v - g_min) * n_bins / range), truncating a non-negative
             // value exactly like silx's (long) cast.
-            (((v - g_min) * nbins as f64) / range) as usize
+            (((v - g_min) * nbins as f64) / span) as usize
         } else if v == g_max {
             // last_bin_closed: the max value lands in the last bin.
             nbins - 1
@@ -811,6 +825,17 @@ mod tests {
         let pixels = [0.0, 0.1, 1.0];
         let h = pixel_intensity_histogram(&pixels, Some(2)).expect("finite pixels");
         assert_eq!(h.weighted[0], 0.1_f32 as f64);
+    }
+
+    /// silx passes the slider values as `histo_range`: pixels outside are not
+    /// counted while the statistics cover every pixel.
+    #[test]
+    fn histogram_in_range_drops_outside_pixels_but_keeps_statistics() {
+        let pixels: Vec<f64> = (0..=10).map(f64::from).collect();
+        let h = pixel_intensity_histogram_in_range(&pixels, Some(2), Some((2.0, 6.0))).unwrap();
+        assert_eq!((h.edges[0], h.edges[2]), (2.0, 6.0));
+        assert_eq!(h.counts, vec![2, 3]);
+        assert_eq!((h.min, h.max, h.sum), (0.0, 10.0, 55.0));
     }
 
     /// The default bin formula: 100 finite pixels -> floor(sqrt(100)) = 10 bins.

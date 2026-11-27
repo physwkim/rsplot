@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
-use rsplot::egui::{self, Color32};
+use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{PlotWidget, YAxis};
+use rsplot::{Colormap, ColormapName, PlotWidget, YAxis};
 
 const W: usize = 400;
 const H: usize = 300;
@@ -19,7 +19,12 @@ fn add_scatter_default_symbol_size_is_silx_6_pt() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut plot = PlotWidget::new(&rs, 0);
-    plot.add_scatter(&[0.5], &[0.5], Color32::RED);
+    plot.add_scatter(
+        &[0.5],
+        &[0.5],
+        &[1.0],
+        Some(&Colormap::new(ColormapName::Red, 0.0, 1.0)),
+    );
     plot.set_show_colorbar(false);
     plot.set_auto_reset_zoom(false);
     plot.set_graph_x_limits(0.0, 1.0);

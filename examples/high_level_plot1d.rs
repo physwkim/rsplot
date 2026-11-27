@@ -7,7 +7,7 @@
 //! Run with: `cargo run --example high_level_plot1d`
 
 use eframe::egui;
-use rsplot::{CurveSpec, GraphGrid, Plot1D, PlotEvent};
+use rsplot::{Colormap, ColormapName, CurveSpec, GraphGrid, Plot1D, PlotEvent};
 
 const N: usize = 360;
 
@@ -34,7 +34,13 @@ impl Plot1dApp {
         let curve = plot.add_curve_with_legend(&x, &y, egui::Color32::YELLOW, "phase sine");
 
         let (sx, sy) = scatter_values();
-        plot.add_scatter_with_legend(&sx, &sy, egui::Color32::LIGHT_BLUE, "sample points");
+        plot.add_scatter_with_legend(
+            &sx,
+            &sy,
+            &sy,
+            Some(&Colormap::autoscale(ColormapName::Viridis)),
+            "sample points",
+        );
 
         let (edges, counts) = histogram_values();
         plot.add_histogram_with_legend(&edges, &counts, egui::Color32::LIGHT_GREEN, "counts")
@@ -130,7 +136,8 @@ impl eframe::App for Plot1dApp {
                     self.plot.add_scatter_with_legend(
                         &sx,
                         &sy,
-                        egui::Color32::LIGHT_BLUE,
+                        &sy,
+                        Some(&Colormap::autoscale(ColormapName::Viridis)),
                         "sample points",
                     );
                 }

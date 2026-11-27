@@ -126,9 +126,9 @@ fn removing_the_active_item_clears_its_slot() {
 #[test]
 fn scatter_slot_follows_silx_rules_and_is_public() {
     let mut p = plot();
-    let s1 = p.add_scatter(&[0.0, 1.0], &[0.0, 1.0], Color32::RED);
+    let s1 = p.add_scatter(&[0.0, 1.0], &[0.0, 1.0], &[0.0, 1.0], None);
     assert_eq!(p.active_scatter(), Some(s1), "the only visible scatter");
-    let s2 = p.add_scatter(&[0.0, 1.0], &[1.0, 0.0], Color32::BLUE);
+    let s2 = p.add_scatter(&[0.0, 1.0], &[1.0, 0.0], &[1.0, 0.0], None);
     assert_eq!(p.active_scatter(), Some(s1));
     assert!(p.set_active_scatter(Some(s2)));
     assert_eq!(p.active_scatter(), Some(s2));

@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use rsplot::ComplexMode;
 use rsplot::egui;
 use rsplot::widget::complex_image_view::{ModeToolbarEvent, mode_toolbar_ui};
+use rsplot::{ComplexImageView, ComplexMode};
 
 fn harness(current: ComplexMode) -> (Rc<Cell<ModeToolbarEvent>>, Harness<'static>) {
     let event = Rc::new(Cell::new(ModeToolbarEvent::default()));
@@ -31,9 +31,14 @@ fn the_face_shows_the_current_mode_tooltip_and_the_menu_lists_every_mode() {
     h.get_by_label("Display the phase").click();
     h.step();
     h.step();
-    for mode in ComplexMode::ALL {
+    for mode in ComplexImageView::supported_complex_modes() {
         h.get_by_label(mode.label());
     }
+    // silx has no scalar log10(|z|) entry.
+    assert!(
+        h.query_by_label(ComplexMode::Log10Amplitude.label())
+            .is_none()
+    );
     h.get_by_label("Set Amplitude Range...");
 }
 

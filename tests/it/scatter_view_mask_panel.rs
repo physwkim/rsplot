@@ -32,6 +32,7 @@ fn harness() -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
         .renderer(renderer)
         .build_ui(move |ui| {
             let mut v = app_ui.borrow_mut();
+            v.show_toolbar(ui);
             let response = v.show(ui);
             v.show_mask_panel(ui, &response);
         });
@@ -89,6 +90,8 @@ fn the_mask_scatter_is_drawn_one_above_the_data_scatter() {
 #[test]
 fn the_pencil_masks_the_points_it_is_dragged_over() {
     let (app, mut h) = harness();
+    app.borrow_mut().set_mask_tools_open(true);
+    h.step();
     h.get_by_label("Pencil").click();
     h.step();
     h.step();
@@ -109,4 +112,30 @@ fn the_pencil_masks_the_points_it_is_dragged_over() {
     let mask = app.borrow().selection_mask().to_vec();
     assert_eq!(mask[1], 1, "the middle point lies on the stroke: {mask:?}");
     assert_eq!(mask[0], 0);
+}
+
+/// silx `ScatterView._maskDock` starts hidden; `_maskAction` toggles it.
+#[test]
+fn the_mask_panel_is_hidden_until_the_mask_action_opens_it() {
+    let (app, mut h) = harness();
+    assert!(!app.borrow().mask_tools_open());
+    assert!(h.query_by_label("Pencil").is_none());
+    app.borrow_mut().set_mask_tools_open(true);
+    h.step();
+    assert!(h.query_by_label("Pencil").is_some());
+}
+
+#[test]
+fn the_toolbar_mask_button_opens_and_closes_the_panel() {
+    let (app, mut h) = harness();
+    h.get_by_label("Display/hide mask tools").click();
+    h.step();
+    h.step();
+    assert!(app.borrow().mask_tools_open());
+    assert!(h.query_by_label("Pencil").is_some());
+    h.get_by_label("Display/hide mask tools").click();
+    h.step();
+    h.step();
+    assert!(!app.borrow().mask_tools_open());
+    assert!(h.query_by_label("Pencil").is_none());
 }

@@ -153,3 +153,16 @@ fn plot1d_options_menu_toggles_the_curves_stats_window() {
     h.run();
     assert!(app.borrow().stats_open());
 }
+
+#[test]
+fn plot1d_legends_window_is_the_legend_selector_with_its_context_menu() {
+    let (app, mut h) = plot1d_with_toolbar();
+    app.borrow_mut().set_legends_open(true);
+    app.borrow_mut()
+        .add_curve_with_legend(&[0.0, 1.0], &[0.0, 1.0], egui::Color32::BLUE, "second");
+    h.run();
+    h.get_by_label("second").click_secondary();
+    h.run();
+    assert!(h.query_by_label("Map to left").is_some());
+    assert!(h.query_by_label("Rename curve").is_some());
+}

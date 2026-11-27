@@ -35,6 +35,7 @@ pub mod print_preview;
 pub mod profile_manager;
 pub mod profile_window;
 pub mod radar_view;
+pub mod range_slider;
 pub mod roi_manager;
 pub mod roi_stats;
 pub mod roi_stats_widget;

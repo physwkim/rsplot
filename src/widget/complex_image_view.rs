@@ -509,7 +509,7 @@ pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> ModeToolbarEv
     let face = icons::icon_button(ui, mode_icon(current), false, true, &mode_tooltip(current));
     let mut event = ModeToolbarEvent::default();
     egui::Popup::menu(&face).show(|ui| {
-        for mode in ComplexMode::ALL {
+        for &mode in ComplexImageView::supported_complex_modes() {
             let clicked = ui
                 .horizontal(|ui| {
                     let (rect, _) =
@@ -564,6 +564,8 @@ pub struct ComplexImageView {
     /// resets the zoom exactly then).
     reset_zoom: bool,
     range_dialog: Option<AmplitudeRangeDialog>,
+    /// The last pointer position in data coordinates (silx `PositionInfo`).
+    cursor: Option<[f64; 2]>,
 }
 
 impl ComplexImageView {
@@ -585,6 +587,7 @@ impl ComplexImageView {
             dirty: false,
             reset_zoom: false,
             range_dialog: None,
+            cursor: None,
         }
     }
 
@@ -614,6 +617,21 @@ impl ComplexImageView {
         Ok(())
     }
 
+    /// The modes the view displays (silx `supportedComplexModes`, in the menu
+    /// order). `ImageComplexData` has no scalar `log10(|z|)` mode: that one is
+    /// only for the 3D field, so [`Self::set_mode`] ignores it.
+    pub fn supported_complex_modes() -> &'static [ComplexMode] {
+        &[
+            ComplexMode::Absolute,
+            ComplexMode::SquareAmplitude,
+            ComplexMode::Phase,
+            ComplexMode::Real,
+            ComplexMode::Imaginary,
+            ComplexMode::AmplitudePhase,
+            ComplexMode::Log10AmplitudePhase,
+        ]
+    }
+
     /// The current visualization mode.
     pub fn mode(&self) -> ComplexMode {
         self.state.mode
@@ -622,11 +640,14 @@ impl ComplexImageView {
     /// Set the visualization mode, recomputing the displayed image on the next
     /// [`Self::show`] without resetting the zoom.
     pub fn set_mode(&mut self, mode: ComplexMode) {
-        if mode != self.state.mode {
+        if mode != self.state.mode && Self::supported_complex_modes().contains(&mode) {
             self.state.mode = mode;
             self.dirty = true;
+            // silx `setComplexMode`: VISUALIZATION_MODE, then DATA because the
+            // value `getData` returns changed.
             self.events
                 .push(ComplexViewEvent::VisualizationModeChanged(mode));
+            self.events.push(ComplexViewEvent::DataChanged);
         }
     }
 
@@ -670,14 +691,15 @@ impl ComplexImageView {
     /// dialog's "Displayed delta (log10 unit)", `>= 1`). Recomputes the image on
     /// the next [`Self::show`] when in the log composite mode.
     pub fn set_amplitude_range_info(&mut self, max_amplitude: Option<f32>, delta: f32) {
-        if self.state.max_amplitude != max_amplitude || self.state.delta != delta {
-            self.state.max_amplitude = max_amplitude;
-            self.state.delta = delta;
-            // Only the log composite uses this range; flagging dirty is harmless
-            // for other modes (the recomputed image is identical) but avoids a
-            // mode check here.
-            self.dirty = true;
-        }
+        self.state.max_amplitude = max_amplitude;
+        self.state.delta = delta;
+        // Only the log composite uses this range; flagging dirty is harmless
+        // for other modes (the recomputed image is identical) but avoids a
+        // mode check here.
+        self.dirty = true;
+        // silx `_setAmplitudeRangeInfo` always emits VISUALIZATION_MODE.
+        self.events
+            .push(ComplexViewEvent::VisualizationModeChanged(self.state.mode));
     }
 
     /// The displayed amplitude range `(max, delta)` for
@@ -701,14 +723,74 @@ impl ComplexImageView {
     /// Render the complex image in `ui`, rebuilding the displayed image first
     /// if the data or mode changed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
-        if self.dirty && !self.state.data.is_empty() {
+        if self.dirty && self.state.data.is_empty() {
+            // silx: an empty array is stored and the backend draws nothing.
+            if let Some(handle) = self.image_handle.take() {
+                self.plot.remove_image(handle);
+            }
+            self.dirty = false;
+        }
+        if self.dirty {
             self.rebuild_image();
             self.dirty = false;
             if std::mem::take(&mut self.reset_zoom) {
                 self.plot.reset_zoom();
             }
         }
-        self.plot.show(ui)
+        let response = self.plot.show(ui);
+        use crate::widget::interaction::PlotPointerEvent;
+        if let Some(
+            PlotPointerEvent::Moved { data, .. }
+            | PlotPointerEvent::Clicked { data, .. }
+            | PlotPointerEvent::DoubleClicked { data, .. },
+        ) = response.pointer_event
+        {
+            self.cursor = Some([data.0, data.1]);
+        }
+        response
+    }
+
+    /// The readout of silx `Plot2D`'s position bar at `cursor`: `X`, `Y`,
+    /// `Data` (the displayed mode's value under it, `-` off the image; the
+    /// colour modes show the amplitude) and `Dims` (`<width>x<height>`).
+    fn position_info(
+        &self,
+        cursor: Option<[f64; 2]>,
+    ) -> crate::widget::position_info::PositionInfo {
+        use crate::widget::position_info::{PositionInfo, format_value};
+        let (width, height) = (i64::from(self.state.width), i64::from(self.state.height));
+        let data = cursor.map_or_else(String::new, |[x, y]| {
+            let column = ((x - self.origin.0) / self.scale.0).floor();
+            let row = ((y - self.origin.1) / self.scale.1).floor();
+            if (0.0..width as f64).contains(&column) && (0.0..height as f64).contains(&row) {
+                let (re, im) = self.state.data[row as usize * width as usize + column as usize];
+                let mode = match self.state.mode {
+                    ComplexMode::AmplitudePhase | ComplexMode::Log10AmplitudePhase => {
+                        ComplexMode::Absolute
+                    }
+                    mode => mode,
+                };
+                format_value(f64::from(mode.to_scalar(re, im)))
+            } else {
+                "-".to_owned()
+            }
+        });
+        let mut info = PositionInfo::with_xy();
+        info.push("Data", Box::new(move |_, _| data.clone()));
+        info.push("Dims", Box::new(move |_, _| format!("{width}x{height}")));
+        info
+    }
+
+    /// The position bar's strings at the last pointer position (`------`
+    /// before the pointer has moved over the plot).
+    pub fn position_info_values(&self) -> Vec<String> {
+        self.position_info(self.cursor).values(self.cursor)
+    }
+
+    /// Draw silx `Plot2D`'s position bar below the plot. Call after
+    /// [`Self::show`], which tracks the pointer.
+    pub fn show_position_info(&self, ui: &mut egui::Ui) {
+        self.position_info(self.cursor).ui(ui, self.cursor);
     }
 
     /// A combo box to pick the visualization mode. Returns the current mode.
@@ -718,7 +800,7 @@ impl ComplexImageView {
         egui::ComboBox::from_label("Complex mode")
             .selected_text(self.state.mode.label())
             .show_ui(ui, |ui| {
-                for mode in ComplexMode::ALL {
+                for &mode in ComplexImageView::supported_complex_modes() {
                     if ui
                         .selectable_label(self.state.mode == mode, mode.label())
                         .clicked()

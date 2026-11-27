@@ -125,3 +125,31 @@ fn controls_and_statistic_labels_are_silx_s_even_without_an_item() {
         assert!(harness.query_by_label(label).is_some(), "{label}");
     }
 }
+
+/// silx `HistogramWidget` builds `Plot1D(self)`, which shows the X/Y
+/// `PositionInfo` bar (histogram.py:117).
+#[test]
+fn the_histogram_plot_shows_the_xy_position_bar() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::wgpu::WgpuTestRenderer;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let rs = render_state();
+    let mut w = HistogramWidget::new(&rs, 0);
+    w.set_histogram(&[1.0, 2.0, 3.0], &[0.0, 1.0, 2.0, 3.0])
+        .unwrap();
+    let app = Rc::new(RefCell::new(w));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(rsplot::egui::vec2(600.0, 500.0))
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app_ui.borrow_mut().show(ui);
+        });
+    h.step();
+    h.step();
+    assert!(h.query_by_label("X:").is_some(), "X column");
+    assert!(h.query_by_label("Y:").is_some(), "Y column");
+}

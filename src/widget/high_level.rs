@@ -2469,6 +2469,28 @@ fn point_colors(values: &[f64], colormap: &Colormap, alpha: Option<&[f64]>) -> V
     colors
 }
 
+/// The colormap a scatter shows (resolved over `range_data`, for the colorbar)
+/// and the copy it is drawn with, pinned to that range so the mapping is not
+/// re-ranged over the drawn pixels (silx `_getColormapForRendering`).
+fn scatter_rendering_colormap(colormap: &Colormap, range_data: &[f64]) -> (Colormap, Colormap) {
+    let resolved = colormap.resolve(range_data);
+    let mut rendering = resolved.clone();
+    rendering.set_vrange(rendering.vmin, rendering.vmax);
+    (resolved, rendering)
+}
+
+/// The marker cloud of a colormapped scatter: circles coloured per point, no
+/// line. Shared by [`PlotWidget::add_scatter`] and [`ScatterView`]'s
+/// `Points` visualization.
+fn scatter_points_spec<'a>(x: &'a [f64], y: &'a [f64], colors: &'a [Color32]) -> CurveSpec<'a> {
+    let mut spec = CurveSpec::new(x, y, Color32::WHITE);
+    spec.color = crate::core::backend::CurveColor::PerVertex(colors);
+    spec.line_style = LineStyle::None;
+    spec.symbol = Some(Symbol::Circle);
+    spec.symbol_size = crate::core::items::DEFAULT_PLOT_SYMBOL_SIZE;
+    spec
+}
+
 /// Clamp each per-point alpha entry to `[0, 1]`, mirroring silx
 /// `Scatter.setData` (`numpy.clip(alpha, 0.0, 1.0)`, scatter.py:1058-1059).
 /// Stored at the setter so the retained array is already in range; the
@@ -2611,70 +2633,84 @@ fn retained_curve_xy(data: &RetainedItemData) -> Option<(&[f64], &[f64])> {
     }
 }
 
-/// Build one [`RoiStatsRow`] per ROI by reducing the active item's retained
-/// `data` inside each ROI, for a [`RoiStatsWidget`] (silx `ROIStatsWidget`
-/// table). An image is reduced with the proper per-pixel `roi.contains` test +
-/// integral ([`image_roi_stats`]); a curve over its `x`-span
-/// ([`curve_roi_stats`]). The row label is the ROI's name, or `ROI {index}`
-/// when the name is empty. Pure (no GPU), so the row building is unit-testable.
+/// The label a ROI row carries: its name, or `ROI {index}` when unnamed.
+fn roi_stats_label(index: usize, managed: &ManagedRoi) -> String {
+    if managed.name.is_empty() {
+        format!("ROI {index}")
+    } else {
+        managed.name.clone()
+    }
+}
+
+/// Whether silx's `_GetROIItemCoupleDialog._getCompatibleRois` pairs an item
+/// of `kind` with `roi`: a 2D region (`RegionOfInterest`) goes with an image
+/// or a scatter, an x-span ROI (`CurvesROIWidget.ROI`, here `VRange`) with a
+/// curve or a histogram.
+fn roi_stats_compatible(kind: PlotItemKind, roi: &Roi) -> bool {
+    let span = matches!(roi, Roi::VRange { .. });
+    match kind {
+        PlotItemKind::Image | PlotItemKind::Scatter => !span,
+        PlotItemKind::Curve | PlotItemKind::Histogram => span,
+        _ => false,
+    }
+}
+
+/// Reduce an item's retained `data` inside one ROI into a
+/// [`RoiStatsRow`] (silx `_StatsROITable._updateStats`). An image is reduced
+/// with the per-pixel `roi.contains` test + integral ([`image_roi_stats`]); a
+/// curve or histogram over the ROI's `x`-span ([`curve_roi_stats`]); a scatter
+/// over its value array. Pure (no GPU), so it is unit-testable.
 ///
 /// [`RoiStatsRow`]: crate::widget::roi_stats_widget::RoiStatsRow
-/// [`RoiStatsWidget`]: crate::widget::roi_stats_widget::RoiStatsWidget
 /// [`image_roi_stats`]: crate::widget::roi_stats::image_roi_stats
 /// [`curve_roi_stats`]: crate::widget::roi_stats::curve_roi_stats
-fn roi_stats_rows(
-    rois: &[ManagedRoi],
+fn roi_stats_row(
+    legend: String,
+    kind: PlotItemKind,
+    label: String,
+    roi: &Roi,
     data: &RetainedItemData,
-) -> Vec<crate::widget::roi_stats_widget::RoiStatsRow> {
+) -> crate::widget::roi_stats_widget::RoiStatsRow {
     use crate::widget::roi_stats::{curve_roi_stats, image_roi_stats, scatter_roi_stats};
     use crate::widget::roi_stats_widget::RoiStatsRow;
 
-    rois.iter()
-        .enumerate()
-        .map(|(index, managed)| {
-            let stats = match data {
-                RetainedItemData::Image {
-                    data,
-                    width,
-                    height,
-                    origin,
-                    scale,
-                    ..
-                } => {
-                    // image_roi_stats reduces f32 pixels; the retained pixels are
-                    // f64 narrowed from the originally-f32 image, so the cast back
-                    // to f32 is lossless.
-                    let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
-                    image_roi_stats(
-                        &managed.roi,
-                        &pixels,
-                        *width,
-                        *height,
-                        [origin.0, origin.1],
-                        [scale.0, scale.1],
-                    )
-                }
-                RetainedItemData::Curve { x, y } => curve_roi_stats(&managed.roi, x, y),
-                // silx _HistogramContext under an ROI masks the N counts on
-                // their bin-anchor x positions (stats.py:395-401), the same
-                // x-span reduction as a curve.
-                RetainedItemData::Histogram { x, counts, .. } => {
-                    curve_roi_stats(&managed.roi, x, counts)
-                }
-                // silx _ScatterContext under an ROI masks the value array on
-                // the points' x positions (stats.py:477-483).
-                RetainedItemData::Scatter { x, y, values } => {
-                    scatter_roi_stats(&managed.roi, x, y, values)
-                }
-            };
-            let label = if managed.name.is_empty() {
-                format!("ROI {index}")
-            } else {
-                managed.name.clone()
-            };
-            RoiStatsRow { label, stats }
-        })
-        .collect()
+    let stats = match data {
+        RetainedItemData::Image {
+            data,
+            width,
+            height,
+            origin,
+            scale,
+            ..
+        } => {
+            // image_roi_stats reduces f32 pixels; the retained pixels are
+            // f64 narrowed from the originally-f32 image, so the cast back
+            // to f32 is lossless.
+            let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
+            image_roi_stats(
+                roi,
+                &pixels,
+                *width,
+                *height,
+                [origin.0, origin.1],
+                [scale.0, scale.1],
+            )
+        }
+        RetainedItemData::Curve { x, y } => curve_roi_stats(roi, x, y),
+        // silx _HistogramContext under an ROI masks the N counts on
+        // their bin-anchor x positions (stats.py:395-401), the same
+        // x-span reduction as a curve.
+        RetainedItemData::Histogram { x, counts, .. } => curve_roi_stats(roi, x, counts),
+        // silx _ScatterContext under an ROI masks the value array on
+        // the points' x positions (stats.py:477-483).
+        RetainedItemData::Scatter { x, y, values } => scatter_roi_stats(roi, x, y, values),
+    };
+    RoiStatsRow {
+        legend,
+        kind: kind.as_str().to_owned(),
+        label,
+        stats,
+    }
 }
 
 /// One row per curve ROI (those with an `x`-span) over the active curve's
@@ -4026,10 +4062,10 @@ impl PlotWidget {
             item_records: Vec::new(),
             data_revisions: 0,
             data_bounds: DataBounds::default(),
-            // silx's plot default colormap is gray with linear normalization
-            // (PlotWidget.setDefaultColormap(None), PlotWidget.py:3056-3062;
+            // silx's plot default colormap is autoscale linear gray, vmin and
+            // vmax None (PlotWidget.setDefaultColormap(None), PlotWidget.py:3103-3128;
             // silx.config.DEFAULT_COLORMAP_NAME = "gray", _config.py:58).
-            default_colormap: Colormap::new(ColormapName::Gray, 0.0, 1.0),
+            default_colormap: Colormap::autoscale(ColormapName::Gray),
             auto_reset_zoom: true,
             interaction_mode: PlotInteractionMode::Zoom,
             data_background_override: None,
@@ -5731,12 +5767,25 @@ impl PlotWidget {
         self.update_curve_spec(handle, curve_spec_from_data(curve))
     }
 
-    /// Add a scatter item: markers at every `(x, y)` point, with no connecting line.
-    pub fn add_scatter(&mut self, x: &[f64], y: &[f64], color: Color32) -> ItemHandle {
+    /// Add a scatter item (silx `addScatter(x, y, value, colormap=None)`):
+    /// a circle at every `(x, y)` point coloured from its value through
+    /// `colormap`, or the plot default colormap when `None`. Single-colour
+    /// markers are a curve without a line ([`CurveSpec::markers`]).
+    ///
+    /// # Panics
+    /// If `x`, `y` and `values` differ in length.
+    pub fn add_scatter(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        values: &[f64],
+        colormap: Option<&Colormap>,
+    ) -> ItemHandle {
         self.add_scatter_with_symbol(
             x,
             y,
-            color,
+            values,
+            colormap,
             Symbol::Circle,
             crate::core::items::DEFAULT_PLOT_SYMBOL_SIZE,
         )
@@ -5747,10 +5796,11 @@ impl PlotWidget {
         &mut self,
         x: &[f64],
         y: &[f64],
-        color: Color32,
+        values: &[f64],
+        colormap: Option<&Colormap>,
         legend: impl Into<String>,
     ) -> ItemHandle {
-        let handle = self.add_scatter(x, y, color);
+        let handle = self.add_scatter(x, y, values, colormap);
         self.set_item_legend(handle, legend);
         handle
     }
@@ -5760,16 +5810,25 @@ impl PlotWidget {
         &mut self,
         x: &[f64],
         y: &[f64],
-        color: Color32,
+        values: &[f64],
+        colormap: Option<&Colormap>,
         symbol: Symbol,
         symbol_size: f32,
     ) -> ItemHandle {
-        let mut spec = CurveSpec::new(x, y, color);
-        spec.line_style = LineStyle::None;
-        spec.line_width = 0.0;
+        assert_eq!(x.len(), y.len(), "one y per scatter point");
+        assert_eq!(values.len(), x.len(), "one value per scatter point");
+        let colormap = colormap.unwrap_or(&self.default_colormap);
+        let (_, rendering) = scatter_rendering_colormap(colormap, values);
+        let colors = point_colors(values, &rendering, None);
+        let mut spec = scatter_points_spec(x, y, &colors);
         spec.symbol = Some(symbol);
         spec.symbol_size = symbol_size;
-        self.add_curve_spec_as_kind(spec, PlotItemKind::Scatter)
+        let retained = RetainedItemData::Scatter {
+            x: x.into(),
+            y: y.into(),
+            values: values.into(),
+        };
+        self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained))
     }
 
     /// Add a histogram from bin edges and bin counts.
@@ -7846,35 +7905,91 @@ impl PlotWidget {
             .collect()
     }
 
-    /// Compute per-ROI statistics over the active item's retained data and store
-    /// them in `widget` (silx `ROIStatsWidget` bound to the active item): one
-    /// row per ROI on the plot, reduced inside that ROI via [`image_roi_stats`]
-    /// (image) / [`curve_roi_stats`] (curve). Returns `true` when there is an
-    /// active item with retained data to reduce; `false` otherwise (the widget
-    /// is then cleared).
-    ///
-    /// [`image_roi_stats`]: crate::widget::roi_stats::image_roi_stats
-    /// [`curve_roi_stats`]: crate::widget::roi_stats::curve_roi_stats
+    /// Add the couple (`item`, ROI number `roi`) to `widget` (silx
+    /// `ROIStatsWidget.addItem`). `false`, and nothing added, when the item or
+    /// ROI does not exist, the item is not a curve, histogram, scatter or
+    /// image, the ROI does not suit the item kind (silx
+    /// `_getCompatibleRois`), or the couple is already shown.
+    pub fn add_roi_stats_item(
+        &self,
+        widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
+        item: ItemHandle,
+        roi: usize,
+    ) -> bool {
+        use crate::widget::roi_stats_widget::RoiStatsPair;
+        let (Some(kind), Some(managed)) = (self.item_kind(item), self.rois().get(roi)) else {
+            return false;
+        };
+        roi_stats_compatible(kind, &managed.roi)
+            && widget.push_pair(RoiStatsPair {
+                item,
+                roi: roi_stats_label(roi, managed),
+            })
+    }
+
+    /// Remove the couple (`item`, the ROI labelled `roi`) from `widget` (silx
+    /// `ROIStatsWidget.removeItem`). `false` when it is not shown.
+    pub fn remove_roi_stats_item(
+        &self,
+        widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
+        item: ItemHandle,
+        roi: &str,
+    ) -> bool {
+        let before = widget.pairs().len();
+        widget.retain_pairs(|pair| !(pair.item == item && pair.roi == roi));
+        widget.pairs().len() != before
+    }
+
+    /// Compute the statistics of each couple of `widget` from the live item
+    /// data and ROI geometry and store them as its rows (silx
+    /// `_StatsROITable._updateAllStats`). A couple whose item or ROI is gone
+    /// from the plot is dropped. Returns `true` when any row remains.
     pub fn feed_roi_stats(
         &self,
         widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
     ) -> bool {
-        match self.current.and_then(|handle| self.retained_data(handle)) {
-            Some(data) => {
-                widget.set_rows(roi_stats_rows(self.rois(), data));
-                true
-            }
-            None => {
-                widget.set_rows(Vec::new());
-                false
-            }
+        let rois = self.rois();
+        let find_roi = |label: &str| {
+            rois.iter()
+                .enumerate()
+                .find(|(i, m)| roi_stats_label(*i, m) == label)
+        };
+        widget.retain_pairs(|pair| {
+            self.item_record(pair.item)
+                .is_some_and(|r| r.data.is_some())
+                && find_roi(&pair.roi).is_some()
+        });
+        let snapshot = rois
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (roi_stats_label(i, m), m.roi.clone()))
+            .collect();
+        if !widget.take_refresh(snapshot) {
+            return !widget.rows().is_empty();
         }
+        let rows: Vec<_> = widget
+            .pairs()
+            .iter()
+            .filter_map(|pair| {
+                let record = self.item_record(pair.item)?;
+                let (index, managed) = find_roi(&pair.roi)?;
+                Some(roi_stats_row(
+                    self.legend_label(record),
+                    record.kind,
+                    roi_stats_label(index, managed),
+                    &managed.roi,
+                    record.data.as_ref()?,
+                ))
+            })
+            .collect();
+        let any = !rows.is_empty();
+        widget.set_rows(rows);
+        any
     }
 
-    /// Feed the active item's per-ROI statistics into `widget` and render its
-    /// table (silx `ROIStatsWidget`). Combines [`Self::feed_roi_stats`] with
-    /// [`RoiStatsWidget::ui`]; the table follows the active item and the live
-    /// ROI list.
+    /// Feed the couples' statistics into `widget` and render its table (silx
+    /// `ROIStatsWidget`). Combines [`Self::feed_roi_stats`] with
+    /// [`RoiStatsWidget::ui`].
     ///
     /// [`RoiStatsWidget::ui`]: crate::widget::roi_stats_widget::RoiStatsWidget::ui
     pub fn show_roi_stats_widget(
@@ -7882,32 +7997,120 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
     ) {
+        self.roi_stats_toolbar(ui, widget);
         self.feed_roi_stats(widget);
         widget.ui(ui);
+    }
+
+    /// The "add item/roi" and "remove item/roi" actions of silx
+    /// `ROIStatsWidget`, and the couple dialog the first one opens.
+    fn roi_stats_toolbar(
+        &self,
+        ui: &mut egui::Ui,
+        widget: &mut crate::widget::roi_stats_widget::RoiStatsWidget,
+    ) {
+        use crate::widget::roi_stats_widget::{
+            CoupleDialogResult, CoupleRoiKind, RoiItemCoupleDialog,
+        };
+        ui.horizontal(|ui| {
+            if ui.button("add item/roi").clicked() {
+                let items: Vec<(&str, String)> = self
+                    .item_records
+                    .iter()
+                    .filter(|r| self.backend.is_item_visible(r.handle))
+                    .filter(|r| {
+                        matches!(
+                            r.kind,
+                            PlotItemKind::Curve
+                                | PlotItemKind::Image
+                                | PlotItemKind::Scatter
+                                | PlotItemKind::Histogram
+                        )
+                    })
+                    .map(|r| (r.kind.as_str(), self.legend_label(r)))
+                    .collect();
+                let rois: Vec<(String, CoupleRoiKind)> = self
+                    .rois()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        let kind = if matches!(m.roi, Roi::VRange { .. }) {
+                            CoupleRoiKind::Span
+                        } else {
+                            CoupleRoiKind::Area
+                        };
+                        (roi_stats_label(i, m), kind)
+                    })
+                    .collect();
+                widget.dialog = RoiItemCoupleDialog::new(&items, &rois);
+            }
+            if ui.button("remove item/roi").clicked() {
+                widget.remove_selected_row();
+            }
+        });
+        let Some(mut dialog) = widget.dialog.take() else {
+            return;
+        };
+        let mut result = None;
+        egui::Window::new("Select item and ROI")
+            .collapsible(false)
+            .show(ui.ctx(), |ui| result = dialog.ui(ui));
+        match result {
+            Some(CoupleDialogResult::Accepted { legend, roi }) => {
+                let kind = dialog.kind();
+                let item = self
+                    .item_records
+                    .iter()
+                    .find(|r| r.kind.as_str() == kind && self.legend_label(r) == legend)
+                    .map(|r| r.handle);
+                let index = self
+                    .rois()
+                    .iter()
+                    .enumerate()
+                    .position(|(i, m)| roi_stats_label(i, m) == roi);
+                if let (Some(item), Some(index)) = (item, index) {
+                    self.add_roi_stats_item(widget, item, index);
+                }
+            }
+            Some(CoupleDialogResult::Cancelled) => {}
+            None => widget.dialog = Some(dialog),
+        }
     }
 
     /// Compute per-ROI raw/net counts and raw/net area over the active **curve**
     /// and store them in `widget` (silx `CurvesROIWidget`): one row per curve ROI
     /// (those with an `x`-span), reduced via [`curve_roi_counts`]. Returns `true`
     /// when the active item is a curve with retained data; `false` otherwise
-    /// (the active item is an image, or there is none — the widget is cleared,
-    /// since these counts are curve-specific).
+    /// (the active item is an image, or there is none — the ROI rows stay and
+    /// their counts read `????????`, as silx shows with no active curve).
     ///
     /// [`curve_roi_counts`]: crate::widget::roi_stats::curve_roi_counts
     pub fn feed_curves_roi_stats(
         &self,
         widget: &mut crate::widget::curves_roi_widget::CurvesRoiWidget,
     ) -> bool {
-        match self.current.and_then(|handle| self.retained_data(handle)) {
+        let has_curve = match self.current.and_then(|handle| self.retained_data(handle)) {
             Some(RetainedItemData::Curve { x, y }) => {
                 widget.set_rows(curve_roi_rows(self.rois(), x, y));
                 true
             }
             _ => {
-                widget.set_rows(Vec::new());
+                widget.set_rows_without_curve(curve_roi_rows(self.rois(), &[], &[]));
                 false
             }
+        };
+        // silx `CurvesROIWidget._add`: ICR is `Default`, the others take the
+        // X axis label.
+        let x_label = self.graph_x_label().unwrap_or("").to_owned();
+        for row in widget.rows().to_vec() {
+            let ty = if row.label == "ICR" {
+                "Default"
+            } else {
+                &x_label
+            };
+            widget.set_roi_type(row.index, Some(ty.to_owned()));
         }
+        has_curve
     }
 
     /// Feed the active curve's per-ROI counts into `widget` and render its table
@@ -9383,14 +9586,22 @@ impl PlotWidget {
         }
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         ui.add_enabled_ui(state.threshold_enabled(), |ui| {
-            let cm = self.default_colormap();
-            mask.show_threshold_group(ui, &pixels, matches, (cm.vmin as f32, cm.vmax as f32));
+            let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
+            let range = self.mask_threshold_range(data);
+            mask.show_threshold_group(ui, &pixels, matches, range);
         });
     }
 
+    /// The range the mask threshold controls span: the default colormap
+    /// resolved over the image `data` (its autoscale bounds are placeholders).
+    fn mask_threshold_range(&self, data: &[f64]) -> (f32, f32) {
+        let cm = self.default_colormap.resolve(data);
+        (cm.vmin as f32, cm.vmax as f32)
+    }
+
     /// The colormap [`Self::add_image_default`] / [`Self::try_add_image_default`]
-    /// apply (silx `PlotWidget.getDefaultColormap`). Defaults to gray with
-    /// linear normalization, silx's plot default (PlotWidget.py:3056-3062,
+    /// apply (silx `PlotWidget.getDefaultColormap`). Defaults to autoscale gray
+    /// with linear normalization, silx's plot default (PlotWidget.py:3103-3128,
     /// `DEFAULT_COLORMAP_NAME = "gray"` in _config.py:58).
     pub fn default_colormap(&self) -> &Colormap {
         &self.default_colormap
@@ -11336,6 +11547,7 @@ pub struct Plot1D {
     curves_roi: crate::widget::curves_roi_widget::CurvesRoiWidget,
     curves_roi_open: bool,
     legends_open: bool,
+    legend_selector: crate::widget::legend_selector::LegendSelector,
     stats_open: bool,
     stats: crate::widget::stats_widget::StatsWidget,
     fit: crate::widget::fit_widget::FitWidget,
@@ -11376,6 +11588,7 @@ impl Plot1D {
             curves_roi: Default::default(),
             curves_roi_open: false,
             legends_open: false,
+            legend_selector: Default::default(),
             stats_open: false,
             stats: crate::widget::stats_widget::StatsWidget::new(),
             fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
@@ -11576,7 +11789,53 @@ impl Plot1D {
         };
         let mut roi = ManagedRoi::new(Roi::VRange { x: (from, to) });
         roi.name = name;
-        self.inner.add_managed_roi(roi)
+        let index = self.inner.add_managed_roi(roi);
+        // silx `ROITable.addRoi` makes the new ROI the active one.
+        self.curves_roi.select(Some(index));
+        index
+    }
+
+    /// Draw the curve ROIs as silx `_RoiMarkerHandler` does: markers only for
+    /// the selected ROI (every ROI with "show all ROI"), black and not
+    /// draggable for `ICR`, blue and draggable for the others.
+    fn style_curves_roi_markers(&mut self) {
+        let selected = self.curves_roi.selected();
+        let show_all = self.curves_roi.show_all_markers();
+        for index in self.curves_roi_indices() {
+            let managed = &mut self.inner.rois_mut()[index];
+            let icr = managed.name == "ICR";
+            managed.visible = show_all || selected == Some(index);
+            managed.editable = !icr;
+            managed.color = Some(if icr {
+                egui::Color32::BLACK
+            } else {
+                egui::Color32::BLUE
+            });
+        }
+    }
+
+    /// Set the `ICR` ROI to the X range of the active curve (silx
+    /// `ROITable._updateRoiInfo`); unchanged without an active curve.
+    fn follow_icr_to_active_curve(&mut self) {
+        let Some(RetainedItemData::Curve { x, .. }) = self
+            .inner
+            .current
+            .and_then(|handle| self.inner.retained_data(handle))
+        else {
+            return;
+        };
+        let mut finite = x.iter().copied().filter(|v| !v.is_nan());
+        let Some(first) = finite.next() else {
+            return;
+        };
+        let span = finite.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        for managed in self.inner.rois_mut() {
+            if managed.name == "ICR"
+                && let Roi::VRange { x } = &mut managed.roi
+            {
+                *x = span;
+            }
+        }
     }
 
     /// Remove every curve ROI, then add the default one (silx `_reset`).
@@ -11666,7 +11925,8 @@ impl Plot1D {
             self.inner.remove_roi(index);
         }
         for roi in loaded {
-            self.inner.add_managed_roi(roi);
+            let index = self.inner.add_managed_roi(roi);
+            self.curves_roi.select(Some(index));
         }
         Ok(())
     }
@@ -11680,7 +11940,11 @@ impl Plot1D {
             A::Add => {
                 self.add_curves_roi();
             }
-            A::Delete(index) => self.inner.remove_roi(index),
+            A::Delete(index) => {
+                self.inner.remove_roi(index);
+                // silx `deleteActiveRoi` ends with `setActiveRoi(None)`.
+                self.curves_roi.select(None);
+            }
             A::Reset => self.reset_curves_rois(),
             A::Load => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -11747,7 +12011,13 @@ impl Plot1D {
     }
 
     /// Show or hide the ROI table window.
+    ///
+    /// Showing it with no curve ROI adds the default `ICR` one (silx
+    /// `CurvesROIWidget._visibilityChangedHandler`).
     pub fn set_curves_roi_open(&mut self, open: bool) {
+        if open && !self.curves_roi_open && self.curves_roi_indices().is_empty() {
+            self.add_curves_roi();
+        }
         self.curves_roi_open = open;
     }
 
@@ -11867,7 +12137,7 @@ impl Plot1D {
     /// Apply the toolbar's tool-button clicks and draw the open tool windows.
     fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
         if out.roi_clicked {
-            self.curves_roi_open = !self.curves_roi_open;
+            self.set_curves_roi_open(!self.curves_roi_open);
         }
         if out.fit_clicked {
             self.set_fit_open(!self.fit.is_open());
@@ -11901,6 +12171,7 @@ impl Plot1D {
         if self.legends_open {
             let id = egui::Id::new(self.inner.plot().id).with("legends_window");
             let inner = &mut self.inner;
+            let selector = &mut self.legend_selector;
             let signals = crate::widget::detached::show_detached(
                 ui.ctx(),
                 id,
@@ -11908,7 +12179,7 @@ impl Plot1D {
                 egui::vec2(220.0, 200.0),
                 None,
                 |ui| {
-                    inner.show_legend(ui);
+                    inner.show_legend_selector(ui, selector);
                 },
             );
             if signals.close_requested {
@@ -11923,7 +12194,9 @@ impl Plot1D {
             self.show_fit_picker(ui.ctx());
         }
         if self.curves_roi_open {
+            self.follow_icr_to_active_curve();
             self.inner.feed_curves_roi_stats(&mut self.curves_roi);
+            self.style_curves_roi_markers();
             let id = egui::Id::new(self.inner.plot().id).with("curves_roi_window");
             let curves_roi = &mut self.curves_roi;
             let mut action = None;
@@ -11954,9 +12227,15 @@ impl Plot1D {
         self.inner.add_histogram(edges, counts, color)
     }
 
-    /// Add a marker-only scatter item to this 1D plot.
-    pub fn add_scatter(&mut self, x: &[f64], y: &[f64], color: Color32) -> ItemHandle {
-        self.inner.add_scatter(x, y, color)
+    /// Add a colormapped scatter item to this 1D plot (silx `addScatter`).
+    pub fn add_scatter(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        values: &[f64],
+        colormap: Option<&Colormap>,
+    ) -> ItemHandle {
+        self.inner.add_scatter(x, y, values, colormap)
     }
 
     /// Extract and add a horizontal image profile as a 1D curve.
@@ -12052,6 +12331,8 @@ pub struct HistogramWidget {
     /// `None` is the silx default bin count, resolved and written back.
     n_bins: Option<usize>,
     use_weights: bool,
+    /// The histogram range (silx `__rangeSlider`).
+    range_slider: crate::widget::range_slider::RangeSlider,
     statistics: HistogramStatistics,
     /// What `plot` currently holds, so it is rebuilt only when it changes.
     shown: Option<(crate::widget::actions::analysis::PixelHistogram, bool)>,
@@ -12066,6 +12347,7 @@ impl HistogramWidget {
             item: None,
             n_bins: None,
             use_weights: false,
+            range_slider: crate::widget::range_slider::RangeSlider::new(),
             statistics: HistogramStatistics::default(),
             shown: None,
         }
@@ -12080,8 +12362,8 @@ impl HistogramWidget {
         let (id, rs) = (self.id, &self.render_state);
         self.plot.get_or_insert_with(|| {
             let mut plot = Plot1D::new(rs, id);
-            // silx `HistogramWidget` is a bare `PlotWidget`: no position bar.
-            plot.set_position_visible(false);
+            // silx `posInfo.setSnappingMode(posInfo.SNAPPING_CURVE)`.
+            plot.position.info.set_snapping_mode(SnappingMode::CURVE);
             plot.set_graph_x_label("Value");
             plot.plot_mut().set_data_margins(DataMargins {
                 x_min: 0.1,
@@ -12122,6 +12404,13 @@ impl HistogramWidget {
         self.update_from_values(values.as_deref());
     }
 
+    /// silx `PixelIntensitiesHistoAction._updateSelectedItem`: follow the
+    /// active image, else the active scatter (silx gives priority to the
+    /// image over the scatter among the selected items).
+    pub fn set_selected_item(&mut self, source: &PlotWidget) {
+        self.set_item(source, source.active.image.or(source.active.scatter));
+    }
+
     /// [`Self::set_item`] for an item whose values the caller holds (the
     /// `ScatterView` keeps its scatter data outside the plot's items).
     pub(crate) fn set_values(&mut self, item: Option<ItemHandle>, values: Option<&[f64]>) {
@@ -12131,9 +12420,26 @@ impl HistogramWidget {
 
     /// silx `_updateFromItem` on the item's values.
     fn update_from_values(&mut self, values: Option<&[f64]>) {
-        let Some(histo) = values.and_then(|v| {
-            crate::widget::actions::analysis::pixel_intensity_histogram(v, self.n_bins)
-        }) else {
+        use crate::widget::actions::analysis::{
+            finite_min_max, histogram_range, pixel_intensity_histogram_in_range,
+        };
+        let Some((values, (min, max))) = values.and_then(|v| Some((v, finite_min_max(v)?))) else {
+            self.reset();
+            return;
+        };
+        // silx keeps the handles' relative positions across a range change.
+        let positions = self.range_slider.positions();
+        let (lo, hi) = histogram_range(min, max);
+        if self.range_slider.set_range(lo, hi).is_err() {
+            self.reset();
+            return;
+        }
+        self.range_slider.set_positions(positions.0, positions.1);
+        let Some(histo) = pixel_intensity_histogram_in_range(
+            values,
+            self.n_bins,
+            Some(self.range_slider.values()),
+        ) else {
             self.reset();
             return;
         };
@@ -12210,6 +12516,17 @@ impl HistogramWidget {
                 self.n_bins = Some(bins.max(2));
                 changed = true;
             }
+            let range_label = ui.label("Range:");
+            let slider = self.range_slider.show(ui);
+            changed |= slider.changed();
+            let (first, second) = self.range_slider.values();
+            let tooltip = format!(
+                "Histogram range:\n[{}, {}]",
+                crate::widget::stats_widget::format_g_python(first, 6),
+                crate::widget::stats_widget::format_g_python(second, 6),
+            );
+            range_label.on_hover_text(tooltip.clone());
+            slider.on_hover_text(tooltip);
             changed |= ui.checkbox(&mut self.use_weights, "Use weights").changed();
         });
         // Indicators (silx `_StatWidget.setValue`, `f"{value:.5g}"`; CPython's
@@ -13513,12 +13830,10 @@ impl Plot2D {
     /// `PixelIntensitiesHistoAction` / `HistogramWidget`). Returns `true`
     /// while the window is open.
     pub fn show_pixel_histogram_toolbar(&mut self, ui: &mut egui::Ui) -> bool {
+        // silx `PixelIntensitiesHistoAction` is never disabled.
         let inner = &self.inner;
-        let has_image = inner.get_image_pixels_raw().is_some();
         self.pixel_histogram
-            .toolbar_button(ui, has_image, |widget| {
-                widget.set_item(inner, inner.active.image)
-            })
+            .toolbar_button(ui, true, |widget| widget.set_selected_item(inner))
     }
 
     /// silx `PixelIntensitiesHistoAction.getHistogramWidget`.
@@ -13530,12 +13845,11 @@ impl Plot2D {
         &mut self.pixel_histogram.widget
     }
 
-    /// Point the histogram widget at the active image (what the action does on
-    /// a selection change while its window is in use).
+    /// Point the histogram widget at the active image, else the active
+    /// scatter (what the action does on a selection change while its window
+    /// is in use).
     pub fn sync_pixel_histogram(&mut self) {
-        self.pixel_histogram
-            .widget
-            .set_item(&self.inner, self.inner.active.image);
+        self.pixel_histogram.widget.set_selected_item(&self.inner);
     }
 
     /// silx `PixelIntensitiesHistoAction.getHistogram`: the counts displayed
@@ -14400,9 +14714,13 @@ impl CompareImages {
         }
         let xs: Vec<f64> = al.matches.iter().map(|m| m.ax as f64).collect();
         let ys: Vec<f64> = al.matches.iter().map(|m| m.ay as f64).collect();
-        let handle =
-            self.inner
-                .add_scatter_with_symbol(&xs, &ys, KEYPOINT_COLOR, Symbol::Cross, 6.0);
+        let handle = self.inner.add_curve_spec(CurveSpec::markers(
+            &xs,
+            &ys,
+            KEYPOINT_COLOR,
+            Symbol::Cross,
+            6.0,
+        ));
         self.keypoint_overlay = Some(handle);
     }
 
@@ -16678,6 +16996,9 @@ pub fn scatter_position_info(
 /// sv.show_toolbar(ui);
 /// sv.show(ui);
 /// ```
+/// Legend of the scatter item (silx `ScatterView._SCATTER_LEGEND`).
+const SCATTER_VIEW_LEGEND: &str = " ";
+
 /// The `(x, y, values)` arrays of a scatter, shared by handle.
 type ScatterPoints = (Arc<[f64]>, Arc<[f64]>, Arc<[f64]>);
 
@@ -16752,6 +17073,8 @@ pub struct ScatterView {
     profile_mode: bool,
     /// The toolbar's pixel-intensity histogram window.
     pixel_histogram: PixelHistogramWindow,
+    /// Whether the mask panel is shown (silx `_maskDock`, hidden at start).
+    mask_open: bool,
 }
 
 impl ScatterView {
@@ -16765,7 +17088,7 @@ impl ScatterView {
         inner.set_graph_cursor(true);
         // silx `__createEmptyScatter`: the scatter item always exists.
         let scatter_handle = inner.add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
-        inner.set_item_legend(scatter_handle, "scatter");
+        inner.set_item_legend(scatter_handle, SCATTER_VIEW_LEGEND);
         Self {
             inner,
             scatter_handle,
@@ -16788,7 +17111,18 @@ impl ScatterView {
             profile: ProfileHost::new(render_state, id),
             profile_mode: false,
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
+            mask_open: false,
         }
+    }
+
+    /// Whether the mask panel is shown (silx `_maskAction` checked state).
+    pub fn mask_tools_open(&self) -> bool {
+        self.mask_open
+    }
+
+    /// Show or hide the mask panel (silx `_maskAction`, `Display/hide mask tools`).
+    pub fn set_mask_tools_open(&mut self, open: bool) {
+        self.mask_open = open;
     }
 
     /// The plot item holding the scatter (silx `getScatterItem`); empty while
@@ -16934,7 +17268,8 @@ impl ScatterView {
         self.scatter_handle = self
             .inner
             .add_curve_spec(CurveSpec::new(&[], &[], Color32::WHITE));
-        self.inner.set_item_legend(self.scatter_handle, "scatter");
+        self.inner
+            .set_item_legend(self.scatter_handle, SCATTER_VIEW_LEGEND);
     }
 
     /// Reset the scatter to no data (silx `ScatterView.setData(None, None, None)`).
@@ -16981,6 +17316,9 @@ impl ScatterView {
 
     /// Replace the value colormap and redraw (silx `Scatter.setColormap`).
     pub fn set_colormap(&mut self, colormap: Colormap) {
+        // silx `ScatterView.setColormap`: also the plot default, so it survives
+        // `PlotWidget.clear`.
+        self.inner.set_default_colormap(colormap.clone());
         self.colormap = Some(colormap);
         self.rebuild_visualization();
         self.sync_profile_colormap();
@@ -17235,11 +17573,9 @@ impl ScatterView {
             (None, ScatterVisualization::BinnedStatistic) => &[],
             _ => &values,
         };
-        let resolved = colormap.resolve(colormapped);
-        // silx `_getColormapForRendering`: draw with a pinned copy, so the grid
-        // image is not re-ranged over its own (f32, NaN-padded) pixels.
-        let mut colormap = resolved.clone();
-        colormap.set_vrange(colormap.vmin, colormap.vmax);
+        // The grid image must not be re-ranged over its own (f32, NaN-padded)
+        // pixels, so it is drawn with the pinned copy.
+        let (resolved, colormap) = scatter_rendering_colormap(&colormap, colormapped);
         self.colormap = Some(resolved);
 
         match self.visualization {
@@ -17259,11 +17595,7 @@ impl ScatterView {
                 // multiplies on top in-shader for stage 3.
                 let colors = point_colors(&values, &colormap, self.alpha.as_deref());
 
-                let mut spec = CurveSpec::new(&x, &y, Color32::WHITE);
-                spec.color = crate::core::backend::CurveColor::PerVertex(&colors);
-                spec.line_style = LineStyle::None;
-                spec.symbol = Some(crate::core::items::Symbol::Circle);
-                spec.symbol_size = 6.0;
+                let mut spec = scatter_points_spec(&x, &y, &colors);
                 spec.x_error = self.xerror.clone();
                 spec.y_error = self.yerror.clone();
 
@@ -17649,7 +17981,9 @@ impl ScatterView {
             values: &values,
             colormap_range,
         };
-        self.mask.show(ui, &points, Some(response));
+        if self.mask_open {
+            self.mask.show(ui, &points, Some(response));
+        }
         self.sync_mask_overlay();
     }
 
@@ -17719,7 +18053,9 @@ impl ScatterView {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         use crate::widget::toolbars::{InteractiveModeToolBar, OutputToolBar};
         let show_colorbar = self.show_colorbar;
+        let mask_open = self.mask_open;
         let mut toggle = false;
+        let mut toggle_mask = false;
         let mut change = None;
         let mut out = ToolbarResponse::default();
         let mut scatter_toolbar = self.scatter_toolbar;
@@ -17743,6 +18079,11 @@ impl ScatterView {
             {
                 toggle = true;
             }
+            if icons::icon_button(ui, "image-mask", mask_open, true, "Display/hide mask tools")
+                .clicked()
+            {
+                toggle_mask = true;
+            }
             pixel_histogram.toolbar_button(ui, points.is_some(), |widget| {
                 widget.set_values(
                     Some(scatter_handle),
@@ -17756,6 +18097,9 @@ impl ScatterView {
         self.scatter_toolbar = scatter_toolbar;
         if toggle {
             crate::widget::actions::control::scatter_colorbar_toggle(self);
+        }
+        if toggle_mask {
+            self.mask_open = !self.mask_open;
         }
         if let Some(change) = change {
             self.apply_tool_change(change);
@@ -17812,7 +18156,11 @@ impl ScatterView {
                 if colorbar_w > 0.0
                     && let Some(bar) = colorbar
                 {
-                    bar.ui(ui, egui::vec2(colorbar_w, avail.y));
+                    // silx `ScatterView` gives its colorbar a white background.
+                    egui::Frame::new().fill(Color32::WHITE).show(ui, |ui| {
+                        ui.visuals_mut().override_text_color = Some(Color32::BLACK);
+                        bar.ui(ui, egui::vec2(colorbar_w, avail.y));
+                    });
                 }
                 response
             })
@@ -18107,7 +18455,7 @@ pub fn calibrated_image_z(
 }
 
 /// A change reported by [`StackView::drain_stack_events`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StackViewEvent {
     /// A stack was loaded or re-sliced; carries its element count (silx
     /// `sigStackChanged`).
@@ -18121,6 +18469,31 @@ pub enum StackViewEvent {
     /// The frame aggregation mode changed (silx
     /// `AggregationModeAction.sigAggregationModeChanged`).
     AggregationModeChanged,
+    /// The pointer moved over the plot (silx `valueChanged`): the image
+    /// column and row under it, truncated toward zero, and the displayed
+    /// frame's value there, `None` outside the image.
+    ValueChanged {
+        column: i64,
+        row: i64,
+        value: Option<f32>,
+    },
+}
+
+/// The displayed stack with the display parameters of its image item (silx
+/// `StackView.getCurrentView`, `[data, params]`). silx's `xlabel` / `ylabel`
+/// item labels are never set by `StackView`, so they are not carried.
+#[derive(Debug, Clone)]
+pub struct StackCurrentView {
+    /// Frames first, in the current perspective's order.
+    pub data: Vec<f32>,
+    pub shape: [usize; 3],
+    pub info: Option<String>,
+    pub origin: (f64, f64),
+    pub scale: (f64, f64),
+    pub z: f32,
+    pub selectable: bool,
+    pub draggable: bool,
+    pub colormap: Colormap,
 }
 
 /// A change reported by [`ImageView::drain_image_events`].
@@ -18154,6 +18527,9 @@ pub struct StackView {
     image_handle: Option<ItemHandle>,
     current_frame: usize,
     dirty: bool,
+    /// Whether [`Self::perspective_ui`] and [`Self::show_frame_controls`]
+    /// draw (silx `setOptionVisible`).
+    options_visible: bool,
     /// The source 3D volume (`flat data`, `[d0, d1, d2]`) when loaded via
     /// [`set_volume`](Self::set_volume); `None` in flat-frames mode
     /// ([`set_stack`](Self::set_stack)). Re-sliced when the perspective changes.
@@ -18216,6 +18592,7 @@ impl StackView {
             image_handle: None,
             current_frame: 0,
             dirty: false,
+            options_visible: true,
             volume: None,
             perspective: StackPerspective::default(),
             dim_labels: [
@@ -18835,10 +19212,31 @@ impl StackView {
         mem::take(&mut self.stack_events)
     }
 
-    /// Set the colormap applied to all frames.
+    /// Set the colormap applied to all frames; it is also the plot's default
+    /// colormap, as in silx `StackView.setColormap`.
     pub fn set_colormap(&mut self, colormap: Colormap) {
+        self.inner.set_default_colormap(colormap.clone());
         self.colormap = colormap;
         self.mark_dirty();
+    }
+
+    /// silx `setColormap(name, normalization, vmin, vmax)`: build a colormap
+    /// from the arguments. A missing normalization is linear and a missing
+    /// bound autoscales, as silx builds a fresh `Colormap` here.
+    pub fn set_colormap_named(
+        &mut self,
+        name: ColormapName,
+        normalization: Option<Normalization>,
+        vmin: Option<f64>,
+        vmax: Option<f64>,
+    ) {
+        let mut colormap = Colormap::autoscale(name)
+            .with_normalization(normalization.unwrap_or(Normalization::Linear));
+        // `set_vmin`/`set_vmax` refuse only vmin > vmax; silx's `Colormap`
+        // constructor raises on that too, so an invalid pair is left autoscaled.
+        let _ = colormap.set_vmin(vmin);
+        let _ = colormap.set_vmax(vmax);
+        self.set_colormap(colormap);
     }
 
     /// The stack as `(flat row-major data, [d0, d1, d2])` — silx
@@ -18862,6 +19260,32 @@ impl StackView {
         }
         let shape = [self.frames.len(), self.height as usize, self.width as usize];
         Some((self.frames.concat(), shape))
+    }
+
+    /// The stack as displayed with its image parameters (silx `getCurrentView`);
+    /// `None` before any stack is set. Before the first [`Self::show`] the image
+    /// item does not exist yet and reports silx's item defaults.
+    pub fn current_view(&self) -> Option<StackCurrentView> {
+        let (data, shape) = self.current_data()?;
+        let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
+        let handle = self.image_handle;
+        Some(StackCurrentView {
+            data,
+            shape,
+            info: handle
+                .and_then(|h| self.inner.item_info(h))
+                .map(str::to_owned),
+            origin,
+            scale,
+            z: handle.map_or(0.0, |h| self.inner.item_z_value(h)),
+            selectable: handle
+                .and_then(|h| self.inner.is_item_selectable(h))
+                .unwrap_or(false),
+            draggable: handle
+                .and_then(|h| self.inner.is_item_draggable(h))
+                .unwrap_or(false),
+            colormap: self.colormap.clone(),
+        })
     }
 
     /// Name the stack in the default title (silx `setStackName`).
@@ -18907,12 +19331,22 @@ impl StackView {
         self.mark_dirty();
     }
 
+    /// Show or hide the browsing options (silx `setOptionVisible`): the plane
+    /// selector and the frame browser.
+    pub fn set_option_visible(&mut self, visible: bool) {
+        self.options_visible = visible;
+    }
+
+    pub fn is_option_visible(&self) -> bool {
+        self.options_visible
+    }
+
     /// Show a perspective selector — a combo box choosing which volume
     /// dimension the frame slider browses (silx `PlaneSelectionWidget`). Only
     /// meaningful after [`set_volume`](Self::set_volume); a no-op in flat-frames
     /// mode. Typically called before [`Self::show_frame_controls`].
     pub fn perspective_ui(&mut self, ui: &mut egui::Ui) {
-        if self.volume.is_none() {
+        if !self.options_visible || self.volume.is_none() {
             return;
         }
         let labels = self.dim_labels.clone();
@@ -18953,7 +19387,7 @@ impl StackView {
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
-        if self.frames.is_empty() {
+        if !self.options_visible || self.frames.is_empty() {
             return;
         }
         let n = self.frames.len();
@@ -19011,6 +19445,26 @@ impl StackView {
         });
     }
 
+    /// Queue [`StackViewEvent::ValueChanged`] for a pointer move (silx
+    /// `StackView._plotCallback` on `mouseMoved`).
+    fn report_value_under_pointer(&mut self, response: &PlotResponse) {
+        use crate::widget::interaction::PlotPointerEvent;
+        let Some(PlotPointerEvent::Moved { data, .. }) = response.pointer_event else {
+            return;
+        };
+        let Some(frame) = self.frames.get(self.current_frame) else {
+            return;
+        };
+        let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
+        let column = ((data.0 - origin.0) / scale.0).trunc() as i64;
+        let row = ((data.1 - origin.1) / scale.1).trunc() as i64;
+        let inside = (0..i64::from(self.width)).contains(&column)
+            && (0..i64::from(self.height)).contains(&row);
+        let value = inside.then(|| frame[row as usize * self.width as usize + column as usize]);
+        self.stack_events
+            .push(StackViewEvent::ValueChanged { column, row, value });
+    }
+
     /// Render the currently selected frame.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         if self.dirty && !self.frames.is_empty() {
@@ -19040,6 +19494,7 @@ impl StackView {
             self.dirty = false;
         }
         let response = self.inner.show(ui);
+        self.report_value_under_pointer(&response);
         // Profile3D tool: a drag on the image extracts a profile (1D current
         // frame or 2D stacked over all frames) and shows it in the matching
         // side window (silx `Profile3DToolBar`).
@@ -22039,6 +22494,24 @@ mod tests {
         assert_eq!(rebuilt.alpha_map, Some(am.as_slice()));
     }
 
+    fn rows_of(
+        rois: &[ManagedRoi],
+        data: &RetainedItemData,
+    ) -> Vec<crate::widget::roi_stats_widget::RoiStatsRow> {
+        rois.iter()
+            .enumerate()
+            .map(|(i, m)| {
+                roi_stats_row(
+                    "item".to_owned(),
+                    PlotItemKind::Curve,
+                    roi_stats_label(i, m),
+                    &m.roi,
+                    data,
+                )
+            })
+            .collect()
+    }
+
     #[test]
     fn roi_stats_rows_image_match_image_roi_stats_per_roi() {
         // Item 110: one row per ROI, each reduced over the active image's pixels
@@ -22071,7 +22544,7 @@ mod tests {
             }),
         ];
 
-        let rows = roi_stats_rows(&rois, &data);
+        let rows = rows_of(&rois, &data);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].label, "left");
         assert_eq!(rows[1].label, "ROI 1");
@@ -22103,7 +22576,7 @@ mod tests {
             }),
         ];
 
-        let rows = roi_stats_rows(&rois, &data);
+        let rows = rows_of(&rois, &data);
         assert_eq!(rows.len(), 2);
         for (row, managed) in rows.iter().zip(rois.iter()) {
             assert_eq!(row.stats, curve_roi_stats(&managed.roi, &x, &y));
@@ -22119,7 +22592,7 @@ mod tests {
             values: vec![1.0, 2.0, 4.0, 8.0].into(),
         };
         let rois = vec![ManagedRoi::new(Roi::VRange { x: (0.5, 2.0) })];
-        let rows = roi_stats_rows(&rois, &data);
+        let rows = rows_of(&rois, &data);
         assert_eq!(rows[0].stats.count, 2);
         assert_eq!(rows[0].stats.sum, 6.0);
     }
@@ -22131,7 +22604,7 @@ mod tests {
             x: vec![0.0, 1.0],
             y: vec![1.0, 2.0],
         };
-        assert!(roi_stats_rows(&[], &data).is_empty());
+        assert!(rows_of(&[], &data).is_empty());
     }
 
     #[test]
@@ -22759,5 +23232,181 @@ mod tests {
                 y: (2.0, 5.0)
             })
         );
+    }
+
+    fn histogram_render_state() -> egui_wgpu::RenderState {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        rs
+    }
+
+    /// silx `HistogramWidget` bins over the range slider's values, not the
+    /// data range; the statistics still cover every pixel.
+    #[test]
+    fn histogram_widget_bins_over_the_range_slider_values() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        let pixels: Vec<f32> = (0..16).map(|i| i as f32).collect();
+        let image = plot.add_image_spec(crate::ImageSpec::scalar(
+            4,
+            4,
+            &pixels,
+            crate::Colormap::viridis(0.0, 15.0),
+        ));
+        let mut w = super::HistogramWidget::new(&rs, 1);
+        w.set_item(&plot, Some(image));
+        assert_eq!(w.range_slider.range(), (0.0, 15.0));
+        assert_eq!(w.range_slider.values(), (0.0, 15.0));
+
+        // Handles are pixel positions: re-reading the item keeps them.
+        w.range_slider.set_positions(50, 150);
+        let (first, second) = w.range_slider.values();
+        w.set_item(&plot, Some(image));
+        assert_eq!(w.range_slider.values(), (first, second));
+        let (counts, edges) = w.histogram().expect("histogram");
+        assert_eq!((edges[0], *edges.last().unwrap()), (first, second));
+        let inside = pixels
+            .iter()
+            .filter(|&&v| (first..=second).contains(&f64::from(v)))
+            .count();
+        assert_eq!(counts.iter().sum::<f64>(), inside as f64);
+        assert!(inside < 16);
+        let s = w.statistics();
+        assert_eq!((s.min, s.max, s.sum), (Some(0.0), Some(15.0), Some(120.0)));
+    }
+
+    /// silx `HistogramWidget` lays out "Range:" and its slider next to
+    /// "N. bins:".
+    #[test]
+    fn histogram_widget_shows_the_range_label() {
+        use egui_kittest::kittest::Queryable;
+        let rs = histogram_render_state();
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, w: &mut super::HistogramWidget| {
+                w.show(ui);
+            },
+            super::HistogramWidget::new(&rs, 1),
+        );
+        h.run();
+        assert!(h.query_by_label("Range:").is_some());
+    }
+
+    /// silx `_updateSelectedItem`: the active image wins over the active
+    /// scatter, and a scatter alone is shown when there is no active image.
+    #[test]
+    fn histogram_widget_follows_the_active_image_before_the_active_scatter() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        let pixels: Vec<f32> = (0..16).map(|i| i as f32).collect();
+        let image = plot.add_image_spec(crate::ImageSpec::scalar(
+            4,
+            4,
+            &pixels,
+            crate::Colormap::viridis(0.0, 15.0),
+        ));
+        let scatter = plot.add_scatter(
+            &[0.0, 1.0, 2.0],
+            &[0.0, 1.0, 2.0],
+            &[10.0, 20.0, 30.0],
+            None,
+        );
+        plot.set_active_image(Some(image));
+        plot.set_active_scatter(Some(scatter));
+        let mut w = super::HistogramWidget::new(&rs, 1);
+        w.set_selected_item(&plot);
+        assert_eq!(w.item(), Some(image));
+
+        plot.set_active_image(None);
+        w.set_selected_item(&plot);
+        assert_eq!(w.item(), Some(scatter));
+        assert_eq!(w.statistics().max, Some(30.0));
+
+        plot.set_active_scatter(None);
+        w.set_selected_item(&plot);
+        assert_eq!(w.item(), None);
+    }
+
+    /// silx `Scatter.getValueData`: the scatter keeps the values it was given.
+    #[test]
+    fn plot_widget_scatter_keeps_its_values() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        let scatter = plot.add_scatter(&[0.0, 1.0], &[2.0, 3.0], &[5.0, 6.0], None);
+        assert_eq!(plot.item_value_data(scatter), Some(vec![5.0, 6.0]));
+    }
+
+    /// silx `addScatter(x, y, value, colormap=None)`: the markers take their
+    /// colours from the values through the colormap (the plot default one
+    /// when none is given).
+    #[test]
+    fn plot_widget_scatter_is_coloured_through_the_colormap() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        let values = [0.0, 0.5, 1.0];
+        let x = [0.0, 1.0, 2.0];
+        let default = plot.add_scatter(&x, &[0.0; 3], &values, None);
+        let expected = super::point_colors(&values, plot.default_colormap(), None);
+        assert_eq!(plot.curve_data(default).unwrap().colors, Some(expected));
+        let own = Colormap::new(crate::ColormapName::Viridis, 0.0, 1.0);
+        let given = plot.add_scatter(&x, &[1.0; 3], &values, Some(&own));
+        let expected = super::point_colors(&values, &own, None);
+        assert_eq!(plot.curve_data(given).unwrap().colors, Some(expected));
+    }
+
+    /// silx `PixelIntensitiesHistoAction._updateSelectedItem` through Plot2D.
+    #[test]
+    fn plot2d_pixel_histogram_follows_an_active_scatter_without_an_image() {
+        let rs = histogram_render_state();
+        let mut plot = super::Plot2D::new(&rs, 0);
+        let scatter = plot.inner.add_scatter(
+            &[0.0, 1.0, 2.0],
+            &[0.0, 1.0, 2.0],
+            &[10.0, 20.0, 30.0],
+            None,
+        );
+        plot.inner.set_active_scatter(Some(scatter));
+        plot.sync_pixel_histogram();
+        assert_eq!(plot.pixel_histogram_widget().item(), Some(scatter));
+        assert_eq!(plot.pixel_histogram_widget().statistics().max, Some(30.0));
+    }
+
+    /// silx `HistogramWidget`: the position bar snaps to the curve only.
+    #[test]
+    fn histogram_widget_position_bar_snaps_to_the_curve_only() {
+        let rs = histogram_render_state();
+        let mut w = HistogramWidget::new(&rs, 0);
+        w.set_histogram(&[1.0, 2.0], &[0.0, 1.0, 2.0]).unwrap();
+        let plot = w.plot().unwrap();
+        assert!(plot.position_visible());
+        assert_eq!(plot.position.info.snapping_mode(), SnappingMode::CURVE);
+    }
+
+    /// silx `setDefaultColormap(None)`: autoscale linear gray, so an item
+    /// added without a colormap spans its own data range.
+    #[test]
+    fn default_colormap_spans_the_data_of_a_scatter_and_an_image() {
+        let rs = histogram_render_state();
+        let mut plot = super::PlotWidget::new(&rs, 0);
+        assert!(plot.default_colormap().is_autoscale());
+
+        let scatter = plot.add_scatter(&[0.0, 1.0, 2.0], &[0.0; 3], &[10.0, 20.0, 30.0], None);
+        let colors = plot.curve_data(scatter).unwrap().colors.clone().unwrap();
+        assert_eq!(
+            colors[0],
+            Color32::BLACK,
+            "the minimum maps to the first entry"
+        );
+        assert_eq!(
+            colors[2],
+            Color32::WHITE,
+            "the maximum maps to the last entry"
+        );
+
+        let image = plot.add_image_default(2, 1, &[10.0, 30.0]);
+        assert!(plot.image_colormap(image).unwrap().is_autoscale());
+        assert_eq!(plot.mask_threshold_range(&[10.0, 30.0]), (10.0, 30.0));
     }
 }
