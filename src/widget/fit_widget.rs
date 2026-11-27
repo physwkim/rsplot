@@ -1686,8 +1686,10 @@ mod tests {
     #[test]
     fn constraints_group_is_the_silx_set_constraints_page() {
         use egui_kittest::kittest::{NodeT, Queryable};
-        let mut flags = FitConstraintFlags::default();
-        flags.no_constraints = true;
+        let mut flags = FitConstraintFlags {
+            no_constraints: true,
+            ..Default::default()
+        };
         let h = labels_of(move |ui| constraints_group(ui, &mut flags));
         for label in [
             "Set constraints",
