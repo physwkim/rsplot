@@ -451,6 +451,23 @@ impl BackendItem {
             | BackendItem::Marker { handle, .. } => *handle,
         }
     }
+
+    /// A curve on the right axis: drawing or undrawing one is what sets silx's
+    /// `isY2Axis` (BackendOpenGL.py:1068-1069, 1240).
+    fn is_right_curve(&self) -> bool {
+        matches!(self, BackendItem::Curve { data, .. } if data.y_axis == YAxis::Right)
+    }
+
+    /// An item silx counts on the right axis when a right curve is undrawn:
+    /// an `items.YAxisMixIn` item, a curve or a marker here
+    /// (BackendOpenGL.py:1241-1246).
+    fn is_on_right_axis(&self) -> bool {
+        match self {
+            BackendItem::Curve { data, .. } => data.y_axis == YAxis::Right,
+            BackendItem::Marker { data, .. } => data.y_axis == YAxis::Right,
+            _ => false,
+        }
+    }
 }
 
 /// silx `Curve._DEFAULT_Z_LAYER` (also histograms and scatters); images,
@@ -631,6 +648,12 @@ impl WgpuBackend {
             return true;
         }
         *v = visible;
+        if self
+            .find_item(handle)
+            .is_some_and(BackendItem::is_right_curve)
+        {
+            self.refresh_right_axis();
+        }
         self.sync_plot_items();
         self.scene_dirty.set(true);
         true
@@ -730,17 +753,24 @@ impl WgpuBackend {
         set_draw_order(&self.render_state, self.plot.id, &order);
     }
 
-    /// silx `BackendOpenGL` `_plotFrame.isY2Axis`: the right axis is drawn while
-    /// a shown curve is bound to it.
+    /// silx `BackendOpenGL` `_plotFrame.isY2Axis`, set each time a curve on the
+    /// right axis is drawn or undrawn (`addCurve` and `remove`,
+    /// BackendOpenGL.py:1068-1069, 1238-1247): whether an item of the plot,
+    /// hidden or not, curve or marker, is on the right axis. Hiding the only
+    /// right curve thus keeps the axis, and adding or removing a marker or a
+    /// hidden curve leaves it as it is. A host that keeps its own items answers
+    /// for them through [`Self::remove_hosted`].
     fn refresh_right_axis(&mut self) {
-        let on = self.visible_items_sorted_by_z().iter().any(
-            |item| matches!(item, BackendItem::Curve { data, .. } if data.y_axis == YAxis::Right),
-        );
+        let on = self.right_items();
         self.plot.set_right_axis(on);
     }
 
+    /// Whether an item, hidden or not, is on the right axis.
+    fn right_items(&self) -> bool {
+        self.items.iter().any(BackendItem::is_on_right_axis)
+    }
+
     fn sync_plot_items(&mut self) {
-        self.refresh_right_axis();
         // Collect cloned overlay data first so there is no outstanding borrow on
         // `self` when `self.plot.*` fields are assigned below.
         let mut triangles: Vec<Triangles> = Vec::new();
@@ -826,11 +856,15 @@ impl WgpuBackend {
         else {
             return false;
         };
+        let was_right = item.is_right_curve();
         *item = BackendItem::Curve {
             handle,
             data: curve_data_from_spec(curve),
         };
-        self.refresh_right_axis();
+        let is_right = item.is_right_curve();
+        if (was_right || is_right) && self.is_item_visible(handle) {
+            self.refresh_right_axis();
+        }
         self.scene_dirty.set(true);
         true
     }
@@ -892,12 +926,50 @@ impl WgpuBackend {
 
     /// Remove every backend item and synchronize GPU/plot state.
     pub fn clear_items(&mut self) {
+        let undraws_right = self
+            .items
+            .iter()
+            .any(|item| item.is_right_curve() && self.is_item_visible(item.handle()));
         self.items.clear();
+        if undraws_right {
+            self.refresh_right_axis();
+        }
         self.item_visible.clear();
         self.item_z.clear();
         self.item_seq.clear();
         self.sync_plot_items();
         self.scene_dirty.set(true);
+    }
+
+    /// [`Backend::remove`] for a host that keeps its own items and removes the
+    /// hidden ones from the backend, as silx's `PlotWidget` does: when `item` is
+    /// a drawn right curve, `right_items` answers from the host's items, `item`
+    /// gone and hidden ones included, whether one is on the right axis
+    /// (BackendOpenGL.py:1241-1247); see [`Self::refresh_right_axis`].
+    pub fn remove_hosted(&mut self, item: ItemHandle, right_items: impl FnOnce() -> bool) -> bool {
+        self.remove_with(item, |_| right_items())
+    }
+
+    fn remove_with(&mut self, item: ItemHandle, right_items: impl FnOnce(&Self) -> bool) -> bool {
+        let undraws_right = self
+            .find_item(item)
+            .is_some_and(BackendItem::is_right_curve)
+            && self.is_item_visible(item);
+        let before = self.items.len();
+        self.items.retain(|existing| existing.handle() != item);
+        let removed = self.items.len() != before;
+        if removed {
+            self.item_visible.remove(&item);
+            self.item_z.remove(&item);
+            self.item_seq.remove(&item);
+            if undraws_right {
+                let on = right_items(self);
+                self.plot.set_right_axis(on);
+            }
+            self.sync_plot_items();
+            self.scene_dirty.set(true);
+        }
+        removed
     }
 }
 
@@ -906,10 +978,15 @@ impl Backend for WgpuBackend {
 
     fn add_curve(&mut self, curve: CurveSpec<'_>) -> ItemHandle {
         let handle = self.alloc_handle(CURVE_DEFAULT_Z);
-        self.items.push(BackendItem::Curve {
+        let item = BackendItem::Curve {
             handle,
             data: curve_data_from_spec(curve),
-        });
+        };
+        let is_right = item.is_right_curve();
+        self.items.push(item);
+        if is_right {
+            self.refresh_right_axis();
+        }
         self.sync_plot_items();
         self.scene_dirty.set(true);
         handle
@@ -955,17 +1032,7 @@ impl Backend for WgpuBackend {
     }
 
     fn remove(&mut self, item: ItemHandle) -> bool {
-        let before = self.items.len();
-        self.items.retain(|existing| existing.handle() != item);
-        let removed = self.items.len() != before;
-        if removed {
-            self.item_visible.remove(&item);
-            self.item_z.remove(&item);
-            self.item_seq.remove(&item);
-            self.sync_plot_items();
-            self.scene_dirty.set(true);
-        }
-        removed
+        self.remove_with(item, Self::right_items)
     }
 
     fn set_limits(
@@ -2093,5 +2160,95 @@ mod tests {
             pick_triangles(&tris, &transform, pos2(50.0, 90.0)),
             vec![2, 0, 1]
         );
+    }
+
+    fn right_axis_backend() -> WgpuBackend {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        WgpuBackend::new(&rs, 0)
+    }
+
+    const XS: [f64; 2] = [0.0, 1.0];
+
+    fn right_curve() -> CurveSpec<'static> {
+        let mut spec = CurveSpec::new(&XS, &XS, Color32::RED);
+        spec.y_axis = YAxis::Right;
+        spec
+    }
+
+    fn right_marker() -> MarkerSpec<'static> {
+        MarkerSpec {
+            x: Some(0.5),
+            y: Some(0.5),
+            text: None,
+            color: Color32::RED,
+            symbol: Some(Symbol::Cross),
+            symbol_size: 7.0,
+            line_style: LineStyle::Solid,
+            line_width: 1.0,
+            y_axis: YAxis::Right,
+            bg_color: None,
+            font: None,
+            is_draggable: false,
+            constraint: MarkerConstraint::None,
+        }
+    }
+
+    #[test]
+    fn hiding_the_only_right_curve_keeps_the_right_axis() {
+        // silx undraws a hidden curve and recomputes `isY2Axis` from the
+        // plot's items, the hidden curve among them (items/core.py:493-499).
+        let mut backend = right_axis_backend();
+        let curve = backend.add_curve(right_curve());
+        assert!(backend.plot().has_right_axis());
+        assert!(backend.set_item_visible(curve, false));
+        assert!(backend.plot().has_right_axis());
+    }
+
+    #[test]
+    fn removing_a_hidden_right_curve_leaves_the_right_axis() {
+        // A hidden curve has no renderer for silx's `remove` to recompute on.
+        let mut backend = right_axis_backend();
+        let curve = backend.add_curve(right_curve());
+        assert!(backend.set_item_visible(curve, false));
+        assert!(backend.remove(curve));
+        assert!(backend.plot().has_right_axis());
+    }
+
+    #[test]
+    fn removing_the_last_right_curve_keeps_the_axis_of_a_right_marker() {
+        let mut backend = right_axis_backend();
+        let curve = backend.add_curve(right_curve());
+        backend.add_marker(right_marker());
+        assert!(backend.remove(curve));
+        assert!(backend.plot().has_right_axis());
+    }
+
+    #[test]
+    fn a_right_marker_alone_draws_no_right_axis() {
+        // silx `addMarker` and the removal of a marker leave `isY2Axis` alone
+        // (BackendOpenGL.py:1201-1234, 1252-1253).
+        let mut backend = right_axis_backend();
+        let marker = backend.add_marker(right_marker());
+        assert!(!backend.plot().has_right_axis());
+        assert!(backend.remove(marker));
+        assert!(!backend.plot().has_right_axis());
+    }
+
+    #[test]
+    fn a_host_answers_for_its_items_when_a_right_curve_is_removed() {
+        // silx's `PlotWidget` removes hidden items from the backend, so its own
+        // items, not the backend's, say what is left on the right axis.
+        let mut backend = right_axis_backend();
+        let left = backend.add_curve(CurveSpec::new(&XS, &XS, Color32::RED));
+        let right = backend.add_curve(right_curve());
+        assert!(backend.remove_hosted(left, || unreachable!("left curve")));
+        assert!(backend.remove_hosted(right, || true));
+        assert!(backend.plot().has_right_axis());
+        let right = backend.add_curve(right_curve());
+        assert!(backend.remove_hosted(right, || false));
+        assert!(!backend.plot().has_right_axis());
     }
 }
