@@ -673,6 +673,15 @@ impl ColormapDialog {
     /// histogram and autoscale, and an edit is applied to the plot's default
     /// colormap in real time. A thin wrapper over [`Self::show_colormap`].
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
+        // silx `ColormapAction`: the dialog opens on the colormap the plot
+        // shows (the active item's, else the plot default).
+        if self.open && !self.was_open {
+            let cmap = plot
+                .colorbar_colormap()
+                .unwrap_or_else(|| plot.default_colormap())
+                .clone();
+            self.set_colormap(&cmap);
+        }
         let pixels = plot.get_image_pixels_raw();
         let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
         let (x0, x1) = plot.get_graph_x_limits();
