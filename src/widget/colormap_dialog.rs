@@ -1188,7 +1188,9 @@ impl ColormapDialog {
                             egui::vec2(FIELD_W, 0.0),
                             egui::Layout::top_down(egui::Align::Center),
                             |ui| {
-                                // silx `miniFont`: `setPixelSize(8)`.
+                                // silx `miniFont`: `setPixelSize(8)`, in an 11 px
+                                // label whose glyphs sit 2 px below its top.
+                                ui.add_space(2.0);
                                 ui.label(egui::RichText::new(caption).size(8.0));
                                 ui.spacing_mut().interact_size.y = 25.0;
                                 let (edited, frame) = bound_field(ui, bound, *auto, value, FIELD_W);

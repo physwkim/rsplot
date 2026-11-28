@@ -675,3 +675,13 @@ fn the_combo_arrow_is_fusions_small_triangle() {
         );
     }
 }
+
+/// silx's Min/Max caption is an 11 px `QLabel` between two 6 px spacings, so
+/// its frames sit 253 px below the Gamma row (capture: 75 -> 328); this
+/// dialog's kept NaN color row adds 21.
+#[test]
+fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
+    let h = open_dialog();
+    let [min, _] = min_max_fields(&h);
+    assert_eq!(min.y0 - bounds(&h, "Gamma:").y0, 253.0 + 21.0);
+}
