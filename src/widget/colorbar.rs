@@ -26,6 +26,7 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2};
 
 use crate::core::colormap::{Colormap, Normalization};
 use crate::core::ticklayout::{nice_numbers, number_of_digits};
+use crate::widget::plot_font;
 
 /// Orientation of the gradient bar (silx `ColorBar` is orientation-agnostic;
 /// `ColorScaleBar`/`_TickBar` lay out vertically, the horizontal form mirrors
@@ -88,8 +89,8 @@ const LINE_WIDTH: f32 = 10.0;
 /// Gradient-strip thickness in points (silx `_ColorScale.setFixedWidth(25)`),
 /// minus its 1px border on each side.
 const BAR_THICKNESS: f32 = 25.0;
-/// Tick label font size in points (silx `_TickBar._FONT_SIZE`).
-const TICK_FONT_SIZE: f32 = 11.0;
+/// Tick label font size in pixels (silx `_TickBar._FONT_SIZE`, a pixel size).
+const TICK_FONT_SIZE: f32 = 10.0;
 /// Gap between a tick mark and its label, in points.
 const TICK_LABEL_GAP: f32 = 3.0;
 /// Height reserved for each min/max end-label row above and below a vertical
@@ -236,7 +237,8 @@ impl ColorBarWidget {
         if !ui.is_rect_visible(rect) {
             return response;
         }
-        let fg = ui.visuals().text_color();
+        // silx draws with the palette's `WindowText` on white: black.
+        let fg = Color32::BLACK;
         let painter = ui.painter_at(rect);
         self.paint(&painter, rect, fg);
         // Hover over the gradient shows the value under the pointer (silx
@@ -487,7 +489,7 @@ impl ColorBarWidget {
         }
         let length = self.bar_length(bar_rect) as f64;
         let nticks = self.nb_ticks(length);
-        let font = FontId::proportional(TICK_FONT_SIZE);
+        let font = plot_font::font_id(painter.ctx(), TICK_FONT_SIZE);
         let Some(layout) = self.tick_layout(nticks, &|text: &str| {
             painter
                 .layout_no_wrap(text.to_owned(), font.clone(), fg)
@@ -607,7 +609,7 @@ impl ColorBarWidget {
     /// Draw the formatted `vmin`/`vmax` labels at the bar ends (silx
     /// `ColorScaleBar._updateMinMax`).
     fn paint_end_labels(&self, painter: &egui::Painter, bar_rect: Rect, fg: Color32) {
-        let font = FontId::proportional(TICK_FONT_SIZE);
+        let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
         let Some((min_text, max_text)) = self.end_label_texts() else {
             return;
         };
@@ -651,7 +653,7 @@ impl ColorBarWidget {
     /// Draw the legend text rotated to run along the bar (silx
     /// `_VerticalLegend`: rotated 270° for the vertical layout).
     fn paint_legend(&self, painter: &egui::Painter, area: Rect, fg: Color32) {
-        let font = FontId::proportional(TICK_FONT_SIZE);
+        let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
         let galley = painter.layout_no_wrap(self.legend.clone(), font, fg);
         match self.orientation {
             ColorBarOrientation::Vertical => {
@@ -995,6 +997,43 @@ mod tests {
                 assert!(points[0].y <= bar.bottom(), "tick line below the bar");
             }
         }
+    }
+
+    #[test]
+    fn labels_and_marks_are_black_with_silx_font_sizes() {
+        // silx: `WindowText` pen (black); tick labels `_FONT_SIZE` = 10 px,
+        // end labels and legend the default 10 pt QLabel font.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0)).with_legend("Legend");
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show_column(ui, column);
+        });
+        let (mut ticks, mut ends) = (0, 0);
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Text(t) => {
+                    let f = &t.galley.job.sections[0].format;
+                    assert_eq!(f.color, Color32::BLACK, "{:?}", t.galley.text());
+                    let text = t.galley.text();
+                    if text.contains('.') && text.len() <= 4 {
+                        ticks += 1;
+                        assert_eq!(f.font_id.size, TICK_FONT_SIZE, "{text:?}");
+                    } else {
+                        ends += 1;
+                        assert_eq!(f.font_id.size, plot_font::text_px(), "{text:?}");
+                    }
+                }
+                egui::Shape::LineSegment { stroke, .. } => {
+                    assert_eq!(stroke.color, Color32::BLACK)
+                }
+                egui::Shape::Rect(r) if r.fill == Color32::TRANSPARENT => {
+                    assert_eq!(r.stroke.color, Color32::BLACK)
+                }
+                _ => {}
+            }
+        }
+        assert!(ticks > 0 && ends > 0);
     }
 
     #[test]
