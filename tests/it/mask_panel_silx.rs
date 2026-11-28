@@ -636,3 +636,28 @@ fn pan_button_is_checked_only_in_pan_mode() {
     h.run();
     assert_eq!(toggled(&h, pan), Some(egui::accesskit::Toggled::False));
 }
+
+/// Fusion's spin arrows are the window text colour at alpha 160 (alpha 80 when
+/// the step is unavailable): silx's capture has the up arrow at grey 93 and the
+/// down arrow, at the range's minimum, at 165 over the button's gradient.
+#[test]
+fn spin_arrows_are_translucent_grey_not_black() {
+    let (mut h, _) = plot2d();
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("render");
+    let darkest = |label: &str| {
+        let r = h.get_by_label(label).rect();
+        (r.min.x as u32..r.max.x as u32)
+            .flat_map(|x| (r.min.y as u32..r.max.y as u32).map(move |y| (x, y)))
+            .map(|(x, y)| img.get_pixel(x, y).0[0])
+            .min()
+            .unwrap()
+    };
+    let (up, down) = (
+        darkest("Increase mask level"),
+        darkest("Decrease mask level"),
+    );
+    assert!((i32::from(up) - 93).abs() <= 8, "up {up}");
+    assert!((i32::from(down) - 165).abs() <= 8, "down {down}");
+}

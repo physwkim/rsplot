@@ -663,45 +663,78 @@ pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
                         {
                             changed = true;
                         }
-                        let arrow = egui::vec2(11.0, 11.0);
-                        let pad = ui.available_width() - arrow.x;
-                        ui.add_space(pad.max(0.0));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for (up, label) in [(true, *up_label), (false, *down_label)] {
-                                let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
-                                r.widget_info(|| {
-                                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                                });
-                                let enabled = if up {
-                                    value.to_f64() < range.end().to_f64()
-                                } else {
-                                    value.to_f64() > range.start().to_f64()
-                                };
-                                let color = if enabled {
-                                    ui.visuals().text_color()
-                                } else {
-                                    ui.visuals().weak_text_color()
-                                };
-                                let c = rect.center();
-                                let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
-                                ui.painter().add(egui::Shape::convex_polygon(
-                                    vec![
-                                        c + egui::vec2(0.0, a),
-                                        c + egui::vec2(3.0, b),
-                                        c + egui::vec2(-3.0, b),
-                                    ],
-                                    color,
-                                    egui::Stroke::NONE,
-                                ));
-                                if r.clicked() && enabled {
-                                    let to = step(*value, up).to_f64();
-                                    let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                                    *value = T::from_f64(to);
-                                    changed = true;
-                                }
+                        // Fusion's button column: a 1 px separator and a vertical
+                        // gradient, 13 px wide, then the arrows over it.
+                        let arrow = egui::vec2(13.0, 11.0);
+                        let inner = ui.max_rect();
+                        let column = egui::Rect::from_min_max(
+                            egui::pos2(inner.right() - arrow.x, inner.top()),
+                            inner.right_bottom(),
+                        );
+                        let bg = ui.visuals().panel_fill;
+                        let (top, bottom) =
+                            (icons::scaled(bg, 254, 239), icons::scaled(bg, 237, 239));
+                        let mut mesh = egui::Mesh::default();
+                        for (x, y, c) in [
+                            (column.left(), column.top(), top),
+                            (column.right(), column.top(), top),
+                            (column.right(), column.bottom(), bottom),
+                            (column.left(), column.bottom(), bottom),
+                        ] {
+                            mesh.colored_vertex(egui::pos2(x, y), c);
+                        }
+                        mesh.add_triangle(0, 1, 2);
+                        mesh.add_triangle(0, 2, 3);
+                        ui.painter().add(egui::Shape::mesh(mesh));
+                        ui.painter().vline(
+                            column.left() - 0.5,
+                            column.y_range(),
+                            egui::Stroke::new(1.0, icons::scaled(bg, 100, 140)),
+                        );
+                        let id = caption.with("spin_arrows");
+                        for (i, (up, label)) in [(true, *up_label), (false, *down_label)]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            // Placed on the column rather than laid out, so
+                            // the digits never widen the box.
+                            let rect = egui::Rect::from_min_size(
+                                column.min + egui::vec2(0.0, arrow.y * i as f32),
+                                arrow,
+                            );
+                            let r = ui.interact(rect, id.with(i), egui::Sense::click());
+                            r.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                            });
+                            let enabled = if up {
+                                value.to_f64() < range.end().to_f64()
+                            } else {
+                                value.to_f64() > range.start().to_f64()
+                            };
+                            // Fusion paints the arrow in the window text colour
+                            // at alpha 160, or 80 when the step is unavailable.
+                            let [red, green, blue, _] = ui.visuals().text_color().to_array();
+                            let alpha = if enabled { 160 } else { 80 };
+                            let color =
+                                egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha);
+                            let c = rect.center() - egui::vec2(0.5, 0.0);
+                            let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
+                            ui.painter().add(egui::Shape::convex_polygon(
+                                vec![
+                                    c + egui::vec2(0.0, a),
+                                    c + egui::vec2(3.0, b),
+                                    c + egui::vec2(-3.0, b),
+                                ],
+                                color,
+                                egui::Stroke::NONE,
+                            ));
+                            if r.clicked() && enabled {
+                                let to = step(*value, up).to_f64();
+                                let to = to.clamp(range.start().to_f64(), range.end().to_f64());
+                                *value = T::from_f64(to);
+                                changed = true;
                             }
-                        });
+                        }
                     });
                 })
             },
