@@ -294,9 +294,10 @@ impl RegionOfInterestTableWidget {
     /// The column headers (`RegionOfInterestTableWidget.__init__`).
     pub const HEADERS: [&'static str; 5] = ["Label", "Edit", "Kind", "Coordinates", ""];
 
-    /// Width of the Label column's name field (silx's Interactive section,
-    /// default 100 px with its checkbox).
-    const LABEL_WIDTH: f32 = 110.0;
+    /// Section widths of silx's table: Label is `Interactive` (the 100 px
+    /// default) and Edit / delete `ResizeToContents` (38 px measured).
+    const LABEL_SECTION: f32 = 100.0;
+    const BUTTON_SECTION: f32 = 38.0;
 
     /// The width left for the Coordinates column (silx `Stretch`): the panel's
     /// width minus the other columns, which size to their content.
@@ -312,17 +313,18 @@ impl RegionOfInterestTableWidget {
                 .x
         };
         let spacing = ui.spacing();
-        let (gap, check) = (spacing.item_spacing.x, spacing.interact_size.x);
+        let gap = spacing.item_spacing.x;
+        let edit = Self::BUTTON_SECTION - gap;
         let column = |header: &str, cells: &dyn Fn(&RoiTableRow) -> f32| {
             rows.iter().map(cells).fold(text_width(header), f32::max)
         };
         let kind = column("Kind", &|r| text_width(&r.kind));
-        let label = check + gap + Self::LABEL_WIDTH;
-        let remove = ui.spacing().interact_size.y;
+        let label = Self::LABEL_SECTION - gap;
+        let remove = Self::BUTTON_SECTION - gap;
         let gaps = gap * (Self::HEADERS.len() - 1) as f32;
         let bar = ui.spacing().scroll.allocated_width();
         let extra = if has_extra { 160.0 } else { 0.0 };
-        (ui.available_width() - label - check - kind - remove - gaps - bar - extra).max(40.0)
+        (ui.available_width() - label - edit - kind - remove - gaps - bar - extra).max(40.0)
     }
 
     /// The table content for `plot`'s ROIs.
@@ -370,6 +372,14 @@ impl RegionOfInterestTableWidget {
         // laid its cells out.
         let (mut column_x, mut row_y) = (Vec::new(), Vec::new());
         let mut header_bottom = 0.0;
+        let gap_x = ui.spacing().item_spacing.x;
+        let min_width = [
+            Self::LABEL_SECTION - gap_x,
+            Self::BUTTON_SECTION - gap_x,
+            0.0,
+            0.0,
+            Self::BUTTON_SECTION - gap_x,
+        ];
         let background = ui.painter().add(egui::Shape::Noop);
         let table = egui::ScrollArea::vertical()
             .max_height(200.0)
@@ -377,10 +387,15 @@ impl RegionOfInterestTableWidget {
                 egui::Grid::new("roi_manager_table")
                     .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
                     .striped(true)
+                    .min_col_width(0.0)
                     .show(ui, |ui| {
                         row_y.push(ui.cursor().min.y);
-                        for h in Self::HEADERS {
-                            column_x.push(ui.label(h).rect.min.x);
+                        for (c, h) in Self::HEADERS.into_iter().enumerate() {
+                            let label = ui.scope(|ui| {
+                                ui.set_min_width(min_width[c]);
+                                ui.label(h)
+                            });
+                            column_x.push(label.response.rect.min.x);
                         }
                         if let Some(h) = extra_header {
                             column_x.push(ui.label(h).rect.min.x);
@@ -392,10 +407,16 @@ impl RegionOfInterestTableWidget {
                             let (mut visible, mut name) = (row.visible, row.name.clone());
                             let changed = ui
                                 .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
                                     let a = table_checkbox(ui, &mut visible).changed();
                                     let b = ui
                                         .add_sized(
-                                            [Self::LABEL_WIDTH, ui.spacing().interact_size.y],
+                                            [
+                                                min_width[0]
+                                                    - ui.spacing().interact_size.y
+                                                    - ui.spacing().item_spacing.x,
+                                                ui.spacing().interact_size.y,
+                                            ],
                                             egui::TextEdit::singleline(&mut name)
                                                 .hint_text("(unnamed)"),
                                         )
@@ -411,7 +432,11 @@ impl RegionOfInterestTableWidget {
                                 });
                             }
                             let mut editable = row.editable;
-                            if table_checkbox(ui, &mut editable).changed() {
+                            let edit = ui.scope(|ui| {
+                                ui.set_min_width(min_width[1]);
+                                table_checkbox(ui, &mut editable)
+                            });
+                            if edit.inner.changed() {
                                 edits.push(RoiTableEdit::Editable { index, editable });
                             }
                             ui.label(&row.kind);
@@ -1251,6 +1276,10 @@ mod tests {
     }
     /// The shapes `RegionOfInterestTableWidget::ui` paints for one ROI, light theme.
     fn table_shapes() -> Vec<egui::Shape> {
+        table_shapes_at(500.0)
+    }
+
+    fn table_shapes_at(width: f32) -> Vec<egui::Shape> {
         let mut plot = test_plot();
         plot.add_roi(Roi::Rect {
             x: (1.0, 4.0),
@@ -1263,7 +1292,7 @@ mod tests {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(500.0, 300.0),
+                egui::vec2(width, 300.0),
             )),
             ..Default::default()
         };
@@ -1385,5 +1414,47 @@ mod tests {
             _ => false,
         });
         assert!(under, "the line below the header");
+    }
+    /// silx `RegionOfInterestTableWidget` sections: Label Interactive (100 px),
+    /// Edit and the delete column sized to their content (38 px measured), Kind
+    /// to its text, Coordinates stretched over what is left.
+    #[test]
+    fn table_columns_have_the_silx_widths() {
+        let shapes = table_shapes_at(306.0);
+        let xs: Vec<f32> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.color.r().abs_diff(188) <= 2 && points[0].x == points[1].x =>
+                {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xs.len(), 4);
+        let frame = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect.width() > 100.0 && r.stroke.width > 0.0 => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let label = xs[0] - frame.min.x - 1.0;
+        let edit = xs[1] - xs[0];
+        let kind = xs[2] - xs[1];
+        let coordinates = xs[3] - xs[2];
+        let delete = frame.max.x - xs[3];
+        assert_eq!(
+            (label.round(), edit.round(), delete.round()),
+            (100.0, 38.0, 38.0)
+        );
+        assert!((40.0..90.0).contains(&kind), "{kind}");
+        assert!(
+            coordinates < 120.0,
+            "Coordinates takes what is left: {coordinates}"
+        );
     }
 }
