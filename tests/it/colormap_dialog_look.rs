@@ -12,9 +12,9 @@ use rsplot::{Colormap, ColormapDialog, ColormapSource};
 static PIXELS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
 
 fn open_dialog() -> egui_kittest::Harness<'static> {
-    let dialog = Rc::new(RefCell::new(ColormapDialog::new()));
-    dialog.borrow_mut().open = true;
     let mut cmap = Colormap::viridis(0.0, 1.0);
+    let dialog = Rc::new(RefCell::new(ColormapDialog::new().with_colormap(&cmap)));
+    dialog.borrow_mut().open = true;
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut harness = egui_kittest::Harness::builder()
@@ -92,4 +92,36 @@ fn enter_presses_the_default_close_button() {
     h.key_press(rsplot::egui::Key::Enter);
     h.run();
     assert!(h.query_by_label("Close").is_none(), "dialog still open");
+}
+
+/// Largest channel spread (max - min of r, g, b) in the `[x0, x1] x [y0, y1]`
+/// box: a coloured icon stands out of the grey button face and black text.
+fn most_colourful(img: &rsplot::egui::ColorImage, x0: f64, x1: f64, y0: f64, y1: f64) -> u8 {
+    let mut m = 0;
+    for y in y0.round() as usize..=y1.round() as usize {
+        for x in x0.round() as usize..=x1.round() as usize {
+            let c = img.pixels[y * img.width() + x];
+            let hi = c.r().max(c.g()).max(c.b());
+            let lo = c.r().min(c.g()).min(c.b());
+            m = m.max(hi - lo);
+        }
+    }
+    m
+}
+
+/// silx's colormap combo (`ColormapNameComboBox`) shows a gradient preview
+/// before the name, the normalization combo its `colormap-norm-*` icon.
+#[test]
+fn the_colormap_and_normalization_combos_show_icons() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let combos: Vec<_> = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::ComboBox)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect();
+    for (i, what) in [(0, "colormap"), (1, "normalization")] {
+        let r = combos[i];
+        let spread = most_colourful(&img, r.x0 + 3.0, r.x0 + 22.0, r.y0 + 2.0, r.y1 - 2.0);
+        assert!(spread > 60, "{what} combo has no icon: spread {spread}");
+    }
 }

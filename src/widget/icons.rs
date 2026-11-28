@@ -146,6 +146,11 @@ icon_table!(
     "side-histograms",
     "colormap-range",
     "colormap-histogram",
+    "colormap-norm-linear",
+    "colormap-norm-gamma",
+    "colormap-norm-arcsinh",
+    "colormap-norm-log",
+    "colormap-norm-sqrt",
     "dialog-close",
     "dialog-reset",
 );
@@ -533,6 +538,37 @@ pub(crate) fn combo_icon(ui: &Ui, name: &'static str) -> Option<egui::Image<'sta
         tex.id(),
         vec2(COMBO_ICON_PX, COMBO_ICON_PX),
     )))
+}
+
+/// Icon of a colormap entry (silx `ColormapNameComboBox.createIconPreview`): a
+/// 32 px square whose columns are the `lut`'s first 32 colours, cached by `key`.
+pub(crate) fn lut_icon(ui: &Ui, key: &str, lut: &[[u8; 4]]) -> egui::Image<'static> {
+    const SIZE: usize = 32;
+    let id = egui::Id::new(("rsplot_lut_icon", key, lut.len()));
+    let tex = match ui.ctx().data(|d| d.get_temp::<TextureHandle>(id)) {
+        Some(tex) => tex,
+        None => {
+            let row: Vec<Color32> = lut
+                .iter()
+                .take(SIZE)
+                .map(|&[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a))
+                .collect();
+            let pixels = (0..SIZE * SIZE)
+                .map(|i| row.get(i % SIZE).copied().unwrap_or(Color32::TRANSPARENT))
+                .collect();
+            let tex = ui.ctx().load_texture(
+                format!("lut-icon:{key}"),
+                ColorImage::new([SIZE, SIZE], pixels),
+                TextureOptions::LINEAR,
+            );
+            ui.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
+            tex
+        }
+    };
+    egui::Image::new(egui::load::SizedTexture::new(
+        tex.id(),
+        vec2(COMBO_ICON_PX, COMBO_ICON_PX),
+    ))
 }
 
 /// A `QComboBox` whose entries carry an icon before their text, shown in the

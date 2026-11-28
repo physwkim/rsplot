@@ -206,6 +206,54 @@ const NORMALIZATIONS: [(Normalization, &str); 5] = [
     (Normalization::Sqrt, "Square root"),
 ];
 
+/// silx `colormap-norm-<name>` icon of a normalization (`ColormapDialog`
+/// normalization combo).
+fn normalization_icon(norm: Normalization) -> &'static str {
+    match norm {
+        Normalization::Linear => "colormap-norm-linear",
+        Normalization::Gamma => "colormap-norm-gamma",
+        Normalization::Arcsinh => "colormap-norm-arcsinh",
+        Normalization::Log => "colormap-norm-log",
+        Normalization::Sqrt => "colormap-norm-sqrt",
+    }
+}
+
+/// A combo box whose box and list entries carry an icon (a Qt `QComboBox` with
+/// item icons): the box text is shifted right to leave room for `icon`.
+fn icon_combo_box(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    text: String,
+    icon: Option<egui::Image<'static>>,
+    add_items: impl FnOnce(&mut egui::Ui),
+) {
+    const ICON_PX: f32 = 16.0;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text,
+        if icon.is_some() { ICON_PX + 4.0 } else { 0.0 },
+        egui::TextFormat::simple(
+            egui::TextStyle::Button.resolve(ui.style()),
+            ui.visuals().text_color(),
+        ),
+    );
+    let response = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(job)
+        .width(ui.available_width())
+        .show_ui(ui, add_items)
+        .response;
+    if let Some(icon) = icon {
+        let at = egui::pos2(
+            response.rect.left() + ui.spacing().button_padding.x,
+            response.rect.center().y - ICON_PX / 2.0,
+        );
+        icon.paint_at(
+            ui,
+            egui::Rect::from_min_size(at, egui::vec2(ICON_PX, ICON_PX)),
+        );
+    }
+}
+
 /// silx `_AutoscaleModeComboBox.DATA` tooltips.
 fn autoscale_mode_tooltip(mode: AutoscaleMode) -> &'static str {
     match mode {
@@ -783,24 +831,31 @@ impl ColormapDialog {
                         crate::widget::form::label(ui, LABEL_W, "Colormap:");
                         let current = self.name();
                         let mut picked = None;
-                        egui::ComboBox::from_id_salt("cmap_name")
-                            .selected_text(colormap_choice_label(current.as_deref()))
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
+                        let lut_icon = |ui: &egui::Ui, name: Option<&str>| {
+                            let colormap = name
+                                .and_then(|n| Colormap::from_name(n, 0.0, 1.0))
+                                .unwrap_or_else(|| self.build_colormap(0.0, 1.0));
+                            icons::lut_icon(ui, name.unwrap_or("custom"), &colormap.n_colors(32))
+                        };
+                        icon_combo_box(
+                            ui,
+                            "cmap_name",
+                            colormap_choice_label(current.as_deref()),
+                            Some(lut_icon(ui, current.as_deref())),
+                            |ui| {
                                 for name in colormap_choices(current.as_deref()) {
                                     let selected = current.as_deref() == Some(name.as_str());
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            colormap_choice_label(Some(&name)),
-                                        )
-                                        .clicked()
-                                        && !selected
-                                    {
+                                    let entry = egui::Button::image_and_text(
+                                        lut_icon(ui, Some(&name)),
+                                        colormap_choice_label(Some(&name)),
+                                    )
+                                    .selected(selected);
+                                    if ui.add(entry).clicked() && !selected {
                                         picked = Some(name);
                                     }
                                 }
-                            });
+                            },
+                        );
                         if let Some(name) = picked
                             && self.set_name(&name)
                         {
@@ -811,14 +866,27 @@ impl ColormapDialog {
                     ui.horizontal(|ui| {
                         crate::widget::form::label(ui, LABEL_W, "Normalization:");
                         let prev_norm = self.normalization;
-                        egui::ComboBox::from_id_salt("cmap_norm")
-                            .selected_text(normalization_label(self.normalization))
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
+                        icon_combo_box(
+                            ui,
+                            "cmap_norm",
+                            normalization_label(self.normalization).to_owned(),
+                            icons::combo_icon(ui, normalization_icon(self.normalization)),
+                            |ui| {
                                 for (norm, label) in NORMALIZATIONS {
-                                    ui.selectable_value(&mut self.normalization, norm, label);
+                                    let entry =
+                                        match icons::combo_icon(ui, normalization_icon(norm)) {
+                                            Some(image) => {
+                                                egui::Button::image_and_text(image, label)
+                                            }
+                                            None => egui::Button::new(label),
+                                        };
+                                    if ui.add(entry.selected(self.normalization == norm)).clicked()
+                                    {
+                                        self.normalization = norm;
+                                    }
                                 }
-                            });
+                            },
+                        );
                         if self.normalization != prev_norm {
                             changed = true;
                         }
