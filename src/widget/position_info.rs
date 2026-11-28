@@ -279,7 +279,8 @@ impl PositionInfo {
                 let size = ui.style().text_styles[&egui::TextStyle::Body].size;
                 ui.label(
                     egui::RichText::new(format!("{label}:"))
-                        .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size)),
+                        .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size))
+                        .color(egui::Color32::BLACK),
                 );
                 if snapped {
                     ui.label(value);
@@ -1178,5 +1179,14 @@ mod converter_error_tests {
             value.font_id.family,
             crate::widget::plot_font::bold_family()
         );
+    }
+
+    #[test]
+    fn field_names_are_black() {
+        // silx QLabel text is the palette's WindowText, not egui's grey.
+        let shapes = bar_shapes(&[]);
+        for name in ["X:", "Y:"] {
+            assert_eq!(label_format(&shapes, name).color, egui::Color32::BLACK);
+        }
     }
 }
