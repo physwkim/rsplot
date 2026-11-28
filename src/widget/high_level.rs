@@ -19900,7 +19900,6 @@ impl StackView {
     /// Name the stack in the default title (silx `setStackName`).
     pub fn set_stack_name(&mut self, name: Option<&str>) {
         self.stack_name = name.map(str::to_owned);
-        self.mark_dirty();
     }
 
     /// Generate the plot title from the frame index (silx `setTitleCallback`).
