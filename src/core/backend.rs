@@ -293,7 +293,9 @@ pub trait Backend {
 
     /// `keep` is the dimension a keep-aspect fit leaves alone (silx
     /// `_setPlotBounds(keepDim)`); `None` picks it from the data range. A
-    /// `None` `y2` keeps the right-axis limits (silx `setLimits`).
+    /// `None` `y2` keeps the right-axis limits (silx `setLimits`). Adopts each
+    /// range repaired by `clamp_axis_limits` (silx GL `setDataRanges` →
+    /// `checkAxisLimits`); the getters return the repair.
     fn set_limits(
         &mut self,
         xmin: f64,

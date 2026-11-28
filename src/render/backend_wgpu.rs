@@ -19,7 +19,9 @@ use crate::core::backend::{
 use crate::core::marker::Marker;
 use crate::core::plot::{Plot, PlotId};
 use crate::core::shape::{DrawSeq, Shape, ShapeKind};
-use crate::core::transform::{KeepDim, Margins, OrthoMatrix, Scale, Transform, YAxis};
+use crate::core::transform::{
+    KeepDim, Margins, OrthoMatrix, Scale, Transform, YAxis, clamp_axis_limits,
+};
 use crate::core::triangles::Triangles;
 use crate::image_index;
 use crate::render::gpu_curve::{CurveData, CurvePipeline, GpuCurve, gpu_color};
@@ -974,9 +976,15 @@ impl Backend for WgpuBackend {
         y2: Option<(f64, f64)>,
         keep: Option<KeepDim>,
     ) {
+        let x_log = self.plot.x_scale == Scale::Log10;
+        let y_log = self.plot.y_scale == Scale::Log10;
+        let (xmin, xmax) = clamp_axis_limits(xmin, xmax, x_log);
+        let (ymin, ymax) = clamp_axis_limits(ymin, ymax, y_log);
         self.plot.limits = (xmin, xmax, ymin, ymax);
-        if let Some(y2) = y2 {
-            self.plot.y2 = y2;
+        if let Some((lo, hi)) = y2 {
+            // silx scales the right axis with the left Y log state (`setLimits`
+            // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
+            self.plot.y2 = clamp_axis_limits(lo, hi, y_log);
         }
         self.plot.refit_aspect_keeping(keep);
     }

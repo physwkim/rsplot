@@ -3644,6 +3644,26 @@ mod tests {
     }
 
     #[test]
+    fn clamp_axis_expands_spans_too_narrow_to_project() {
+        // Boundary: a linear span of exactly FLOAT32_MINPOS is kept.
+        assert_eq!(
+            clamp_axis_limits(0.0, FLOAT32_MINPOS, false),
+            (0.0, FLOAT32_MINPOS)
+        );
+        // Below it, unequal bounds expand by 10% about their middle.
+        let (lo, hi) = clamp_axis_limits(1e-30, 1e-30 + 1e-39, false);
+        assert!(
+            (lo / 0.9e-30 - 1.0).abs() < 1e-8 && (hi / 1.1e-30 - 1.0).abs() < 1e-8,
+            "{lo},{hi}"
+        );
+        // A middle whose 10% is itself too narrow expands as 0.
+        assert_eq!(clamp_axis_limits(1e-300, 2e-300, false), (-0.1, 0.1));
+        // On a log axis the span is measured in log10, so a tiny but wide-ratio
+        // range is kept.
+        assert_eq!(clamp_axis_limits(1.2e-38, 2e-38, true), (1.2e-38, 2e-38));
+    }
+
+    #[test]
     fn clamp_axis_nan_falls_to_lower_bound() {
         // Boundary: a NaN bound maps to the lower bound, keeping the range finite.
         let (lo, hi) = clamp_axis_limits(f64::NAN, 5.0, false);
