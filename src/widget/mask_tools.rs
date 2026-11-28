@@ -1223,8 +1223,10 @@ impl MaskToolsWidget {
             // alpha, other masked levels at half. Routed through `set_transparency`
             // so the change clamps and re-renders the overlay LUT.
             let mut alpha = self.alpha;
+            let mut label_width = 0.0;
             ui.horizontal(|ui| {
-                ui.label("Display:");
+                label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
+                ui.spacing_mut().slider_width = ui.available_width();
                 if ui
                     .add(
                         egui::Slider::new(&mut alpha, 0.3..=1.0)
@@ -1237,7 +1239,9 @@ impl MaskToolsWidget {
                     self.set_transparency(alpha);
                 }
             });
+            // The labels sit under the slider's two ends (grid columns 1 and 3).
             ui.horizontal(|ui| {
+                ui.add_space(label_width);
                 ui.label(egui::RichText::new("Transparent").small().strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new("Opaque").small().strong());

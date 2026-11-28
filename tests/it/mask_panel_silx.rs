@@ -160,3 +160,23 @@ fn mask_level_has_step_arrows() {
         "level stays at the minimum"
     );
 }
+
+/// silx grids "Display:" with a slider spanning the group and puts the
+/// "Transparent" and "Opaque" labels under its two ends
+/// (`_BaseMaskToolsWidget.py:568-579`).
+#[test]
+fn transparency_labels_sit_under_the_slider_ends() {
+    let (h, _) = plot2d();
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let transparent = h.get_by_label("Transparent").rect();
+    let opaque = h.get_by_label("Opaque").rect();
+    assert!(slider.width() > 100.0, "{slider:?}");
+    assert!(
+        (transparent.min.x - slider.min.x).abs() < 6.0,
+        "{transparent:?} {slider:?}"
+    );
+    assert!(
+        (opaque.max.x - slider.max.x).abs() < 12.0,
+        "{opaque:?} {slider:?}"
+    );
+}
