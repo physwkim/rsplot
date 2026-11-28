@@ -406,3 +406,26 @@ fn status_bar_tooltips_name_a_missing_image() {
     v.set_image2((1, 1), &[2.0]).unwrap();
     assert_eq!(v.status_bar_tooltips(Some([5.5, 0.5])), none("", ""));
 }
+
+/// silx `getRawPixelData` answers `"Not implemented with sift"` for image B in
+/// AUTO alignment, so the status bar shows `ImageB: NA` with that tooltip; a
+/// missing image B still wins with `No image B`.
+#[test]
+fn status_bar_b_is_not_implemented_with_sift_in_auto() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((1, 1), &[1.0]).unwrap();
+    v.set_alignment(rsplot::CompareAlignment::Auto);
+    assert_eq!(v.status_bar_tooltips(Some([0.5, 0.5])).1, "No image B");
+    v.set_image2((1, 1), &[2.0]).unwrap();
+    v.set_alignment(rsplot::CompareAlignment::Auto);
+    let (a, b) = v.status_bar_texts(Some([0.5, 0.5]));
+    assert_eq!(a, "ImageA: 1.000000");
+    assert_eq!(b, "ImageB: NA");
+    assert_eq!(
+        v.status_bar_tooltips(Some([0.5, 0.5])).1,
+        "Not implemented with sift"
+    );
+    assert_eq!(v.status_bar_tooltips(None).1, "");
+}

@@ -15289,7 +15289,8 @@ impl CompareImages {
             Some(text) => text,
             None => "NA".to_owned(),
         };
-        let b_text = if self.data_b.is_empty() {
+        // silx `getRawPixelData` gives B a string (shown as `NA`) in AUTO.
+        let b_text = if self.data_b.is_empty() || self.alignment == CompareAlignment::Auto {
             "NA".to_owned()
         } else {
             self.status_pixel(
@@ -15306,17 +15307,20 @@ impl CompareImages {
 
     /// The tooltips of the `ImageA:` / `ImageB:` fields at `cursor`: silx
     /// `getRawPixelData` returns a string for a missing image (`No image A` /
-    /// `No image B`), which the status bar shows as `NA` with that tooltip;
-    /// every other case has none.
+    /// `No image B`, `Not implemented with sift` for B in AUTO), which the status
+    /// bar shows as `NA` with that tooltip; every other case has none.
     pub fn status_bar_tooltips(&self, cursor: Option<[f64; 2]>) -> (String, String) {
         let tip = |data: &[f32], text: &str| match cursor {
             Some(_) if data.is_empty() => text.to_owned(),
             _ => String::new(),
         };
-        (
-            tip(&self.data_a, "No image A"),
-            tip(&self.data_b, "No image B"),
-        )
+        let b_tip = if !self.data_b.is_empty() && self.alignment == CompareAlignment::Auto {
+            // silx `getRawPixelData`: image B is not read back in AUTO.
+            tip(&[], "Not implemented with sift")
+        } else {
+            tip(&self.data_b, "No image B")
+        };
+        (tip(&self.data_a, "No image A"), b_tip)
     }
 
     /// One readout value (silx `_formatData`): `R:%d G:%d B:%d A:%d` for an
