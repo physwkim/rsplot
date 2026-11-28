@@ -3351,6 +3351,9 @@ struct ItemRecord {
     /// resolved over its values (silx `Scatter.getColormap`); the side
     /// colorbar shows it while the scatter is active and no image is.
     scatter_colormap: Option<Colormap>,
+    /// The colormap as the caller set it (autoscale flags and all), which the
+    /// colormap dialog edits; `scatter_colormap` is its pinned rendering copy.
+    scatter_user_colormap: Option<Colormap>,
     /// Retained raw data for live stats/fit consumers; `None` for items whose
     /// data is not retained (RGBA images, triangles, shapes, markers).
     data: Option<RetainedItemData>,
@@ -5047,6 +5050,7 @@ impl PlotWidget {
             y_label: None,
             stats,
             scatter_colormap: None,
+            scatter_user_colormap: None,
             data: None,
             data_revision: 0,
             rgba: None,
@@ -5095,6 +5099,7 @@ impl PlotWidget {
                 y_label: None,
                 stats,
                 scatter_colormap: None,
+                scatter_user_colormap: None,
                 data: None,
                 data_revision: 0,
                 rgba: None,
@@ -5674,7 +5679,7 @@ impl PlotWidget {
     ) -> ItemHandle {
         assert_eq!(x.len(), y.len(), "one y per scatter point");
         assert_eq!(values.len(), x.len(), "one value per scatter point");
-        let colormap = colormap.unwrap_or(&self.default_colormap);
+        let colormap = &colormap.unwrap_or(&self.default_colormap).clone();
         let (_, rendering) = scatter_rendering_colormap(colormap, values);
         let colors = point_colors(values, &rendering, None);
         let mut spec = scatter_points_spec(x, y, &colors);
@@ -5688,6 +5693,7 @@ impl PlotWidget {
         let handle = self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained));
         if let Some(record) = self.item_record_mut(handle) {
             record.scatter_colormap = Some(rendering);
+            record.scatter_user_colormap = Some(colormap.clone());
         }
         self.sync_colorbar_source();
         handle
@@ -9534,18 +9540,54 @@ impl PlotWidget {
     /// The colormap the colormap dialog edits (silx `ColormapAction`): the
     /// active image's, else the plot default.
     pub(crate) fn dialog_colormap(&self) -> Colormap {
-        self.active
+        let image = self
+            .active
             .image
-            .and_then(|handle| self.image_colormap(handle))
+            .and_then(|handle| self.image_colormap(handle));
+        // silx `ColormapAction._updateColormap`: with no image, the active
+        // scatter's colormap.
+        let scatter = || {
+            let record = self.item_record(self.active.scatter?)?;
+            record.scatter_user_colormap.as_ref()
+        };
+        image
+            .or_else(scatter)
             .unwrap_or(&self.default_colormap)
             .clone()
     }
 
     /// Write back what [`Self::dialog_colormap`] loaded.
     pub(crate) fn set_dialog_colormap(&mut self, colormap: Colormap) {
-        if !self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
-            self.set_default_colormap(colormap);
+        if self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
+            return;
         }
+        if self.active.image.is_none() && self.edit_active_scatter_colormap(&colormap) {
+            return;
+        }
+        self.set_default_colormap(colormap);
+    }
+
+    /// Recolour the active scatter's points with `colormap` (silx
+    /// `Scatter.setColormap`); `false` when there is no such scatter.
+    fn edit_active_scatter_colormap(&mut self, colormap: &Colormap) -> bool {
+        let Some(handle) = self.active.scatter else {
+            return false;
+        };
+        let Some(RetainedItemData::Scatter { values, .. }) = self.retained_data(handle) else {
+            return false;
+        };
+        let values = values.to_vec();
+        let Some(mut curve) = self.record_curve_data(handle).cloned() else {
+            return false;
+        };
+        let (_, rendering) = scatter_rendering_colormap(colormap, &values);
+        curve.colors = Some(point_colors(&values, &rendering, None));
+        self.update_curve_data(handle, &curve);
+        if let Some(record) = self.item_record_mut(handle) {
+            record.scatter_user_colormap = Some(colormap.clone());
+        }
+        self.set_scatter_colormap(handle, rendering);
+        true
     }
 
     /// Re-upload the active scalar image with `edit` applied to its colormap,
