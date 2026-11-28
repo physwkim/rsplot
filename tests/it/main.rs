@@ -118,6 +118,7 @@ mod roi_selectable;
 mod roi_signals;
 mod roi_stats_editing;
 mod roi_stats_pairs;
+mod roi_table_kinds;
 mod ruler;
 mod save_data_files;
 mod save_dialog_filters;

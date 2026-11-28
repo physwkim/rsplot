@@ -217,7 +217,8 @@ pub use crate::widget::radar_view::{
 };
 pub use crate::widget::range_slider::{RangeSlider, RangeSliderError};
 pub use crate::widget::roi_manager::{
-    CreateRoiModeAction, ModeChange, RoiManagerWidget, RoiModeSelector, RoiModeSelectorAction,
+    CreateRoiModeAction, ModeChange, RegionOfInterestTableWidget, RoiManagerWidget,
+    RoiModeSelector, RoiModeSelectorAction, RoiTableEdit, RoiTableRow,
 };
 pub use crate::widget::roi_stats::{
     CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_stats, image_roi_stats, roi_x_span,
