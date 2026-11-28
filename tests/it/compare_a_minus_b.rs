@@ -348,3 +348,25 @@ fn status_bar_shows_rgba_pixels_as_channels() {
         )
     );
 }
+
+/// silx `CompareImagesStatusBar` puts `getRawPixelData`'s string (`No image
+/// A`/`No image B`) in the field's tooltip; a position off the image has none.
+#[test]
+fn status_bar_tooltips_name_a_missing_image() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    let none = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(v.status_bar_tooltips(None), none("", ""));
+    v.set_image1((1, 1), &[1.0]).unwrap();
+    assert_eq!(
+        v.status_bar_tooltips(Some([0.5, 0.5])),
+        none("", "No image B")
+    );
+    assert_eq!(
+        v.status_bar_tooltips(Some([5.5, 0.5])),
+        none("", "No image B")
+    );
+    v.set_image2((1, 1), &[2.0]).unwrap();
+    assert_eq!(v.status_bar_tooltips(Some([5.5, 0.5])), none("", ""));
+}

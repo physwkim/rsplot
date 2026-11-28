@@ -14871,8 +14871,9 @@ impl CompareImages {
             // silx `layout().setSpacing(0)`: the panels touch.
             ui.spacing_mut().item_spacing.x = 0.0;
             let (a_text, b_text) = self.status_bar_texts(self.cursor);
-            sunken_panel(ui, a_text, None);
-            sunken_panel(ui, b_text, None);
+            let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
+            sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
+            sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
             if let Some(t) = self.transformation() {
                 sunken_panel(
                     ui,
@@ -14916,6 +14917,21 @@ impl CompareImages {
             .unwrap_or_else(|| "No data".to_owned())
         };
         (format!("ImageA: {a_text}"), format!("ImageB: {b_text}"))
+    }
+
+    /// The tooltips of the `ImageA:` / `ImageB:` fields at `cursor`: silx
+    /// `getRawPixelData` returns a string for a missing image (`No image A` /
+    /// `No image B`), which the status bar shows as `NA` with that tooltip;
+    /// every other case has none.
+    pub fn status_bar_tooltips(&self, cursor: Option<[f64; 2]>) -> (String, String) {
+        let tip = |data: &[f32], text: &str| match cursor {
+            Some(_) if data.is_empty() => text.to_owned(),
+            _ => String::new(),
+        };
+        (
+            tip(&self.data_a, "No image A"),
+            tip(&self.data_b, "No image B"),
+        )
     }
 
     /// One readout value (silx `_formatData`): `R:%d G:%d B:%d A:%d` for an
