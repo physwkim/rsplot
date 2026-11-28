@@ -502,6 +502,13 @@ impl RadarView {
 
         let mut dragged_limits = None;
 
+        // silx `hoverEnterEvent`: an open hand over the visible rect.
+        if let Some(p) = response.hover_pos()
+            && point_in_rect(self.mapping(rect).data_rect_to_widget(&self.viewport), p)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+
         // silx moves the visible rect as a movable graphics item: only a press
         // on it grabs it, and it follows the pointer from the grabbed point.
         if response.drag_started() {
@@ -996,6 +1003,34 @@ mod tests {
         );
         let left = state.borrow().0.viewport.left;
         assert!((left - 30.0).abs() < 0.5, "left = {left}");
+    }
+
+    /// silx `_DraggableRectItem.hoverEnterEvent` shows an open hand over the
+    /// visible rect and restores the cursor when leaving it.
+    #[test]
+    fn hovering_the_visible_rect_shows_the_open_hand_cursor() {
+        use crate::test_util::HeadlessRun;
+        let mut view = RadarView::default();
+        view.set_data_bounds(0.0, 100.0, 0.0, 100.0);
+        view.set_viewport(DataRect::new(0.0, 0.0, 50.0, 50.0));
+        let ctx = egui::Context::default();
+        let origin = std::cell::Cell::new(Pos2::ZERO);
+        let mut frame = |pointer: Option<Pos2>| {
+            let mut raw = egui::RawInput::default();
+            raw.events.extend(pointer.map(egui::Event::PointerMoved));
+            ctx.run_headless(raw, |ui| {
+                origin.set(view.ui(ui, vec2(200.0, 200.0)).response.rect.min);
+            })
+            .platform_output
+            .cursor_icon
+        };
+        frame(None);
+        let inside = origin.get() + vec2(20.0, 20.0);
+        let outside = origin.get() + vec2(150.0, 150.0);
+        frame(Some(inside));
+        assert_eq!(frame(None), egui::CursorIcon::Grab);
+        frame(Some(outside));
+        assert_eq!(frame(None), egui::CursorIcon::Default);
     }
 
     /// A visible active-item rect is a scene item, so `itemsBoundingRect`
