@@ -1258,27 +1258,33 @@ impl ColormapDialog {
             );
         }
 
-        // vmin / vmax markers where they fall within the data range.
-        let marker = egui::Stroke::new(1.0_f32, ui.visuals().text_color());
-        for v in [vmin, vmax] {
-            if histogram_axis_fraction(v, lo, hi, norm).is_some() {
-                let x = x_of(v);
-                painter.line_segment(
-                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                    marker,
-                );
-            }
-        }
-        // Gamma marker (silx blue "Gamma" X marker).
+        // Min / Max / Gamma markers, blue and labelled as silx `addXMarker`;
+        // those the axis cannot show (log axis, position <= 0) are skipped.
         let gamma_pos = (self.normalization == Normalization::Gamma)
             .then(|| gamma_marker_position(vmin, vmax, self.gamma));
-        if let Some(v) = gamma_pos
-            && histogram_axis_fraction(v, lo, hi, norm).is_some()
-        {
+        let marker = egui::Stroke::new(1.0_f32, egui::Color32::BLUE);
+        let font = egui::FontId::proportional(10.0);
+        for (bound, pos) in [
+            (Bound::Min, Some(vmin)),
+            (Bound::Gamma, gamma_pos),
+            (Bound::Max, Some(vmax)),
+        ] {
+            let Some(v) = pos else { continue };
+            if histogram_axis_fraction(v, lo, hi, norm).is_none() {
+                continue;
+            }
             let x = x_of(v);
             painter.line_segment(
                 [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                egui::Stroke::new(1.0_f32, egui::Color32::BLUE),
+                marker,
+            );
+            let (text, row) = histogram_marker_label(bound);
+            painter.text(
+                egui::pos2(x + 2.0, rect.top() + f32::from(row) * 11.0),
+                egui::Align2::LEFT_TOP,
+                text,
+                font.clone(),
+                egui::Color32::BLUE,
             );
         }
 
@@ -1350,6 +1356,16 @@ fn histogram_axis_fraction(value: f64, lo: f64, hi: f64, norm: Normalization) ->
     }
     let span = hi - lo;
     Some(if span > 0.0 { (value - lo) / span } else { 0.0 })
+}
+
+/// Text and row (leading newlines) of a histogram marker's label, silx
+/// `addXMarker(text="Min" | "\nGamma" | "\n\nMax")`.
+fn histogram_marker_label(bound: Bound) -> (&'static str, u8) {
+    match bound {
+        Bound::Min => ("Min", 0),
+        Bound::Gamma => ("Gamma", 1),
+        Bound::Max => ("Max", 2),
+    }
 }
 
 /// The X extent of the histogram plot: the data range widened to the displayable
@@ -1910,6 +1926,14 @@ mod tests {
         let again = ColormapDialog::new().with_colormap(&cmap);
         assert_eq!(again.name().as_deref(), Some("reversed gray"));
         assert!(!d.set_name("no such colormap"));
+    }
+
+    #[test]
+    fn histogram_markers_are_blue_and_labelled_on_their_own_text_row() {
+        // silx `addXMarker`: text "Min", "\nGamma", "\n\nMax", colour blue.
+        assert_eq!(histogram_marker_label(Bound::Min), ("Min", 0));
+        assert_eq!(histogram_marker_label(Bound::Gamma), ("Gamma", 1));
+        assert_eq!(histogram_marker_label(Bound::Max), ("Max", 2));
     }
 
     #[test]
