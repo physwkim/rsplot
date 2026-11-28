@@ -97,6 +97,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "rsplot - high-level clear action",
         options,
-        Box::new(|cc| Ok(Box::new(ClearActionApp::new(cc)) as Box<dyn eframe::App>)),
+        Box::new(|cc| {
+            cc.egui_ctx
+                .set_visuals(rsplot::widget::palette::fusion_visuals());
+            Ok(Box::new(ClearActionApp::new(cc)) as Box<dyn eframe::App>)
+        }),
     )
 }
