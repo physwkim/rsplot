@@ -174,3 +174,19 @@ fn the_overlay_colour_follows_the_scatter_colormap() {
         cursor(&gray)
     );
 }
+
+#[test]
+fn scatter_panel_groups_follow_silx_order() {
+    let (app, mut h) = harness();
+    app.borrow_mut().set_mask_tools_open(true);
+    h.step();
+    h.step();
+    let y = |label: &str| {
+        h.query_all_by_label(label)
+            .map(|n| n.rect().min.y)
+            .min_by(f32::total_cmp)
+            .unwrap_or_else(|| panic!("no {label} group"))
+    };
+    let ys = [y("Mask"), y("Draw tools"), y("Threshold"), y("Other tools")];
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+}
