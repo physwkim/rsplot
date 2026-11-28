@@ -11758,16 +11758,13 @@ impl PositionBar {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        // The strip is the window grey (silx `QWidget` background) with no rule.
-        let frame = egui::Frame::side_top_panel(ui.style())
-            .fill(egui::Color32::from_gray(239))
-            .stroke(egui::Stroke::NONE);
-        egui::Panel::bottom(egui::Id::new(plot_id).with("position_bar"))
-            .frame(frame)
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                self.info.ui_with_extra(ui, shown, snapped, extra);
-            });
+        self.info.show_bar(
+            ui,
+            egui::Id::new(plot_id).with("position_bar"),
+            shown,
+            snapped,
+            extra,
+        );
     }
 
     /// Remember the pointer's data position for the next frame (silx
@@ -13677,22 +13674,20 @@ impl Plot2D {
             &mut self.mask_tools,
             crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
         );
-        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("mask_tools_dock"))
-            .resizable(true)
-            .default_size(230.0)
-            .show(ui, |ui| {
-                // silx `QDockWidget` title bar.
-                ui.label("Mask");
-                ui.add_space(5.0);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let state = self.inner.mask_panel_state();
-                    mask.set_enabled(state.panel_enabled());
-                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
-                        mask.show_toolbar(ui);
-                        self.inner.show_mask_data_controls(ui, &mut mask, state);
-                    });
+        let id = egui::Id::new(self.inner.plot().id).with("mask_tools_dock");
+        let response = crate::widget::dock::dock_widget(ui, id, "Mask", None, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let state = self.inner.mask_panel_state();
+                mask.set_enabled(state.panel_enabled());
+                ui.add_enabled_ui(state.panel_enabled(), |ui| {
+                    mask.show_toolbar(ui);
+                    self.inner.show_mask_data_controls(ui, &mut mask, state);
                 });
             });
+        });
+        if response.close_clicked {
+            self.mask_open = false;
+        }
         self.mask_tools = mask;
     }
 
@@ -18306,6 +18301,9 @@ pub struct ScatterView {
     /// `ScatterView._positionInfo`, updated on `sigMouseMoved`); `None` until the
     /// pointer has moved over the data area.
     cursor: Option<[f64; 2]>,
+    /// The plot's display transform of the previous frame, which the bar
+    /// (drawn before the plot) picks the point under the cursor with.
+    last_transform: Option<Transform>,
     /// The profile manager and its windows (silx `ScatterProfileToolBar`).
     profile: ProfileHost,
     /// Whether the interactive line-profile tool is armed. While armed, a
@@ -18354,6 +18352,7 @@ impl ScatterView {
             mask: crate::widget::scatter_mask::ScatterMaskWidget::new(0),
             alpha: None,
             cursor: None,
+            last_transform: None,
             profile: ProfileHost::new(render_state, id),
             profile_mode: false,
             profile_scatter_mode: ScatterProfileMode::default(),
@@ -19152,10 +19151,7 @@ impl ScatterView {
     /// `SCATTER_PICK_RADIUS_PX` of the cursor, `X`/`Y` snap to it and
     /// `Data`/`Index` show its value/index; otherwise `X`/`Y` show the cursor
     /// coordinates and `Data`/`Index` show `"-"`.
-    fn show_position_info(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
-        if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
-            self.cursor = Some(cursor);
-        }
+    fn show_position_info(&mut self, ui: &mut egui::Ui) {
         let pick = self.cursor.and_then(|[cx, cy]| {
             use crate::core::scatter_viz;
             let (xs, ys, vs) = self.points.as_ref()?;
@@ -19190,12 +19186,13 @@ impl ScatterView {
                 // POINTS/SOLID: top-most point under the cursor (scatter.py base
                 // pick → `indices[-1]`).
                 ScatterVisualization::Points | ScatterVisualization::Solid => {
-                    let cursor_px = response.transform.data_to_pixel(cx, cy);
+                    let transform = self.last_transform?;
+                    let cursor_px = transform.data_to_pixel(cx, cy);
                     let points_px: Vec<(f32, f32)> = xs
                         .iter()
                         .zip(ys.iter())
                         .map(|(&x, &y)| {
-                            let p = response.transform.data_to_pixel(x, y);
+                            let p = transform.data_to_pixel(x, y);
                             (p.x, p.y)
                         })
                         .collect();
@@ -19213,7 +19210,8 @@ impl ScatterView {
                 value: vs[i],
             })
         });
-        scatter_position_info(pick).ui(ui, self.cursor);
+        let id = egui::Id::new(self.inner.plot().id).with("position_bar");
+        scatter_position_info(pick).show_bar(ui, id, self.cursor, true, &[]);
     }
 
     /// Mask (or unmask) the scatter points inside the data-space rectangle with
@@ -19290,12 +19288,19 @@ impl ScatterView {
             values: &values,
             colormap_range,
         };
-        egui::Panel::bottom(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
-            .resizable(true)
-            .default_size(260.0)
-            .show(ui, |ui| {
+        let id = egui::Id::new(self.inner.plot().id).with("scatter_mask_dock");
+        let response = crate::widget::dock::dock_widget(
+            ui,
+            id,
+            "Mask",
+            Some(crate::widget::dock::DockSide::Bottom),
+            |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
-            });
+            },
+        );
+        if response.close_clicked {
+            self.mask_open = false;
+        }
     }
 
     /// The on-plot mask drawing and the mask scatter overlay (silx
@@ -19526,14 +19531,14 @@ impl ScatterView {
     /// width below both (silx `ScatterView`'s grid layout, ScatterView.py:109).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         self.show_mask_dock(ui);
-        let info_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-        let plot_h = (ui.available_height() - info_h).max(0.0);
-        let response = ui
-            .allocate_ui(egui::vec2(ui.available_width(), plot_h), |ui| {
-                self.inner.show(ui)
-            })
-            .inner;
-        self.show_position_info(ui, &response);
+        // The bar is drawn first, from the previous frame's cursor and
+        // transform, so the plot takes the rest.
+        self.show_position_info(ui);
+        let response = self.inner.show(ui);
+        if let Some(cursor) = cursor_from_pointer_event(response.pointer_event.as_ref()) {
+            self.cursor = Some(cursor);
+        }
+        self.last_transform = Some(response.transform);
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).
         self.show_profile(ui, &response);
@@ -20807,16 +20812,24 @@ impl StackView {
         let mut play = self.play.clone();
         let current = self.current_frame;
         let label = self.browser_label();
-        let action = ui
-            .horizontal(|ui| {
-                self.plane_selection_ui(ui);
-                ui.label(label);
-                ui.add_enabled_ui(loaded, |ui| {
-                    crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
-                })
-                .inner
+        // The row sits on the window grey (silx `QWidget` background), under
+        // the widgets, across the full width.
+        let background = ui.painter().add(egui::Shape::Noop);
+        let row = ui.horizontal(|ui| {
+            self.plane_selection_ui(ui);
+            ui.label(label);
+            ui.add_enabled_ui(loaded, |ui| {
+                crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
             })
-            .inner;
+            .inner
+        });
+        let action = row.inner;
+        let full_width =
+            egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), row.response.rect.y_range());
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(full_width, 0.0, ui.visuals().panel_fill),
+        );
         self.play = play;
         if let Some(action) = action {
             self.goto_frame(action.target(current, n));
@@ -20980,6 +20993,7 @@ mod tests {
         use crate::test_util::HeadlessRun;
         let bar = super::PositionBar::new();
         let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             bar.show(ui, 1, None, true, &[]);
         });

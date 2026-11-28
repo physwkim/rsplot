@@ -256,6 +256,27 @@ impl PositionInfo {
         self.ui_with_extra(ui, cursor, snapped, &[]);
     }
 
+    /// The silx status row as a bottom panel: window-grey, full width and
+    /// exactly one row tall, drawn before the widget it sits under so that
+    /// widget gets the rest (silx `PositionInfo` in a `QVBoxLayout` below the
+    /// plot). Every widget that has the row goes through here.
+    pub(crate) fn show_bar(
+        &self,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        cursor: Option<[f64; 2]>,
+        snapped: bool,
+        extra: &[(&str, String)],
+    ) {
+        // `QWidget` background, no rule and no margin (PositionInfo.py:123).
+        let fill = ui.visuals().panel_fill;
+        egui::Panel::bottom(id)
+            .frame(egui::Frame::NONE.fill(fill))
+            .show_separator_line(false)
+            .exact_size(ROW_HEIGHT)
+            .show(ui, |ui| self.ui_with_extra(ui, cursor, snapped, extra));
+    }
+
     /// [`Self::ui_snapped`] with `extra` `(label, value)` columns after the
     /// converter columns, for fields that read plot state the converters
     /// cannot borrow (silx `PlotWindow` `Plot2D`'s `Data` / `Dims`).
@@ -266,48 +287,57 @@ impl PositionInfo {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        ui.horizontal(|ui| {
-            // QHBoxLayout's default spacing between the labels.
-            ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
-            let values = self.values(cursor);
-            let columns = self
-                .converters
-                .iter()
-                .map(|(label, _func)| label.as_str())
-                .zip(values)
-                .chain(extra.iter().map(|(label, value)| (*label, value.clone())));
-            for (label, value) in columns {
-                // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
-                let size = ui.style().text_styles[&egui::TextStyle::Body].size;
-                ui.label(
-                    egui::RichText::new(format!("{label}:"))
-                        .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size))
-                        .color(egui::Color32::BLACK),
-                );
-                // `_PositionInfoLabel.sizeHint`: at least 14 `#` wide.
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let min_width = ui
-                    .painter()
-                    .layout_no_wrap("#".repeat(14), font, egui::Color32::BLACK)
-                    .size()
-                    .x;
-                let size = egui::vec2(min_width, ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(
-                    size,
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_min_width(min_width);
-                        if snapped {
-                            ui.label(value);
-                        } else {
-                            ui.colored_label(egui::Color32::RED, value);
-                        }
-                    },
-                );
-            }
+        // `horizontal` sizes its row from the parent's `interact_size`.
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = ROW_HEIGHT;
+            ui.horizontal(|ui| {
+                // QHBoxLayout's default spacing between the labels.
+                ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
+                let values = self.values(cursor);
+                let columns = self
+                    .converters
+                    .iter()
+                    .map(|(label, _func)| label.as_str())
+                    .zip(values)
+                    .chain(extra.iter().map(|(label, value)| (*label, value.clone())));
+                for (label, value) in columns {
+                    // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
+                    let size = ui.style().text_styles[&egui::TextStyle::Body].size;
+                    let text_color = ui.visuals().text_color();
+                    ui.label(
+                        egui::RichText::new(format!("{label}:"))
+                            .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size))
+                            .color(text_color),
+                    );
+                    // `_PositionInfoLabel.sizeHint`: at least 14 `#` wide.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let min_width = ui
+                        .painter()
+                        .layout_no_wrap("#".repeat(14), font, egui::Color32::BLACK)
+                        .size()
+                        .x;
+                    let size = egui::vec2(min_width, ui.spacing().interact_size.y);
+                    ui.allocate_ui_with_layout(
+                        size,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(min_width);
+                            if snapped {
+                                ui.label(value);
+                            } else {
+                                ui.colored_label(egui::Color32::RED, value);
+                            }
+                        },
+                    );
+                }
+            });
         });
     }
 }
+
+/// Height of a `QLabel` line in silx's 9 pt Fusion font, which is the whole
+/// row (measured on w5/plot2d_image.silx.png: 17 px).
+const ROW_HEIGHT: f32 = 17.0;
 
 /// Gap between the layout's widgets (Qt `QHBoxLayout` default spacing).
 const LAYOUT_SPACING: f32 = 6.0;
@@ -981,6 +1011,7 @@ mod converter_error_tests {
         use crate::test_util::HeadlessRun;
         let bar = PositionInfo::with_xy();
         let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let mut out = None;
         for _ in 0..2 {
             out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
@@ -1018,12 +1049,51 @@ mod converter_error_tests {
     }
 
     #[test]
+    fn field_names_follow_the_visuals_text_colour() {
+        use crate::test_util::HeadlessRun;
+        let bar = PositionInfo::with_xy();
+        let ctx = egui::Context::default();
+        let mut v = crate::widget::palette::fusion_visuals();
+        v.override_text_color = Some(egui::Color32::from_rgb(200, 10, 20));
+        ctx.set_visuals(v);
+        let mut out = None;
+        for _ in 0..2 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                bar.ui_with_extra(ui, None, true, &[]);
+            }));
+        }
+        let shapes = out.unwrap().shapes;
+        assert_eq!(
+            label_format(&shapes, "X:").color,
+            egui::Color32::from_rgb(200, 10, 20)
+        );
+    }
+
+    #[test]
     fn field_names_are_black() {
         // silx QLabel text is the palette's WindowText, not egui's grey.
         let shapes = bar_shapes(&[]);
         for name in ["X:", "Y:"] {
             assert_eq!(label_format(&shapes, name).color, egui::Color32::BLACK);
         }
+    }
+
+    #[test]
+    fn the_row_is_one_label_high() {
+        // silx lays the labels out with zero margins: the strip is one
+        // 17 px `QLabel` tall (w5/plot2d_image.silx.png rows 503..520).
+        use crate::test_util::HeadlessRun;
+        let bar = PositionInfo::with_xy();
+        let ctx = egui::Context::default();
+        let mut height = 0.0;
+        for _ in 0..2 {
+            ctx.run_headless(egui::RawInput::default(), |ui| {
+                let top = ui.cursor().min.y;
+                bar.ui_with_extra(ui, None, true, &[("Data", "1".into())]);
+                height = ui.min_rect().max.y - top;
+            });
+        }
+        assert_eq!(height, 17.0);
     }
 
     #[test]

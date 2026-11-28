@@ -239,3 +239,33 @@ fn tab_moves_focus_through_the_frame_row_left_to_right() {
         .expect("slider focused");
     assert_eq!(&seen[start..start + order.len()], order, "{seen:?}");
 }
+
+#[test]
+fn the_frame_row_is_window_grey() {
+    // silx draws the browser row on the `QWidget` background (239), not the
+    // 248 of the plot's surroundings.
+    let mut h = harness();
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("headless wgpu render");
+    // The 2 px gap between the slider and the first button is bare row.
+    let first = h.get_by_label("first").rect();
+    assert_eq!(pixel!(img, first.min.x - 1.0, first.center().y), [239; 3]);
+}
+
+/// silx `FrameBrowser` / `HorizontalSliderWithBrowser` sizes measured from
+/// `w5/stack_view.silx.png`: 34 px push buttons 23 px high, a 35 px index box,
+/// a 24 px play button and its arrow, all in one 31 px row.
+#[test]
+fn browser_widgets_have_the_silx_sizes() {
+    let h = harness();
+    let first = h.get_by_label("first").rect();
+    let next = h.get_by_label("next").rect();
+    let play = h.get_by_label("Display dataset movie.").rect();
+    assert_eq!(
+        (first.width(), first.height(), next.width()),
+        (34.0, 23.0, 34.0),
+        "first {first:?}"
+    );
+    assert_eq!(play.width(), 24.0, "play {play:?}");
+}
