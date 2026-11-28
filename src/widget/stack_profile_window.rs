@@ -136,8 +136,9 @@ impl StackProfileWindow {
     }
 
     /// [`set_profile`](Self::set_profile) placing the image on the profile
-    /// coordinates `coords` (silx `origin=(coords[0], 0)`, `scale=((coords[-1]
-    /// - coords[0]) / columns, 1)`); empty `coords` keeps the unit placement.
+    /// coordinates `coords` (silx `origin=(coords[0], 0)`,
+    /// `scale=((coords[-1] - coords[0]) / columns, 1)`); empty `coords` keeps
+    /// the unit placement.
     pub fn set_profile_with_coords(
         &mut self,
         profile: &StackProfile,

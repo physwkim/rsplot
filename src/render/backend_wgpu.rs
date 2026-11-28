@@ -945,7 +945,7 @@ impl WgpuBackend {
     /// hidden ones from the backend, as silx's `PlotWidget` does: when `item` is
     /// a drawn right curve, `right_items` answers from the host's items, `item`
     /// gone and hidden ones included, whether one is on the right axis
-    /// (BackendOpenGL.py:1241-1247); see [`Self::refresh_right_axis`].
+    /// (BackendOpenGL.py:1241-1247); see `Self::refresh_right_axis`.
     pub fn remove_hosted(&mut self, item: ItemHandle, right_items: impl FnOnce() -> bool) -> bool {
         self.remove_with(item, |_| right_items())
     }

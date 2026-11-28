@@ -355,7 +355,7 @@ pub fn wheel_enabled_axes(
 ///
 /// Calibrated to silx `_onWheel` (`PlotInteraction.py:1912-1913`), where one
 /// wheel step is exactly ×1.1: the exponent is `ln(1.1) / 40.0` per point, so
-/// a full notch (40.0 points, [`WHEEL_NOTCH_POINTS`]) gives a span factor of
+/// a full notch (40.0 points, `WHEEL_NOTCH_POINTS`) gives a span factor of
 /// exactly `1/1.1` and N notches compose to `1.1^N` — the exponential form
 /// keeps the calibration exact even when egui's smoothing splits a notch
 /// across frames, and lets smooth trackpad deltas zoom continuously at the

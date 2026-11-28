@@ -223,7 +223,7 @@ impl Scatter3D {
     /// Fit the colormap's value range to the current data with `mode` (silx's
     /// colormap autoscale over the value array), returning the new `(vmin, vmax)`.
     /// With no data the range falls back to the autoscale default, matching
-    /// [`AutoscaleMode::range`].
+    /// [`AutoscaleMode::range`](crate::core::colormap::AutoscaleMode::range).
     pub fn autoscale_colormap(&mut self) -> (f64, f64) {
         let (vmin, vmax) = self.colormap.autoscale_range(&self.values);
         self.colormap.set_vrange(vmin, vmax);
