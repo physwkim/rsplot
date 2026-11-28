@@ -68,7 +68,10 @@ impl<'a> ColormapSource<'a> {
 
 /// A widget for interactively configuring the colormap of a Plot2D.
 pub struct ColormapDialog {
-    pub name: ColormapName,
+    /// The lookup table (silx `getColormapLUT`); [`Self::name`] names it.
+    pub lut: Vec<[u8; 4]>,
+    /// Cursor colour of the lookup table (silx `cursorColorForColormap`).
+    pub cursor_color: [u8; 4],
     pub normalization: Normalization,
     pub vmin: f64,
     pub vmax: f64,
@@ -151,7 +154,8 @@ pub struct ColormapDialog {
 /// The editable colormap settings Reset/Cancel restore.
 #[derive(Clone, PartialEq)]
 struct Settings {
-    name: ColormapName,
+    lut: Vec<[u8; 4]>,
+    cursor_color: [u8; 4],
     normalization: Normalization,
     /// `None` while the bound autoscales (silx `getVRange`).
     vmin: Option<f64>,
@@ -302,7 +306,8 @@ pub(crate) fn pixels_in_bounds(
 impl Default for ColormapDialog {
     fn default() -> Self {
         Self {
-            name: ColormapName::Gray,
+            lut: Colormap::new(ColormapName::Gray, 0.0, 1.0).lut,
+            cursor_color: Colormap::new(ColormapName::Gray, 0.0, 1.0).cursor_color,
             normalization: Normalization::Linear,
             vmin: 0.0,
             vmax: 1.0,
@@ -355,7 +360,8 @@ impl ColormapDialog {
 
     fn settings(&self) -> Settings {
         Settings {
-            name: self.name,
+            lut: self.lut.clone(),
+            cursor_color: self.cursor_color,
             normalization: self.normalization,
             vmin: (!self.vmin_auto).then_some(self.vmin),
             vmax: (!self.vmax_auto).then_some(self.vmax),
@@ -387,7 +393,8 @@ impl ColormapDialog {
         if s == self.settings() {
             return false;
         }
-        self.name = s.name;
+        self.lut = s.lut;
+        self.cursor_color = s.cursor_color;
         self.normalization = s.normalization;
         self.vmin_auto = s.vmin.is_none();
         self.vmax_auto = s.vmax.is_none();
@@ -614,6 +621,23 @@ impl ColormapDialog {
         self.histogram_user_set = false;
     }
 
+    /// The silx name of the lookup table (`"reversed gray"` included), `None`
+    /// for a custom one (silx `Colormap.getName`).
+    pub fn name(&self) -> Option<String> {
+        self.build_colormap(0.0, 1.0).name()
+    }
+
+    /// Select the lookup table called `name` (silx `setName`); `false` when
+    /// no such colormap exists.
+    pub fn set_name(&mut self, name: &str) -> bool {
+        let Some(named) = Colormap::from_name(name, 0.0, 1.0) else {
+            return false;
+        };
+        self.lut = named.lut;
+        self.cursor_color = named.cursor_color;
+        true
+    }
+
     /// Initialize the dialog from an existing Colormap.
     pub fn with_colormap(mut self, cmap: &Colormap) -> Self {
         self.set_colormap(cmap);
@@ -629,12 +653,8 @@ impl ColormapDialog {
     /// remembers them as what Reset/Cancel go back to. A lookup table that is
     /// not one of the built-in names keeps the current name.
     pub fn set_colormap(&mut self, cmap: &Colormap) {
-        if let Some(name) = ColormapName::ALL
-            .into_iter()
-            .find(|n| Colormap::new(*n, 0.0, 1.0).lut == cmap.lut)
-        {
-            self.name = name;
-        }
+        self.lut = cmap.lut.clone();
+        self.cursor_color = cmap.cursor_color;
         self.vmin = cmap.vmin;
         self.vmax = cmap.vmax;
         self.vmin_auto = cmap.vmin_auto;
@@ -740,16 +760,29 @@ impl ColormapDialog {
                 ui.add_enabled_ui(editable, |ui| {
                     ui.horizontal(|ui| {
                         crate::widget::form::label(ui, LABEL_W, "Colormap:");
-                        let prev_name = self.name;
+                        let current = self.name();
+                        let mut picked = None;
                         egui::ComboBox::from_id_salt("cmap_name")
-                            .selected_text(self.name.label())
+                            .selected_text(colormap_choice_label(current.as_deref()))
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
-                                for &name in &ColormapName::ALL {
-                                    ui.selectable_value(&mut self.name, name, name.label());
+                                for name in colormap_choices(current.as_deref()) {
+                                    let selected = current.as_deref() == Some(name.as_str());
+                                    if ui
+                                        .selectable_label(
+                                            selected,
+                                            colormap_choice_label(Some(&name)),
+                                        )
+                                        .clicked()
+                                        && !selected
+                                    {
+                                        picked = Some(name);
+                                    }
                                 }
                             });
-                        if self.name != prev_name {
+                        if let Some(name) = picked
+                            && self.set_name(&name)
+                        {
                             changed = true;
                         }
                     });
@@ -1121,7 +1154,10 @@ impl ColormapDialog {
     /// wiring is testable without a GPU-backed [`Plot2D`]; [`Self::apply`]
     /// computes the effective range and delegates here.
     fn build_colormap(&self, vmin: f64, vmax: f64) -> Colormap {
-        let mut cmap = Colormap::new(self.name, vmin, vmax)
+        let mut cmap = Colormap::new(ColormapName::Gray, vmin, vmax);
+        cmap.lut = self.lut.clone();
+        cmap.cursor_color = self.cursor_color;
+        let mut cmap = cmap
             .with_normalization(self.normalization)
             .with_gamma(self.gamma)
             .with_nan_color(self.nan_color);
@@ -1210,7 +1246,7 @@ impl ColormapDialog {
             let frac = histogram_axis_fraction(value, vmin, vmax, norm)
                 .unwrap_or(0.0)
                 .clamp(0.0, 1.0);
-            let col = histogram_strip_color(self.name, norm, self.gamma, frac);
+            let col = histogram_strip_color(&self.lut, norm, self.gamma, frac);
             painter.rect_filled(
                 egui::Rect::from_min_max(
                     egui::pos2(fx0, strip_top),
@@ -1273,6 +1309,28 @@ impl ColormapDialog {
     }
 }
 
+/// The names the colormap combo lists (silx `ColormapNameComboBox`): the
+/// preferred colormaps in order, then the current one when it is not among
+/// them (`_setCurrentName`).
+fn colormap_choices(current: Option<&str>) -> Vec<String> {
+    let mut names = crate::core::colormap::preferred_colormaps();
+    if let Some(current) = current
+        && !names.iter().any(|n| n == current)
+    {
+        names.push(current.to_owned());
+    }
+    names
+}
+
+/// Combo label of a colormap name: `str.title()`, or `"Custom"` for a lookup
+/// table without a name (`_setCurrentLut`).
+fn colormap_choice_label(name: Option<&str>) -> String {
+    name.map_or_else(
+        || "Custom".to_owned(),
+        crate::widget::scene_param_tree::py_title,
+    )
+}
+
 /// Position of `value` along the histogram X axis spanning `[lo, hi]`, as a
 /// fraction of its length: logarithmic under the Log normalization, linear
 /// otherwise (silx `_updateDisplayMode` sets the axis scale from the
@@ -1306,15 +1364,16 @@ fn histogram_axis_value(t: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
 /// Colour of the strip under the histogram at `t` (`0..=1`) across the colormap
 /// range — silx `_updateLutItem`: a 0..255 LUT on the axis, keeping the
 /// dialog's normalization except Linear and Log, whose axis already carries it.
-fn histogram_strip_color(name: ColormapName, norm: Normalization, gamma: f32, t: f64) -> [u8; 4] {
+fn histogram_strip_color(lut: &[[u8; 4]], norm: Normalization, gamma: f32, t: f64) -> [u8; 4] {
     let norm = match norm {
         Normalization::Linear | Normalization::Log => Normalization::Linear,
         other => other,
     };
-    Colormap::new(name, 0.0, 255.0)
+    let mut cmap = Colormap::new(ColormapName::Gray, 0.0, 255.0)
         .with_normalization(norm)
-        .with_gamma(gamma)
-        .color_at(t * 255.0)
+        .with_gamma(gamma);
+    cmap.lut = lut.to_vec();
+    cmap.color_at(t * 255.0)
 }
 
 /// The auto-histogram data range for a normalization — silx
@@ -1805,6 +1864,34 @@ mod tests {
     }
 
     #[test]
+    fn colormap_combo_lists_the_preferred_colormaps_and_the_current_one() {
+        // silx `ColormapNameComboBox`: `preferredColormaps()` in order (with
+        // "reversed gray"), plus the current name when it is not preferred.
+        let preferred = crate::core::colormap::preferred_colormaps();
+        assert_eq!(colormap_choices(Some("gray")), preferred);
+        assert!(preferred.iter().any(|n| n == "reversed gray"));
+        let with_current = colormap_choices(Some("rainbow"));
+        assert_eq!(with_current.last().map(String::as_str), Some("rainbow"));
+        assert_eq!(
+            colormap_choice_label(Some("twilight_shifted")),
+            "Twilight_Shifted"
+        );
+        assert_eq!(colormap_choice_label(None), "Custom");
+    }
+
+    #[test]
+    fn reversed_gray_survives_the_dialog_round_trip() {
+        let mut d = ColormapDialog::new();
+        assert!(d.set_name("reversed gray"));
+        assert_eq!(d.name().as_deref(), Some("reversed gray"));
+        let cmap = d.colormap();
+        assert_eq!(cmap.name().as_deref(), Some("reversed gray"));
+        let again = ColormapDialog::new().with_colormap(&cmap);
+        assert_eq!(again.name().as_deref(), Some("reversed gray"));
+        assert!(!d.set_name("no such colormap"));
+    }
+
+    #[test]
     fn histogram_axis_is_logarithmic_only_under_the_log_normalization() {
         // silx `_updateDisplayMode`: LOGARITHM → log X axis, every other
         // normalization → linear axis.
@@ -1823,9 +1910,10 @@ mod tests {
         // dialog's normalization, except LINEAR and LOGARITHM which use a
         // linear LUT on a linear/log axis.
         let name = ColormapName::Viridis;
+        let lut = Colormap::new(name, 0.0, 1.0).lut;
         let linear = Colormap::new(name, 0.0, 255.0);
         let sqrt = Colormap::new(name, 0.0, 255.0).with_normalization(Normalization::Sqrt);
-        let at = |norm, t| histogram_strip_color(name, norm, 2.0, t);
+        let at = |norm, t| histogram_strip_color(&lut, norm, 2.0, t);
         assert_eq!(at(Normalization::Linear, 0.25), linear.color_at(63.75));
         assert_eq!(at(Normalization::Log, 0.25), linear.color_at(63.75));
         assert_eq!(at(Normalization::Sqrt, 0.25), sqrt.color_at(63.75));
@@ -1913,18 +2001,18 @@ mod tests {
     fn reset_and_cancel_revert_to_the_state_stored_on_open() {
         let mut dialog = ColormapDialog::new();
         dialog.store_state();
-        dialog.name = ColormapName::Magma;
+        assert!(dialog.set_name("magma"));
         dialog.vmin_auto = false;
         dialog.vmin = 5.0;
         assert!(dialog.reset());
-        assert_eq!(dialog.name, ColormapName::Gray);
+        assert_eq!(dialog.name().as_deref(), Some("gray"));
         assert!(dialog.vmin_auto);
         assert!(!dialog.reset(), "nothing left to revert");
 
-        dialog.name = ColormapName::Magma;
+        assert!(dialog.set_name("magma"));
         dialog.open = true;
         assert!(dialog.reject());
-        assert_eq!(dialog.name, ColormapName::Gray);
+        assert_eq!(dialog.name().as_deref(), Some("gray"));
         assert!(!dialog.open);
     }
 
@@ -1932,13 +2020,13 @@ mod tests {
     fn accept_makes_the_current_state_the_new_reset_point() {
         let mut dialog = ColormapDialog::new();
         dialog.store_state();
-        dialog.name = ColormapName::Magma;
+        assert!(dialog.set_name("magma"));
         dialog.open = true;
         dialog.accept();
         assert!(!dialog.open);
-        dialog.name = ColormapName::Gray;
+        assert!(dialog.set_name("gray"));
         dialog.reset();
-        assert_eq!(dialog.name, ColormapName::Magma);
+        assert_eq!(dialog.name().as_deref(), Some("magma"));
     }
 
     #[test]
