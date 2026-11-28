@@ -598,72 +598,89 @@ pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
         down_label,
     } = spec;
     let mut changed = false;
+    // Fusion sizes a `QSpinBox` to its widest text: 45 px for three digits,
+    // 7 px per further character; 24 px high.
+    let chars = {
+        let widest = |v: T| match decimals {
+            Some(d) => format!("{:.*}", *d, v.to_f64()).len(),
+            None => format!("{}", v.to_f64()).len(),
+        };
+        widest(*range.start()).max(widest(*range.end()))
+    };
+    let width = 24.0 + 7.0 * chars as f32;
     let frame = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(3.0)
-        .inner_margin(egui::Margin::symmetric(3, 1));
+        .corner_radius(3.0);
     let mut response = frame
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let widgets = &mut ui.visuals_mut().widgets;
-            for w in [
-                &mut widgets.inactive,
-                &mut widgets.hovered,
-                &mut widgets.active,
-            ] {
-                w.weak_bg_fill = egui::Color32::TRANSPARENT;
-                w.bg_fill = egui::Color32::TRANSPARENT;
-                w.bg_stroke = egui::Stroke::NONE;
-            }
-            let mut drag = egui::DragValue::new(value).range(range.clone());
-            if let Some(d) = *decimals {
-                drag = drag.fixed_decimals(d);
-            }
-            if ui
-                .add(drag)
-                .labelled_by(*caption)
-                .on_hover_text(*tooltip)
-                .changed()
-            {
-                changed = true;
-            }
-            let arrow = egui::vec2(11.0, 9.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (up, label) in [(true, *up_label), (false, *down_label)] {
-                    let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
-                    r.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                    });
-                    let enabled = if up {
-                        value.to_f64() < range.end().to_f64()
-                    } else {
-                        value.to_f64() > range.start().to_f64()
-                    };
-                    let color = if enabled {
-                        ui.visuals().text_color()
-                    } else {
-                        ui.visuals().weak_text_color()
-                    };
-                    let c = rect.center();
-                    let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        vec![
-                            c + egui::vec2(0.0, a),
-                            c + egui::vec2(3.0, b),
-                            c + egui::vec2(-3.0, b),
-                        ],
-                        color,
-                        egui::Stroke::NONE,
-                    ));
-                    if r.clicked() && enabled {
-                        let to = step(*value, up).to_f64();
-                        let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                        *value = T::from_f64(to);
-                        changed = true;
-                    }
+            ui.set_width(width - 2.0);
+            ui.set_min_height(22.0);
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            ui.spacing_mut().interact_size.x = 0.0;
+            ui.horizontal_centered(|ui| {
+                ui.add_space(5.0);
+                let widgets = &mut ui.visuals_mut().widgets;
+                for w in [
+                    &mut widgets.inactive,
+                    &mut widgets.hovered,
+                    &mut widgets.active,
+                ] {
+                    w.weak_bg_fill = egui::Color32::TRANSPARENT;
+                    w.bg_fill = egui::Color32::TRANSPARENT;
+                    w.bg_stroke = egui::Stroke::NONE;
                 }
+                let mut drag = egui::DragValue::new(value).range(range.clone());
+                if let Some(d) = *decimals {
+                    drag = drag.fixed_decimals(d);
+                }
+                if ui
+                    .add(drag)
+                    .labelled_by(*caption)
+                    .on_hover_text(*tooltip)
+                    .changed()
+                {
+                    changed = true;
+                }
+                let arrow = egui::vec2(11.0, 11.0);
+                let pad = ui.available_width() - arrow.x;
+                ui.add_space(pad.max(0.0));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (up, label) in [(true, *up_label), (false, *down_label)] {
+                        let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
+                        r.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                        });
+                        let enabled = if up {
+                            value.to_f64() < range.end().to_f64()
+                        } else {
+                            value.to_f64() > range.start().to_f64()
+                        };
+                        let color = if enabled {
+                            ui.visuals().text_color()
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        let c = rect.center();
+                        let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            vec![
+                                c + egui::vec2(0.0, a),
+                                c + egui::vec2(3.0, b),
+                                c + egui::vec2(-3.0, b),
+                            ],
+                            color,
+                            egui::Stroke::NONE,
+                        ));
+                        if r.clicked() && enabled {
+                            let to = step(*value, up).to_f64();
+                            let to = to.clamp(range.start().to_f64(), range.end().to_f64());
+                            *value = T::from_f64(to);
+                            changed = true;
+                        }
+                    }
+                });
             });
         })
         .response;

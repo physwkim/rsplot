@@ -327,3 +327,43 @@ fn draw_tool_and_threshold_buttons_are_30_px_apart() {
     let between = "Mask image where values are within given range";
     assert_eq!(x(between) - x(below), 30.0);
 }
+
+/// silx's `levelSpinBox` is a `QSpinBox` 45 px wide and 24 px high whose text
+/// sits at the left edge (measured on silx's mask dock).
+#[test]
+fn mask_level_spin_box_is_45_by_24_with_left_text() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let up = h.get_by_label("Increase mask level").rect();
+    let spin = h
+        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .next()
+        .expect("level spin")
+        .rect();
+    let outline = h
+        .ctx
+        .global_style()
+        .visuals
+        .widgets
+        .noninteractive
+        .bg_stroke
+        .color;
+    let near = |p: [u8; 4]| {
+        (0..3).all(|i| (i32::from(p[i]) - i32::from(outline.to_array()[i])).abs() <= 6)
+    };
+    let y = up.center().y.round() as u32;
+    let cols: Vec<u32> = (spin.min.x.round() as u32 - 12..up.max.x.round() as u32 + 4)
+        .filter(|&x| near(img.get_pixel(x, y).0))
+        .collect();
+    let (left, right) = (*cols.first().unwrap(), *cols.last().unwrap());
+    assert_eq!(right - left + 1, 45, "{cols:?}");
+    assert!(spin.min.x - (left as f32) <= 9.0, "{spin:?} {left}");
+    let rows: Vec<u32> = (up.min.y.round() as u32 - 12..up.max.y.round() as u32 + 12)
+        .filter(|&yy| near(img.get_pixel(left + 20, yy).0))
+        .collect();
+    assert_eq!(
+        rows.last().unwrap() - rows.first().unwrap() + 1,
+        24,
+        "{rows:?}"
+    );
+}
