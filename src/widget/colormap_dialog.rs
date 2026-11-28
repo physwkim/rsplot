@@ -1048,8 +1048,7 @@ impl ColormapDialog {
                     ui.horizontal(|ui| {
                         crate::widget::form::label(ui, LABEL_W, "Scale:");
                         let both = self.vmin_auto && self.vmax_auto;
-                        if ui
-                            .add(egui::Button::new("Autoscale").selected(both))
+                        if icons::push_button(ui, "Autoscale", None, both, false)
                             .on_hover_text("Enable/disable the autoscale for both min and max")
                             .clicked()
                         {
@@ -1122,7 +1121,7 @@ impl ColormapDialog {
                 {
                     ui.horizontal(|ui| {
                         ui.label("Fixed scale on:");
-                        if ui.button("Visible Area").clicked() {
+                        if icons::push_button(ui, "Visible Area", None, false, false).clicked() {
                             scale_visible = true;
                         }
                         let label = if self.selecting {
@@ -1130,7 +1129,15 @@ impl ColormapDialog {
                         } else {
                             "Selection"
                         };
-                        if ui.selectable_label(self.selecting, label).clicked() {
+                        if icons::push_button(
+                            ui,
+                            label,
+                            Some("add-shape-rectangle"),
+                            self.selecting,
+                            false,
+                        )
+                        .clicked()
+                        {
                             self.selecting = !self.selecting;
                         }
                     });
@@ -1140,10 +1147,10 @@ impl ColormapDialog {
 
                 ui.horizontal(|ui| {
                     if self.modal {
-                        if ui.button("OK").clicked() {
+                        if icons::push_button(ui, "OK", None, false, false).clicked() {
                             self.accept();
                         }
-                        if ui.button("Cancel").clicked() {
+                        if icons::push_button(ui, "Cancel", None, false, false).clicked() {
                             changed |= self.reject();
                         }
                     } else {
@@ -1152,20 +1159,17 @@ impl ColormapDialog {
                         // button (`setDefault(True)`), so it takes the focus
                         // when the dialog opens and Enter presses it.
                         let modified = self.is_modified();
-                        let button = |ui: &mut egui::Ui, icon: &'static str, text: &str| {
-                            let button = match icons::combo_icon(ui, icon) {
-                                Some(image) => egui::Button::image_and_text(image, text),
-                                None => egui::Button::new(text),
+                        let button =
+                            |ui: &mut egui::Ui, icon: &'static str, text: &str, default: bool| {
+                                icons::push_button(ui, text, Some(icon), false, default)
                             };
-                            ui.add(button)
-                        };
                         ui.add_enabled_ui(modified && self.colormap.editable, |ui| {
-                            if button(ui, "dialog-reset", "Reset").clicked() {
+                            if button(ui, "dialog-reset", "Reset", false).clicked() {
                                 changed |= self.reset();
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let close = button(ui, "dialog-close", "Close");
+                            let close = button(ui, "dialog-close", "Close", true);
                             if just_opened {
                                 close.request_focus();
                             }
