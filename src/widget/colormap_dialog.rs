@@ -1175,8 +1175,11 @@ impl ColormapDialog {
         let strip_h = 8.0;
         let bars_bottom = rect.bottom() - strip_h - 2.0;
         let bars_h = (bars_bottom - rect.top()).max(1.0);
-        let x_of =
-            |value: f64| -> f32 { rect.left() + ((value - dmin) / dspan) as f32 * rect.width() };
+        let norm = self.normalization;
+        let x_of = |value: f64| -> f32 {
+            let t = histogram_axis_fraction(value, dmin, dmax, norm).unwrap_or(0.0);
+            rect.left() + t as f32 * rect.width()
+        };
 
         // Normalized gray bars (silx histogram fill="gray").
         let bar_color = egui::Color32::from_rgba_unmultiplied(160, 160, 160, 200);
@@ -1198,16 +1201,16 @@ impl ColormapDialog {
         }
 
         // Colormap gradient strip across [vmin, vmax], clamped outside the range.
-        let cmap = self.build_colormap(vmin, vmax);
-        let cspan = (vmax - vmin).max(f64::MIN_POSITIVE);
         let strip_top = rect.bottom() - strip_h;
         let n = 64usize;
         for s in 0..n {
             let fx0 = rect.left() + (s as f32 / n as f32) * rect.width();
             let fx1 = rect.left() + ((s + 1) as f32 / n as f32) * rect.width();
-            let value = dmin + ((s as f64 + 0.5) / n as f64) * dspan;
-            let frac = ((value - vmin) / cspan).clamp(0.0, 1.0);
-            let col = cmap.sample((frac * 255.0).round() as usize, 256);
+            let value = histogram_axis_value((s as f64 + 0.5) / n as f64, dmin, dmax, norm);
+            let frac = histogram_axis_fraction(value, vmin, vmax, norm)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let col = histogram_strip_color(self.name, norm, self.gamma, frac);
             painter.rect_filled(
                 egui::Rect::from_min_max(
                     egui::pos2(fx0, strip_top),
@@ -1245,8 +1248,10 @@ impl ColormapDialog {
 
         // Draggable range (silx `_RangeSlider` over the histogram): the nearer
         // marker follows the pointer and becomes a pinned bound.
-        let value_at =
-            |x: f32| dmin + f64::from(((x - rect.left()) / rect.width()).clamp(0.0, 1.0)) * dspan;
+        let value_at = |x: f32| {
+            let t = f64::from(((x - rect.left()) / rect.width()).clamp(0.0, 1.0));
+            histogram_axis_value(t, dmin, dmax, norm)
+        };
         if response.drag_started()
             && let Some(p) = response.interact_pointer_pos()
         {
@@ -1266,6 +1271,50 @@ impl ColormapDialog {
         }
         changed
     }
+}
+
+/// Position of `value` along the histogram X axis spanning `[lo, hi]`, as a
+/// fraction of its length: logarithmic under the Log normalization, linear
+/// otherwise (silx `_updateDisplayMode` sets the axis scale from the
+/// normalization). `None` for a value a log axis cannot show (`<= 0`, silx
+/// `_getDisplayableRange`).
+fn histogram_axis_fraction(value: f64, lo: f64, hi: f64, norm: Normalization) -> Option<f64> {
+    if norm == Normalization::Log {
+        if value <= 0.0 || lo <= 0.0 || hi <= 0.0 {
+            return None;
+        }
+        let span = hi.ln() - lo.ln();
+        return Some(if span > 0.0 {
+            (value.ln() - lo.ln()) / span
+        } else {
+            0.0
+        });
+    }
+    let span = hi - lo;
+    Some(if span > 0.0 { (value - lo) / span } else { 0.0 })
+}
+
+/// Inverse of [`histogram_axis_fraction`] over `[lo, hi]`.
+fn histogram_axis_value(t: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
+    if norm == Normalization::Log && lo > 0.0 && hi > 0.0 {
+        (lo.ln() + t * (hi.ln() - lo.ln())).exp()
+    } else {
+        lo + t * (hi - lo)
+    }
+}
+
+/// Colour of the strip under the histogram at `t` (`0..=1`) across the colormap
+/// range — silx `_updateLutItem`: a 0..255 LUT on the axis, keeping the
+/// dialog's normalization except Linear and Log, whose axis already carries it.
+fn histogram_strip_color(name: ColormapName, norm: Normalization, gamma: f32, t: f64) -> [u8; 4] {
+    let norm = match norm {
+        Normalization::Linear | Normalization::Log => Normalization::Linear,
+        other => other,
+    };
+    Colormap::new(name, 0.0, 255.0)
+        .with_normalization(norm)
+        .with_gamma(gamma)
+        .color_at(t * 255.0)
 }
 
 /// The auto-histogram data range for a normalization — silx
@@ -1753,6 +1802,37 @@ mod tests {
         d.drag_bound(Bound::Gamma, 5.0);
         assert!((d.gamma - 1.0).abs() < 1e-6);
         assert_eq!((d.vmin, d.vmax), (0.0, 10.0));
+    }
+
+    #[test]
+    fn histogram_axis_is_logarithmic_only_under_the_log_normalization() {
+        // silx `_updateDisplayMode`: LOGARITHM → log X axis, every other
+        // normalization → linear axis.
+        let f = |v, norm| histogram_axis_fraction(v, 1.0, 100.0, norm);
+        assert!((f(10.0, Normalization::Log).unwrap() - 0.5).abs() < 1e-12);
+        assert!((f(10.0, Normalization::Linear).unwrap() - 9.0 / 99.0).abs() < 1e-12);
+        assert!((f(10.0, Normalization::Sqrt).unwrap() - 9.0 / 99.0).abs() < 1e-12);
+        // A position <= 0 is not displayable on a log axis (`_getDisplayableRange`).
+        assert_eq!(f(0.0, Normalization::Log), None);
+        assert_eq!(f(-1.0, Normalization::Log), None);
+    }
+
+    #[test]
+    fn histogram_strip_applies_the_normalization_over_the_lut() {
+        // silx `_updateLutItem`: the strip is a 0..255 colormap that keeps the
+        // dialog's normalization, except LINEAR and LOGARITHM which use a
+        // linear LUT on a linear/log axis.
+        let name = ColormapName::Viridis;
+        let linear = Colormap::new(name, 0.0, 255.0);
+        let sqrt = Colormap::new(name, 0.0, 255.0).with_normalization(Normalization::Sqrt);
+        let at = |norm, t| histogram_strip_color(name, norm, 2.0, t);
+        assert_eq!(at(Normalization::Linear, 0.25), linear.color_at(63.75));
+        assert_eq!(at(Normalization::Log, 0.25), linear.color_at(63.75));
+        assert_eq!(at(Normalization::Sqrt, 0.25), sqrt.color_at(63.75));
+        assert_ne!(
+            at(Normalization::Sqrt, 0.25),
+            at(Normalization::Linear, 0.25)
+        );
     }
 
     // ── R2-24: normalization-dependent histogram range & validity ────────────
