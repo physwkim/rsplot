@@ -1140,9 +1140,12 @@ const SCROLL_BAR: f32 = 14.0;
 const SCROLL_STEP: f32 = 20.0;
 
 /// A scroll area of `size` framed as a `QAbstractScrollArea` under Fusion
-/// (measured over window 239): a 184 frame, both bars always shown, each 14 px
-/// thick with an arrow button at both ends, a 230 groove and a 254 to 242
-/// gradient handle; the groove alone when the content fits.
+/// (measured over window 239): a 184 frame, each bar shown only when the
+/// content overflows (`ScrollBarAsNeeded`), 14 px thick with an arrow button
+/// at both ends, a 230 groove and a 254 to 242 gradient handle. A bar that
+/// appears narrows the other axis' viewport, so the need is judged against
+/// that. Content is only measured after it is laid out, so a bar follows an
+/// overflow one frame late.
 pub(crate) fn fusion_scroll_area<R>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -1152,7 +1155,18 @@ pub(crate) fn fusion_scroll_area<R>(
     let (outer, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let bg = ui.visuals().panel_fill;
     let frame = Rect::from_min_max(outer.min + vec2(1.0, 1.0), outer.max - vec2(1.0, 1.0));
-    let viewport = Rect::from_min_max(frame.min, frame.max - vec2(SCROLL_BAR, SCROLL_BAR));
+    let id = ui.id().with(&id_salt).with("fusion_scroll_bars");
+    let (show_h, show_v) = ui
+        .data(|d| d.get_temp::<(bool, bool)>(id))
+        .unwrap_or((false, false));
+    let viewport = Rect::from_min_max(
+        frame.min,
+        frame.max
+            - vec2(
+                if show_v { SCROLL_BAR } else { 0.0 },
+                if show_h { SCROLL_BAR } else { 0.0 },
+            ),
+    );
     ui.painter()
         .rect_filled(frame, 0.0, ui.visuals().extreme_bg_color);
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
@@ -1162,6 +1176,11 @@ pub(crate) fn fusion_scroll_area<R>(
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(&mut inner, add);
+    let needed = bars_needed(out.content_size, frame.size());
+    if needed != (show_h, show_v) {
+        ui.data_mut(|d| d.insert_temp(id, needed));
+        ui.ctx().request_repaint();
+    }
     let mut offset = out.state.offset;
     let max = (out.content_size - out.inner_rect.size()).max(vec2(0.0, 0.0));
     let horizontal = Rect::from_min_size(
@@ -1173,32 +1192,38 @@ pub(crate) fn fusion_scroll_area<R>(
         vec2(SCROLL_BAR, viewport.height()),
     );
     let view = out.inner_rect.size();
-    offset.x = scroll_bar(
-        ui,
-        horizontal,
-        true,
-        offset.x,
-        max.x,
-        view.x,
-        out.content_size.x,
-    );
-    offset.y = scroll_bar(
-        ui,
-        vertical,
-        false,
-        offset.y,
-        max.y,
-        view.y,
-        out.content_size.y,
-    );
+    if show_h {
+        offset.x = scroll_bar(
+            ui,
+            horizontal,
+            true,
+            offset.x,
+            max.x,
+            view.x,
+            out.content_size.x,
+        );
+    }
+    if show_v {
+        offset.y = scroll_bar(
+            ui,
+            vertical,
+            false,
+            offset.y,
+            max.y,
+            view.y,
+            out.content_size.y,
+        );
+    }
     if offset != out.state.offset {
         let mut state = out.state;
         state.offset = offset;
         state.store(ui.ctx(), out.id);
         ui.ctx().request_repaint();
     }
-    let corner = Rect::from_min_size(viewport.max, vec2(SCROLL_BAR, SCROLL_BAR));
-    ui.painter().rect_filled(corner, 0.0, bg);
+    if show_h && show_v {
+        let corner = Rect::from_min_size(viewport.max, vec2(SCROLL_BAR, SCROLL_BAR));
+        ui.painter().rect_filled(corner, 0.0, bg);
+    }
     ui.painter().rect_stroke(
         outer,
         0.0,
@@ -1206,6 +1231,19 @@ pub(crate) fn fusion_scroll_area<R>(
         egui::StrokeKind::Inside,
     );
     out.inner
+}
+
+/// Which bars `content` needs in a `frame`: `(horizontal, vertical)`.
+fn bars_needed(content: egui::Vec2, frame: egui::Vec2) -> (bool, bool) {
+    let mut h = content.x > frame.x;
+    let mut v = content.y > frame.y;
+    if v && !h {
+        h = content.x > frame.x - SCROLL_BAR;
+    }
+    if h && !v {
+        v = content.y > frame.y - SCROLL_BAR;
+    }
+    (h, v)
 }
 
 /// One Fusion scroll bar in `bar`; returns the offset after this frame's
@@ -1615,6 +1653,37 @@ mod tests {
         h.drop_at(button);
         h.run();
         assert_eq!(before - content_x.get(), SCROLL_STEP);
+    }
+
+    /// Qt's `ScrollBarAsNeeded`: no bar for content that fits, and only the
+    /// bar of the axis that overflows.
+    #[test]
+    fn a_scroll_area_shows_a_bar_only_for_an_overflowing_axis() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        // (horizontal bar, vertical bar) for content of `content` in 150 x 60.
+        let bars = |content: egui::Vec2| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(200.0, 100.0))
+                .build_ui(move |ui| {
+                    fusion_scroll_area(ui, "area", vec2(150.0, 60.0), |ui| {
+                        ui.allocate_space(content);
+                    });
+                });
+            h.run();
+            h.run();
+            let orient: Vec<bool> = h
+                .query_all_by_role(egui::accesskit::Role::ScrollBar)
+                .map(|n| {
+                    let r = n.accesskit_node().raw_bounds().unwrap();
+                    r.x1 - r.x0 > r.y1 - r.y0
+                })
+                .collect();
+            (orient.contains(&true), orient.contains(&false))
+        };
+        assert_eq!(bars(vec2(100.0, 20.0)), (false, false));
+        assert_eq!(bars(vec2(600.0, 20.0)), (true, false));
+        assert_eq!(bars(vec2(100.0, 400.0)), (false, true));
+        assert_eq!(bars(vec2(600.0, 400.0)), (true, true));
     }
 
     #[test]
