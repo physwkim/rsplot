@@ -37,6 +37,7 @@ macro_rules! icon_table {
 }
 
 icon_table!(
+    "mdi6-menu",
     "compare-align-auto",
     "compare-align-center",
     "compare-align-origin",
@@ -277,7 +278,7 @@ pub(crate) fn paint_icon(ui: &Ui, rect: Rect, name: &'static str, mode: IconMode
 pub(crate) const TOOLBAR_ICON_PX: f32 = 24.0;
 
 /// Padding Qt Fusion adds around the icon in a `QToolButton` (32x31 for 24 px).
-const BUTTON_PAD: egui::Vec2 = vec2(8.0, 7.0);
+pub(crate) const BUTTON_PAD: egui::Vec2 = vec2(8.0, 7.0);
 
 /// An icon-only button, as a silx toolbar/`QToolButton`: `checked` is a
 /// background highlight, `!enabled` paints the Qt disabled pixmap.

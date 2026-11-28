@@ -800,7 +800,7 @@ impl ProfileWindow {
         self.plot.reset_zoom_to_data();
     }
 
-    /// The window's content: silx's `Plot1D` toolbar, whose "…" menu also
+    /// The window's content: silx's `Plot1D` toolbar, whose options menu also
     /// holds the width/method controls (not in silx's window; its image
     /// toolbar owns them), then the plot.
     ///
@@ -945,7 +945,7 @@ mod tests {
         let mut h = egui_kittest::Harness::new_ui(|ui| w.show_contents(ui));
         h.run();
         assert!(h.query_by_label("Width:").is_none());
-        h.get_by_label("…").click();
+        h.get_by_label("Plot options").click();
         h.run();
         assert!(h.query_by_label("Width:").is_some());
     }

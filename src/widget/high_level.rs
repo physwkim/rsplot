@@ -905,7 +905,7 @@ enum ToolbarKind {
     /// show-axis action.
     Stack,
     /// `CompareImages`: interactive mode, `ImageToolBar`, then the compare
-    /// buttons; everything else is in the "…" menu.
+    /// buttons; everything else is in the options menu.
     Compare,
 }
 
@@ -921,8 +921,14 @@ impl ToolbarKind {
         }
     }
 
+    /// Whether silx builds this window with `control=True` (`Plot1D`), which
+    /// adds the right-aligned `PlotOptionButton`.
+    fn has_options_button(self) -> bool {
+        self == Self::Curves
+    }
+
     /// The rsplot buttons silx does not show in this window's toolbars; they
-    /// sit in the trailing "…" menu.
+    /// sit in the options menu.
     fn extras(self) -> &'static [ToolbarItem] {
         use ToolbarItem::*;
         match self {
@@ -7976,11 +7982,10 @@ impl PlotWidget {
 
     /// Draw an egui-native plot toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
-        let mut out = ToolbarResponse::default();
-        toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, None)
-        });
-        out
+        self.toolbar_with_options(ui, None, |this, ui, out| {
+            this.show_toolbar_controls(ui, out, None)
+        })
+        .0
     }
 
     /// The standard toolbar with `tools` drawn as a toolbar of its own between
@@ -7991,26 +7996,24 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
-        let mut out = ToolbarResponse::default();
-        toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools), None)
-        });
-        out
+        self.toolbar_with_options(ui, None, |this, ui, out| {
+            this.show_toolbar_controls(ui, out, Some(&mut *tools))
+        })
+        .0
     }
 
     /// [`Self::show_toolbar_inserting`] with `menu` drawn at the end of the
-    /// trailing "…" menu, for the rsplot buttons silx does not show.
+    /// options menu, for the rsplot buttons silx does not show.
     pub(crate) fn show_toolbar_split(
         &mut self,
         ui: &mut egui::Ui,
         tools: &mut dyn FnMut(&mut egui::Ui),
         menu: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
-        let mut out = ToolbarResponse::default();
-        toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools), Some(menu))
-        });
-        out
+        self.toolbar_with_options(ui, Some(menu), |this, ui, out| {
+            this.show_toolbar_controls(ui, out, Some(&mut *tools))
+        })
+        .0
     }
 
     /// Draw the silx `LimitsToolBar` (`tools/LimitsToolBar.py`): editable
@@ -8076,27 +8079,24 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         mut add_contents: impl FnMut(&mut egui::Ui, &mut Self) -> R,
     ) -> (ToolbarResponse, R) {
-        let mut out = ToolbarResponse::default();
-        let extra = toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, None);
+        self.toolbar_with_options(ui, None, |this, ui, out| {
+            this.show_toolbar_controls(ui, out, None);
             icons::toolbar_separator(ui);
-            add_contents(ui, self)
-        });
-        (out, extra)
+            add_contents(ui, this)
+        })
     }
 
-    /// The standard toolbar with `menu` drawn inside its trailing "…" menu,
+    /// The standard toolbar with `menu` drawn inside its options menu,
     /// where this crate's own controls that silx's toolbar lacks go.
     pub(crate) fn show_toolbar_menu_with(
         &mut self,
         ui: &mut egui::Ui,
         menu: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
-        let mut out = ToolbarResponse::default();
-        toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, Some(menu))
-        });
-        out
+        self.toolbar_with_options(ui, Some(menu), |this, ui, out| {
+            this.show_toolbar_controls(ui, out, None)
+        })
+        .0
     }
 
     /// Draw toolbar then plot in the remaining UI.
@@ -8125,7 +8125,6 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
         inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
-        menu: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
         use crate::widget::toolbars::{CurveToolBar, InteractiveModeToolBar, OutputToolBar};
         let kind = self.toolbar_kind;
@@ -8183,42 +8182,98 @@ impl PlotWidget {
                 self.show_toolbar_item(ui, item, out);
             }
         }
-        icons::toolbar_separator(ui);
-        ui.menu_button("…", |ui| {
-            ui.set_max_width(240.0);
-            ui.horizontal_wrapped(|ui| {
-                for &item in kind.extras() {
-                    self.show_toolbar_item(ui, item, out);
+    }
+
+    /// Run a toolbar row of this window: `body` draws the buttons, then
+    /// silx's options button follows when this window has one (`Plot1D`,
+    /// `control=True`). Windows without it keep the rsplot-only controls in a
+    /// context menu on the row's empty area, as a `QToolBar` has one.
+    /// `menu` adds the caller's own controls to that menu.
+    fn toolbar_with_options<R: Default + PartialEq>(
+        &mut self,
+        ui: &mut egui::Ui,
+        menu: Option<&mut dyn FnMut(&mut egui::Ui)>,
+        mut body: impl FnMut(&mut Self, &mut egui::Ui, &mut ToolbarResponse) -> R,
+    ) -> (ToolbarResponse, R) {
+        let kind = self.toolbar_kind;
+        let mut out = ToolbarResponse::default();
+        let mut no_menu = |_: &mut egui::Ui| {};
+        let menu: &mut dyn FnMut(&mut egui::Ui) = match menu {
+            Some(menu) => menu,
+            None => &mut no_menu,
+        };
+        let row = egui::Rect::from_min_size(
+            ui.next_widget_position(),
+            egui::vec2(
+                ui.available_width(),
+                icons::TOOLBAR_ICON_PX + icons::BUTTON_PAD.y,
+            ),
+        );
+        // Registered before the buttons so that they stay on top of it.
+        let background = (!kind.has_options_button())
+            .then(|| ui.interact(row, ui.id().with("toolbar_options"), egui::Sense::click()));
+        let result = toolbar_row(ui, |ui| {
+            let result = body(self, ui, &mut out);
+            if kind.has_options_button() {
+                icons::toolbar_separator(ui);
+                let rest = ui.available_width() - (icons::TOOLBAR_ICON_PX + icons::BUTTON_PAD.x);
+                if rest > 0.0 {
+                    ui.add_space(rest - ui.spacing().item_spacing.x);
                 }
-            });
-            if kind == ToolbarKind::Curves {
-                // silx `PlotOptionButton` entry: the legends dock toggle.
-                let mut legends = self.tool_checked.legends;
-                if ui.checkbox(&mut legends, "Legends").changed() {
-                    out.legends_clicked = true;
-                }
-                // silx `PlotOptionButton` entry: the stats dock toggle.
-                let mut stats = self.tool_checked.stats;
-                if ui.checkbox(&mut stats, "Curves stats").changed() {
-                    out.stats_clicked = true;
-                }
+                let face = icons::popup_icon_button(ui, "mdi6-menu", false, true, "Plot options");
+                egui::Popup::menu(&face).show(|ui| self.options_menu_ui(ui, &mut out, &mut *menu));
             }
-            // silx `PanWithArrowKeysAction` (a control-menu entry).
-            let mut pan = self.pan_with_arrow_keys();
-            if ui
-                .checkbox(&mut pan, "Pan with arrow keys")
-                .on_hover_text("Enable pan with arrow keys when checked")
-                .changed()
-            {
-                crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
-            }
-            if let Some(menu) = menu {
-                menu(ui);
-            }
-        })
-        .response
-        .on_hover_text("More plot controls");
+            result
+        });
+        if let Some(background) = background {
+            background.context_menu(|ui| self.options_menu_ui(ui, &mut out, &mut *menu));
+        }
         self.pump_print_dialog(ui);
+        (out, result)
+    }
+
+    /// The menu of silx's `PlotOptionButton` (`_PlotOptionButton.py`):
+    /// legends, ROI, stats, then crosshair and pan with arrow keys, followed
+    /// by the rsplot buttons silx's toolbars do not show and the caller's
+    /// `menu`.
+    fn options_menu_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        out: &mut ToolbarResponse,
+        menu: &mut dyn FnMut(&mut egui::Ui),
+    ) {
+        let kind = self.toolbar_kind;
+        ui.set_max_width(240.0);
+        if kind == ToolbarKind::Curves {
+            let mut legends = self.tool_checked.legends;
+            if ui.checkbox(&mut legends, "Legends").changed() {
+                out.legends_clicked = true;
+            }
+            let mut roi = self.tool_checked.roi;
+            if ui.checkbox(&mut roi, "Regions Of Interest").changed() {
+                out.roi_clicked = true;
+            }
+            let mut stats = self.tool_checked.stats;
+            if ui.checkbox(&mut stats, "Curves stats").changed() {
+                out.stats_clicked = true;
+            }
+            ui.separator();
+        }
+        ui.horizontal_wrapped(|ui| {
+            for &item in kind.extras() {
+                self.show_toolbar_item(ui, item, out);
+            }
+        });
+        // silx `PanWithArrowKeysAction` (a control-menu entry).
+        let mut pan = self.pan_with_arrow_keys();
+        if ui
+            .checkbox(&mut pan, "Pan with arrow keys")
+            .on_hover_text("Enable pan with arrow keys when checked")
+            .changed()
+        {
+            crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
+        }
+        menu(ui);
     }
 
     /// The print dialog only signals the choice; this owner performs it.
@@ -12184,7 +12239,7 @@ impl Plot1D {
     }
 
     /// Like [`show_toolbar`](Self::show_toolbar) with `menu` drawn inside the
-    /// toolbar's trailing "…" menu.
+    /// toolbar's options menu.
     pub(crate) fn show_toolbar_menu_with(
         &mut self,
         ui: &mut egui::Ui,
@@ -13731,7 +13786,7 @@ impl Plot2D {
         out
     }
 
-    /// [`Self::show_toolbar_inserting`] with `menu` in the "…" menu.
+    /// [`Self::show_toolbar_inserting`] with `menu` in the options menu.
     fn show_toolbar_split(
         &mut self,
         ui: &mut egui::Ui,
@@ -16682,7 +16737,7 @@ impl ImageView {
                 "Aggregation (level-of-detail)",
             );
         };
-        // rsplot-only buttons go in the trailing "…" menu.
+        // rsplot-only buttons go in the options menu.
         let mut menu = |ui: &mut egui::Ui| {
             ui.horizontal_wrapped(|ui| {
                 Self::settings_window_button(

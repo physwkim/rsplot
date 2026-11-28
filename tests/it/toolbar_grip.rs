@@ -71,7 +71,7 @@ fn minor_grid_icon_is_green_like_plot_grid() {
     let renderer = WgpuTestRenderer::from_render_state(rs);
     let pc = p.clone();
     let mut h = Harness::builder()
-        .with_size(egui::vec2(1400.0, 100.0))
+        .with_size(egui::vec2(1400.0, 300.0))
         .renderer(renderer)
         .build_ui(move |ui| {
             let panel = ui.visuals().panel_fill;
@@ -83,7 +83,7 @@ fn minor_grid_icon_is_green_like_plot_grid() {
     h.ctx.set_visuals(egui::Visuals::light());
     h.run();
     // Minor grid is not a silx toolbar button: it sits in the "…" menu.
-    h.get_by_label("…").click();
+    h.get_by_label("Plot options").click();
     h.run();
     let rect = h
         .get_all_by_role(egui::accesskit::Role::Button)
