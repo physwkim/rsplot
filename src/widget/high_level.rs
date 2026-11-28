@@ -5234,6 +5234,12 @@ impl PlotWidget {
         if let Some(record) = self.item_record_mut(handle) {
             record.curve_data = curve_data;
         }
+        // The backend holds the base style until the highlight is laid over
+        // it: an item activated before its data was retained (`addCurve` in
+        // legacy mode) or just updated is highlighted from here.
+        if self.is_highlighted_curve(handle) {
+            self.sync_curve_highlight(handle);
+        }
     }
 
     /// The retained full [`CurveData`] for a curve-like item, if any.
@@ -5577,14 +5583,6 @@ impl PlotWidget {
             self.set_record_curve_data(handle, Some(curve_data));
             if let Some(record) = self.item_record_mut(handle) {
                 record.alpha = alpha;
-            }
-            // The base push above renders the new BASE style. If this is the
-            // active (highlighted) curve, re-overlay the highlight through the
-            // single owner so updating it does not silently drop the highlight
-            // (silx re-applies the current style on data/style change). For
-            // non-active curves the base push is already correct, so skip.
-            if self.is_highlighted_curve(handle) {
-                self.sync_curve_highlight(handle);
             }
             self.apply_auto_limits();
             true
@@ -20183,6 +20181,23 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    /// silx `_setActiveItem` highlights whichever curve becomes active, also
+    /// the one `addCurve` activates in legacy mode.
+    #[test]
+    fn a_curve_activated_when_added_in_legacy_mode_is_drawn_highlighted() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = super::Plot1D::new(&rs, 0);
+        plot.inner
+            .set_active_curve_selection_mode(super::ActiveCurveSelectionMode::Legacy);
+        let h = plot.add_curve_auto(&[0.0, 1.0], &[0.0, 1.0]);
+        assert_eq!(plot.inner.active_curve(), Some(h));
+        assert_eq!(plot.inner.backend.drawn_curve(h).unwrap().width, 2.0);
+    }
+
     /// silx `_initOtherToolsGroupBox`: the button reads "Mask not finite
     /// values".
     #[test]
