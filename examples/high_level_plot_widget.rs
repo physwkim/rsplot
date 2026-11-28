@@ -21,6 +21,7 @@ enum DemoData {
 
 struct HighLevelWidgetApp {
     plot: PlotWidget,
+    legend_selector: rsplot::LegendSelector,
     demo: DemoData,
     events: Vec<String>,
 }
@@ -33,6 +34,7 @@ impl HighLevelWidgetApp {
             .expect("eframe must use the wgpu renderer (NativeOptions.renderer = Wgpu)");
         let mut app = Self {
             plot: PlotWidget::new(render_state, 0),
+            legend_selector: rsplot::LegendSelector::new(),
             demo: DemoData::Image,
             events: Vec::new(),
         };
@@ -138,7 +140,8 @@ impl eframe::App for HighLevelWidgetApp {
             .default_size(230.0)
             .show(ui, |ui| {
                 ui.heading("Legends");
-                self.plot.show_legend(ui);
+                self.plot
+                    .show_legend_selector(ui, &mut self.legend_selector);
                 ui.separator();
                 ui.heading("Active stats");
                 self.plot.show_active_stats(ui);

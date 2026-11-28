@@ -18,6 +18,7 @@ struct CurveEntry {
 
 struct ShiftActionApp {
     plot: Plot1D,
+    legend_selector: rsplot::LegendSelector,
     curves: Vec<CurveEntry>,
     status: String,
 }
@@ -49,6 +50,7 @@ impl ShiftActionApp {
 
         Self {
             plot,
+            legend_selector: rsplot::LegendSelector::new(),
             curves: vec![
                 CurveEntry {
                     handle: triangle_handle,
@@ -96,7 +98,8 @@ impl eframe::App for ShiftActionApp {
             .default_size(220.0)
             .show(ui, |ui| {
                 ui.heading("Legends");
-                self.plot.show_legend(ui);
+                self.plot
+                    .show_legend_selector(ui, &mut self.legend_selector);
             });
 
         egui::CentralPanel::default().show(ui, |ui| {

@@ -13,6 +13,7 @@ const N: usize = 360;
 
 struct Plot1dApp {
     plot: Plot1D,
+    legend_selector: rsplot::LegendSelector,
     curve: rsplot::ItemHandle,
     phase: f64,
     events: Vec<String>,
@@ -51,6 +52,7 @@ impl Plot1dApp {
 
         Self {
             plot,
+            legend_selector: rsplot::LegendSelector::new(),
             curve,
             phase: 0.0,
             events: Vec::new(),
@@ -82,7 +84,8 @@ impl eframe::App for Plot1dApp {
             .default_size(230.0)
             .show(ui, |ui| {
                 ui.heading("Legends");
-                self.plot.show_legend(ui);
+                self.plot
+                    .show_legend_selector(ui, &mut self.legend_selector);
                 ui.separator();
                 ui.heading("Active stats");
                 self.plot.show_active_stats(ui);
