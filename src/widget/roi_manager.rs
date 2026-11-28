@@ -246,6 +246,46 @@ impl RoiTableEdit {
     }
 }
 
+/// Colour of the lines between the cells of a Qt `QTableView` (`showGrid`),
+/// and of its frame, measured on silx's ROI table.
+const GRID_COLOR: egui::Color32 = egui::Color32::from_gray(188);
+const FRAME_COLOR: egui::Color32 = egui::Color32::from_gray(184);
+
+/// A Fusion `QCheckBox` indicator as the ROI table shows it: a 13 px white box
+/// with a grey border and a black check mark, whatever its state.
+fn table_checkbox(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
+    let size = ui.spacing().interact_size.y;
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, "")
+    });
+    let painter = ui.painter();
+    let indicator = egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0));
+    painter.rect(
+        indicator,
+        2.0,
+        egui::Color32::WHITE,
+        egui::Stroke::new(1.0, FRAME_COLOR),
+        egui::StrokeKind::Inside,
+    );
+    if *value {
+        let c = indicator.center();
+        painter.add(egui::Shape::line(
+            vec![
+                c + egui::vec2(-3.0, 0.0),
+                c + egui::vec2(-1.0, 3.0),
+                c + egui::vec2(3.5, -3.5),
+            ],
+            egui::Stroke::new(1.8, egui::Color32::BLACK),
+        ));
+    }
+    response
+}
+
 /// silx `RegionOfInterestTableWidget`: Label (visibility check and name), Edit,
 /// Kind, Coordinates and a delete column, one row per ROI of the plot.
 pub struct RegionOfInterestTableWidget;
@@ -326,25 +366,31 @@ impl RegionOfInterestTableWidget {
         let current = plot.current_roi();
         let mut edits = Vec::new();
         let coordinates_width = Self::coordinates_width(ui, &rows, extra_header.is_some());
-        egui::ScrollArea::vertical()
+        // Cell origins per column / row, to draw the grid once the Grid has
+        // laid its cells out.
+        let (mut column_x, mut row_y) = (Vec::new(), Vec::new());
+        let background = ui.painter().add(egui::Shape::Noop);
+        let table = egui::ScrollArea::vertical()
             .max_height(200.0)
             .show(ui, |ui| {
                 egui::Grid::new("roi_manager_table")
                     .num_columns(Self::HEADERS.len() + usize::from(extra_header.is_some()))
                     .striped(true)
                     .show(ui, |ui| {
+                        row_y.push(ui.cursor().min.y);
                         for h in Self::HEADERS {
-                            ui.label(h);
+                            column_x.push(ui.label(h).rect.min.x);
                         }
                         if let Some(h) = extra_header {
-                            ui.label(h);
+                            column_x.push(ui.label(h).rect.min.x);
                         }
                         ui.end_row();
                         for (index, row) in rows.iter().enumerate() {
+                            row_y.push(ui.cursor().min.y);
                             let (mut visible, mut name) = (row.visible, row.name.clone());
                             let changed = ui
                                 .horizontal(|ui| {
-                                    let a = ui.checkbox(&mut visible, "").changed();
+                                    let a = table_checkbox(ui, &mut visible).changed();
                                     let b = ui
                                         .add_sized(
                                             [Self::LABEL_WIDTH, ui.spacing().interact_size.y],
@@ -363,7 +409,7 @@ impl RegionOfInterestTableWidget {
                                 });
                             }
                             let mut editable = row.editable;
-                            if ui.checkbox(&mut editable, "").changed() {
+                            if table_checkbox(ui, &mut editable).changed() {
                                 edits.push(RoiTableEdit::Editable { index, editable });
                             }
                             ui.label(&row.kind);
@@ -387,8 +433,14 @@ impl RegionOfInterestTableWidget {
                                     RoiTableEdit::MakeCurrent { index }
                                 });
                             }
-                            if icons::icon_button(ui, "remove", false, true, "Remove this ROI")
-                                .clicked()
+                            if icons::framed_icon_button(
+                                ui,
+                                "remove",
+                                false,
+                                true,
+                                "Remove this ROI",
+                            )
+                            .clicked()
                             {
                                 edits.push(RoiTableEdit::Delete { index });
                             }
@@ -401,8 +453,38 @@ impl RegionOfInterestTableWidget {
                             }
                             ui.end_row();
                         }
-                    });
+                    })
             });
+        // Qt `QTableView`: white viewport, a line between cells, a frame.
+        let gap = ui.spacing().item_spacing;
+        let frame = table
+            .inner
+            .response
+            .rect
+            .expand2(egui::vec2(gap.x / 2.0, 2.0));
+        let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
+        let grid = egui::Stroke::new(1.0, GRID_COLOR);
+        for &x in column_x.iter().skip(1) {
+            let x = (x - gap.x / 2.0).floor() + 0.5;
+            shapes.push(egui::Shape::line_segment(
+                [egui::pos2(x, frame.min.y), egui::pos2(x, frame.max.y)],
+                grid,
+            ));
+        }
+        for &y in row_y.iter().skip(1) {
+            let y = (y - gap.y / 2.0).floor() + 0.5;
+            shapes.push(egui::Shape::line_segment(
+                [egui::pos2(frame.min.x, y), egui::pos2(frame.max.x, y)],
+                grid,
+            ));
+        }
+        shapes.push(egui::Shape::rect_stroke(
+            frame,
+            0.0,
+            egui::Stroke::new(1.0, FRAME_COLOR),
+            egui::StrokeKind::Inside,
+        ));
+        ui.painter().set(background, egui::Shape::Vec(shapes));
         for edit in edits {
             edit.apply(plot);
         }
@@ -1140,5 +1222,92 @@ mod tests {
         harness.get_by_label(&other_coords).click();
         harness.run();
         assert_eq!(app.borrow().1.current_roi(), None);
+    }
+    /// The shapes `RegionOfInterestTableWidget::ui` paints for one ROI, light theme.
+    fn table_shapes() -> Vec<egui::Shape> {
+        let mut plot = test_plot();
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let ctx = egui::Context::default();
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = egui::Color32::from_gray(239);
+        ctx.set_visuals(visuals);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(500.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| RegionOfInterestTableWidget::ui(ui, &mut plot));
+        out.textures_delta.clear();
+        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
+            }
+        }
+        let mut flat = Vec::new();
+        for clipped in out.shapes {
+            flatten(clipped.shape, &mut flat);
+        }
+        flat
+    }
+
+    /// Qt's `QTableView` grid (`showGrid`) and frame: a line between every
+    /// pair of columns and rows, inside an outline.
+    #[test]
+    fn table_has_a_grid_and_a_frame() {
+        let shapes = table_shapes();
+        let gray = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2 && c.r() == c.g();
+        let (mut vertical, mut horizontal, mut frame) = (0, 0, 0);
+        for shape in &shapes {
+            match shape {
+                egui::Shape::LineSegment { points, stroke } if gray(stroke.color, 188) => {
+                    if points[0].x == points[1].x {
+                        vertical += 1;
+                    } else {
+                        horizontal += 1;
+                    }
+                }
+                egui::Shape::Rect(r) if gray(r.stroke.color, 184) && r.rect.width() > 100.0 => {
+                    frame += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(vertical, 4, "one line between each of the five columns");
+        assert!(horizontal >= 1, "a line under the header row");
+        assert_eq!(frame, 1);
+    }
+
+    /// Qt draws an unchecked table checkbox as a white box with a grey border,
+    /// not a grey filled one.
+    #[test]
+    fn table_checkboxes_are_white_boxes() {
+        let boxes = table_shapes()
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect.width() < 20.0 && r.rect.height() < 20.0 => Some(r),
+                _ => None,
+            })
+            .filter(|r| r.fill == egui::Color32::WHITE)
+            .count();
+        assert_eq!(boxes, 2, "the visible and the Edit checkbox");
+    }
+
+    /// silx `_DeleteRegionOfInterestToolButton` is a `QToolButton` outside a
+    /// toolbar, so Fusion frames it at rest.
+    #[test]
+    fn delete_button_is_framed() {
+        let gradients = table_shapes()
+            .into_iter()
+            .filter(
+                |s| matches!(s, egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default()),
+            )
+            .count();
+        assert_eq!(gradients, 1);
     }
 }
