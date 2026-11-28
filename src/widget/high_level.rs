@@ -20872,16 +20872,24 @@ impl StackView {
         let mut play = self.play.clone();
         let current = self.current_frame;
         let label = self.browser_label();
-        let action = ui
-            .horizontal(|ui| {
-                self.plane_selection_ui(ui);
-                ui.label(label);
-                ui.add_enabled_ui(loaded, |ui| {
-                    crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
-                })
-                .inner
+        // The row sits on the window grey (silx `QWidget` background), under
+        // the widgets, across the full width.
+        let background = ui.painter().add(egui::Shape::Noop);
+        let row = ui.horizontal(|ui| {
+            self.plane_selection_ui(ui);
+            ui.label(label);
+            ui.add_enabled_ui(loaded, |ui| {
+                crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
             })
-            .inner;
+            .inner
+        });
+        let action = row.inner;
+        let full_width =
+            egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), row.response.rect.y_range());
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(full_width, 0.0, egui::Color32::from_gray(239)),
+        );
         self.play = play;
         if let Some(action) = action {
             self.goto_frame(action.target(current, n));

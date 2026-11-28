@@ -239,3 +239,15 @@ fn tab_moves_focus_through_the_frame_row_left_to_right() {
         .expect("slider focused");
     assert_eq!(&seen[start..start + order.len()], order, "{seen:?}");
 }
+
+#[test]
+fn the_frame_row_is_window_grey() {
+    // silx draws the browser row on the `QWidget` background (239), not the
+    // 248 of the plot's surroundings.
+    let mut h = harness();
+    let img = h.render().expect("headless wgpu render");
+    let (w, _) = img.dimensions();
+    assert_eq!(pixel!(img, 9, 16), [239; 3]);
+    // Beyond the last widget the row is still grey across the full width.
+    assert_eq!(pixel!(img, w - 9, 9), [239; 3]);
+}
