@@ -8195,8 +8195,9 @@ impl PlotWidget {
         if let Some(plot_tools) = plot_tools {
             plot_tools(ui, self);
         }
-        icons::toolbar_separator(ui);
+        // silx's CompareImages window has no output toolbar, hence no gap for it.
         if kind != ToolbarKind::Compare {
+            icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, self, out);
         }
         if let Some(tools) = inserted {
@@ -20534,6 +20535,47 @@ mod tests {
         assert_eq!(state.cut, 5.0 * 33.0 - 1.0);
         assert_eq!(state.menu_from, 5.0 * 33.0 + 15.0);
         let _ = h.query_by_label("»");
+    }
+
+    /// silx's CompareImages window has three toolbars (interactive mode,
+    /// image, compare), so the row holds a leading grip and two group gaps:
+    /// the image and compare toolbars are one gap apart, not two.
+    #[test]
+    fn compare_images_toolbar_draws_the_grips_silx_draws() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut cmp = super::CompareImages::new(&rs, 0);
+        let ctx = egui::Context::default();
+        let mut vis = egui::Visuals::light();
+        vis.panel_fill = egui::Color32::from_gray(246);
+        ctx.set_visuals(vis);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            cmp.show_toolbar(ui);
+        });
+        out.textures_delta.clear();
+        // Six dark dots per column, two columns per grip.
+        let dots = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) => Some(m),
+                _ => None,
+            })
+            .flat_map(|m| m.vertices.chunks(4))
+            .filter(|quad| quad[0].color == egui::Color32::from_gray(189))
+            .count();
+        // Leading grip, interactive|image, image|compare, compare|"…".
+        assert_eq!(dots / 12, 4, "{dots} dots");
     }
 
     /// silx `_setActiveItem` highlights whichever curve becomes active, also
