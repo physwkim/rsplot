@@ -10828,26 +10828,18 @@ impl PlotWidget {
         self.roi_manager = std::mem::take(&mut self.roi_manager).with_single_shot(single_shot);
     }
 
-    /// Show a compact ROI manager panel: the silx
-    /// [`RegionOfInterestTableWidget`](crate::widget::roi_manager::RegionOfInterestTableWidget),
-    /// followed by the silx `CreateRoiModeAction` buttons, a
-    /// `RoiModeSelectorAction` for the current ROI and a clear-all button.
-    /// Row edits go through the plot's owner APIs.
+    /// Show a compact ROI manager panel in silx's dock order: the
+    /// `CreateRoiModeAction` toolbar, a `RoiModeSelectorAction` for the current
+    /// ROI, the
+    /// [`RegionOfInterestTableWidget`](crate::widget::roi_manager::RegionOfInterestTableWidget)
+    /// and a clear-all button. Row edits go through the plot's owner APIs.
     ///
-    /// ROIs are created by the silx creation actions below the table, which arm
-    /// a draw on the plot; the table shows each one as it is finalized.
+    /// The creation actions arm a draw on the plot; the table shows each ROI
+    /// as it is finalized.
     pub fn show_roi_manager(&mut self, ui: &mut egui::Ui) {
-        crate::widget::roi_manager::RegionOfInterestTableWidget::ui(ui, self);
-
-        // --- silx creation actions + current-ROI mode selector ---
         let mut manager = std::mem::take(&mut self.roi_manager);
-        manager.creation_toolbar(ui, self);
+        manager.panel(ui, self, false);
         self.roi_manager = manager;
-
-        // --- clear all ---
-        if !self.backend.plot().rois.is_empty() && ui.button("Clear all").clicked() {
-            self.clear_rois();
-        }
     }
 
     pub fn pick_item(&self, p: egui::Pos2, item: ItemHandle) -> Option<PickResult> {

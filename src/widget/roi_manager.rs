@@ -102,9 +102,8 @@ impl RoiManagerWidget {
     }
 
     /// silx toolbar: one checkable "Add <ROI>" action per kind, then the
-    /// interaction-mode selector of the current ROI. Shared by [`Self::ui`] and
-    /// `PlotWidget::show_roi_manager`.
-    pub fn creation_toolbar(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) {
+    /// interaction-mode selector of the current ROI.
+    fn creation_toolbar(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) {
         let roi_created = std::mem::take(&mut self.roi_created);
         // The `QToolBar` of silx's dock: 2 px margins, 1 px between buttons.
         egui::Frame::NONE
@@ -160,10 +159,18 @@ impl RoiManagerWidget {
     /// [`RegionOfInterestTableWidget`] rows, each followed by an "Appearance"
     /// cell with the colour, line and fill controls.
     pub fn ui(&mut self, ui: &mut egui::Ui, plot: &mut Plot2D) {
+        self.panel(ui, plot, true);
+    }
+
+    /// The one layout of silx's ROI dock, shared by [`Self::ui`] and
+    /// `PlotWidget::show_roi_manager`: creation toolbar, mode selector, table
+    /// (with the "Appearance" column when `appearance`), then "Clear all".
+    pub fn panel(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget, appearance: bool) {
         self.creation_toolbar(ui, plot);
         // The plot owns the fallback colour; read it before the row loop.
         let default_color = plot.plot().roi_color;
-        RegionOfInterestTableWidget::ui_with(ui, plot, Some("Appearance"), |ui, i, r| {
+        let header = appearance.then_some("Appearance");
+        RegionOfInterestTableWidget::ui_with(ui, plot, header, |ui, i, r| {
             // Per-ROI color (defaults to the plot's ROI color).
             let mut color = r.color.unwrap_or(default_color);
             if ui.color_edit_button_srgba(&mut color).changed() {
