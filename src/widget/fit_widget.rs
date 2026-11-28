@@ -121,21 +121,40 @@ struct ActionClicks {
     dismiss: bool,
 }
 
+/// Minimum width of a Qt `QPushButton`.
+const BUTTON_MIN_WIDTH: f32 = 80.0;
+
 /// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
-/// always enabled.
+/// always enabled. The buttons keep their natural size; two equal expanding
+/// spacers (the layout's `QSpacerItem`s) spread them over the row.
 fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
-    let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
-    let size = egui::vec2(width, ui.spacing().interact_size.y);
-    ui.horizontal(|ui| ActionClicks {
-        estimate: ui
-            .add_enabled(has_data, egui::Button::new("Estimate").min_size(size))
-            .clicked(),
-        start_fit: ui
-            .add_enabled(has_data, egui::Button::new("Start Fit").min_size(size))
-            .clicked(),
-        dismiss: ui
-            .add(egui::Button::new("Dismiss").min_size(size))
-            .clicked(),
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let height = ui.spacing().interact_size.y;
+    let labels = ["Estimate", "Start Fit", "Dismiss"];
+    let sizes = labels.map(|label| {
+        let text = ui.fonts_mut(|f| {
+            f.layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+        });
+        egui::vec2(
+            (text.size().x + 2.0 * ui.spacing().button_padding.x).max(BUTTON_MIN_WIDTH),
+            height,
+        )
+    });
+    let total: f32 = sizes.iter().map(|s| s.x).sum();
+    let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ActionClicks {
+            estimate: ui
+                .add_enabled(has_data, egui::Button::new(labels[0]).min_size(sizes[0]))
+                .clicked(),
+            start_fit: ui
+                .add_enabled(has_data, egui::Button::new(labels[1]).min_size(sizes[1]))
+                .clicked(),
+            dismiss: ui
+                .add(egui::Button::new(labels[2]).min_size(sizes[2]))
+                .clicked(),
+        }
     })
     .inner
 }
@@ -2180,6 +2199,25 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    /// silx `FitActionsButtons`: the three buttons keep their own size and are
+    /// spread over the row by two equal spacers, not stretched to a third of
+    /// the width each.
+    #[test]
+    fn action_buttons_keep_their_size_with_equal_gaps() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let h = row_harness(|ui| {
+            action_buttons(ui, true);
+        });
+        let rect = |label: &str| h.get_by_label(label).accesskit_node().raw_bounds().unwrap();
+        let (a, b, c) = (rect("Estimate"), rect("Start Fit"), rect("Dismiss"));
+        for r in [a, b, c] {
+            assert!(r.x1 - r.x0 <= 100.0, "button stays normal size: {r:?}");
+        }
+        let (g1, g2) = (b.x0 - a.x1, c.x0 - b.x1);
+        assert!(g1 > 20.0, "gap between buttons: {g1}");
+        assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
