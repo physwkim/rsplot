@@ -16,11 +16,15 @@ use crate::core::backend::{
     Backend, CurveColor, CurveSpec, ImagePixelsSpec, ImageSpec, ItemHandle, MarkerSpec, PickResult,
     ShapeSpec, TriangleSpec,
 };
+use crate::core::curve_pick::CurvePickData;
 use crate::core::marker::Marker;
 use crate::core::plot::{Plot, PlotId};
 use crate::core::shape::{DrawSeq, Shape, ShapeKind};
-use crate::core::transform::{KeepDim, Margins, OrthoMatrix, Scale, Transform, YAxis};
+use crate::core::transform::{
+    KeepDim, Margins, OrthoMatrix, Scale, Transform, YAxis, clamp_axis_limits,
+};
 use crate::core::triangles::Triangles;
+use crate::image_index;
 use crate::render::gpu_curve::{CurveData, CurvePipeline, GpuCurve, gpu_color};
 use crate::render::gpu_image::{
     AggregationMode, GpuImage, ImageData, ImagePipeline, ImagePixels, aggregate_blocks,
@@ -257,7 +261,7 @@ impl WgpuResources {
                 },
             };
             curve.sync_axis_scale(queue, axis_scale);
-            curve.write_uniforms(queue, ortho, axis_scale, viewport_px, 1.0);
+            curve.write_uniforms(queue, ortho, viewport_px, 1.0);
         }
         let plot_data = self.plots.get(&plot_id).ok_or_else(no_data)?;
 
@@ -452,8 +456,6 @@ impl BackendItem {
 /// silx `Curve._DEFAULT_Z_LAYER` (also histograms and scatters); images,
 /// shapes and markers default to 0.
 const CURVE_DEFAULT_Z: f32 = 1.0;
-/// silx `BackendOpenGL._PICK_OFFSET`.
-const CURVE_PICK_OFFSET_PX: f32 = 3.0;
 /// silx `addShape` default layer.
 const SHAPE_DEFAULT_Z: f32 = 2.0;
 
@@ -975,9 +977,15 @@ impl Backend for WgpuBackend {
         y2: Option<(f64, f64)>,
         keep: Option<KeepDim>,
     ) {
+        let x_log = self.plot.x_scale == Scale::Log10;
+        let y_log = self.plot.y_scale == Scale::Log10;
+        let (xmin, xmax) = clamp_axis_limits(xmin, xmax, x_log);
+        let (ymin, ymax) = clamp_axis_limits(ymin, ymax, y_log);
         self.plot.limits = (xmin, xmax, ymin, ymax);
-        if let Some(y2) = y2 {
-            self.plot.y2 = y2;
+        if let Some((lo, hi)) = y2 {
+            // silx scales the right axis with the left Y log state (`setLimits`
+            // takes `getYAxis(axis="right")`, whose `_isLogarithmic` tracks left).
+            self.plot.y2 = clamp_axis_limits(lo, hi, y_log);
         }
         self.plot.refit_aspect_keeping(keep);
     }
@@ -1151,7 +1159,8 @@ fn curve_data_from_spec(spec: CurveSpec<'_>) -> CurveData {
         .with_width(spec.line_width)
         .with_line_style(spec.line_style)
         .with_marker_size(spec.symbol_size)
-        .with_y_axis(spec.y_axis);
+        .with_y_axis(spec.y_axis)
+        .with_precision(spec.precision);
     if let CurveColor::PerVertex(colors) = spec.color {
         curve = curve.with_colors(
             colors
@@ -1284,61 +1293,23 @@ fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
     marker
 }
 
-/// silx `__pickCurves` + `GLPlotCurve2D.pick`: the pick box is the cursor ±
-/// `max(3 px, symbol size / 2, line width / 2)`, clipped to the data area. A
-/// vertex inside it is picked; with a line, so is the lower vertex of a segment
-/// crossing it. A curve with neither line nor symbol is never picked. All
-/// picked indices are returned, in index order.
+/// The silx curve pick ([`pick_curve_indices`](crate::core::curve_pick::pick_curve_indices))
+/// with the picked vertices' data coordinates.
 fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<PickResult> {
-    let has_line = data.line_style != crate::core::items::LineStyle::None;
-    let has_symbol = data.symbol.is_some();
-    if !has_line && !has_symbol {
-        return None;
-    }
-    let mut offset = CURVE_PICK_OFFSET_PX;
-    if has_symbol {
-        offset = offset.max(data.marker_size / 2.0);
-    }
-    if has_line {
-        offset = offset.max(data.width / 2.0);
-    }
-    let area = transform.area;
-    let pick = Rect::from_min_max(
-        Pos2::new(
-            (cursor.x - offset).max(area.left()).min(area.right()),
-            (cursor.y - offset).max(area.top()).min(area.bottom()),
-        ),
-        Pos2::new(
-            (cursor.x + offset).max(area.left()).min(area.right()),
-            (cursor.y + offset).max(area.top()).min(area.bottom()),
-        ),
+    let indices = crate::core::curve_pick::pick_curve_indices(
+        &CurvePickData {
+            x: &data.x,
+            y: &data.y,
+            x_error: data.x_error.as_ref(),
+            y_error: data.y_error.as_ref(),
+            precision: data.precision,
+        },
+        data.line_style.draws_line(),
+        data.symbol.is_some().then_some(data.marker_size),
+        data.width,
+        transform,
+        cursor,
     );
-    let pixels: Vec<Option<Pos2>> = data
-        .x
-        .iter()
-        .zip(&data.y)
-        .map(|(&x, &y)| {
-            let p = transform.data_to_pixel(x, y);
-            (p.x.is_finite() && p.y.is_finite()).then_some(p)
-        })
-        .collect();
-    let mut indices: Vec<usize> = pixels
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.is_some_and(|p| pick.contains(p)))
-        .map(|(index, _)| index)
-        .collect();
-    if has_line {
-        for (index, pair) in pixels.windows(2).enumerate() {
-            let (Some(a), Some(b)) = (pair[0], pair[1]) else {
-                continue;
-            };
-            if !pick.contains(a) && !pick.contains(b) && segment_crosses_rect(a, b, pick) {
-                indices.push(index);
-            }
-        }
-        indices.sort_unstable();
-    }
     if indices.is_empty() {
         return None;
     }
@@ -1349,34 +1320,9 @@ fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<P
     })
 }
 
-/// Whether the segment `a`-`b` meets `rect` (Liang-Barsky clip).
-fn segment_crosses_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
-    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
-    let d = b - a;
-    for (p, q) in [
-        (-d.x, a.x - rect.left()),
-        (d.x, rect.right() - a.x),
-        (-d.y, a.y - rect.top()),
-        (d.y, rect.bottom() - a.y),
-    ] {
-        if p == 0.0 {
-            if q < 0.0 {
-                return false;
-            }
-        } else {
-            let t = q / p;
-            if p < 0.0 {
-                t0 = t0.max(t);
-            } else {
-                t1 = t1.min(t);
-            }
-        }
-    }
-    t0 <= t1
-}
-
 fn pick_image_pixel(data: &ImageData, transform: &Transform, cursor: Pos2) -> Option<(u32, u32)> {
-    let (col, row) = image_index(data, transform, cursor)?;
+    let dims = (data.width, data.height);
+    let (col, row) = image_index(transform, data.origin, data.scale, dims, cursor)?;
     image_pixel_pickable(data, col, row).then_some((col, row))
 }
 
@@ -1509,23 +1455,6 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ap = p - a;
     let t = (ap.dot(ab) / ab_len_sq).clamp(0.0, 1.0);
     p.distance(a + t * ab)
-}
-
-fn image_index(data: &ImageData, transform: &Transform, cursor: Pos2) -> Option<(u32, u32)> {
-    if data.scale.0 <= 0.0 || data.scale.1 <= 0.0 {
-        return None;
-    }
-    let (x, y) = transform.pixel_to_data(cursor);
-    if !x.is_finite() || !y.is_finite() {
-        return None;
-    }
-    let col = ((x - data.origin.0) / data.scale.0).floor();
-    let row = ((y - data.origin.1) / data.scale.1).floor();
-    if col < 0.0 || row < 0.0 {
-        return None;
-    }
-    let (col, row) = (col as u32, row as u32);
-    (col < data.width && row < data.height).then_some((col, row))
 }
 
 /// Install [`WgpuResources`] into eframe's `RenderState`. A no-op if already
@@ -1837,11 +1766,10 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                         let (ortho, axis_scale) = self.matrices_for(curve.y_axis);
                         curve.sync_axis_scale(queue, axis_scale);
                         curve.ensure_decimated(queue, x_min, x_max, self.decimate_columns);
-                        curve.ensure_arclen(queue, ortho, axis_scale, self.viewport_px);
+                        curve.ensure_arclen(queue, ortho, self.viewport_px);
                         curve.write_uniforms(
                             queue,
                             ortho,
-                            axis_scale,
                             self.viewport_px,
                             screen_descriptor.pixels_per_point,
                         );
@@ -1882,6 +1810,7 @@ mod tests {
     use egui::{Color32, Rect, pos2};
 
     use crate::core::colormap::Colormap;
+    use crate::core::curve_pick::DataPrecision;
     use crate::core::items::{Baseline, ErrorBars, LineStyle, Symbol};
     use crate::core::marker::{MarkerConstraint, MarkerKind};
     use crate::render::gpu_image::{ImagePixels, InterpolationMode};
@@ -1912,9 +1841,11 @@ mod tests {
             baseline: Baseline::PerPoint(vec![1.0, 1.5, 2.0]),
             x_label: None,
             y_label: None,
+            precision: DataPrecision::F32,
         };
 
         let curve = curve_data_from_spec(spec);
+        assert_eq!(curve.precision, DataPrecision::F32);
         assert_eq!(curve.x, x);
         assert_eq!(curve.y, y);
         assert_eq!(curve.color, apply_alpha(colors[0], 0.5));
@@ -2072,10 +2003,9 @@ mod tests {
         );
 
         assert_eq!(
-            image_index(&image, &transform, pos2(150.0, 150.0)),
-            Some((1, 1))
+            pick_image_pixel(&image, &transform, pos2(450.0, 150.0)),
+            None
         );
-        assert_eq!(image_index(&image, &transform, pos2(450.0, 150.0)), None);
         assert_eq!(
             pick_image_pixel(&image, &transform, pos2(150.0, 150.0)),
             Some((1, 1))

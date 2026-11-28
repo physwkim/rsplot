@@ -476,11 +476,19 @@ pub const FLOAT32_MINPOS: f64 = 1.1754943508222875e-38;
 ///
 /// Both bounds are clamped to `[lower, FLOAT32_SAFE_MAX]`, where `lower` is
 /// [`FLOAT32_MINPOS`] on a log axis (`is_log == true`) and [`FLOAT32_SAFE_MIN`]
-/// otherwise. If the clamp leaves `max < min` the two are swapped; if it leaves
-/// `max == min` the range is expanded the way silx does:
+/// otherwise. If the clamp leaves `max < min` the two are swapped. A range
+/// whose scaled span (log10 on a log axis) is under [`FLOAT32_MINPOS`] is
+/// degenerate, not only `max == min` as in silx: [`Transform::ortho_matrix_f64`]
+/// divides by that span before its one cast to f32, which then overflows and
+/// draws nothing. A degenerate range is expanded about its middle `v` the way
+/// silx expands `max == min`:
 /// - `v == 0` → `(-0.1, 0.1)`
 /// - `v < 0`  → `(max(v * 1.1, FLOAT32_SAFE_MIN), v * 0.9)`
 /// - `v > 0`  → `(v * 0.9, min(v * 1.1, FLOAT32_SAFE_MAX))`
+///
+/// When that ±10% is still degenerate, `v` counts as 0 (`|v| < 5 ·
+/// FLOAT32_MINPOS` on a linear axis; never on a log axis, whose ±10% spans
+/// `log10(1.1 / 0.9)`).
 ///
 /// A `NaN` bound clamps to `lower`, unlike silx where `numpy.clip` passes the
 /// NaN through (a broken window); this port keeps the result finite and ordered.
@@ -500,23 +508,32 @@ pub fn clamp_axis_limits(min: f64, max: f64, is_log: bool) -> (f64, f64) {
             v.clamp(lower, FLOAT32_SAFE_MAX)
         }
     };
+    let projectable = |lo: f64, hi: f64| {
+        let span = if is_log {
+            hi.log10() - lo.log10()
+        } else {
+            hi - lo
+        };
+        span >= FLOAT32_MINPOS
+    };
     let mut vmin = clip(min);
     let mut vmax = clip(max);
 
     if vmax < vmin {
         std::mem::swap(&mut vmin, &mut vmax);
-    } else if vmax == vmin {
-        let v = vmin;
-        if v == 0.0 {
-            vmin = -0.1;
-            vmax = 0.1;
-        } else if v < 0.0 {
-            vmax = v * 0.9;
-            vmin = (v * 1.1).max(FLOAT32_SAFE_MIN);
+    }
+    if !projectable(vmin, vmax) {
+        let v = vmin + 0.5 * (vmax - vmin);
+        let expanded = if v < 0.0 {
+            ((v * 1.1).max(FLOAT32_SAFE_MIN), v * 0.9)
         } else {
-            vmax = (v * 1.1).min(FLOAT32_SAFE_MAX);
-            vmin = v * 0.9;
-        }
+            (v * 0.9, (v * 1.1).min(FLOAT32_SAFE_MAX))
+        };
+        (vmin, vmax) = if projectable(expanded.0, expanded.1) {
+            expanded
+        } else {
+            (-0.1, 0.1)
+        };
     }
     (vmin, vmax)
 }
