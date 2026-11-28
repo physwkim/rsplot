@@ -851,7 +851,37 @@ enum ValueColumn {
 /// `Parameters.validate`).
 fn parse_cell_number(text: &str) -> Option<f64> {
     let v: f64 = text.trim().parse().ok()?;
-    format_g(v, 0, 6).parse().ok()
+    Some(round_to_cell(v))
+}
+
+/// `v` as the table keeps it: written as `"%8g"` text and read back.
+fn round_to_cell(v: f64) -> f64 {
+    format_g(v, 0, 6).parse().unwrap_or(v)
+}
+
+/// `c` with its numeric payload rounded as the table cells hold it
+/// (silx `fillFromFit` formats `val1`/`val2` with `%8g` before `cons1`/`cons2`
+/// are read from them).
+fn round_constraint(c: Constraint) -> Constraint {
+    match c {
+        Constraint::Quoted { min, max } => Constraint::Quoted {
+            min: round_to_cell(min),
+            max: round_to_cell(max),
+        },
+        Constraint::Factor { reference, factor } => Constraint::Factor {
+            reference,
+            factor: round_to_cell(factor),
+        },
+        Constraint::Delta { reference, delta } => Constraint::Delta {
+            reference,
+            delta: round_to_cell(delta),
+        },
+        Constraint::Sum { reference, sum } => Constraint::Sum {
+            reference,
+            sum: round_to_cell(sum),
+        },
+        other => other,
+    }
 }
 
 /// Apply the text typed into a value cell of row `i`, as silx `onCellChanged`
@@ -1558,6 +1588,13 @@ impl FitWidget {
     /// silx `FitWidget.estimate`: fill the estimation column and the
     /// constraints from the selected function's estimator, without fitting.
     pub fn estimate(&mut self) {
+        self.run_estimate(true);
+    }
+
+    /// [`Self::estimate`]; `as_table_text` rounds the values as the table
+    /// cells hold them (silx `FitWidget.estimate` fills the table, which keeps
+    /// `"%8g"` text), where `FitManager.fit` keeps the estimator's values.
+    fn run_estimate(&mut self, as_table_text: bool) {
         if self.x_data.is_empty() {
             return;
         }
@@ -1576,7 +1613,13 @@ impl FitWidget {
             )
             .map(|(p0, cons)| (model.param_names_for(p0.len()), p0, cons));
         match seed {
-            Some((names, p0, constraints)) => {
+            Some((names, mut p0, mut constraints)) => {
+                if as_table_text {
+                    p0.iter_mut().for_each(|v| *v = round_to_cell(*v));
+                    constraints
+                        .iter_mut()
+                        .for_each(|c| *c = round_constraint(*c));
+                }
                 self.estimation_names = names;
                 self.initial_params = Some(p0);
                 self.constraints = constraints.clone();
@@ -1688,7 +1731,7 @@ impl FitWidget {
             return;
         }
         if self.initial_params.is_none() {
-            self.estimate();
+            self.run_estimate(false);
             if self.initial_params.is_none() {
                 self.fail_fit();
                 return;
@@ -2638,6 +2681,27 @@ mod tests {
         let sigmas = fit.iterative_result.as_ref().unwrap().uncertainties();
         assert_eq!(&sigmas[3..], &[0.0; 3]);
         assert!(values[..3].iter().all(|&v| v != 0.0));
+    }
+
+    /// silx `fillFromFit` writes the estimation into the table as `"%8g"`
+    /// text and `startFit` reads the text back, so the fit starts from the
+    /// rounded value the user sees.
+    #[test]
+    fn estimate_fills_the_table_with_the_rounded_text_values() {
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.123456789 * (-((x - 50.3) / 8.7).powi(2) / 2.0).exp() + 1.0)
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        let p0 = fit.initial_params().expect("estimated").to_vec();
+        assert!(!p0.is_empty());
+        for v in p0 {
+            assert_eq!(Some(v), parse_cell_number(&value_cell_text(v)), "{v}");
+        }
     }
 
     /// Before any estimate the table holds one peak of zeros; ADD makes two.
