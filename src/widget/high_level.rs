@@ -2460,16 +2460,6 @@ fn histogram_retained_data(
     }
 }
 
-/// Scale `color`'s alpha channel by `alpha` (clamped to `[0, 1]`), mirroring the
-/// backend's `apply_alpha`. Delegates to
-/// [`scale_alpha`](crate::core::color::scale_alpha), which scales the *straight*
-/// alpha and keeps the straight RGB — reading the premultiplied `Color32`
-/// accessors and re-wrapping would double-premultiply the RGB for translucent
-/// curve colors.
-fn apply_curve_alpha(color: Color32, alpha: f32) -> Color32 {
-    crate::core::color::scale_alpha(color, alpha)
-}
-
 /// Multiply per-point alpha into each color's alpha channel in place, mirroring
 /// silx `Scatter.__applyColormapToData` (`rgbacolors[:, -1] *= __alpha`,
 /// scatter.py:534-535): the colormap RGBA alpha is scaled by the per-point
@@ -2572,12 +2562,8 @@ fn curve_legend_icon_color(data: &CurveData) -> Color32 {
 /// here keeps the retained copy faithful to what the backend renders.
 fn curve_data_from_spec_hl(spec: &CurveSpec<'_>) -> CurveData {
     let color = match &spec.color {
-        CurveColor::Uniform(color) => apply_curve_alpha(*color, spec.alpha),
-        CurveColor::PerVertex(colors) => colors
-            .first()
-            .copied()
-            .map(|color| apply_curve_alpha(color, spec.alpha))
-            .unwrap_or(Color32::WHITE),
+        CurveColor::Uniform(color) => *color,
+        CurveColor::PerVertex(colors) => colors.first().copied().unwrap_or(Color32::WHITE),
     };
     let mut curve = CurveData::new(spec.x.to_vec(), spec.y.to_vec(), color)
         .with_width(spec.line_width)
@@ -2585,16 +2571,10 @@ fn curve_data_from_spec_hl(spec: &CurveSpec<'_>) -> CurveData {
         .with_marker_size(spec.symbol_size)
         .with_y_axis(spec.y_axis);
     if let CurveColor::PerVertex(colors) = &spec.color {
-        curve = curve.with_colors(
-            colors
-                .iter()
-                .copied()
-                .map(|color| apply_curve_alpha(color, spec.alpha))
-                .collect(),
-        );
+        curve = curve.with_colors(colors.to_vec());
     }
     if let Some(gap_color) = spec.gap_color {
-        curve = curve.with_gap_color(apply_curve_alpha(gap_color, spec.alpha));
+        curve = curve.with_gap_color(gap_color);
     }
     if let Some(symbol) = spec.symbol {
         curve = curve.with_symbol(symbol);
@@ -2959,7 +2939,7 @@ fn active_axis_label_overrides(
     }
 }
 
-fn curve_spec_from_data(curve: &CurveData) -> CurveSpec<'_> {
+fn curve_spec_from_data(curve: &CurveData, alpha: f32) -> CurveSpec<'_> {
     CurveSpec {
         x: &curve.x,
         y: &curve.y,
@@ -2975,7 +2955,7 @@ fn curve_spec_from_data(curve: &CurveData) -> CurveSpec<'_> {
         x_error: curve.x_error.clone(),
         y_error: curve.y_error.clone(),
         fill: curve.fill,
-        alpha: 1.0,
+        alpha,
         symbol_size: curve.marker_size,
         baseline: curve.baseline.clone(),
         // Per-curve axis labels live in the high-level `ItemRecord` (alongside
@@ -3354,6 +3334,11 @@ struct ItemRecord {
     /// Complex data, mode and colormaps of a complex image item (silx
     /// `ImageComplexData`); the displayed image is derived from it.
     complex: Option<ComplexImageState>,
+    /// Global opacity of a curve-like item (silx `AlphaMixIn.getAlpha`). Kept
+    /// apart from [`Self::curve_data`], whose colours stay as the caller gave
+    /// them, so the alpha can be changed again without compounding. Images
+    /// keep theirs in their display attributes.
+    alpha: f32,
 }
 
 /// `((width, height), row-major (re, im))`.
@@ -5361,6 +5346,7 @@ impl PlotWidget {
             draggable: false,
             info: None,
             complex: None,
+            alpha: 1.0,
         });
         self.events.push(PlotEvent::ItemAdded { handle, kind });
         self.auto_activate(handle, kind);
@@ -5410,6 +5396,7 @@ impl PlotWidget {
                 draggable: false,
                 info: None,
                 complex: None,
+                alpha: 1.0,
             });
             self.events.push(PlotEvent::ItemAdded { handle, kind });
         }
@@ -5600,8 +5587,9 @@ impl PlotWidget {
         };
         let highlighted = self.is_highlighted_curve(handle);
         let effective = current_curve_style(&base, &self.active_curve_style, highlighted);
+        let alpha = self.item_record(handle).map_or(1.0, |r| r.alpha);
         self.backend
-            .update_curve(handle, curve_spec_from_data(&effective));
+            .update_curve(handle, curve_spec_from_data(&effective, alpha));
     }
 
     /// Drop a current item that is no longer in the plot.
@@ -5825,7 +5813,7 @@ impl PlotWidget {
 
     /// Add a curve from an existing [`CurveData`] value.
     pub fn add_curve_data(&mut self, curve: &CurveData) -> ItemHandle {
-        self.add_curve_spec(curve_spec_from_data(curve))
+        self.add_curve_spec(curve_spec_from_data(curve, 1.0))
     }
 
     /// Add a curve from [`CurveData`] and assign a legend label in one call.
@@ -5870,6 +5858,7 @@ impl PlotWidget {
         // `legend` so they survive style/highlight re-applications.
         let x_label = spec.x_label.map(ToOwned::to_owned);
         let y_label = spec.y_label.map(ToOwned::to_owned);
+        let alpha = spec.alpha.clamp(0.0, 1.0);
         let handle = self.backend.add_curve(spec);
         self.record_item(handle, kind, bounds, stats, visual);
         self.set_retained_data(handle, Some(data));
@@ -5877,6 +5866,7 @@ impl PlotWidget {
         if let Some(record) = self.item_record_mut(handle) {
             record.x_label = x_label;
             record.y_label = y_label;
+            record.alpha = alpha;
         }
         self.apply_auto_limits();
         handle
@@ -5893,6 +5883,7 @@ impl PlotWidget {
         let visual = curve_spec_legend_visual(&spec, kind);
         let data = curve_spec_retained_data(&spec);
         let curve_data = curve_data_from_spec_hl(&spec);
+        let alpha = spec.alpha.clamp(0.0, 1.0);
         let changes = self.record_curve_data(handle).map_or_else(
             || vec![ItemChangedType::Data],
             |old| curve_changes(old, &curve_data),
@@ -5902,6 +5893,9 @@ impl PlotWidget {
             self.update_item_record(handle, kind, bounds, stats, visual);
             self.set_retained_data(handle, Some(data));
             self.set_record_curve_data(handle, Some(curve_data));
+            if let Some(record) = self.item_record_mut(handle) {
+                record.alpha = alpha;
+            }
             // The base push above renders the new BASE style. If this is the
             // active (highlighted) curve, re-overlay the highlight through the
             // single owner so updating it does not silently drop the highlight
@@ -5919,7 +5913,9 @@ impl PlotWidget {
 
     /// Replace an existing curve by handle from [`CurveData`].
     pub fn update_curve_data(&mut self, handle: ItemHandle, curve: &CurveData) -> bool {
-        self.update_curve_spec(handle, curve_spec_from_data(curve))
+        // silx `setData` leaves the alpha alone.
+        let alpha = self.item_record(handle).map_or(1.0, |r| r.alpha);
+        self.update_curve_spec(handle, curve_spec_from_data(curve, alpha))
     }
 
     /// Add a scatter item (silx `addScatter(x, y, value, colormap=None)`):
@@ -10034,6 +10030,43 @@ impl PlotWidget {
         let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
         attrs.apply(&mut spec);
         self.update_image_spec(handle, spec)
+    }
+
+    /// The opacity of the item at `handle` (silx `AlphaMixIn.getAlpha`): a
+    /// curve, histogram, scatter or image; `None` for any other item.
+    pub fn item_alpha(&self, handle: ItemHandle) -> Option<f32> {
+        let record = self.item_record(handle)?;
+        if record.kind.is_curve_like() {
+            return Some(record.alpha);
+        }
+        self.image_alpha(handle)
+    }
+
+    /// Set the opacity of the item at `handle` (silx `AlphaMixIn.setAlpha`),
+    /// clamped to `[0, 1]`, and re-apply it to what is drawn. Returns `false`
+    /// for an item without an alpha. The colours the item was given are
+    /// untouched, so the alpha can be changed again.
+    pub fn set_item_alpha(&mut self, handle: ItemHandle, alpha: f32) -> bool {
+        let Some(kind) = self.item_kind(handle) else {
+            return false;
+        };
+        if !kind.is_curve_like() {
+            return self.set_image_alpha(handle, alpha);
+        }
+        let alpha = alpha.clamp(0.0, 1.0);
+        let Some(record) = self.item_record_mut(handle) else {
+            return false;
+        };
+        if record.curve_data.is_none() {
+            return false;
+        }
+        if record.alpha == alpha {
+            return true;
+        }
+        record.alpha = alpha;
+        self.sync_curve_highlight(handle);
+        self.emit_item_changes(handle, [ItemChangedType::Alpha]);
+        true
     }
 
     /// The global opacity of the image at `handle` (silx image `getAlpha`,
@@ -21737,8 +21770,15 @@ mod tests {
     #[test]
     fn legend_icon_colour_carries_alpha_and_hides_per_point_colours() {
         let red = Color32::from_rgb(200, 0, 0);
-        let half = CurveData::new(vec![0.0], vec![0.0], apply_curve_alpha(red, 0.5));
-        assert_eq!(curve_legend_icon_color(&half), apply_curve_alpha(red, 0.5));
+        let half = CurveData::new(
+            vec![0.0],
+            vec![0.0],
+            crate::core::color::scale_alpha(red, 0.5),
+        );
+        assert_eq!(
+            curve_legend_icon_color(&half),
+            crate::core::color::scale_alpha(red, 0.5)
+        );
         let per_point = CurveData::new(vec![0.0], vec![0.0], red).with_colors(vec![red]);
         assert_eq!(curve_legend_icon_color(&per_point), Color32::TRANSPARENT);
     }

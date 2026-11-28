@@ -101,6 +101,39 @@ fn rgba_and_complex_images_carry_a_re_applicable_alpha() {
     }
 }
 
+// silx `Curve`, `Histogram` and `Scatter` are `PointsBase`/`AlphaMixIn` items.
+#[test]
+fn curve_histogram_and_scatter_carry_a_re_applicable_alpha() {
+    let mut plot = bare_plot();
+    let red = rsplot::egui::Color32::from_rgb(200, 40, 40);
+    let curve = plot.add_curve(&[0.0, 1.0, 2.0], &[0.0, 1.0, 0.5], red);
+    let histogram = plot
+        .add_histogram(&[0.0, 1.0, 2.0], &[3.0, 4.0], red)
+        .unwrap();
+    let scatter = plot.add_scatter(&[0.0, 1.0, 2.0], &[0.0, 1.0, 0.5], &[1.0, 2.0, 3.0], None);
+    for handle in [curve, histogram, scatter] {
+        assert_eq!(plot.item_alpha(handle), Some(1.0));
+        let before = plot.curve_data(handle).unwrap().clone();
+        assert!(plot.set_item_alpha(handle, 0.5));
+        assert_eq!(plot.item_alpha(handle), Some(0.5));
+        // Alpha is clamped, and a second change starts from the item's own
+        // colours: nothing is baked into them.
+        assert!(plot.set_item_alpha(handle, 3.0));
+        assert_eq!(plot.item_alpha(handle), Some(1.0));
+        let after = plot.curve_data(handle).unwrap();
+        assert_eq!((after.color, &after.colors), (before.color, &before.colors));
+        // A data update keeps the alpha (silx `setData` leaves it alone).
+        assert!(plot.set_item_alpha(handle, 0.25));
+        let data = plot.curve_data(handle).unwrap().clone();
+        assert!(plot.update_curve_data(handle, &data));
+        assert_eq!(plot.item_alpha(handle), Some(0.25));
+    }
+    // Images answer to the same call.
+    let image = plot.add_rgba_image(1, 1, &[[1, 2, 3, 255]]);
+    assert!(plot.set_item_alpha(image, 0.5));
+    assert_eq!(plot.item_alpha(image), Some(0.5));
+}
+
 #[test]
 fn explicit_level_edit_preserves_alpha() {
     let (mut plot, _handle) = plot_with_image(0.3, None);
