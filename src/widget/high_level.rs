@@ -20434,8 +20434,8 @@ impl StackView {
 
     /// Show a perspective selector — a combo box choosing which volume
     /// dimension the frame slider browses (silx `PlaneSelectionWidget`), shown
-    /// even while no stack is loaded. Typically called before
-    /// [`Self::show_frame_controls`].
+    /// even while no stack is loaded. [`Self::show_frame_controls`] already
+    /// draws this row; call this only without it.
     pub fn perspective_ui(&mut self, ui: &mut egui::Ui) {
         if !self.options_visible {
             return;
