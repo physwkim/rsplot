@@ -98,6 +98,8 @@ const END_LABEL_HEIGHT: f32 = 14.0;
 /// Margin kept free at both ends of the bar so edge tick labels fit (silx
 /// `ColorScaleBar._TEXT_MARGIN`, shared by `_ColorScale` and `_TickBar`).
 const TEXT_MARGIN: f32 = 5.0;
+/// Gradient control points (silx `ColorScaleBar._NB_CONTROL_POINTS`).
+const NB_CONTROL_POINTS: usize = 256;
 /// silx default tick density (`_TickBar.DEFAULT_TICK_DENSITY`): ticks per pixel.
 const DEFAULT_TICK_DENSITY: f64 = 0.015;
 
@@ -293,7 +295,7 @@ impl ColorBarWidget {
         let gradient_rect = self.gradient_rect(bar_rect);
         // No colormap: the Disabled WindowText pen and no gradient.
         let stroke = if self.colormap.is_some() {
-            self.paint_gradient(painter, gradient_rect);
+            self.paint_gradient(painter, bar_rect, gradient_rect);
             stroke
         } else {
             Stroke::new(1.0_f32, fg.gamma_multiply(0.4))
@@ -411,38 +413,68 @@ impl ColorBarWidget {
         }
     }
 
-    /// Fill the strip with 256 gradient steps (silx `_ColorScale`,
-    /// `_NB_CONTROL_POINTS = 256`). `vmax` is at the high-value end.
-    fn paint_gradient(&self, painter: &egui::Painter, bar_rect: Rect) {
+    /// Fill `strip` with the colormap gradient (silx `_ColorScale`): a linear
+    /// gradient with `_NB_CONTROL_POINTS = 256` stops stretched over the whole
+    /// `bar_rect` (`QGradient.StretchToDeviceMode`) and shown through `strip`,
+    /// so colours blend smoothly between control points.
+    fn paint_gradient(&self, painter: &egui::Painter, bar_rect: Rect, strip: Rect) {
         let Some(colormap) = &self.colormap else {
             return;
         };
-        let n = 256usize;
-        let length = self.bar_length(bar_rect);
-        let step = length / n as f32;
-        for i in 0..n {
-            // i = 0 at the low-value end -> LUT 0 (vmin); i = n-1 -> LUT 255.
-            let c = colormap.sample(i, 256);
-            let color = Color32::from_rgb(c[0], c[1], c[2]);
-            let strip = match self.orientation {
+        let along = |r: Rect| match self.orientation {
+            ColorBarOrientation::Vertical => (r.top(), r.bottom()),
+            ColorBarOrientation::Horizontal => (r.left(), r.right()),
+        };
+        let (bar_lo, bar_hi) = along(bar_rect);
+        let (lo, hi) = along(strip);
+        // Stop position `t` (0 = vmin end) -> coordinate along the axis.
+        let coord = |t: f32| match self.orientation {
+            ColorBarOrientation::Vertical => bar_hi - t * (bar_hi - bar_lo),
+            ColorBarOrientation::Horizontal => bar_lo + t * (bar_hi - bar_lo),
+        };
+        let t_at = |c: f32| match self.orientation {
+            ColorBarOrientation::Vertical => (bar_hi - c) / (bar_hi - bar_lo),
+            ColorBarOrientation::Horizontal => (c - bar_lo) / (bar_hi - bar_lo),
+        };
+        let last = (NB_CONTROL_POINTS - 1) as f32;
+        let color_at = |t: f32| {
+            let x = (t * last).clamp(0.0, last);
+            let (i, f) = (x.floor() as usize, x.fract());
+            let a = colormap.sample(i, NB_CONTROL_POINTS);
+            let b = colormap.sample((i + 1).min(NB_CONTROL_POINTS - 1), NB_CONTROL_POINTS);
+            let mix = |k: usize| (f32::from(a[k]) * (1.0 - f) + f32::from(b[k]) * f).round() as u8;
+            Color32::from_rgb(mix(0), mix(1), mix(2))
+        };
+        // Cut positions: both edges of the strip and every control point
+        // between them, in increasing coordinate.
+        let mut cuts = vec![lo];
+        let mut stops: Vec<f32> = (0..NB_CONTROL_POINTS)
+            .map(|i| coord(i as f32 / last))
+            .filter(|&c| c > lo && c < hi)
+            .collect();
+        stops.sort_by(f32::total_cmp);
+        cuts.extend(stops);
+        cuts.push(hi);
+        let mut mesh = egui::Mesh::default();
+        for c in cuts {
+            let color = color_at(t_at(c));
+            match self.orientation {
                 ColorBarOrientation::Vertical => {
-                    // Low value (i = 0) at the bottom, high at the top.
-                    let y1 = bar_rect.bottom() - i as f32 * step;
-                    Rect::from_min_max(
-                        pos2(bar_rect.left(), y1 - step - 0.5),
-                        pos2(bar_rect.right(), y1),
-                    )
+                    mesh.colored_vertex(pos2(strip.left(), c), color);
+                    mesh.colored_vertex(pos2(strip.right(), c), color);
                 }
                 ColorBarOrientation::Horizontal => {
-                    let x0 = bar_rect.left() + i as f32 * step;
-                    Rect::from_min_max(
-                        pos2(x0, bar_rect.top()),
-                        pos2(x0 + step + 0.5, bar_rect.bottom()),
-                    )
+                    mesh.colored_vertex(pos2(c, strip.top()), color);
+                    mesh.colored_vertex(pos2(c, strip.bottom()), color);
                 }
-            };
-            painter.rect_filled(strip, egui::CornerRadius::ZERO, color);
+            }
+            let n = mesh.vertices.len() as u32;
+            if n >= 4 {
+                mesh.add_triangle(n - 4, n - 3, n - 2);
+                mesh.add_triangle(n - 3, n - 1, n - 2);
+            }
         }
+        painter.add(egui::Shape::mesh(mesh));
     }
 
     /// Draw major ticks (with labels) and minor sub-ticks along the bar.
@@ -991,6 +1023,38 @@ mod tests {
             _ => false,
         });
         assert!(covers, "no white rect covering the column");
+    }
+
+    #[test]
+    fn the_gradient_is_one_smooth_mesh_not_bands() {
+        // silx `_ColorScale`: a 256-stop QLinearGradient, interpolated between stops.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(70.0, 300.0));
+        let gradient = w.gradient_rect(w.bar_rect(rect));
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.paint(ui.painter(), rect, Color32::BLACK);
+        });
+        let bands = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT))
+            .count();
+        assert_eq!(bands, 0, "filled strips are stepped bands");
+        let mesh = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("gradient mesh");
+        let ys: Vec<f32> = mesh.vertices.iter().map(|v| v.pos.y).collect();
+        let lo = ys.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!((lo, hi), (gradient.top(), gradient.bottom()));
+        // One vertex pair per control point inside the strip, plus its edges.
+        assert!(mesh.vertices.len() >= 2 * 240, "{}", mesh.vertices.len());
     }
 
     // --- tick_frac (silx _TickBar._getRelativePosition) -------------------
