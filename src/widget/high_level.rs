@@ -393,6 +393,23 @@ impl PlotItemKind {
 
     /// `true` when silx's `_getItem(kind, legend)` treats the two as one
     /// kind: Shape, BoundingRect and the axis extents all share `"item"`.
+    /// silx `PlotWidget.add*` default legend text of this kind and the first
+    /// index tried (only `addMarker` starts at 0).
+    fn default_legend_text(self) -> (&'static str, usize) {
+        match self {
+            Self::Curve => ("Unnamed curve", 1),
+            Self::Histogram => ("Unnamed histogram", 1),
+            Self::Scatter => ("Unnamed scatter", 1),
+            Self::Image => ("Unnamed Image", 1),
+            Self::Mask => ("Unnamed mask", 1),
+            Self::Triangles => ("Unnamed triangles", 1),
+            Self::Shape | Self::XAxisExtent | Self::YAxisExtent | Self::BoundingRect => {
+                ("Unnamed Item", 1)
+            }
+            Self::Marker => ("Unnamed Marker", 0),
+        }
+    }
+
     fn shares_legend_namespace(self, other: Self) -> bool {
         let group = |k: Self| match k {
             Self::Shape | Self::XAxisExtent | Self::YAxisExtent | Self::BoundingRect => Self::Shape,
@@ -617,7 +634,7 @@ pub enum PlotEvent {
     /// (`None` on the axis a line marker leaves free).
     MarkerDragFinished {
         handle: ItemHandle,
-        label: Option<String>,
+        label: String,
         draggable: bool,
         selectable: bool,
         marker: (Option<f64>, Option<f64>),
@@ -630,7 +647,7 @@ pub enum PlotEvent {
     MarkerClicked {
         handle: ItemHandle,
         button: MouseButton,
-        label: Option<String>,
+        label: String,
         draggable: bool,
         selectable: bool,
         marker: (Option<f64>, Option<f64>),
@@ -680,7 +697,7 @@ pub enum PlotEvent {
     ItemHovered {
         handle: ItemHandle,
         kind: PlotItemKind,
-        label: Option<String>,
+        label: String,
         x: f64,
         y: f64,
         xpixel: f32,
@@ -3197,7 +3214,7 @@ struct ItemRecord {
     handle: ItemHandle,
     kind: PlotItemKind,
     bounds: DataBounds,
-    legend: Option<String>,
+    legend: String,
     /// Per-curve X-axis label shown while this item is the active curve (silx
     /// `Curve.getXLabel`). Stored here (not in `CurveData`) so it is preserved
     /// across style/highlight re-applications, exactly like `legend`. `None`
@@ -3972,7 +3989,7 @@ impl PlotWidget {
         if let Some(handle) = response.marker_drag_finished {
             self.dragged_marker = None;
             if let Some(marker) = self.backend.marker(handle) {
-                let label = self.item_legend(handle).map(str::to_owned);
+                let label = self.item_legend(handle).unwrap_or_default().to_owned();
                 self.events.push(PlotEvent::MarkerDragFinished {
                     handle,
                     label,
@@ -4720,7 +4737,7 @@ impl PlotWidget {
     fn marker_clicked_event(
         handle: ItemHandle,
         marker: &Marker,
-        label: Option<String>,
+        label: String,
         button: MouseButton,
         pixel: (f32, f32),
     ) -> PlotEvent {
@@ -4764,7 +4781,7 @@ impl PlotWidget {
                         Some(marker) => Self::marker_clicked_event(
                             handle,
                             marker,
-                            self.item_legend(handle).map(str::to_owned),
+                            self.item_legend(handle).unwrap_or_default().to_owned(),
                             button,
                             pixel,
                         ),
@@ -4785,7 +4802,7 @@ impl PlotWidget {
                     // Assemble the silx prepareHoverSignal payload: label from the
                     // item record, data/pixel cursor position from this move, and
                     // draggable from the marker flag (false for non-marker items).
-                    let label = self.item_legend(handle).map(str::to_owned);
+                    let label = self.item_legend(handle).unwrap_or_default().to_owned();
                     let draggable = self.backend.marker(handle).is_some_and(|m| m.is_draggable);
                     let selectable = self.backend.marker(handle).is_some_and(|m| m.is_selectable);
                     self.events.push(PlotEvent::ItemHovered {
@@ -4898,11 +4915,12 @@ impl PlotWidget {
         bounds: DataBounds,
         stats: Option<ItemStats>,
     ) {
+        let legend = self.default_legend(kind);
         self.item_records.push(ItemRecord {
             handle,
             kind,
             bounds,
-            legend: None,
+            legend,
             x_label: None,
             y_label: None,
             stats,
@@ -4945,11 +4963,12 @@ impl PlotWidget {
             // retained data) leaves the existing data in place.
             self.events.push(PlotEvent::ItemUpdated { handle, kind });
         } else {
+            let legend = self.default_legend(kind);
             self.item_records.push(ItemRecord {
                 handle,
                 kind,
                 bounds,
-                legend: None,
+                legend,
                 x_label: None,
                 y_label: None,
                 stats,
@@ -6501,8 +6520,7 @@ impl PlotWidget {
         predicate: impl Fn(PlotItemKind) -> bool,
     ) -> Option<ItemHandle> {
         self.item_records.iter().find_map(|record| {
-            (record.legend.as_deref() == Some(legend) && predicate(record.kind))
-                .then_some(record.handle)
+            (record.legend == legend && predicate(record.kind)).then_some(record.handle)
         })
     }
 
@@ -6563,9 +6581,7 @@ impl PlotWidget {
             .item_records
             .iter()
             .filter(|r| {
-                r.handle != handle
-                    && r.kind.shares_legend_namespace(kind)
-                    && r.legend.as_deref() == Some(legend.as_str())
+                r.handle != handle && r.kind.shares_legend_namespace(kind) && r.legend == legend
             })
             .map(|r| r.handle)
             .collect();
@@ -6576,7 +6592,7 @@ impl PlotWidget {
         let Some(record) = self.item_record_mut(handle) else {
             return false;
         };
-        record.legend = Some(legend);
+        record.legend = legend;
         let kind = record.kind;
         if was_active && let Some(active) = kind.active_kind() {
             self.set_active_slot(active, Some(handle));
@@ -6599,21 +6615,26 @@ impl PlotWidget {
         self.apply_auto_limits();
     }
 
-    /// Remove the legend label from an item.
-    pub fn clear_item_legend(&mut self, handle: ItemHandle) -> bool {
-        let Some(record) = self.item_record_mut(handle) else {
-            return false;
-        };
-        record.legend = None;
-        let kind = record.kind;
-        self.events.push(PlotEvent::ItemUpdated { handle, kind });
-        true
-    }
-
     /// Legend label assigned to an item.
     pub fn item_legend(&self, handle: ItemHandle) -> Option<&str> {
         self.item_record(handle)
-            .and_then(|record| record.legend.as_deref())
+            .map(|record| record.legend.as_str())
+    }
+
+    /// silx `PlotWidget.add*` default legend of an unnamed item: the per-kind
+    /// text plus the smallest unused index among the items sharing its legend
+    /// namespace (silx `addMarker` search; markers count from 0).
+    fn default_legend(&self, kind: PlotItemKind) -> String {
+        let (text, first) = kind.default_legend_text();
+        (first..)
+            .map(|index| format!("{text} {index}"))
+            .find(|candidate| {
+                !self
+                    .item_records
+                    .iter()
+                    .any(|r| r.kind.shares_legend_namespace(kind) && &r.legend == candidate)
+            })
+            .expect("an unbounded range always yields an unused index")
     }
 
     /// Set the curve's X-axis label, shown on the X axis while it is the active
@@ -6677,13 +6698,6 @@ impl PlotWidget {
     pub fn curve_y_label(&self, handle: ItemHandle) -> Option<&str> {
         self.item_record(handle)
             .and_then(|record| record.y_label.as_deref())
-    }
-
-    fn legend_label(&self, record: &ItemRecord) -> String {
-        record
-            .legend
-            .clone()
-            .unwrap_or_else(|| format!("{} #{}", record.kind.as_str(), record.handle))
     }
 
     /// The most recently activated item across the curve, image and scatter
@@ -7169,7 +7183,7 @@ impl PlotWidget {
             .filter_map(|record| {
                 let data = record.curve_data.as_ref()?;
                 Some(crate::widget::legend_selector::LegendRow {
-                    legend: self.legend_label(record),
+                    legend: record.legend.clone(),
                     color: curve_legend_icon_color(data),
                     line_style: data.line_style.clone(),
                     line_width: data.width,
@@ -7300,7 +7314,7 @@ impl PlotWidget {
                 Some((
                     record.handle,
                     crate::widget::curve_legends_widget::CurveLegendEntry {
-                        legend: self.legend_label(record),
+                        legend: record.legend.clone(),
                         color: curve_legend_icon_color(data),
                         line_style: data.line_style.clone(),
                         line_width: data.width,
@@ -7324,7 +7338,7 @@ impl PlotWidget {
         let Some(record) = self.item_record(handle) else {
             return false;
         };
-        ui.label(self.legend_label(record));
+        ui.label(record.legend.clone());
         match record.stats {
             Some(ItemStats::Curve(stats)) => {
                 show_value_stats(ui, "x", stats.x);
@@ -7430,7 +7444,7 @@ impl PlotWidget {
                 record
                     .data
                     .as_ref()
-                    .map(|data| (self.legend_label(record), data, visible))
+                    .map(|data| (record.legend.clone(), data, visible))
             })
             .collect()
     }
@@ -7536,7 +7550,7 @@ impl PlotWidget {
                     return Some(row.clone());
                 }
                 Some(roi_stats_row(
-                    self.legend_label(record),
+                    record.legend.clone(),
                     record.kind,
                     roi_stats_label(index, managed),
                     &managed.roi,
@@ -7589,7 +7603,7 @@ impl PlotWidget {
                                 | PlotItemKind::Histogram
                         )
                     })
-                    .map(|r| (r.kind.as_str(), self.legend_label(r)))
+                    .map(|r| (r.kind.as_str(), r.legend.clone()))
                     .collect();
                 let rois: Vec<(String, CoupleRoiKind)> = self
                     .rois()
@@ -7623,7 +7637,7 @@ impl PlotWidget {
                 let item = self
                     .item_records
                     .iter()
-                    .find(|r| r.kind.as_str() == kind && self.legend_label(r) == legend)
+                    .find(|r| r.kind.as_str() == kind && r.legend.clone() == legend)
                     .map(|r| r.handle);
                 let index = self
                     .rois()
@@ -7754,7 +7768,7 @@ impl PlotWidget {
         source: ItemHandle,
     ) -> Option<ItemHandle> {
         let record = self.item_record(source)?;
-        let legend = format!("Fit <{}>", self.legend_label(record));
+        let legend = format!("Fit <{}>", record.legend.clone());
         // The source's Y axis (silx curveParams["yaxis"], fit.py:369-375).
         let y_axis = match &record.stats {
             Some(ItemStats::Curve(stats)) => stats.y_axis,
@@ -11532,7 +11546,11 @@ impl Plot1D {
                 if !self.inner.is_item_visible(handle) {
                     continue;
                 }
-                let legend = self.inner.item_legend(handle).unwrap_or("").to_owned();
+                let legend = self
+                    .inner
+                    .item_legend(handle)
+                    .unwrap_or_default()
+                    .to_owned();
                 rows.push(SelectableItem::new(legend, kind, false));
                 handles.push(handle);
             }
