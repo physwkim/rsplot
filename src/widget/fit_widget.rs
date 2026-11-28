@@ -671,13 +671,10 @@ fn constraint_kind(constraint: Constraint) -> ConstraintKind {
     }
 }
 
-/// The constraint codes offered in the editor combo — silx
-/// `Parameters.code_options` minus the group-management `ADD`/`SHOW` pseudo-codes
-/// and `IGNORE`. rsplot fits a single model (one parameter group), so there is
-/// no redundant grouped parameter for `IGNORE` to drop, and no second group for
-/// `ADD`; the remaining seven are the per-parameter constraints
-/// `core::fitting::leastsq_constrained` enforces.
-const UI_CONSTRAINT_KINDS: [ConstraintKind; 7] = [
+/// The constraint codes offered in the editor combo: silx
+/// `Parameters.code_options` minus the `ADD` pseudo-code, which clones a
+/// peak group and which rsplot does by changing the peak search.
+const UI_CONSTRAINT_KINDS: [ConstraintKind; 8] = [
     ConstraintKind::Free,
     ConstraintKind::Positive,
     ConstraintKind::Quoted,
@@ -685,6 +682,7 @@ const UI_CONSTRAINT_KINDS: [ConstraintKind; 7] = [
     ConstraintKind::Factor,
     ConstraintKind::Delta,
     ConstraintKind::Sum,
+    ConstraintKind::Ignore,
 ];
 
 /// Whether `constraint` ties a parameter to another (`FACTOR`/`DELTA`/`SUM`) or
@@ -746,9 +744,39 @@ fn make_constraint(
     })
 }
 
+/// Apply the code picked for row `i`, silx `Parameters.setCodeValue`:
+/// `IGNORE` ignores every parameter of the row's `group` (the rows of one
+/// peak); any other code on a row that was ignored frees the rest of the
+/// group. A tie with no candidate is rejected and changes nothing.
+fn apply_constraint_kind(
+    kind: ConstraintKind,
+    i: usize,
+    constraints: &mut [Constraint],
+    group: std::ops::Range<usize>,
+) {
+    if kind == ConstraintKind::Ignore {
+        constraints[group].fill(Constraint::Ignored);
+        return;
+    }
+    let Some(new) = make_constraint(kind, i, constraints) else {
+        return;
+    };
+    if constraints[i] == Constraint::Ignored {
+        for j in group.filter(|&j| j != i) {
+            constraints[j] = Constraint::Free;
+        }
+    }
+    constraints[i] = new;
+}
+
 /// The Constraints cell of silx's `Parameters` table for parameter `i`: the
 /// code combo (`UI_CONSTRAINT_KINDS`).
-fn constraint_cell(ui: &mut egui::Ui, i: usize, constraints: &mut [Constraint]) {
+fn constraint_cell(
+    ui: &mut egui::Ui,
+    i: usize,
+    constraints: &mut [Constraint],
+    group: std::ops::Range<usize>,
+) {
     let current = constraint_kind(constraints[i]);
     let mut kind = current;
     egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
@@ -759,11 +787,7 @@ fn constraint_cell(ui: &mut egui::Ui, i: usize, constraints: &mut [Constraint]) 
             }
         });
     if kind != current {
-        // silx rejects FACTOR/DELTA/SUM when no related parameter exists;
-        // leave it.
-        if let Some(c) = make_constraint(kind, i, constraints) {
-            constraints[i] = c;
-        }
+        apply_constraint_kind(kind, i, constraints, group);
     }
 }
 
@@ -1725,6 +1749,16 @@ impl FitWidget {
                     // the background's parameters first; the table lists the
                     // function's, which are the tail.
                     let n = names.len();
+                    // The rows of the peak a row belongs to (silx "group");
+                    // single-peak models are one group.
+                    let per_peak = match peak_model {
+                        Some(m) if m.is_multi_peak() => m.param_names().len(),
+                        _ => n.max(1),
+                    };
+                    let group = |i: usize| {
+                        let start = i / per_peak * per_peak;
+                        start..(start + per_peak).min(n)
+                    };
                     let fitted = self.fitted_parameters();
                     let errors: Option<&[f64]> = self.iterative_result.as_ref().and_then(|ir| {
                         let u = ir.uncertainties();
@@ -1763,7 +1797,7 @@ impl FitWidget {
                                     }
                                 }
                                 if self.constraints.len() == n {
-                                    constraint_cell(ui, i, &mut self.constraints);
+                                    constraint_cell(ui, i, &mut self.constraints, group(i));
                                     constraint_value_cells(ui, i, &names, &mut self.constraints);
                                 } else {
                                     ui.label("");
@@ -2371,7 +2405,7 @@ mod tests {
         assert_eq!(constraint_kind_label(ConstraintKind::Sum), "SUM");
         assert_eq!(constraint_kind_label(ConstraintKind::Ignore), "IGNORE");
         // The combo exposes silx `code_options` minus the group-management
-        // `ADD`/`SHOW` and the group-only `IGNORE`.
+        // `ADD` pseudo-code.
         assert_eq!(
             UI_CONSTRAINT_KINDS,
             [
@@ -2382,8 +2416,30 @@ mod tests {
                 ConstraintKind::Factor,
                 ConstraintKind::Delta,
                 ConstraintKind::Sum,
+                ConstraintKind::Ignore,
             ]
         );
+    }
+
+    /// silx `setCodeValue`: IGNORE ignores every parameter of the row's group;
+    /// picking another code on an ignored row frees the rest of the group.
+    #[test]
+    fn ignore_covers_the_group_and_leaving_it_frees_the_group() {
+        let mut c = vec![Constraint::Free; 6];
+        apply_constraint_kind(ConstraintKind::Ignore, 4, &mut c, 3..6);
+        assert_eq!(&c[..3], &[Constraint::Free; 3], "other group untouched");
+        assert_eq!(&c[3..], &[Constraint::Ignored; 3]);
+        apply_constraint_kind(ConstraintKind::Fixed, 4, &mut c, 3..6);
+        assert_eq!(c[3], Constraint::Free);
+        assert_eq!(c[4], Constraint::Fixed);
+        assert_eq!(c[5], Constraint::Free);
+    }
+
+    #[test]
+    fn a_rejected_tie_leaves_the_constraints_alone() {
+        let mut c = vec![Constraint::Free];
+        apply_constraint_kind(ConstraintKind::Factor, 0, &mut c, 0..1);
+        assert_eq!(c, [Constraint::Free]);
     }
 
     #[test]
