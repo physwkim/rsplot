@@ -20653,14 +20653,15 @@ impl StackView {
     }
 }
 
-/// silx `AggregationModeAction`: a menu button choosing the pixel filter.
+/// silx `AggregationModeAction`: a menu button choosing the pixel filter. The
+/// tool button is not checkable, so it never shows a pressed state.
 fn aggregation_action(ui: &mut egui::Ui, aggregation: &mut AggregationMode) {
     let button = icons::popup_icon_button(
         ui,
         "aggregation-mode",
-        *aggregation != AggregationMode::None,
+        false,
         true,
-        "Pixel aggregation filter",
+        "Enable/disable filter on the image",
     );
     egui::Popup::menu(&button).show(|ui| {
         for (mode, text) in [

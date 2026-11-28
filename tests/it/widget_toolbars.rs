@@ -528,7 +528,7 @@ fn image_view_side_histogram_and_aggregation_buttons_follow_the_mask_button() {
             &[
                 "Display/hide mask tools",
                 "Show/hide side histogram",
-                "Pixel aggregation filter"
+                "Enable/disable filter on the image"
             ],
             &OUTPUT,
         ])
@@ -545,7 +545,7 @@ fn image_view_aggregation_button_opens_the_silx_filter_menu() {
             v.show_toolbar(ui);
         },
     );
-    h.get_by_label("Pixel aggregation filter").click();
+    h.get_by_label("Enable/disable filter on the image").click();
     h.run();
     let y = |l: &str| h.get_by_label(l).rect().min.y;
     let order = [
