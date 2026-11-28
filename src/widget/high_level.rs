@@ -16221,8 +16221,13 @@ fn draw_scatter_profile_overlay(
     geometry: ManagedGeometry,
     stroke: egui::Stroke,
     name: &str,
+    item: Option<&ScatterItem>,
 ) {
     use ProfileRoiKind as K;
+    if let Some(item) = item {
+        let shapes = scatter_slice_area_shapes(item, kind, geometry, stroke.color);
+        crate::widget::chrome::draw_shapes(painter, t, &shapes, true);
+    }
     // Only the slice ROIs follow `_DefaultScatterProfileSliceRoiMixIn._updateArea`.
     let slice = matches!(
         kind,
@@ -16400,6 +16405,42 @@ fn profile_area(roi: &Roi, geom: OverlayImage, line_width: u32) -> Option<[(f64,
         }
         _ => None,
     }
+}
+
+/// The polyline silx draws for a scatter slice ROI (`_SliceProfileArea`): a
+/// dashed, hatched polygon in the ROI colour through the points of the slice,
+/// one per line of a cross. Nothing outside the grid or for the other kinds.
+fn scatter_slice_area_shapes(
+    item: &ScatterItem,
+    kind: ManagedKind,
+    geometry: ManagedGeometry,
+    color: egui::Color32,
+) -> Vec<Shape> {
+    use ProfileRoiKind as K;
+    let slices: Vec<(bool, f64)> = match (kind, geometry) {
+        (ManagedKind::Roi(K::ScatterSliceH), ManagedGeometry::Position(y)) => vec![(true, y)],
+        (ManagedKind::Roi(K::ScatterSliceV), ManagedGeometry::Position(x)) => vec![(false, x)],
+        (ManagedKind::ScatterSliceCross, ManagedGeometry::Cross(x, y)) => {
+            vec![(true, y), (false, x)]
+        }
+        _ => return Vec::new(),
+    };
+    slices
+        .into_iter()
+        .filter_map(|(horizontal, position)| {
+            let indices =
+                crate::widget::profile_manager::scatter_slice_indices(item, horizontal, position)?;
+            (!indices.is_empty()).then(|| {
+                Shape::polygon(
+                    indices.iter().map(|&i| item.x[i]).collect(),
+                    indices.iter().map(|&i| item.y[i]).collect(),
+                )
+                .with_color(color)
+                .with_fill(true)
+                .with_line_style(LineStyle::Dashed)
+            })
+        })
+        .collect()
 }
 
 /// The areas silx draws for a profile ROI (`_ImageProfileArea`): a dashed,
@@ -18733,6 +18774,10 @@ impl ScatterView {
                     geometry,
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                     self.profile.overlay_roi_name(),
+                    match self.profile.manager.item() {
+                        Some(ProfileItem::Scatter(item)) => Some(item),
+                        _ => None,
+                    },
                 );
             }
         } else {
@@ -24784,6 +24829,70 @@ mod tests {
         }
     }
 
+    /// `_SliceProfileArea`: the slice's points as a dashed hatched polygon.
+    #[test]
+    fn scatter_slice_area_runs_through_the_points_of_the_slice() {
+        // 5 rows x 4 columns, x = 2 * col, y = 3 * row.
+        let (mut x, mut y) = (vec![], vec![]);
+        for r in 0..5 {
+            for c in 0..4 {
+                x.push(2.0 * c as f64);
+                y.push(3.0 * r as f64);
+            }
+        }
+        let item = ScatterItem {
+            values: vec![0.0; x.len()].into(),
+            x: x.into(),
+            y: y.into(),
+            grid: Some(crate::core::scatter_viz::RegularGrid {
+                shape: (5, 4),
+                order: crate::core::scatter_viz::GridMajorOrder::Row,
+            }),
+        };
+        let color = egui::Color32::from_rgb(255, 64, 192);
+        use ProfileRoiKind as K;
+        let shapes = |kind, geometry| scatter_slice_area_shapes(&item, kind, geometry, color);
+        let h = shapes(
+            ManagedKind::Roi(K::ScatterSliceH),
+            ManagedGeometry::Position(6.0),
+        );
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].kind, ShapeKind::Polygon);
+        assert_eq!(
+            (h[0].x.clone(), h[0].y.clone()),
+            (vec![0.0, 2.0, 4.0, 6.0], vec![6.0; 4])
+        );
+        assert!(h[0].fill && h[0].is_overlay && h[0].color == color);
+        assert_eq!(h[0].line_style, LineStyle::Dashed);
+        let v = shapes(
+            ManagedKind::Roi(K::ScatterSliceV),
+            ManagedGeometry::Position(4.0),
+        );
+        assert_eq!(
+            (v[0].x.clone(), v[0].y.clone()),
+            (vec![4.0; 5], vec![0.0, 3.0, 6.0, 9.0, 12.0])
+        );
+        let cross = shapes(
+            ManagedKind::ScatterSliceCross,
+            ManagedGeometry::Cross(4.0, 6.0),
+        );
+        assert_eq!(cross.len(), 2);
+        assert!(
+            shapes(
+                ManagedKind::Roi(K::ScatterSliceH),
+                ManagedGeometry::Position(100.0)
+            )
+            .is_empty()
+        );
+        assert!(
+            shapes(
+                ManagedKind::Roi(K::ScatterHLine),
+                ManagedGeometry::Position(6.0)
+            )
+            .is_empty()
+        );
+    }
+
     /// A profile ROI with a plot item is dashed ("--"), one without solid ("-").
     #[test]
     fn profile_line_is_dashed_once_it_has_a_plot_item() {
@@ -24837,6 +24946,7 @@ mod tests {
                     ManagedGeometry::Position(30.0),
                     egui::Stroke::new(1.5_f32, egui::Color32::RED),
                     "Profile",
+                    None,
                 );
             });
             out.textures_delta.clear();

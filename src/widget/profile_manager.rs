@@ -617,13 +617,14 @@ impl ProfileRoi {
     }
 }
 
-/// silx `_DefaultScatterProfileSliceRoiMixIn._getSlice` + the values it picks:
-/// `(values, title, x label template)`, or `None` outside the grid bounds.
-fn scatter_slice(
+/// silx `_DefaultScatterProfileSliceRoiMixIn._getSlice`: the indices of the
+/// scatter points a slice at `position` runs through, or `None` outside the
+/// grid bounds.
+pub(crate) fn scatter_slice_indices(
     item: &ScatterItem,
     horizontal: bool,
     position: f64,
-) -> Option<(Vec<f64>, &'static str, &'static str)> {
+) -> Option<Vec<usize>> {
     let grid = item.grid?;
     if grid.order != GridMajorOrder::Row {
         return None; // silx asserts `major_order == "row"`.
@@ -639,28 +640,36 @@ fn scatter_slice(
         return None;
     }
     let len = axis_values.len();
-    let picked: Vec<f64> = if horizontal {
-        // One value per grid row, taken in the middle column.
+    if horizontal {
+        // One row, picked from the middle column.
         let actual = len / rows;
         let index = argnearest(
             axis_values.iter().skip(actual / 2).step_by(cols).copied(),
             position,
         )?;
         let start = index * cols;
-        item.values.get(start..(start + cols).min(len))?.to_vec()
+        (start <= len).then(|| (start..(start + cols).min(len)).collect())
     } else {
-        // One value per grid column, taken in the middle row.
+        // One column, picked from the middle row.
         let actual = len / cols;
         let start = actual / 2 * cols;
         let row = axis_values.get(start..(start + cols).min(len))?;
         let index = argnearest(row.iter().copied(), position)?;
-        item.values
-            .iter()
-            .skip(index)
-            .step_by(cols)
-            .copied()
-            .collect()
-    };
+        Some((index..len).step_by(cols).collect())
+    }
+}
+
+/// The values [`scatter_slice_indices`] picks, with the profile title and
+/// x label template, or `None` outside the grid bounds.
+fn scatter_slice(
+    item: &ScatterItem,
+    horizontal: bool,
+    position: f64,
+) -> Option<(Vec<f64>, &'static str, &'static str)> {
+    let picked = scatter_slice_indices(item, horizontal, position)?
+        .into_iter()
+        .map(|i| item.values[i])
+        .collect();
     Some(if horizontal {
         (picked, "Horizontal slice", "{xlabel} index")
     } else {
