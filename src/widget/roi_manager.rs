@@ -298,6 +298,45 @@ impl RoiTableEdit {
 const GRID_COLOR: egui::Color32 = egui::Color32::from_gray(188);
 const FRAME_COLOR: egui::Color32 = egui::Color32::from_gray(184);
 
+/// silx's Label column item: plain text, turned into a line edit by a
+/// double-click and back when it loses focus. Returns whether `name` changed.
+fn roi_label_cell(ui: &mut egui::Ui, index: usize, name: &mut String, width: f32) -> bool {
+    let id = egui::Id::new(("roi_name_edit", index));
+    let height = ui.spacing().interact_size.y;
+    if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+        let edit = ui.add_sized(
+            [width, height],
+            egui::TextEdit::singleline(name).hint_text("(unnamed)"),
+        );
+        if !edit.has_focus() && !edit.gained_focus() {
+            edit.request_focus();
+        }
+        if edit.lost_focus() {
+            ui.data_mut(|d| d.insert_temp(id, false));
+        }
+        edit.changed()
+    } else {
+        let shown = if name.is_empty() { "(unnamed)" } else { name };
+        let label = ui
+            .allocate_ui_with_layout(
+                egui::vec2(width, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(shown)
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                },
+            )
+            .inner;
+        if label.double_clicked() {
+            ui.data_mut(|d| d.insert_temp(id, true));
+        }
+        false
+    }
+}
+
 /// A Fusion `QCheckBox` indicator as the ROI table shows it: a 13 px white box
 /// with a grey border and a black check mark, whatever its state.
 fn table_checkbox(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
@@ -467,18 +506,14 @@ impl RegionOfInterestTableWidget {
                                 .horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 2.0;
                                     let a = table_checkbox(ui, &mut visible).changed();
-                                    let b = ui
-                                        .add_sized(
-                                            [
-                                                min_width[0]
-                                                    - ui.spacing().interact_size.y
-                                                    - ui.spacing().item_spacing.x,
-                                                ui.spacing().interact_size.y,
-                                            ],
-                                            egui::TextEdit::singleline(&mut name)
-                                                .hint_text("(unnamed)"),
-                                        )
-                                        .changed();
+                                    let b = roi_label_cell(
+                                        ui,
+                                        index,
+                                        &mut name,
+                                        min_width[0]
+                                            - ui.spacing().interact_size.y
+                                            - ui.spacing().item_spacing.x,
+                                    );
                                     a || b
                                 })
                                 .inner;
@@ -1312,6 +1347,34 @@ mod tests {
         assert!(
             viewport.max.y > clear.min.y - 10.0,
             "viewport {viewport:?} stops short of Clear all {clear:?}"
+        );
+    }
+
+    /// silx's Label column is plain item text (a `QTableWidgetItem` with a check
+    /// box), editable by double-click, not a permanent line edit.
+    #[test]
+    fn label_cell_is_plain_text_until_edited() {
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        let i = plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        plot.set_roi_name(i, "Initial ROI");
+        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(420.0, 300.0))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.panel(ui, plot, false);
+            });
+        h.run();
+        assert!(h.query_by_label("Initial ROI").is_some());
+        assert_eq!(
+            h.query_all_by_role(egui::accesskit::Role::TextInput)
+                .count(),
+            0
         );
     }
 
