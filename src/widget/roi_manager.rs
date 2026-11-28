@@ -246,6 +246,46 @@ impl RoiTableEdit {
     }
 }
 
+/// Colour of the lines between the cells of a Qt `QTableView` (`showGrid`),
+/// and of its frame, measured on silx's ROI table.
+const GRID_COLOR: egui::Color32 = egui::Color32::from_gray(188);
+const FRAME_COLOR: egui::Color32 = egui::Color32::from_gray(184);
+
+/// A Fusion `QCheckBox` indicator as the ROI table shows it: a 13 px white box
+/// with a grey border and a black check mark, whatever its state.
+fn table_checkbox(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
+    let size = ui.spacing().interact_size.y;
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, "")
+    });
+    let painter = ui.painter();
+    let indicator = egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0));
+    painter.rect(
+        indicator,
+        2.0,
+        egui::Color32::WHITE,
+        egui::Stroke::new(1.0, FRAME_COLOR),
+        egui::StrokeKind::Inside,
+    );
+    if *value {
+        let c = indicator.center();
+        painter.add(egui::Shape::line(
+            vec![
+                c + egui::vec2(-3.0, 0.0),
+                c + egui::vec2(-1.0, 3.0),
+                c + egui::vec2(3.5, -3.5),
+            ],
+            egui::Stroke::new(1.8, egui::Color32::BLACK),
+        ));
+    }
+    response
+}
+
 /// silx `RegionOfInterestTableWidget`: Label (visibility check and name), Edit,
 /// Kind, Coordinates and a delete column, one row per ROI of the plot.
 pub struct RegionOfInterestTableWidget;
@@ -344,7 +384,7 @@ impl RegionOfInterestTableWidget {
                             let (mut visible, mut name) = (row.visible, row.name.clone());
                             let changed = ui
                                 .horizontal(|ui| {
-                                    let a = ui.checkbox(&mut visible, "").changed();
+                                    let a = table_checkbox(ui, &mut visible).changed();
                                     let b = ui
                                         .add_sized(
                                             [Self::LABEL_WIDTH, ui.spacing().interact_size.y],
@@ -363,7 +403,7 @@ impl RegionOfInterestTableWidget {
                                 });
                             }
                             let mut editable = row.editable;
-                            if ui.checkbox(&mut editable, "").changed() {
+                            if table_checkbox(ui, &mut editable).changed() {
                                 edits.push(RoiTableEdit::Editable { index, editable });
                             }
                             ui.label(&row.kind);
@@ -1178,6 +1218,21 @@ mod tests {
             flatten(clipped.shape, &mut flat);
         }
         flat
+    }
+
+    /// Qt draws an unchecked table checkbox as a white box with a grey border,
+    /// not a grey filled one.
+    #[test]
+    fn table_checkboxes_are_white_boxes() {
+        let boxes = table_shapes()
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect.width() < 20.0 && r.rect.height() < 20.0 => Some(r),
+                _ => None,
+            })
+            .filter(|r| r.fill == egui::Color32::WHITE)
+            .count();
+        assert_eq!(boxes, 2, "the visible and the Edit checkbox");
     }
 
     /// silx `_DeleteRegionOfInterestToolButton` is a `QToolButton` outside a
