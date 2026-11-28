@@ -379,6 +379,12 @@ pub enum MaskEvent {
 }
 
 pub struct MaskToolsWidget {
+    /// Whether the plot is in pan mode, which is what checks silx's `browseAction`
+    /// button; the owning plot sets it each frame. A widget without a plot
+    /// treats "no draw tool" as pan.
+    pub(crate) pan_checked: bool,
+    /// The pan button was clicked; the owning plot takes it and switches mode.
+    pub(crate) pan_requested: bool,
     /// Per-pixel mask level in image (row, col) order: `0` is unmasked,
     /// `1..=255` is a mask level.
     pub mask: Vec<u8>,
@@ -900,7 +906,13 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
 /// silx `drawActionGroup` and `maskStateGroup` (`_BaseMaskToolsWidget.py:
 /// 760-815`): the tool buttons, then the Mask / Unmask radios once a tool is
 /// active. Ctrl inverts the direction during a draw (silx `_isMasking()`).
-pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state: &mut bool) {
+pub(crate) fn draw_tool_rows(
+    ui: &mut egui::Ui,
+    tool: &mut MaskTool,
+    mask_state: &mut bool,
+    pan_checked: bool,
+) -> bool {
+    let mut pan_clicked = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = QT_LAYOUT_SPACING;
         for (t, icon, tip) in [
@@ -928,8 +940,14 @@ pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state:
                 "Pencil tool: (Un)Mask using a pencil P",
             ),
         ] {
-            if icons::framed_icon_button(ui, icon, *tool == t, true, tip).clicked() {
+            let checked = if t == MaskTool::None {
+                *tool == t && pan_checked
+            } else {
+                *tool == t
+            };
+            if icons::framed_icon_button(ui, icon, checked, true, tip).clicked() {
                 *tool = t;
+                pan_clicked |= t == MaskTool::None;
             }
         }
     });
@@ -941,6 +959,7 @@ pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state:
                 .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
         });
     }
+    pan_clicked
 }
 
 /// A `QPushButton` stretched over the group column (silx `applyMaskBtn`,
@@ -1140,6 +1159,8 @@ impl MaskToolsWidget {
             // silx `_defaultColors` all True -> no per-level override yet.
             overrides: vec![None; 256],
             active_tool: MaskTool::None,
+            pan_checked: true,
+            pan_requested: false,
             brush_size: 1,
             origin: (0.0, 0.0),
             scale: (1.0, 1.0),
@@ -1683,7 +1704,12 @@ impl MaskToolsWidget {
         });
 
         group_box(ui, "Draw tools", |ui| {
-            draw_tool_rows(ui, &mut self.active_tool, &mut self.mask_state);
+            self.pan_requested |= draw_tool_rows(
+                ui,
+                &mut self.active_tool,
+                &mut self.mask_state,
+                self.pan_checked,
+            );
             if self.active_tool == MaskTool::Pencil {
                 pencil_rows(ui, &mut self.brush_size);
             }

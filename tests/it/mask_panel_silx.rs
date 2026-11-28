@@ -1,7 +1,7 @@
 //! The mask panel follows silx `MaskToolsWidget` / `MaskToolsDockWidget`.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::Plot2D;
 use rsplot::egui;
@@ -611,4 +611,28 @@ fn level_and_display_rows_follow_silx_offsets() {
         (7, 14),
         "{rows:?} groove {groove} buttons {buttons_bottom}"
     );
+}
+
+/// silx's "Disable masking" button is the plot's pan action: checked only while
+/// the plot is in pan mode, so none of the draw tools is checked at start.
+#[test]
+fn pan_button_is_checked_only_in_pan_mode() {
+    let (mut h, plot) = plot2d();
+    let toggled = |h: &Harness<'_>, label: &str| h.get_by_label(label).accesskit_node().toggled();
+    let pan = "Disable masking";
+    assert_eq!(
+        toggled(&h, pan),
+        Some(egui::accesskit::Toggled::False),
+        "plot starts in zoom mode"
+    );
+    h.get_by_label(pan).click();
+    h.run();
+    assert_eq!(toggled(&h, pan), Some(egui::accesskit::Toggled::True));
+    assert_eq!(
+        plot.borrow().interaction_mode(),
+        rsplot::PlotInteractionMode::Pan
+    );
+    h.get_by_label_contains("Rectangle selection tool").click();
+    h.run();
+    assert_eq!(toggled(&h, pan), Some(egui::accesskit::Toggled::False));
 }

@@ -598,7 +598,7 @@ impl ScatterMaskWidget {
                 }
             });
             group_box(ui, "Draw tools", |ui| {
-                draw_tool_rows(ui, &mut self.tool, &mut self.mask_state);
+                draw_tool_rows(ui, &mut self.tool, &mut self.mask_state, true);
                 if self.tool == MaskTool::Pencil {
                     pencil_rows(ui, &mut self.brush_size);
                 }

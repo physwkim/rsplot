@@ -13679,12 +13679,16 @@ impl Plot2D {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let state = self.inner.mask_panel_state();
                 mask.set_enabled(state.panel_enabled());
+                mask.pan_checked = self.inner.interaction_mode() == PlotInteractionMode::Pan;
                 ui.add_enabled_ui(state.panel_enabled(), |ui| {
                     mask.show_toolbar(ui);
                     self.inner.show_mask_data_controls(ui, &mut mask, state);
                 });
             });
         });
+        if std::mem::take(&mut mask.pan_requested) {
+            self.inner.set_interaction_mode(PlotInteractionMode::Pan);
+        }
         if response.close_clicked {
             self.mask_open = false;
         }
