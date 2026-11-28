@@ -237,11 +237,17 @@ fn icon_combo_box(
             ui.visuals().text_color(),
         ),
     );
-    let response = egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(job)
-        .width(ui.available_width())
-        .show_ui(ui, add_items)
-        .response;
+    // A Fusion `QComboBox` is 25 px high.
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.y = 25.0;
+            egui::ComboBox::from_id_salt(id_salt)
+                .selected_text(job)
+                .width(ui.available_width())
+                .show_ui(ui, add_items)
+                .response
+        })
+        .inner;
     if let Some(icon) = icon {
         let at = egui::pos2(
             response.rect.left() + ui.spacing().button_padding.x,

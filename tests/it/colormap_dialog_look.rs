@@ -318,3 +318,40 @@ fn the_percentile_spin_box_has_step_arrows() {
     );
     assert!(h.query_by_label("Decrease percentile").is_some());
 }
+
+fn combo_bounds(h: &egui_kittest::Harness<'_>) -> Vec<Rect> {
+    h.get_all_by_role(rsplot::egui::accesskit::Role::ComboBox)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect()
+}
+
+/// silx's colormap and normalization combos are Fusion `QComboBox`es 25 px
+/// high (measured on the 352 x 499 `QDialog` capture: 171-outline rows at
+/// y = 10 and 34).
+#[test]
+fn the_name_and_normalization_combos_are_25_px_high() {
+    let h = open_dialog();
+    for r in &combo_bounds(&h)[..2] {
+        assert_eq!(r.y1 - r.y0, 25.0, "{r:?}");
+    }
+}
+
+/// `QFormLayout` spacing is 6 px: the combo tops sit at y = 10 and 41.
+#[test]
+fn form_rows_are_6_px_apart() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    assert_eq!(combos[1].y0 - combos[0].y1, 6.0, "{combos:?}");
+}
+
+/// The combos start 91 px right of the caption column's left edge (silx: 101
+/// against the 10 px margin) and stretch to the same right edge.
+#[test]
+fn the_combos_start_91_px_from_the_captions_and_share_a_right_edge() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    let caption = bounds(&h, "Colormap:");
+    assert_eq!(combos[0].x0 - caption.x0, 91.0, "{combos:?} {caption:?}");
+    assert_eq!(combos[1].x0, combos[0].x0);
+    assert_eq!(combos[1].x1, combos[0].x1);
+}
