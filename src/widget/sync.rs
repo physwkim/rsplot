@@ -17,6 +17,9 @@ pub enum SyncAxesError {
     /// `syncCenter`/`syncZoom` over an axis with a non-linear scale (silx
     /// raises `NotImplementedError("Log scale not implemented")`).
     LogScaleNotImplemented,
+    /// `syncZoom` without `syncCenter` (silx raises `NotImplementedError`
+    /// when connecting the axes).
+    ZoomWithoutCenterNotImplemented,
 }
 
 /// One axis of a plot in a [`SyncAxes`] group (silx passes `Axis` objects).
@@ -96,7 +99,8 @@ pub struct SyncAxes {
     /// [`Self::sync_limits`]. Default `false`.
     pub sync_center: bool,
     /// Synchronize the zoom (size per pixel) along with the center (silx
-    /// `syncZoom`). Needs [`Self::sync_center`]; alone it synchronizes nothing,
+    /// `syncZoom`). Needs [`Self::sync_center`]; alone,
+    /// synchronizing returns [`SyncAxesError::ZoomWithoutCenterNotImplemented`],
     /// as silx raises `NotImplementedError`. Exclusive with
     /// [`Self::sync_limits`]. Default `false`.
     pub sync_zoom: bool,
@@ -304,6 +308,9 @@ impl SyncAxes {
     }
 
     fn run(&mut self, plots: &mut [SyncPlot], main: Option<usize>) -> Result<(), SyncAxesError> {
+        if self.sync_zoom && !self.sync_center {
+            return Err(SyncAxesError::ZoomWithoutCenterNotImplemented);
+        }
         if plots.is_empty() {
             return Ok(());
         }
@@ -969,5 +976,21 @@ mod tests {
             sync.sync(&mut [&mut a, &mut b]),
             Err(SyncAxesError::LogScaleNotImplemented)
         );
+    }
+
+    #[test]
+    fn sync_zoom_without_center_is_an_error() {
+        let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 1.0, 0.0, 1.0);
+        let mut sync = SyncAxes::new().with_sync_zoom(true);
+        assert_eq!(
+            sync.sync(&mut [&mut a, &mut b]),
+            Err(SyncAxesError::ZoomWithoutCenterNotImplemented)
+        );
+        assert_eq!(
+            sync.synchronize(&mut [&mut a, &mut b], 0),
+            Err(SyncAxesError::ZoomWithoutCenterNotImplemented)
+        );
+        assert_eq!(b.limits, (0.0, 1.0, 0.0, 1.0));
     }
 }
