@@ -254,6 +254,30 @@ fn icon_combo_box(
     }
 }
 
+/// Qt `QSlider.TicksBelow` under the percentile slider: a tick every 10 (the
+/// default page step) from 0 to 100, `strip` being the slider's own rect. The
+/// groove spans the slider rect less the handle radius at each end.
+fn percentile_tick_marks(ui: &mut egui::Ui, slider: egui::Rect) {
+    const LENGTH: f32 = 4.0;
+    let (strip, _) = ui.allocate_exact_size(
+        egui::vec2(slider.width(), LENGTH + 2.0),
+        egui::Sense::hover(),
+    );
+    let radius = slider.height() / 2.5;
+    let (left, right) = (slider.left() + radius, slider.right() - radius);
+    let stroke = egui::Stroke::new(1.0, ui.visuals().text_color());
+    for i in 0..=10 {
+        let x = egui::lerp(left..=right, i as f32 / 10.0).round() + 0.5;
+        ui.painter().line_segment(
+            [
+                egui::pos2(x, strip.top() + 1.0),
+                egui::pos2(x, strip.top() + 1.0 + LENGTH),
+            ],
+            stroke,
+        );
+    }
+}
+
 /// silx `_AutoscaleModeComboBox.DATA` tooltips.
 fn autoscale_mode_tooltip(mode: AutoscaleMode) -> &'static str {
     match mode {
@@ -1043,21 +1067,39 @@ impl ColormapDialog {
                     });
                 });
                 // silx `ColormapPercentilesWidget`: a slider with tracking
-                // off, so the colormap follows on release.
+                // off and tick marks below, beside a `QSpinBox` holding the
+                // same saturation; the colormap follows on release.
                 ui.add_enabled_ui(
                     self.colormap.autoscale_mode == AutoscaleMode::Percentile,
                     |ui| {
-                        let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
-                        let resp = ui.add(egui::Slider::new(&mut saturation, 0..=100).suffix("%"));
-                        if resp.dragged() {
-                            self.saturation_drag = Some(saturation);
-                        } else {
-                            let released = self.saturation_drag.take().is_some();
-                            if (released || resp.changed()) && saturation != self.saturation() {
-                                self.set_saturation(saturation);
-                                changed = true;
+                        ui.horizontal(|ui| {
+                            ui.add_space(LABEL_W);
+                            let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
+                            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(50.0);
+                            let slider = ui
+                                .vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    let slider = ui.add(
+                                        egui::Slider::new(&mut saturation, 0..=100)
+                                            .show_value(false),
+                                    );
+                                    percentile_tick_marks(ui, slider.rect);
+                                    slider
+                                })
+                                .inner;
+                            let spin = ui.add(egui::DragValue::new(&mut saturation).range(0..=100));
+                            if slider.dragged() {
+                                self.saturation_drag = Some(saturation);
+                            } else {
+                                let released = self.saturation_drag.take().is_some();
+                                if (released || slider.changed() || spin.changed())
+                                    && saturation != self.saturation()
+                                {
+                                    self.set_saturation(saturation);
+                                    changed = true;
+                                }
                             }
-                        }
+                        });
                     },
                 );
 

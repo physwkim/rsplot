@@ -177,3 +177,43 @@ fn autoscale_is_a_push_button() {
     let frame = darkest(&img, r.x0, r.x0 + 1.0, r.y0 + 4.0, r.y1 - 4.0);
     assert!(frame + 30 < panel, "frame {frame} vs panel {panel}");
 }
+
+/// silx `ColormapPercentilesWidget`: a slider and a `QSpinBox` showing the
+/// same saturation (98 for the default 1st..99th percentiles).
+#[test]
+fn the_percentile_has_a_spin_box() {
+    use rsplot::egui::accesskit::Role;
+    let h = open_dialog();
+    let spin = h
+        .query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().value().as_deref() == Some("98"));
+    assert!(spin.is_some(), "no plain spin box reading 98");
+}
+
+/// `setTickPosition(TicksBelow)`: a tick mark every 10 (the slider's page
+/// step), 11 of them over 0..100, drawn under the groove.
+#[test]
+fn the_percentile_slider_has_tick_marks_below() {
+    use rsplot::egui::accesskit::Role;
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let r = h
+        .get_by_role(Role::Slider)
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let ticks_in_row = |y: f64| {
+        let (mut runs, mut was_dark) = (0, false);
+        for x in r.x0.round() as usize..=r.x1.round() as usize {
+            let dark = darkest(&img, x as f64, x as f64, y, y) < 700;
+            runs += usize::from(dark && !was_dark);
+            was_dark = dark;
+        }
+        runs
+    };
+    let best = (r.y1.round() as i32 - 6..=r.y1.round() as i32 + 8)
+        .map(|y| ticks_in_row(f64::from(y)))
+        .max()
+        .unwrap();
+    assert_eq!(best, 11, "tick marks under the slider");
+}
