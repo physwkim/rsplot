@@ -8234,7 +8234,7 @@ impl PlotWidget {
         &mut self,
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
-        inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
+        mut inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
         menu: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
         use crate::widget::toolbars::{CurveToolBar, InteractiveModeToolBar, OutputToolBar};
@@ -8266,6 +8266,10 @@ impl PlotWidget {
             ToolbarKind::ImageView => {
                 image.draw(ui, self, out);
                 self.show_toolbar_item(ui, ToolbarItem::Mask, out);
+                // silx `ImageView` appends its actions to this toolbar.
+                if let Some(tools) = inserted.take() {
+                    tools(ui);
+                }
             }
             ToolbarKind::Image => {
                 image.draw(ui, self, out);

@@ -492,3 +492,27 @@ fn image_view_toolbar_has_no_show_axis_or_colorbar_button() {
     }
     assert!(l.iter().any(|b| b == "Display/hide mask tools"), "{l:?}");
 }
+
+#[test]
+fn image_view_side_histogram_and_aggregation_buttons_follow_the_mask_button() {
+    let (h, _) = harness(
+        |rs| ImageView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    assert_eq!(
+        &l[..13],
+        expect(&[
+            &ZOOM_PAN,
+            &IMAGE,
+            &[
+                "Display/hide mask tools",
+                "Show/hide side histogram",
+                "Aggregation (level-of-detail)"
+            ],
+            &OUTPUT,
+        ])
+    );
+}
