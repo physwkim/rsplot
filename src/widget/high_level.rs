@@ -17386,6 +17386,8 @@ impl ScatterView {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_cursor(true);
+        inner.set_graph_x_label("X");
+        inner.set_graph_y_label("Y", YAxis::Left);
         // silx `__createEmptyScatter`: the scatter item always exists.
         let scatter_handle =
             inner.add_scatter_with_legend(&[], &[], &[], None, SCATTER_VIEW_LEGEND);
