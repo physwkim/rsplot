@@ -92,17 +92,15 @@ pub struct ExtraAxisSlot {
 const TICK_LENGTH: f32 = 5.0;
 
 // Fixed-pixel gutters. Left holds Y tick labels; bottom holds X tick labels;
-// top/right are breathing room. With a colorbar the right gutter also holds the
-// strip and its value labels.
+// top/right are breathing room. With the histogram colorbar the right gutter also
+// holds it.
 const GUTTER_LEFT: f32 = 52.0;
 const GUTTER_BOTTOM: f32 = 30.0;
 const GUTTER_TOP: f32 = 12.0;
 const GUTTER_RIGHT: f32 = 12.0;
 const GUTTER_Y2: f32 = 52.0;
-// An interactive (histogram) colorbar reserves a wider gutter: the whole
-// HistogramColorBar (value histogram + gradient strip + level labels) is laid
-// out inside the colorbar rect, not just the strip with labels painted beside
-// it. Matches `INTERACTIVE_COLORBAR_WIDTH` in `high_level.rs`.
+// The interactive (histogram) colorbar reserves a gutter for the whole
+// HistogramColorBar (value histogram + gradient strip + level labels). Matches `INTERACTIVE_COLORBAR_WIDTH` in `high_level.rs`.
 const CBAR_INTERACTIVE_WIDTH: f32 = 175.0;
 // Extra gutter claimed by an axis title / label when present.
 const TITLE_H: f32 = 18.0;
@@ -117,12 +115,10 @@ const ROI_LABEL_INSET: f32 = 16.0;
 /// sizes so titles/labels, a colorbar, and a y2 axis all get room.
 #[derive(Clone, Default)]
 pub struct ChromeRequest {
-    /// A vertical colorbar in the right gutter.
+    /// The interactive histogram colorbar (drag-to-set levels) in the right
+    /// gutter. The static `ColorBarWidget` is not chrome: the plot allocates it
+    /// as a column beside the chrome rect.
     pub colorbar: bool,
-    /// The colorbar is an interactive histogram colorbar (drag-to-set levels),
-    /// which claims a wider gutter than a static strip. Only honored with
-    /// `colorbar`.
-    pub colorbar_interactive: bool,
     /// A secondary right (y2) axis with ticks in the right gutter.
     pub y2: bool,
     /// A graph title above the data area.
@@ -152,24 +148,16 @@ pub struct ChromeRequest {
 /// and a y2 axis both claim the right gutter; the colorbar takes precedence when
 /// both are requested. Titles and axis labels each grow their own gutter.
 pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
-    // Both colorbars lay a whole widget inside their rect, so the rect width is
-    // the reservation. The static `ColorBarWidget` spans the full widget height
-    // (silx docks it beside the plot, its min/max labels above and below the
-    // bar); the interactive histogram bar is pinned to the data area.
-    let cbar_width = if req.colorbar_interactive {
-        CBAR_INTERACTIVE_WIDTH
-    } else {
-        crate::widget::colorbar::COLORBAR_WIDTH
-    };
+    // The histogram colorbar lays a whole widget inside its rect, so the rect
+    // width is the reservation; it is pinned vertically to the data area.
+    let cbar_width = CBAR_INTERACTIVE_WIDTH;
     let cbar_reserve = cbar_width;
     let cbar_rect = |data_area: Rect| {
-        let (top, bottom) = if req.colorbar_interactive {
-            (data_area.top(), data_area.bottom())
-        } else {
-            (full.top(), full.bottom())
-        };
         let x0 = data_area.right() + GUTTER_RIGHT;
-        Rect::from_min_max(pos2(x0, top), pos2(x0 + cbar_width, bottom))
+        Rect::from_min_max(
+            pos2(x0, data_area.top()),
+            pos2(x0 + cbar_width, data_area.bottom()),
+        )
     };
 
     // Axes hidden: collapse every axis gutter to zero so the data area fills the
@@ -4113,34 +4101,21 @@ mod tests {
     }
 
     #[test]
-    fn layout_interactive_colorbar_reserves_wider_gutter() {
+    fn layout_histogram_colorbar_is_pinned_to_the_data_area() {
         let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(600.0, 300.0));
-        let static_bar = layout(
+        let plain = layout(full, &ChromeRequest::default());
+        let with_bar = layout(
             full,
             &ChromeRequest {
                 colorbar: true,
                 ..Default::default()
             },
         );
-        let interactive = layout(
-            full,
-            &ChromeRequest {
-                colorbar: true,
-                colorbar_interactive: true,
-                ..Default::default()
-            },
-        );
-        let s = static_bar.colorbar.expect("static colorbar rect");
-        let i = interactive.colorbar.expect("interactive colorbar rect");
-        // The interactive bar's rect spans the whole HistogramColorBar width
-        // (histogram + strip + labels), so it is much wider than the static strip
-        // and leaves a correspondingly narrower data area.
-        assert!(i.width() > s.width());
+        let i = with_bar.colorbar.expect("colorbar rect");
         assert!((i.width() - CBAR_INTERACTIVE_WIDTH).abs() < 1e-3);
-        assert!(interactive.data_area.right() < static_bar.data_area.right());
-        // Both still pin the bar vertically to the data area (shared frame).
-        assert_eq!(i.top(), interactive.data_area.top());
-        assert_eq!(i.bottom(), interactive.data_area.bottom());
+        assert!(with_bar.data_area.right() < plain.data_area.right());
+        assert_eq!(i.top(), with_bar.data_area.top());
+        assert_eq!(i.bottom(), with_bar.data_area.bottom());
     }
 
     #[test]

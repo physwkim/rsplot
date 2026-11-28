@@ -21,7 +21,7 @@ use egui::{Pos2, Rect, Sense, Stroke, Ui};
 use crate::core::plot::{EnabledAxes, Plot};
 use crate::core::roi::{ManagedRoi, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
-use crate::widget::colorbar::ColorBarWidget;
+use crate::widget::colorbar::{COLORBAR_WIDTH, ColorBarWidget};
 use crate::widget::interaction::{RoiDrawKind, RoiGrab};
 
 /// Pixel radius for grabbing an ROI edge handle.
@@ -575,7 +575,27 @@ impl<'a> PlotView<'a> {
             draggable_item: self.draggable_item,
             roi_limits: self.roi_limits,
         };
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        // The static colorbar is the `ColorBarWidget` itself, allocated in a
+        // column beside the plot (the one ImageView lays out the same way).
+        let with_colorbar = (plot.colormap.is_some() || plot.colorbar_empty) && plot.show_colorbar;
+        // A colormap-less plot has no histogram to show: its bar is the empty widget.
+        let interactive_bar = plot.colorbar_interactive && plot.colormap.is_some();
+        let side_bar = (with_colorbar && !interactive_bar).then(|| match &plot.colormap {
+            Some(cmap) => ColorBarWidget::new(cmap.clone()),
+            None => ColorBarWidget::empty(),
+        });
+        let bar_w = side_bar.as_ref().map_or(0.0, |_| COLORBAR_WIDTH);
+        let avail = ui.available_size();
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2((avail.x - bar_w).max(0.0), avail.y),
+            Sense::click_and_drag(),
+        );
+        if let Some(bar) = &side_bar {
+            let column = Rect::from_min_size(rect.right_top(), egui::vec2(bar_w, rect.height()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                bar.ui(ui, column.size());
+            });
+        }
         cancel_on_mode_change(&response, interaction_mode);
         if let Some(shape) = self.graph_cursor
             && response.hovered()
@@ -585,12 +605,10 @@ impl<'a> PlotView<'a> {
 
         // Chrome gutters depend only on which axes/colorbar/labels show, not on
         // limits.
-        let with_colorbar = (plot.colormap.is_some() || plot.colorbar_empty) && plot.show_colorbar;
         let with_y2 = plot.y2.is_some();
         let axes_displayed = plot.axes_displayed();
         let chrome_request = chrome::ChromeRequest {
-            colorbar: with_colorbar,
-            colorbar_interactive: plot.colorbar_interactive,
+            colorbar: with_colorbar && interactive_bar,
             y2: with_y2,
             title: plot.needs_title_gutter(),
             x_label: plot.needs_x_label_gutter(),
@@ -831,25 +849,16 @@ impl<'a> PlotView<'a> {
         // The drag is surfaced for the caller to apply (single-owner).
         let mut colorbar_dragged_levels = None;
         let mut colorbar_dragged_gamma = None;
-        if let Some(cbar) = chrome_layout.colorbar {
-            match plot.colormap.as_ref() {
-                Some(cmap) if plot.colorbar_interactive => {
-                    let range = plot.colorbar_value_range.unwrap_or((cmap.vmin, cmap.vmax));
-                    let bar =
-                        crate::widget::histogram_colorbar::HistogramColorBar::new(cmap.clone())
-                            .with_data_range(range)
-                            .with_histogram(plot.colorbar_histogram.clone())
-                            .with_levels(cmap.vmin, cmap.vmax)
-                            .with_bar_bounds(cbar.top(), cbar.bottom());
-                    let dragged = bar.ui_at(ui, cbar);
-                    colorbar_dragged_levels = dragged.dragged_levels;
-                    colorbar_dragged_gamma = dragged.dragged_gamma;
-                }
-                // The same widget ImageView draws; no colormap is silx's
-                // colormap-less bar.
-                Some(cmap) => ColorBarWidget::new(cmap.clone()).paint(painter, cbar, style.text),
-                None => ColorBarWidget::empty().paint(painter, cbar, style.text),
-            }
+        if let (Some(cbar), Some(cmap)) = (chrome_layout.colorbar, plot.colormap.as_ref()) {
+            let range = plot.colorbar_value_range.unwrap_or((cmap.vmin, cmap.vmax));
+            let bar = crate::widget::histogram_colorbar::HistogramColorBar::new(cmap.clone())
+                .with_data_range(range)
+                .with_histogram(plot.colorbar_histogram.clone())
+                .with_levels(cmap.vmin, cmap.vmax)
+                .with_bar_bounds(cbar.top(), cbar.bottom());
+            let dragged = bar.ui_at(ui, cbar);
+            colorbar_dragged_levels = dragged.dragged_levels;
+            colorbar_dragged_gamma = dragged.dragged_gamma;
         }
 
         // Title + axis labels in the reserved gutters (hidden with the axes).
@@ -2607,6 +2616,51 @@ mod tests {
             .for_each(|s| collect_texts(&s.shape, &mut texts));
         assert!(texts.contains(&min_text), "no {min_text:?} in {texts:?}");
         assert!(texts.contains(&max_text), "no {max_text:?} in {texts:?}");
+    }
+
+    /// silx `ColorBarWidget` shows the value under the pointer on hover; the
+    /// side colorbar of a plot is that same widget, so it does too.
+    #[test]
+    fn hovering_the_side_colorbar_shows_the_value_under_the_pointer() {
+        fn texts(out: &egui::FullOutput) -> Vec<String> {
+            fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                    _ => {}
+                }
+            }
+            let mut all = Vec::new();
+            out.shapes.iter().for_each(|s| walk(&s.shape, &mut all));
+            all
+        }
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.colormap = Some(crate::core::colormap::Colormap::viridis(0.0, 1.0));
+        let screen = egui::vec2(400.0, 300.0);
+        // The pointer moves once; egui shows the tooltip once it has rested.
+        let mut frame = |hover: Option<egui::Pos2>, time: f64| {
+            let mut raw = screen_input(screen);
+            raw.time = Some(time);
+            if let Some(pos) = hover.filter(|_| time == 0.5) {
+                raw.events.push(egui::Event::PointerMoved(pos));
+            }
+            ctx.run_headless(raw, |ui| {
+                let _ = PlotView::new().show(ui, &mut plot);
+            })
+        };
+        let idle = texts(&frame(None, 0.0));
+        // The gradient strip sits left of the column's right edge, mid-height.
+        let over_bar = egui::pos2(400.0 - 20.0, 150.0);
+        let mut hovered = Vec::new();
+        for i in 1..6 {
+            hovered = texts(&frame(Some(over_bar), f64::from(i) * 0.5));
+        }
+        assert!(
+            hovered.iter().any(|t| !idle.contains(t)),
+            "no value tooltip: idle {idle:?}, hovered {hovered:?}"
+        );
     }
 
     #[test]
