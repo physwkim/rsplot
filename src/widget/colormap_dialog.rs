@@ -1692,7 +1692,7 @@ fn histogram_bar_triangles(counts: &[u64], edges: &[f64]) -> Option<Triangles> {
     if edges.last()? - edges.first()? <= 0.0 {
         return None;
     }
-    let color = egui::Color32::from_rgba_unmultiplied(160, 160, 160, 200);
+    let color = egui::Color32::from_rgb(160, 160, 164);
     let (mut x, mut y, mut indices) = (Vec::new(), Vec::new(), Vec::new());
     for (i, &c) in counts.iter().enumerate().filter(|(_, c)| **c > 0) {
         let n = x.len() as u32;

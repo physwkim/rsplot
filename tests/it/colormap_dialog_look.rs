@@ -610,3 +610,21 @@ fn the_content_fills_the_352_by_499_client_area() {
         "{close:?} plot {plot:?}"
     );
 }
+
+/// silx draws the range with `addHistogram(color="gray")`: opaque #a0a0a4.
+#[test]
+fn the_range_fill_is_silx_gray() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot");
+    let (x, y) = (
+        ((plot.x0 + plot.x1) / 2.0) as usize,
+        (plot.y0 + 100.0) as usize,
+    );
+    let c = img.pixels[y * img.width() + x];
+    assert_eq!([c.r(), c.g(), c.b()], [160, 160, 164]);
+}
