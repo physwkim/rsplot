@@ -135,7 +135,7 @@ fn plot1d_options_menu_toggles_the_legends_window() {
     let (app, mut h) = plot1d_with_toolbar();
     h.run();
     assert!(!app.borrow().legends_open());
-    h.get_by_label("…").click();
+    h.get_by_label("Plot options").click();
     h.run();
     h.get_by_label("Legends").click();
     h.run();
@@ -147,7 +147,7 @@ fn plot1d_options_menu_toggles_the_curves_stats_window() {
     let (app, mut h) = plot1d_with_toolbar();
     h.run();
     assert!(!app.borrow().stats_open());
-    h.get_by_label("…").click();
+    h.get_by_label("Plot options").click();
     h.run();
     h.get_by_label("Curves stats").click();
     h.run();
@@ -173,7 +173,7 @@ fn plot1d_crosshair_toggle_applies_the_plot_window_action_look() {
     // which applies colour, width 1 and "-" every time it is triggered.
     let (app, mut h) = plot1d_with_toolbar();
     h.run();
-    h.get_by_label("…").click();
+    h.get_by_label("Plot options").click();
     h.run();
     h.get_by_label("Enable crosshair cursor when checked")
         .click();
