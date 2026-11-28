@@ -453,8 +453,6 @@ impl BackendItem {
 /// silx `Curve._DEFAULT_Z_LAYER` (also histograms and scatters); images,
 /// shapes and markers default to 0.
 const CURVE_DEFAULT_Z: f32 = 1.0;
-/// silx `BackendOpenGL._PICK_OFFSET`.
-const CURVE_PICK_OFFSET_PX: f32 = 3.0;
 /// silx `addShape` default layer.
 const SHAPE_DEFAULT_Z: f32 = 2.0;
 
@@ -1285,61 +1283,18 @@ fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
     marker
 }
 
-/// silx `__pickCurves` + `GLPlotCurve2D.pick`: the pick box is the cursor ±
-/// `max(3 px, symbol size / 2, line width / 2)`, clipped to the data area. A
-/// vertex inside it is picked; with a line, so is the lower vertex of a segment
-/// crossing it. A curve with neither line nor symbol is never picked. All
-/// picked indices are returned, in index order.
+/// The silx curve pick ([`pick_curve_indices`](crate::core::curve_pick::pick_curve_indices))
+/// with the picked vertices' data coordinates.
 fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<PickResult> {
-    let has_line = data.line_style != crate::core::items::LineStyle::None;
-    let has_symbol = data.symbol.is_some();
-    if !has_line && !has_symbol {
-        return None;
-    }
-    let mut offset = CURVE_PICK_OFFSET_PX;
-    if has_symbol {
-        offset = offset.max(data.marker_size / 2.0);
-    }
-    if has_line {
-        offset = offset.max(data.width / 2.0);
-    }
-    let area = transform.area;
-    let pick = Rect::from_min_max(
-        Pos2::new(
-            (cursor.x - offset).max(area.left()).min(area.right()),
-            (cursor.y - offset).max(area.top()).min(area.bottom()),
-        ),
-        Pos2::new(
-            (cursor.x + offset).max(area.left()).min(area.right()),
-            (cursor.y + offset).max(area.top()).min(area.bottom()),
-        ),
+    let indices = crate::core::curve_pick::pick_curve_indices(
+        &data.x,
+        &data.y,
+        data.line_style.draws_line(),
+        data.symbol.is_some().then_some(data.marker_size),
+        data.width,
+        transform,
+        cursor,
     );
-    let pixels: Vec<Option<Pos2>> = data
-        .x
-        .iter()
-        .zip(&data.y)
-        .map(|(&x, &y)| {
-            let p = transform.data_to_pixel(x, y);
-            (p.x.is_finite() && p.y.is_finite()).then_some(p)
-        })
-        .collect();
-    let mut indices: Vec<usize> = pixels
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.is_some_and(|p| pick.contains(p)))
-        .map(|(index, _)| index)
-        .collect();
-    if has_line {
-        for (index, pair) in pixels.windows(2).enumerate() {
-            let (Some(a), Some(b)) = (pair[0], pair[1]) else {
-                continue;
-            };
-            if !pick.contains(a) && !pick.contains(b) && segment_crosses_rect(a, b, pick) {
-                indices.push(index);
-            }
-        }
-        indices.sort_unstable();
-    }
     if indices.is_empty() {
         return None;
     }
@@ -1348,32 +1303,6 @@ fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<P
         y: indices.iter().map(|&i| data.y[i]).collect(),
         indices,
     })
-}
-
-/// Whether the segment `a`-`b` meets `rect` (Liang-Barsky clip).
-fn segment_crosses_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
-    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
-    let d = b - a;
-    for (p, q) in [
-        (-d.x, a.x - rect.left()),
-        (d.x, rect.right() - a.x),
-        (-d.y, a.y - rect.top()),
-        (d.y, rect.bottom() - a.y),
-    ] {
-        if p == 0.0 {
-            if q < 0.0 {
-                return false;
-            }
-        } else {
-            let t = q / p;
-            if p < 0.0 {
-                t0 = t0.max(t);
-            } else {
-                t1 = t1.min(t);
-            }
-        }
-    }
-    t0 <= t1
 }
 
 fn pick_image_pixel(data: &ImageData, transform: &Transform, cursor: Pos2) -> Option<(u32, u32)> {
