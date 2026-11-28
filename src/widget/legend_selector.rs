@@ -148,7 +148,8 @@ impl LegendSelector {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &row.legend)
             });
-            let bg = if row.active {
+            // silx `paint`: State_MouseOver fills the palette highlight.
+            let bg = if response.hovered() || row.active {
                 ui.visuals().selection.bg_fill
             } else if i % 2 == 1 {
                 Color32::from_gray(240)
@@ -379,6 +380,40 @@ mod tests {
             got,
             vec![LegendSelectorAction::SetVisible("second".into(), false)]
         );
+    }
+
+    /// Fill colour of the background rectangle drawn for `rect` this frame.
+    fn fill_of(out: &egui::FullOutput, rect: Rect) -> Option<Color32> {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect == rect => Some(r.fill),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn hovered_row_is_filled_with_the_palette_highlight() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let mut w = LegendSelector::new();
+        let rows = [row("first"), row("second")];
+        let run = |w: &mut LegendSelector, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            ctx.run_headless(raw, |ui| {
+                w.show(ui, &rows);
+            })
+        };
+        let out = run(&mut w, vec![]);
+        let (r0, r1) = (w.rects[0], w.rects[1]);
+        assert_eq!(fill_of(&out, r0), Some(Color32::WHITE));
+        let highlight = ctx.global_style().visuals.selection.bg_fill;
+        let p = pos2(r1.left() + 50.0, r1.center().y);
+        run(&mut w, vec![egui::Event::PointerMoved(p)]);
+        let out = run(&mut w, vec![]);
+        assert_eq!(fill_of(&out, r1), Some(highlight));
+        assert_eq!(fill_of(&out, r0), Some(Color32::WHITE));
     }
 
     #[test]
