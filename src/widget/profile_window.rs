@@ -2,7 +2,7 @@ use egui::Color32;
 use egui_wgpu::RenderState;
 
 use crate::core::backend::ItemHandle;
-use crate::core::plot::PlotId;
+use crate::core::plot::{DataMargins, PlotId};
 use crate::core::roi::Roi;
 use crate::core::transform::YAxis;
 use crate::render::gpu_curve::CurveData;
@@ -490,6 +490,12 @@ impl ProfileWindow {
     pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
         let mut plot = Plot1D::new(render_state, plot_id);
         plot.set_graph_title("Profile");
+        // silx `ProfileWindow.createPlot1D`: `setDataMargins(yMinMargin=0.1, yMaxMargin=0.1)`.
+        plot.plot_mut().set_data_margins(DataMargins {
+            y_min: 0.1,
+            y_max: 0.1,
+            ..DataMargins::default()
+        });
 
         Self {
             plot,
@@ -906,6 +912,13 @@ mod tests {
     fn window_opens_at_silx_default_size() {
         let w = window();
         assert_eq!(w.size, egui::vec2(640.0, 536.0));
+    }
+
+    #[test]
+    fn profile_axes_carry_silx_y_data_margins() {
+        let w = window();
+        let m = w.plot.plot().data_margins();
+        assert_eq!((m.x_min, m.x_max, m.y_min, m.y_max), (0.0, 0.0, 0.1, 0.1));
     }
 
     #[test]
