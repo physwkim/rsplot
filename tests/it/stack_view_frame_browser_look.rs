@@ -133,3 +133,18 @@ fn clicking_the_slider_end_goes_to_the_last_frame() {
     h.run();
     assert_eq!(app.borrow().frame(), 9);
 }
+
+/// silx `HorizontalSliderWithBrowser` gives the slider the stretch: it takes the
+/// width the browser leaves, and the browser stays at its natural size.
+#[test]
+fn the_slider_fills_the_width_the_browser_leaves() {
+    let h = harness();
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let arrow = h.get_by_label("Play options").rect();
+    assert!(slider.width() > 300.0, "slider {slider:?}");
+    assert!(
+        (1000.0 - arrow.max.x - 8.0).abs() < 12.0,
+        "row ends at {} of 1000",
+        arrow.max.x
+    );
+}

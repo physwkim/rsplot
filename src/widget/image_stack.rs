@@ -706,11 +706,11 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
 }
 
 /// silx `_HorizontalSlider`: a Fusion `QSlider`, an outlined 4px groove with a
-/// raised, framed 11x18 handle. Returns whether the user moved it.
-fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
+/// raised, framed 11x18 handle of the given `width`. Returns whether the user moved it.
+fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize, width: f32) -> bool {
     const HANDLE: egui::Vec2 = egui::vec2(11.0, 18.0);
     let enabled = ui.is_enabled();
-    let size = egui::vec2(ui.spacing().slider_width, HANDLE.y);
+    let size = egui::vec2(width, HANDLE.y);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     let travel = (rect.width() - HANDLE.x).max(1.0);
     let before = *value;
@@ -824,9 +824,17 @@ pub(crate) fn navigation_controls(
         // `FrameBrowser` (first, previous, 0-based index edit, limits label,
         // next, last).
         let mut idx = current;
-        if frame_slider(ui, &mut idx, len - 1) {
+        // The slider has the layout stretch: it takes what the browser, at its
+        // natural size as measured last frame, leaves of the row.
+        let width_id = ui.id().with("browser_width");
+        let measured_width: Option<f32> = ui.data(|d| d.get_temp(width_id));
+        let width = measured_width.map_or(ui.spacing().slider_width, |b| {
+            (ui.available_width() - b).max(ui.spacing().slider_width)
+        });
+        if frame_slider(ui, &mut idx, len - 1, width) {
             action = Some(NavAction::Goto(idx));
         }
+        let browser_left = ui.min_rect().right();
         if nav_icon_button(ui, "first", "").clicked() {
             action = Some(NavAction::First);
         }
@@ -863,6 +871,11 @@ pub(crate) fn navigation_controls(
                     .on_hover_text("Step between displayed frames");
             });
         });
+        let measured = ui.min_rect().right() - browser_left + ui.spacing().item_spacing.x;
+        if measured_width.is_none_or(|b| (measured - b).abs() > 0.5) {
+            ui.data_mut(|d| d.insert_temp(width_id, measured));
+            ui.ctx().request_repaint();
+        }
     }
     action
 }
@@ -2027,32 +2040,43 @@ mod tests {
 
     // ── Navigation toolbar (Item 4) ─────────────────────────────────────────
 
-    /// Capture the toolbar widget rects by running one headless layout frame
-    /// with the same sequence `navigation_toolbar_ui` emits. The geometry is
-    /// deterministic, so these rects line up with the real call.
+    /// The rects of the first/previous/next/last buttons, read from the
+    /// accessibility tree of the real toolbar after it has settled (the slider
+    /// width follows the browser measured on the previous frame).
     fn capture_toolbar_rects(
         ctx: &egui::Context,
         current: usize,
         len: usize,
     ) -> (egui::Rect, egui::Rect, egui::Rect, egui::Rect) {
-        let mut first = egui::Rect::NOTHING;
-        let mut prev = egui::Rect::NOTHING;
-        let mut next = egui::Rect::NOTHING;
-        let mut last = egui::Rect::NOTHING;
-        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
-            ui.horizontal(|ui| {
-                let mut idx = current;
-                let _ = ui.add(egui::Slider::new(&mut idx, 0..=len - 1).show_value(false));
-                first = nav_icon_button(ui, "first", "").rect;
-                prev = nav_icon_button(ui, "previous", "").rect;
-                let mut edited = current;
-                let _ = ui.add(egui::DragValue::new(&mut edited).range(0..=len - 1));
-                let _ = ui.label(format!(" limits: 0, {} ", len - 1));
-                next = nav_icon_button(ui, "next", "").rect;
-                last = nav_icon_button(ui, "last", "").rect;
+        ctx.enable_accesskit();
+        let mut update = None;
+        for _ in 0..3 {
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                let _ = navigation_toolbar_ui(ui, current, len, &mut PlayState::default());
             });
-        });
-        (first, prev, next, last)
+            update = out.platform_output.accesskit_update.or(update);
+        }
+        let update = update.expect("accesskit tree");
+        let rect_of = |name: &str| {
+            let node = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(name))
+                .unwrap_or_else(|| panic!("no node {name}"))
+                .1
+                .bounds()
+                .expect("bounds");
+            egui::Rect::from_min_max(
+                egui::pos2(node.x0 as f32, node.y0 as f32),
+                egui::pos2(node.x1 as f32, node.y1 as f32),
+            )
+        };
+        (
+            rect_of("first"),
+            rect_of("previous"),
+            rect_of("next"),
+            rect_of("last"),
+        )
     }
 
     #[test]
