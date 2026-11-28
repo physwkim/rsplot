@@ -388,13 +388,13 @@ fn the_min_and_max_fields_are_140_by_25() {
 
 /// The `QGridLayout` (column stretch 1:2:1:2:1, fields at their 140 px
 /// minimum) leaves three equal gaps: before Min, between the fields, and
-/// after Max.
+/// after Max (up to the content edge, where the button row ends).
 #[test]
 fn the_min_and_max_fields_leave_three_equal_gaps() {
     let h = open_dialog();
     let [min, max] = min_max_fields(&h);
     let left = bounds(&h, "Colormap:").x0;
-    let right = combo_bounds(&h)[0].x1;
+    let right = bounds(&h, "Close").x1;
     let gaps = [min.x0 - left, max.x0 - min.x1, right - max.x1];
     for g in gaps {
         assert!((g - gaps[0]).abs() <= 1.0, "gaps {gaps:?}");
@@ -444,4 +444,21 @@ fn the_buttons_are_80_by_25_in_a_332_px_content_width() {
     );
     assert_eq!(reset.y0, close.y0);
     assert_eq!(close.x1 - bounds(&h, "Colormap:").x0, 332.0, "{close:?}");
+}
+
+/// silx's combos and histogram plot end at x = 338 (inclusive) while Close
+/// ends at 341: the form's field column stops 3 px short of the content edge.
+#[test]
+fn the_combos_and_plot_end_3_px_short_of_the_content_edge() {
+    let h = open_dialog();
+    let edge = bounds(&h, "Close").x1;
+    for r in combo_bounds(&h) {
+        assert_eq!(edge - r.x1, 3.0, "{r:?}");
+    }
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot");
+    assert_eq!(edge - plot.x1, 3.0, "{plot:?}");
 }

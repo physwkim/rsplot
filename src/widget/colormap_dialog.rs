@@ -220,6 +220,10 @@ fn normalization_icon(norm: Normalization) -> &'static str {
 
 /// A combo box whose box and list entries carry an icon (a Qt `QComboBox` with
 /// item icons): the box text is shifted right to leave room for `icon`.
+/// The `QFormLayout` field column (combos, histogram plot) stops 3 px short
+/// of the content edge that the button row reaches (silx capture: 338 vs 341).
+const FIELD_COLUMN_INSET: f32 = 3.0;
+
 fn icon_combo_box(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -243,7 +247,7 @@ fn icon_combo_box(
             ui.spacing_mut().interact_size.y = 25.0;
             egui::ComboBox::from_id_salt(id_salt)
                 .selected_text(job)
-                .width(ui.available_width())
+                .width(ui.available_width() - FIELD_COLUMN_INSET)
                 .show_ui(ui, add_items)
                 .response
         })
@@ -1122,7 +1126,7 @@ impl ColormapDialog {
                                 ui.spacing_mut().interact_size.y = 25.0;
                                 egui::ComboBox::from_id_salt("cmap_autoscale_mode")
                                     .selected_text(self.colormap.autoscale_mode.label())
-                                    .width(ui.available_width())
+                                    .width(ui.available_width() - FIELD_COLUMN_INSET)
                                     .show_ui(ui, |ui| {
                                         for mode in AutoscaleMode::ALL {
                                             ui.selectable_value(
@@ -1450,13 +1454,16 @@ impl ColormapDialog {
         self.fill_histogram_plot(bars, edges, refit);
 
         let response = ui
-            .allocate_ui(egui::vec2(ui.available_width(), 200.0), |ui| {
-                PlotView::new().show_with_interaction(
-                    ui,
-                    &mut self.histogram_plot,
-                    PlotInteractionMode::Select,
-                )
-            })
+            .allocate_ui(
+                egui::vec2(ui.available_width() - FIELD_COLUMN_INSET, 200.0),
+                |ui| {
+                    PlotView::new().show_with_interaction(
+                        ui,
+                        &mut self.histogram_plot,
+                        PlotInteractionMode::Select,
+                    )
+                },
+            )
             .inner;
         self.histogram_height_px = f64::from(response.transform.area.height()).max(1.0);
         #[cfg(test)]
