@@ -442,6 +442,19 @@ impl ColorBarWidget {
             return;
         };
         let stroke = Stroke::new(1.0_f32, fg);
+        // silx paints the `_TickBar` in its own widget, so a tick outside the
+        // value range (extrapolated past the bar) is clipped, not drawn over
+        // the end labels.
+        let painter =
+            &painter.with_clip_rect(painter.clip_rect().intersect(match self.orientation {
+                ColorBarOrientation::Vertical => Rect::from_min_max(
+                    pos2(bar_rect.left() - WIDTH_DISP_VAL, bar_rect.top()),
+                    pos2(bar_rect.left(), bar_rect.bottom()),
+                ),
+                ColorBarOrientation::Horizontal => {
+                    Rect::from_x_y_ranges(bar_rect.x_range(), f32::NEG_INFINITY..=f32::INFINITY)
+                }
+            }));
 
         for &v in &layout.sub_ticks {
             self.paint_tick(painter, bar_rect, v, None, stroke, &font, fg);
@@ -910,6 +923,36 @@ mod tests {
     use super::*;
     use crate::core::colormap::Colormap;
     use crate::test_util::HeadlessRun;
+
+    // --- tick clipping (silx paints the _TickBar inside its own widget) ----
+
+    #[test]
+    fn a_tick_below_the_range_is_clipped_to_the_tick_bar() {
+        // 0.0183..1.0 has a nice tick at 0.0, below the bar.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0183, 1.0));
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(70.0, 300.0));
+        let bar = w.bar_rect(rect);
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.paint(ui.painter(), rect, Color32::BLACK);
+        });
+        let mut checked = 0;
+        for s in &out.shapes {
+            let egui::Shape::Text(t) = &s.shape else {
+                continue;
+            };
+            if t.galley.text().contains('.') && t.galley.text().len() <= 4 {
+                checked += 1;
+                assert!(
+                    s.clip_rect.bottom() <= bar.bottom() + 0.5,
+                    "tick label {:?} clipped to {:?}, bar {bar:?}",
+                    t.galley.text(),
+                    s.clip_rect
+                );
+            }
+        }
+        assert!(checked > 0, "no tick labels painted");
+    }
 
     // --- tick_frac (silx _TickBar._getRelativePosition) -------------------
 
