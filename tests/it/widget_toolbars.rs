@@ -299,3 +299,22 @@ fn plot1d_zoom_axes_menu_has_the_silx_section_and_chord_labels() {
     assert!(h.query_by_label("Y left axis (Shift+Wheel)").is_some());
     assert!(h.query_by_label("Y right axis (Shift+Wheel)").is_some());
 }
+
+#[test]
+fn image_view_toolbar_has_the_show_side_histograms_action() {
+    // silx ImageView adds ShowSideHistogramsAction (checked) and
+    // AggregationModeAction to its main toolbar.
+    let (mut h, w) = harness(
+        |rs| ImageView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    assert!(w.borrow().is_side_histogram_displayed());
+    click(&mut h, &w, "Show/hide side histogram");
+    h.run();
+    assert!(!w.borrow().is_side_histogram_displayed());
+    click(&mut h, &w, "Show/hide side histogram");
+    h.run();
+    assert!(w.borrow().is_side_histogram_displayed());
+}

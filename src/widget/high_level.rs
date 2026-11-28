@@ -16267,8 +16267,19 @@ impl ImageView {
         let agg_active = self.aggregation != AggregationMode::None;
         let show_colorbar = self.show_colorbar;
         let mut colorbar_clicked = false;
+        let mut histograms_clicked = false;
+        let show_histograms = self.show_side_histograms;
         let _ = self.image_plot.show_toolbar_with(ui, |ui, _| {
             let id = egui::Id::new(plot_id);
+            // silx `ShowSideHistogramsAction` (ImageView.py:345).
+            histograms_clicked = icons::icon_button(
+                ui,
+                "side-histograms",
+                show_histograms,
+                true,
+                "Show/hide side histogram",
+            )
+            .clicked();
             Self::settings_window_button(
                 ui,
                 id.with("interp_open"),
@@ -16309,6 +16320,9 @@ impl ImageView {
         });
         if colorbar_clicked {
             crate::widget::actions::control::image_colorbar_toggle(self);
+        }
+        if histograms_clicked {
+            self.set_side_histogram_displayed(!show_histograms);
         }
         self.show_interp_window(ui);
         self.show_aggregation_window(ui);
