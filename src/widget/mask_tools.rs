@@ -813,14 +813,23 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
             .on_hover_text("Set the transparency of the mask display")
             .changed();
     });
-    // The labels sit under the slider's two ends (grid columns 1 and 3).
-    ui.horizontal(|ui| {
-        ui.add_space(label_width);
-        // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
-        let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
-        let caption = |t| egui::RichText::new(t).font(font.clone());
-        ui.label(caption("Transparent"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // The labels sit under the slider's two ends (grid columns 1 and 3), in a
+    // 12 px row 9 px below the slider's.
+    ui.add_space(3.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 12.0;
+        ui.horizontal(|ui| {
+            ui.add_space(label_width);
+            // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
+            let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
+            let caption = |t| egui::RichText::new(t).font(font.clone());
+            ui.label(caption("Transparent"));
+            let opaque = ui
+                .painter()
+                .layout_no_wrap("Opaque".into(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x;
+            ui.add_space((ui.available_width() - opaque).max(0.0));
             ui.label(caption("Opaque"));
         });
     });
@@ -1013,8 +1022,9 @@ pub(crate) fn mask_action_row(
 }
 
 /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-/// title 4 px below the top, a 1 px framed column starting 20 px below it with
-/// 11 px of padding, and 6 px before the next group.
+/// title 4 px below the top, a 1 px framed column starting 23 px below it with
+/// 11 px of padding on every side and the layout's 6 px between its rows. The
+/// next group's title follows directly, 27 px between the frames.
 pub(crate) fn group_box<R>(
     ui: &mut egui::Ui,
     title: &str,
@@ -1026,25 +1036,20 @@ pub(crate) fn group_box<R>(
         let top = ui.cursor().min.y;
         ui.add_space(4.0);
         ui.label(title);
-        ui.add_space((top + 20.0 - ui.cursor().min.y).max(0.0));
+        ui.add_space((top + 23.0 - ui.cursor().min.y).max(0.0));
         let bg = ui.visuals().panel_fill;
-        let r = egui::Frame::new()
+        egui::Frame::new()
             .fill(icons::scaled(bg, 236, 239))
             .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
             .corner_radius(2.0)
-            // The content's `min_rect` ends one item spacing below its last widget.
-            .inner_margin(egui::Margin {
-                bottom: (11.0 - spacing.y).round() as i8,
-                ..egui::Margin::same(11)
-            })
+            .inner_margin(egui::Margin::same(11))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = spacing;
+                ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
                 ui.set_width(ui.available_width());
                 add(ui)
             })
-            .inner;
-        ui.add_space(6.0);
-        r
+            .inner
     })
     .inner
 }

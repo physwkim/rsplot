@@ -285,8 +285,8 @@ fn transparency_captions_are_silx_sized_bold_text() {
     assert!((o - 39.1).abs() < 1.5, "Opaque {o}");
 }
 
-/// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title sits 28 px
-/// above the first widget and 22 px below the previous group's last widget;
+/// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title box sits
+/// 30.5 px above the first widget and 19.5 px below the previous group's last widget;
 /// the dock itself carries a "Mask" title above the groups.
 #[test]
 fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
@@ -295,11 +295,11 @@ fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
     let button = h.get_by_label("Mask not finite values").rect();
     let above = h.get_by_label("Mask below").rect();
     assert!(
-        (button.min.y - title.min.y - 28.0).abs() < 1.5,
+        (button.min.y - title.min.y - 30.5).abs() < 1.5,
         "{title:?} {button:?}"
     );
     assert!(
-        (title.min.y - above.max.y - 22.0).abs() < 1.5,
+        (title.min.y - above.max.y - 19.5).abs() < 1.5,
         "{above:?} {title:?}"
     );
     let masks: Vec<_> = h.get_all_by_label("Mask").map(|n| n.rect()).collect();
@@ -393,4 +393,50 @@ fn display_slider_groove_is_six_px_with_an_outline() {
     let left = rows_at((r.min.x + r.width() * 0.2) as u32);
     assert_eq!(left.len(), 6, "{left:?}");
     assert!(left[2][2] > left[2][0] + 80, "{left:?}");
+}
+
+/// Row positions inside silx's mask dock, as offsets from the first group's
+/// top outline (measured on silx's capture of `MaskToolsWidget`).
+#[test]
+fn panel_rows_follow_silx_vertical_rhythm() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let bg = h.ctx.global_style().visuals.panel_fill;
+    let f = |v: u8| ((u32::from(v) * 215 + 119) / 239).min(255) as u8;
+    let outline = [f(bg.r()), f(bg.g()), f(bg.b())];
+    let title = h.get_all_by_label("Draw tools").next().unwrap().rect();
+    let x = title.min.x as u32 + 10;
+    let mut rows: Vec<u32> = (40..img.height())
+        .filter(|&y| img.get_pixel(x, y).0[..3] == outline)
+        .collect();
+    rows.dedup_by(|b, a| *b == *a + 1);
+    let t0 = rows[0] as f32;
+    let off: Vec<f32> = rows.iter().map(|&r| r as f32 - t0).collect();
+    let centre = |label: &str| h.get_by_label(label).rect().center().y - t0;
+    let top = |label: &str| h.get_by_label(label).rect().min.y - t0;
+    let field = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .next()
+        .unwrap()
+        .rect()
+        .min
+        .y
+        - t0;
+    // Label centres, then the tops of the Min field and the two push buttons.
+    let got = [
+        centre("Mask level:"),
+        centre("Display:"),
+        centre("Transparent"),
+        centre("Draw tools"),
+        centre("Threshold"),
+        centre("Other tools"),
+        field,
+        top("Mask below"),
+        top("Mask not finite values"),
+    ];
+    let want = [53.0, 80.0, 103.5, 137.0, 210.0, 345.0, 263.0, 293.0, 368.0];
+    assert_eq!(off, [0.0, 121.0, 148.0, 194.0, 221.0, 329.0, 356.0, 404.0]);
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() <= 1.0, "{got:?} vs {want:?}");
+    }
 }
