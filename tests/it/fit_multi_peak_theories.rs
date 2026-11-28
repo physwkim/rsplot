@@ -219,3 +219,43 @@ fn no_constraints_frees_the_split_gaussian_groups() {
         .unwrap();
     assert!(c.iter().all(|&k| k == Constraint::Free));
 }
+
+#[test]
+fn the_fit_widget_estimates_and_fits_two_groups_for_a_peak_theory() {
+    let (x, y) = two_peaks();
+    let mut fit = rsplot::FitWidget::new(1);
+    fit.set_data(&x, &y);
+    for choice in [
+        rsplot::FitModelChoice::Lorentz,
+        rsplot::FitModelChoice::SplitGaussian,
+        rsplot::FitModelChoice::Hypermet,
+    ] {
+        fit.set_selected_choice(choice);
+        fit.estimate();
+        let names = fit.parameter_names();
+        let p = fit.initial_params().expect("estimate").to_vec();
+        assert_eq!(names.len(), p.len(), "{choice:?}");
+        let group = p.len() / 2;
+        assert_eq!(p.len(), 2 * group, "{choice:?} {p:?}");
+        assert_eq!(
+            names[0],
+            format!("{}1", choice.peak_model().unwrap().param_names()[0])
+        );
+        assert!(names[group].ends_with('2'), "{names:?}");
+        assert!((p[1] - 29.99475).abs() < 1.0 && (p[group + 1] - 70.001161).abs() < 1.0);
+        fit.start_fit();
+        assert_eq!(
+            fit.fitted_parameters().expect("fitted").len(),
+            p.len(),
+            "{choice:?}"
+        );
+    }
+}
+
+#[test]
+fn gaussians_are_the_gaussian_peak_model() {
+    assert_eq!(
+        rsplot::FitModelChoice::Gaussians.peak_model(),
+        Some(PeakModel::Gaussian)
+    );
+}

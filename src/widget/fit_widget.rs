@@ -3,9 +3,7 @@ use crate::core::background::{
 };
 use crate::core::fitting::{
     BackgroundPeakFit, Constraint, DEFAULT_FIT_SENSITIVITY, FitConstraintFlags, FitResult,
-    IterativeFitResult, PeakModel, SolverOptions, estimate_multi_gaussian, fit_multi_gaussian_from,
-    fit_multi_gaussian_from_with_background, fit_peak_from, fit_peak_from_with_background,
-    multi_gaussian_param_names,
+    IterativeFitResult, PeakModel, SolverOptions, fit_peak_from, fit_peak_from_with_background,
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
@@ -947,10 +945,10 @@ impl FitModelChoice {
         }
     }
 
-    /// The [`PeakModel`] this choice fits, `None` for the multi-peak `Gaussians`.
+    /// The [`PeakModel`] this choice fits (every theory has one).
     pub fn peak_model(self) -> Option<PeakModel> {
         match self {
-            FitModelChoice::Gaussians => None,
+            FitModelChoice::Gaussians => Some(PeakModel::Gaussian),
             FitModelChoice::Lorentz => Some(PeakModel::Lorentzian),
             FitModelChoice::AreaGaussians => Some(PeakModel::GaussianArea),
             FitModelChoice::AreaLorentz => Some(PeakModel::LorentzianArea),
@@ -1258,16 +1256,19 @@ impl FitWidget {
     /// The parameter names of the table's rows (silx `FitManager.get_names`):
     /// the selected peak model's, else those the last Estimate or fit produced.
     pub fn parameter_names(&self) -> Vec<String> {
-        match self.selected_choice.peak_model() {
-            Some(model) => model.param_names(),
-            None if !self.estimation_names.is_empty() => self.estimation_names.clone(),
-            None => self
-                .fit_result
-                .as_ref()
-                .map(|r| r.param_names.clone())
-                // silx lists one peak's rows before any estimate.
-                .unwrap_or_else(|| multi_gaussian_param_names(3)),
+        if !self.estimation_names.is_empty() {
+            return self.estimation_names.clone();
         }
+        let model = self
+            .selected_choice
+            .peak_model()
+            .expect("every choice has a model");
+        // silx lists one peak's rows before any estimate.
+        let n = self
+            .initial_params
+            .as_ref()
+            .map_or(model.param_names().len(), Vec::len);
+        model.param_names_for(n)
     }
 
     /// The Fit Value column (silx `FitManager.get_fitted_parameters`): the
@@ -1286,13 +1287,17 @@ impl FitWidget {
     /// Keep the table's per-parameter state sized for `model` without
     /// re-estimating (silx refills it only on Estimate).
     fn sync_table_len(&mut self, model: PeakModel) {
-        let n = model.param_names().len();
+        if self
+            .initial_params
+            .as_ref()
+            .is_some_and(|p| !model.fits_parameter_count(p.len()))
+        {
+            self.initial_params = None;
+        }
+        let n = self.parameter_names().len();
         if self.constraints.len() != n {
             self.constraints = vec![Constraint::Free; n];
             self.estimated_constraints.clear();
-        }
-        if self.initial_params.as_ref().is_some_and(|p| p.len() != n) {
-            self.initial_params = None;
         }
     }
 
@@ -1412,23 +1417,19 @@ impl FitWidget {
             return;
         }
         let (xs, ys) = self.function_data();
-        let seed: Option<(Vec<String>, Vec<f64>, Vec<Constraint>)> = match self.selected_choice {
-            FitModelChoice::Gaussians => estimate_multi_gaussian(
+        let model = self
+            .selected_choice
+            .peak_model()
+            .expect("every choice has a model");
+        let seed = model
+            .estimate_peaks(
                 &xs,
                 &ys,
                 self.peak_search.search_fwhm(&ys),
                 self.peak_search.search_sensitivity(),
                 &self.estimator_flags(),
             )
-            .map(|(p0, cons)| (multi_gaussian_param_names(p0.len()), p0, cons)),
-            choice => {
-                let model = choice.peak_model().expect("analytic choices handled above");
-                model.estimate(&xs, &ys, &self.estimator_flags()).map(|p0| {
-                    let cons = model.estimate_constraints(&self.estimator_flags(), &xs, &ys);
-                    (model.param_names(), p0, cons)
-                })
-            }
-        };
+            .map(|(p0, cons)| (model.param_names_for(p0.len()), p0, cons));
         match seed {
             Some((names, p0, constraints)) => {
                 self.estimation_names = names;
@@ -1472,36 +1473,15 @@ impl FitWidget {
         // The fit curve is drawn over the in-range points so the displayed fit
         // matches what was fitted. With a background theory the curve is the
         // total and the solver keeps the background's parameters first.
-        let fitted: Option<IterativeFitResult> = match self.selected_choice {
-            FitModelChoice::Gaussians if self.background == Background::None => {
-                fit_multi_gaussian_from(&xs, &ys, &p0, &constraints, opts)
-            }
-            FitModelChoice::Gaussians => fit_multi_gaussian_from_with_background(
-                background,
-                &xs,
-                &ys,
-                &p0,
-                &constraints,
-                opts,
-            )
-            .map(total_curve),
-            choice => {
-                let model = choice.peak_model().expect("analytic choices handled above");
-                if self.background == Background::None {
-                    fit_peak_from(model, &xs, &ys, &p0, &constraints, opts)
-                } else {
-                    fit_peak_from_with_background(
-                        model,
-                        background,
-                        &xs,
-                        &ys,
-                        &p0,
-                        &constraints,
-                        opts,
-                    )
-                    .map(total_curve)
-                }
-            }
+        let model = self
+            .selected_choice
+            .peak_model()
+            .expect("every choice has a model");
+        let fitted: Option<IterativeFitResult> = if self.background == Background::None {
+            fit_peak_from(model, &xs, &ys, &p0, &constraints, opts)
+        } else {
+            fit_peak_from_with_background(model, background, &xs, &ys, &p0, &constraints, opts)
+                .map(total_curve)
         };
         match fitted {
             Some(ir) => {
@@ -2242,7 +2222,10 @@ mod tests {
             FitModelChoice::Polynomial5.peak_model(),
             Some(PeakModel::Polynomial5)
         );
-        assert_eq!(FitModelChoice::Gaussians.peak_model(), None);
+        assert_eq!(
+            FitModelChoice::Gaussians.peak_model(),
+            Some(PeakModel::Gaussian)
+        );
     }
 
     #[test]

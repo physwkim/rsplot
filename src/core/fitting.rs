@@ -2689,6 +2689,13 @@ impl PeakModel {
         }
     }
 
+    /// Whether `n` parameters make a whole number of groups (at least one)
+    /// for this model.
+    pub(crate) fn fits_parameter_count(self, n: usize) -> bool {
+        let g = self.param_names().len();
+        n >= g && (!self.is_multi_peak() || n.is_multiple_of(g))
+    }
+
     /// Parameter names for a vector of `n` parameters: a multi-peak model's
     /// group names repeat per peak with the 1-based peak number appended
     /// (silx `Height1`, `Position1`, ..., `Height2`, ...).
@@ -2880,7 +2887,7 @@ impl IterativeFit {
         let fit = FitResult {
             y_fit,
             parameters: solver.parameters.clone(),
-            param_names: self.model.param_names(),
+            param_names: self.model.param_names_for(solver.parameters.len()),
         };
         Some(IterativeFitResult { fit, solver })
     }
@@ -3277,19 +3284,6 @@ pub fn fit_multi_gaussian(
     fit_multi_gaussian_full(x, y, search_fwhm, sensitivity, flags, opts).map(|r| r.solver)
 }
 
-/// `Height<i>` / `Position<i>` / `FWHM<i>` (1-based, silx `fittheories` names) for `n_params / 3` peaks.
-pub(crate) fn multi_gaussian_param_names(n_params: usize) -> Vec<String> {
-    (1..=n_params / 3)
-        .flat_map(|i| {
-            [
-                format!("Height{i}"),
-                format!("Position{i}"),
-                format!("FWHM{i}"),
-            ]
-        })
-        .collect()
-}
-
 /// Run the multi-peak Gaussian fit ([`fit_multi_gaussian`]) and package it as an
 /// [`IterativeFitResult`] for display.
 ///
@@ -3321,30 +3315,7 @@ pub fn fit_multi_gaussian_from(
     constraints: &[Constraint],
     opts: SolverOptions<'_>,
 ) -> Option<IterativeFitResult> {
-    if constraints.len() != p0.len() || p0.is_empty() {
-        return None;
-    }
-    let solver = leastsq_constrained(
-        multi_gaussian_model,
-        x,
-        y,
-        p0,
-        constraints,
-        SolverOptions {
-            max_iter: opts.max_iter,
-            deltachi: opts.deltachi,
-            sigma: opts.sigma,
-            left_derivative: true,
-        },
-    )
-    .ok()?;
-    let y_fit = multi_gaussian_model(x, &solver.parameters);
-    let fit = FitResult {
-        y_fit,
-        parameters: solver.parameters.clone(),
-        param_names: multi_gaussian_param_names(solver.parameters.len()),
-    };
-    Some(IterativeFitResult { fit, solver })
+    fit_peak_from(PeakModel::Gaussian, x, y, p0, constraints, opts)
 }
 
 /// Fit a single [`PeakModel`] from explicit initial parameters `p0` under
@@ -3364,7 +3335,7 @@ pub fn fit_peak_from(
     constraints: &[Constraint],
     opts: SolverOptions<'_>,
 ) -> Option<IterativeFitResult> {
-    if constraints.len() != p0.len() {
+    if constraints.len() != p0.len() || !model.fits_parameter_count(p0.len()) {
         return None;
     }
     let solver = leastsq_constrained(
@@ -3385,7 +3356,7 @@ pub fn fit_peak_from(
     let fit = FitResult {
         y_fit,
         parameters: solver.parameters.clone(),
-        param_names: model.param_names(),
+        param_names: model.param_names_for(solver.parameters.len()),
     };
     Some(IterativeFitResult { fit, solver })
 }
@@ -3593,7 +3564,7 @@ pub fn fit_peak_from_with_background(
         x,
         y,
         PeakSeed {
-            names: model.param_names(),
+            names: model.param_names_for(p0.len()),
             p0: p0.to_vec(),
             constraints: constraints.to_vec(),
         },
@@ -3631,18 +3602,7 @@ pub fn fit_multi_gaussian_from_with_background(
     constraints: &[Constraint],
     opts: SolverOptions<'_>,
 ) -> Option<BackgroundPeakFit> {
-    fit_over_background(
-        background,
-        x,
-        y,
-        PeakSeed {
-            names: multi_gaussian_param_names(p0.len()),
-            p0: p0.to_vec(),
-            constraints: constraints.to_vec(),
-        },
-        multi_gaussian_model,
-        opts,
-    )
+    fit_peak_from_with_background(PeakModel::Gaussian, background, x, y, p0, constraints, opts)
 }
 
 #[cfg(test)]
@@ -5057,7 +5017,7 @@ mod tests {
         let p = &ir.fit.parameters;
         assert!((p[1] - 45.0).abs() < 1.0, "centre {}", p[1]);
         assert!((p[2] - 7.0).abs() < 1.0, "fwhm {}", p[2]);
-        assert_eq!(ir.fit.param_names, PeakModel::Gaussian.param_names());
+        assert_eq!(ir.fit.param_names, PeakModel::Gaussian.param_names_for(3));
     }
 
     #[test]
@@ -6618,7 +6578,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             fit.peak.fit.param_names,
-            ["Constant", "Slope", "Height", "Position", "FWHM"]
+            ["Constant", "Slope", "Height1", "Position1", "FWHM1"]
         );
         assert_matches_silx(
             &fit,

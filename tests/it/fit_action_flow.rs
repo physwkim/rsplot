@@ -660,7 +660,7 @@ fn parameter_names_match_the_estimation_column() {
     let mut fit = FitWidget::new(1);
     fit.set_data(&x, &y);
     fit.set_selected_choice(rsplot::FitModelChoice::Lorentz);
-    assert_eq!(fit.parameter_names(), ["Height", "Position", "FWHM"]);
+    assert_eq!(fit.parameter_names(), ["Height1", "Position1", "FWHM1"]);
 }
 
 /// silx `FitManager.get_fitted_parameters`: the Fit Value column, one value
