@@ -221,6 +221,9 @@ pub struct PrintPreview {
     items: Vec<PageItem>,
     /// Index of the selected item, if any.
     selected: Option<usize>,
+    /// The item whose resize handle the pointer is over (silx
+    /// `_GraphicsResizeRectItem.hoverEnterEvent`).
+    hovered_handle: Option<usize>,
     /// On-screen zoom of the page view (silx `_viewScale`).
     view_scale: f32,
     /// Whether the window is open.
@@ -272,6 +275,7 @@ impl PrintPreview {
             page_size: DEFAULT_PAGE,
             items: Vec::new(),
             selected: None,
+            hovered_handle: None,
             view_scale: 0.5,
             open: false,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(480.0, 640.0)),
@@ -449,6 +453,19 @@ impl PrintPreview {
         Rect::from_min_size(pos2(rect.max.x - s, rect.max.y - s), vec2(s, s))
     }
 
+    /// Track the pointer over the page (page-space `p`, `None` when it left).
+    fn set_hover(&mut self, p: Option<Pos2>) {
+        self.hovered_handle = p.and_then(|p| {
+            (0..self.items.len())
+                .rev()
+                .find(|&i| Self::handle_rect(self.items[i].rect).contains(p))
+        });
+        // silx `hoverEnterEvent`: the item the handle belongs to is deselected.
+        if self.hovered_handle.is_some() && self.selected == self.hovered_handle {
+            self.selected = None;
+        }
+    }
+
     /// Topmost item index under page-space point `p`.
     fn item_at(&self, p: Pos2) -> Option<usize> {
         (0..self.items.len())
@@ -620,12 +637,23 @@ impl PrintPreview {
                     egui::Stroke::new(1.0_f32, Color32::RED),
                     egui::StrokeKind::Inside,
                 );
+            }
+            if self.hovered_handle == Some(i) {
                 let h = Self::handle_rect(it.rect);
                 let hs = Rect::from_min_max(to_screen(h.min), to_screen(h.max));
-                painter.rect_filled(hs, egui::CornerRadius::ZERO, Color32::from_rgb(255, 220, 0));
+                painter.rect_filled(hs, egui::CornerRadius::ZERO, Color32::YELLOW);
+                ui.ctx().set_cursor_icon(if it.keep_ratio {
+                    egui::CursorIcon::ResizeNwSe
+                } else {
+                    egui::CursorIcon::AllScroll
+                });
             }
         }
 
+        if self.drag.is_none() {
+            let hover = resp.hover_pos().map(|sp| ((sp - origin) / scale).to_pos2());
+            self.set_hover(hover);
+        }
         if resp.drag_started() {
             if let Some(sp) = resp.interact_pointer_pos() {
                 self.begin_drag(((sp - origin) / scale).to_pos2());
@@ -858,6 +886,23 @@ mod tests {
         pv.apply_drag(vec2(0.0, 100.0));
         let expected = resize_item_rect(start, vec2(50.0, 100.0), true);
         assert_eq!(pv.items[0].rect, expected);
+    }
+
+    /// silx `_GraphicsResizeRectItem.hoverEnterEvent` deselects the item and
+    /// lights the handle; leaving hides it again.
+    #[test]
+    fn hovering_the_resize_handle_deselects_and_lights_it() {
+        let mut pv = PrintPreview::new();
+        pv.add_plot_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        let rect = pv.items[0].rect;
+        pv.begin_drag(rect.center());
+        pv.drag = None;
+        assert_eq!(pv.selected, Some(0));
+        pv.set_hover(Some(rect.max - vec2(5.0, 5.0)));
+        assert_eq!(pv.hovered_handle, Some(0));
+        assert_eq!(pv.selected, None);
+        pv.set_hover(Some(rect.center()));
+        assert_eq!(pv.hovered_handle, None);
     }
 
     #[test]
