@@ -4510,6 +4510,7 @@ impl PlotWidget {
         if let Some(index) = self.backend.plot().drawn_roi() {
             self.remove_roi(index);
         }
+        self.end_ruler_if_interaction_left();
         self.push_interactive_mode_changed();
     }
 
@@ -4532,6 +4533,7 @@ impl PlotWidget {
     /// [`PlotEvent::DrawingFinished`]. [`Self::set_interaction_mode`] leaves it.
     pub fn set_select_draw_mode(&mut self, mode: Option<DrawMode>) {
         self.select_draw = mode.map(crate::widget::interaction::DrawState::new);
+        self.end_ruler_if_interaction_left();
         self.push_interactive_mode_changed();
     }
 
@@ -10736,6 +10738,19 @@ impl PlotWidget {
     /// returns the label. `None` restores the default `" {d:.1}px"`.
     pub fn set_ruler_distance_format(&mut self, format: Option<RulerFormat>) {
         self.ruler_format = format;
+    }
+
+    /// silx `__interactiveModeFinished`: once the interaction is no longer the
+    /// ruler's line draw, the ruler is unchecked and its line hidden.
+    fn end_ruler_if_interaction_left(&mut self) {
+        let line_draw = self.interaction_mode == PlotInteractionMode::RoiCreate(RoiDrawKind::Line)
+            && self.select_draw.is_none();
+        if self.ruler_active && !line_draw {
+            self.ruler_active = false;
+            if let Some(index) = self.ruler_roi {
+                self.set_roi_visible(index, false);
+            }
+        }
     }
 
     /// Recompute the ruler line ROI's name from its current endpoints (silx

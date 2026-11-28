@@ -219,6 +219,19 @@ fn ruler_tracking_survives_other_roi_removals() {
     assert_eq!(app.borrow().ruler_roi(), None);
 }
 
+// silx `__interactiveModeFinished`: leaving the ruler's interaction unchecks it.
+#[test]
+fn leaving_the_ruler_interaction_disarms_it() {
+    let (app, mut harness) = harness();
+    app.borrow_mut().set_ruler_active(true);
+    drag(&mut harness, px(&app, 1.0, 1.0), px(&app, 4.0, 5.0));
+    app.borrow_mut()
+        .set_interaction_mode(PlotInteractionMode::Pan);
+    assert!(!app.borrow().ruler_active());
+    assert!(!app.borrow().rois()[0].visible, "the measurement is hidden");
+    assert_eq!(app.borrow().interaction_mode(), PlotInteractionMode::Pan);
+}
+
 // silx redefines `buildDistanceText` in a subclass.
 #[test]
 fn the_ruler_label_can_be_redefined() {
