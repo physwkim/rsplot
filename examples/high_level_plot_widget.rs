@@ -257,23 +257,32 @@ fn format_event(event: PlotEvent) -> String {
         PlotEvent::KeepDataAspectRatioChanged { enabled } => format!("keep aspect {enabled}"),
         PlotEvent::ItemAboutToBeRemoved { handle, .. } => format!("about to remove #{handle}"),
         PlotEvent::PanWithArrowKeysChanged { enabled } => format!("arrow pan {enabled}"),
-        PlotEvent::MarkerMoved { handle } => format!("marker moved #{handle}"),
+        PlotEvent::MarkerMoved { handle, .. } => format!("marker moved #{handle}"),
         PlotEvent::MarkerDragStarted { handle } => format!("marker drag start #{handle}"),
-        PlotEvent::MarkerDragFinished { handle } => format!("marker drag finish #{handle}"),
+        PlotEvent::MarkerDragFinished { handle, .. } => format!("marker drag finish #{handle}"),
         PlotEvent::CurveClicked {
             handle,
-            index,
-            x,
-            y,
+            indices,
+            cursor,
             button,
-        } => format!("curve #{handle} clicked @ pt {index} ({x:.3},{y:.3}) [{button:?}]"),
+            ..
+        } => format!(
+            "curve #{handle} clicked, pts {indices:?} at ({:.3},{:.3}) [{button:?}]",
+            cursor.0, cursor.1
+        ),
         PlotEvent::ImageClicked {
             handle,
             col,
             row,
             button,
+            ..
         } => format!("image #{handle} clicked @ ({col},{row}) [{button:?}]"),
-        PlotEvent::ItemClicked { handle, button } => format!("item #{handle} clicked [{button:?}]"),
+        PlotEvent::MarkerClicked { handle, button, .. } => {
+            format!("marker #{handle} clicked [{button:?}]")
+        }
+        PlotEvent::ItemClicked { handle, button, .. } => {
+            format!("item #{handle} clicked [{button:?}]")
+        }
         PlotEvent::ItemHovered {
             handle,
             kind,

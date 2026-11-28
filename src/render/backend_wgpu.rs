@@ -1265,8 +1265,8 @@ fn marker_from_spec(spec: MarkerSpec<'_>) -> Marker {
 /// silx `__pickCurves` + `GLPlotCurve2D.pick`: the pick box is the cursor ±
 /// `max(3 px, symbol size / 2, line width / 2)`, clipped to the data area. A
 /// vertex inside it is picked; with a line, so is the lower vertex of a segment
-/// crossing it. A curve with neither line nor symbol is never picked. Of the
-/// picked indices the one closest to the cursor is returned.
+/// crossing it. A curve with neither line nor symbol is never picked. All
+/// picked indices are returned, in index order.
 fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<PickResult> {
     let has_line = data.line_style != crate::core::items::LineStyle::None;
     let has_symbol = data.symbol.is_some();
@@ -1300,34 +1300,30 @@ fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<P
             (p.x.is_finite() && p.y.is_finite()).then_some(p)
         })
         .collect();
-    let mut best: Option<(usize, f32)> = None;
-    let mut consider = |index: usize, dist: f32| {
-        if best.is_none_or(|(_, d)| dist < d) {
-            best = Some((index, dist));
-        }
-    };
-    for (index, p) in pixels.iter().enumerate() {
-        if let Some(p) = p
-            && pick.contains(*p)
-        {
-            consider(index, p.distance(cursor));
-        }
-    }
+    let mut indices: Vec<usize> = pixels
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.is_some_and(|p| pick.contains(p)))
+        .map(|(index, _)| index)
+        .collect();
     if has_line {
         for (index, pair) in pixels.windows(2).enumerate() {
             let (Some(a), Some(b)) = (pair[0], pair[1]) else {
                 continue;
             };
             if !pick.contains(a) && !pick.contains(b) && segment_crosses_rect(a, b, pick) {
-                consider(index, distance_to_segment(cursor, a, b));
+                indices.push(index);
             }
         }
+        indices.sort_unstable();
     }
-    best.map(|(index, distance_px)| PickResult::CurvePoint {
-        index,
-        x: data.x[index],
-        y: data.y[index],
-        distance_px,
+    if indices.is_empty() {
+        return None;
+    }
+    Some(PickResult::CurvePoints {
+        x: indices.iter().map(|&i| data.x[i]).collect(),
+        y: indices.iter().map(|&i| data.y[i]).collect(),
+        indices,
     })
 }
 

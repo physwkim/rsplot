@@ -599,49 +599,86 @@ pub enum PlotEvent {
     /// A draggable marker was moved, either by an on-screen drag or by
     /// [`PlotWidget::set_marker_position`] (silx `markerMoving` /
     /// `markerMoved`). `handle` identifies the moved marker; read its new
-    /// position with [`PlotWidget::marker_position`].
-    MarkerMoved { handle: ItemHandle },
+    /// position with [`PlotWidget::marker_position`]. `cursor` / `pixel` are the
+    /// pointer's data and pixel position of an on-screen drag (silx
+    /// `markerMoving` `x`, `y`, `xpixel`, `ypixel`); `None` for a programmatic
+    /// move.
+    MarkerMoved {
+        handle: ItemHandle,
+        cursor: Option<(f64, f64)>,
+        pixel: Option<(f32, f32)>,
+    },
     /// A draggable marker's drag began this frame (silx `beginDrag`). The drag
     /// lifecycle is `MarkerDragStarted` → `MarkerMoved`×N → `MarkerDragFinished`;
     /// the first [`Self::MarkerMoved`] arrives on the same frame. Read the
     /// position with [`PlotWidget::marker_position`].
     MarkerDragStarted { handle: ItemHandle },
     /// A draggable marker's drag ended this frame, i.e. the button was released
-    /// (silx `endDrag` `markerMoved`). The marker's final position is already
-    /// persisted; read it with [`PlotWidget::marker_position`].
-    MarkerDragFinished { handle: ItemHandle },
+    /// (silx `endDrag` `markerMoved`, `prepareMarkerSignal`): `label`, the
+    /// `draggable` / `selectable` flags and the final `marker` data position
+    /// (`None` on the axis a line marker leaves free).
+    MarkerDragFinished {
+        handle: ItemHandle,
+        label: Option<String>,
+        draggable: bool,
+        selectable: bool,
+        marker: (Option<f64>, Option<f64>),
+    },
+    /// A selectable marker was clicked (silx `markerClicked`,
+    /// `prepareMarkerSignal`). `label` is the marker's legend, `draggable` /
+    /// `selectable` its flags, `marker` its data position (`None` on the axis a
+    /// line marker does not constrain) and `pixel` the cursor position. silx's
+    /// `x` / `y` equal `marker` for this event, so they are not repeated.
+    MarkerClicked {
+        handle: ItemHandle,
+        button: MouseButton,
+        label: Option<String>,
+        draggable: bool,
+        selectable: bool,
+        marker: (Option<f64>, Option<f64>),
+        pixel: (f32, f32),
+    },
     /// A curve was clicked (silx `curveClicked`). `handle` identifies the
-    /// curve; `index`/`x`/`y` locate the nearest picked vertex; `button` is the
-    /// mouse button used.
+    /// curve; `indices` are all vertices picked (inside the pick box, or the
+    /// lower end of a crossing segment) with their data coordinates `xdata` /
+    /// `ydata`; `button` is the mouse button used. `cursor` / `pixel` are the
+    /// click position in data and pixel space (silx `x`, `y`, `xpixel`,
+    /// `ypixel`).
     CurveClicked {
         handle: ItemHandle,
-        index: usize,
-        x: f64,
-        y: f64,
+        indices: Vec<usize>,
+        xdata: Vec<f64>,
+        ydata: Vec<f64>,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     },
     /// An image was clicked (silx `imageClicked`). `col`/`row` are the picked
-    /// pixel column and row.
+    /// pixel column and row; `cursor` / `pixel` as for [`Self::CurveClicked`].
     ImageClicked {
         handle: ItemHandle,
         col: u32,
         row: u32,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     },
     /// A non-indexed overlay item (marker, scatter, or shape) was clicked (silx
     /// `markerClicked` and the generic item-pick path). Identify its kind with
-    /// [`PlotWidget::item_kind`].
+    /// [`PlotWidget::item_kind`]; markers report [`Self::MarkerClicked`]
+    /// instead. `cursor` / `pixel` as for
+    /// [`Self::CurveClicked`].
     ItemClicked {
         handle: ItemHandle,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     },
     /// The cursor hovered over a marker with no button held (silx `hover` signal,
     /// `prepareHoverSignal`). Mirrors silx's payload: `kind` is the item type,
     /// `label` its name, `x`/`y` the data-space cursor position, `xpixel`/`ypixel`
     /// the pixel cursor position, and `draggable` whether the item can be dragged
-    /// (true only for a draggable marker). silx's `selectable` flag is omitted: in
-    /// rsplot every pickable item is set active on click, so the flag would be
-    /// a constant `true` carrying no information.
+    /// (true only for a draggable marker), `selectable` whether it is selectable.
     ItemHovered {
         handle: ItemHandle,
         kind: PlotItemKind,
@@ -651,6 +688,7 @@ pub enum PlotEvent {
         xpixel: f32,
         ypixel: f32,
         draggable: bool,
+        selectable: bool,
     },
 }
 
@@ -4352,14 +4390,28 @@ impl PlotWidget {
                 .and_then(|index| plot.markers.get(index).cloned());
             if let Some(marker) = moved {
                 self.backend.update_marker(handle, marker);
-                self.events.push(PlotEvent::MarkerMoved { handle });
+                let cursor = response.marker_cursor;
+                self.events.push(PlotEvent::MarkerMoved {
+                    handle,
+                    cursor: cursor.map(|p| response.transform.pixel_to_data(p)),
+                    pixel: cursor.map(|p| (p.x, p.y)),
+                });
             }
         }
         // Drag finished on release (silx endDrag markerMoved): the final position
         // is already persisted by the preceding MarkerMoved frames.
         if let Some(handle) = response.marker_drag_finished {
             self.dragged_marker = None;
-            self.events.push(PlotEvent::MarkerDragFinished { handle });
+            if let Some(marker) = self.backend.marker(handle) {
+                let label = self.item_legend(handle).map(str::to_owned);
+                self.events.push(PlotEvent::MarkerDragFinished {
+                    handle,
+                    label,
+                    draggable: marker.is_draggable,
+                    selectable: marker.is_selectable,
+                    marker: (marker.x_position(), marker.y_position()),
+                });
+            }
         }
         response
     }
@@ -4510,6 +4562,17 @@ impl PlotWidget {
             self.events
                 .push(PlotEvent::PanWithArrowKeysChanged { enabled: pan });
         }
+    }
+
+    /// Colour of the box-zoom rubber band (silx `setInteractiveMode("zoom",
+    /// color=)`); `None` draws no selection area. Black by default.
+    pub fn set_zoom_color(&mut self, color: Option<Color32>) {
+        self.backend.plot_mut().zoom_color = color;
+    }
+
+    /// The box-zoom rubber band colour set by [`Self::set_zoom_color`].
+    pub fn zoom_color(&self) -> Option<Color32> {
+        self.backend.plot().zoom_color
     }
 
     /// Primary pointer interaction mode used by [`Self::show`].
@@ -5031,24 +5094,52 @@ impl PlotWidget {
         handle: ItemHandle,
         pick: &PickResult,
         button: MouseButton,
+        cursor: (f64, f64),
+        pixel: (f32, f32),
     ) -> PlotEvent {
-        match *pick {
-            PickResult::CurvePoint { index, x, y, .. } => PlotEvent::CurveClicked {
+        match pick {
+            PickResult::CurvePoints { indices, x, y } => PlotEvent::CurveClicked {
                 handle,
-                index,
-                x,
-                y,
+                indices: indices.clone(),
+                xdata: x.clone(),
+                ydata: y.clone(),
                 button,
+                cursor,
+                pixel,
             },
             PickResult::ImagePixel { col, row } => PlotEvent::ImageClicked {
                 handle,
-                col,
-                row,
+                col: *col,
+                row: *row,
                 button,
+                cursor,
+                pixel,
             },
-            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => {
-                PlotEvent::ItemClicked { handle, button }
-            }
+            PickResult::Item { .. } | PickResult::TrianglePoints { .. } => PlotEvent::ItemClicked {
+                handle,
+                button,
+                cursor,
+                pixel,
+            },
+        }
+    }
+
+    /// The silx `markerClicked` event for `marker` (`prepareMarkerSignal`).
+    fn marker_clicked_event(
+        handle: ItemHandle,
+        marker: &Marker,
+        label: Option<String>,
+        button: MouseButton,
+        pixel: (f32, f32),
+    ) -> PlotEvent {
+        PlotEvent::MarkerClicked {
+            handle,
+            button,
+            label,
+            draggable: marker.is_draggable,
+            selectable: marker.is_selectable,
+            marker: (marker.x_position(), marker.y_position()),
+            pixel,
         }
     }
 
@@ -5065,9 +5156,11 @@ impl PlotWidget {
         };
         match *event {
             // silx `ItemsInteraction._handleClick` runs for `LEFT_BTN` only.
-            PlotPointerEvent::Clicked { button, pixel, .. }
-                if button == crate::widget::interaction::MouseButton::Left =>
-            {
+            PlotPointerEvent::Clicked {
+                button,
+                pixel,
+                data,
+            } if button == crate::widget::interaction::MouseButton::Left => {
                 let pos = egui::pos2(pixel.0, pixel.1);
                 // silx `_pickTopMost(x, y, lambda i: i.isSelectable())`.
                 if let Some((handle, pick)) = self
@@ -5075,8 +5168,17 @@ impl PlotWidget {
                     .into_iter()
                     .next()
                 {
-                    self.events
-                        .push(Self::click_event_for_pick(handle, &pick, button));
+                    let event = match self.backend.marker(handle) {
+                        Some(marker) => Self::marker_clicked_event(
+                            handle,
+                            marker,
+                            self.item_legend(handle).map(str::to_owned),
+                            button,
+                            pixel,
+                        ),
+                        None => Self::click_event_for_pick(handle, &pick, button, data, pixel),
+                    };
+                    self.events.push(event);
                 }
             }
             PlotPointerEvent::Moved {
@@ -5093,6 +5195,7 @@ impl PlotWidget {
                     // draggable from the marker flag (false for non-marker items).
                     let label = self.item_legend(handle).map(str::to_owned);
                     let draggable = self.backend.marker(handle).is_some_and(|m| m.is_draggable);
+                    let selectable = self.backend.marker(handle).is_some_and(|m| m.is_selectable);
                     self.events.push(PlotEvent::ItemHovered {
                         handle,
                         kind,
@@ -5102,6 +5205,7 @@ impl PlotWidget {
                         xpixel: pixel.0,
                         ypixel: pixel.1,
                         draggable,
+                        selectable,
                     });
                 }
             }
@@ -6653,7 +6757,11 @@ impl PlotWidget {
         if moved {
             self.emit_item_changes(handle, [ItemChangedType::Position]);
         }
-        self.events.push(PlotEvent::MarkerMoved { handle });
+        self.events.push(PlotEvent::MarkerMoved {
+            handle,
+            cursor: None,
+            pixel: None,
+        });
         true
     }
 
@@ -9629,8 +9737,8 @@ impl PlotWidget {
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
         // silx "Mask not finite values" button (_BaseMaskToolsWidget.py:296-304).
         if ui
-            .add_enabled(matches, egui::Button::new("Mask not finite"))
-            .on_hover_text("Mask all NaN / infinite pixels at the current level")
+            .add_enabled(matches, egui::Button::new("Mask not finite values"))
+            .on_hover_text("Mask Not a Number and infinite values")
             .clicked()
         {
             mask.mask_not_finite(&pixels);
@@ -19773,6 +19881,32 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    /// silx `_initOtherToolsGroupBox`: the button reads "Mask not finite
+    /// values".
+    #[test]
+    fn mask_panel_names_the_not_finite_button_as_silx() {
+        use egui_kittest::kittest::Queryable;
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = super::Plot2D::new(&rs, 0);
+        plot.add_image_spec(super::ImageSpec::scalar(
+            4,
+            4,
+            &[0.0; 16],
+            super::Colormap::new(super::ColormapName::Gray, 0.0, 1.0),
+        ));
+        let state = plot.inner.mask_panel_state();
+        let mut mask = crate::widget::mask_tools::MaskToolsWidget::new(4, 4);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui(move |ui| plot.inner.show_mask_data_controls(ui, &mut mask, state));
+        h.run();
+        assert!(h.query_by_label("Mask not finite values").is_some());
+    }
+
     #[test]
     fn toolbar_tooltips_are_silx_action_tooltips() {
         use super::ToolbarIcon as I;
@@ -21898,24 +22032,27 @@ mod tests {
         // the GPU-bound pick_item cannot exercise headlessly.
         let handle: ItemHandle = 7;
 
-        // CurvePoint carries the picked vertex; distance_px is dropped.
+        // CurvePoints carries every picked vertex.
         assert_eq!(
             PlotWidget::click_event_for_pick(
                 handle,
-                &PickResult::CurvePoint {
-                    index: 4,
-                    x: 1.5,
-                    y: -2.0,
-                    distance_px: 3.0,
+                &PickResult::CurvePoints {
+                    indices: vec![4, 5],
+                    x: vec![1.5, 1.6],
+                    y: vec![-2.0, -2.1],
                 },
                 MouseButton::Left,
+                (1.6, -2.1),
+                (40.0, 50.0),
             ),
             PlotEvent::CurveClicked {
                 handle,
-                index: 4,
-                x: 1.5,
-                y: -2.0,
+                indices: vec![4, 5],
+                xdata: vec![1.5, 1.6],
+                ydata: vec![-2.0, -2.1],
                 button: MouseButton::Left,
+                cursor: (1.6, -2.1),
+                pixel: (40.0, 50.0),
             }
         );
 
@@ -21925,12 +22062,16 @@ mod tests {
                 handle,
                 &PickResult::ImagePixel { col: 12, row: 9 },
                 MouseButton::Middle,
+                (12.5, 9.5),
+                (7.0, 8.0),
             ),
             PlotEvent::ImageClicked {
                 handle,
                 col: 12,
                 row: 9,
                 button: MouseButton::Middle,
+                cursor: (12.5, 9.5),
+                pixel: (7.0, 8.0),
             }
         );
 
@@ -21940,10 +22081,14 @@ mod tests {
                 handle,
                 &PickResult::Item { handle: 99 },
                 MouseButton::Right,
+                (0.0, 1.0),
+                (2.0, 3.0),
             ),
             PlotEvent::ItemClicked {
                 handle,
                 button: MouseButton::Right,
+                cursor: (0.0, 1.0),
+                pixel: (2.0, 3.0),
             }
         );
     }

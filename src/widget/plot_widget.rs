@@ -131,6 +131,9 @@ struct Interaction {
     /// Handle of the marker a drag moved this frame (silx `markerMoving`), or
     /// `None`. Set only on the frame the marker actually moved.
     marker_moved: Option<crate::core::backend::ItemHandle>,
+    /// Cursor pixel of the frame's [`Self::marker_moved`] (silx `markerMoving`
+    /// `xpixel` / `ypixel`).
+    marker_cursor: Option<Pos2>,
     /// Handle of the marker whose drag began this frame (silx `beginDrag` on a
     /// draggable marker), or `None`. Set on the frame the grab is anchored.
     marker_drag_started: Option<crate::core::backend::ItemHandle>,
@@ -369,6 +372,9 @@ pub struct PlotResponse {
     /// for this frame's render; `PlotWidget::show` persists the change back to
     /// the backend item and emits [`crate::PlotEvent::MarkerMoved`].
     pub marker_moved: Option<crate::core::backend::ItemHandle>,
+    /// Cursor pixel of this frame's [`Self::marker_moved`] (silx `markerMoving`
+    /// `xpixel` / `ypixel`); set exactly when `marker_moved` is.
+    pub marker_cursor: Option<Pos2>,
     /// Handle of the marker whose drag *began* this frame (silx `beginDrag` on a
     /// draggable marker), or `None`. `PlotWidget::show` emits
     /// [`crate::PlotEvent::MarkerDragStarted`]. The first
@@ -613,6 +619,7 @@ impl<'a> PlotView<'a> {
             roi_make_current,
             roi_set_interaction_mode,
             marker_moved,
+            marker_cursor,
             marker_drag_started,
             marker_drag_finished,
             draw_events,
@@ -903,7 +910,7 @@ impl<'a> PlotView<'a> {
         // — an unfilled dashed rectangle, not a solid fill
         // (PlotInteraction.py:430). Routed through the same selection-overlay
         // renderer as the draw-mode preview so both stay identical.
-        if let Some(sel) = zoomed_area {
+        if let (Some(sel), Some(zoom_color)) = (zoomed_area, plot.zoom_color) {
             let corners = [
                 sel.left_top(),
                 sel.right_top(),
@@ -917,11 +924,11 @@ impl<'a> PlotView<'a> {
                 true,
                 interaction::SelectionStyle::new(
                     interaction::FillMode::None,
-                    crate::core::color::scale_alpha(style.axis, 0.25),
+                    crate::core::color::scale_alpha(zoom_color, 0.25),
                 ),
             );
         }
-        if let Some(sel) = selection {
+        if let (Some(sel), Some(zoom_color)) = (selection, plot.zoom_color) {
             let corners = [
                 sel.left_top(),
                 sel.right_top(),
@@ -933,7 +940,7 @@ impl<'a> PlotView<'a> {
                 response.rect,
                 &corners,
                 true,
-                interaction::SelectionStyle::new(interaction::FillMode::None, style.axis),
+                interaction::SelectionStyle::new(interaction::FillMode::None, zoom_color),
             );
         }
 
@@ -951,6 +958,7 @@ impl<'a> PlotView<'a> {
             roi_make_current,
             roi_set_interaction_mode,
             marker_moved,
+            marker_cursor,
             marker_drag_started,
             marker_drag_finished,
             item_drag,
@@ -1542,6 +1550,7 @@ fn apply_interaction(
 
     let marker_id = id.with("marker-drag");
     let mut marker_moved = None;
+    let mut marker_cursor = None;
     let mut marker_drag_started = None;
     let mut marker_drag_finished = None;
     // Grab on drag-start: hit-test the topmost draggable marker at the press.
@@ -1574,6 +1583,7 @@ fn apply_interaction(
             // item happens in PlotWidget::show via the returned handle.
             marker.drag(md.anchor, view.pixel_to_data(cur));
             marker_moved = Some(md.handle);
+            marker_cursor = Some(cur);
         }
         if gesture.drag_stopped_by(Btn::Left) {
             ui.data_mut(|d| d.remove::<MarkerDrag>(marker_id));
@@ -2235,6 +2245,7 @@ fn apply_interaction(
         roi_make_current,
         roi_set_interaction_mode,
         marker_moved,
+        marker_cursor,
         marker_drag_started,
         marker_drag_finished,
         draw_events,
@@ -4627,9 +4638,39 @@ mod tests {
         let b = area.center() + egui::vec2(20.0, 20.0);
         let _ = run_mode_frame(&ctx, plot, mode, press_at(screen, a));
         let colors = frame_stroke_colors(&ctx, plot, mode, move_to(screen, b));
-        let text = ctx.global_style().visuals.text_color();
-        let quarter = crate::core::color::scale_alpha(text, 0.25);
+        let quarter = crate::core::color::scale_alpha(plot.zoom_color.expect("zoom colour"), 0.25);
         colors.iter().filter(|c| **c == quarter).count()
+    }
+
+    /// Stroke colours painted mid box-zoom drag.
+    fn rubber_band_colors(plot: &mut Plot) -> Vec<egui::Color32> {
+        let ctx = egui::Context::default();
+        let mode = PlotInteractionMode::Zoom;
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, plot, mode, press_at(screen, a));
+        frame_stroke_colors(&ctx, plot, mode, move_to(screen, b))
+    }
+
+    #[test]
+    fn box_zoom_rubber_band_uses_the_silx_zoom_colour() {
+        // silx `setInteractiveMode(color="black")`; `color=None` draws no area.
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        assert_eq!(plot.zoom_color, Some(egui::Color32::BLACK));
+        let colors = rubber_band_colors(&mut plot);
+        assert!(colors.contains(&egui::Color32::BLACK), "{colors:?}");
+
+        let red = egui::Color32::from_rgb(200, 0, 0);
+        plot.zoom_color = Some(red);
+        let colors = rubber_band_colors(&mut plot);
+        assert!(colors.contains(&red), "{colors:?}");
+
+        plot.zoom_color = None;
+        let colors = rubber_band_colors(&mut plot);
+        assert!(!colors.contains(&red) && !colors.contains(&egui::Color32::BLACK));
     }
 
     #[test]
@@ -5059,6 +5100,11 @@ mod tests {
             r1.marker_moved,
             Some(42),
             "first markerMoving on the same frame as the grab"
+        );
+        assert_eq!(
+            r1.marker_cursor,
+            Some(c + egui::vec2(12.0, 9.0)),
+            "markerMoving carries the cursor pixel"
         );
         assert_eq!(r1.marker_drag_finished, None);
 

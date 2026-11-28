@@ -18,7 +18,7 @@ use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
-    pencil_preview_circle, pencil_steps,
+    pencil_preview_circle, pencil_preview_cursor, pencil_steps,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -896,8 +896,8 @@ impl ScatterMaskWidget {
         let ctx = &response.ctx;
         let events = ctx.input(|i| i.events.clone());
         let mut active = self.stroke_active;
-        let steps = pencil_steps(&events, &mut active, |pos| {
-            response.rect.contains(pos) && ctx.layer_id_at(pos) == Some(response.layer_id)
+        let steps = pencil_steps(&events, &mut active, pr.transform.area, |pos| {
+            ctx.layer_id_at(pos) == Some(response.layer_id)
         });
         let width = self.pencil_width(points);
         for (pos, finished) in steps {
@@ -922,16 +922,16 @@ impl ScatterMaskWidget {
     }
 
     fn paint_brush_preview(&self, ui: &egui::Ui, pr: &PlotResponse, points: &ScatterPoints<'_>) {
-        let Some(cursor) = pr
-            .response
-            .hover_pos()
-            .or_else(|| pr.response.interact_pointer_pos())
+        let response = &pr.response;
+        let pointer = response.hover_pos().or_else(|| {
+            self.stroke_active
+                .then(|| response.ctx.input(|i| i.pointer.latest_pos()))
+                .flatten()
+        });
+        let Some(cursor) = pencil_preview_cursor(pointer, pr.transform.area, self.stroke_active)
         else {
             return;
         };
-        if !pr.transform.area.contains(cursor) {
-            return;
-        }
         let center = pr.transform.pixel_to_data(cursor);
         let radius = f64::from(self.pencil_width(points)) / 2.0;
         let mut outline: Vec<egui::Pos2> =
