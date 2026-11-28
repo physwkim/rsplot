@@ -201,11 +201,111 @@ fn panel_tool_buttons_are_framed_24_by_23() {
     assert_eq!(redo.min.x - undo.min.x, 25.0);
 }
 
-/// silx's mask dock is about 230 px wide; the group content is the panel less
-/// the panel and group margins (2 x 15 px).
+/// silx's 230 px dock leaves the group content 188 px (9 px dock margin, 12 px
+/// group padding each side; measured).
 #[test]
 fn mask_panel_is_about_230_px_wide() {
     let (h, _) = plot2d();
     let w = h.get_by_label("Mask below").rect().width();
-    assert!((196.0..=204.0).contains(&w), "{w}");
+    assert!((186.0..=191.0).contains(&w), "{w}");
+}
+
+/// `applyMaskBtn` and `maskNanBtn` are `QPushButton`s: Fusion frames them,
+/// 25 px high, with the `darker(140)` outline (measured on silx's dock).
+#[test]
+fn apply_and_not_finite_buttons_are_framed_push_buttons() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    for label in ["Mask below", "Mask not finite values"] {
+        let r = h.get_by_label(label).rect();
+        assert!((r.height() - 25.0).abs() < 0.6, "{label} {r:?}");
+        let px = |x: f32, y: f32| img.get_pixel(x.round() as u32, y.round() as u32).0[0];
+        let mid = (r.min.y + r.max.y) / 2.0;
+        let (edge, panel) = (px(r.min.x, mid), px(r.min.x - 3.0, mid));
+        // darker(140) of the window colour, 0.71 of it.
+        assert!(
+            (f32::from(edge) / f32::from(panel) - 1.0 / 1.4).abs() < 0.05,
+            "{label}: edge {edge} panel {panel}"
+        );
+    }
+}
+
+/// silx `FloatEdit` is a Fusion `QLineEdit`: a field in the base colour, 25 px
+/// high, in a `darker(140)` outline (measured on silx's dock).
+#[test]
+fn threshold_min_is_a_framed_line_edit() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let edit = h
+        .get_all_by_value("0")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .unwrap();
+    // The node is the text area inside the 1 px outline.
+    assert!((edit.height() + 2.0 - 25.0).abs() < 0.6, "{edit:?}");
+    let px = |x: f32, y: f32| img.get_pixel(x.round() as u32, y.round() as u32).0[0];
+    let mid = (edit.min.y + edit.max.y) / 2.0;
+    let fill = h.ctx.global_style().visuals.extreme_bg_color.r();
+    assert_eq!(px(edit.min.x - 2.0, mid), fill);
+    let panel = px(edit.min.x - 10.0, mid);
+    let want = (f32::from(panel) / 1.4).round() as i32;
+    let ring: Vec<i32> = (-7..=-3)
+        .map(|d| i32::from(px(edit.min.x + d as f32, mid)))
+        .collect();
+    assert!(
+        ring.iter().any(|v| (v - want).abs() <= 1),
+        "{ring:?} want {want}"
+    );
+}
+
+/// Fusion fills the slider groove with the highlight colour left of the
+/// handle (silx `transparencySlider`, measured on its dock): blue at the
+/// slider's left quarter, plain groove at its right end.
+#[test]
+fn display_slider_groove_is_filled_blue_left_of_the_handle() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let r = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let y = r.center().y.round() as u32;
+    let at = |x: f32| img.get_pixel(x.round() as u32, y).0;
+    let left = at(r.min.x + r.width() * 0.2);
+    let right = at(r.max.x - 3.0);
+    assert!(i32::from(left[2]) - i32::from(left[0]) > 80, "{left:?}");
+    assert!(i32::from(right[2]) - i32::from(right[0]) < 30, "{right:?}");
+}
+
+/// The captions are `<small><b>` labels: silx's dock measures "Transparent"
+/// 61 px and "Opaque" 39 px wide in bold.
+#[test]
+fn transparency_captions_are_silx_sized_bold_text() {
+    let (h, _) = plot2d();
+    let t = h.get_by_label("Transparent").rect().width();
+    let o = h.get_by_label("Opaque").rect().width();
+    assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
+    assert!((o - 39.1).abs() < 1.5, "Opaque {o}");
+}
+
+/// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title sits 28 px
+/// above the first widget and 22 px below the previous group's last widget;
+/// the dock itself carries a "Mask" title above the groups.
+#[test]
+fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
+    let (h, _) = plot2d();
+    let title = h.get_by_label("Other tools").rect();
+    let button = h.get_by_label("Mask not finite values").rect();
+    let above = h.get_by_label("Mask below").rect();
+    assert!(
+        (button.min.y - title.min.y - 28.0).abs() < 1.5,
+        "{title:?} {button:?}"
+    );
+    assert!(
+        (title.min.y - above.max.y - 22.0).abs() < 1.5,
+        "{above:?} {title:?}"
+    );
+    let masks: Vec<_> = h.get_all_by_label("Mask").map(|n| n.rect()).collect();
+    assert_eq!(masks.len(), 2, "dock title and group title: {masks:?}");
+    assert!(
+        (masks[1].min.y - masks[0].min.y - 29.0).abs() < 2.0,
+        "{masks:?}"
+    );
 }

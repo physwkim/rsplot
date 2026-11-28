@@ -493,12 +493,26 @@ pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
         .data_mut(|d| d.get_temp::<String>(id))
         .filter(|_| editing)
         .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
-    let response = egui::TextEdit::singleline(&mut text)
-        .id(id)
-        .horizontal_align(egui::Align::RIGHT)
-        .desired_width(f32::INFINITY)
-        .show(ui)
-        .response;
+    let outline = icons::scaled(ui.visuals().panel_fill, 100, 140);
+    // Fusion `QLineEdit`: white field, 25 px high, `darker(140)` outline.
+    let response = egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(egui::Stroke::new(1.0, outline))
+        .corner_radius(2.0)
+        .inner_margin(egui::Margin::symmetric(4, 0))
+        .show(ui, |ui| {
+            ui.set_min_height(23.0);
+            egui::TextEdit::singleline(&mut text)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .vertical_align(egui::Align::Center)
+                .horizontal_align(egui::Align::RIGHT)
+                .desired_width(f32::INFINITY)
+                .min_size(egui::vec2(0.0, 23.0))
+                .show(ui)
+                .response
+        })
+        .inner;
     if response.changed()
         && let Ok(v) = text.trim().parse::<f32>()
         && v.is_finite()
@@ -645,20 +659,41 @@ pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
     response
 }
 
-/// A titled group box (silx `QGroupBox`): the bold title above a framed
-/// column spanning the panel width.
+/// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
+/// title 4 px below the top, a 1 px framed column starting 20 px below it with
+/// 11 px of padding, and 6 px before the next group.
 pub(crate) fn group_box<R>(
     ui: &mut egui::Ui,
     title: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    ui.label(egui::RichText::new(title).strong());
-    egui::Frame::group(ui.style())
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+    let spacing = ui.spacing().item_spacing;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let top = ui.cursor().min.y;
+        ui.add_space(4.0);
+        ui.label(title);
+        ui.add_space((top + 20.0 - ui.cursor().min.y).max(0.0));
+        let bg = ui.visuals().panel_fill;
+        let r = egui::Frame::new()
+            .fill(icons::scaled(bg, 236, 239))
+            .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
+            .corner_radius(2.0)
+            // The content's `min_rect` ends one item spacing below its last widget.
+            .inner_margin(egui::Margin {
+                bottom: (11.0 - spacing.y).round() as i8,
+                ..egui::Margin::same(11)
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = spacing;
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner;
+        ui.add_space(6.0);
+        r
+    })
+    .inner
 }
 
 impl MaskToolsWidget {
@@ -1218,12 +1253,12 @@ impl MaskToolsWidget {
                     float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });
             }
+            let width = ui.available_width();
             if ui
-                .add_enabled(
-                    applicable,
-                    egui::Button::new(mode.apply_label())
-                        .min_size(egui::vec2(ui.available_width(), 0.0)),
-                )
+                .add_enabled_ui(applicable, |ui| {
+                    icons::push_button_sized(ui, mode.apply_label(), None, false, false, width)
+                })
+                .inner
                 .on_hover_text(mode.tooltip())
                 .clicked()
             {
@@ -1294,10 +1329,13 @@ impl MaskToolsWidget {
             ui.horizontal(|ui| {
                 label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
                 ui.spacing_mut().slider_width = ui.available_width();
+                // Fusion fills the groove with the highlight colour left of the handle.
+                ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(67, 163, 224);
                 if ui
                     .add(
                         egui::Slider::new(&mut alpha, 0.3..=1.0)
                             .step_by(0.1)
+                            .trailing_fill(true)
                             .show_value(false),
                     )
                     .on_hover_text("Set the transparency of the mask display")
@@ -1309,9 +1347,12 @@ impl MaskToolsWidget {
             // The labels sit under the slider's two ends (grid columns 1 and 3).
             ui.horizontal(|ui| {
                 ui.add_space(label_width);
-                ui.label(egui::RichText::new("Transparent").small().strong());
+                // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
+                let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
+                let caption = |t| egui::RichText::new(t).font(font.clone());
+                ui.label(caption("Transparent"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("Opaque").small().strong());
+                    ui.label(caption("Opaque"));
                 });
             });
         });

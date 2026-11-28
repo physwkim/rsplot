@@ -450,6 +450,19 @@ pub(crate) fn push_button(
     checked: bool,
     default: bool,
 ) -> egui::Response {
+    push_button_sized(ui, text, icon, checked, default, 80.0)
+}
+
+/// [`push_button`] at least `min_width` wide (a `QPushButton` stretched by a
+/// `QVBoxLayout` spans its column).
+pub(crate) fn push_button_sized(
+    ui: &mut Ui,
+    text: &str,
+    icon: Option<&'static str>,
+    checked: bool,
+    default: bool,
+    min_width: f32,
+) -> egui::Response {
     const ICON_PX: f32 = 16.0;
     const ICON_GAP: f32 = 4.0;
     let enabled = ui.is_enabled();
@@ -466,7 +479,7 @@ pub(crate) fn push_button(
         0.0
     };
     let content = icon_w + galley.size().x;
-    let size = vec2((content + 14.0).max(80.0).ceil(), 25.0);
+    let size = vec2((content + 14.0).max(min_width).ceil(), 25.0);
     let sense = if enabled {
         egui::Sense::click()
     } else {
