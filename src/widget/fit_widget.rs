@@ -7,6 +7,7 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
+use std::collections::HashMap;
 
 /// Format a fitted parameter value together with its estimated error as
 /// `value ± error`, mirroring the silx `FitWidget` results table which shows a
@@ -851,35 +852,81 @@ enum ValueColumn {
 /// `Parameters.validate`).
 fn parse_cell_number(text: &str) -> Option<f64> {
     let v: f64 = text.trim().parse().ok()?;
-    format_g(v, 0, 6).parse().ok()
+    Some(round_to_cell(v))
+}
+
+/// `v` as the table keeps it: written as `"%8g"` text and read back.
+fn round_to_cell(v: f64) -> f64 {
+    format_g(v, 0, 6).parse().unwrap_or(v)
+}
+
+/// `c` with its numeric payload rounded as the table cells hold it
+/// (silx `fillFromFit` formats `val1`/`val2` with `%8g` before `cons1`/`cons2`
+/// are read from them).
+fn round_constraint(c: Constraint) -> Constraint {
+    match c {
+        Constraint::Quoted { min, max } => Constraint::Quoted {
+            min: round_to_cell(min),
+            max: round_to_cell(max),
+        },
+        Constraint::Factor { reference, factor } => Constraint::Factor {
+            reference,
+            factor: round_to_cell(factor),
+        },
+        Constraint::Delta { reference, delta } => Constraint::Delta {
+            reference,
+            delta: round_to_cell(delta),
+        },
+        Constraint::Sum { reference, sum } => Constraint::Sum {
+            reference,
+            sum: round_to_cell(sum),
+        },
+        other => other,
+    }
+}
+
+/// The texts the QUOTED cells of a row show: the typed `(val1, val2)` while
+/// they still describe `constraint`'s bounds, else the bounds themselves.
+/// silx keeps `val1`/`val2` as typed and swaps only `cons1`/`cons2`.
+fn quoted_cell_values(constraint: Constraint, typed: Option<&(f64, f64)>) -> (f64, f64) {
+    let Constraint::Quoted { min, max } = constraint else {
+        return (0.0, 0.0);
+    };
+    match typed {
+        Some(&(a, b)) if (a.min(b), a.max(b)) == (min, max) => (a, b),
+        _ => (min, max),
+    }
 }
 
 /// Apply the text typed into a value cell of row `i`, as silx `onCellChanged`
 /// does: unparsable text, or a reference that is not a candidate name, leaves
-/// the constraint as it was. QUOTED keeps `min <= max` (`configureLine`
-/// swaps `cons1`/`cons2`).
+/// the constraint as it was. QUOTED remembers the typed pair in `typed` and
+/// sets the bounds to its min and max (`configureLine` swaps `cons1`/`cons2`).
 fn apply_value_text(
     constraints: &mut [Constraint],
     i: usize,
     column: ValueColumn,
     text: &str,
     names: &[String],
+    typed: &mut HashMap<usize, (f64, f64)>,
 ) {
     let tieable: Vec<bool> = constraints
         .iter()
         .enumerate()
         .map(|(j, c)| j != i && !is_tied(*c))
         .collect();
+    let shown = quoted_cell_values(constraints[i], typed.get(&i));
     match (&mut constraints[i], column) {
         (Constraint::Quoted { min, max }, col) => {
             let Some(v) = parse_cell_number(text) else {
                 return;
             };
-            let (a, b) = match col {
-                ValueColumn::Val1 => (v, *max),
-                ValueColumn::Val2 => (*min, v),
+            let pair = match col {
+                ValueColumn::Val1 => (v, shown.1),
+                ValueColumn::Val2 => (shown.0, v),
             };
-            (*min, *max) = (a.min(b), a.max(b));
+            (*min, *max) = (pair.0.min(pair.1), pair.0.max(pair.1));
+            typed.insert(i, pair);
         }
         (
             Constraint::Factor { reference, .. }
@@ -937,9 +984,13 @@ fn constraint_value_cells(
     i: usize,
     names: &[String],
     constraints: &mut [Constraint],
+    typed: &mut HashMap<usize, (f64, f64)>,
 ) {
     let (val1, val2) = match constraints[i] {
-        Constraint::Quoted { min, max } => (value_cell_text(min), value_cell_text(max)),
+        Constraint::Quoted { .. } => {
+            let (a, b) = quoted_cell_values(constraints[i], typed.get(&i));
+            (value_cell_text(a), value_cell_text(b))
+        }
         Constraint::Factor {
             reference,
             factor: v,
@@ -961,7 +1012,7 @@ fn constraint_value_cells(
     for (column, shown) in [(ValueColumn::Val1, val1), (ValueColumn::Val2, val2)] {
         let id = egui::Id::new(("fit_value_cell", i, column as u8));
         if let Some(text) = text_cell(ui, id, &shown) {
-            apply_value_text(constraints, i, column, &text, names);
+            apply_value_text(constraints, i, column, &text, names, typed);
         }
     }
 }
@@ -1201,6 +1252,10 @@ pub struct FitWidget {
     /// differs (model, switches or data changed) the table is refilled from it,
     /// as silx's estimate step does, and edits survive until then.
     estimated_constraints: Vec<Constraint>,
+    /// The `(val1, val2)` pair typed into each QUOTED row, by row ([`quoted_cell_values`]).
+    quoted_typed: HashMap<usize, (f64, f64)>,
+    /// How many table rows the last fit ran on.
+    fit_rows: usize,
     /// Editable initial parameters for the current single-peak model (silx
     /// `FitWidget` parameter table value column). `None` until the first fit
     /// populates it; the next fit then starts from these (possibly edited)
@@ -1248,6 +1303,8 @@ impl FitWidget {
             message: None,
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
+            quoted_typed: HashMap::new(),
+            fit_rows: 0,
             initial_params: None,
             estimation_names: Vec::new(),
             background_config: BackgroundConfig::default(),
@@ -1421,12 +1478,28 @@ impl FitWidget {
     /// theory the solver's vector starts with the background's parameters;
     /// those are not rows, so they are left out.
     pub fn fitted_parameters(&self) -> Option<Vec<f64>> {
+        let r = self.fit_result.as_ref()?;
+        self.table_column(&r.parameters)
+    }
+
+    /// The Sigma column (silx `fit_results["sigma"]`): the uncertainty of each
+    /// table row's fitted value, `None` before a fit.
+    pub fn parameter_sigmas(&self) -> Option<Vec<f64>> {
+        self.table_column(self.iterative_result.as_ref()?.uncertainties())
+    }
+
+    /// The table rows of a per-fit-parameter `column`: the tail that belongs to
+    /// the rows the fit ran on, then 0 for rows added since (silx `addGroup`
+    /// leaves the other rows' results alone).
+    fn table_column(&self, column: &[f64]) -> Option<Vec<f64>> {
+        let rows = self.fit_rows;
         let n = self.parameter_names().len();
-        let r = self
-            .fit_result
-            .as_ref()
-            .filter(|r| r.parameters.len() >= n)?;
-        Some(r.parameters[r.parameters.len() - n..].to_vec())
+        if column.len() < rows || n < rows {
+            return None;
+        }
+        let mut out = column[column.len() - rows..].to_vec();
+        out.resize(n, 0.0);
+        Some(out)
     }
 
     /// Keep the table's per-parameter state sized for `model` without
@@ -1558,6 +1631,13 @@ impl FitWidget {
     /// silx `FitWidget.estimate`: fill the estimation column and the
     /// constraints from the selected function's estimator, without fitting.
     pub fn estimate(&mut self) {
+        self.run_estimate(true);
+    }
+
+    /// [`Self::estimate`]; `as_table_text` rounds the values as the table
+    /// cells hold them (silx `FitWidget.estimate` fills the table, which keeps
+    /// `"%8g"` text), where `FitManager.fit` keeps the estimator's values.
+    fn run_estimate(&mut self, as_table_text: bool) {
         if self.x_data.is_empty() {
             return;
         }
@@ -1576,7 +1656,13 @@ impl FitWidget {
             )
             .map(|(p0, cons)| (model.param_names_for(p0.len()), p0, cons));
         match seed {
-            Some((names, p0, constraints)) => {
+            Some((names, mut p0, mut constraints)) => {
+                if as_table_text {
+                    p0.iter_mut().for_each(|v| *v = round_to_cell(*v));
+                    constraints
+                        .iter_mut()
+                        .for_each(|c| *c = round_constraint(*c));
+                }
                 self.estimation_names = names;
                 self.initial_params = Some(p0);
                 self.constraints = constraints.clone();
@@ -1659,6 +1745,7 @@ impl FitWidget {
             Some(ir) => {
                 let fit = ir.fit.clone();
                 self.iterative_result = Some(ir);
+                self.fit_rows = p0.len();
                 self.show_fit(fit);
             }
             None => self.fail_fit(),
@@ -1688,7 +1775,7 @@ impl FitWidget {
             return;
         }
         if self.initial_params.is_none() {
-            self.estimate();
+            self.run_estimate(false);
             if self.initial_params.is_none() {
                 self.fail_fit();
                 return;
@@ -1901,10 +1988,7 @@ impl FitWidget {
                         start..(start + per_peak).min(n)
                     };
                     let fitted = self.fitted_parameters();
-                    let errors: Option<&[f64]> = self.iterative_result.as_ref().and_then(|ir| {
-                        let u = ir.uncertainties();
-                        (u.len() >= n).then(|| &u[u.len() - n..])
-                    });
+                    let errors = self.parameter_sigmas();
                     let mut new_estimation: Option<Vec<f64>> = None;
                     let mut add_requested = false;
                     egui::Grid::new("fit_params_grid")
@@ -1939,7 +2023,7 @@ impl FitWidget {
                                 match &fitted {
                                     Some(values) => {
                                         ui.label(value_cell_text(values[i]));
-                                        let sigma = errors.and_then(|e| e.get(i)).copied();
+                                        let sigma = errors.as_ref().and_then(|e| e.get(i)).copied();
                                         ui.label(format_g(sigma.unwrap_or(0.0), 6, 3));
                                     }
                                     None => {
@@ -1950,7 +2034,13 @@ impl FitWidget {
                                 if self.constraints.len() == n {
                                     add_requested |=
                                         constraint_cell(ui, i, &mut self.constraints, group(i));
-                                    constraint_value_cells(ui, i, &names, &mut self.constraints);
+                                    constraint_value_cells(
+                                        ui,
+                                        i,
+                                        &names,
+                                        &mut self.constraints,
+                                        &mut self.quoted_typed,
+                                    );
                                 } else {
                                     ui.label("");
                                     ui.label("");
@@ -2640,6 +2730,55 @@ mod tests {
         assert!(values[..3].iter().all(|&v| v != 0.0));
     }
 
+    /// silx `fillFromFit` writes the estimation into the table as `"%8g"`
+    /// text and `startFit` reads the text back, so the fit starts from the
+    /// rounded value the user sees.
+    #[test]
+    fn estimate_fills_the_table_with_the_rounded_text_values() {
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.123456789 * (-((x - 50.3) / 8.7).powi(2) / 2.0).exp() + 1.0)
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        let p0 = fit.initial_params().expect("estimated").to_vec();
+        assert!(!p0.is_empty());
+        for v in p0 {
+            assert_eq!(Some(v), parse_cell_number(&value_cell_text(v)), "{v}");
+        }
+    }
+
+    /// silx `addGroup` appends rows and leaves the others alone: the rows
+    /// keep their Fit Value and Sigma, the new ones read 0.
+    #[test]
+    fn add_keeps_the_existing_rows_fit_value_and_sigma() {
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 0.01 * (x * 7.0).sin())
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        fit.start_fit();
+        let values = fit.fitted_parameters().expect("fitted");
+        let sigmas = fit.parameter_sigmas().expect("fitted");
+        assert_eq!(values.len(), 3);
+        assert!(values.iter().chain(&sigmas).all(|&v| v != 0.0));
+        fit.add_peak_group();
+        let after = fit.fitted_parameters().expect("still shown");
+        let after_sigma = fit.parameter_sigmas().expect("still shown");
+        assert_eq!(after.len(), 6);
+        assert_eq!(&after[..3], &values[..]);
+        assert_eq!(&after[3..], &[0.0; 3]);
+        assert_eq!(&after_sigma[..3], &sigmas[..]);
+        assert_eq!(&after_sigma[3..], &[0.0; 3]);
+    }
+
     /// Before any estimate the table holds one peak of zeros; ADD makes two.
     #[test]
     fn add_before_any_estimate_adds_a_zero_group() {
@@ -2718,7 +2857,15 @@ mod tests {
     fn quoted_value_cells_take_text_and_keep_the_old_value_on_garbage() {
         let names = names3();
         let mut c = vec![Constraint::Quoted { min: 0.0, max: 1.0 }; 1];
-        apply_value_text(&mut c, 0, ValueColumn::Val2, "2.123456789", &names);
+        let mut typed = HashMap::new();
+        apply_value_text(
+            &mut c,
+            0,
+            ValueColumn::Val2,
+            "2.123456789",
+            &names,
+            &mut typed,
+        );
         assert_eq!(
             c[0],
             Constraint::Quoted {
@@ -2726,7 +2873,7 @@ mod tests {
                 max: 2.12346
             }
         );
-        apply_value_text(&mut c, 0, ValueColumn::Val1, "x1", &names);
+        apply_value_text(&mut c, 0, ValueColumn::Val1, "x1", &names, &mut typed);
         assert_eq!(
             c[0],
             Constraint::Quoted {
@@ -2734,14 +2881,25 @@ mod tests {
                 max: 2.12346
             }
         );
-        apply_value_text(&mut c, 0, ValueColumn::Val1, " 5 ", &names);
-        assert_eq!(
-            c[0],
-            Constraint::Quoted {
-                min: 2.12346,
-                max: 5.0
-            }
-        );
+    }
+
+    /// silx keeps the typed `val1`/`val2` text and swaps only `cons1`/`cons2`
+    /// when min > max (`configureLine`).
+    #[test]
+    fn quoted_cells_keep_the_typed_order_while_the_bounds_swap() {
+        let names = names3();
+        let mut c = vec![Constraint::Quoted { min: 0.0, max: 1.0 }];
+        let mut typed = HashMap::new();
+        apply_value_text(&mut c, 0, ValueColumn::Val1, " 5 ", &names, &mut typed);
+        assert_eq!(c[0], Constraint::Quoted { min: 1.0, max: 5.0 });
+        assert_eq!(quoted_cell_values(c[0], typed.get(&0)), (5.0, 1.0));
+        // A later edit starts from the shown texts, not from the swapped bounds.
+        apply_value_text(&mut c, 0, ValueColumn::Val2, "7", &names, &mut typed);
+        assert_eq!(c[0], Constraint::Quoted { min: 5.0, max: 7.0 });
+        assert_eq!(quoted_cell_values(c[0], typed.get(&0)), (5.0, 7.0));
+        // Bounds changed behind the cells' back: the stored text is stale.
+        c[0] = Constraint::Quoted { min: 2.0, max: 3.0 };
+        assert_eq!(quoted_cell_values(c[0], typed.get(&0)), (2.0, 3.0));
     }
 
     /// silx `validate`: a FACTOR/DELTA/SUM reference must be a candidate name;
@@ -2757,7 +2915,14 @@ mod tests {
             },
             Constraint::Ignored,
         ];
-        apply_value_text(&mut c, 1, ValueColumn::Val1, "FWHM", &names);
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val1,
+            "FWHM",
+            &names,
+            &mut HashMap::new(),
+        );
         assert_eq!(
             c[1],
             Constraint::Factor {
@@ -2766,7 +2931,14 @@ mod tests {
             },
             "ignored row is no candidate"
         );
-        apply_value_text(&mut c, 1, ValueColumn::Val1, "Position", &names);
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val1,
+            "Position",
+            &names,
+            &mut HashMap::new(),
+        );
         assert_eq!(
             c[1],
             Constraint::Factor {
@@ -2775,7 +2947,14 @@ mod tests {
             },
             "itself is no candidate"
         );
-        apply_value_text(&mut c, 1, ValueColumn::Val1, "Height", &names);
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val1,
+            "Height",
+            &names,
+            &mut HashMap::new(),
+        );
         assert_eq!(
             c[1],
             Constraint::Factor {
@@ -2783,8 +2962,22 @@ mod tests {
                 factor: 1.0
             }
         );
-        apply_value_text(&mut c, 1, ValueColumn::Val2, "0.5", &names);
-        apply_value_text(&mut c, 1, ValueColumn::Val2, "half", &names);
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val2,
+            "0.5",
+            &names,
+            &mut HashMap::new(),
+        );
+        apply_value_text(
+            &mut c,
+            1,
+            ValueColumn::Val2,
+            "half",
+            &names,
+            &mut HashMap::new(),
+        );
         assert_eq!(
             c[1],
             Constraint::Factor {
