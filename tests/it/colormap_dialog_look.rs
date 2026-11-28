@@ -344,15 +344,16 @@ fn form_rows_are_6_px_apart() {
     assert_eq!(combos[1].y0 - combos[0].y1, 6.0, "{combos:?}");
 }
 
-/// The combos start 91 px right of the caption column's left edge (silx: 101
-/// against the 10 px margin) and stretch to the same right edge.
+/// The combos start 90 px right of the caption column's left edge (silx: 100
+/// against the 10 px margin; the 85.7 px "Normalization:" text widens its own
+/// row by under 1 px) and stretch to the same right edge.
 #[test]
-fn the_combos_start_91_px_from_the_captions_and_share_a_right_edge() {
+fn the_combos_start_90_px_from_the_captions_and_share_a_right_edge() {
     let h = open_dialog();
     let combos = combo_bounds(&h);
     let caption = bounds(&h, "Colormap:");
-    assert_eq!(combos[0].x0 - caption.x0, 91.0, "{combos:?} {caption:?}");
-    assert_eq!(combos[1].x0, combos[0].x0);
+    assert_eq!(combos[0].x0 - caption.x0, 90.0, "{combos:?} {caption:?}");
+    assert!((combos[1].x0 - combos[0].x0).abs() < 1.0, "{combos:?}");
     assert_eq!(combos[1].x1, combos[0].x1);
 }
 
@@ -446,21 +447,21 @@ fn the_buttons_are_80_by_25_in_a_332_px_content_width() {
     assert_eq!(close.x1 - bounds(&h, "Colormap:").x0, 332.0, "{close:?}");
 }
 
-/// silx's combos and histogram plot end at x = 338 (inclusive) while Close
-/// ends at 341: the form's field column stops 3 px short of the content edge.
+/// silx's combos (outline rounded, so its top edge ends at 338) and histogram
+/// plot (white to x = 341) reach x = 341, the content edge where Close ends.
 #[test]
-fn the_combos_and_plot_end_3_px_short_of_the_content_edge() {
+fn the_combos_and_plot_end_at_the_content_edge() {
     let h = open_dialog();
     let edge = bounds(&h, "Close").x1;
     for r in combo_bounds(&h) {
-        assert_eq!(edge - r.x1, 3.0, "{r:?}");
+        assert_eq!(edge, r.x1, "{r:?}");
     }
     let plot = h
         .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
         .map(|n| n.accesskit_node().raw_bounds().unwrap())
         .find(|r| r.y1 - r.y0 == 200.0)
         .expect("histogram plot");
-    assert_eq!(edge - plot.x1, 3.0, "{plot:?}");
+    assert_eq!(edge, plot.x1, "{plot:?}");
 }
 
 /// silx's percentile widget is a 42 px high row (slider, ticks, spin box)
@@ -485,8 +486,8 @@ fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
         "{slider:?} {mode:?}"
     );
     assert_eq!(slider.x0, mode.x0, "{slider:?} {mode:?}");
-    // The spin frame ends 4 px (stroke + margin) past the up button.
-    assert_eq!(close.x1 - (up.x1 + 4.0), 12.0, "{up:?} {close:?}");
+    // The spin frame ends 1 px (stroke) past the up button.
+    assert_eq!(close.x1 - (up.x1 + 1.0), 12.0, "{up:?} {close:?}");
 }
 
 /// Without an item to scale to, silx keeps the "Fixed scale on:" label (ink
@@ -515,4 +516,37 @@ fn the_min_and_max_captions_use_an_8_px_font() {
         let r = bounds(&h, caption);
         assert!((r.y1 - r.y0 - 9.6).abs() <= 0.6, "{caption} {r:?}");
     }
+}
+
+fn spin_frame(h: &egui_kittest::Harness<'_>, role_index: usize, up_label: &str) -> Rect {
+    let text = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::SpinButton)
+        .nth(role_index)
+        .expect("spin box")
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let up = bounds(h, up_label);
+    // 1 px stroke + 5 px pad left of the text, 1 px stroke right of the arrows.
+    Rect {
+        x0: text.x0 - 6.0,
+        y0: text.y0,
+        x1: up.x1 + 1.0,
+        y1: text.y1,
+    }
+}
+
+/// silx's gamma `QDoubleSpinBox` is 242 px wide and the percentile `QSpinBox`
+/// 42 px (capture: outline runs 242 and 42 wide).
+#[test]
+fn the_gamma_spin_is_242_px_wide_and_the_percentile_spin_42() {
+    let h = open_dialog();
+    let gamma = spin_frame(&h, 0, "Increase gamma");
+    let percentile = spin_frame(&h, 1, "Increase percentile");
+    assert_eq!(gamma.x1 - gamma.x0, 242.0, "{gamma:?}");
+    // The field column starts 90 px right of the caption (silx x = 100) and
+    // the gamma spin fills it up to the content edge.
+    assert_eq!(gamma.x0 - bounds(&h, "Colormap:").x0, 90.0, "{gamma:?}");
+    assert_eq!(gamma.x1, bounds(&h, "Close").x1, "{gamma:?}");
+    assert_eq!(percentile.x1 - percentile.x0, 42.0, "{percentile:?}");
 }

@@ -220,10 +220,6 @@ fn normalization_icon(norm: Normalization) -> &'static str {
 
 /// A combo box whose box and list entries carry an icon (a Qt `QComboBox` with
 /// item icons): the box text is shifted right to leave room for `icon`.
-/// The `QFormLayout` field column (combos, histogram plot) stops 3 px short
-/// of the content edge that the button row reaches (silx capture: 338 vs 341).
-const FIELD_COLUMN_INSET: f32 = 3.0;
-
 fn icon_combo_box(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -247,7 +243,7 @@ fn icon_combo_box(
             ui.spacing_mut().interact_size.y = 25.0;
             egui::ComboBox::from_id_salt(id_salt)
                 .selected_text(job)
-                .width(ui.available_width() - FIELD_COLUMN_INSET)
+                .width(ui.available_width())
                 .show_ui(ui, add_items)
                 .response
         })
@@ -878,7 +874,7 @@ impl ColormapDialog {
                 egui::Frame::new().inner_margin(3.0).show(ui, |ui| {
                     // Form rows (silx ColormapDialog is a QFormLayout): fixed
                     // label column, combos stretching to the dialog width.
-                    const LABEL_W: f32 = 85.0;
+                    const LABEL_W: f32 = 84.0;
                     // `QFormLayout` spacing.
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                     if self.no_real_data {
@@ -973,7 +969,8 @@ impl ColormapDialog {
                             ui.add_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
                                 // silx _gammaSpinBox: setDecimals(4),
                                 // setRange(0.01, 100.0) (ColormapDialog.py:945-951).
-                                crate::widget::mask_tools::spin_box_by(
+                                // silx stretches it to 242 px.
+                                crate::widget::mask_tools::spin_box_by_width(
                                     ui,
                                     &mut self.gamma,
                                     &crate::widget::mask_tools::SpinSpec {
@@ -985,6 +982,7 @@ impl ColormapDialog {
                                         up_label: "Increase gamma",
                                         down_label: "Decrease gamma",
                                     },
+                                    242.0,
                                 );
                             });
                             if self.gamma != prev {
@@ -1131,7 +1129,7 @@ impl ColormapDialog {
                                     ui.spacing_mut().interact_size.y = 25.0;
                                     egui::ComboBox::from_id_salt("cmap_autoscale_mode")
                                         .selected_text(self.colormap.autoscale_mode.label())
-                                        .width(ui.available_width() - FIELD_COLUMN_INSET)
+                                        .width(ui.available_width())
                                         .show_ui(ui, |ui| {
                                             for mode in AutoscaleMode::ALL {
                                                 ui.selectable_value(
@@ -1166,9 +1164,9 @@ impl ColormapDialog {
                                 ui.add_space(mode_left - ui.cursor().left());
                                 let mut saturation =
                                     self.saturation_drag.unwrap_or(self.saturation());
-                                // Leave room for the spin box (measured 61 px) and its gap.
+                                // Leave room for the 42 px spin box and its gap.
                                 ui.spacing_mut().slider_width = (ui.available_width()
-                                    - 61.0
+                                    - 42.0
                                     - ui.spacing().item_spacing.x
                                     - 12.0)
                                     .max(50.0);
@@ -1190,14 +1188,26 @@ impl ColormapDialog {
                                     .vertical(|ui| {
                                         ui.add_space(10.0);
                                         ui.horizontal(|ui| {
-                                            crate::widget::mask_tools::spin_box(
+                                            crate::widget::mask_tools::spin_box_by_width(
                                                 ui,
                                                 &mut saturation,
-                                                0..=100,
-                                                slider.id,
-                                                "Percentile",
-                                                "Increase percentile",
-                                                "Decrease percentile",
+                                                &crate::widget::mask_tools::SpinSpec {
+                                                    range: 0..=100,
+                                                    decimals: None,
+                                                    step: |v: u8, up| {
+                                                        if up {
+                                                            v.saturating_add(1)
+                                                        } else {
+                                                            v.saturating_sub(1)
+                                                        }
+                                                    },
+                                                    caption: slider.id,
+                                                    tooltip: "Percentile",
+                                                    up_label: "Increase percentile",
+                                                    down_label: "Decrease percentile",
+                                                },
+                                                // silx `ColormapPercentilesWidget` spin: 42 px.
+                                                42.0,
                                             )
                                         })
                                         .inner
@@ -1477,16 +1487,13 @@ impl ColormapDialog {
         self.fill_histogram_plot(bars, edges, refit);
 
         let response = ui
-            .allocate_ui(
-                egui::vec2(ui.available_width() - FIELD_COLUMN_INSET, 200.0),
-                |ui| {
-                    PlotView::new().show_with_interaction(
-                        ui,
-                        &mut self.histogram_plot,
-                        PlotInteractionMode::Select,
-                    )
-                },
-            )
+            .allocate_ui(egui::vec2(ui.available_width(), 200.0), |ui| {
+                PlotView::new().show_with_interaction(
+                    ui,
+                    &mut self.histogram_plot,
+                    PlotInteractionMode::Select,
+                )
+            })
             .inner;
         self.histogram_height_px = f64::from(response.transform.area.height()).max(1.0);
         #[cfg(test)]
