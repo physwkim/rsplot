@@ -18293,12 +18293,35 @@ impl ScatterView {
         }
     }
 
-    /// The scatter mask panel and its on-plot drawing (silx `ScatterView` mask
-    /// dock): call after [`Self::show`] with its response. The pencil,
-    /// shape tools, threshold, undo/redo and save/load are
-    /// [`ScatterMaskWidget::show`]; the mask scatter is redrawn afterwards.
-    ///
-    /// [`ScatterMaskWidget::show`]: crate::widget::scatter_mask::ScatterMaskWidget::show
+    /// The mask panel docked on the right of the plot, shrinking it (silx
+    /// `ScatterView` mask dock); drawn before the plot by [`Self::show`].
+    fn show_mask_dock(&mut self, ui: &mut egui::Ui) {
+        if !self.mask_open {
+            return;
+        }
+        let (x, y) = self.mask_point_coords();
+        let values = self.mask_values();
+        let colormap_range = self
+            .colormap
+            .as_ref()
+            .map(|c| (c.vmin as f32, c.vmax as f32));
+        let points = crate::widget::scatter_mask::ScatterPoints {
+            x: &x,
+            y: &y,
+            values: &values,
+            colormap_range,
+        };
+        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
+            });
+    }
+
+    /// The on-plot mask drawing and the mask scatter overlay (silx
+    /// `ScatterMaskToolsWidget._plotDrawEvent`): call after [`Self::show`]
+    /// with its response, which also docks the panel.
     pub fn show_mask_panel(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
         let (x, y) = self.mask_point_coords();
         let values = self.mask_values();
@@ -18313,7 +18336,7 @@ impl ScatterView {
             colormap_range,
         };
         if self.mask_open {
-            self.mask.show(ui, &points, Some(response));
+            self.mask.handle_draw(ui, response, &points);
         }
         self.sync_mask_overlay();
     }
@@ -18512,6 +18535,7 @@ impl ScatterView {
     /// Render the scatter plot; its side colorbar is the plot's own, following
     /// the scatter item (silx `ScatterView`'s `ColorBarWidget` on the plot).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        self.show_mask_dock(ui);
         let response = self.inner.show(ui);
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).

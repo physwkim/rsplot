@@ -593,7 +593,7 @@ impl ScatterMaskWidget {
         }
     }
 
-    fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
+    pub(crate) fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         let enabled = !points.x.is_empty();
         ui.add_enabled_ui(enabled, |ui| {
             group_box(ui, "Mask", |ui| {
