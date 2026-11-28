@@ -1254,6 +1254,8 @@ pub struct FitWidget {
     estimated_constraints: Vec<Constraint>,
     /// The `(val1, val2)` pair typed into each QUOTED row, by row ([`quoted_cell_values`]).
     quoted_typed: HashMap<usize, (f64, f64)>,
+    /// How many table rows the last fit ran on.
+    fit_rows: usize,
     /// Editable initial parameters for the current single-peak model (silx
     /// `FitWidget` parameter table value column). `None` until the first fit
     /// populates it; the next fit then starts from these (possibly edited)
@@ -1302,6 +1304,7 @@ impl FitWidget {
             constraints: Vec::new(),
             estimated_constraints: Vec::new(),
             quoted_typed: HashMap::new(),
+            fit_rows: 0,
             initial_params: None,
             estimation_names: Vec::new(),
             background_config: BackgroundConfig::default(),
@@ -1475,12 +1478,28 @@ impl FitWidget {
     /// theory the solver's vector starts with the background's parameters;
     /// those are not rows, so they are left out.
     pub fn fitted_parameters(&self) -> Option<Vec<f64>> {
+        let r = self.fit_result.as_ref()?;
+        self.table_column(&r.parameters)
+    }
+
+    /// The Sigma column (silx `fit_results["sigma"]`): the uncertainty of each
+    /// table row's fitted value, `None` before a fit.
+    pub fn parameter_sigmas(&self) -> Option<Vec<f64>> {
+        self.table_column(self.iterative_result.as_ref()?.uncertainties())
+    }
+
+    /// The table rows of a per-fit-parameter `column`: the tail that belongs to
+    /// the rows the fit ran on, then 0 for rows added since (silx `addGroup`
+    /// leaves the other rows' results alone).
+    fn table_column(&self, column: &[f64]) -> Option<Vec<f64>> {
+        let rows = self.fit_rows;
         let n = self.parameter_names().len();
-        let r = self
-            .fit_result
-            .as_ref()
-            .filter(|r| r.parameters.len() >= n)?;
-        Some(r.parameters[r.parameters.len() - n..].to_vec())
+        if column.len() < rows || n < rows {
+            return None;
+        }
+        let mut out = column[column.len() - rows..].to_vec();
+        out.resize(n, 0.0);
+        Some(out)
     }
 
     /// Keep the table's per-parameter state sized for `model` without
@@ -1726,6 +1745,7 @@ impl FitWidget {
             Some(ir) => {
                 let fit = ir.fit.clone();
                 self.iterative_result = Some(ir);
+                self.fit_rows = p0.len();
                 self.show_fit(fit);
             }
             None => self.fail_fit(),
@@ -1968,10 +1988,7 @@ impl FitWidget {
                         start..(start + per_peak).min(n)
                     };
                     let fitted = self.fitted_parameters();
-                    let errors: Option<&[f64]> = self.iterative_result.as_ref().and_then(|ir| {
-                        let u = ir.uncertainties();
-                        (u.len() >= n).then(|| &u[u.len() - n..])
-                    });
+                    let errors = self.parameter_sigmas();
                     let mut new_estimation: Option<Vec<f64>> = None;
                     let mut add_requested = false;
                     egui::Grid::new("fit_params_grid")
@@ -2006,7 +2023,7 @@ impl FitWidget {
                                 match &fitted {
                                     Some(values) => {
                                         ui.label(value_cell_text(values[i]));
-                                        let sigma = errors.and_then(|e| e.get(i)).copied();
+                                        let sigma = errors.as_ref().and_then(|e| e.get(i)).copied();
                                         ui.label(format_g(sigma.unwrap_or(0.0), 6, 3));
                                     }
                                     None => {
@@ -2732,6 +2749,34 @@ mod tests {
         for v in p0 {
             assert_eq!(Some(v), parse_cell_number(&value_cell_text(v)), "{v}");
         }
+    }
+
+    /// silx `addGroup` appends rows and leaves the others alone: the rows
+    /// keep their Fit Value and Sigma, the new ones read 0.
+    #[test]
+    fn add_keeps_the_existing_rows_fit_value_and_sigma() {
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| 10.0 * (-((x - 50.0) / 8.0).powi(2) / 2.0).exp() + 0.01 * (x * 7.0).sin())
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        fit.start_fit();
+        let values = fit.fitted_parameters().expect("fitted");
+        let sigmas = fit.parameter_sigmas().expect("fitted");
+        assert_eq!(values.len(), 3);
+        assert!(values.iter().chain(&sigmas).all(|&v| v != 0.0));
+        fit.add_peak_group();
+        let after = fit.fitted_parameters().expect("still shown");
+        let after_sigma = fit.parameter_sigmas().expect("still shown");
+        assert_eq!(after.len(), 6);
+        assert_eq!(&after[..3], &values[..]);
+        assert_eq!(&after[3..], &[0.0; 3]);
+        assert_eq!(&after_sigma[..3], &sigmas[..]);
+        assert_eq!(&after_sigma[3..], &[0.0; 3]);
     }
 
     /// Before any estimate the table holds one peak of zeros; ADD makes two.
