@@ -12,7 +12,6 @@
 struct Params {
     ortho: mat4x4<f32>,
     color: vec4<f32>,        // premultiplied RGBA (target encoding)
-    axis_scale: vec2<u32>, // per axis: 0 linear, 1 log10, 2 asinh
     viewport_px: vec2<f32>,  // data-area size in physical pixels
     half_width_px: f32,      // half the error-bar line width, in physical pixels
     cap_half_px: f32,        // half the end-cap length, in physical pixels
@@ -21,12 +20,10 @@ struct Params {
 @group(0) @binding(0) var<storage, read> params: Params;
 @group(0) @binding(1) var<storage, read> segs: array<vec4<f32>>;
 
-fn apply_scale(p: vec2<f32>) -> vec2<f32> {
-    return axis_apply(p, params.axis_scale);
-}
-
+// The points are already in the axes' scaled space (silx scales curves on
+// the CPU), so the map to clip space is linear.
 fn to_ndc(p: vec2<f32>) -> vec2<f32> {
-    let clip = params.ortho * vec4<f32>(apply_scale(p), 0.0, 1.0);
+    let clip = params.ortho * vec4<f32>(p, 0.0, 1.0);
     return clip.xy / clip.w;
 }
 

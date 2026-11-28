@@ -48,7 +48,7 @@ pub struct CurvePickData<'a> {
 
 /// silx `axis_scale.apply` on an array: a non-finite log10 becomes NaN
 /// (axis_scale.py:42-45).
-fn scale_array(scale: Scale, v: f64) -> f64 {
+pub(crate) fn scale_array(scale: Scale, v: f64) -> f64 {
     let s = scale.apply(v);
     if scale == Scale::Log10 && !s.is_finite() {
         f64::NAN
@@ -65,69 +65,103 @@ fn nan_bounds(bounds: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
     })
 }
 
-/// One axis of a float64 curve scaled as `addCurve` does, with its bounds
-/// (GLPlotCurve.py:1170-1192). `addCurve` casts the error bars to float32 and,
-/// on a non-linear axis, turns them into float32 scaled extents
-/// (BackendOpenGL.py:973-1021).
-fn scaled_f64(raw: &[f64], error: Option<&ErrorBars>, scale: Scale) -> (Vec<f64>, (f64, f64)) {
-    let scaled: Vec<f64> = raw.iter().map(|&v| scale_array(scale, v)).collect();
-    let bounds = nan_bounds(scaled.iter().enumerate().map(|(i, &s)| {
-        let Some(error) = error else { return (s, s) };
-        let (minus, plus) = error.magnitudes(i);
-        let (minus, plus) = (f64::from(minus as f32), f64::from(plus as f32));
-        if scale == Scale::Linear {
-            (s - minus, s + plus)
-        } else {
-            let minus = (s - scale_array(scale, raw[i] - minus)) as f32;
-            let plus = (scale_array(scale, raw[i] + plus) - s) as f32;
-            (s - f64::from(minus), s + f64::from(plus))
-        }
-    }));
-    (scaled, bounds)
-}
+/// Per-vertex `(minus, plus)` error-bar extents in an axis' scaled space, in
+/// float32 and never offset (BackendOpenGL.py:973-1021).
+pub(crate) type Extents = Vec<(f32, f32)>;
 
-/// [`scaled_f64`] for a float32 curve, whose data, scaling and bounds stay in
-/// float32. numpy's float32 log10 is not reproduced: this rounds the f64 one.
-fn scaled_f32(raw: &[f64], error: Option<&ErrorBars>, scale: Scale) -> (Vec<f32>, (f64, f64)) {
-    let apply = |v: f32| scale_array(scale, f64::from(v)) as f32;
-    let scaled: Vec<f32> = raw.iter().map(|&v| apply(v as f32)).collect();
-    let bounds = nan_bounds(scaled.iter().enumerate().map(|(i, &s)| {
-        let (lo, hi) = match error {
-            None => (s, s),
-            Some(error) => {
+/// One axis of a float64 curve scaled as `addCurve` does, with its error-bar
+/// extents and its bounds (GLPlotCurve.py:1170-1192). `addCurve` casts the
+/// error bars to float32 and, on a non-linear axis, turns them into float32
+/// scaled extents (BackendOpenGL.py:973-1021).
+fn scaled_f64(
+    raw: &[f64],
+    error: Option<&ErrorBars>,
+    scale: Scale,
+) -> (Vec<f64>, Option<Extents>, (f64, f64)) {
+    let scaled: Vec<f64> = raw.iter().map(|&v| scale_array(scale, v)).collect();
+    let extents = error.map(|error| {
+        scaled
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| {
                 let (minus, plus) = error.magnitudes(i);
                 let (minus, plus) = (minus as f32, plus as f32);
                 if scale == Scale::Linear {
-                    (s - minus, s + plus)
-                } else {
-                    let r = raw[i] as f32;
-                    (s - (s - apply(r - minus)), s + (apply(r + plus) - s))
+                    return (minus, plus);
                 }
-            }
-        };
-        (f64::from(lo), f64::from(hi))
+                let (minus, plus) = (f64::from(minus), f64::from(plus));
+                (
+                    (s - scale_array(scale, raw[i] - minus)) as f32,
+                    (scale_array(scale, raw[i] + plus) - s) as f32,
+                )
+            })
+            .collect::<Extents>()
+    });
+    let bounds = nan_bounds(scaled.iter().enumerate().map(|(i, &s)| {
+        extents.as_ref().map_or((s, s), |e| {
+            let (minus, plus) = e[i];
+            (s - f64::from(minus), s + f64::from(plus))
+        })
     }));
-    (scaled, bounds)
+    (scaled, extents, bounds)
 }
 
-/// A curve as silx `GLPlotCurve2D` stores it (GLPlotCurve.py:1170-1208): the
-/// bounds of its scaled data, error bars included, and its vertices in float32
-/// relative to `offset` — the scaled minimum for float64 data, zero for
-/// float32 data.
-struct StoredCurve {
-    xs: Vec<f32>,
-    ys: Vec<f32>,
-    offset: DataOffset,
-    x_bounds: (f64, f64),
-    y_bounds: (f64, f64),
+/// [`scaled_f64`] for a float32 curve, whose data, scaling, extents and bounds
+/// stay in float32. numpy's float32 log10 is not reproduced: this rounds the
+/// f64 one.
+fn scaled_f32(
+    raw: &[f64],
+    error: Option<&ErrorBars>,
+    scale: Scale,
+) -> (Vec<f32>, Option<Extents>, (f64, f64)) {
+    let apply = |v: f32| scale_array(scale, f64::from(v)) as f32;
+    let scaled: Vec<f32> = raw.iter().map(|&v| apply(v as f32)).collect();
+    let extents = error.map(|error| {
+        scaled
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| {
+                let (minus, plus) = error.magnitudes(i);
+                let (minus, plus) = (minus as f32, plus as f32);
+                if scale == Scale::Linear {
+                    return (minus, plus);
+                }
+                let r = raw[i] as f32;
+                (s - apply(r - minus), apply(r + plus) - s)
+            })
+            .collect::<Extents>()
+    });
+    let bounds = nan_bounds(scaled.iter().enumerate().map(|(i, &s)| {
+        let (lo, hi) = extents.as_ref().map_or((s, s), |e| {
+            let (minus, plus) = e[i];
+            (s - minus, s + plus)
+        });
+        (f64::from(lo), f64::from(hi))
+    }));
+    (scaled, extents, bounds)
+}
+
+/// A curve as silx `GLPlotCurve2D` stores it (GLPlotCurve.py:1170-1208),
+/// which both its pick and its drawing read: its vertices in float32 relative
+/// to `offset` — the scaled minimum for float64 data, zero for float32 data —
+/// its float32 error-bar extents, and the bounds of its scaled data, error
+/// bars included.
+pub(crate) struct StoredCurve {
+    pub(crate) xs: Vec<f32>,
+    pub(crate) ys: Vec<f32>,
+    pub(crate) x_errors: Option<Extents>,
+    pub(crate) y_errors: Option<Extents>,
+    pub(crate) offset: DataOffset,
+    pub(crate) x_bounds: (f64, f64),
+    pub(crate) y_bounds: (f64, f64),
 }
 
 impl StoredCurve {
-    fn new(data: &CurvePickData<'_>, [x_scale, y_scale]: [Scale; 2]) -> Self {
+    pub(crate) fn new(data: &CurvePickData<'_>, [x_scale, y_scale]: [Scale; 2]) -> Self {
         match data.precision {
             DataPrecision::F64 => {
-                let (x, x_bounds) = scaled_f64(data.x, data.x_error, x_scale);
-                let (y, y_bounds) = scaled_f64(data.y, data.y_error, y_scale);
+                let (x, x_errors, x_bounds) = scaled_f64(data.x, data.x_error, x_scale);
+                let (y, y_errors, y_bounds) = scaled_f64(data.y, data.y_error, y_scale);
                 let offset = DataOffset::new(x_bounds.0, y_bounds.0);
                 let (xs, ys) = x
                     .iter()
@@ -140,17 +174,21 @@ impl StoredCurve {
                 Self {
                     xs,
                     ys,
+                    x_errors,
+                    y_errors,
                     offset,
                     x_bounds,
                     y_bounds,
                 }
             }
             DataPrecision::F32 => {
-                let (xs, x_bounds) = scaled_f32(data.x, data.x_error, x_scale);
-                let (ys, y_bounds) = scaled_f32(data.y, data.y_error, y_scale);
+                let (xs, x_errors, x_bounds) = scaled_f32(data.x, data.x_error, x_scale);
+                let (ys, y_errors, y_bounds) = scaled_f32(data.y, data.y_error, y_scale);
                 Self {
                     xs,
                     ys,
+                    x_errors,
+                    y_errors,
                     offset: DataOffset::new(0.0, 0.0),
                     x_bounds,
                     y_bounds,

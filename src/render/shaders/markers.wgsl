@@ -9,7 +9,6 @@
 struct Params {
     ortho: mat4x4<f32>,
     color: vec4<f32>,
-    axis_scale: vec2<u32>, // per axis: 0 linear, 1 log10, 2 asinh
     viewport_px: vec2<f32>,   // data-area size in physical pixels
     half_size_px: f32,        // half the marker size, in physical pixels
     // 0 circle, 1 square, 2 cross, 3 plus, 4 triangle, 5 diamond, 6 point,
@@ -26,12 +25,10 @@ struct Params {
 // sampled, but the binding must be present). Mirrors curve.wgsl's vcolors.
 @group(0) @binding(2) var<storage, read> vcolors: array<vec4<f32>>;
 
-fn apply_scale(p: vec2<f32>) -> vec2<f32> {
-    return axis_apply(p, params.axis_scale);
-}
-
+// The points are already in the axes' scaled space (silx scales curves on
+// the CPU), so the map to clip space is linear.
 fn to_ndc(p: vec2<f32>) -> vec2<f32> {
-    let clip = params.ortho * vec4<f32>(apply_scale(p), 0.0, 1.0);
+    let clip = params.ortho * vec4<f32>(p, 0.0, 1.0);
     return clip.xy / clip.w;
 }
 

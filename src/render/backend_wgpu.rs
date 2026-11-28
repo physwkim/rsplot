@@ -261,7 +261,7 @@ impl WgpuResources {
                 },
             };
             curve.sync_axis_scale(queue, axis_scale);
-            curve.write_uniforms(queue, ortho, axis_scale, viewport_px, 1.0);
+            curve.write_uniforms(queue, ortho, viewport_px, 1.0);
         }
         let plot_data = self.plots.get(&plot_id).ok_or_else(no_data)?;
 
@@ -1766,11 +1766,10 @@ impl egui_wgpu::CallbackTrait for DataCallback {
                         let (ortho, axis_scale) = self.matrices_for(curve.y_axis);
                         curve.sync_axis_scale(queue, axis_scale);
                         curve.ensure_decimated(queue, x_min, x_max, self.decimate_columns);
-                        curve.ensure_arclen(queue, ortho, axis_scale, self.viewport_px);
+                        curve.ensure_arclen(queue, ortho, self.viewport_px);
                         curve.write_uniforms(
                             queue,
                             ortho,
-                            axis_scale,
                             self.viewport_px,
                             screen_descriptor.pixels_per_point,
                         );
