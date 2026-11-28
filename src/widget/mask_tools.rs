@@ -504,6 +504,79 @@ pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
     }
 }
 
+/// silx `QSpinBox`: a white rounded field holding the value, with a pair of
+/// step arrows at its right edge. Returns the response of the whole box, marked
+/// changed when the value moved.
+pub(crate) fn spin_box(
+    ui: &mut egui::Ui,
+    value: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+    up_label: &str,
+    down_label: &str,
+) -> egui::Response {
+    let mut changed = false;
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(3.0)
+        .inner_margin(egui::Margin::symmetric(3, 1));
+    let mut response = frame
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let widgets = &mut ui.visuals_mut().widgets;
+            for w in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+            ] {
+                w.weak_bg_fill = egui::Color32::TRANSPARENT;
+                w.bg_fill = egui::Color32::TRANSPARENT;
+                w.bg_stroke = egui::Stroke::NONE;
+            }
+            ui.add(egui::DragValue::new(value).range(range.clone()));
+            let arrow = egui::vec2(11.0, 9.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (up, label) in [(true, up_label), (false, down_label)] {
+                    let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                    });
+                    let enabled = if up {
+                        *value < *range.end()
+                    } else {
+                        *value > *range.start()
+                    };
+                    let color = if enabled {
+                        ui.visuals().text_color()
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
+                    let c = rect.center();
+                    let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![
+                            c + egui::vec2(0.0, a),
+                            c + egui::vec2(3.0, b),
+                            c + egui::vec2(-3.0, b),
+                        ],
+                        color,
+                        egui::Stroke::NONE,
+                    ));
+                    if r.clicked() && enabled {
+                        *value = if up { *value + 1 } else { *value - 1 };
+                        changed = true;
+                    }
+                }
+            });
+        })
+        .response;
+    if changed {
+        response.mark_changed();
+    }
+    response
+}
+
 /// A titled group box (silx `QGroupBox`): the bold title above a framed
 /// column spanning the panel width.
 pub(crate) fn group_box<R>(
@@ -1126,16 +1199,20 @@ impl MaskToolsWidget {
             ui.horizontal(|ui| self.show_mask_actions(ui));
             if self.multiple_masks == MultipleMasks::Exclusive {
                 ui.horizontal(|ui| {
-                    let caption = ui.label("Mask level:");
+                    ui.label("Mask level:");
                     let mut level = self.level;
-                    if ui
-                        .add(egui::DragValue::new(&mut level).range(1..=255))
-                        .labelled_by(caption.id)
-                        .on_hover_text(
-                            "Choose which mask level is edited.\n\
-                             A mask can have up to 255 non-overlapping levels.",
-                        )
-                        .changed()
+                    if spin_box(
+                        ui,
+                        &mut level,
+                        1..=255,
+                        "Increase mask level",
+                        "Decrease mask level",
+                    )
+                    .on_hover_text(
+                        "Choose which mask level is edited.\n\
+                         A mask can have up to 255 non-overlapping levels.",
+                    )
+                    .changed()
                     {
                         self.level = level;
                     }

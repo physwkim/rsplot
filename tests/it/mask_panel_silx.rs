@@ -142,3 +142,21 @@ fn apply_and_not_finite_buttons_span_the_group_width() {
     assert!(thr.width() > 170.0, "{thr:?}");
     assert!(nan.width() > 170.0, "{nan:?}");
 }
+
+/// silx `levelSpinBox` is a `QSpinBox` (1..255) with step arrows
+/// (`_BaseMaskToolsWidget.py:588`).
+#[test]
+fn mask_level_has_step_arrows() {
+    let (mut h, _) = plot2d();
+    h.get_by_label("Increase mask level").click();
+    h.run();
+    assert!(h.query_by_value("2").is_some());
+    h.get_by_label("Decrease mask level").click();
+    h.run();
+    h.get_by_label("Decrease mask level").click();
+    h.run();
+    assert!(
+        h.query_by_value("1").is_some(),
+        "level stays at the minimum"
+    );
+}
