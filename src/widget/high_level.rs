@@ -893,6 +893,9 @@ struct ToolChecks {
     profile_method: ProfileOptionToolButton,
 }
 
+/// Actions a window appends to its plot toolbar; they may read the plot.
+type PlotToolsSlot<'a> = &'a mut dyn FnMut(&mut egui::Ui, &PlotWidget);
+
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
 /// `Plot2D` (`PlotWindow.py`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3348,6 +3351,9 @@ struct ItemRecord {
     /// resolved over its values (silx `Scatter.getColormap`); the side
     /// colorbar shows it while the scatter is active and no image is.
     scatter_colormap: Option<Colormap>,
+    /// The colormap as the caller set it (autoscale flags and all), which the
+    /// colormap dialog edits; `scatter_colormap` is its pinned rendering copy.
+    scatter_user_colormap: Option<Colormap>,
     /// Retained raw data for live stats/fit consumers; `None` for items whose
     /// data is not retained (RGBA images, triangles, shapes, markers).
     data: Option<RetainedItemData>,
@@ -5044,6 +5050,7 @@ impl PlotWidget {
             y_label: None,
             stats,
             scatter_colormap: None,
+            scatter_user_colormap: None,
             data: None,
             data_revision: 0,
             rgba: None,
@@ -5092,6 +5099,7 @@ impl PlotWidget {
                 y_label: None,
                 stats,
                 scatter_colormap: None,
+                scatter_user_colormap: None,
                 data: None,
                 data_revision: 0,
                 rgba: None,
@@ -5671,7 +5679,7 @@ impl PlotWidget {
     ) -> ItemHandle {
         assert_eq!(x.len(), y.len(), "one y per scatter point");
         assert_eq!(values.len(), x.len(), "one value per scatter point");
-        let colormap = colormap.unwrap_or(&self.default_colormap);
+        let colormap = &colormap.unwrap_or(&self.default_colormap).clone();
         let (_, rendering) = scatter_rendering_colormap(colormap, values);
         let colors = point_colors(values, &rendering, None);
         let mut spec = scatter_points_spec(x, y, &colors);
@@ -5685,6 +5693,7 @@ impl PlotWidget {
         let handle = self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained));
         if let Some(record) = self.item_record_mut(handle) {
             record.scatter_colormap = Some(rendering);
+            record.scatter_user_colormap = Some(colormap.clone());
         }
         self.sync_colorbar_source();
         handle
@@ -7978,7 +7987,7 @@ impl PlotWidget {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, None)
+            self.show_toolbar_controls(ui, &mut out, None, None, None)
         });
         out
     }
@@ -7993,7 +8002,22 @@ impl PlotWidget {
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools), None)
+            self.show_toolbar_controls(ui, &mut out, None, Some(tools), None)
+        });
+        out
+    }
+
+    /// [`Self::show_toolbar_inserting`] with `plot_tools` appended to the plot
+    /// toolbar, ahead of the output toolbar.
+    pub(crate) fn show_toolbar_stacked(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot_tools: PlotToolsSlot<'_>,
+        tools: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        let mut out = ToolbarResponse::default();
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, Some(plot_tools), Some(tools), None)
         });
         out
     }
@@ -8008,7 +8032,7 @@ impl PlotWidget {
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools), Some(menu))
+            self.show_toolbar_controls(ui, &mut out, None, Some(tools), Some(menu))
         });
         out
     }
@@ -8078,7 +8102,7 @@ impl PlotWidget {
     ) -> (ToolbarResponse, R) {
         let mut out = ToolbarResponse::default();
         let extra = toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, None);
+            self.show_toolbar_controls(ui, &mut out, None, None, None);
             icons::toolbar_separator(ui);
             add_contents(ui, self)
         });
@@ -8094,7 +8118,7 @@ impl PlotWidget {
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, Some(menu))
+            self.show_toolbar_controls(ui, &mut out, None, None, Some(menu))
         });
         out
     }
@@ -8124,6 +8148,7 @@ impl PlotWidget {
         &mut self,
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
+        plot_tools: Option<PlotToolsSlot<'_>>,
         inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
         menu: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
@@ -8165,6 +8190,11 @@ impl PlotWidget {
             }
         }
         self.image_toolbar = image;
+        // Actions a window appends to its own "Plot" toolbar (silx
+        // `toolBar().addAction`), ahead of the output toolbar.
+        if let Some(plot_tools) = plot_tools {
+            plot_tools(ui, self);
+        }
         icons::toolbar_separator(ui);
         if kind != ToolbarKind::Compare {
             OutputToolBar::new().draw(ui, self, out);
@@ -9524,18 +9554,54 @@ impl PlotWidget {
     /// The colormap the colormap dialog edits (silx `ColormapAction`): the
     /// active image's, else the plot default.
     pub(crate) fn dialog_colormap(&self) -> Colormap {
-        self.active
+        let image = self
+            .active
             .image
-            .and_then(|handle| self.image_colormap(handle))
+            .and_then(|handle| self.image_colormap(handle));
+        // silx `ColormapAction._updateColormap`: with no image, the active
+        // scatter's colormap.
+        let scatter = || {
+            let record = self.item_record(self.active.scatter?)?;
+            record.scatter_user_colormap.as_ref()
+        };
+        image
+            .or_else(scatter)
             .unwrap_or(&self.default_colormap)
             .clone()
     }
 
     /// Write back what [`Self::dialog_colormap`] loaded.
     pub(crate) fn set_dialog_colormap(&mut self, colormap: Colormap) {
-        if !self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
-            self.set_default_colormap(colormap);
+        if self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
+            return;
         }
+        if self.active.image.is_none() && self.edit_active_scatter_colormap(&colormap) {
+            return;
+        }
+        self.set_default_colormap(colormap);
+    }
+
+    /// Recolour the active scatter's points with `colormap` (silx
+    /// `Scatter.setColormap`); `false` when there is no such scatter.
+    fn edit_active_scatter_colormap(&mut self, colormap: &Colormap) -> bool {
+        let Some(handle) = self.active.scatter else {
+            return false;
+        };
+        let Some(RetainedItemData::Scatter { values, .. }) = self.retained_data(handle) else {
+            return false;
+        };
+        let values = values.to_vec();
+        let Some(mut curve) = self.record_curve_data(handle).cloned() else {
+            return false;
+        };
+        let (_, rendering) = scatter_rendering_colormap(colormap, &values);
+        curve.colors = Some(point_colors(&values, &rendering, None));
+        self.update_curve_data(handle, &curve);
+        if let Some(record) = self.item_record_mut(handle) {
+            record.scatter_user_colormap = Some(colormap.clone());
+        }
+        self.set_scatter_colormap(handle, rendering);
+        true
     }
 
     /// Re-upload the active scalar image with `edit` applied to its colormap,
@@ -13731,17 +13797,24 @@ impl Plot2D {
         }
     }
 
-    /// The toolbar and its tool windows except the colormap dialog, which a
-    /// host that owns the displayed colormap (`ComplexImageView`) draws itself.
-    /// [`Self::show_toolbar`] with `tools` between the output buttons and the
-    /// profile tools.
-    fn show_toolbar_inserting(
+    /// [`PlotWidget::show_toolbar_stacked`] with the tool checks refreshed.
+    fn show_toolbar_stacked(
         &mut self,
         ui: &mut egui::Ui,
+        plot_tools: &mut dyn FnMut(&mut egui::Ui),
         tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
-        let out = self.inner.show_toolbar_inserting(ui, tools);
+        // silx `StackView` shows `PixelIntensitiesHistoAction` after the mask.
+        let histogram = &mut self.pixel_histogram;
+        let out = self.inner.show_toolbar_stacked(
+            ui,
+            &mut |ui, plot| {
+                histogram.toolbar_button(ui, true, |widget| widget.set_selected_item(plot));
+                plot_tools(ui);
+            },
+            tools,
+        );
         self.finish_toolbar(ui, &out);
         out
     }
@@ -17778,6 +17851,8 @@ pub struct ScatterView {
     pixel_histogram: PixelHistogramWindow,
     /// Whether the mask panel is shown (silx `_maskDock`, hidden at start).
     mask_open: bool,
+    /// The dialog the toolbar's colormap button opens (silx `ColormapAction`).
+    colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
 }
 
 impl ScatterView {
@@ -17789,6 +17864,7 @@ impl ScatterView {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_cursor(true);
+        inner.backend.plot_mut().colorbar_background = Some(Color32::WHITE);
         inner.set_graph_x_label("X");
         inner.set_graph_y_label("Y", YAxis::Left);
         // silx `__createEmptyScatter`: the scatter item always exists.
@@ -17816,7 +17892,56 @@ impl ScatterView {
             profile_mode: false,
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             mask_open: false,
+            colormap_dialog: crate::widget::colormap_dialog::ColormapDialog::for_plot(id),
         }
+    }
+
+    /// Whether the colormap dialog is shown (silx `ColormapAction`, checked
+    /// while the dialog is visible).
+    pub fn colormap_dialog_open(&self) -> bool {
+        self.colormap_dialog.open
+    }
+
+    /// Show or hide the colormap dialog.
+    pub fn set_colormap_dialog_open(&mut self, open: bool) {
+        self.colormap_dialog.open = open;
+    }
+
+    /// The colormap dialog this view owns.
+    pub fn colormap_dialog(&self) -> &crate::widget::colormap_dialog::ColormapDialog {
+        &self.colormap_dialog
+    }
+
+    /// The colormap the scatter shows, else the plot default (silx
+    /// `ColormapAction._updateColormap` on the active scatter).
+    fn scatter_dialog_colormap(&self) -> Colormap {
+        self.colormap
+            .clone()
+            .unwrap_or_else(|| self.inner.default_colormap().clone())
+    }
+
+    /// Draw the colormap dialog over the scatter values; an edit goes to the
+    /// scatter's colormap (silx `ColormapDialog.setItem(scatter)`).
+    fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.colormap_dialog.open {
+            return;
+        }
+        if self.colormap_dialog.opening() {
+            let colormap = self.scatter_dialog_colormap();
+            self.colormap_dialog.set_colormap(&colormap);
+        }
+        let values: Option<Vec<f64>> = self.points.as_ref().map(|(_, _, v)| v.to_vec());
+        let source = crate::widget::colormap_dialog::ColormapSource {
+            pixels: values.as_deref(),
+            image_width: values.as_ref().map_or(0, Vec::len),
+            ..Default::default()
+        };
+        let mut dialog = std::mem::take(&mut self.colormap_dialog);
+        let mut colormap = self.scatter_dialog_colormap();
+        if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
+            self.set_colormap(colormap);
+        }
+        self.colormap_dialog = dialog;
     }
 
     /// Whether the mask panel is shown (silx `_maskAction` checked state).
@@ -18649,7 +18774,7 @@ impl ScatterView {
         }
     }
 
-    /// The mask panel docked on the right of the plot, shrinking it (silx
+    /// The mask panel docked at the bottom of the plot, shrinking it (silx
     /// `ScatterView` mask dock); drawn before the plot by [`Self::show`].
     fn show_mask_dock(&mut self, ui: &mut egui::Ui) {
         if !self.mask_open {
@@ -18667,7 +18792,7 @@ impl ScatterView {
             values: &values,
             colormap_range,
         };
-        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
+        egui::Panel::bottom(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| {
@@ -18774,6 +18899,7 @@ impl ScatterView {
         let points = &self.points;
         let scatter_handle = self.scatter_handle;
         let pixel_histogram = &mut self.pixel_histogram;
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
         let plot: &mut PlotWidget = &mut self.inner;
         toolbar_row(ui, |ui| {
             icons::toolbar_leading_grip(ui);
@@ -18858,6 +18984,10 @@ impl ScatterView {
         if let Some(change) = change {
             self.apply_tool_change(change);
         }
+        if out.colormap_clicked {
+            self.colormap_dialog.open = !self.colormap_dialog.open;
+        }
+        self.show_colormap_dialog(ui);
         out
     }
 
@@ -19870,11 +20000,11 @@ impl StackView {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
         let mut aggregation = self.aggregation;
-        let out = self.inner.show_toolbar_inserting(ui, &mut |ui| {
-            aggregation_action(ui, &mut aggregation);
-            icons::toolbar_separator(ui);
-            profile3d_controls(ui, &mut mode, &mut dimension);
-        });
+        let out = self.inner.show_toolbar_stacked(
+            ui,
+            &mut |ui| aggregation_action(ui, &mut aggregation),
+            &mut |ui| profile3d_controls(ui, &mut mode, &mut dimension),
+        );
         self.set_aggregation(aggregation);
         self.apply_profile3d(mode, dimension);
         out
@@ -20004,7 +20134,6 @@ impl StackView {
     /// Name the stack in the default title (silx `setStackName`).
     pub fn set_stack_name(&mut self, name: Option<&str>) {
         self.stack_name = name.map(str::to_owned);
-        self.mark_dirty();
     }
 
     /// Generate the plot title from the frame index (silx `setTitleCallback`).
@@ -20021,7 +20150,11 @@ impl StackView {
             Some(callback) => callback(index),
             None => format!(
                 "{} z={}",
-                self.stack_name.as_deref().unwrap_or("Image"),
+                // Python `self._stack_name or "Image"`: an empty name is unset.
+                self.stack_name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Image"),
                 crate::widget::stats_widget::format_g_python(self.image_z(index), 6)
             ),
         }
@@ -20058,10 +20191,11 @@ impl StackView {
     }
 
     /// Show a perspective selector — a combo box choosing which volume
-    /// dimension the frame slider browses (silx `PlaneSelectionWidget`). A no-op
-    /// while no stack is loaded. Typically called before [`Self::show_frame_controls`].
+    /// dimension the frame slider browses (silx `PlaneSelectionWidget`), shown
+    /// even while no stack is loaded. Typically called before
+    /// [`Self::show_frame_controls`].
     pub fn perspective_ui(&mut self, ui: &mut egui::Ui) {
-        if !self.options_visible || self.volume.is_none() {
+        if !self.options_visible {
             return;
         }
         ui.horizontal(|ui| self.plane_selection_ui(ui));
@@ -20070,9 +20204,6 @@ impl StackView {
     /// silx `PlaneSelectionWidget`: "Axes selection:" and the plane combo, whose
     /// entries name the two displayed dimensions (`Dim1-Dim2` browses Dim0).
     fn plane_selection_ui(&mut self, ui: &mut egui::Ui) {
-        if self.volume.is_none() {
-            return;
-        }
         let first = self.first_stack_dimension;
         let name = |p: StackPerspective| {
             let (y, x) = p.display_axes();
@@ -20119,17 +20250,19 @@ impl StackView {
         }
     }
 
-    /// Show the silx `StackView` control row: the "Axes selection" plane combo
-    /// (volumes only), the browser label, then the slider with the
-    /// `FrameBrowser` and the play button (`HorizontalSliderWithBrowser`).
+    /// Show the silx `StackView` control row: the "Axes selection" plane combo,
+    /// the browser label, then the slider with the `FrameBrowser` and the play
+    /// button (`HorizontalSliderWithBrowser`). With no stack the browser stays
+    /// on the range 0..0, disabled, as silx `clear` leaves it.
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
-        if !self.options_visible || self.frames.is_empty() {
+        if !self.options_visible {
             return;
         }
-        let n = self.frames.len();
-        if self.play.playing {
+        let loaded = !self.frames.is_empty();
+        let n = self.frames.len().max(1);
+        if loaded && self.play.playing {
             let dt = ui.input(|i| i.unstable_dt);
             if let Some(next) = self.play.tick(dt, self.current_frame, n - 1) {
                 self.goto_frame(next);
@@ -20144,7 +20277,10 @@ impl StackView {
             .horizontal(|ui| {
                 self.plane_selection_ui(ui);
                 ui.label(label);
-                crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+                ui.add_enabled_ui(loaded, |ui| {
+                    crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+                })
+                .inner
             })
             .inner;
         self.play = play;

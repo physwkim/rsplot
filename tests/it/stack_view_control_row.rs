@@ -3,7 +3,7 @@
 //! `FrameBrowser` (first, previous, index, limits, next, last) and the play button.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
@@ -108,4 +108,29 @@ fn playing_advances_the_stack_view_frame_until_the_last_one() {
         h.step();
     }
     assert_eq!(app.borrow().frame(), 9);
+}
+
+/// silx builds the control row with the widget and `clear` leaves the browser
+/// disabled on the range 0..0, so the row is there before any stack is set.
+#[test]
+fn the_row_is_shown_with_a_disabled_browser_before_a_stack_is_set() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let v = StackView::new(&rs, 0);
+    let app = Rc::new(RefCell::new(v));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
+    h.run();
+    assert!(h.query_by_label("Axes selection:").is_some());
+    assert!(h.query_by_label("Image index (Dim0):").is_some());
+    assert!(h.query_by_label(" limits: 0, 0 ").is_some());
+    assert!(
+        h.get_by_label("Display dataset movie.")
+            .accesskit_node()
+            .is_disabled()
+    );
 }

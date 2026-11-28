@@ -79,3 +79,38 @@ fn the_toolbar_has_no_show_axis_button() {
         .x;
     assert!(y_origin < colorbar && colorbar < mask);
 }
+
+/// silx `StackView.__init__` appends the aggregation action to the plot
+/// toolbar, so it sits before the output toolbar (copy, save, print).
+#[test]
+fn the_aggregation_button_ends_the_plot_toolbar_before_the_output_buttons() {
+    let (h, _) = harness();
+    let aggregation = h.get_by_label("Pixel aggregation filter").rect().min.x;
+    let mask = h.get_by_label("Display/hide mask tools").rect().min.x;
+    let copy = h
+        .get_by_label("Copy a snapshot of the plot into the clipboard")
+        .rect()
+        .min
+        .x;
+    let profile = h
+        .get_by_label("Horizontal line profile over the stack")
+        .rect()
+        .min
+        .x;
+    assert!(mask < aggregation && aggregation < copy && copy < profile);
+}
+
+/// silx `StackView.__init__` shows `getIntensityHistogramAction()`, which sits
+/// after the mask button in the plot toolbar.
+#[test]
+fn the_toolbar_shows_the_intensity_histogram_button_after_the_mask() {
+    let (h, _) = harness();
+    let mask = h.get_by_label("Display/hide mask tools").rect().min.x;
+    let histogram = h
+        .get_by_label("Compute image intensity distribution")
+        .rect()
+        .min
+        .x;
+    let aggregation = h.get_by_label("Pixel aggregation filter").rect().min.x;
+    assert!(mask < histogram && histogram < aggregation);
+}
