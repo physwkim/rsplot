@@ -235,3 +235,22 @@ fn the_dialog_has_no_separator_lines() {
         .collect();
     assert!(lines.is_empty(), "separator rows at y = {lines:?}");
 }
+
+/// silx's matplotlib histogram leaves one gray(127) pixel per y tick in the
+/// plot's left column: six pixels in one image column below the form rows,
+/// ticks 0, 0.2 ... 1.
+#[test]
+fn the_histogram_plot_has_left_tick_marks() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let plot_top = bounds(&h, "NaN color:").y1.round() as usize + 4;
+    let ticks = |x: usize| {
+        (plot_top..img.height())
+            .filter(|&y| img.pixels[y * img.width() + x] == rsplot::egui::Color32::from_gray(127))
+            .count()
+    };
+    assert!(
+        (20..120).any(|x| ticks(x) == 6),
+        "no column with six tick marks"
+    );
+}

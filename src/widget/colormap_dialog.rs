@@ -254,6 +254,19 @@ fn icon_combo_box(
     }
 }
 
+/// silx draws the histogram with the matplotlib backend, whose outward y
+/// ticks are clipped to the figure: what remains is one pixel in the area's
+/// left column at each of the six ticks 0, 0.2 ... 1 of the normalised axis
+/// (bottom to top), as pixel rows: silx shows rows 285, 250, 214, 178, 143, 107
+/// for an area spanning rows 107 to 285.
+fn histogram_left_ticks(area: egui::Rect) -> [f32; 6] {
+    // The matplotlib axes span half a pixel less than the rows they cover.
+    let span = area.height() - 0.5;
+    std::array::from_fn(|i| {
+        (area.top() + (span * (5 - i) as f32 / 5.0).round()).min(area.bottom() - 1.0)
+    })
+}
+
 /// Qt `QSlider.TicksBelow` under the percentile slider: a tick every 10 (the
 /// default page step) from 0 to 100, `strip` being the slider's own rect. The
 /// groove spans the slider rect less the handle radius at each end.
@@ -1359,6 +1372,17 @@ impl ColormapDialog {
             self.histogram_area = response.transform.area;
         }
 
+        // A mesh quad, not `rect_filled`: that one feathers a 1 px rect to a blend.
+        let mut ticks = egui::Mesh::default();
+        for y in histogram_left_ticks(response.transform.area) {
+            let min = egui::pos2(response.transform.area.left().round(), y);
+            ticks.add_colored_rect(
+                egui::Rect::from_min_size(min, egui::vec2(1.0, 1.0)),
+                egui::Color32::from_gray(127),
+            );
+        }
+        ui.painter().add(egui::Shape::mesh(ticks));
+
         let bound_of = |handle| {
             HISTOGRAM_MARKERS
                 .iter()
@@ -2279,6 +2303,17 @@ mod tests {
         h.event(button(to, false));
         h.step();
         dialog
+    }
+
+    #[test]
+    fn histogram_left_ticks_sit_in_the_left_column_at_fifths_of_the_height() {
+        // silx: rows 107..=285 of its figure carry ticks at 285, 250, 214,
+        // 178, 143, 107.
+        let area = egui::Rect::from_min_max(egui::pos2(32.0, 107.0), egui::pos2(342.0, 286.0));
+        assert_eq!(
+            histogram_left_ticks(area),
+            [285.0, 250.0, 214.0, 178.0, 143.0, 107.0]
+        );
     }
 
     #[test]
