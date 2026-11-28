@@ -221,7 +221,8 @@ pub use crate::widget::roi_manager::{
     RoiModeSelector, RoiModeSelectorAction, RoiTableEdit, RoiTableRow,
 };
 pub use crate::widget::roi_stats::{
-    CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_stats, image_roi_stats, roi_x_span,
+    CurveRoiCounts, RoiStats, curve_roi_counts, curve_roi_counts_in, curve_roi_stats,
+    image_roi_stats, roi_x_span,
 };
 pub use crate::widget::roi_stats_widget::{RoiStat, RoiStatsPair, RoiStatsRow, RoiStatsWidget};
 pub use crate::widget::scalar_field_properties::ScalarFieldProperties;

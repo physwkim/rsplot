@@ -2766,38 +2766,47 @@ fn roi_stats_row(
     }
 }
 
-/// One row per curve ROI (those with an `x`-span) over the active curve's
-/// `(x, y)`, reduced via [`curve_roi_counts`] (silx `CurvesROIWidget`). ROIs with
-/// no `x`-span (e.g. `HRange`) are not curve ROIs and are skipped; the surviving
-/// rows keep each ROI's original index in its `ROI {index}` fallback label so it
-/// stays traceable to [`PlotWidget::rois`].
-///
-/// [`curve_roi_counts`]: crate::widget::roi_stats::curve_roi_counts
-fn curve_roi_rows(
-    rois: &[ManagedRoi],
-    x: &[f64],
-    y: &[f64],
-) -> Vec<crate::widget::curves_roi_widget::CurveRoiRow> {
-    use crate::widget::curves_roi_widget::CurveRoiRow;
-    use crate::widget::roi_stats::{curve_roi_counts, roi_x_span};
+/// A curves-ROI table entry: the list index its row reports, its label and
+/// its `[from, to]` span.
+type CurveSpan = (usize, String, f64, f64);
 
+/// The curve ROIs among the plot's ROIs (those with an `x`-span; `HRange` and
+/// the like are not curve ROIs). The index is the ROI's position in
+/// [`PlotWidget::rois`], also its `ROI {index}` fallback label.
+fn plot_curve_spans(rois: &[ManagedRoi]) -> Vec<CurveSpan> {
     rois.iter()
         .enumerate()
         .filter_map(|(index, managed)| {
-            let (from, to) = roi_x_span(&managed.roi)?;
-            let counts = curve_roi_counts(&managed.roi, x, y)?;
+            let (from, to) = crate::widget::roi_stats::roi_x_span(&managed.roi)?;
             let label = if managed.name.is_empty() {
                 format!("ROI {index}")
             } else {
                 managed.name.clone()
             };
-            Some(CurveRoiRow {
-                index,
-                label,
-                from,
-                to,
-                counts,
-            })
+            Some((index, label, from, to))
+        })
+        .collect()
+}
+
+/// One row per curve ROI span over the active curve's `(x, y)`, reduced via
+/// [`curve_roi_counts_in`] (silx `CurvesROIWidget`).
+///
+/// [`curve_roi_counts_in`]: crate::widget::roi_stats::curve_roi_counts_in
+fn curve_roi_rows(
+    spans: &[CurveSpan],
+    x: &[f64],
+    y: &[f64],
+) -> Vec<crate::widget::curves_roi_widget::CurveRoiRow> {
+    use crate::widget::curves_roi_widget::CurveRoiRow;
+
+    spans
+        .iter()
+        .map(|(index, label, from, to)| CurveRoiRow {
+            index: *index,
+            label: label.clone(),
+            from: *from,
+            to: *to,
+            counts: crate::widget::roi_stats::curve_roi_counts_in(*from, *to, x, y),
         })
         .collect()
 }
@@ -8332,13 +8341,22 @@ impl PlotWidget {
         &self,
         widget: &mut crate::widget::curves_roi_widget::CurvesRoiWidget,
     ) -> bool {
+        self.feed_curve_spans(widget, &plot_curve_spans(self.rois()))
+    }
+
+    /// [`Self::feed_curves_roi_stats`] over explicit spans.
+    fn feed_curve_spans(
+        &self,
+        widget: &mut crate::widget::curves_roi_widget::CurvesRoiWidget,
+        spans: &[CurveSpan],
+    ) -> bool {
         let has_curve = match self.current.and_then(|handle| self.retained_data(handle)) {
             Some(RetainedItemData::Curve { x, y }) => {
-                widget.set_rows(curve_roi_rows(self.rois(), x, y));
+                widget.set_rows(curve_roi_rows(spans, x, y));
                 true
             }
             _ => {
-                widget.set_rows_without_curve(curve_roi_rows(self.rois(), &[], &[]));
+                widget.set_rows_without_curve(curve_roi_rows(spans, &[], &[]));
                 false
             }
         };
@@ -11890,9 +11908,18 @@ pub struct CurvesRoiMarkers {
 /// A curve ROI's markers and the span they were last synchronised to, so a
 /// frame can tell a marker drag from a ROI edited elsewhere.
 struct CurvesRoiMarkerSet {
-    roi_index: usize,
     handles: CurvesRoiMarkers,
     span: (f64, f64),
+}
+
+/// A curves ROI (silx `ROI` of `CurvesROIWidget`). It lives in the curves ROI
+/// table, not in the plot's ROI list; its markers are its only presence in the
+/// plot.
+#[derive(Clone, Debug, PartialEq)]
+struct CurveRoi {
+    name: String,
+    from: f64,
+    to: f64,
 }
 
 /// High-level 1D plot. Methods are inherited from [`PlotWidget`] via `Deref`.
@@ -11900,8 +11927,11 @@ pub struct Plot1D {
     inner: PlotWidget,
     curves_roi: crate::widget::curves_roi_widget::CurvesRoiWidget,
     curves_roi_open: bool,
-    /// The X markers drawn for the curve ROIs, one set per curve ROI in list
-    /// order (silx `_RoiMarkerManager`).
+    /// The curves ROIs (silx `CurvesROIWidget` table), not part of
+    /// [`PlotWidget::rois`].
+    curves_rois: Vec<CurveRoi>,
+    /// The X markers drawn for the curves ROIs, one set per ROI in list order
+    /// (silx `_RoiMarkerManager`); emptied by every change of the list.
     curves_roi_markers: Vec<CurvesRoiMarkerSet>,
     /// silx `setMiddleROIMarkerFlag` (default off).
     middle_roi_marker: bool,
@@ -11946,6 +11976,7 @@ impl Plot1D {
             inner: curves_plot(render_state, id),
             curves_roi: Default::default(),
             curves_roi_open: false,
+            curves_rois: Vec::new(),
             curves_roi_markers: Vec::new(),
             middle_roi_marker: false,
             legends_open: false,
@@ -12106,14 +12137,6 @@ impl Plot1D {
         &mut self.fit
     }
 
-    /// Indices of the curve ROIs (those with an X span) in the ROI list.
-    fn curves_roi_indices(&self) -> Vec<usize> {
-        use crate::widget::roi_stats::roi_x_span;
-        (0..self.inner.rois().len())
-            .filter(|&i| roi_x_span(&self.inner.rois()[i].roi).is_some())
-            .collect()
-    }
-
     /// X extent of all the curves (silx `CurvesROIWidget._getAllLimits`).
     fn all_curves_x_limits(&self) -> (f64, f64) {
         let mut limits: Option<(f64, f64)> = None;
@@ -12132,39 +12155,33 @@ impl Plot1D {
     /// default `ICR` spanning all the curves, the next ones `newroi N` over
     /// the middle half of the visible X range. Returns its list index.
     pub fn add_curves_roi(&mut self) -> usize {
-        let existing: Vec<String> = self
-            .curves_roi_indices()
-            .into_iter()
-            .map(|i| self.inner.rois()[i].name.clone())
-            .collect();
-        let (name, from, to) = if existing.is_empty() {
+        let (name, from, to) = if self.curves_rois.is_empty() {
             let (lo, hi) = self.all_curves_x_limits();
             ("ICR".to_owned(), lo, hi)
         } else {
             let name = (1..)
                 .map(|i| format!("newroi {i}"))
-                .find(|n| !existing.contains(n))
+                .find(|n| self.curves_rois.iter().all(|r| &r.name != n))
                 .expect("unbounded range");
             let (lo, hi) = self.inner.x_limits();
             (name, lo + 0.25 * (hi - lo), lo + 0.75 * (hi - lo))
         };
-        let mut roi = ManagedRoi::new(Roi::VRange { x: (from, to) });
-        roi.name = name;
-        // Drawn as markers, not as the ROI band.
-        roi.visible = false;
-        let index = self.inner.add_managed_roi_with(roi, false);
-        // silx `ROITable.addRoi` makes the new ROI the active one.
+        self.push_curves_roi(CurveRoi { name, from, to })
+    }
+
+    /// Append `roi` and make it the active one (silx `ROITable.addRoi`).
+    fn push_curves_roi(&mut self, roi: CurveRoi) -> usize {
+        self.clear_curves_roi_markers();
+        self.curves_rois.push(roi);
+        let index = self.curves_rois.len() - 1;
         self.curves_roi.select(Some(index));
         index
     }
 
-    /// The markers of the ROI at `roi_index` in the plot's ROI list, once
-    /// the curves ROI window has drawn them.
-    pub fn curves_roi_markers(&self, roi_index: usize) -> Option<CurvesRoiMarkers> {
-        self.curves_roi_markers
-            .iter()
-            .find(|set| set.roi_index == roi_index)
-            .map(|set| set.handles)
+    /// The markers of the curves ROI at `index` (its table row), once the
+    /// curves ROI window has drawn them.
+    pub fn curves_roi_markers(&self, index: usize) -> Option<CurvesRoiMarkers> {
+        self.curves_roi_markers.get(index).map(|set| set.handles)
     }
 
     /// Whether non-`ICR` curve ROIs show a middle marker (silx
@@ -12194,19 +12211,11 @@ impl Plot1D {
     /// Markers show only for the selected ROI, or every ROI with "show all
     /// ROI". The ROI itself is not drawn.
     fn sync_curves_roi_markers(&mut self) {
-        let indices = self.curves_roi_indices();
-        let stale = self.curves_roi_markers.len() != indices.len()
-            || self
-                .curves_roi_markers
-                .iter()
-                .zip(&indices)
-                .any(|(set, &i)| set.roi_index != i);
-        if stale {
+        if self.curves_roi_markers.len() != self.curves_rois.len() {
             self.clear_curves_roi_markers();
-            for &index in &indices {
-                let span = crate::widget::roi_stats::roi_x_span(&self.inner.rois()[index].roi)
-                    .unwrap_or((0.0, 0.0));
-                let icr = self.inner.rois()[index].name == "ICR";
+            for k in 0..self.curves_rois.len() {
+                let CurveRoi { name, from, to } = self.curves_rois[k].clone();
+                let icr = name == "ICR";
                 let mut add = |x: f64, color: egui::Color32| {
                     self.inner.add_marker(MarkerSpec {
                         x: Some(x),
@@ -12230,24 +12239,23 @@ impl Plot1D {
                     egui::Color32::BLUE
                 };
                 let handles = CurvesRoiMarkers {
-                    min: add(span.0, color),
-                    max: add(span.1, color),
-                    middle: add(0.5 * (span.0 + span.1), egui::Color32::YELLOW),
+                    min: add(from, color),
+                    max: add(to, color),
+                    middle: add(0.5 * (from + to), egui::Color32::YELLOW),
                 };
                 self.curves_roi_markers.push(CurvesRoiMarkerSet {
-                    roi_index: index,
                     handles,
-                    span,
+                    span: (from, to),
                 });
             }
         }
         let selected = self.curves_roi.selected();
         let show_all = self.curves_roi.show_all_markers();
         let flag = self.middle_roi_marker;
-        for k in 0..self.curves_roi_markers.len() {
-            let (index, handles, last) = {
-                let set = &self.curves_roi_markers[k];
-                (set.roi_index, set.handles, set.span)
+        for index in 0..self.curves_rois.len() {
+            let (handles, last) = {
+                let set = &self.curves_roi_markers[index];
+                (set.handles, set.span)
             };
             let pos = |inner: &PlotWidget, h| inner.marker_position(h).map_or(f64::NAN, |p| p.0);
             let (mn, mx, md) = (
@@ -12255,26 +12263,22 @@ impl Plot1D {
                 pos(&self.inner, handles.max),
                 pos(&self.inner, handles.middle),
             );
-            let managed = &mut self.inner.rois_mut()[index];
-            managed.visible = false;
-            let name = managed.name.clone();
+            let roi = &mut self.curves_rois[index];
+            let name = roi.name.clone();
             let icr = name == "ICR";
-            let Roi::VRange { x } = &mut managed.roi else {
-                continue;
-            };
             // A marker the user moved since the last frame drives the ROI
             // (silx `changePosition`); otherwise the ROI drives the markers.
             if mn != last.0 {
-                x.0 = mn;
+                roi.from = mn;
             } else if mx != last.1 {
-                x.1 = mx;
+                roi.to = mx;
             } else if md != 0.5 * (last.0 + last.1) {
-                let delta = md - 0.5 * (x.0 + x.1);
-                x.0 += delta;
-                x.1 += delta;
+                let delta = md - 0.5 * (roi.from + roi.to);
+                roi.from += delta;
+                roi.to += delta;
             }
-            let span = *x;
-            self.curves_roi_markers[k].span = span;
+            let span = (roi.from, roi.to);
+            self.curves_roi_markers[index].span = span;
             let visible = show_all || selected == Some(index);
             for (handle, value, kind, shown) in [
                 (handles.min, span.0, "min", visible),
@@ -12316,20 +12320,17 @@ impl Plot1D {
             return;
         };
         let span = finite.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
-        for managed in self.inner.rois_mut() {
-            if managed.name == "ICR"
-                && let Roi::VRange { x } = &mut managed.roi
-            {
-                *x = span;
+        for roi in &mut self.curves_rois {
+            if roi.name == "ICR" {
+                (roi.from, roi.to) = span;
             }
         }
     }
 
     /// Remove every curve ROI, then add the default one (silx `_reset`).
     pub fn reset_curves_rois(&mut self) {
-        for index in self.curves_roi_indices().into_iter().rev() {
-            self.inner.remove_roi(index);
-        }
+        self.clear_curves_roi_markers();
+        self.curves_rois.clear();
         self.add_curves_roi();
     }
 
@@ -12337,17 +12338,15 @@ impl Plot1D {
     pub fn save_curves_rois(&self, path: &std::path::Path) -> std::io::Result<()> {
         let x_label = self.inner.graph_x_label().unwrap_or("").to_owned();
         let rois: Vec<_> = self
-            .curves_roi_indices()
-            .into_iter()
-            .filter_map(|i| {
-                let managed = &self.inner.rois()[i];
-                let (from, to) = crate::widget::roi_stats::roi_x_span(&managed.roi)?;
-                let kind = if managed.name == "ICR" {
+            .curves_rois
+            .iter()
+            .map(|roi| {
+                let kind = if roi.name == "ICR" {
                     "Default"
                 } else {
                     &x_label
                 };
-                Some((kind.to_owned(), managed.name.clone(), from, to))
+                (kind.to_owned(), roi.name.clone(), roi.from, roi.to)
             })
             .collect();
         let mut text = String::from("[ROI]\nroilist = ");
@@ -12373,19 +12372,16 @@ impl Plot1D {
         let text = std::fs::read_to_string(path)?;
         let bad =
             |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned());
-        let mut loaded: Vec<ManagedRoi> = Vec::new();
+        let mut loaded: Vec<CurveRoi> = Vec::new();
         let mut current: Option<(String, Option<f64>, Option<f64>)> = None;
         let flush = |current: &mut Option<(String, Option<f64>, Option<f64>)>,
-                     loaded: &mut Vec<ManagedRoi>|
+                     loaded: &mut Vec<CurveRoi>|
          -> std::io::Result<()> {
             if let Some((name, from, to)) = current.take() {
                 let (Some(from), Some(to)) = (from, to) else {
                     return Err(bad("ROI without from/to"));
                 };
-                let mut roi = ManagedRoi::new(Roi::VRange { x: (from, to) });
-                roi.name = name;
-                roi.visible = false;
-                loaded.push(roi);
+                loaded.push(CurveRoi { name, from, to });
             }
             Ok(())
         };
@@ -12409,12 +12405,10 @@ impl Plot1D {
             }
         }
         flush(&mut current, &mut loaded)?;
-        for index in self.curves_roi_indices().into_iter().rev() {
-            self.inner.remove_roi(index);
-        }
+        self.clear_curves_roi_markers();
+        self.curves_rois.clear();
         for roi in loaded {
-            let index = self.inner.add_managed_roi_with(roi, false);
-            self.curves_roi.select(Some(index));
+            self.push_curves_roi(roi);
         }
         Ok(())
     }
@@ -12429,7 +12423,10 @@ impl Plot1D {
                 self.add_curves_roi();
             }
             A::Delete(index) => {
-                self.inner.remove_roi(index);
+                self.clear_curves_roi_markers();
+                if index < self.curves_rois.len() {
+                    self.curves_rois.remove(index);
+                }
                 // silx `deleteActiveRoi` ends with `setActiveRoi(None)`.
                 self.curves_roi.select(None);
             }
@@ -12503,7 +12500,7 @@ impl Plot1D {
     /// Showing it with no curve ROI adds the default `ICR` one (silx
     /// `CurvesROIWidget._visibilityChangedHandler`).
     pub fn set_curves_roi_open(&mut self, open: bool) {
-        if open && !self.curves_roi_open && self.curves_roi_indices().is_empty() {
+        if open && !self.curves_roi_open && self.curves_rois.is_empty() {
             self.add_curves_roi();
         }
         self.curves_roi_open = open;
@@ -12684,7 +12681,13 @@ impl Plot1D {
         if self.curves_roi_open {
             self.follow_icr_to_active_curve();
             self.sync_curves_roi_markers();
-            self.inner.feed_curves_roi_stats(&mut self.curves_roi);
+            let spans: Vec<CurveSpan> = self
+                .curves_rois
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i, r.name.clone(), r.from, r.to))
+                .collect();
+            self.inner.feed_curve_spans(&mut self.curves_roi, &spans);
             let id = egui::Id::new(self.inner.plot().id).with("curves_roi_window");
             let curves_roi = &mut self.curves_roi;
             let mut action = None;
@@ -23495,7 +23498,7 @@ mod tests {
             }),
         ];
 
-        let rows = curve_roi_rows(&rois, &x, &y);
+        let rows = curve_roi_rows(&plot_curve_spans(&rois), &x, &y);
         assert_eq!(rows.len(), 2); // the HRange row is skipped
 
         // First surviving row is the named VRange (index 0).
