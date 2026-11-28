@@ -130,14 +130,14 @@ fn markers_sit_on_gl_vertices(xs: Scale, ys: Scale, precision: DataPrecision) {
     let (x_limits, y_limits) = (LIMITS, LIMITS);
     let gl = |scale, v: &[f64]| match precision {
         DataPrecision::F64 => gl_f64(scale, v),
-        DataPrecision::F32 => gl_f32(scale, v),
+        DataPrecision::F32 { .. } => gl_f32(scale, v),
     };
     let (gx, gy) = (gl(xs, &x), gl(ys, &y));
     let mut spec = CurveSpec::new(&x, &y, Color32::RED);
     spec.line_style = LineStyle::None;
     spec.symbol = Some(Symbol::Circle);
     spec.symbol_size = 10.0;
-    spec.precision = precision;
+    spec.precision = precision.clone();
     let s = shot(xs, ys, x_limits, y_limits, spec);
     for i in 0..x.len() {
         let want = s.to_px(revert(xs, gx[i]), revert(ys, gy[i]));
@@ -172,7 +172,7 @@ fn markers_on_log_xy_sit_on_gl_vertices() {
 
 #[test]
 fn float32_markers_on_log_xy_sit_on_gl_vertices() {
-    markers_sit_on_gl_vertices(Scale::Log10, Scale::Log10, DataPrecision::F32);
+    markers_sit_on_gl_vertices(Scale::Log10, Scale::Log10, DataPrecision::f32());
 }
 
 #[test]

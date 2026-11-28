@@ -2,6 +2,8 @@
 //! `GLPlotCurve2D.pick` (the vertices it picks), shared by the backend's
 //! `pick_item` and the cursor snapping that goes through it.
 
+use std::sync::Arc;
+
 use egui::Pos2;
 
 use crate::core::items::{ErrorBars, points_to_px};
@@ -27,13 +29,38 @@ const PICK_LEFT: u8 = 1 << 0;
 ///
 /// It decides the vertices picking compares (GLPlotCurve.py:1194-1208): float64
 /// data is stored as float32 offsets from its minimum, float32 data as is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum DataPrecision {
     /// Float64 data, or integers wider than 16 bits, on either axis.
     #[default]
     F64,
     /// Floats of at most 32 bits or integers of at most 16 bits, on both axes.
-    F32,
+    /// `log10` holds, for x and y, the host's [`Log10Store`] of the axis, which
+    /// replaces rsplot's own while that axis is log10.
+    F32 { log10: [Option<Log10Store>; 2] },
+}
+
+impl DataPrecision {
+    /// Float32 data with no host [`Log10Store`].
+    pub const fn f32() -> Self {
+        Self::F32 {
+            log10: [None, None],
+        }
+    }
+}
+
+/// One axis of a float32 curve as silx stores it on a log axis
+/// (`BackendOpenGL.addCurve`, GLPlotCurve.py:1170-1192): its float32 log10,
+/// a non-finite one NaN, its error-bar extents `(minus, plus)` in float32
+/// log10 when the curve has error bars on the axis, and the bounds of the
+/// values with the error bars. silx takes the log10 from numpy, whose SIMD
+/// float32 kernel differs from the rounded f64 log10 rsplot computes by 1–2
+/// ulp, so the host computes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Log10Store {
+    pub values: Arc<[f32]>,
+    pub extents: Option<Arc<[(f32, f32)]>>,
+    pub bounds: (f32, f32),
 }
 
 /// A curve's data as [`pick_curve_indices`] reads it.
@@ -43,7 +70,7 @@ pub struct CurvePickData<'a> {
     pub y: &'a [f64],
     pub x_error: Option<&'a ErrorBars>,
     pub y_error: Option<&'a ErrorBars>,
-    pub precision: DataPrecision,
+    pub precision: &'a DataPrecision,
 }
 
 /// silx `axis_scale.apply` on an array: a non-finite log10 becomes NaN
@@ -107,17 +134,24 @@ fn scaled_f64(
 }
 
 /// [`scaled_f64`] for a float32 curve, whose data, scaling, extents and bounds
-/// stay in float32. numpy's float32 log10 is not reproduced: this rounds the
-/// f64 one.
+/// stay in float32. On a log10 axis the host's [`Log10Store`] gives the
+/// values, error-bar extents and bounds; without one, or for extents it
+/// lacks, the float32 log10 is the rounded f64 one, not numpy's.
 fn scaled_f32(
     raw: &[f64],
     error: Option<&ErrorBars>,
     scale: Scale,
+    log10: Option<&Log10Store>,
 ) -> (Vec<f32>, Option<Extents>, (f64, f64)) {
     let apply = |v: f32| scale_array(scale, f64::from(v)) as f32;
-    let scaled: Vec<f32> = raw.iter().map(|&v| apply(v as f32)).collect();
-    let extents = error.map(|error| {
-        scaled
+    let store = log10.filter(|_| scale == Scale::Log10);
+    let scaled: Vec<f32> = match store {
+        Some(store) => store.values.to_vec(),
+        None => raw.iter().map(|&v| apply(v as f32)).collect(),
+    };
+    let extents = error.map(|error| match store.and_then(|s| s.extents.as_deref()) {
+        Some(extents) => extents.to_vec(),
+        None => scaled
             .iter()
             .enumerate()
             .map(|(i, &s)| {
@@ -129,15 +163,18 @@ fn scaled_f32(
                 let r = raw[i] as f32;
                 (s - apply(r - minus), apply(r + plus) - s)
             })
-            .collect::<Extents>()
+            .collect::<Extents>(),
     });
-    let bounds = nan_bounds(scaled.iter().enumerate().map(|(i, &s)| {
-        let (lo, hi) = extents.as_ref().map_or((s, s), |e| {
-            let (minus, plus) = e[i];
-            (s - minus, s + plus)
-        });
-        (f64::from(lo), f64::from(hi))
-    }));
+    let bounds = match store {
+        Some(store) => (f64::from(store.bounds.0), f64::from(store.bounds.1)),
+        None => nan_bounds(scaled.iter().enumerate().map(|(i, &s)| {
+            let (lo, hi) = extents.as_ref().map_or((s, s), |e| {
+                let (minus, plus) = e[i];
+                (s - minus, s + plus)
+            });
+            (f64::from(lo), f64::from(hi))
+        })),
+    };
     (scaled, extents, bounds)
 }
 
@@ -181,9 +218,13 @@ impl StoredCurve {
                     y_bounds,
                 }
             }
-            DataPrecision::F32 => {
-                let (xs, x_errors, x_bounds) = scaled_f32(data.x, data.x_error, x_scale);
-                let (ys, y_errors, y_bounds) = scaled_f32(data.y, data.y_error, y_scale);
+            DataPrecision::F32 {
+                log10: [x_log10, y_log10],
+            } => {
+                let (xs, x_errors, x_bounds) =
+                    scaled_f32(data.x, data.x_error, x_scale, x_log10.as_ref());
+                let (ys, y_errors, y_bounds) =
+                    scaled_f32(data.y, data.y_error, y_scale, y_log10.as_ref());
                 Self {
                     xs,
                     ys,
@@ -446,7 +487,7 @@ mod tests {
             y,
             x_error: None,
             y_error: None,
-            precision: DataPrecision::F64,
+            precision: &DataPrecision::F64,
         }
     }
 
@@ -577,7 +618,7 @@ mod tests {
         let cursor = Pos2::new(50.0, 50.0);
         let xs = [53.0 - 33_554_432.0, 53.5];
         let data = CurvePickData {
-            precision: DataPrecision::F32,
+            precision: &DataPrecision::f32(),
             ..curve(&xs, &[50.0, 50.0])
         };
         assert!(pick_curve_indices(&data, false, Some(1.0), 1.0, &t, cursor).is_empty());
@@ -644,5 +685,40 @@ mod tests {
             ),
             vec![0]
         );
+    }
+
+    #[test]
+    fn a_float32_curve_on_a_log_axis_is_picked_at_the_host_log10() {
+        // y log10 over [1, 1e4] on 100 px. The host's store puts the vertex,
+        // and its bounds, at log10 2 (y = 1e2), where its data says log10 1.
+        let mut t = unit_transform();
+        t.y = crate::core::transform::Axis {
+            min: 1.0,
+            max: 1e4,
+            scale: Scale::Log10,
+            inverted: false,
+        };
+        let precision = DataPrecision::F32 {
+            log10: [
+                None,
+                Some(Log10Store {
+                    values: Arc::from([2.0_f32]),
+                    extents: None,
+                    bounds: (2.0, 2.0),
+                }),
+            ],
+        };
+        let data = CurvePickData {
+            precision: &precision,
+            ..curve(&[50.0], &[10.0])
+        };
+        let pick = |t: &Transform, y: f64| {
+            let cursor = t.data_to_pixel(50.0, y);
+            pick_curve_indices(&data, false, Some(1.0), 1.0, t, cursor)
+        };
+        assert_eq!(pick(&t, 1e2), vec![0]);
+        assert!(pick(&t, 10.0).is_empty());
+        // A linear axis has no use for the store: the vertex is its data.
+        assert_eq!(pick(&unit_transform(), 10.0), vec![0]);
     }
 }

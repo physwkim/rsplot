@@ -1302,7 +1302,7 @@ fn pick_curve(data: &CurveData, transform: &Transform, cursor: Pos2) -> Option<P
             y: &data.y,
             x_error: data.x_error.as_ref(),
             y_error: data.y_error.as_ref(),
-            precision: data.precision,
+            precision: &data.precision,
         },
         data.line_style.draws_line(),
         data.symbol.is_some().then_some(data.marker_size),
@@ -1841,11 +1841,11 @@ mod tests {
             baseline: Baseline::PerPoint(vec![1.0, 1.5, 2.0]),
             x_label: None,
             y_label: None,
-            precision: DataPrecision::F32,
+            precision: DataPrecision::f32(),
         };
 
         let curve = curve_data_from_spec(spec);
-        assert_eq!(curve.precision, DataPrecision::F32);
+        assert_eq!(curve.precision, DataPrecision::f32());
         assert_eq!(curve.x, x);
         assert_eq!(curve.y, y);
         assert_eq!(curve.color, apply_alpha(colors[0], 0.5));
