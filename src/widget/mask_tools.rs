@@ -482,6 +482,10 @@ pub struct MaskToolsWidget {
 /// 24 px buttons.
 const FRAMED_BUTTON_GAP: f32 = 1.0;
 
+/// Gap Qt's box layouts leave between widgets on the Fusion style (the Draw
+/// tools and Threshold button rows; the action row's container uses 1 px).
+const QT_LAYOUT_SPACING: f32 = 6.0;
+
 /// Extra gap silx's action layout leaves between button groups (measured 32 px
 /// pitch where neighbours sit 25 px apart).
 const FRAMED_GROUP_GAP: f32 = 7.0;
@@ -578,11 +582,30 @@ pub(crate) struct SpinSpec<'a, T> {
     pub down_label: &'a str,
 }
 
-/// [`spin_box`] over any numeric value.
+/// [`spin_box`] over any numeric value, as wide as Fusion sizes it to its
+/// widest text.
 pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
     spec: &SpinSpec<'_, T>,
+) -> egui::Response {
+    // Fusion sizes a `QSpinBox` to its widest text: 45 px for three digits,
+    // 7 px per further character.
+    let widest = |v: T| match spec.decimals {
+        Some(d) => format!("{:.*}", d, v.to_f64()).len(),
+        None => format!("{}", v.to_f64()).len(),
+    };
+    let chars = widest(*spec.range.start()).max(widest(*spec.range.end()));
+    spin_box_by_width(ui, value, spec, 24.0 + 7.0 * chars as f32)
+}
+
+/// [`spin_box_by`] with an explicit outer `width` in px (silx's
+/// `ColormapDialog` gamma `QDoubleSpinBox` is stretched to 242 px); 24 px high.
+pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    spec: &SpinSpec<'_, T>,
+    width: f32,
 ) -> egui::Response {
     let SpinSpec {
         range,
@@ -597,69 +620,76 @@ pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
     let frame = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(3.0)
-        .inner_margin(egui::Margin::symmetric(3, 1));
+        .corner_radius(3.0);
     let mut response = frame
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let widgets = &mut ui.visuals_mut().widgets;
-            for w in [
-                &mut widgets.inactive,
-                &mut widgets.hovered,
-                &mut widgets.active,
-            ] {
-                w.weak_bg_fill = egui::Color32::TRANSPARENT;
-                w.bg_fill = egui::Color32::TRANSPARENT;
-                w.bg_stroke = egui::Stroke::NONE;
-            }
-            let mut drag = egui::DragValue::new(value).range(range.clone());
-            if let Some(d) = *decimals {
-                drag = drag.fixed_decimals(d);
-            }
-            if ui
-                .add(drag)
-                .labelled_by(*caption)
-                .on_hover_text(*tooltip)
-                .changed()
-            {
-                changed = true;
-            }
-            let arrow = egui::vec2(11.0, 9.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (up, label) in [(true, *up_label), (false, *down_label)] {
-                    let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
-                    r.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                    });
-                    let enabled = if up {
-                        value.to_f64() < range.end().to_f64()
-                    } else {
-                        value.to_f64() > range.start().to_f64()
-                    };
-                    let color = if enabled {
-                        ui.visuals().text_color()
-                    } else {
-                        ui.visuals().weak_text_color()
-                    };
-                    let c = rect.center();
-                    let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        vec![
-                            c + egui::vec2(0.0, a),
-                            c + egui::vec2(3.0, b),
-                            c + egui::vec2(-3.0, b),
-                        ],
-                        color,
-                        egui::Stroke::NONE,
-                    ));
-                    if r.clicked() && enabled {
-                        let to = step(*value, up).to_f64();
-                        let to = to.clamp(range.start().to_f64(), range.end().to_f64());
-                        *value = T::from_f64(to);
-                        changed = true;
-                    }
+            ui.set_width(width - 2.0);
+            ui.set_min_height(22.0);
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            ui.spacing_mut().interact_size.x = 0.0;
+            ui.horizontal_centered(|ui| {
+                ui.add_space(5.0);
+                let widgets = &mut ui.visuals_mut().widgets;
+                for w in [
+                    &mut widgets.inactive,
+                    &mut widgets.hovered,
+                    &mut widgets.active,
+                ] {
+                    w.weak_bg_fill = egui::Color32::TRANSPARENT;
+                    w.bg_fill = egui::Color32::TRANSPARENT;
+                    w.bg_stroke = egui::Stroke::NONE;
                 }
+                let mut drag = egui::DragValue::new(value).range(range.clone());
+                if let Some(d) = *decimals {
+                    drag = drag.fixed_decimals(d);
+                }
+                if ui
+                    .add(drag)
+                    .labelled_by(*caption)
+                    .on_hover_text(*tooltip)
+                    .changed()
+                {
+                    changed = true;
+                }
+                let arrow = egui::vec2(11.0, 11.0);
+                let pad = ui.available_width() - arrow.x;
+                ui.add_space(pad.max(0.0));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (up, label) in [(true, *up_label), (false, *down_label)] {
+                        let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
+                        r.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                        });
+                        let enabled = if up {
+                            value.to_f64() < range.end().to_f64()
+                        } else {
+                            value.to_f64() > range.start().to_f64()
+                        };
+                        let color = if enabled {
+                            ui.visuals().text_color()
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        let c = rect.center();
+                        let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            vec![
+                                c + egui::vec2(0.0, a),
+                                c + egui::vec2(3.0, b),
+                                c + egui::vec2(-3.0, b),
+                            ],
+                            color,
+                            egui::Stroke::NONE,
+                        ));
+                        if r.clicked() && enabled {
+                            let to = step(*value, up).to_f64();
+                            let to = to.clamp(range.start().to_f64(), range.end().to_f64());
+                            *value = T::from_f64(to);
+                            changed = true;
+                        }
+                    }
+                });
             });
         })
         .response;
@@ -716,8 +746,8 @@ pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
     fusion_slider(ui, size, 1..=50, None).on_hover_text(TIP);
 }
 
-/// silx's Fusion `QSlider`: the groove is filled with the highlight colour
-/// left of the handle.
+/// silx's Fusion `QSlider`: a 6 px groove with a 1 px outline, grey right of
+/// the handle and filled with the highlight colour left of it.
 pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut N,
@@ -725,14 +755,56 @@ pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
     step: Option<f64>,
 ) -> egui::Response {
     ui.scope(|ui| {
+        let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+        let bg = ui.visuals().panel_fill;
+        ui.spacing_mut().slider_rail_height = 6.0;
         ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(67, 163, 224);
+        ui.visuals_mut().widgets.inactive.bg_fill = icons::scaled(bg, 217, 236);
         let mut slider = egui::Slider::new(value, range)
             .trailing_fill(true)
             .show_value(false);
         if let Some(step) = step {
             slider = slider.step_by(step);
         }
-        ui.add(slider)
+        let response = ui.add(slider);
+        let rect = response.rect;
+        let radius = rect.height() / 2.5;
+        let half_handle = match ui.visuals().handle_shape {
+            egui::style::HandleShape::Circle => radius,
+            egui::style::HandleShape::Rect { aspect_ratio } => radius * aspect_ratio,
+        };
+        let t = if hi > lo {
+            ((value.to_f64() - lo) / (hi - lo)) as f32
+        } else {
+            0.0
+        };
+        let handle_x = egui::lerp(
+            (rect.left() + half_handle)..=(rect.right() - half_handle),
+            t,
+        );
+        let cy = rect.center().y.round();
+        let rail = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), cy - 3.0),
+            egui::pos2(rect.right(), cy + 3.0),
+        );
+        let outline = |color, clip: egui::Rect| {
+            ui.painter().with_clip_rect(clip).rect_stroke(
+                rail,
+                3.0,
+                egui::Stroke::new(1.0, color),
+                egui::StrokeKind::Inside,
+            );
+        };
+        let rail_y = rail.y_range();
+        outline(
+            icons::scaled(bg, 171, 236),
+            egui::Rect::from_x_y_ranges(handle_x..=rect.right(), rail_y),
+        );
+        outline(
+            egui::Color32::from_rgb(59, 143, 195),
+            egui::Rect::from_x_y_ranges(rect.left()..=handle_x, rail_y),
+        );
+        response
     })
     .inner
 }
@@ -750,14 +822,23 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
             .on_hover_text("Set the transparency of the mask display")
             .changed();
     });
-    // The labels sit under the slider's two ends (grid columns 1 and 3).
-    ui.horizontal(|ui| {
-        ui.add_space(label_width);
-        // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
-        let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
-        let caption = |t| egui::RichText::new(t).font(font.clone());
-        ui.label(caption("Transparent"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // The labels sit under the slider's two ends (grid columns 1 and 3), in a
+    // 12 px row 9 px below the slider's.
+    ui.add_space(3.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 12.0;
+        ui.horizontal(|ui| {
+            ui.add_space(label_width);
+            // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
+            let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
+            let caption = |t| egui::RichText::new(t).font(font.clone());
+            ui.label(caption("Transparent"));
+            let opaque = ui
+                .painter()
+                .layout_no_wrap("Opaque".into(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x;
+            ui.add_space((ui.available_width() - opaque).max(0.0));
             ui.label(caption("Opaque"));
         });
     });
@@ -769,7 +850,7 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
 /// active. Ctrl inverts the direction during a draw (silx `_isMasking()`).
 pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state: &mut bool) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
+        ui.spacing_mut().item_spacing.x = QT_LAYOUT_SPACING;
         for (t, icon, tip) in [
             (MaskTool::None, "pan", "Disable masking"),
             (
@@ -832,7 +913,7 @@ pub(crate) fn column_push_button(
 /// colormap-range button was clicked.
 pub(crate) fn threshold_mode_row(ui: &mut egui::Ui, mode: &mut ThresholdMode) -> bool {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
+        ui.spacing_mut().item_spacing.x = QT_LAYOUT_SPACING;
         for m in ThresholdMode::ALL {
             if icons::framed_icon_button(ui, m.icon(), *mode == m, true, m.tooltip()).clicked() {
                 *mode = m;
@@ -950,8 +1031,9 @@ pub(crate) fn mask_action_row(
 }
 
 /// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
-/// title 4 px below the top, a 1 px framed column starting 20 px below it with
-/// 11 px of padding, and 6 px before the next group.
+/// title 4 px below the top, a 1 px framed column starting 23 px below it with
+/// 11 px of padding on every side and the layout's 6 px between its rows. The
+/// next group's title follows directly, 27 px between the frames.
 pub(crate) fn group_box<R>(
     ui: &mut egui::Ui,
     title: &str,
@@ -963,25 +1045,20 @@ pub(crate) fn group_box<R>(
         let top = ui.cursor().min.y;
         ui.add_space(4.0);
         ui.label(title);
-        ui.add_space((top + 20.0 - ui.cursor().min.y).max(0.0));
+        ui.add_space((top + 23.0 - ui.cursor().min.y).max(0.0));
         let bg = ui.visuals().panel_fill;
-        let r = egui::Frame::new()
+        egui::Frame::new()
             .fill(icons::scaled(bg, 236, 239))
             .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
             .corner_radius(2.0)
-            // The content's `min_rect` ends one item spacing below its last widget.
-            .inner_margin(egui::Margin {
-                bottom: (11.0 - spacing.y).round() as i8,
-                ..egui::Margin::same(11)
-            })
+            .inner_margin(egui::Margin::same(11))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = spacing;
+                ui.spacing_mut().item_spacing.y = QT_LAYOUT_SPACING;
                 ui.set_width(ui.available_width());
                 add(ui)
             })
-            .inner;
-        ui.add_space(6.0);
-        r
+            .inner
     })
     .inner
 }
@@ -3354,6 +3431,36 @@ mod tests {
     }
 
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
+    #[test]
+    fn spin_box_by_width_sets_the_outer_width_and_spin_box_by_keeps_its_own() {
+        let widths = std::rc::Rc::new(std::cell::Cell::new((0.0f32, 0.0f32, 0.0f32)));
+        let w = widths.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 200.0))
+            .build_ui(move |ui| {
+                let spec = SpinSpec {
+                    range: 0.01..=100.0f64,
+                    decimals: Some(4),
+                    step: |v: f64, up| if up { v + 1.0 } else { v - 1.0 },
+                    caption: egui::Id::new("cap"),
+                    tooltip: "t",
+                    up_label: "up",
+                    down_label: "down",
+                };
+                let (mut a, mut b) = (1.0f64, 1.0f64);
+                ui.horizontal(|ui| {
+                    let wide = spin_box_by_width(ui, &mut a, &spec, 242.0).rect;
+                    let own = spin_box_by(ui, &mut b, &spec).rect;
+                    w.set((wide.width(), wide.height(), own.width()));
+                });
+            });
+        h.run();
+        let (wide, high, own) = widths.get();
+        assert_eq!((wide, high), (242.0, 24.0));
+        // "100.0000" is 8 characters: 24 + 7 * 8.
+        assert_eq!(own, 80.0);
+    }
+
     #[test]
     fn level_tooltip_and_transparency_captions_are_silx() {
         use egui_kittest::kittest::Queryable;
