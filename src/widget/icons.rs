@@ -438,6 +438,11 @@ fn paint_gradient_frame(
     );
 }
 
+/// Width of a Fusion `QPushButton` whose icon and text are `content` wide.
+pub(crate) fn push_button_width(content: f32) -> f32 {
+    (content + 14.0).max(80.0).ceil()
+}
+
 /// A `QPushButton` in Qt Fusion, measured over window 239: 25 px high and 80
 /// wide at least, 14 px of padding around the text (and a 16 px icon with 4 px
 /// before the text); a `darker(140)` outline over a gradient 253 to 237, or the
@@ -466,7 +471,7 @@ pub(crate) fn push_button(
         0.0
     };
     let content = icon_w + galley.size().x;
-    let size = vec2((content + 14.0).max(80.0).ceil(), 25.0);
+    let size = vec2(push_button_width(content), 25.0);
     let sense = if enabled {
         egui::Sense::click()
     } else {

@@ -76,8 +76,7 @@ fn config_rows(
                     }
                 },
             );
-            let function = ui
-                .button("Configure")
+            let function = icons::push_button(ui, "Configure", None, false, false)
                 .on_hover_text("Open a configuration dialog for the selected function")
                 .clicked();
             weight_checkbox(ui, weight_flag);
@@ -97,8 +96,7 @@ fn config_rows(
                     }
                 },
             );
-            let bg = ui
-                .button("Configure")
+            let bg = icons::push_button(ui, "Configure", None, false, false)
                 .on_hover_text("Open a configuration dialog for the selected background")
                 .clicked();
             ui.end_row();
@@ -180,39 +178,39 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     out
 }
 
-/// Minimum width of a Qt `QPushButton`.
-const BUTTON_MIN_WIDTH: f32 = 80.0;
-
 /// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
 /// always enabled. The buttons keep their natural size; two equal expanding
 /// spacers (the layout's `QSpacerItem`s) spread them over the row.
 fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let height = ui.spacing().interact_size.y;
     let labels = ["Estimate", "Start Fit", "Dismiss"];
-    let sizes = labels.map(|label| {
-        let text = ui.fonts_mut(|f| {
-            f.layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-        });
-        egui::vec2(
-            (text.size().x + 2.0 * ui.spacing().button_padding.x).max(BUTTON_MIN_WIDTH),
-            height,
-        )
-    });
-    let total: f32 = sizes.iter().map(|s| s.x).sum();
+    let total: f32 = labels
+        .iter()
+        .map(|label| {
+            let text = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    (*label).to_owned(),
+                    font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                )
+            });
+            icons::push_button_width(text.size().x)
+        })
+        .sum();
     let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
+        let mut click = |enabled: bool, label: &str| {
+            ui.add_enabled_ui(enabled, |ui| {
+                icons::push_button(ui, label, None, false, false)
+            })
+            .inner
+            .clicked()
+        };
         ActionClicks {
-            estimate: ui
-                .add_enabled(has_data, egui::Button::new(labels[0]).min_size(sizes[0]))
-                .clicked(),
-            start_fit: ui
-                .add_enabled(has_data, egui::Button::new(labels[1]).min_size(sizes[1]))
-                .clicked(),
-            dismiss: ui
-                .add(egui::Button::new(labels[2]).min_size(sizes[2]))
-                .clicked(),
+            estimate: click(has_data, labels[0]),
+            start_fit: click(has_data, labels[1]),
+            dismiss: click(true, labels[2]),
         }
     })
     .inner
@@ -2402,6 +2400,26 @@ mod tests {
             })
             .collect();
         assert_eq!(heights, [25.0, 25.0]);
+    }
+
+    /// silx's Configure, Estimate, Start Fit and Dismiss are `QPushButton`s:
+    /// 25 px high under Fusion.
+    #[test]
+    fn fit_buttons_are_fusion_push_buttons() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut choice = FitModelChoice::Gaussians;
+        let mut bg = Background::None;
+        let mut weight = false;
+        let h = row_harness(move |ui| {
+            config_rows(ui, &mut choice, &mut bg, &mut weight);
+            action_buttons(ui, true);
+        });
+        for label in ["Configure", "Estimate", "Start Fit", "Dismiss"] {
+            for n in h.get_all_by_label(label) {
+                let r = n.accesskit_node().raw_bounds().unwrap();
+                assert_eq!(r.y1 - r.y0, 25.0, "{label}");
+            }
+        }
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
