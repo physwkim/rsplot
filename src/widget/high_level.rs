@@ -13202,6 +13202,13 @@ impl ProfileHost {
         overlay_roi_of(kind, self.manager.geometry(id)?)
     }
 
+    /// The name of the ROI [`Self::overlay_roi`] draws.
+    fn overlay_roi_name(&self) -> &str {
+        self.roi
+            .and_then(|(id, _)| self.manager.name(id))
+            .unwrap_or_default()
+    }
+
     /// Every root ROI of the manager as the overlay draws it, with its colour
     /// and name (silx draws each ROI of the manager, not only the one being
     /// dragged). The lines of a cross are drawn by the cross.
@@ -13352,19 +13359,12 @@ impl ProfileTool {
                         dims,
                     },
                     self.host.params.line_width,
-                    egui::Stroke::new(1.5_f32, color),
-                    self.mode,
+                    OverlayStyle {
+                        stroke: egui::Stroke::new(1.5_f32, color),
+                        mode: self.mode,
+                        name: &name,
+                    },
                 );
-                // silx's line marker carries the ROI name at its right end /
-                // top end, in the ROI colour.
-                let marker = match roi {
-                    Roi::HRange { y } => Some(Roi::HLine { y: y.0 }),
-                    Roi::VRange { x } => Some(Roi::VLine { x: x.0 }),
-                    _ => None,
-                };
-                if let Some(marker) = marker {
-                    crate::widget::chrome::draw_roi_name(&painter, t, &marker, &name, color);
-                }
             }
         } else {
             self.host.drag_start = None;
@@ -16040,6 +16040,7 @@ fn draw_scatter_profile_overlay(
     kind: ManagedKind,
     geometry: ManagedGeometry,
     stroke: egui::Stroke,
+    name: &str,
 ) {
     use ProfileRoiKind as K;
     let hline = |y: f64| painter.hline(t.area.x_range(), t.data_to_pixel(t.x.min, y).y, stroke);
@@ -16047,9 +16048,11 @@ fn draw_scatter_profile_overlay(
     match (kind, geometry) {
         (ManagedKind::Roi(K::ScatterHLine | K::ScatterSliceH), ManagedGeometry::Position(y)) => {
             hline(y);
+            draw_profile_roi_name(painter, t, &Roi::HLine { y }, name, stroke.color);
         }
         (ManagedKind::Roi(K::ScatterVLine | K::ScatterSliceV), ManagedGeometry::Position(x)) => {
             vline(x);
+            draw_profile_roi_name(painter, t, &Roi::VLine { x }, name, stroke.color);
         }
         (
             ManagedKind::ScatterCross | ManagedKind::ScatterSliceCross,
@@ -16057,9 +16060,18 @@ fn draw_scatter_profile_overlay(
         ) => {
             hline(y);
             vline(x);
+            let center = (x, y);
+            draw_profile_roi_name(painter, t, &Roi::Cross { center }, name, stroke.color);
         }
         _ => {}
     }
+}
+
+/// How a profile ROI is drawn: its line, the handles of its mode and its name.
+struct OverlayStyle<'a> {
+    stroke: egui::Stroke,
+    mode: ProfileMode,
+    name: &'a str,
 }
 
 /// The image an overlay is drawn over: the areas follow its pixels.
@@ -16204,9 +16216,9 @@ fn draw_profile_roi_overlay(
     roi: &Roi,
     geom: OverlayImage,
     line_width: u32,
-    stroke: egui::Stroke,
-    mode: ProfileMode,
+    style: OverlayStyle<'_>,
 ) {
+    let OverlayStyle { stroke, mode, name } = style;
     crate::widget::chrome::draw_shapes(
         painter,
         t,
@@ -16214,6 +16226,30 @@ fn draw_profile_roi_overlay(
         true,
     );
     draw_profile_roi_marks(painter, t, roi, stroke, mode);
+    draw_profile_roi_name(painter, t, roi, name, stroke.color);
+}
+
+/// The name label of a profile ROI where silx hangs it: on the line marker at
+/// the ROI value for a row/column profile, otherwise on the label handle (the
+/// centre of a line, the bottom-left corner of a rectangle, the position of a
+/// cross).
+fn draw_profile_roi_name(
+    painter: &egui::Painter,
+    t: &Transform,
+    roi: &Roi,
+    name: &str,
+    color: egui::Color32,
+) {
+    let marker = match roi {
+        Roi::HRange { y } => Roi::HLine {
+            y: (y.0 + y.1) * 0.5,
+        },
+        Roi::VRange { x } => Roi::VLine {
+            x: (x.0 + x.1) * 0.5,
+        },
+        other => other.clone(),
+    };
+    crate::widget::chrome::draw_roi_name(painter, t, &marker, name, color);
 }
 
 /// The lines and handles of a profile ROI, over its area.
@@ -18406,8 +18442,11 @@ impl ScatterView {
                     &roi,
                     OverlayImage::PLAIN,
                     1,
-                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
-                    ProfileMode::Line,
+                    OverlayStyle {
+                        stroke: egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                        mode: ProfileMode::Line,
+                        name: self.profile.overlay_roi_name(),
+                    },
                 );
             } else if let Some((_, kind)) = self.profile.roi
                 && let Some(geometry) = self.profile.roi_geometry()
@@ -18418,6 +18457,7 @@ impl ScatterView {
                     kind,
                     geometry,
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                    self.profile.overlay_roi_name(),
                 );
             }
         } else {
@@ -20124,8 +20164,11 @@ impl StackView {
                         dims: (self.width, self.height),
                     },
                     self.profile.params.line_width,
-                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
-                    self.profile_mode,
+                    OverlayStyle {
+                        stroke: egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                        mode: self.profile_mode,
+                        name: self.profile.overlay_roi_name(),
+                    },
                 );
             }
         } else {
@@ -24345,6 +24388,70 @@ mod tests {
         assert!(at_y(&lines[0]) && at_x(&lines[1]) && at_y(&lines[2]) && at_x(&lines[3]));
     }
 
+    /// silx hangs the ROI name on the line marker at the ROI value for a
+    /// row/column profile, and on the label handle for the others: the centre
+    /// of a line, the bottom-left corner of a rectangle, the position of a cross.
+    #[test]
+    fn profile_name_hangs_where_silx_puts_the_label() {
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 0.0, 100.0, area);
+        let at = |x: f64, y: f64| t.data_to_pixel(x, y);
+        let cases = [
+            (
+                Roi::HRange { y: (30.0, 40.0) },
+                egui::pos2(area.right(), at(0.0, 35.0).y),
+            ),
+            (
+                Roi::VRange { x: (2.0, 4.0) },
+                egui::pos2(at(3.0, 0.0).x, area.top()),
+            ),
+            (
+                Roi::Line {
+                    start: (2.0, 10.0),
+                    end: (6.0, 50.0),
+                },
+                at(4.0, 30.0),
+            ),
+            (
+                Roi::Rect {
+                    x: (2.0, 6.0),
+                    y: (10.0, 50.0),
+                },
+                at(2.0, 10.0),
+            ),
+            (
+                Roi::Cross {
+                    center: (7.0, 60.0),
+                },
+                at(7.0, 60.0),
+            ),
+        ];
+        for (roi, attach) in cases {
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                draw_profile_roi_name(ui.painter(), &t, &roi, "Profile", egui::Color32::RED);
+            });
+            out.textures_delta.clear();
+            let texts: Vec<egui::Rect> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(text) => {
+                        Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts.len(), 1, "{roi:?}");
+            let r = texts[0].expand(10.0);
+            assert!(
+                r.contains(attach),
+                "{roi:?}: text {:?} not at {attach:?}",
+                texts[0]
+            );
+        }
+    }
+
     const AREA_IMAGE: OverlayImage = OverlayImage {
         origin: (0.0, 20.0),
         scale: (1.0, 3.0),
@@ -24511,8 +24618,11 @@ mod tests {
                 &Roi::HRange { y: (33.5, 33.5) },
                 AREA_IMAGE,
                 1,
-                egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                ProfileMode::Horizontal,
+                OverlayStyle {
+                    stroke: egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                    mode: ProfileMode::Horizontal,
+                    name: "Profile",
+                },
             );
         });
         out.textures_delta.clear();
