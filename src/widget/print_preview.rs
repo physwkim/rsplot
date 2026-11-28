@@ -105,14 +105,14 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
 /// Place a freshly added image of pixel size `img` onto a `page` at silx's
 /// default print geometry ([`PrintGeometry::default`]).
 fn default_placement(page: Vec2, img: Vec2) -> Rect {
+    placement(&PrintGeometry::default(), page, img)
+        .expect("the default geometry always fits its page")
+}
+
+/// `geometry`'s view box on `page` for an image of pixel size `img`.
+fn placement(geometry: &PrintGeometry, page: Vec2, img: Vec2) -> Result<Rect, String> {
     let aspect = if img.x > 0.0 { img.y / img.x } else { 1.0 };
-    print_view_box(
-        &PrintGeometry::default(),
-        (96.0, 96.0),
-        (page.x, page.y),
-        aspect,
-    )
-    .expect("the default geometry always fits its page")
+    print_view_box(geometry, (96.0, 96.0), (page.x, page.y), aspect)
 }
 
 /// One item to composite onto the page: its destination rectangle in page
@@ -228,6 +228,9 @@ struct PageItem {
 pub struct PrintPreview {
     /// Printable page size in page pixels.
     page_size: Vec2,
+    /// Geometry [`Self::add_plot_image`] places plots at (silx
+    /// `PrintPreviewToolButton._printGeometry`).
+    print_geometry: PrintGeometry,
     /// Placed items, drawn bottom (first) to top (last).
     items: Vec<PageItem>,
     /// Index of the selected item, if any.
@@ -288,6 +291,7 @@ impl PrintPreview {
     pub fn new() -> Self {
         Self {
             page_size: DEFAULT_PAGE,
+            print_geometry: PrintGeometry::default(),
             items: Vec::new(),
             selected: None,
             hovered_handle: None,
@@ -357,9 +361,25 @@ impl PrintPreview {
         ));
     }
 
-    /// [`Self::add_image`] for a plot snapshot: placed in silx's default print
-    /// geometry ([`PrintGeometry::default`], what `PrintPreviewToolButton`
-    /// hands `addSvgItem` as its view box) instead of at its own size.
+    /// The geometry [`Self::add_plot_image`] places plots at.
+    pub fn print_geometry(&self) -> &PrintGeometry {
+        &self.print_geometry
+    }
+
+    /// Replace the print geometry (silx `_setPrintConfiguration`). A geometry
+    /// that does not fit the page is refused with silx's "Invalid print size"
+    /// message and the previous one kept.
+    pub fn set_print_geometry(&mut self, geometry: PrintGeometry) -> Result<(), String> {
+        placement(&geometry, self.page_size, vec2(1.0, 1.0))?;
+        self.print_geometry = geometry;
+        Ok(())
+    }
+
+    /// [`Self::add_image`] for a plot snapshot: placed in the print geometry
+    /// ([`PrintGeometry::default`] until set; what `PrintPreviewToolButton`
+    /// hands `addSvgItem` as its view box and `keepRatio`) instead of at its
+    /// own size. A geometry the page no longer fits (after a page resize)
+    /// falls back to the default one.
     pub fn add_plot_image(
         &mut self,
         rgba: Vec<u8>,
@@ -369,13 +389,19 @@ impl PrintPreview {
         comment: impl Into<String>,
         comment_pos: CommentPosition,
     ) {
-        let rect = default_placement(self.page_size, vec2(width as f32, height as f32));
-        self.push_item(PageItem::new(
+        let img = vec2(width as f32, height as f32);
+        let rect = placement(&self.print_geometry, self.page_size, img)
+            .unwrap_or_else(|_| default_placement(self.page_size, img));
+        let mut item = PageItem::new(
             rgba,
             (width, height),
             rect,
             (title.into(), comment.into(), comment_pos),
-        ));
+        );
+        if let Some(item) = item.as_mut() {
+            item.keep_ratio = self.print_geometry.keep_aspect_ratio;
+        }
+        self.push_item(item);
     }
 
     /// Place `item`, first clearing a printed page (silx `addPixmap`); a
@@ -864,6 +890,33 @@ mod tests {
         assert!((page[1] as i32 - 128).abs() <= 2, "g={}", page[1]);
         assert!((page[2] as i32 - 128).abs() <= 2, "b={}", page[2]);
         assert_eq!(page[3], 255);
+    }
+
+    #[test]
+    fn plot_images_follow_the_set_print_geometry() {
+        let mut pv = PrintPreview::new().with_page_size(800, 1000);
+        let g = PrintGeometry {
+            x_offset: 0.0,
+            y_offset: 0.0,
+            width: Some(0.5),
+            height: Some(0.5),
+            units: crate::widget::print_dialog::PrintUnits::Page,
+            keep_aspect_ratio: false,
+        };
+        pv.set_print_geometry(g).unwrap();
+        pv.add_plot_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        let it = &pv.items[0];
+        assert_eq!(
+            it.rect,
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 500.0))
+        );
+        assert!(!it.keep_ratio);
+        let too_wide = PrintGeometry {
+            width: Some(0.95),
+            ..PrintGeometry::default()
+        };
+        assert!(pv.set_print_geometry(too_wide).is_err());
+        assert_eq!(*pv.print_geometry(), g);
     }
 
     #[test]
