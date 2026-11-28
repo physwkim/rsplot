@@ -359,7 +359,7 @@ pub(crate) fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f32 {
 /// read-only while the bound autoscales. The text is kept while editing and
 /// committed on Enter or focus loss; returns the new value when it parsed to a
 /// finite number different from `value`.
-fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64) -> Option<f64> {
+fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64, width: f32) -> Option<f64> {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
@@ -369,7 +369,8 @@ fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64) -> Optio
             .id(id)
             .interactive(!auto)
             .horizontal_align(egui::Align::RIGHT)
-            .desired_width(80.0),
+            .desired_width(width)
+            .min_size(egui::vec2(width, 25.0)),
     );
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
@@ -1034,35 +1035,55 @@ impl ColormapDialog {
                     // toggle and a value field that is disabled while that bound
                     // autoscales, so "pin vmax, let vmin track the data" and its
                     // inverse are representable.
-                    ui.columns(2, |cols| {
-                        for (col, bound) in cols.iter_mut().zip([Bound::Min, Bound::Max]) {
+                    // The `QGridLayout` columns stretch 1:2:1:2:1 but each field
+                    // holds its 140 px minimum, so the rest splits into three
+                    // equal gaps.
+                    const FIELD_W: f32 = 140.0;
+                    let gap = ((ui.available_width() - 2.0 * FIELD_W) / 3.0).max(0.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(gap);
+                        for bound in [Bound::Min, Bound::Max] {
                             let (caption, auto, value) = if bound == Bound::Min {
                                 ("Min", &mut self.vmin_auto, self.vmin)
                             } else {
                                 ("Max", &mut self.vmax_auto, self.vmax)
                             };
-                            col.vertical_centered(|ui| ui.label(caption));
-                            col.horizontal(|ui| {
-                                // silx `_BoundaryWidget._autoToggleAction`: a leading
-                                // scale-auto / scale-fixed icon toggles the bound.
-                                let icon = if *auto { "scale-auto" } else { "scale-fixed" };
-                                if icons::icon_button_sized(
-                                    ui,
-                                    icon,
-                                    16.0,
-                                    false,
-                                    true,
-                                    "Toggle auto scale",
-                                )
-                                .clicked()
-                                {
-                                    *auto = !*auto;
-                                    changed = true;
-                                }
-                                if let Some(edited) = bound_field(ui, bound, *auto, value) {
-                                    edits.push((bound, edited));
-                                }
-                            });
+                            ui.add_space(if bound == Bound::Max { gap } else { 0.0 });
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(FIELD_W, 0.0),
+                                egui::Layout::top_down(egui::Align::Center),
+                                |ui| {
+                                    ui.label(caption);
+                                    ui.spacing_mut().interact_size.y = 25.0;
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        // silx `_BoundaryWidget._autoToggleAction`: a leading
+                                        // scale-auto / scale-fixed icon toggles the bound.
+                                        let icon = if *auto { "scale-auto" } else { "scale-fixed" };
+                                        let toggle = icons::icon_button_sized(
+                                            ui,
+                                            icon,
+                                            16.0,
+                                            false,
+                                            true,
+                                            "Toggle auto scale",
+                                        );
+                                        if toggle.clicked() {
+                                            *auto = !*auto;
+                                            changed = true;
+                                        }
+                                        let width = FIELD_W
+                                            - toggle.rect.width()
+                                            - ui.spacing().item_spacing.x;
+                                        if let Some(edited) =
+                                            bound_field(ui, bound, *auto, value, width)
+                                        {
+                                            edits.push((bound, edited));
+                                        }
+                                    });
+                                },
+                            );
                         }
                     });
                     for (bound, value) in edits.drain(..) {
