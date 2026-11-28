@@ -18906,7 +18906,7 @@ impl StackView {
         self.width = width;
         self.height = height;
         self.frames = frames;
-        self.colormap = colormap;
+        self.apply_colormap(colormap);
         if let Some(perspective) = perspective
             && perspective != self.perspective
         {
@@ -18970,7 +18970,7 @@ impl StackView {
             });
         }
         self.volume = Some((data, shape));
-        self.colormap = colormap;
+        self.apply_colormap(colormap);
         if let Some(perspective) = perspective
             && perspective != self.perspective
         {
@@ -19493,6 +19493,12 @@ impl StackView {
         self.inner.set_interaction_mode(PlotInteractionMode::Zoom);
         self.inner
             .set_zoom_color(Some(Color32::from_rgba_unmultiplied(r, g, b, a)));
+        self.apply_colormap(colormap);
+    }
+
+    /// The one place the stack's colormap and the plot default colormap are
+    /// written: silx shows every stack with `getColormap`, the plot default.
+    fn apply_colormap(&mut self, colormap: Colormap) {
         self.inner.set_default_colormap(colormap.clone());
         self.colormap = colormap;
         self.mark_dirty();
