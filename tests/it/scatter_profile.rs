@@ -290,3 +290,103 @@ fn picking_a_scatter_profile_mode_arms_the_tool_for_it() {
     assert!(view.profile_mode());
     assert_eq!(view.profile_scatter_mode(), ScatterProfileMode::CrossSlice);
 }
+
+/// Dragging in any mode of the menu creates the ROI of that mode (silx's
+/// `ScatterProfileToolBar` actions), placed where the drag ended.
+#[test]
+fn a_drag_creates_the_roi_of_the_selected_scatter_mode() {
+    let near = |a: f64, b: f64| (a - b).abs() < 0.1;
+    for mode in ScatterProfileMode::ALL {
+        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        rsplot::install(&rs);
+        let mut view = ScatterView::new(&rs, 0);
+        let (x, y, values) = affine_scatter();
+        view.set_data(&x, &y, &values, Colormap::viridis(0.0, 12.0))
+            .expect("equal-length scatter data");
+        view.set_profile_scatter_mode(mode);
+
+        let app = Rc::new(RefCell::new(view));
+        let app_ui = app.clone();
+        let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(420.0, 360.0))
+            .with_pixels_per_point(1.0)
+            .renderer(renderer)
+            .build_ui(move |ui| {
+                app_ui.borrow_mut().show(ui);
+            });
+        harness.step();
+        harness.step();
+
+        let p0 = app.borrow().data_to_pixel(1.0, 1.0, YAxis::Left).unwrap();
+        let p1 = app.borrow().data_to_pixel(3.0, 2.0, YAxis::Left).unwrap();
+        harness.drag_at(p0);
+        harness.step();
+        for t in [0.2f32, 0.5, 0.8, 1.0] {
+            harness.hover_at(p0 + (p1 - p0) * t);
+            harness.step();
+        }
+        harness.drop_at(p1);
+        harness.step();
+        harness.step();
+
+        let view = app.borrow();
+        let manager = view.profile_manager();
+        // The lines of a cross are sub-ROIs of the cross.
+        let rois: Vec<_> = manager
+            .rois()
+            .into_iter()
+            .filter(|&id| manager.focus_proxy(id).is_none())
+            .collect();
+        assert_eq!(rois.len(), 1, "{mode:?}");
+        let (kind, geometry) = (
+            manager.kind(rois[0]).unwrap(),
+            manager.geometry(rois[0]).unwrap(),
+        );
+        use ProfileRoiKind as K;
+        let ok = match (mode, kind, geometry) {
+            (
+                ScatterProfileMode::Horizontal,
+                ManagedKind::Roi(K::ScatterHLine),
+                ManagedGeometry::Position(y),
+            )
+            | (
+                ScatterProfileMode::HorizontalSlice,
+                ManagedKind::Roi(K::ScatterSliceH),
+                ManagedGeometry::Position(y),
+            ) => near(y, 2.0),
+            (
+                ScatterProfileMode::Vertical,
+                ManagedKind::Roi(K::ScatterVLine),
+                ManagedGeometry::Position(x),
+            )
+            | (
+                ScatterProfileMode::VerticalSlice,
+                ManagedKind::Roi(K::ScatterSliceV),
+                ManagedGeometry::Position(x),
+            ) => near(x, 3.0),
+            (
+                ScatterProfileMode::Line,
+                ManagedKind::Roi(K::ScatterLine),
+                ManagedGeometry::Segment { start, end },
+            ) => {
+                (start.0 - 1.0).abs() < 0.6
+                    && (start.1 - 1.0).abs() < 0.6
+                    && near(end.0, 3.0)
+                    && near(end.1, 2.0)
+            }
+            (
+                ScatterProfileMode::Cross,
+                ManagedKind::ScatterCross,
+                ManagedGeometry::Cross(x, y),
+            )
+            | (
+                ScatterProfileMode::CrossSlice,
+                ManagedKind::ScatterSliceCross,
+                ManagedGeometry::Cross(x, y),
+            ) => near(x, 3.0) && near(y, 2.0),
+            _ => false,
+        };
+        assert!(ok, "{mode:?}: got {kind:?} {geometry:?}");
+    }
+}
