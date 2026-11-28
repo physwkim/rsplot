@@ -72,6 +72,14 @@ impl<'a> ColormapSource<'a> {
     }
 }
 
+/// A plot id for a plot the dialog draws itself. Plot ids key the shared GPU
+/// scene store and the caller picks them (usually from 0), so these count down
+/// from the top of the range and never meet a caller's.
+fn internal_plot_id() -> crate::core::plot::PlotId {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    NEXT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A widget for interactively configuring the colormap of a Plot2D.
 pub struct ColormapDialog {
     /// The lookup table (silx `getColormapLUT`); [`Self::name`] names it.
@@ -335,7 +343,7 @@ impl Default for ColormapDialog {
             selecting: false,
             saturation_drag: None,
             dragging: None,
-            histogram_plot: Plot::new(0),
+            histogram_plot: Plot::new(internal_plot_id()),
             #[cfg(test)]
             histogram_area: egui::Rect::NOTHING,
             histogram_height_px: 200.0,

@@ -89,3 +89,29 @@ fn a_dialog_edit_without_an_image_goes_to_the_default_colormap() {
     h.run();
     assert!(p.borrow().default_colormap().is_autoscale());
 }
+
+/// The dialog's histogram plot shares the GPU scene store with the plot that
+/// owns it, so it must not draw under that plot's id.
+#[test]
+fn the_image_keeps_its_gradient_while_the_dialog_is_open() {
+    let (p, mut h) = harness();
+    p.borrow_mut()
+        .set_default_colormap(Colormap::viridis(0.0, 1.0));
+    p.borrow_mut()
+        .try_add_default_image(128, 96, &gaussian())
+        .unwrap();
+    p.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    let img = h.render().expect("render");
+    let mut colours = std::collections::HashSet::new();
+    for y in 100..400 {
+        for x in 345..615 {
+            colours.insert(img.get_pixel(x, y).0);
+        }
+    }
+    assert!(
+        colours.len() > 50,
+        "image area has {} colours",
+        colours.len()
+    );
+}
