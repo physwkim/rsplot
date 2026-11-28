@@ -439,6 +439,10 @@ impl PrintGeometryDialog {
     }
 }
 
+const INVALID_PRINT_SIZE: &str = "Invalid print size";
+/// rsplot only: silx's `saveGraph` has no failure path.
+const GRAB_FAILED: &str = "Unable to grab the plot";
+
 /// A print preview several tool buttons feed (silx
 /// `SingletonPrintPreviewDialog`).
 pub type SharedPrintPreview = std::rc::Rc<std::cell::RefCell<crate::PrintPreview>>;
@@ -461,7 +465,7 @@ pub struct PrintPreviewToolButton {
     title: Option<String>,
     comment: Option<(String, crate::CommentPosition)>,
     /// The "Invalid print size" message box, while shown.
-    warning: Option<String>,
+    warning: Option<(&'static str, String)>,
 }
 
 impl Default for PrintPreviewToolButton {
@@ -514,7 +518,12 @@ impl PrintPreviewToolButton {
 
     /// The text of the "Invalid print size" message box, while it is shown.
     pub fn warning(&self) -> Option<&str> {
-        self.warning.as_deref()
+        self.warning.as_ref().map(|(_, text)| text.as_str())
+    }
+
+    /// The title of the message box [`Self::warning`] is shown in.
+    pub fn warning_title(&self) -> Option<&'static str> {
+        self.warning.as_ref().map(|(title, _)| *title)
     }
 
     /// The tail of silx `_setPrintConfiguration`: keep `geometry` only when
@@ -522,7 +531,7 @@ impl PrintPreviewToolButton {
     pub fn apply_print_geometry(&mut self, geometry: PrintGeometry) {
         match self.preview.borrow().check_print_geometry(&geometry) {
             Ok(()) => self.geometry = geometry,
-            Err(e) => self.warning = Some(e),
+            Err(e) => self.warning = Some((INVALID_PRINT_SIZE, e)),
         }
     }
 
@@ -542,7 +551,7 @@ impl PrintPreviewToolButton {
         let (w, h, rgba) = match plot.grab_rgba(size) {
             Ok(img) => img,
             Err(e) => {
-                self.warning = Some(format!("Unable to grab the plot: {e}"));
+                self.warning = Some((GRAB_FAILED, format!("Unable to grab the plot: {e}")));
                 return;
             }
         };
@@ -560,7 +569,7 @@ impl PrintPreviewToolButton {
         );
         match sent {
             Ok(()) => preview.set_open(true),
-            Err(e) => self.warning = Some(e),
+            Err(e) => self.warning = Some((INVALID_PRINT_SIZE, e)),
         }
     }
 
@@ -597,9 +606,9 @@ impl PrintPreviewToolButton {
         if let Some(PrintGeometryAction::Accept(g)) = self.geometry_dialog.show(ui.ctx()) {
             self.apply_print_geometry(g);
         }
-        if let Some(text) = self.warning.clone() {
+        if let Some((title, text)) = self.warning.clone() {
             let mut open = true;
-            egui::Window::new("Invalid print size")
+            egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
                 .show(ui.ctx(), |ui| {
@@ -821,6 +830,21 @@ mod tests {
         h.run();
         drop(h);
         assert!(b.geometry_dialog.is_open());
+    }
+
+    #[test]
+    fn a_failed_grab_is_not_an_invalid_print_size() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        // Never drawn: no GPU data, so the readback fails.
+        let plot = crate::widget::high_level::PlotWidget::new(&rs, 0);
+        let mut b = PrintPreviewToolButton::new();
+        b.send_plot(&plot);
+        assert!(b.warning().unwrap().starts_with("Unable to grab"));
+        assert_eq!(b.warning_title(), Some("Unable to grab the plot"));
     }
 
     #[test]
