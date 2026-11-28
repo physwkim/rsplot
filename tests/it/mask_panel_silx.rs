@@ -88,3 +88,16 @@ fn panel_docks_right_and_shrinks_the_plot() {
     let tools = h.get_by_label("Draw tools").rect();
     assert!(tools.min.x >= open.max.x, "{tools:?} {open:?}");
 }
+
+/// silx `undoAction`/`redoAction` carry the arrow icons (`_BaseMaskToolsWidget.py:614-627`).
+#[test]
+fn undo_and_redo_are_icon_buttons() {
+    let (h, _) = plot2d();
+    assert!(h.query_by_label("Undo").is_none());
+    assert!(h.query_by_label("Redo").is_none());
+    assert!(h.query_by_label("Undo last mask change Ctrl+Z").is_some());
+    assert!(
+        h.query_by_label("Redo last undone mask change Ctrl+Y")
+            .is_some()
+    );
+}

@@ -1210,19 +1210,27 @@ impl MaskToolsWidget {
         if icons::icon_button(ui, "document-save", false, true, "Save mask to file").clicked() {
             let _ = self.save_mask_dialog();
         }
-        if ui
-            .add_enabled(self.can_undo(), egui::Button::new("Undo"))
-            .on_hover_text("Undo last mask change Ctrl+Z")
-            .on_disabled_hover_text("Undo last mask change Ctrl+Z")
-            .clicked()
+        // silx `undoAction` / `redoAction`: the SP_ArrowBack / SP_ArrowForward
+        // standard icons, enabled by `sigUndoable` / `sigRedoable`.
+        if icons::icon_button(
+            ui,
+            "mask-undo",
+            false,
+            self.can_undo(),
+            "Undo last mask change Ctrl+Z",
+        )
+        .clicked()
         {
             self.undo();
         }
-        if ui
-            .add_enabled(self.can_redo(), egui::Button::new("Redo"))
-            .on_hover_text("Redo last undone mask change Ctrl+Y")
-            .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
-            .clicked()
+        if icons::icon_button(
+            ui,
+            "mask-redo",
+            false,
+            self.can_redo(),
+            "Redo last undone mask change Ctrl+Y",
+        )
+        .clicked()
         {
             self.redo();
         }
@@ -2975,18 +2983,16 @@ mod tests {
     #[test]
     fn undo_and_redo_have_the_silx_tooltips() {
         use egui_kittest::kittest::Queryable;
-        for (button, tip) in [
-            ("Undo", "Undo last mask change Ctrl+Z"),
-            ("Redo", "Redo last undone mask change Ctrl+Y"),
+        for tip in [
+            "Undo last mask change Ctrl+Z",
+            "Redo last undone mask change Ctrl+Y",
         ] {
             let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(900.0, 300.0))
                 .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
             h.run();
-            h.get_by_label(button).hover();
-            h.run();
-            assert!(h.query_by_label(tip).is_some(), "{button}");
+            assert!(h.query_by_label(tip).is_some(), "{tip}");
         }
     }
 
@@ -3055,8 +3061,8 @@ mod tests {
         let xs: Vec<f32> = [
             "Load mask from file",
             "Save mask to file",
-            "Undo",
-            "Redo",
+            "Undo last mask change Ctrl+Z",
+            "Redo last undone mask change Ctrl+Y",
             "Invert current mask (Ctrl+I)",
             "Clear current mask level (Del)",
             "Clear all mask levels",
@@ -3172,10 +3178,10 @@ mod tests {
     fn toolbar_tool_buttons_paint_silx_icon_textures() {
         // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
         // and pencil are icon-only tool buttons, plus load, save, invert, clear
-        // and clear all; there is no eraser action.
+        // clear all, undo and redo; there is no eraser action.
         let mut w = MaskToolsWidget::new(4, 4);
         let n = crate::widget::icons::textured_meshes(|ui| w.show_toolbar(ui));
-        assert_eq!(n, 10);
+        assert_eq!(n, 12);
     }
 
     use super::*;

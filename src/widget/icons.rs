@@ -136,6 +136,8 @@ icon_table!(
     "mask-invert",
     "mask-clear",
     "mask-clear-all",
+    "mask-undo",
+    "mask-redo",
     "document-open",
     "plot-roi-below",
     "plot-roi-between",
