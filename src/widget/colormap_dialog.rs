@@ -1200,8 +1200,10 @@ impl ColormapDialog {
             return false;
         }
 
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 70.0), egui::Sense::drag());
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), 70.0),
+            histogram_marker_sense(self.colormap.editable),
+        );
         if !ui.is_rect_visible(rect) {
             return false;
         }
@@ -1357,6 +1359,16 @@ fn histogram_axis_fraction(value: f64, lo: f64, hi: f64, norm: Normalization) ->
     }
     let span = hi - lo;
     Some(if span > 0.0 { (value - lo) / span } else { 0.0 })
+}
+
+/// How the histogram reacts to the pointer: the markers move only while the
+/// colormap is editable (silx `addXMarker(draggable=colormap.isEditable())`).
+fn histogram_marker_sense(editable: bool) -> egui::Sense {
+    if editable {
+        egui::Sense::drag()
+    } else {
+        egui::Sense::hover()
+    }
 }
 
 /// Text and row (leading newlines) of a histogram marker's label, silx
@@ -1941,6 +1953,13 @@ mod tests {
         let again = ColormapDialog::new().with_colormap(&cmap);
         assert_eq!(again.name().as_deref(), Some("reversed gray"));
         assert!(!d.set_name("no such colormap"));
+    }
+
+    #[test]
+    fn histogram_markers_are_draggable_only_for_an_editable_colormap() {
+        // silx `_updateMarkerPosition`: `draggable=colormap.isEditable()`.
+        assert_eq!(histogram_marker_sense(true), egui::Sense::drag());
+        assert_eq!(histogram_marker_sense(false), egui::Sense::hover());
     }
 
     #[test]
