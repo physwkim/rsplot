@@ -722,6 +722,8 @@ pub(crate) fn form_row<R>(
 /// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
 /// `level` changed.
 pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
+    // silx's row is 1 px lower than the layout spacing alone puts it.
+    ui.add_space(1.0);
     form_row(ui, 24.0, |ui| {
         let caption = ui.label("Mask level:");
         spin_box(
@@ -863,6 +865,7 @@ pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
 /// "Opaque" captions under its ends. Returns whether `alpha` changed.
 pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     let mut changed = false;
+    ui.add_space(1.0);
     let mut label_width = 0.0;
     ui.horizontal(|ui| {
         label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
@@ -873,7 +876,7 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
     });
     // The labels sit under the slider's two ends (grid columns 1 and 3), in a
     // 12 px row 9 px below the slider's.
-    ui.add_space(3.0);
+    ui.add_space(1.0);
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 12.0;
         ui.horizontal(|ui| {

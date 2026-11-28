@@ -435,8 +435,8 @@ fn panel_rows_follow_silx_vertical_rhythm() {
         top("Mask below"),
         top("Mask not finite values"),
     ];
-    // Title centres are label-box centres, 1.5 px below the ink centres.
-    let want = [53.0, 80.0, 103.5, 138.5, 211.5, 346.5, 263.0, 293.0, 368.0];
+    // Title centres are label-box centres, 1 px above their ink's baseline-aligned centres.
+    let want = [54.0, 82.0, 104.0, 137.5, 210.5, 345.5, 263.0, 293.0, 368.0];
     assert_eq!(off, [0.0, 121.0, 148.0, 194.0, 221.0, 329.0, 356.0, 404.0]);
     for (g, w) in got.iter().zip(want) {
         assert!((g - w).abs() <= 1.0, "{got:?} vs {want:?}");
@@ -566,5 +566,49 @@ fn captions_are_centred_on_their_fields() {
         (cy("Min:") - edit.center().y).abs() <= 0.5,
         "{:?} {edit:?}",
         h.get_by_label("Min:").rect()
+    );
+}
+
+/// silx's Mask group rows (measured on its capture, spin outline rows 129-152
+/// under the buttons ending at 121, slider groove rows 166-171, "Transparent"
+/// ink 187-193): the spin box's top outline row is 7 px under the action
+/// buttons' rect and the slider's groove 14 px under the spin box's bottom row.
+#[test]
+fn level_and_display_rows_follow_silx_offsets() {
+    let (mut h, _) = plot2d();
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
+    let img = h.render().expect("render");
+    let bg = h.ctx.global_style().visuals.panel_fill;
+    let g = |v: u8| ((u32::from(v) * 100 + 70) / 140) as u8;
+    let outline = [g(bg.r()), g(bg.g()), g(bg.b())];
+    let spin = h
+        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .next()
+        .unwrap()
+        .rect();
+    let x = spin.min.x as u32 + 3;
+    let rows: Vec<u32> = (60..img.height())
+        .filter(|&y| img.get_pixel(x, y).0[..3] == outline)
+        .collect();
+    let (spin_top, spin_bottom) = (rows[0], rows[1]);
+    let slider = h
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .next()
+        .unwrap()
+        .rect();
+    let sx = (slider.min.x + 20.0) as u32;
+    let groove = (spin_bottom..spin_bottom + 40)
+        .find(|&y| {
+            let p = img.get_pixel(sx, y).0;
+            i32::from(p[2]) - i32::from(p[0]) > 60
+        })
+        .unwrap_or_else(|| panic!("{rows:?} {slider:?} {sx} {spin:?}"));
+    let buttons_bottom = h.get_by_label("Load mask from file").rect().max.y as u32;
+    assert_eq!(spin_bottom - spin_top, 23, "{rows:?}");
+    assert_eq!(
+        (spin_top - buttons_bottom, groove - spin_bottom),
+        (7, 14),
+        "{rows:?} groove {groove} buttons {buttons_bottom}"
     );
 }
