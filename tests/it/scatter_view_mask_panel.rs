@@ -288,7 +288,7 @@ fn scatter_sliders_fill_the_groove_and_captions_are_bold() {
     assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
 }
 
-/// The draw tool buttons are Fusion tool buttons, 24x23 at a 25 px pitch.
+/// The draw tool buttons are Fusion tool buttons, 24x23 at a 30 px pitch.
 #[test]
 fn scatter_draw_tools_are_framed_tool_buttons() {
     let h = open_panel();
@@ -303,7 +303,7 @@ fn scatter_draw_tools_are_framed_tool_buttons() {
     for r in &rects {
         assert_eq!((r.width(), r.height()), (24.0, 23.0), "{r:?}");
     }
-    assert_eq!(rects[1].min.x - rects[0].min.x, 25.0);
+    assert_eq!(rects[1].min.x - rects[0].min.x, 30.0);
 }
 
 /// The threshold and "Other tools" controls of `_BaseMaskToolsWidget`: push

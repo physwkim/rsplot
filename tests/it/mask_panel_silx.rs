@@ -309,3 +309,21 @@ fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
         "{masks:?}"
     );
 }
+
+/// silx lays the Draw tools and Threshold buttons out with the layout's 6 px
+/// spacing: 30 px pitch over 24 px buttons (the action row keeps 25 px).
+#[test]
+fn draw_tool_and_threshold_buttons_are_30_px_apart() {
+    let (h, _) = plot2d();
+    let x = |tip: &str| h.get_by_label(tip).rect().min.x;
+    let tools = [
+        "Disable masking",
+        "Rectangle selection tool: (Un)Mask a rectangular region R",
+        "Elipse selection tool: (Un)Mask a elipse region R",
+    ];
+    assert_eq!(x(tools[1]) - x(tools[0]), 30.0);
+    assert_eq!(x(tools[2]) - x(tools[1]), 30.0);
+    let below = "Mask image where values are below given threshold";
+    let between = "Mask image where values are within given range";
+    assert_eq!(x(between) - x(below), 30.0);
+}

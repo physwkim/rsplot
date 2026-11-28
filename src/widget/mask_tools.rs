@@ -482,6 +482,10 @@ pub struct MaskToolsWidget {
 /// 24 px buttons.
 const FRAMED_BUTTON_GAP: f32 = 1.0;
 
+/// Gap Qt's box layouts leave between widgets on the Fusion style (the Draw
+/// tools and Threshold button rows; the action row's container uses 1 px).
+const QT_LAYOUT_SPACING: f32 = 6.0;
+
 /// Extra gap silx's action layout leaves between button groups (measured 32 px
 /// pitch where neighbours sit 25 px apart).
 const FRAMED_GROUP_GAP: f32 = 7.0;
@@ -769,7 +773,7 @@ pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
 /// active. Ctrl inverts the direction during a draw (silx `_isMasking()`).
 pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state: &mut bool) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
+        ui.spacing_mut().item_spacing.x = QT_LAYOUT_SPACING;
         for (t, icon, tip) in [
             (MaskTool::None, "pan", "Disable masking"),
             (
@@ -832,7 +836,7 @@ pub(crate) fn column_push_button(
 /// colormap-range button was clicked.
 pub(crate) fn threshold_mode_row(ui: &mut egui::Ui, mode: &mut ThresholdMode) -> bool {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
+        ui.spacing_mut().item_spacing.x = QT_LAYOUT_SPACING;
         for m in ThresholdMode::ALL {
             if icons::framed_icon_button(ui, m.icon(), *mode == m, true, m.tooltip()).clicked() {
                 *mode = m;
