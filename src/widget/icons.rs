@@ -193,6 +193,26 @@ fn disabled_rgb(bg: [u8; 3], gray: i32) -> [u8; 3] {
     [ramp(bg[0]), ramp(bg[1]), ramp(bg[2])]
 }
 
+/// The SVG options of every icon: text resolves against the bundled DejaVu
+/// Sans only, so the glyphs do not depend on the fonts the host has installed
+/// (the icons name fonts such as Scriptina, which no host is expected to have).
+fn icon_options() -> &'static resvg::usvg::Options<'static> {
+    static OPTIONS: std::sync::OnceLock<resvg::usvg::Options<'static>> = std::sync::OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        let mut options = resvg::usvg::Options::default();
+        let db = options.fontdb_mut();
+        db.load_font_data(super::plot_font::DEJAVU_SANS.to_vec());
+        const FAMILY: &str = "DejaVu Sans";
+        db.set_serif_family(FAMILY);
+        db.set_sans_serif_family(FAMILY);
+        db.set_cursive_family(FAMILY);
+        db.set_fantasy_family(FAMILY);
+        db.set_monospace_family(FAMILY);
+        options.font_family = FAMILY.to_owned();
+        options
+    })
+}
+
 fn rasterize(name: &str, px: u32, dark: bool, mode: IconMode, bg: [u8; 3]) -> Option<ColorImage> {
     let src = svg_source(name)?;
     let src = if dark {
@@ -200,7 +220,7 @@ fn rasterize(name: &str, px: u32, dark: bool, mode: IconMode, bg: [u8; 3]) -> Op
     } else {
         src.to_owned()
     };
-    let tree = resvg::usvg::Tree::from_str(&src, &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_str(&src, icon_options()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
     let size = tree.size();
     let scale = (px as f32 / size.width()).min(px as f32 / size.height());
@@ -616,6 +636,36 @@ mod tests {
     use super::*;
 
     const BG: [u8; 3] = [239, 239, 239];
+
+    /// The black pixels of `src` drawn at 64 px.
+    fn black_pixels(src: &str) -> usize {
+        let tree = resvg::usvg::Tree::from_str(src, icon_options()).expect("valid svg");
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(64, 64).expect("pixmap");
+        let scale = 64.0 / tree.size().width();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        pixmap
+            .pixels()
+            .iter()
+            .filter(|p| p.alpha() == 255 && p.red() < 64 && p.green() < 64 && p.blue() < 64)
+            .count()
+    }
+
+    /// silx draws the 'B' of `compare-align-origin` with an SVG `<text>`.
+    #[test]
+    fn an_icon_with_svg_text_draws_its_glyphs() {
+        let src = svg_source("compare-align-origin").expect("bundled");
+        let start = src.find("<text").expect("has text");
+        let end = start + src[start..].find("</text>").expect("closed") + "</text>".len();
+        let without = format!("{}{}", &src[..start], &src[end..]);
+        assert!(
+            black_pixels(src) > black_pixels(&without) + 20,
+            "the text element draws nothing"
+        );
+    }
 
     #[test]
     fn silx_icons_of_the_mask_ruler_viewpoint_and_roi_controls_are_bundled() {
