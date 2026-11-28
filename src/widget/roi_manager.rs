@@ -369,6 +369,7 @@ impl RegionOfInterestTableWidget {
         // Cell origins per column / row, to draw the grid once the Grid has
         // laid its cells out.
         let (mut column_x, mut row_y) = (Vec::new(), Vec::new());
+        let mut header_bottom = 0.0;
         let background = ui.painter().add(egui::Shape::Noop);
         let table = egui::ScrollArea::vertical()
             .max_height(200.0)
@@ -385,6 +386,7 @@ impl RegionOfInterestTableWidget {
                             column_x.push(ui.label(h).rect.min.x);
                         }
                         ui.end_row();
+                        header_bottom = ui.cursor().min.y;
                         for (index, row) in rows.iter().enumerate() {
                             row_y.push(ui.cursor().min.y);
                             let (mut visible, mut name) = (row.visible, row.name.clone());
@@ -464,10 +466,30 @@ impl RegionOfInterestTableWidget {
             .expand2(egui::vec2(gap.x / 2.0, 2.0));
         let mut shapes = vec![egui::Shape::rect_filled(frame, 0.0, egui::Color32::WHITE)];
         let grid = egui::Stroke::new(1.0, GRID_COLOR);
+        // Fusion `QHeaderView` section: gradient, separators, darker bottom line.
+        let bg = ui.visuals().panel_fill;
+        let rule = (header_bottom - gap.y / 2.0).floor() + 0.5;
+        let header = egui::Rect::from_min_max(
+            frame.min + egui::vec2(1.0, 1.0),
+            egui::pos2(frame.max.x - 1.0, rule),
+        );
+        shapes.push(icons::vertical_gradient(
+            header,
+            icons::scaled(bg, 105, 100),
+            icons::scaled(bg, 99, 100),
+        ));
         for &x in column_x.iter().skip(1) {
-            let x = (x - gap.x / 2.0).floor() + 0.5;
+            let x = (x - gap.x / 2.0).floor();
+            shapes.push(icons::vertical_gradient(
+                egui::Rect::from_min_max(
+                    egui::pos2(x, header.min.y),
+                    egui::pos2(x + 1.0, header.max.y),
+                ),
+                icons::scaled(bg, 88, 100),
+                icons::scaled(bg, 83, 100),
+            ));
             shapes.push(egui::Shape::line_segment(
-                [egui::pos2(x, frame.min.y), egui::pos2(x, frame.max.y)],
+                [egui::pos2(x + 0.5, rule), egui::pos2(x + 0.5, frame.max.y)],
                 grid,
             ));
         }
@@ -478,6 +500,10 @@ impl RegionOfInterestTableWidget {
                 grid,
             ));
         }
+        shapes.push(egui::Shape::line_segment(
+            [egui::pos2(frame.min.x, rule), egui::pos2(frame.max.x, rule)],
+            egui::Stroke::new(1.0, icons::scaled(bg, 100, 140)),
+        ));
         shapes.push(egui::Shape::rect_stroke(
             frame,
             0.0,
@@ -1304,10 +1330,60 @@ mod tests {
     fn delete_button_is_framed() {
         let gradients = table_shapes()
             .into_iter()
-            .filter(
-                |s| matches!(s, egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default()),
-            )
+            .filter(|s| {
+                matches!(s, egui::Shape::Mesh(m)
+                    if m.texture_id == egui::TextureId::default()
+                        && m.calc_bounds().width() < 30.0
+                        && m.calc_bounds().width() > 10.0)
+            })
             .count();
         assert_eq!(gradients, 1);
+    }
+    /// Fusion's `QHeaderView` section, measured on silx's ROI table over window
+    /// 239: a vertical gradient (251 to 236), a gradient separator after every
+    /// section but the last (210 to 199) and a darker line (171) below.
+    #[test]
+    fn table_header_is_a_fusion_header_view() {
+        let shapes = table_shapes();
+        let meshes: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => Some(m),
+                _ => None,
+            })
+            .collect();
+        let near = |c: egui::Color32, v: u8| c.r().abs_diff(v) <= 2;
+        let ends = |m: &egui::Mesh| {
+            let b = m.calc_bounds();
+            let at = |y: f32| {
+                m.vertices
+                    .iter()
+                    .find(|v| (v.pos.y - y).abs() < 0.01)
+                    .map(|v| v.color)
+                    .unwrap()
+            };
+            (at(b.min.y), at(b.max.y), b)
+        };
+        let sections: Vec<_> = meshes
+            .iter()
+            .map(|m| ends(m))
+            .filter(|(top, bottom, b)| b.width() > 100.0 && near(*top, 251) && near(*bottom, 236))
+            .collect();
+        assert_eq!(sections.len(), 1, "the header gradient");
+        let separators = meshes
+            .iter()
+            .map(|m| ends(m))
+            .filter(|(top, bottom, b)| b.width() < 2.0 && near(*top, 210) && near(*bottom, 199))
+            .count();
+        assert_eq!(separators, 4);
+        let under = shapes.iter().any(|s| match s {
+            egui::Shape::LineSegment { points, stroke } => {
+                stroke.color.r().abs_diff(171) <= 2
+                    && points[0].y == points[1].y
+                    && (points[1].x - points[0].x) > 100.0
+            }
+            _ => false,
+        });
+        assert!(under, "the line below the header");
     }
 }

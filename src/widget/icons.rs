@@ -348,7 +348,7 @@ pub(crate) fn icon_button_sized(
 
 /// Scales each channel by `num/den` (Qt `QColor::darker(den/num*100)` /
 /// `lighter`, which for the gray panels measured here is the same).
-fn scaled(c: Color32, num: u32, den: u32) -> Color32 {
+pub(crate) fn scaled(c: Color32, num: u32, den: u32) -> Color32 {
     let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
     Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
 }
@@ -386,6 +386,18 @@ pub(crate) fn paint_frame(ui: &Ui, rect: Rect, checked: bool, hovered: bool, pre
     }
 }
 
+/// `rect` filled with a gradient from `top` to `bottom`.
+pub(crate) fn vertical_gradient(rect: Rect, top: Color32, bottom: Color32) -> egui::Shape {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    egui::Shape::mesh(mesh)
+}
+
 /// The resting frame of an always-framed Fusion tool button: the
 /// `darker(140)` outline over a vertical gradient `lighter(107)` to
 /// `lighter(101)`.
@@ -393,15 +405,8 @@ fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
     let bg = ui.visuals().panel_fill;
     let (top, bottom) = (scaled(bg, 107, 100), scaled(bg, 101, 100));
     let inner = rect.shrink(1.0);
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(inner.left_top(), top);
-    mesh.colored_vertex(inner.right_top(), top);
-    mesh.colored_vertex(inner.right_bottom(), bottom);
-    mesh.colored_vertex(inner.left_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
     let painter = ui.painter();
-    painter.add(mesh);
+    painter.add(vertical_gradient(inner, top, bottom));
     let outline = scaled(bg, 100, 140);
     let outline = if enabled {
         outline
