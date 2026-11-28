@@ -269,8 +269,9 @@ impl PositionInfo {
         extra: &[(&str, String)],
     ) {
         // `QWidget` background, no rule and no margin (PositionInfo.py:123).
+        let fill = ui.visuals().panel_fill;
         egui::Panel::bottom(id)
-            .frame(egui::Frame::NONE.fill(egui::Color32::from_gray(239)))
+            .frame(egui::Frame::NONE.fill(fill))
             .show_separator_line(false)
             .exact_size(ROW_HEIGHT)
             .show(ui, |ui| self.ui_with_extra(ui, cursor, snapped, extra));
@@ -1009,6 +1010,7 @@ mod converter_error_tests {
         use crate::test_util::HeadlessRun;
         let bar = PositionInfo::with_xy();
         let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
         let mut out = None;
         for _ in 0..2 {
             out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
@@ -1042,6 +1044,27 @@ mod converter_error_tests {
         assert_ne!(
             value.font_id.family,
             crate::widget::plot_font::bold_family()
+        );
+    }
+
+    #[test]
+    fn field_names_follow_the_visuals_text_colour() {
+        use crate::test_util::HeadlessRun;
+        let bar = PositionInfo::with_xy();
+        let ctx = egui::Context::default();
+        let mut v = crate::widget::palette::fusion_visuals();
+        v.override_text_color = Some(egui::Color32::from_rgb(200, 10, 20));
+        ctx.set_visuals(v);
+        let mut out = None;
+        for _ in 0..2 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                bar.ui_with_extra(ui, None, true, &[]);
+            }));
+        }
+        let shapes = out.unwrap().shapes;
+        assert_eq!(
+            label_format(&shapes, "X:").color,
+            egui::Color32::from_rgb(200, 10, 20)
         );
     }
 

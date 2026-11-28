@@ -25,6 +25,7 @@ fn plot2d() -> (Harness<'static>, Rc<RefCell<Plot2D>>) {
         .build_ui(move |ui| {
             pc.borrow_mut().show_with_toolbar(ui);
         });
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
     (h, p)
 }

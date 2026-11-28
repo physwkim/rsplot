@@ -21,6 +21,7 @@ fn the_bar_has_no_margin_around_its_labels() {
         .build_ui(move |ui| {
             plot.show_with_toolbar(ui);
         });
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
     let x = h.get_by_label("X:").rect();
     // The harness root ui has an 8 px margin on every side.

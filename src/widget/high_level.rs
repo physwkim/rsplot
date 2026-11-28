@@ -20828,7 +20828,7 @@ impl StackView {
             egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), row.response.rect.y_range());
         ui.painter().set(
             background,
-            egui::Shape::rect_filled(full_width, 0.0, egui::Color32::from_gray(239)),
+            egui::Shape::rect_filled(full_width, 0.0, ui.visuals().panel_fill),
         );
         self.play = play;
         if let Some(action) = action {

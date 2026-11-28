@@ -245,6 +245,8 @@ fn the_frame_row_is_window_grey() {
     // silx draws the browser row on the `QWidget` background (239), not the
     // 248 of the plot's surroundings.
     let mut h = harness();
+    h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
+    h.run();
     let img = h.render().expect("headless wgpu render");
     let (w, _) = img.dimensions();
     assert_eq!(pixel!(img, 9, 16), [239; 3]);

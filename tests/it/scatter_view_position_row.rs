@@ -7,7 +7,7 @@ use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{Colormap, ScatterView};
 
-fn pixels() -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
+fn pixels(panel_fill: u8) -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut sv = ScatterView::new(&rs, 0);
@@ -29,6 +29,9 @@ fn pixels() -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
             sv.show_toolbar(ui);
             sv.show(ui);
         });
+    let mut visuals = rsplot::widget::palette::fusion_visuals();
+    visuals.panel_fill = egui::Color32::from_gray(panel_fill);
+    h.ctx.set_visuals(visuals);
     h.run();
     let img = h.render().unwrap();
     let (w, hh) = img.dimensions();
@@ -40,8 +43,14 @@ fn pixels() -> (u32, u32, impl Fn(u32, u32) -> [u8; 3]) {
 
 #[test]
 fn the_position_row_is_window_grey_with_nothing_at_its_right_end() {
-    let (w, h, at) = pixels();
+    let (w, h, at) = pixels(239);
     // Right end of the row, inside the harness margin.
     assert_eq!(at(w - 8 - 5, h - 8 - 8), [239; 3]);
     assert_eq!(at(w - 8 - 200, h - 8 - 16), [239; 3]);
+}
+
+#[test]
+fn the_position_row_fill_is_the_visuals_panel_fill() {
+    let (w, h, at) = pixels(100);
+    assert_eq!(at(w - 8 - 200, h - 8 - 16), [100; 3]);
 }
