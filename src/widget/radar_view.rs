@@ -316,6 +316,8 @@ const DATA_STROKE: Color32 = Color32::WHITE;
 /// Blue 2px outline of the visible rect (silx `_VISIBLE_PEN`,
 /// `RadarView.py:168-169`).
 const VISIBLE_STROKE: Color32 = Color32::BLUE;
+/// Tooltip of the widget (silx `_TOOLTIP`).
+const TOOLTIP: &str = "Radar View:\nBlue contour: Visible area\nGray area: The image";
 /// Default widget size in points (silx `_PIXMAP_SIZE = 256`,
 /// `RadarView.py:174`).
 pub const DEFAULT_SIZE: f32 = 256.0;
@@ -354,6 +356,8 @@ pub struct RadarView {
     active_item_color: Color32,
     /// Bounds of the active image / scatter / curve; `None` is hidden.
     active_bounds: [Option<DataRect>; 3],
+    /// Where the visible rect was grabbed, relative to its top-left, while dragged.
+    grab: Option<(f64, f64)>,
 }
 
 impl Default for RadarView {
@@ -366,6 +370,7 @@ impl Default for RadarView {
             y_inverted: true,
             active_item_color: Color32::BLACK,
             active_bounds: [None; 3],
+            grab: None,
         }
     }
 }
@@ -496,21 +501,36 @@ impl RadarView {
     /// `RadarView.py:241-242`).
     pub fn ui(&mut self, ui: &mut egui::Ui, desired_size: Vec2) -> RadarResponse {
         let (rect, response) = ui.allocate_exact_size(desired_size, Sense::drag());
+        let response = response.on_hover_text(TOOLTIP);
 
         let mut dragged_limits = None;
 
-        if response.dragged() {
-            // Map the drag delta from pixels into data space and move the
-            // viewport's top-left; the inverse of the uniform fit scale turns
-            // a pixel delta into a data-space delta.
-            let mapping = self.mapping(rect);
-            let delta = response.drag_delta();
-            let data_dx = delta.x as f64 / mapping.scale;
-            let data_dy = delta.y as f64 / mapping.y_scale();
+        // silx `hoverEnterEvent`: an open hand over the visible rect.
+        if let Some(p) = response.hover_pos()
+            && point_in_rect(self.mapping(rect).data_rect_to_widget(&self.viewport), p)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
 
+        // silx moves the visible rect as a movable graphics item: only a press
+        // on it grabs it, and it follows the pointer from the grabbed point.
+        if response.drag_started() {
+            let on_viewport = ui.input(|i| i.pointer.press_origin()).filter(|&p| {
+                point_in_rect(self.mapping(rect).data_rect_to_widget(&self.viewport), p)
+            });
+            self.grab = on_viewport.map(|p| {
+                let (x, y) = self.mapping(rect).widget_to_data(p);
+                (x - self.viewport.left, y - self.viewport.top)
+            });
+        }
+        if !response.dragged() {
+            self.grab = None;
+        }
+        if let (Some((gx, gy)), Some(pointer)) = (self.grab, response.interact_pointer_pos()) {
+            let (x, y) = self.mapping(rect).widget_to_data(pointer);
             let moved = DataRect {
-                left: self.viewport.left + data_dx,
-                top: self.viewport.top + data_dy,
+                left: x - gx,
+                top: y - gy,
                 width: self.viewport.width,
                 height: self.viewport.height,
             };
@@ -926,6 +946,110 @@ mod tests {
         let after = outline_colors(&mut view);
         assert_eq!(after.iter().filter(|c| **c == Color32::RED).count(), 3);
         assert_eq!(after.iter().filter(|c| **c == Color32::BLACK).count(), 0);
+    }
+
+    /// silx moves the visible rect as a `QGraphicsItem`: only a press on it
+    /// grabs it, and it then follows the pointer from where it was grabbed, so
+    /// a clamped overshoot does not accumulate.
+    #[test]
+    fn dragging_grabs_the_visible_rect_and_follows_the_pointer() {
+        use std::{cell::RefCell, rc::Rc};
+        let state = Rc::new(RefCell::new((RadarView::default(), Rect::NOTHING)));
+        {
+            let mut s = state.borrow_mut();
+            s.0.set_data_bounds(0.0, 100.0, 0.0, 100.0);
+            s.0.set_viewport(DataRect::new(0.0, 0.0, 50.0, 50.0));
+        }
+        let shared = state.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(300.0, 300.0))
+            .build_ui(move |ui| {
+                let mut s = shared.borrow_mut();
+                let r = s.0.ui(ui, vec2(200.0, 200.0));
+                s.1 = r.response.rect;
+            });
+        h.run();
+        let at = |x: f64, y: f64| {
+            let s = state.borrow();
+            let m = s.0.mapping(s.1);
+            m.data_to_widget(x, y)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let drag = |h: &mut egui_kittest::Harness<'_>, from: Pos2, path: &[Pos2]| {
+            h.hover_at(from);
+            h.step();
+            h.event(button(from, true));
+            h.step();
+            for p in path {
+                h.hover_at(*p);
+                h.step();
+            }
+            h.event(button(*path.last().unwrap(), false));
+            h.step();
+        };
+
+        // A press outside the visible rect moves nothing.
+        drag(&mut h, at(75.0, 75.0), &[at(80.0, 80.0), at(90.0, 90.0)]);
+        assert_eq!(state.borrow().0.viewport.left, 0.0);
+
+        // Grab at (10, 10), overshoot far right, come back to x = 40: the rect
+        // is 40 - 10 = 30 from the left, not pulled back by the overshoot.
+        drag(
+            &mut h,
+            at(10.0, 10.0),
+            &[at(30.0, 10.0), at(150.0, 10.0), at(40.0, 10.0)],
+        );
+        let left = state.borrow().0.viewport.left;
+        assert!((left - 30.0).abs() < 0.5, "left = {left}");
+    }
+
+    /// silx `_DraggableRectItem.hoverEnterEvent` shows an open hand over the
+    /// visible rect and restores the cursor when leaving it.
+    #[test]
+    fn hovering_the_visible_rect_shows_the_open_hand_cursor() {
+        use crate::test_util::HeadlessRun;
+        let mut view = RadarView::default();
+        view.set_data_bounds(0.0, 100.0, 0.0, 100.0);
+        view.set_viewport(DataRect::new(0.0, 0.0, 50.0, 50.0));
+        let ctx = egui::Context::default();
+        let origin = std::cell::Cell::new(Pos2::ZERO);
+        let mut frame = |pointer: Option<Pos2>| {
+            let mut raw = egui::RawInput::default();
+            raw.events.extend(pointer.map(egui::Event::PointerMoved));
+            ctx.run_headless(raw, |ui| {
+                origin.set(view.ui(ui, vec2(200.0, 200.0)).response.rect.min);
+            })
+            .platform_output
+            .cursor_icon
+        };
+        frame(None);
+        let inside = origin.get() + vec2(20.0, 20.0);
+        let outside = origin.get() + vec2(150.0, 150.0);
+        frame(Some(inside));
+        assert_eq!(frame(None), egui::CursorIcon::Grab);
+        frame(Some(outside));
+        assert_eq!(frame(None), egui::CursorIcon::Default);
+    }
+
+    /// silx `_TOOLTIP`.
+    #[test]
+    fn hovering_the_radar_explains_its_contours() {
+        use egui_kittest::kittest::Queryable;
+        let mut view = RadarView::default();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(300.0, 300.0))
+            .build_ui(move |ui| {
+                view.ui(ui, vec2(200.0, 200.0));
+            });
+        h.run();
+        h.hover_at(pos2(100.0, 100.0));
+        h.run();
+        h.get_by_label("Radar View:\nBlue contour: Visible area\nGray area: The image");
     }
 
     /// A visible active-item rect is a scene item, so `itemsBoundingRect`

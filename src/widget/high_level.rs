@@ -7288,6 +7288,8 @@ impl PlotWidget {
                         symbol: data.symbol,
                         visible: self.backend.is_item_visible(record.handle),
                         highlighted: self.active.contains(record.handle),
+                        colormap: None,
+                        symbol_colormap: None,
                     },
                 ))
             })
@@ -18882,8 +18884,13 @@ impl StackView {
         self.height = height;
         self.frames = frames;
         self.colormap = colormap;
-        if let Some(perspective) = perspective {
+        if let Some(perspective) = perspective
+            && perspective != self.perspective
+        {
             self.perspective = perspective;
+            // silx `setStack(perspective=)` goes through `setPerspective`.
+            self.stack_events
+                .push(StackViewEvent::PlaneSelectionChanged(perspective));
         }
         if let Some(calibrations) = calibrations {
             self.calibrations = calibrations;
@@ -18941,8 +18948,13 @@ impl StackView {
         }
         self.volume = Some((data, shape));
         self.colormap = colormap;
-        if let Some(perspective) = perspective {
+        if let Some(perspective) = perspective
+            && perspective != self.perspective
+        {
             self.perspective = perspective;
+            // silx `setStack(perspective=)` goes through `setPerspective`.
+            self.stack_events
+                .push(StackViewEvent::PlaneSelectionChanged(perspective));
         }
         if let Some(calibrations) = calibrations {
             self.calibrations = calibrations;
@@ -18973,7 +18985,13 @@ impl StackView {
         self.perspective = perspective;
         let size = self.volume.as_ref().map(|(_, [d0, d1, d2])| d0 * d1 * d2);
         if size.is_some() {
+            let on_first_frame = self.current_frame == 0;
             self.rebuild_volume_frames();
+            // silx `createTransposedView` resets the browser to 0 and reports
+            // that frame even when it was already 0.
+            if on_first_frame {
+                self.stack_events.push(StackViewEvent::FrameChanged(0));
+            }
         }
         self.stack_events
             .push(StackViewEvent::PlaneSelectionChanged(perspective));
@@ -19446,6 +19464,12 @@ impl StackView {
     /// Set the colormap applied to all frames; it is also the plot's default
     /// colormap, as in silx `StackView.setColormap`.
     pub fn set_colormap(&mut self, colormap: Colormap) {
+        // silx `setColormap`: back to zoom mode, its box in the colormap's
+        // cursor colour.
+        let [r, g, b, a] = colormap.cursor_color;
+        self.inner.set_interaction_mode(PlotInteractionMode::Zoom);
+        self.inner
+            .set_zoom_color(Some(Color32::from_rgba_unmultiplied(r, g, b, a)));
         self.inner.set_default_colormap(colormap.clone());
         self.colormap = colormap;
         self.mark_dirty();

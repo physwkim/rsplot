@@ -1,7 +1,7 @@
 use crate::core::backend::ItemHandle;
 use crate::core::colormap::{AutoscaleMode, Colormap, ColormapName, Normalization};
 use crate::core::histogram::compute_histogram;
-use crate::core::marker::Marker;
+use crate::core::marker::{Marker, MarkerConstraint, MarkerFilter};
 use crate::core::plot::{DataMargins, DataRange, Plot};
 use crate::core::transform::Scale;
 use crate::core::triangles::Triangles;
@@ -158,6 +158,8 @@ pub struct ColormapDialog {
     /// Data area of the histogram plot on the last frame, to aim a test's drag.
     #[cfg(test)]
     histogram_area: egui::Rect,
+    /// Pixel height of the histogram plot as last drawn: silx symbols are sized in pixels.
+    histogram_height_px: f64,
     /// The marker whose drag ended this frame, for [`Self::release_bound`].
     released: Option<Bound>,
 }
@@ -336,6 +338,7 @@ impl Default for ColormapDialog {
             histogram_plot: Plot::new(0),
             #[cfg(test)]
             histogram_area: egui::Rect::NOTHING,
+            histogram_height_px: 200.0,
             released: None,
         }
     }
@@ -506,16 +509,16 @@ impl ColormapDialog {
         }
     }
 
-    /// Move one bound to `value` from a histogram drag; the bound is pinned
-    /// and cannot cross the other one.
+    /// Move one bound to `value` from a histogram drag; the bound is pinned.
+    /// The marker constraints already keep it from crossing the other one.
     pub(crate) fn drag_bound(&mut self, bound: Bound, value: f64) {
         match bound {
             Bound::Min => {
-                self.vmin = value.min(self.vmax);
+                self.vmin = value;
                 self.vmin_auto = false;
             }
             Bound::Max => {
-                self.vmax = value.max(self.vmin);
+                self.vmax = value;
                 self.vmax_auto = false;
             }
             Bound::Gamma => self.gamma = gamma_from_marker(value, self.vmin, self.vmax),
@@ -670,6 +673,15 @@ impl ColormapDialog {
     /// histogram and autoscale, and an edit is applied to the plot's default
     /// colormap in real time. A thin wrapper over [`Self::show_colormap`].
     pub fn show(&mut self, ctx: &egui::Context, plot: &mut Plot2D) {
+        // silx `ColormapAction`: the dialog opens on the colormap the plot
+        // shows (the active item's, else the plot default).
+        if self.open && !self.was_open {
+            let cmap = plot
+                .colorbar_colormap()
+                .unwrap_or_else(|| plot.default_colormap())
+                .clone();
+            self.set_colormap(&cmap);
+        }
         let pixels = plot.get_image_pixels_raw();
         let mut source = ColormapSource::from_plot(plot, pixels.as_deref());
         let (x0, x1) = plot.get_graph_x_limits();
@@ -1206,6 +1218,7 @@ impl ColormapDialog {
                 )
             })
             .inner;
+        self.histogram_height_px = f64::from(response.transform.area.height()).max(1.0);
         #[cfg(test)]
         {
             self.histogram_area = response.transform.area;
@@ -1253,7 +1266,12 @@ impl ColormapDialog {
 
         plot.triangles = vec![bars];
         plot.triangles.extend(histogram_strip_triangles(
-            &self.lut, norm, self.gamma, vmin, vmax,
+            &self.lut,
+            norm,
+            self.gamma,
+            vmin,
+            vmax,
+            self.histogram_height_px,
         ));
 
         // Min / Max / Gamma markers, blue and labelled as silx `addXMarker`;
@@ -1275,6 +1293,7 @@ impl ColormapDialog {
             marker.color = egui::Color32::BLUE;
             marker.text = Some(histogram_marker_label(bound).to_owned());
             marker.is_draggable = bound == Bound::Gamma || self.colormap.editable;
+            marker.constraint = histogram_marker_constraint(bound, vmin, vmax);
             let index = plot.add_marker(marker);
             debug_assert_eq!(index, plot.marker_handles.len());
             plot.marker_handles.push(handle);
@@ -1290,6 +1309,19 @@ impl ColormapDialog {
             });
         }
     }
+}
+
+/// silx `_plotMin/Max/GammaMarkerConstraint`: Min cannot pass `vmax`, Max
+/// cannot pass `vmin`, Gamma stays inside `[vmin, vmax]`.
+fn histogram_marker_constraint(bound: Bound, vmin: f64, vmax: f64) -> MarkerConstraint {
+    MarkerConstraint::Custom(MarkerFilter::new(move |x, y| {
+        let x = match bound {
+            Bound::Min => x.min(vmax),
+            Bound::Max => x.max(vmin),
+            Bound::Gamma => x.max(vmin).min(vmax),
+        };
+        (x, y)
+    }))
 }
 
 /// The names the colormap combo lists (silx `ColormapNameComboBox`): the
@@ -1348,6 +1380,9 @@ const HISTOGRAM_MARGINS: DataMargins = DataMargins {
 /// `_bound`, `-0.1..1`).
 const HISTOGRAM_Y_MIN: f64 = -0.1;
 
+/// Y span of the fitted histogram plot: `-0.1..1` plus the 0.01 data margin each side.
+const HISTOGRAM_Y_SPAN: f64 = (1.0 - HISTOGRAM_Y_MIN) * 1.02;
+
 /// Marker handle of each bound in the histogram plot, in draw order.
 const HISTOGRAM_MARKERS: [(ItemHandle, Bound); 3] =
     [(1, Bound::Min), (2, Bound::Gamma), (3, Bound::Max)];
@@ -1402,6 +1437,7 @@ fn histogram_strip_triangles(
     gamma: f32,
     vmin: f64,
     vmax: f64,
+    height_px: f64,
 ) -> Option<Triangles> {
     const STEPS: usize = 256;
     if !(vmin.is_finite() && vmax.is_finite())
@@ -1410,15 +1446,28 @@ fn histogram_strip_triangles(
     {
         return None;
     }
-    let (y0, y1) = (HISTOGRAM_Y_MIN + 0.01, HISTOGRAM_Y_MIN + 0.09);
+    // Linear is silx's image over -0.09..-0.01; the other norms are `|`
+    // symbols at y = -0.05, 7 px tall (symbol size 6, made odd).
+    let (y0, y1) = if norm == Normalization::Linear {
+        (HISTOGRAM_Y_MIN + 0.01, HISTOGRAM_Y_MIN + 0.09)
+    } else {
+        let half = 3.5 * HISTOGRAM_Y_SPAN / height_px;
+        (-0.05 - half, -0.05 + half)
+    };
+    // Linear: the image's 256 equal cells. Otherwise 256 ticks on
+    // `linspace`/`geomspace` (`i / 255`), each drawn up to the midpoints to
+    // its neighbours.
+    let tick = |i: usize| histogram_axis_value(i as f64 / (STEPS - 1) as f64, vmin, vmax, norm);
+    let edge = |i: usize| match norm {
+        Normalization::Linear => vmin + (vmax - vmin) * i as f64 / STEPS as f64,
+        _ if i == 0 => vmin,
+        _ if i == STEPS => vmax,
+        _ => 0.5 * (tick(i - 1) + tick(i)),
+    };
     let (mut x, mut y, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for s in 0..STEPS {
-        let t = |k: usize| k as f64 / STEPS as f64;
-        let (a, b) = (
-            histogram_axis_value(t(s), vmin, vmax, norm),
-            histogram_axis_value(t(s + 1), vmin, vmax, norm),
-        );
-        let c = histogram_strip_color(lut, norm, gamma, (s as f64 + 0.5) / STEPS as f64);
+        let (a, b) = (edge(s), edge(s + 1));
+        let c = histogram_strip_color(lut, norm, gamma, s as f64);
         let n = x.len() as u32;
         x.extend([a, b, b, a]);
         y.extend([y0, y0, y1, y1]);
@@ -1437,10 +1486,10 @@ fn histogram_axis_value(t: f64, lo: f64, hi: f64, norm: Normalization) -> f64 {
     }
 }
 
-/// Colour of the strip under the histogram at `t` (`0..=1`) across the colormap
+/// Colour of the strip under the histogram for ramp entry `value` (`0..=255`) across the colormap
 /// range — silx `_updateLutItem`: a 0..255 LUT on the axis, keeping the
 /// dialog's normalization except Linear and Log, whose axis already carries it.
-fn histogram_strip_color(lut: &[[u8; 4]], norm: Normalization, gamma: f32, t: f64) -> [u8; 4] {
+fn histogram_strip_color(lut: &[[u8; 4]], norm: Normalization, gamma: f32, value: f64) -> [u8; 4] {
     let norm = match norm {
         Normalization::Linear | Normalization::Log => Normalization::Linear,
         other => other,
@@ -1449,7 +1498,7 @@ fn histogram_strip_color(lut: &[[u8; 4]], norm: Normalization, gamma: f32, t: f6
         .with_normalization(norm)
         .with_gamma(gamma);
     cmap.lut = lut.to_vec();
-    cmap.color_at(t * 255.0)
+    cmap.color_at(value)
 }
 
 /// The auto-histogram data range for a normalization — silx
@@ -1972,13 +2021,18 @@ mod tests {
         // silx `_updateLutItem` places the LUT between posMin and posMax; outside
         // that span no colour is drawn.
         let lut = Colormap::new(ColormapName::Gray, 0.0, 1.0).lut;
-        let strip = histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 2.0, 6.0).unwrap();
+        let strip =
+            histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 2.0, 6.0, 200.0).unwrap();
         let min = strip.x.iter().copied().fold(f64::INFINITY, f64::min);
         let max = strip.x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         assert_eq!((min, max), (2.0, 6.0));
         // A log axis cannot show a range reaching 0 or below.
-        assert!(histogram_strip_triangles(&lut, Normalization::Log, 2.0, -1.0, 100.0).is_none());
-        assert!(histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 5.0, 5.0).is_none());
+        assert!(
+            histogram_strip_triangles(&lut, Normalization::Log, 2.0, -1.0, 100.0, 200.0).is_none()
+        );
+        assert!(
+            histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 5.0, 5.0, 200.0).is_none()
+        );
     }
 
     #[test]
@@ -2093,6 +2147,28 @@ mod tests {
     }
 
     #[test]
+    fn range_markers_are_constrained_to_the_finite_range_as_silx() {
+        // silx `_plotMin/Max/GammaMarkerConstraint`: Min stops at vmax, Max at
+        // vmin, Gamma stays inside `[vmin, vmax]`.
+        let dialog = range_dialog(Normalization::Gamma, true);
+        let d = dialog.borrow();
+        let moved = |bound: Bound, x: f64| {
+            let i = HISTOGRAM_MARKERS
+                .iter()
+                .position(|(_, b)| *b == bound)
+                .unwrap();
+            let m = &d.histogram_plot.markers[i];
+            crate::core::marker::apply_constraint(&m.constraint, (4.0, 0.0), (x, 0.3)).0
+        };
+        assert_eq!(moved(Bound::Min, 9.0), 6.0);
+        assert_eq!(moved(Bound::Min, 1.0), 1.0);
+        assert_eq!(moved(Bound::Max, 1.0), 2.0);
+        assert_eq!(moved(Bound::Max, 9.0), 9.0);
+        assert_eq!(moved(Bound::Gamma, 9.0), 6.0);
+        assert_eq!(moved(Bound::Gamma, 1.0), 2.0);
+    }
+
+    #[test]
     fn dragging_the_min_marker_of_an_editable_colormap_moves_the_bound() {
         let dialog = drag_min_marker(true);
         let d = dialog.borrow();
@@ -2153,6 +2229,69 @@ mod tests {
     }
 
     #[test]
+    fn non_linear_strip_is_a_7_px_band_centred_at_minus_0_05() {
+        // silx draws Log and the other norms as a scatter of `|` symbols at
+        // y = -0.05: size 6 -> 7 px tall. Linear stays the image (-0.09..-0.01).
+        let lut = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
+        let extent = |norm, px| {
+            let t = histogram_strip_triangles(&lut, norm, 2.0, 1.0, 100.0, px).unwrap();
+            let lo = t.y.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = t.y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (lo, hi)
+        };
+        let (lo, hi) = extent(Normalization::Linear, 200.0);
+        assert!((lo + 0.09).abs() < 1e-12 && (hi + 0.01).abs() < 1e-12);
+        let half = 3.5 * HISTOGRAM_Y_SPAN / 200.0;
+        for norm in [Normalization::Log, Normalization::Sqrt] {
+            let (lo, hi) = extent(norm, 200.0);
+            assert!(
+                (lo + 0.05 + half).abs() < 1e-12 && (hi + 0.05 - half).abs() < 1e-12,
+                "{norm:?} {lo} {hi}"
+            );
+        }
+    }
+
+    #[test]
+    fn histogram_strip_cell_i_is_the_colormap_of_value_i_as_silx() {
+        // silx `_updateLutItem` colours entry `i` of a 0..255 ramp through the
+        // 0..255 colormap (the normalization too, except Linear/Log): the cell
+        // for tick `i` has exactly `color_at(i)`; ticks sit on `linspace`
+        // (`geomspace` under Log) and the strip spans `[vmin, vmax]`.
+        let lut = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
+        for norm in [
+            Normalization::Linear,
+            Normalization::Log,
+            Normalization::Sqrt,
+        ] {
+            let strip = histogram_strip_triangles(&lut, norm, 2.0, 1.0, 100.0, 200.0).unwrap();
+            let cmap_norm = if norm == Normalization::Log {
+                Normalization::Linear
+            } else {
+                norm
+            };
+            let mut cmap =
+                Colormap::new(ColormapName::Viridis, 0.0, 255.0).with_normalization(cmap_norm);
+            cmap.lut = lut.clone();
+            for i in 0..256 {
+                let c = strip.colors[4 * i];
+                assert_eq!(
+                    [c.r(), c.g(), c.b()],
+                    cmap.color_at(i as f64)[..3],
+                    "{norm:?} cell {i}"
+                );
+            }
+            if norm == Normalization::Log {
+                // tick 128 of geomspace(1, 100, 256) lies inside its cell
+                let tick = 100f64.powf(128.0 / 255.0);
+                assert!(
+                    strip.x[4 * 128] <= tick && tick <= strip.x[4 * 128 + 1],
+                    "{tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn histogram_strip_applies_the_normalization_over_the_lut() {
         // silx `_updateLutItem`: the strip is a 0..255 colormap that keeps the
         // dialog's normalization, except LINEAR and LOGARITHM which use a
@@ -2162,12 +2301,12 @@ mod tests {
         let linear = Colormap::new(name, 0.0, 255.0);
         let sqrt = Colormap::new(name, 0.0, 255.0).with_normalization(Normalization::Sqrt);
         let at = |norm, t| histogram_strip_color(&lut, norm, 2.0, t);
-        assert_eq!(at(Normalization::Linear, 0.25), linear.color_at(63.75));
-        assert_eq!(at(Normalization::Log, 0.25), linear.color_at(63.75));
-        assert_eq!(at(Normalization::Sqrt, 0.25), sqrt.color_at(63.75));
+        assert_eq!(at(Normalization::Linear, 63.75), linear.color_at(63.75));
+        assert_eq!(at(Normalization::Log, 63.75), linear.color_at(63.75));
+        assert_eq!(at(Normalization::Sqrt, 63.75), sqrt.color_at(63.75));
         assert_ne!(
-            at(Normalization::Sqrt, 0.25),
-            at(Normalization::Linear, 0.25)
+            at(Normalization::Sqrt, 63.75),
+            at(Normalization::Linear, 63.75)
         );
     }
 
@@ -2310,9 +2449,6 @@ mod tests {
         dialog.drag_bound(Bound::Min, 4.0);
         assert_eq!((dialog.vmin, dialog.vmax), (4.0, 8.0));
         assert!(!dialog.vmin_auto && dialog.vmax_auto);
-        // A bound cannot cross the other one.
-        dialog.drag_bound(Bound::Min, 9.0);
-        assert_eq!(dialog.vmin, 8.0);
     }
 
     #[test]

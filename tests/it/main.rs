@@ -2,6 +2,7 @@
 
 mod action_shortcuts;
 mod aggregation_mode_signal;
+mod colormap_dialog_open;
 mod compare_a_minus_b;
 mod compare_images_signals;
 mod complex_image_item;
@@ -172,6 +173,7 @@ mod shape_overlay_flag;
 mod stack_profile_window;
 mod stack_view_data;
 mod stack_view_frame_spin;
+mod stack_view_signals_parity;
 mod stack_view_value_changed;
 mod stats_feed_items;
 mod stats_manual_hidden_row;

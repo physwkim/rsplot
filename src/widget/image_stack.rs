@@ -207,6 +207,10 @@ impl LoadSchedule {
         }
     }
 
+    fn is_failed(&self, i: usize) -> bool {
+        matches!(self.state.get(i), Some(LoadState::Failed))
+    }
+
     fn mark_failed(&mut self, i: usize) {
         if let Some(s) = self.state.get_mut(i) {
             *s = LoadState::Failed;
@@ -383,6 +387,20 @@ impl FrameNav {
             self.current = clamped;
             self.dirty = true;
         }
+    }
+
+    /// Jump to frame `index` from a programmatic call: `Err` past the last
+    /// frame (silx `setCurrentUrlIndex` raises `ValueError`); an empty stack
+    /// ignores it (silx `_urls is None`).
+    fn go_to(&mut self, index: usize) -> Result<(), String> {
+        if !self.frames.is_empty() && index >= self.frames.len() {
+            return Err(format!(
+                "index {index} out of bounds for {} frames",
+                self.frames.len()
+            ));
+        }
+        self.set_current(index);
+        Ok(())
     }
 
     /// Step to the next frame, clamping at the last (silx `_nextClicked`).
@@ -946,9 +964,10 @@ impl ImageStack {
         self.nav.current
     }
 
-    /// Jump to frame `index`, clamped to `[0, len)`. An empty stack is a no-op.
-    pub fn set_current(&mut self, index: usize) {
-        self.nav.set_current(index);
+    /// Show frame `index` (silx `setCurrentUrlIndex`); `Err` when it is past
+    /// the last frame (silx `ValueError`). An empty stack ignores the call.
+    pub fn set_current(&mut self, index: usize) -> Result<(), String> {
+        self.nav.go_to(index)
     }
 
     /// Step to the next frame, clamping at the last. No-op at the last frame.
@@ -1183,7 +1202,7 @@ impl ImageStack {
         }
 
         let response = self.plot.show(ui).response;
-        if !self.nav.current_is_displayable() && !self.nav.is_empty() {
+        if shows_waiting_overlay(&self.nav, &self.schedule) {
             Self::paint_waiting_overlay(ui, response.rect);
         }
         response
@@ -1297,6 +1316,13 @@ impl ImageStack {
     }
 }
 
+/// The waiting overlay shows while the current slot has nothing to display,
+/// except once its load failed: silx `_urlLoaded` hides it whatever the load
+/// returned.
+fn shows_waiting_overlay(nav: &FrameNav, schedule: &LoadSchedule) -> bool {
+    !nav.is_empty() && !nav.current_is_displayable() && !schedule.is_failed(nav.current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1315,6 +1341,18 @@ mod tests {
         let mut n = FrameNav::default();
         n.set_frames(frames);
         n
+    }
+
+    #[test]
+    fn waiting_overlay_stops_once_the_current_load_failed() {
+        let mut n = nav(vec![None, None]);
+        let mut s = LoadSchedule::default();
+        s.reset(2);
+        assert!(shows_waiting_overlay(&n, &s));
+        s.mark_failed(0);
+        assert!(!shows_waiting_overlay(&n, &s));
+        n.set_current(1);
+        assert!(shows_waiting_overlay(&n, &s));
     }
 
     // ── Per-frame autoscale (R2-1) ──────────────────────────────────────────
@@ -1368,6 +1406,16 @@ mod tests {
         let mut n = nav(vec![frame("a"), frame("b"), frame("c")]);
         n.set_current(99);
         assert_eq!(n.current, 2); // clamped to len-1.
+    }
+
+    #[test]
+    fn go_to_past_the_last_frame_is_an_error_and_keeps_the_current_one() {
+        let mut n = nav(vec![frame("a"), frame("b"), frame("c")]);
+        assert!(n.go_to(1).is_ok());
+        assert_eq!(n.current, 1);
+        assert!(n.go_to(3).is_err());
+        assert_eq!(n.current, 1);
+        assert!(nav(vec![]).go_to(5).is_ok());
     }
 
     #[test]
