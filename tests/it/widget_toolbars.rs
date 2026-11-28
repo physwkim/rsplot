@@ -279,6 +279,51 @@ fn compare_images_modes_are_silx_dropdown_buttons_and_a_keypoints_toggle() {
 }
 
 #[test]
+fn compare_images_toolbar_is_silx_order_with_the_rest_in_the_extras_menu() {
+    // silx CompareImages: InteractiveModeToolBar, ImageToolBar (reset,
+    // colormap, aspect, X/Y origin), CompareImagesToolBar. The rsplot-only
+    // buttons sit in the trailing "…" menu.
+    let (mut h, w) = harness(
+        |rs| CompareImages::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    assert_eq!(
+        l,
+        [
+            "Zoom-in on mouse selection",
+            "Pan the view",
+            "Auto-scale the graph",
+            "Change colormap",
+            "Aspect ratio is kept",
+            "X-axis origin is on the left",
+            "Y-axis origin is at the bottom",
+            "Vertical compare mode",
+            "Align images on their upper-left pixel",
+            "Display/hide alignment keypoints",
+        ],
+        "{l:?}"
+    );
+    click(&mut h, &w, "…");
+    for want in [
+        "X-axis scale is linear",
+        "Y-axis scale is linear",
+        "Enable x-axis auto-scale when checked.\nIf unchecked, x-axis does not change when reseting zoom.",
+        "Enable y-axis auto-scale when checked.\nIf unchecked, y-axis does not change when reseting zoom.",
+        "Toggle grid (on/off)",
+        "Change curve line and markers style",
+        "Copy a snapshot of the plot into the clipboard",
+        "Save curve/image/plot snapshot dialog",
+        "Open print dialog",
+        "Enable crosshair cursor when checked",
+    ] {
+        assert!(h.query_by_label(want).is_some(), "{want}");
+    }
+}
+
+#[test]
 fn plot_window_buttons_trigger_their_actions() {
     let (mut h, w) = harness(
         |rs| PlotWidget::new(rs, 0),

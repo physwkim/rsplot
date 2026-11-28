@@ -884,6 +884,9 @@ enum ToolbarKind {
     Window,
     Curves,
     Image,
+    /// `CompareImages`: interactive mode, `ImageToolBar`, then the compare
+    /// buttons; everything else is in the "…" menu.
+    Compare,
 }
 
 impl ToolbarKind {
@@ -892,7 +895,9 @@ impl ToolbarKind {
     fn log_icons(self) -> (ToolbarIcon, ToolbarIcon) {
         match self {
             Self::Window => (ToolbarIcon::LogX, ToolbarIcon::LogY),
-            Self::Curves | Self::Image => (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY),
+            Self::Curves | Self::Image | Self::Compare => {
+                (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY)
+            }
         }
     }
 
@@ -910,6 +915,10 @@ impl ToolbarKind {
             Self::Image => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
                 Grid, CurveStyle, MinorGrid, Cursor,
+            ],
+            Self::Compare => &[
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
+                Grid, CurveStyle, MinorGrid, Cursor, ShowAxis, Colorbar, Copy, Save, Print,
             ],
         }
     }
@@ -7976,6 +7985,7 @@ impl PlotWidget {
                 self.show_toolbar_item(ui, ToolbarItem::Roi, out);
                 self.show_toolbar_item(ui, ToolbarItem::Fit, out);
             }
+            ToolbarKind::Compare => image.draw(ui, self, out),
             ToolbarKind::Image => {
                 image.draw(ui, self, out);
                 for item in [
@@ -7989,7 +7999,9 @@ impl PlotWidget {
         }
         self.image_toolbar = image;
         icons::toolbar_separator(ui);
-        OutputToolBar::new().draw(ui, self, out);
+        if kind != ToolbarKind::Compare {
+            OutputToolBar::new().draw(ui, self, out);
+        }
         if let Some(tools) = inserted {
             icons::toolbar_separator(ui);
             tools(ui);
@@ -14115,6 +14127,7 @@ impl CompareImages {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_keep_data_aspect_ratio(true);
+        inner.toolbar_kind = ToolbarKind::Compare;
         // silx `CompareImages.__init__`.
         inner.set_axes_displayed(false);
         // silx `CompareImages` has no `ColorBarWidget`.
@@ -14468,10 +14481,7 @@ impl CompareImages {
             }
         }
         self.inner.tool_checked.colormap = self.colormap_dialog.open;
-        let mut colormap_out = ToolbarResponse::default();
-        let _ = self.inner.show_toolbar_with(ui, |ui, plot| {
-            // silx `ImageToolBar` colormap action.
-            plot.show_toolbar_item(ui, ToolbarItem::Colormap, &mut colormap_out);
+        let colormap_out = self.inner.show_toolbar_inserting(ui, &mut |ui| {
             // silx `VisualizationModeToolButton` (InstantPopup).
             let face = icons::icon_button(ui, mode.icon(), false, true, mode.tooltip());
             egui::Popup::menu(&face).show(|ui| {
