@@ -14828,10 +14828,19 @@ impl CompareImages {
     /// `compare_aligned_coords`. Each value is `None` when that image has no
     /// data or the mapped position is outside it.
     pub fn raw_pixel_data(&self, x: f64, y: f64) -> (Option<f32>, Option<f32>) {
+        let ((xa, ya), (xb, yb)) = self.raw_pixel_coords(x, y);
+        (
+            compare_pixel_at(self.width_a, self.height_a, &self.data_a, xa, ya),
+            compare_pixel_at(self.width_b, self.height_b, &self.data_b, xb, yb),
+        )
+    }
+
+    /// Display position `(x, y)` mapped into each raw image's own coordinates.
+    fn raw_pixel_coords(&self, x: f64, y: f64) -> ((f64, f64), (f64, f64)) {
         // AUTO maps the display (A-grid) coordinate to B through the estimated
         // affine `(x_b, y_b) = matrix·(x, y) + offset`; A is identity (padded
         // top-left). Every other mode uses the analytic per-mode remap.
-        let ((xa, ya), (xb, yb)) = match (self.alignment, self.auto.as_ref()) {
+        match (self.alignment, self.auto.as_ref()) {
             (CompareAlignment::Auto, Some(al)) => {
                 let [[a, b], [c, d]] = al.matrix;
                 let (tx, ty) = al.offset;
@@ -14846,11 +14855,7 @@ impl CompareImages {
                 self.width_b,
                 self.height_b,
             ),
-        };
-        (
-            compare_pixel_at(self.width_a, self.height_a, &self.data_a, xa, ya),
-            compare_pixel_at(self.width_b, self.height_b, &self.data_b, xb, yb),
-        )
+        }
     }
 
     /// Show a status bar with the raw A / B pixel values under the cursor (silx `CompareImagesStatusBar`, the `ImageA:`/
@@ -14886,17 +14891,48 @@ impl CompareImages {
         let Some([x, y]) = cursor else {
             return ("ImageA: NA".to_owned(), "ImageB: NA".to_owned());
         };
-        let (a, b) = self.raw_pixel_data(x, y);
-        let a_text = match a {
-            Some(v) if !self.data_a.is_empty() => format!("{v:.6}"),
-            _ => "NA".to_owned(),
+        let ((xa, ya), (xb, yb)) = self.raw_pixel_coords(x, y);
+        let a_text = match self.status_pixel(
+            &self.rgba_a,
+            (self.width_a, self.height_a),
+            &self.data_a,
+            xa,
+            ya,
+        ) {
+            _ if self.data_a.is_empty() => "NA".to_owned(),
+            Some(text) => text,
+            None => "NA".to_owned(),
         };
         let b_text = if self.data_b.is_empty() {
             "NA".to_owned()
         } else {
-            b.map_or_else(|| "No data".to_owned(), |v| format!("{v:.6}"))
+            self.status_pixel(
+                &self.rgba_b,
+                (self.width_b, self.height_b),
+                &self.data_b,
+                xb,
+                yb,
+            )
+            .unwrap_or_else(|| "No data".to_owned())
         };
         (format!("ImageA: {a_text}"), format!("ImageB: {b_text}"))
+    }
+
+    /// One readout value (silx `_formatData`): `R:%d G:%d B:%d A:%d` for an
+    /// RGBA image, `%f` for a scalar one; `None` outside the image.
+    fn status_pixel(
+        &self,
+        rgba: &Option<Vec<[u8; 4]>>,
+        (w, h): (u32, u32),
+        data: &[f32],
+        x: f64,
+        y: f64,
+    ) -> Option<String> {
+        if let Some(pixels) = rgba {
+            let [r, g, b, a] = compare_pixel_at_rgba(w, h, pixels, x, y)?;
+            return Some(format!("R:{r} G:{g} B:{b} A:{a}"));
+        }
+        compare_pixel_at(w, h, data, x, y).map(|v| format!("{v:.6}"))
     }
 
     /// Build the composite RGBA pixel array for the current mode and split,
@@ -15145,6 +15181,24 @@ pub fn compare_pixel_at(width: u32, height: u32, data: &[f32], x: f64, y: f64) -
     }
     let col = x as usize;
     let row = y as usize;
+    if col >= width as usize || row >= height as usize {
+        return None;
+    }
+    data.get(row * width as usize + col).copied()
+}
+
+/// [`compare_pixel_at`] for RGBA pixels.
+fn compare_pixel_at_rgba(
+    width: u32,
+    height: u32,
+    data: &[[u8; 4]],
+    x: f64,
+    y: f64,
+) -> Option<[u8; 4]> {
+    if x < 0.0 || y < 0.0 {
+        return None;
+    }
+    let (col, row) = (x as usize, y as usize);
     if col >= width as usize || row >= height as usize {
         return None;
     }

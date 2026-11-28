@@ -330,3 +330,21 @@ fn status_bar_fields_sit_in_sunken_panels() {
     // Two fields (no transformation outside AUTO), four bevel edges each.
     assert_eq!(edges, 8);
 }
+
+/// silx `_formatData`: an RGBA pixel reads `R:%d G:%d B:%d A:%d`, not its
+/// luminosity.
+#[test]
+fn status_bar_shows_rgba_pixels_as_channels() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1_rgba((1, 1), &[[10, 20, 30, 255]]).unwrap();
+    v.set_image2_rgba((1, 1), &[[1, 2, 3, 4]]).unwrap();
+    assert_eq!(
+        v.status_bar_texts(Some([0.5, 0.5])),
+        (
+            "ImageA: R:10 G:20 B:30 A:255".to_owned(),
+            "ImageB: R:1 G:2 B:3 A:4".to_owned()
+        )
+    );
+}
