@@ -60,3 +60,22 @@ fn the_toolbar_sets_the_aggregation_mode() {
     h.run();
     assert_eq!(app.borrow().aggregation(), AggregationMode::Max);
 }
+
+/// silx `StackView` is a `PlotWindow`, not a `Plot2D`: its toolbar has no
+/// show-axis action, and the colorbar and mask buttons follow the image tools.
+#[test]
+fn the_toolbar_has_no_show_axis_button() {
+    let (h, _) = harness();
+    assert!(
+        h.query_by_label("Show plot axis when checked, otherwise hide them")
+            .is_none()
+    );
+    let colorbar = h.get_by_label("Show/Hide the colorbar").rect().min.x;
+    let mask = h.get_by_label("Display/hide mask tools").rect().min.x;
+    let y_origin = h
+        .get_by_label("Y-axis origin is at the bottom")
+        .rect()
+        .min
+        .x;
+    assert!(y_origin < colorbar && colorbar < mask);
+}
