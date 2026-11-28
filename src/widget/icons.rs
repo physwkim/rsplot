@@ -37,6 +37,18 @@ macro_rules! icon_table {
 }
 
 icon_table!(
+    "compare-align-auto",
+    "compare-align-center",
+    "compare-align-origin",
+    "compare-align-stretch",
+    "compare-keypoints",
+    "compare-mode-a-minus-b",
+    "compare-mode-a",
+    "compare-mode-b",
+    "compare-mode-hline",
+    "compare-mode-rb-channel",
+    "compare-mode-rbneg-channel",
+    "compare-mode-vline",
     "normal",
     "zoom-original",
     "zoom",
