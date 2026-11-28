@@ -41,3 +41,47 @@ fn complex_item_rejects_bad_length_and_other_items() {
     assert_eq!(plot.complex_mode(h), None);
     assert!(!plot.set_complex_mode(h, ComplexMode::Phase));
 }
+
+/// silx `ImageComplexData.getColormap(mode)` returns the live shared object:
+/// editing it changes every mode that shares it and what the item displays.
+#[test]
+fn a_complex_colormap_is_edited_in_place_across_its_sharing_modes() {
+    use rsplot::{ItemChangedType, Normalization, PlotEvent};
+    let mut plot = plot();
+    let h = plot.add_complex_image(2, 2, &DATA).unwrap();
+    plot.drain_events();
+    assert!(plot.edit_complex_colormap(h, ComplexMode::Real, |c| {
+        c.normalization = Normalization::Log;
+    }));
+    for mode in [
+        ComplexMode::Absolute,
+        ComplexMode::Real,
+        ComplexMode::Imaginary,
+        ComplexMode::SquareAmplitude,
+    ] {
+        assert_eq!(
+            plot.complex_colormap(h, mode).unwrap().normalization,
+            Normalization::Log,
+            "{mode:?}"
+        );
+    }
+    assert_eq!(
+        plot.complex_colormap(h, ComplexMode::Phase)
+            .unwrap()
+            .normalization,
+        Normalization::Linear
+    );
+    // The displayed (Absolute) mode picks the edit up, and silx reports it.
+    assert_eq!(
+        plot.colorbar_colormap().unwrap().normalization,
+        Normalization::Log
+    );
+    assert!(plot.drain_events().iter().any(|e| matches!(
+        e,
+        PlotEvent::ItemChanged {
+            change: ItemChangedType::Colormap,
+            ..
+        }
+    )));
+    assert!(!plot.edit_complex_colormap(9999, ComplexMode::Real, |_| {}));
+}

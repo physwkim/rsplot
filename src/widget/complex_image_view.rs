@@ -16,7 +16,8 @@ use egui_wgpu::RenderState;
 use crate::core::backend::{ImageSpec, ItemHandle};
 use crate::core::colormap::{Colormap, ColormapName};
 use crate::core::plot::PlotId;
-use crate::widget::high_level::{Plot2D, PlotDataError};
+use crate::widget::colormap_dialog::ColormapSource;
+use crate::widget::high_level::{Plot2D, PlotDataError, ToolbarResponse};
 use crate::widget::icons;
 use crate::widget::plot_widget::PlotResponse;
 
@@ -49,11 +50,18 @@ fn scalar_mode_colormap(base: &Colormap, scalar: &[f32]) -> Colormap {
     base.resolve(&data)
 }
 
-/// One colormap per [`ComplexMode`] (silx `ImageComplexData._colormaps`,
-/// items/complex.py:135-143): the phase modes default to the fixed hsv phase
-/// map, the scalar modes to gray autoscale; each can be replaced on its own.
+/// The colormap of each [`ComplexMode`] (silx `ImageComplexData._colormaps`,
+/// items/complex.py:135-143): the scalar modes default to one shared gray
+/// autoscale object, the three phase modes to one shared hsv phase map. Editing
+/// a colormap in place ([`Self::get_mut`]) reaches every mode still sharing it;
+/// [`Self::set`] swaps one mode's entry and detaches it, as `setColormap(cm,
+/// mode)` does.
 #[derive(Clone, Debug)]
-pub(crate) struct ModeColormaps([Colormap; 8]);
+pub(crate) struct ModeColormaps {
+    cells: Vec<Colormap>,
+    /// Index into `cells` of each mode, in [`ComplexMode::ALL`] order.
+    slot: [usize; 8],
+}
 
 impl ModeColormaps {
     pub(crate) fn index(mode: ComplexMode) -> usize {
@@ -64,22 +72,44 @@ impl ModeColormaps {
     }
 
     pub(crate) fn get(&self, mode: ComplexMode) -> &Colormap {
-        &self.0[Self::index(mode)]
+        &self.cells[self.slot[Self::index(mode)]]
+    }
+
+    /// The mode's colormap for in-place edits, shared with every mode that
+    /// still uses the same object.
+    pub(crate) fn get_mut(&mut self, mode: ComplexMode) -> &mut Colormap {
+        let cell = self.slot[Self::index(mode)];
+        &mut self.cells[cell]
     }
 
     pub(crate) fn set(&mut self, mode: ComplexMode, colormap: Colormap) {
-        self.0[Self::index(mode)] = colormap;
+        let i = Self::index(mode);
+        let cell = self.slot[i];
+        let shared = self
+            .slot
+            .iter()
+            .enumerate()
+            .any(|(j, &c)| j != i && c == cell);
+        if shared {
+            self.cells.push(colormap);
+            self.slot[i] = self.cells.len() - 1;
+        } else {
+            self.cells[cell] = colormap;
+        }
     }
 }
 
 impl Default for ModeColormaps {
     fn default() -> Self {
-        Self(ComplexMode::ALL.map(|m| match m {
-            ComplexMode::Phase | ComplexMode::AmplitudePhase | ComplexMode::Log10AmplitudePhase => {
-                phase_colormap()
-            }
-            _ => Colormap::autoscale(ColormapName::Gray),
-        }))
+        Self {
+            cells: vec![Colormap::autoscale(ColormapName::Gray), phase_colormap()],
+            slot: ComplexMode::ALL.map(|m| match m {
+                ComplexMode::Phase
+                | ComplexMode::AmplitudePhase
+                | ComplexMode::Log10AmplitudePhase => 1,
+                _ => 0,
+            }),
+        }
     }
 }
 
@@ -509,7 +539,7 @@ pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> ModeToolbarEv
     let face = icons::icon_button(ui, mode_icon(current), false, true, &mode_tooltip(current));
     let mut event = ModeToolbarEvent::default();
     egui::Popup::menu(&face).show(|ui| {
-        for mode in ComplexMode::ALL {
+        for &mode in ComplexImageView::supported_complex_modes() {
             let clicked = ui
                 .horizontal(|ui| {
                     let (rect, _) =
@@ -564,6 +594,11 @@ pub struct ComplexImageView {
     /// resets the zoom exactly then).
     reset_zoom: bool,
     range_dialog: Option<AmplitudeRangeDialog>,
+    /// The last pointer position in data coordinates (silx `PositionInfo`).
+    cursor: Option<[f64; 2]>,
+    /// The mode whose colormap the plot's colormap dialog last loaded; `None`
+    /// while the dialog is closed.
+    dialog_mode: Option<ComplexMode>,
 }
 
 impl ComplexImageView {
@@ -585,6 +620,8 @@ impl ComplexImageView {
             dirty: false,
             reset_zoom: false,
             range_dialog: None,
+            cursor: None,
+            dialog_mode: None,
         }
     }
 
@@ -614,6 +651,21 @@ impl ComplexImageView {
         Ok(())
     }
 
+    /// The modes the view displays (silx `supportedComplexModes`, in the menu
+    /// order). `ImageComplexData` has no scalar `log10(|z|)` mode: that one is
+    /// only for the 3D field, so [`Self::set_mode`] ignores it.
+    pub fn supported_complex_modes() -> &'static [ComplexMode] {
+        &[
+            ComplexMode::Absolute,
+            ComplexMode::SquareAmplitude,
+            ComplexMode::Phase,
+            ComplexMode::Real,
+            ComplexMode::Imaginary,
+            ComplexMode::AmplitudePhase,
+            ComplexMode::Log10AmplitudePhase,
+        ]
+    }
+
     /// The current visualization mode.
     pub fn mode(&self) -> ComplexMode {
         self.state.mode
@@ -622,11 +674,14 @@ impl ComplexImageView {
     /// Set the visualization mode, recomputing the displayed image on the next
     /// [`Self::show`] without resetting the zoom.
     pub fn set_mode(&mut self, mode: ComplexMode) {
-        if mode != self.state.mode {
+        if mode != self.state.mode && Self::supported_complex_modes().contains(&mode) {
             self.state.mode = mode;
             self.dirty = true;
+            // silx `setComplexMode`: VISUALIZATION_MODE, then DATA because the
+            // value `getData` returns changed.
             self.events
                 .push(ComplexViewEvent::VisualizationModeChanged(mode));
+            self.events.push(ComplexViewEvent::DataChanged);
         }
     }
 
@@ -670,14 +725,15 @@ impl ComplexImageView {
     /// dialog's "Displayed delta (log10 unit)", `>= 1`). Recomputes the image on
     /// the next [`Self::show`] when in the log composite mode.
     pub fn set_amplitude_range_info(&mut self, max_amplitude: Option<f32>, delta: f32) {
-        if self.state.max_amplitude != max_amplitude || self.state.delta != delta {
-            self.state.max_amplitude = max_amplitude;
-            self.state.delta = delta;
-            // Only the log composite uses this range; flagging dirty is harmless
-            // for other modes (the recomputed image is identical) but avoids a
-            // mode check here.
-            self.dirty = true;
-        }
+        self.state.max_amplitude = max_amplitude;
+        self.state.delta = delta;
+        // Only the log composite uses this range; flagging dirty is harmless
+        // for other modes (the recomputed image is identical) but avoids a
+        // mode check here.
+        self.dirty = true;
+        // silx `_setAmplitudeRangeInfo` always emits VISUALIZATION_MODE.
+        self.events
+            .push(ComplexViewEvent::VisualizationModeChanged(self.state.mode));
     }
 
     /// The displayed amplitude range `(max, delta)` for
@@ -701,14 +757,134 @@ impl ComplexImageView {
     /// Render the complex image in `ui`, rebuilding the displayed image first
     /// if the data or mode changed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
-        if self.dirty && !self.state.data.is_empty() {
+        if self.dirty && self.state.data.is_empty() {
+            // silx: an empty array is stored and the backend draws nothing.
+            if let Some(handle) = self.image_handle.take() {
+                self.plot.remove_image(handle);
+            }
+            self.dirty = false;
+        }
+        if self.dirty {
             self.rebuild_image();
             self.dirty = false;
             if std::mem::take(&mut self.reset_zoom) {
                 self.plot.reset_zoom();
             }
         }
-        self.plot.show(ui)
+        let response = self.plot.show(ui);
+        use crate::widget::interaction::PlotPointerEvent;
+        if let Some(
+            PlotPointerEvent::Moved { data, .. }
+            | PlotPointerEvent::Clicked { data, .. }
+            | PlotPointerEvent::DoubleClicked { data, .. },
+        ) = response.pointer_event
+        {
+            self.cursor = Some([data.0, data.1]);
+        }
+        response
+    }
+
+    /// The readout of silx `Plot2D`'s position bar at `cursor`: `X`, `Y`,
+    /// `Data` (the displayed mode's value under it, `-` off the image; the
+    /// colour modes show the amplitude) and `Dims` (`<width>x<height>`).
+    fn position_info(
+        &self,
+        cursor: Option<[f64; 2]>,
+    ) -> crate::widget::position_info::PositionInfo {
+        use crate::widget::position_info::{PositionInfo, format_value};
+        let (width, height) = (i64::from(self.state.width), i64::from(self.state.height));
+        let data = cursor.map_or_else(String::new, |[x, y]| {
+            let column = ((x - self.origin.0) / self.scale.0).floor();
+            let row = ((y - self.origin.1) / self.scale.1).floor();
+            if (0.0..width as f64).contains(&column) && (0.0..height as f64).contains(&row) {
+                let (re, im) = self.state.data[row as usize * width as usize + column as usize];
+                let mode = match self.state.mode {
+                    ComplexMode::AmplitudePhase | ComplexMode::Log10AmplitudePhase => {
+                        ComplexMode::Absolute
+                    }
+                    mode => mode,
+                };
+                format_value(f64::from(mode.to_scalar(re, im)))
+            } else {
+                "-".to_owned()
+            }
+        });
+        let mut info = PositionInfo::with_xy();
+        info.push("Data", Box::new(move |_, _| data.clone().into()));
+        info.push(
+            "Dims",
+            Box::new(move |_, _| format!("{width}x{height}").into()),
+        );
+        info
+    }
+
+    /// The position bar's strings at the last pointer position (`------`
+    /// before the pointer has moved over the plot).
+    pub fn position_info_values(&self) -> Vec<String> {
+        self.position_info(self.cursor).values(self.cursor)
+    }
+
+    /// Draw silx `Plot2D`'s position bar below the plot. Call after
+    /// [`Self::show`], which tracks the pointer.
+    pub fn show_position_info(&self, ui: &mut egui::Ui) {
+        self.position_info(self.cursor).ui(ui, self.cursor);
+    }
+
+    /// Draw `Plot2D`'s toolbar with the complex mode button inserted before
+    /// the profile tools (silx `insertToolBar`), and its tool windows. The colormap dialog edits
+    /// the displayed mode's colormap in place through [`Self::colormap_mut`]
+    /// (silx's `ColormapAction` acts on the active `ImageComplexData`, whose
+    /// scalar modes share one colormap). Call before [`Self::show`].
+    pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
+        let mut event = ModeToolbarEvent::default();
+        let current = self.state.mode;
+        let out = self
+            .plot
+            .show_toolbar_without_colormap_dialog(ui, &mut |ui| {
+                event = mode_toolbar_ui(ui, current);
+            });
+        self.apply_mode_event(ui, event);
+        let mut dialog = std::mem::take(self.plot.colormap_dialog_mut());
+        if dialog.open {
+            if self.dialog_mode != Some(self.state.mode) {
+                dialog.set_colormap(self.colormap());
+                self.dialog_mode = Some(self.state.mode);
+            }
+            let pixels = self.dialog_pixels();
+            let mut source = ColormapSource {
+                pixels: Some(&pixels),
+                image_width: self.state.width as usize,
+                stats_range: None,
+                visible_bounds: None,
+            };
+            let (x0, x1) = self.plot.get_graph_x_limits();
+            source.visible_bounds = self
+                .plot
+                .get_graph_y_limits(crate::YAxis::Left)
+                .map(|(y0, y1)| (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1)));
+            let mut colormap = self.colormap().clone();
+            if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
+                *self.colormap_mut() = colormap;
+            }
+        } else {
+            self.dialog_mode = None;
+        }
+        *self.plot.colormap_dialog_mut() = dialog;
+        out
+    }
+
+    /// The values the colormap dialog bins: the displayed scalar map, or the
+    /// phase the hsv colormap of the composite modes is applied to.
+    fn dialog_pixels(&self) -> Vec<f64> {
+        match self.state.displayed() {
+            ComplexDisplayedData::Scalar(pixels) => pixels.iter().map(|&v| f64::from(v)).collect(),
+            ComplexDisplayedData::Rgba(_) => self
+                .state
+                .data
+                .iter()
+                .map(|&(re, im)| f64::from(im).atan2(f64::from(re)))
+                .collect(),
+        }
     }
 
     /// A combo box to pick the visualization mode. Returns the current mode.
@@ -718,7 +894,7 @@ impl ComplexImageView {
         egui::ComboBox::from_label("Complex mode")
             .selected_text(self.state.mode.label())
             .show_ui(ui, |ui| {
-                for mode in ComplexMode::ALL {
+                for &mode in ComplexImageView::supported_complex_modes() {
                     if ui
                         .selectable_label(self.state.mode == mode, mode.label())
                         .clicked()
@@ -739,6 +915,11 @@ impl ComplexImageView {
     /// Call before [`Self::show`].
     pub fn show_mode_toolbar(&mut self, ui: &mut egui::Ui) -> ComplexMode {
         let event = mode_toolbar_ui(ui, self.state.mode);
+        self.apply_mode_event(ui, event);
+        self.state.mode
+    }
+
+    fn apply_mode_event(&mut self, ui: &egui::Ui, event: ModeToolbarEvent) {
         if let Some(picked) = event.mode {
             self.set_mode(picked);
         }
@@ -746,7 +927,6 @@ impl ComplexImageView {
             self.open_amplitude_range_dialog();
         }
         self.show_amplitude_range_dialog(ui.ctx());
-        self.state.mode
     }
 
     /// Open silx's "Set Displayed Amplitude Range" dialog
@@ -810,8 +990,16 @@ impl ComplexImageView {
         self.state.colormaps.get(mode)
     }
 
-    /// Set the colormap of the current mode (silx `setColormap`); each mode
-    /// keeps its own. Name / normalization / gamma / NaN color are honored;
+    /// The current mode's colormap for in-place edits (silx
+    /// `getColormap().setVRange(..)`): the scalar modes share one object, so
+    /// the edit reaches all of them.
+    pub fn colormap_mut(&mut self) -> &mut Colormap {
+        self.dirty = true;
+        self.state.colormaps.get_mut(self.state.mode)
+    }
+
+    /// Set the colormap of the current mode (silx `setColormap`), replacing
+    /// that mode's entry only. Name / normalization / gamma / NaN color are honored;
     /// each *auto* bound re-derives from each scalar image, a pinned one is
     /// kept (silx `getColormapRange`). Unused by the RGBA composite modes.
     pub fn set_colormap(&mut self, colormap: Colormap) {
@@ -1045,7 +1233,7 @@ mod tests {
     }
 
     #[test]
-    fn each_mode_keeps_its_own_colormap() {
+    fn scalar_modes_share_one_colormap_until_one_is_replaced() {
         let mut cms = ModeColormaps::default();
         // Phase defaults to the fixed hsv map over [-pi, pi]; the rest to gray.
         let phase = cms.get(ComplexMode::Phase);
@@ -1054,15 +1242,30 @@ mod tests {
             (-std::f64::consts::PI, std::f64::consts::PI)
         );
         assert_eq!(phase.lut, phase_colormap().lut);
-        assert!(cms.get(ComplexMode::Real).is_autoscale());
-        // Setting Real leaves Absolute and Phase alone.
+        // silx `_colormaps`: Absolute, Real, Imaginary and SquareAmplitude are
+        // one object, so editing it in place reaches all four ...
+        cms.get_mut(ComplexMode::Absolute).set_vrange(1.0, 9.0);
+        for mode in [
+            ComplexMode::Real,
+            ComplexMode::Imaginary,
+            ComplexMode::SquareAmplitude,
+        ] {
+            assert_eq!((cms.get(mode).vmin, cms.get(mode).vmax), (1.0, 9.0));
+        }
+        // ... and not the phase modes, which share their own.
+        assert_eq!(cms.get(ComplexMode::Phase).lut, phase_colormap().lut);
+        assert_eq!(
+            cms.get(ComplexMode::AmplitudePhase).vmax,
+            std::f64::consts::PI
+        );
+        // `setColormap(cm, REAL)` swaps that mode's entry only: Real is detached.
         cms.set(
             ComplexMode::Real,
-            Colormap::new(ColormapName::Viridis, 0.0, 9.0),
+            Colormap::new(ColormapName::Viridis, 0.0, 5.0),
         );
-        assert_eq!(cms.get(ComplexMode::Real).vmax, 9.0);
-        assert!(cms.get(ComplexMode::Absolute).is_autoscale());
-        assert_eq!(cms.get(ComplexMode::Phase).lut, phase_colormap().lut);
+        cms.get_mut(ComplexMode::Absolute).set_vrange(2.0, 3.0);
+        assert_eq!(cms.get(ComplexMode::Real).vmax, 5.0);
+        assert_eq!(cms.get(ComplexMode::Imaginary).vmax, 3.0);
         // A colormap set for Phase is the one scalar_mode_colormap resolves.
         cms.set(
             ComplexMode::Phase,
@@ -1070,6 +1273,10 @@ mod tests {
         );
         let cm = scalar_mode_colormap(cms.get(ComplexMode::Phase), &[1.0, 5.0]);
         assert_eq!((cm.vmin, cm.vmax), (1.0, 5.0));
+        assert_eq!(
+            cms.get(ComplexMode::AmplitudePhase).vmax,
+            std::f64::consts::PI
+        );
     }
 
     #[test]

@@ -14,18 +14,25 @@
 //! [`PlotWidget::feed_roi_stats`]: crate::widget::high_level::PlotWidget::feed_roi_stats
 //! [`PlotWidget::show_roi_stats_widget`]: crate::widget::high_level::PlotWidget::show_roi_stats_widget
 
+use crate::core::backend::ItemHandle;
+use crate::core::roi::Roi;
 use crate::widget::roi_stats::RoiStats;
 // silx's `ROIStatsWidget` renders coordinate stats through the same
 // `StatFormatter` -> `str(tuple)` path as the main stats table, so both share
 // one coordinate formatter (`(x,)` / `(x, y)`, Python `repr` components, `--`
 // for undefined) rather than the divergent `{:.3}`/bare-1-tuple copy this crate
 // used to carry.
-use crate::widget::stats_widget::{format_coord, format_stat};
+use crate::widget::stats_widget::{UpdateMode, format_coord, format_stat};
 
 /// One ROI's row in the ROI-stats table: a display label plus the statistics
 /// reduced over the item inside that ROI.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoiStatsRow {
+    /// Legend of the row's item (silx "Legend" column, `getLabel`).
+    pub legend: String,
+    /// Kind of the row's item: `curve`, `image`, `scatter` or `histogram`
+    /// (silx "Kind" column, `getKind`).
+    pub kind: String,
     /// Display label for the ROI (its name, or `ROI {index}` when unnamed).
     pub label: String,
     /// Reduced statistics of the item's samples inside the ROI.
@@ -44,12 +51,25 @@ pub struct RoiStatsRow {
 pub struct RoiStatsWidget {
     rows: Vec<RoiStatsRow>,
     stats: Vec<RoiStat>,
-    /// Legend and kind of the item the rows reduce (silx "Legend" and "Kind"
-    /// columns, `_plotWrapper.getLabel` / `getKind`).
-    legend: String,
-    kind: String,
+    /// The (item, ROI) couples shown, one row each (silx `addItem`).
+    pairs: Vec<RoiStatsPair>,
+    update_mode: UpdateMode,
+    /// A refresh was requested (silx `_updateAllStats(is_request=True)`).
+    refresh_requested: bool,
+    /// ROIs (label, geometry) the rows were last computed for.
+    roi_snapshot: Vec<(String, Roi)>,
+    /// The couples the rows were last computed for.
+    computed_pairs: Vec<RoiStatsPair>,
+    /// Each item's data revision the rows were last computed for.
+    item_revisions: Vec<(ItemHandle, u64)>,
+    /// The open "add item/roi" dialog (silx `_addRoiStatsItem`).
+    pub(crate) dialog: Option<RoiItemCoupleDialog>,
     /// Selected row (silx `setSelectionBehavior(SelectRows)`).
     selected: Option<usize>,
+    /// Header sort state (silx `setSortingEnabled(True)`): the column and
+    /// whether ascending. Qt starts at section 0, descending, and re-applies
+    /// it on every update.
+    sort: Option<(usize, bool)>,
 }
 
 impl Default for RoiStatsWidget {
@@ -57,11 +77,43 @@ impl Default for RoiStatsWidget {
         Self {
             rows: Vec::new(),
             stats: RoiStat::DEFAULT.to_vec(),
-            legend: String::new(),
-            kind: String::new(),
+            pairs: Vec::new(),
+            update_mode: UpdateMode::Auto,
+            refresh_requested: false,
+            roi_snapshot: Vec::new(),
+            computed_pairs: Vec::new(),
+            item_revisions: Vec::new(),
+            dialog: None,
             selected: None,
+            sort: Some((0, false)),
         }
     }
+}
+
+/// The rows a feed must recompute ([`RoiStatsWidget::take_refresh`]).
+pub(crate) struct Dirty {
+    all: bool,
+    items: Vec<ItemHandle>,
+}
+
+impl Dirty {
+    pub(crate) fn includes(&self, item: ItemHandle) -> bool {
+        self.all || self.items.contains(&item)
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        self.all || !self.items.is_empty()
+    }
+}
+
+/// One (plot item, ROI) couple of the table (silx `ROIStatsItemHelper`). The
+/// ROI is named by its label, as silx finds it by `getName` (`_getRoi`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoiStatsPair {
+    /// The plot item the statistics are computed on.
+    pub item: ItemHandle,
+    /// Label of the ROI the statistics are limited to.
+    pub roi: String,
 }
 
 /// A statistic column of the ROI-stats table, chosen by the caller through
@@ -189,12 +241,99 @@ impl RoiStatsWidget {
         self.stats = stats;
     }
 
-    /// Set the item the rows reduce: its legend and kind (`curve`, `image`,
-    /// `scatter` or `histogram`), shown in the leading "Legend" and "Kind"
-    /// columns.
-    pub fn set_item(&mut self, legend: impl Into<String>, kind: impl Into<String>) {
-        self.legend = legend.into();
-        self.kind = kind.into();
+    /// The couples shown, in row order.
+    pub fn pairs(&self) -> &[RoiStatsPair] {
+        &self.pairs
+    }
+
+    /// Append a couple; `false` when it is already present (silx logs "Item
+    /// is already present"). Validity against a plot is checked by
+    /// [`PlotWidget::add_roi_stats_item`].
+    ///
+    /// [`PlotWidget::add_roi_stats_item`]: crate::widget::high_level::PlotWidget::add_roi_stats_item
+    pub(crate) fn push_pair(&mut self, pair: RoiStatsPair) -> bool {
+        if self.pairs.contains(&pair) {
+            return false;
+        }
+        self.pairs.push(pair);
+        true
+    }
+
+    /// The update mode (silx `ROIStatsWidget._setUpdateMode`).
+    pub fn update_mode(&self) -> UpdateMode {
+        self.update_mode
+    }
+
+    /// In [`UpdateMode::Manual`] the rows follow ROI changes and explicit
+    /// [`Self::request_update`] calls, not item data changes (silx
+    /// `_updateAllStats`, `_plotItemChanged`).
+    pub fn set_update_mode(&mut self, mode: UpdateMode) {
+        self.update_mode = mode;
+    }
+
+    /// Recompute the rows at the next feed whatever the mode (silx
+    /// `_updateAllStats(is_request=True)`).
+    pub fn request_update(&mut self) {
+        self.refresh_requested = true;
+    }
+
+    /// The geometry the labelled ROI had at the last refresh.
+    pub(crate) fn held_roi(&self, label: &str) -> Option<Roi> {
+        self.roi_snapshot
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, roi)| roi.clone())
+    }
+
+    /// Which rows the next feed must recompute, given the ROIs and the item
+    /// data revisions as they are now (silx `_updateAllStats`,
+    /// `_plotItemChanged`); consumes a pending request. A request, a moved ROI
+    /// or a changed list of couples recomputes every row; a data change
+    /// recomputes the changed item's rows, in [`UpdateMode::Auto`] only.
+    pub(crate) fn take_refresh(
+        &mut self,
+        rois: Vec<(String, Roi)>,
+        revisions: Vec<(ItemHandle, u64)>,
+    ) -> Dirty {
+        let moved = std::mem::replace(&mut self.roi_snapshot, rois) != self.roi_snapshot;
+        let requested = std::mem::take(&mut self.refresh_requested);
+        let regrouped = self.computed_pairs != self.pairs;
+        self.computed_pairs.clone_from(&self.pairs);
+        let old = std::mem::replace(&mut self.item_revisions, revisions);
+        let changed: Vec<ItemHandle> = self
+            .item_revisions
+            .iter()
+            .filter(|entry| !old.contains(entry))
+            .map(|(item, _)| *item)
+            .collect();
+        Dirty {
+            all: requested || moved || regrouped,
+            items: if self.update_mode == UpdateMode::Auto {
+                changed
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    /// Remove the couple of the selected row (silx `_removeCurrentRow`).
+    /// `false` when no row is selected.
+    pub fn remove_selected_row(&mut self) -> bool {
+        let Some(i) = self.selected.filter(|&i| i < self.pairs.len()) else {
+            return false;
+        };
+        self.pairs.remove(i);
+        if i < self.computed_pairs.len() {
+            self.computed_pairs.remove(i);
+        }
+        self.rows.remove(i.min(self.rows.len().saturating_sub(1)));
+        self.selected = None;
+        true
+    }
+
+    /// Drop the couples `keep` rejects.
+    pub(crate) fn retain_pairs(&mut self, keep: impl FnMut(&RoiStatsPair) -> bool) {
+        self.pairs.retain(keep);
     }
 
     /// The stat columns, in display order.
@@ -231,10 +370,41 @@ impl RoiStatsWidget {
     /// The cell texts of row `i` in [`Self::columns`] order.
     pub fn row_texts(&self, i: usize) -> Vec<String> {
         let row = &self.rows[i];
-        [self.legend.clone(), self.kind.clone(), row.label.clone()]
+        [row.legend.clone(), row.kind.clone(), row.label.clone()]
             .into_iter()
             .chain(self.stats.iter().map(|s| s.cell(&row.stats)))
             .collect()
+    }
+
+    /// Data-row indices in display order: sorted by the header's column cell text,
+    /// column 0 descending until a header is clicked (silx
+    /// `QTableWidgetItem` comparison; stable).
+    pub fn display_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        if let Some((col, ascending)) = self.sort {
+            let texts: Vec<String> = (0..self.rows.len())
+                .map(|i| self.row_texts(i).swap_remove(col))
+                .collect();
+            order.sort_by(|&a, &b| {
+                let ord = texts[a].cmp(&texts[b]);
+                if ascending { ord } else { ord.reverse() }
+            });
+        }
+        order
+    }
+
+    /// A click on the header of column `col` (Qt `QHeaderView` sort indicator):
+    /// a new column sorts ascending, the sorted column flips its order.
+    pub fn sort_by_column(&mut self, col: usize) {
+        self.sort = match self.sort {
+            Some((c, ascending)) if c == col => Some((c, !ascending)),
+            _ => Some((col, true)),
+        };
+    }
+
+    /// The sorted column and whether it is ascending, .
+    pub fn sort_indicator(&self) -> Option<(usize, bool)> {
+        self.sort
     }
 
     /// Render the ROI-stats table with [`Self::columns`] (silx ROIStatsWidget
@@ -243,18 +413,36 @@ impl RoiStatsWidget {
     /// for an empty selection), coordinate cells use `format_coord`.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let mut clicked = None;
+        let mut sort_clicked = None;
+        let order = self.display_order();
         egui::Grid::new("roi_stats_grid")
             .striped(true)
             .show(ui, |ui| {
                 for (col, title) in self.columns().into_iter().enumerate() {
-                    let header = ui.strong(title);
+                    let header = ui
+                        .horizontal(|ui| {
+                            let header = ui.add(
+                                egui::Label::new(egui::RichText::new(title).strong())
+                                    .sense(egui::Sense::click()),
+                            );
+                            if let Some((c, ascending)) = self.sort
+                                && c == col
+                            {
+                                ui.label(if ascending { "▲" } else { "▼" });
+                            }
+                            header
+                        })
+                        .inner;
+                    if header.clicked() {
+                        sort_clicked = Some(col);
+                    }
                     if let Some(tip) = self.header_tooltip(col) {
                         header.on_hover_text(tip);
                     }
                 }
                 ui.end_row();
 
-                for i in 0..self.rows.len() {
+                for i in order {
                     for (col, cell) in self.row_texts(i).into_iter().enumerate() {
                         let label = ui.selectable_label(self.selected == Some(i), cell);
                         if label.clicked() {
@@ -267,6 +455,9 @@ impl RoiStatsWidget {
                     ui.end_row();
                 }
             });
+        if let Some(col) = sort_clicked {
+            self.sort_by_column(col);
+        }
         if let Some(i) = clicked {
             self.select_row(i);
         }
@@ -341,6 +532,11 @@ impl RoiItemCoupleDialog {
             item: 0,
             roi: 0,
         })
+    }
+
+    /// The selected kind (`curve`, `image`, `scatter` or `histogram`).
+    pub fn kind(&self) -> &'static str {
+        self.kinds[self.kind].0
     }
 
     /// The kinds offered by the kind combo box.
@@ -481,9 +677,57 @@ mod tests {
     }
 
     #[test]
+    fn sorts_by_legend_descending_from_the_start_and_keeps_the_sort_on_update() {
+        use egui_kittest::kittest::Queryable;
+        let row = |legend: &str| RoiStatsRow {
+            legend: legend.to_owned(),
+            kind: String::new(),
+            label: format!("roi-{legend}"),
+            stats: RoiStats {
+                count: 1,
+                min: Some(1.0),
+                max: Some(1.0),
+                mean: Some(1.0),
+                sum: 1.0,
+                integral: 1.0,
+                com: ComCoord::NONE,
+                coord_min: ComCoord::NONE,
+                coord_max: ComCoord::NONE,
+            },
+        };
+        let mut w = RoiStatsWidget::new();
+        w.set_rows(vec![row("b"), row("c"), row("a")]);
+        // Qt: header at section 0, descending, applied by setSortingEnabled.
+        assert_eq!(w.sort_indicator(), Some((0, false)));
+        assert_eq!(w.display_order(), [1, 0, 2], "c, b, a");
+        w.set_rows(vec![row("a"), row("d"), row("b")]);
+        assert_eq!(w.display_order(), [1, 2, 0], "an update re-sorts: d, b, a");
+        let mut h = egui_kittest::Harness::new_ui_state(|ui, w: &mut RoiStatsWidget| w.ui(ui), w);
+        h.run();
+        h.get_by_label("Legend").click();
+        h.run();
+        assert_eq!(h.state().display_order(), [0, 2, 1], "same column flips");
+        h.get_by_label("N").click();
+        h.run();
+        assert_eq!(
+            h.state().display_order(),
+            [0, 1, 2],
+            "new column: ascending"
+        );
+        h.state_mut().set_rows(vec![row("z"), row("y"), row("x")]);
+        assert_eq!(h.state().sort_indicator(), Some((3, true)));
+        h.run();
+        h.get_by_label("roi-y").click();
+        h.run();
+        assert_eq!(h.state().selected_row(), Some(1), "selection is a data row");
+    }
+
+    #[test]
     fn clicking_a_cell_selects_its_whole_row() {
         use egui_kittest::kittest::Queryable;
         let row = |label: &str| RoiStatsRow {
+            legend: String::new(),
+            kind: String::new(),
             label: label.to_owned(),
             stats: RoiStats {
                 count: 1,
@@ -594,6 +838,8 @@ mod tests {
             ["Legend", "Kind", "Roi", "Sum", "N", "Coords max"]
         );
         w.set_rows(vec![RoiStatsRow {
+            legend: String::new(),
+            kind: String::new(),
             label: "r".to_owned(),
             stats: RoiStats {
                 count: 2,
@@ -613,8 +859,9 @@ mod tests {
     #[test]
     fn row_texts_follow_the_columns() {
         let mut w = RoiStatsWidget::new();
-        w.set_item("img", "image");
         w.set_rows(vec![RoiStatsRow {
+            legend: "img".to_owned(),
+            kind: "image".to_owned(),
             label: "r".to_owned(),
             stats: RoiStats {
                 count: 2,

@@ -32,6 +32,7 @@ fn harness() -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
         .renderer(renderer)
         .build_ui(move |ui| {
             let mut v = app_ui.borrow_mut();
+            v.show_toolbar(ui);
             let response = ui
                 .allocate_ui(egui::vec2(900.0, 500.0), |ui| v.show(ui))
                 .inner;
@@ -79,18 +80,15 @@ fn the_mask_scatter_is_drawn_one_above_the_data_scatter() {
             .map(|c| v.item_z_value(c))
     };
     let mask = z_of("scatter mask").expect("mask scatter");
-    let data = curves
-        .iter()
-        .copied()
-        .filter(|&c| v.item_legend(c) != Some("scatter mask"))
-        .map(|c| v.item_z_value(c))
-        .fold(f32::MIN, f32::max);
+    let data = v.item_z_value(v.scatter_item());
     assert_eq!(mask, data + 1.0);
 }
 
 #[test]
 fn the_pencil_masks_the_points_it_is_dragged_over() {
     let (app, mut h) = harness();
+    app.borrow_mut().set_mask_tools_open(true);
+    h.step();
     h.get_by_label("Pencil tool: (Un)Mask using a pencil P")
         .click();
     h.step();
@@ -112,4 +110,42 @@ fn the_pencil_masks_the_points_it_is_dragged_over() {
     let mask = app.borrow().selection_mask().to_vec();
     assert_eq!(mask[1], 1, "the middle point lies on the stroke: {mask:?}");
     assert_eq!(mask[0], 0);
+}
+
+/// silx `ScatterView._maskDock` starts hidden; `_maskAction` toggles it.
+#[test]
+fn the_mask_panel_is_hidden_until_the_mask_action_opens_it() {
+    let (app, mut h) = harness();
+    assert!(!app.borrow().mask_tools_open());
+    assert!(
+        h.query_by_label("Pencil tool: (Un)Mask using a pencil P")
+            .is_none()
+    );
+    app.borrow_mut().set_mask_tools_open(true);
+    h.step();
+    assert!(
+        h.query_by_label("Pencil tool: (Un)Mask using a pencil P")
+            .is_some()
+    );
+}
+
+#[test]
+fn the_toolbar_mask_button_opens_and_closes_the_panel() {
+    let (app, mut h) = harness();
+    h.get_by_label("Display/hide mask tools").click();
+    h.step();
+    h.step();
+    assert!(app.borrow().mask_tools_open());
+    assert!(
+        h.query_by_label("Pencil tool: (Un)Mask using a pencil P")
+            .is_some()
+    );
+    h.get_by_label("Display/hide mask tools").click();
+    h.step();
+    h.step();
+    assert!(!app.borrow().mask_tools_open());
+    assert!(
+        h.query_by_label("Pencil tool: (Un)Mask using a pencil P")
+            .is_none()
+    );
 }

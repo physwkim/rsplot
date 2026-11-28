@@ -136,6 +136,10 @@ pub struct ImageSpec<'a> {
     /// [`alpha`](Self::alpha) per pixel. `None` (the default) is a uniform global
     /// alpha. Only meaningful for a scalar image; ignored for RGBA.
     pub alpha_map: Option<&'a [f32]>,
+    /// Whether an RGBA image's data had an alpha channel; `false` for RGB data
+    /// (opaque pixels), as silx `ImageRgba` keeps the `(h, w, 3|4)` shape.
+    /// Only the RGB(A) profile reads it.
+    pub alpha_channel: bool,
 }
 
 impl<'a> ImageSpec<'a> {
@@ -154,6 +158,7 @@ impl<'a> ImageSpec<'a> {
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
             alpha_map: None,
+            alpha_channel: true,
         }
     }
 
@@ -171,7 +176,14 @@ impl<'a> ImageSpec<'a> {
             interpolation: InterpolationMode::default(),
             aggregation: AggregationMode::default(),
             alpha_map: None,
+            alpha_channel: true,
         }
+    }
+
+    /// Mark an RGBA image as RGB data without an alpha channel.
+    pub fn without_alpha_channel(mut self) -> Self {
+        self.alpha_channel = false;
+        self
     }
 
     /// Set the data-to-screen interpolation (silx image `interpolation`).

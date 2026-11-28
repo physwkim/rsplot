@@ -471,6 +471,12 @@ pub struct WgpuBackend {
     last_data_area: Option<Rect>,
     /// The image whose colormap the colorbar shows (silx: the active image).
     colorbar_item: Option<ItemHandle>,
+    /// The colorbar has been driven by an active-image change at least once
+    /// (silx `ColorBarWidget` connected to the plot).
+    colorbar_engaged: bool,
+    /// The colormap the bar shows while no image is active: the active
+    /// scatter's, or the plot default (silx `_syncWithDefaultColormap`).
+    colorbar_default: Option<crate::core::colormap::Colormap>,
     /// Visibility state per item. Default `true`. Invisible items are excluded
     /// from every draw pass and from overlay lists, but their handles remain live.
     item_visible: HashMap<ItemHandle, bool>,
@@ -505,6 +511,8 @@ impl WgpuBackend {
             items: Vec::new(),
             last_data_area: None,
             colorbar_item: None,
+            colorbar_engaged: false,
+            colorbar_default: None,
             item_visible: HashMap::new(),
             item_z: HashMap::new(),
             item_seq: HashMap::new(),
@@ -574,12 +582,18 @@ impl WgpuBackend {
         &mut self.plot
     }
 
-    /// Choose the image the colorbar follows.
-    pub fn set_colorbar_item(&mut self, item: Option<ItemHandle>) {
-        if self.colorbar_item != item {
-            self.colorbar_item = item;
-            self.sync_plot_items();
-        }
+    /// Choose what the colorbar shows: the colormap of `item` (an image) or,
+    /// with no image, `fallback` (the active scatter's or the plot default's
+    /// colormap). Neither gives an empty bar (silx `setColormap(None)`).
+    pub fn set_colorbar_source(
+        &mut self,
+        item: Option<ItemHandle>,
+        fallback: Option<crate::core::colormap::Colormap>,
+    ) {
+        self.colorbar_engaged = true;
+        self.colorbar_item = item;
+        self.colorbar_default = fallback;
+        self.sync_plot_items();
     }
 
     /// Record the data-area rect returned by the widget's transform. This
@@ -756,6 +770,8 @@ impl WgpuBackend {
             && let Some(BackendItem::Image { data, .. }) = self.find_item(handle)
         {
             colormap = data.source.colormap().cloned();
+        } else if self.colorbar_item.is_none() {
+            colormap = self.colorbar_default.clone();
         }
 
         self.plot.triangles = triangles;
@@ -763,6 +779,7 @@ impl WgpuBackend {
         self.plot.gpu_stack = gpu_stack;
         self.plot
             .set_overlay_mirror(shapes, markers, marker_handles);
+        self.plot.colorbar_empty = self.colorbar_engaged && colormap.is_none();
         self.plot.colormap = colormap;
     }
 
@@ -1013,12 +1030,12 @@ impl Backend for WgpuBackend {
     }
 
     fn set_foreground_colors(&mut self, foreground: Color32, grid: Color32) {
-        self.plot.foreground = Some(foreground);
+        self.plot.foreground = foreground;
         self.plot.grid_color = Some(grid);
     }
 
     fn set_background_colors(&mut self, background: Color32, data_background: Color32) {
-        self.plot.background = Some(background);
+        self.plot.background = background;
         self.plot.data_background = data_background;
     }
 

@@ -455,9 +455,9 @@ pub struct Plot {
     /// Colour and style handed to curves added without them.
     pub curve_cycle: CurveColorCycle,
     /// Chrome background color — the surround behind the gutters, axes and
-    /// labels (silx `setBackgroundColors`' first colour). `None` (the default)
-    /// paints nothing there, so the host panel's fill shows through.
-    pub background: Option<Color32>,
+    /// labels (silx `setBackgroundColors`' first colour). Defaults to white,
+    /// whatever the host theme.
+    pub background: Color32,
     /// Data-space limits `(x_min, x_max, y_min, y_max)`.
     pub limits: (f64, f64, f64, f64),
     /// Margins reserving extra space inside the chrome gutters. Zero by default.
@@ -465,6 +465,11 @@ pub struct Plot {
     /// Colormap drawn as the colorbar (mirrors the displayed image's colormap).
     /// `None` hides the colorbar (`doc/design.md` §5·§8).
     pub colormap: Option<Colormap>,
+    /// The colorbar follows the plot's items but has no colormap to show (an
+    /// RGB(A) active image, or the active image removed): draw silx's empty bar
+    /// (a disabled outline) instead of hiding the gutter. Meaningful only while
+    /// [`colormap`](Self::colormap) is `None`.
+    pub colorbar_empty: bool,
     /// Whether the built-in colorbar is drawn when a [`colormap`](Self::colormap)
     /// is present. Defaults to `true`. Composite views that render their own
     /// dedicated colorbar (e.g. `ImageView`, whose internal image plot still
@@ -620,11 +625,11 @@ pub struct Plot {
     /// `Axis._currentLabel`). Set only when the active curve is bound to the right
     /// Y axis. See [`Self::active_x_label`].
     pub active_y2_label: Option<String>,
-    /// Foreground color override for axes/frame/ticks/labels (silx
-    /// `setForegroundColor`). `None` follows the egui theme's text color.
-    pub foreground: Option<Color32>,
-    /// Grid-line color override (silx `setGridColor`). `None` uses a faint tint
-    /// of the foreground color.
+    /// Foreground color of axes/frame/ticks/labels (silx `setForegroundColor`).
+    /// Defaults to black, whatever the host theme.
+    pub foreground: Color32,
+    /// Grid-line color (silx `setGridColor`); defaults to silx's grey 0.7.
+    /// `None` follows the foreground color.
     pub grid_color: Option<Color32>,
     /// Grid lines drawn in the data area (`setGraphGrid`).
     pub grid: GraphGrid,
@@ -821,10 +826,11 @@ impl Plot {
             id,
             data_background: Color32::WHITE,
             curve_cycle: CurveColorCycle::default(),
-            background: None,
+            background: Color32::WHITE,
             limits: (0.0, 1.0, 0.0, 1.0),
             margins: Margins::ZERO,
             colormap: None,
+            colorbar_empty: false,
             show_colorbar: true,
             colorbar_interactive: false,
             colorbar_histogram: None,
@@ -862,8 +868,8 @@ impl Plot {
             active_x_label: None,
             active_y_label: None,
             active_y2_label: None,
-            foreground: None,
-            grid_color: None,
+            foreground: Color32::BLACK,
+            grid_color: Some(Color32::from_gray(179)),
             grid: GraphGrid::None,
             x_constraints: AxisConstraints::default(),
             y_constraints: AxisConstraints::default(),
@@ -1425,7 +1431,7 @@ impl Plot {
     /// Set (or clear, with `None`) the grid-line color override (silx
     /// `setGridColor`). Marks the plot dirty on change, mirroring silx's
     /// `_foregroundColorsUpdated` -> `_setDirtyPlot()`. Wired: the widget passes
-    /// this through `chrome::Theme::with_overrides(foreground, grid_color)`
+    /// this through `chrome::Style::new(foreground, background, grid_color)`
     /// (`plot_widget.rs`), so the grid renders with this color independently of
     /// the foreground (axis/frame) color; see [`Self::effective_grid_color`].
     pub fn set_grid_color(&mut self, color: Option<Color32>) {
@@ -2220,11 +2226,17 @@ mod tests {
     }
 
     #[test]
-    fn grid_color_defaults_none_and_follows_foreground() {
+    fn grid_color_defaults_to_silx_grey() {
+        // silx PlotWidget `_gridColor = 0.7, 0.7, 0.7, 1.0`.
         let plot = Plot::new(0);
-        assert_eq!(plot.grid_color(), None);
+        assert_eq!(plot.grid_color(), Some(Color32::from_gray(179)));
+    }
+
+    #[test]
+    fn grid_color_none_follows_foreground() {
+        let mut plot = Plot::new(0);
+        plot.set_grid_color(None);
         let fg = Color32::from_rgb(200, 200, 200);
-        // No explicit grid color -> effective is the foreground.
         assert_eq!(plot.effective_grid_color(fg), fg);
     }
 
@@ -2242,8 +2254,8 @@ mod tests {
     #[test]
     fn set_grid_color_change_marks_full_dirty() {
         let mut plot = Plot::new(0);
-        // Setting to the same value (None) is a no-op for dirty.
-        plot.set_grid_color(None);
+        // Setting to the same value is a no-op for dirty.
+        plot.set_grid_color(plot.grid_color());
         assert_eq!(plot.dirty(), DirtyState::Clean);
         // A real change marks dirty (silx _foregroundColorsUpdated).
         plot.set_grid_color(Some(Color32::RED));

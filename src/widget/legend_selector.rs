@@ -148,6 +148,7 @@ impl LegendSelector {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &row.legend)
             });
+            // silx `paint`: State_MouseOver fills the palette highlight.
             let bg = if row.active || response.hovered() {
                 ui.visuals().selection.bg_fill
             } else if i % 2 == 1 {
