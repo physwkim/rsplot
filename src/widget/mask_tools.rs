@@ -493,26 +493,7 @@ pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
         .data_mut(|d| d.get_temp::<String>(id))
         .filter(|_| editing)
         .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
-    let outline = icons::scaled(ui.visuals().panel_fill, 100, 140);
-    // Fusion `QLineEdit`: white field, 25 px high, `darker(140)` outline.
-    let response = egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .stroke(egui::Stroke::new(1.0, outline))
-        .corner_radius(2.0)
-        .inner_margin(egui::Margin::symmetric(4, 0))
-        .show(ui, |ui| {
-            ui.set_min_height(23.0);
-            egui::TextEdit::singleline(&mut text)
-                .id(id)
-                .frame(egui::Frame::NONE)
-                .vertical_align(egui::Align::Center)
-                .horizontal_align(egui::Align::RIGHT)
-                .desired_width(f32::INFINITY)
-                .min_size(egui::vec2(0.0, 23.0))
-                .show(ui)
-                .response
-        })
-        .inner;
+    let response = framed_line_edit(ui, id, &mut text);
     if response.changed()
         && let Ok(v) = text.trim().parse::<f32>()
         && v.is_finite()
@@ -524,6 +505,35 @@ pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
     } else {
         ui.data_mut(|d| d.remove_temp::<String>(id));
     }
+}
+
+/// silx `FloatEdit`'s field (Fusion `QLineEdit`): the right-aligned text in a
+/// 25 px high frame with a `darker(140)` outline.
+pub(crate) fn framed_line_edit(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    text: &mut String,
+) -> egui::Response {
+    let outline = icons::scaled(ui.visuals().panel_fill, 100, 140);
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(egui::Stroke::new(1.0, outline))
+        .corner_radius(2.0)
+        .inner_margin(egui::Margin::symmetric(4, 0))
+        .show(ui, |ui| {
+            ui.set_min_height(23.0);
+            egui::TextEdit::singleline(text)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .vertical_align(egui::Align::Center)
+                .horizontal_align(egui::Align::RIGHT)
+                .desired_width(f32::INFINITY)
+                .min_size(egui::vec2(0.0, 23.0))
+                .show(ui)
+                .response
+        })
+        .inner
+        .response
 }
 
 /// silx `QSpinBox`: a white rounded field holding the value, with a pair of
@@ -798,6 +808,50 @@ pub(crate) fn draw_tool_rows(ui: &mut egui::Ui, tool: &mut MaskTool, mask_state:
                 .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
         });
     }
+}
+
+/// A `QPushButton` stretched over the group column (silx `applyMaskBtn`,
+/// `maskNanBtn`), with its tooltip; returns whether it was clicked.
+pub(crate) fn column_push_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    enabled: bool,
+    tooltip: &str,
+) -> bool {
+    let width = ui.available_width();
+    ui.add_enabled_ui(enabled, |ui| {
+        icons::push_button_sized(ui, text, None, false, false, width)
+    })
+    .inner
+    .on_hover_text(tooltip)
+    .clicked()
+}
+
+/// silx's threshold mode buttons and `loadColormapRangeBtn`
+/// (`_BaseMaskToolsWidget.py:888-910`): selects `mode`, returns whether the
+/// colormap-range button was clicked.
+pub(crate) fn threshold_mode_row(ui: &mut egui::Ui, mode: &mut ThresholdMode) -> bool {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
+        for m in ThresholdMode::ALL {
+            if icons::framed_icon_button(ui, m.icon(), *mode == m, true, m.tooltip()).clicked() {
+                *mode = m;
+            }
+        }
+        // `loadColormapRangeBtn`, after an expanding spacer.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            icons::framed_icon_button(
+                ui,
+                "view-refresh",
+                false,
+                true,
+                "Set min and max values from current colormap range",
+            )
+            .clicked()
+        })
+        .inner
+    })
+    .inner
 }
 
 /// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
@@ -1423,37 +1477,10 @@ impl MaskToolsWidget {
         colormap_range: (f32, f32),
     ) {
         group_box(ui, "Threshold", |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
-                for mode in ThresholdMode::ALL {
-                    if icons::framed_icon_button(
-                        ui,
-                        mode.icon(),
-                        self.threshold_mode == mode,
-                        true,
-                        mode.tooltip(),
-                    )
-                    .clicked()
-                    {
-                        self.threshold_mode = mode;
-                    }
-                }
-                // silx `loadColormapRangeBtn`, after an expanding spacer.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icons::framed_icon_button(
-                        ui,
-                        "view-refresh",
-                        false,
-                        true,
-                        "Set min and max values from current colormap range",
-                    )
-                    .clicked()
-                    {
-                        self.threshold_min = colormap_range.0;
-                        self.threshold_max = colormap_range.1;
-                    }
-                });
-            });
+            if threshold_mode_row(ui, &mut self.threshold_mode) {
+                self.threshold_min = colormap_range.0;
+                self.threshold_max = colormap_range.1;
+            }
             let mode = self.threshold_mode;
             if mode.shows_min() {
                 ui.horizontal(|ui| {
@@ -1467,15 +1494,7 @@ impl MaskToolsWidget {
                     float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });
             }
-            let width = ui.available_width();
-            if ui
-                .add_enabled_ui(applicable, |ui| {
-                    icons::push_button_sized(ui, mode.apply_label(), None, false, false, width)
-                })
-                .inner
-                .on_hover_text(mode.tooltip())
-                .clicked()
-            {
+            if column_push_button(ui, mode.apply_label(), applicable, mode.tooltip()) {
                 self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
                 self.commit();
             }

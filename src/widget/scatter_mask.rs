@@ -14,12 +14,12 @@
 
 use egui::Color32;
 
-use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskAction, MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS,
-    ThresholdMode, display_rows, draw_tool_rows, group_box, level_row, mask_action_row,
-    pencil_preview_circle, pencil_preview_cursor, pencil_rows, pencil_steps,
+    ThresholdMode, column_push_button, display_rows, draw_tool_rows, framed_line_edit, group_box,
+    level_row, mask_action_row, pencil_preview_circle, pencil_preview_cursor, pencil_rows,
+    pencil_steps, threshold_mode_row,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -605,11 +605,12 @@ impl ScatterMaskWidget {
             });
             self.show_threshold(ui, points);
             group_box(ui, "Other tools", |ui| {
-                if ui
-                    .button("Mask not finite values")
-                    .on_hover_text("Mask Not a Number and infinite values")
-                    .clicked()
-                {
+                if column_push_button(
+                    ui,
+                    "Mask not finite values",
+                    true,
+                    "Mask Not a Number and infinite values",
+                ) {
                     self.mask_not_finite(points.values);
                     self.commit();
                 }
@@ -661,43 +662,28 @@ impl ScatterMaskWidget {
 
     fn show_threshold(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         group_box(ui, "Threshold", |ui| {
-            ui.horizontal(|ui| {
-                for mode in ThresholdMode::ALL {
-                    if icons::icon_button(
-                        ui,
-                        mode.icon(),
-                        self.threshold.mode == mode,
-                        true,
-                        mode.tooltip(),
-                    )
-                    .clicked()
-                    {
-                        self.threshold.mode = mode;
-                    }
-                }
-                if ui
-                    .button("Set min-max from colormap")
-                    .on_hover_text("Set min and max values from current colormap range")
-                    .clicked()
-                {
-                    let range = points
-                        .colormap_range
-                        .unwrap_or_else(|| value_min_max(points.values));
-                    self.load_threshold_range(range);
-                }
-            });
-            ui.horizontal(|ui| {
-                let mode = self.threshold.mode;
-                if mode != ThresholdMode::Above {
+            if threshold_mode_row(ui, &mut self.threshold.mode) {
+                let range = points
+                    .colormap_range
+                    .unwrap_or_else(|| value_min_max(points.values));
+                self.load_threshold_range(range);
+            }
+            let mode = self.threshold.mode;
+            if mode != ThresholdMode::Above {
+                ui.horizontal(|ui| {
                     ui.label("Min:");
-                    ui.text_edit_singleline(&mut self.threshold.min);
-                }
-                if mode != ThresholdMode::Below {
+                    let id = ui.make_persistent_id("scatter_threshold_min");
+                    framed_line_edit(ui, id, &mut self.threshold.min);
+                });
+            }
+            if mode != ThresholdMode::Below {
+                ui.horizontal(|ui| {
                     ui.label("Max:");
-                    ui.text_edit_singleline(&mut self.threshold.max);
-                }
-            });
-            if ui.button(self.threshold.mode.apply_label()).clicked() {
+                    let id = ui.make_persistent_id("scatter_threshold_max");
+                    framed_line_edit(ui, id, &mut self.threshold.max);
+                });
+            }
+            if column_push_button(ui, mode.apply_label(), true, mode.tooltip()) {
                 self.apply_threshold(points.values);
             }
         });
