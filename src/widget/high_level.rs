@@ -820,6 +820,10 @@ pub struct PlotWithToolbarResponse {
 /// behavior.
 pub type PlotWindow = PlotWidget;
 
+/// A ruler label function: start and end point in data coordinates (silx
+/// `RulerToolButton.buildDistanceText`).
+pub type RulerFormat = Box<dyn Fn([f64; 2], [f64; 2]) -> String>;
+
 /// Default figure resolution used by the toolbar Save button when no explicit
 /// size is supplied (silx saves at the widget's pixel size; the toolbar has no
 /// data-area handle here, so it uses a fixed default).
@@ -4018,6 +4022,8 @@ pub struct PlotWidget {
     /// One ruler line at a time — a new draw
     /// replaces the previous (silx single-measurement `RulerToolButton`).
     ruler_roi: Option<usize>,
+    /// Label function override (silx subclass of `buildDistanceText`).
+    ruler_format: Option<RulerFormat>,
     /// The median-filter actions' captured pre-filter image: silx
     /// `MedianFilterDialog` keeps `_originalImage` and refilters IT on every
     /// kernel change, so repeated Apply never compounds (medfilt.py:83-102).
@@ -4146,6 +4152,7 @@ impl PlotWidget {
             select_draw: None,
             graph_cursor_shape: None,
             ruler_roi: None,
+            ruler_format: None,
             median_filter_original: None,
             median_filtered_image: None,
             last_pixels_per_point: 1.0,
@@ -10724,16 +10731,24 @@ impl PlotWidget {
         }
     }
 
+    /// Replace the ruler's label function (silx overrides
+    /// `RulerToolButton.buildDistanceText`); it receives the two endpoints and
+    /// returns the label. `None` restores the default `" {d:.1}px"`.
+    pub fn set_ruler_distance_format(&mut self, format: Option<RulerFormat>) {
+        self.ruler_format = format;
+    }
+
     /// Recompute the ruler line ROI's name from its current endpoints (silx
     /// `RulerToolButton.buildDistanceText` on `_RulerROI`). No-op if the index is
     /// out of range or the ROI is not a [`Roi::Line`].
     fn relabel_ruler(&mut self, index: usize) {
         let label = match self.backend.plot().rois.get(index).map(|r| &r.roi) {
             Some(Roi::Line { start, end }) => {
-                crate::widget::tool_buttons::RulerToolButton::distance_text(
-                    [start.0, start.1],
-                    [end.0, end.1],
-                )
+                let (start, end) = ([start.0, start.1], [end.0, end.1]);
+                match &self.ruler_format {
+                    Some(format) => format(start, end),
+                    None => crate::widget::tool_buttons::RulerToolButton::distance_text(start, end),
+                }
             }
             _ => return,
         };

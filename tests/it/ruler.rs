@@ -218,3 +218,15 @@ fn ruler_tracking_survives_other_roi_removals() {
     app.borrow_mut().clear_rois();
     assert_eq!(app.borrow().ruler_roi(), None);
 }
+
+// silx redefines `buildDistanceText` in a subclass.
+#[test]
+fn the_ruler_label_can_be_redefined() {
+    let (app, mut harness) = harness();
+    app.borrow_mut()
+        .set_ruler_distance_format(Some(Box::new(|a, b| format!("{:.0}->{:.0}", a[0], b[0]))));
+    app.borrow_mut().set_ruler_active(true);
+    drag(&mut harness, px(&app, 1.0, 1.0), px(&app, 4.0, 5.0));
+    let name = app.borrow().rois()[0].name.clone();
+    assert!(name.contains("->"), "got {name:?}");
+}
