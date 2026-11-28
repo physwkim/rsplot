@@ -356,11 +356,80 @@ pub(crate) fn paint_frame(ui: &Ui, rect: Rect, checked: bool, hovered: bool, pre
     }
 }
 
+/// The resting frame of an always-framed Fusion tool button: the
+/// `darker(140)` outline over a vertical gradient `lighter(107)` to
+/// `lighter(101)`.
+fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
+    let bg = ui.visuals().panel_fill;
+    let (top, bottom) = (scaled(bg, 107, 100), scaled(bg, 101, 100));
+    let inner = rect.shrink(1.0);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(inner.left_top(), top);
+    mesh.colored_vertex(inner.right_top(), top);
+    mesh.colored_vertex(inner.right_bottom(), bottom);
+    mesh.colored_vertex(inner.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    let painter = ui.painter();
+    painter.add(mesh);
+    let outline = scaled(bg, 100, 140);
+    let outline = if enabled {
+        outline
+    } else {
+        outline.gamma_multiply(0.5)
+    };
+    painter.rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0, outline),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// The shared button frame: size, hover/checked highlight, disabled mode and
 /// tooltip. `paint` draws the content into the icon rect (mode, foreground).
 pub(crate) fn icon_button_with(
     ui: &mut Ui,
     icon_px: f32,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+    paint: impl FnOnce(&Ui, Rect, IconMode, Color32),
+) -> egui::Response {
+    icon_button_core(ui, icon_px, false, checked, enabled, tooltip, paint)
+}
+
+/// A `QToolButton` outside a toolbar: Fusion draws it with its frame at rest
+/// (measured 24x23 around a 16 px icon, outline `darker(140)` over a vertical
+/// gradient from `lighter(107)` to `lighter(101)`), as in silx's panels.
+pub(crate) fn framed_icon_button(
+    ui: &mut Ui,
+    name: &'static str,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    icon_button_core(
+        ui,
+        FRAMED_ICON_PX,
+        true,
+        checked,
+        enabled,
+        tooltip,
+        |ui, rect, mode, _| {
+            paint_icon(ui, rect, name, mode);
+        },
+    )
+}
+
+/// Icon size of a button in a panel rather than a toolbar (silx default
+/// `QToolButton` icon size, Fusion `PM_ButtonIconSize`).
+pub(crate) const FRAMED_ICON_PX: f32 = 16.0;
+
+fn icon_button_core(
+    ui: &mut Ui,
+    icon_px: f32,
+    framed: bool,
     checked: bool,
     enabled: bool,
     tooltip: &str,
@@ -381,13 +450,13 @@ pub(crate) fn icon_button_with(
     });
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, checked);
-        paint_frame(
-            ui,
-            rect,
-            checked,
-            enabled && response.hovered(),
-            response.is_pointer_button_down_on(),
-        );
+        let hovered = enabled && response.hovered();
+        let pressed = response.is_pointer_button_down_on();
+        if framed && !checked && !hovered && !pressed {
+            paint_idle_frame(ui, rect, enabled);
+        } else {
+            paint_frame(ui, rect, checked, hovered, pressed);
+        }
         let (mode, color) = if enabled {
             (IconMode::Normal, visuals.fg_stroke.color)
         } else {
@@ -812,6 +881,42 @@ mod tests {
             })
             .collect();
         (button, rects)
+    }
+
+    #[test]
+    fn framed_button_rests_on_a_gradient_inside_the_outline() {
+        // Measured on silx's mask dock over window 236: outline 171, fill
+        // running 253 (top) to 238 (bottom).
+        let ctx = Context::default();
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = Color32::from_gray(236);
+        ctx.set_visuals(visuals);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 100.0))),
+            ..Default::default()
+        };
+        let mut size = vec2(0.0, 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            size = framed_icon_button(ui, "mask-undo", false, true, "t")
+                .rect
+                .size();
+        });
+        out.textures_delta.clear();
+        assert_eq!(size, vec2(24.0, 23.0));
+        let (mut outline, mut colours) = (false, Vec::new());
+        for c in &out.shapes {
+            match &c.shape {
+                egui::Shape::Rect(r) if r.stroke.color.r().abs_diff(171) <= 3 => outline = true,
+                egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => {
+                    colours.extend(m.vertices.iter().map(|v| v.color));
+                }
+                _ => {}
+            }
+        }
+        assert!(outline);
+        let near = |c: Color32, v: u8| c.r().abs_diff(v) <= 1;
+        assert!(colours.iter().any(|&c| near(c, 253)), "{colours:?}");
+        assert!(colours.iter().any(|&c| near(c, 238)), "{colours:?}");
     }
 
     #[test]

@@ -180,3 +180,23 @@ fn transparency_labels_sit_under_the_slider_ends() {
         "{opaque:?} {slider:?}"
     );
 }
+
+/// Fusion frames a `QToolButton` outside a toolbar even at rest: 24x23 around
+/// a 16 px icon, 25 px pitch (measured on silx's mask dock).
+#[test]
+fn panel_tool_buttons_are_framed_24_by_23() {
+    let (h, _) = plot2d();
+    for tip in [
+        "Undo last mask change Ctrl+Z",
+        "Redo last undone mask change Ctrl+Y",
+        "Load mask from file",
+        "Disable masking",
+        "Mask image where values are below given threshold",
+    ] {
+        let r = h.get_by_label(tip).rect();
+        assert_eq!((r.width(), r.height()), (24.0, 23.0), "{tip}");
+    }
+    let undo = h.get_by_label("Undo last mask change Ctrl+Z").rect();
+    let redo = h.get_by_label("Redo last undone mask change Ctrl+Y").rect();
+    assert_eq!(redo.min.x - undo.min.x, 25.0);
+}
