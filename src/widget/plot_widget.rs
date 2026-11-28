@@ -2613,6 +2613,49 @@ mod tests {
         assert!(texts.contains(&max_text), "no {max_text:?} in {texts:?}");
     }
 
+    /// silx `ColorBarWidget` lays its bar out inside the widget's contents
+    /// margins (`COLORBAR_MARGIN`, ~10 px), so the bar and its end labels never
+    /// touch the window edge.
+    #[test]
+    fn the_side_colorbar_keeps_its_end_labels_off_the_window_edge() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.colormap = Some(crate::core::colormap::Colormap::viridis(0.0, 1.0));
+        let screen = egui::vec2(700.0, 500.0);
+        let out = ctx.run_headless(screen_input(screen), |ui| {
+            let _ = PlotView::new().show(ui, &mut plot);
+        });
+        let widget = crate::widget::colorbar::ColorBarWidget::new(plot.colormap.clone().unwrap());
+        let (min_text, max_text) = widget.end_label_texts().expect("end labels");
+        let mut found = 0;
+        for clipped in &out.shapes {
+            let mut texts = Vec::new();
+            fn walk(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(t) => out.push((
+                        t.galley.text().to_owned(),
+                        Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                    _ => {}
+                }
+            }
+            walk(&clipped.shape, &mut texts);
+            for (text, r) in texts {
+                if text == min_text || text == max_text {
+                    found += 1;
+                    assert!(r.right() <= screen.x - 9.5, "{text:?} at {r:?}");
+                    assert!(
+                        r.top() >= 9.5 || r.bottom() <= screen.y - 9.5,
+                        "{text:?} at {r:?}"
+                    );
+                }
+            }
+        }
+        assert!(found >= 2, "end labels not found");
+    }
+
     /// silx `ColorBarWidget` shows the value under the pointer on hover; the
     /// side colorbar of a plot is that same widget, so it does too.
     #[test]

@@ -73,10 +73,14 @@ pub enum TickDisplay {
     Scientific,
 }
 
-/// Width of a vertical colorbar widget (silx `ColorBarWidget`: the 25 px
-/// `_ColorScale` plus the `_TickBar` and its labels); the side column of
-/// `ImageView` and `Plot2D` is this wide.
-pub(crate) const COLORBAR_WIDTH: f32 = 70.0;
+/// Width of the side column of a vertical colorbar widget: silx's
+/// `ColorBarWidget` as laid out in `Plot2D` (the 25 px `_ColorScale`, the
+/// `_TickBar` and its labels, and the layout's contents margins), measured from
+/// a silx render; `ImageView` and `Plot2D` columns are this wide.
+pub(crate) const COLORBAR_WIDTH: f32 = 87.0;
+/// Contents margin of silx's `ColorBarWidget` layout (the Qt default, ~10 px)
+/// kept free above, below and right of the bar.
+const COLORBAR_MARGIN: f32 = 10.0;
 /// Width of the tick-label gutter (silx `_TickBar._WIDTH_DISP_VAL`).
 const WIDTH_DISP_VAL: f32 = 45.0;
 /// Tick line length in points (silx `_TickBar._LINE_WIDTH`).
@@ -206,8 +210,15 @@ impl ColorBarWidget {
     /// and advance `ui` past it: the one column layout `ImageView` and the
     /// plot's side colorbar share, so both get the same bar and hover tooltip.
     pub(crate) fn show_column(&self, ui: &mut egui::Ui, column: Rect) -> egui::Response {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
-            self.ui(ui, column.size())
+        let inner = Rect::from_min_max(
+            pos2(column.left(), column.top() + COLORBAR_MARGIN),
+            pos2(
+                column.right() - COLORBAR_MARGIN,
+                column.bottom() - COLORBAR_MARGIN,
+            ),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            self.ui(ui, inner.size())
         })
         .inner
     }
