@@ -1734,7 +1734,7 @@ impl FitWidget {
                                         ui.add(egui::DragValue::new(&mut p0[i]).speed(0.1));
                                     }
                                     _ => {
-                                        ui.label("—");
+                                        ui.label("0");
                                     }
                                 }
                                 match &fitted {
@@ -1750,8 +1750,8 @@ impl FitWidget {
                                         }
                                     }
                                     None => {
-                                        ui.label("");
-                                        ui.label("");
+                                        ui.label("0");
+                                        ui.label("0");
                                     }
                                 }
                                 if self.constraints.len() == n {

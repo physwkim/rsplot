@@ -801,3 +801,26 @@ fn the_fit_config_title_bar_close_rejects_it() {
     assert!(!fit.borrow().config_dialog_is_open());
     assert_eq!(fit.borrow().initial_params(), None);
 }
+
+/// silx `FitWidget.__initialParameters` fills every row with estimation 0,
+/// fit value 0 and sigma 0, shown as the number "0" — never a dash or blank.
+#[test]
+fn table_shows_zero_before_estimate_and_fit() {
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    fit.borrow_mut()
+        .set_selected_choice(rsplot::FitModelChoice::Gaussians);
+    let rows = fit.borrow().parameter_names().len();
+    let h = open_fit_window(fit.clone());
+    assert_eq!(h.query_all_by_label("—").count(), 0, "no dash placeholder");
+    assert_eq!(
+        h.query_all_by_label("0").count(),
+        3 * rows,
+        "estimation, fit value and sigma are 0 on every row"
+    );
+}
