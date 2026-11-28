@@ -16898,10 +16898,14 @@ impl ImageView {
         let histo_v_w = side_histogram_extent(show_histos, histo_width.unwrap_or(200.0));
 
         // Synchronise axes before rendering.
+        // Limits-only sync: the log-scale error is reachable only with
+        // `syncCenter`/`syncZoom`, which these two never enable.
         self.sync_x
-            .sync(&mut [self.image_plot.plot_mut(), self.histo_h.plot_mut()]);
+            .sync(&mut [self.image_plot.plot_mut(), self.histo_h.plot_mut()])
+            .expect("limits-only sync cannot fail");
         self.sync_y
-            .sync(&mut [self.image_plot.plot_mut(), self.histo_v.plot_mut()]);
+            .sync(&mut [self.image_plot.plot_mut(), self.histo_v.plot_mut()])
+            .expect("limits-only sync cannot fail");
 
         // Mirror the image's top title gutter onto histo_v so its data-area top
         // tracks the image's. The image title is caller-set and may change at
