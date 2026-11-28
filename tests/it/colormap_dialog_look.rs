@@ -422,17 +422,17 @@ fn the_min_and_max_fields_are_140_by_25() {
 }
 
 /// The `QGridLayout` (column stretch 1:2:1:2:1, fields at their 140 px
-/// minimum) leaves three equal gaps: before Min, between the fields, and
-/// after Max (up to the content edge, where the button row ends).
+/// minimum, 6 px between columns) leaves 15.3 px before Min and after Max and
+/// 21.3 px between the fields (silx capture: frames at 25 and 187).
 #[test]
-fn the_min_and_max_fields_leave_three_equal_gaps() {
+fn the_min_and_max_fields_sit_15_and_21_px_apart_as_in_silx() {
     let h = open_dialog();
     let [min, max] = min_max_fields(&h);
     let left = bounds(&h, "Colormap:").x0;
     let right = bounds(&h, "Close").x1;
     let gaps = [min.x0 - left, max.x0 - min.x1, right - max.x1];
-    for g in gaps {
-        assert!((g - gaps[0]).abs() <= 1.0, "gaps {gaps:?}");
+    for (g, want) in gaps.iter().zip([15.33, 21.33, 15.33]) {
+        assert!((g - want).abs() <= 0.5, "gaps {gaps:?}");
     }
 }
 

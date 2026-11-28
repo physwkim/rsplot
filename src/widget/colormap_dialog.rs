@@ -1166,19 +1166,24 @@ impl ColormapDialog {
                 // inverse are representable.
                 // The `QGridLayout` columns stretch 1:2:1:2:1 but each field
                 // holds its 140 px minimum, so the rest splits into three
-                // equal gaps.
+                // equal gap columns; the 6 px spacing between its five columns
+                // adds to each field's side, so the middle gap has it twice.
                 const FIELD_W: f32 = 140.0;
-                let gap = ((ui.available_width() - 2.0 * FIELD_W) / 3.0).max(0.0);
+                const COLUMN_SPACING: f32 = 6.0;
+                let column =
+                    ((ui.available_width() - 2.0 * FIELD_W - 4.0 * COLUMN_SPACING) / 3.0).max(0.0);
+                let edge_gap = column + COLUMN_SPACING;
+                let middle_gap = column + 2.0 * COLUMN_SPACING;
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(gap);
+                    ui.add_space(edge_gap);
                     for bound in [Bound::Min, Bound::Max] {
                         let (caption, auto, value) = if bound == Bound::Min {
                             ("Min", &mut self.vmin_auto, self.vmin)
                         } else {
                             ("Max", &mut self.vmax_auto, self.vmax)
                         };
-                        ui.add_space(if bound == Bound::Max { gap } else { 0.0 });
+                        ui.add_space(if bound == Bound::Max { middle_gap } else { 0.0 });
                         ui.allocate_ui_with_layout(
                             egui::vec2(FIELD_W, 0.0),
                             egui::Layout::top_down(egui::Align::Center),
