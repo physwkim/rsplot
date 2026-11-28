@@ -15721,6 +15721,9 @@ pub struct ImageView {
     histogram_norm: Option<Normalization>,
 }
 
+/// silx `ImageView.HISTOGRAMS_COLOR` (ImageView.py:384): the side-histogram curve colour.
+const HISTOGRAMS_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
+
 /// Width in points to reserve for the side colorbar column given the show flag
 /// and whether a colorbar is available, mirroring silx `ColorBarAction` toggling
 /// the `ColorBarWidget`'s visibility. Returns [`COLORBAR_WIDTH`] only when the
@@ -16833,14 +16836,14 @@ impl ImageView {
             &mut self.histo_h,
             &mut self.histo_h_curve,
             h_curve,
-            Color32::YELLOW,
+            HISTOGRAMS_COLOR,
             "profilesum",
         );
         sync_profile_curve(
             &mut self.histo_v,
             &mut self.histo_v_curve,
             v_curve,
-            Color32::LIGHT_BLUE,
+            HISTOGRAMS_COLOR,
             "profilesum",
         );
     }
