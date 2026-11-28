@@ -124,23 +124,29 @@ fn config_rows(
 
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label("Status:");
-        let second_label = ui.fonts_mut(|f| {
-            f.layout_no_wrap(
-                "Reduced chisq:".to_owned(),
-                egui::TextStyle::Body.resolve(ui.style()),
-                egui::Color32::PLACEHOLDER,
-            )
-        });
-        // Both fields stretch equally over what the labels leave (QHBoxLayout).
-        let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
-        let width = (free / 2.0).floor().max(40.0);
-        icons::read_only_line_edit(ui, status, width);
-        ui.label("Reduced chisq:");
-        icons::read_only_line_edit(ui, chisq, width);
-    });
+    // The 25 px fields set the row height, so the labels centre on them.
+    let size = egui::vec2(ui.available_width(), 25.0);
+    ui.allocate_ui_with_layout(
+        size,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label("Status:");
+            let second_label = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "Reduced chisq:".to_owned(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    egui::Color32::PLACEHOLDER,
+                )
+            });
+            // Both fields stretch equally over what the labels leave (QHBoxLayout).
+            let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
+            let width = (free / 2.0).floor().max(40.0);
+            icons::read_only_line_edit(ui, status, width);
+            ui.label("Reduced chisq:");
+            icons::read_only_line_edit(ui, chisq, width);
+        },
+    );
 }
 
 /// What was clicked among silx `FitActionsButtons`.
@@ -2243,6 +2249,7 @@ impl FitWidget {
     }
 
     fn content(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = FORM_ROW_SPACING;
         let mut choice = self.selected_choice;
         let mut background = self.background;
         let mut weight = self.weight_flag;
@@ -2295,7 +2302,7 @@ impl FitWidget {
             let errors = self.parameter_sigmas();
             let mut new_estimation: Option<Vec<f64>> = None;
             let mut add_requested = false;
-            let table_height = (ui.available_height() - 90.0).max(120.0);
+            let table_height = (ui.available_height() - 84.0).max(120.0);
             icons::fusion_scroll_area(
                 ui,
                 "fit_params_scroll",
@@ -2586,6 +2593,30 @@ mod tests {
             (background - function - 31.0).abs() <= 1.0,
             "{function} {background}"
         );
+    }
+
+    /// In silx's 429x393 window the "Status:" field's text sits at y 316 and
+    /// the Dismiss button ends at y 370: the dialog's layout spaces its rows
+    /// 6 px, and the table takes the height left over.
+    #[test]
+    fn status_row_and_buttons_sit_where_silx_puts_them() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let status = h.get_by_label("Status:").rect().center().y;
+        let dismiss = h.get_by_label("Dismiss").rect();
+        let fit_tab = h.get_by_label("Fit").rect();
+        assert!((fit_tab.min.y - 73.0).abs() <= 1.5, "tab {fit_tab:?}");
+        assert!((status - 316.0).abs() <= 1.5, "status {status}");
+        assert!((dismiss.max.y - 370.0).abs() <= 1.5, "dismiss {dismiss:?}");
     }
 
     /// silx adds the weight checkbox to grid rows 0-1 (`addWidget(.., 0, 3, 2, 1)`),
