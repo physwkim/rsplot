@@ -167,3 +167,28 @@ fn curves_rois_are_not_in_the_plots_roi_list() {
     assert!(p.rois().is_empty());
     assert_eq!(p.curves_roi_widget().rows().len(), 2);
 }
+
+/// silx `ROITable._itemChanged`: editing From / To / name in the table
+/// changes the ROI and moves its markers.
+#[test]
+fn a_table_edit_changes_the_roi_and_moves_the_markers() {
+    use rsplot::CurvesRoiColumn as C;
+    let (p, mut h) = setup();
+    p.borrow_mut()
+        .curves_roi_widget_mut()
+        .commit_edit(1, C::From, "1.0");
+    p.borrow_mut()
+        .curves_roi_widget_mut()
+        .commit_edit(1, C::To, "2.0");
+    p.borrow_mut()
+        .curves_roi_widget_mut()
+        .commit_edit(1, C::Roi, "peak");
+    h.run();
+    h.run();
+    let p = p.borrow();
+    let r = p.curves_roi_markers(1).unwrap();
+    assert_eq!((x_of(&p, r.min), x_of(&p, r.max)), (1.0, 2.0));
+    assert_eq!(p.marker(r.min).unwrap().text.as_deref(), Some("peak min"));
+    let row = &p.curves_roi_widget().rows()[1];
+    assert_eq!((row.from, row.to, row.label.as_str()), (1.0, 2.0, "peak"));
+}

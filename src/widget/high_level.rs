@@ -12413,6 +12413,23 @@ impl Plot1D {
         Ok(())
     }
 
+    /// Apply the table's From / To / name edits to the ROIs (silx
+    /// `ROITable._itemChanged`).
+    fn apply_curves_roi_edits(&mut self) {
+        use crate::widget::curves_roi_widget::CurveRoiEdit as E;
+        for edit in self.curves_roi.drain_edits() {
+            let (E::Name(i, _) | E::From(i, _) | E::To(i, _)) = &edit;
+            let Some(roi) = self.curves_rois.get_mut(*i) else {
+                continue;
+            };
+            match edit {
+                E::Name(_, name) => roi.name = name,
+                E::From(_, v) => roi.from = v,
+                E::To(_, v) => roi.to = v,
+            }
+        }
+    }
+
     fn apply_curves_roi_action(
         &mut self,
         action: crate::widget::curves_roi_widget::CurvesRoiAction,
@@ -12509,6 +12526,14 @@ impl Plot1D {
     /// The per-ROI counts table this plot owns (silx `getCurvesRoiWidget`).
     pub fn curves_roi_widget(&self) -> &crate::widget::curves_roi_widget::CurvesRoiWidget {
         &self.curves_roi
+    }
+
+    /// Mutable access to the table; its edits reach the ROIs on the next
+    /// frame.
+    pub fn curves_roi_widget_mut(
+        &mut self,
+    ) -> &mut crate::widget::curves_roi_widget::CurvesRoiWidget {
+        &mut self.curves_roi
     }
 
     /// Draw the standard toolbar (silx `Plot1D`'s buttons) and the tool
@@ -12679,6 +12704,7 @@ impl Plot1D {
             self.show_fit_picker(ui.ctx());
         }
         if self.curves_roi_open {
+            self.apply_curves_roi_edits();
             self.follow_icr_to_active_curve();
             self.sync_curves_roi_markers();
             let spans: Vec<CurveSpan> = self
