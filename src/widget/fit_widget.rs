@@ -29,8 +29,9 @@ const FIT_FAILED: &str = "Fit failed";
 
 /// The text of the exceptions silx's Estimate and Start Fit show in their
 /// message boxes: an estimate or a fit that cannot start dies in
-/// `numpy.linalg.inv`.
+/// `numpy.linalg.inv`; `leastsq` refuses to run when every row is held.
 const SINGULAR_MATRIX: &str = "Singular matrix";
+const NO_FREE_PARAMETERS: &str = "No free parameters to fit";
 
 /// The chi-square status text of silx `FitWidget.fitStatus`: `"%6.2f"`, or a
 /// single space when there is none.
@@ -1720,7 +1721,8 @@ impl FitWidget {
     }
 
     /// [`Self::start_fit`], returning the text of the exception silx would
-    /// show in its "Fit Error" box.
+    /// show in its "Fit Error" box. Like silx, only a singular matrix sets the
+    /// "Fit failed" status; with no free row the status stays "Fit in progress".
     fn run_fit(&mut self) -> Result<(), &'static str> {
         if self.x_data.is_empty() || self.y_data.is_empty() {
             return Ok(());
@@ -1733,6 +1735,17 @@ impl FitWidget {
             self.fail_fit();
             return Err(SINGULAR_MATRIX);
         };
+        let rows_free = (0..p0.len()).any(|i| {
+            self.constraints
+                .get(i)
+                .is_none_or(|c| !matches!(c, Constraint::Fixed) && !is_tied(*c))
+        });
+        let background_free =
+            !self.background.param_names().is_empty() && !self.background.params_are_fixed();
+        if !rows_free && !background_free {
+            self.status = "Fit in progress";
+            return Err(NO_FREE_PARAMETERS);
+        }
         let (xs, ys) = self.ranged_data();
         let opts = SolverOptions::weighted(sigma.as_deref());
         let constraints = if self.constraints.len() == p0.len() {
@@ -2784,6 +2797,25 @@ mod tests {
         assert_eq!(fit.status, "Fit failed");
         assert_eq!(fit.message_title(), Some("Fit Error"));
         assert_eq!(fit.message(), Some("Error on Fit: Singular matrix"));
+    }
+
+    /// silx `leastsq` raises ValueError("No free parameters to fit") before it
+    /// reaches the LinAlgError handler, so the status line keeps "Fit in progress".
+    #[test]
+    fn fit_with_every_row_fixed_or_ignored_has_no_free_parameters() {
+        for constraint in [Constraint::Fixed, Constraint::Ignored] {
+            let mut fit = gaussian_fit_widget();
+            fit.estimate();
+            let n = fit.initial_params().expect("estimated").len();
+            fit.set_param_constraints(vec![constraint; n]);
+            fit.start_fit_clicked();
+            assert_eq!(fit.status, "Fit in progress", "{constraint:?}");
+            assert_eq!(
+                fit.message(),
+                Some("Error on Fit: No free parameters to fit"),
+                "{constraint:?}"
+            );
+        }
     }
 
     /// silx `leastsq` reports a singular normal matrix as LinAlgError.
