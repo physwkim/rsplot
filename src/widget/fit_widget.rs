@@ -236,23 +236,29 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
             icons::push_button_width(text.size().x)
         })
         .sum();
-    let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        let mut click = |enabled: bool, label: &str| {
-            ui.add_enabled_ui(enabled, |ui| {
-                icons::push_button(ui, label, None, false, false)
+    // The widget's own 11 px grid margins.
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::same(11))
+        .show(ui, |ui| {
+            let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let mut click = |enabled: bool, label: &str| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        icons::push_button(ui, label, None, false, false)
+                    })
+                    .inner
+                    .clicked()
+                };
+                ActionClicks {
+                    estimate: click(has_data, labels[0]),
+                    start_fit: click(has_data, labels[1]),
+                    dismiss: click(true, labels[2]),
+                }
             })
             .inner
-            .clicked()
-        };
-        ActionClicks {
-            estimate: click(has_data, labels[0]),
-            start_fit: click(has_data, labels[1]),
-            dismiss: click(true, labels[2]),
-        }
-    })
-    .inner
+        })
+        .inner
 }
 
 /// silx `FitConfigWidget.WeightCheckBox`.
@@ -2452,6 +2458,32 @@ mod tests {
         let (g1, g2) = (b.x0 - a.x1, c.x0 - b.x1);
         assert!(g1 > 20.0, "gap between buttons: {g1}");
         assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
+    }
+
+    /// silx `FitActionsButtons` has its own 11 px grid margins: over the 407 px
+    /// content of a 430 px window the buttons sit 11 px in from each edge, with
+    /// the gaps 73 and 74 px (measured).
+    #[test]
+    fn action_buttons_sit_inside_the_silx_grid_margins() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let area = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let seen = area.clone();
+        let h = row_harness(move |ui| {
+            let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                ui.max_rect().min,
+                egui::vec2(407.0, 100.0),
+            )));
+            seen.set(ui.max_rect());
+            action_buttons(ui, true);
+        });
+        let row = area.get();
+        let x = |l: &str| h.get_by_label(l).accesskit_node().raw_bounds().unwrap();
+        let (a, b, c) = (x("Estimate"), x("Start Fit"), x("Dismiss"));
+        let rel = |v: f64| (v - f64::from(row.min.x)).round();
+        assert_eq!(rel(a.x0), 11.0);
+        assert_eq!(rel(c.x1), 407.0 - 11.0);
+        let gap = rel(b.x0) - rel(a.x1);
+        assert!((gap - 72.5).abs() <= 1.0, "gap {gap}");
     }
 
     /// silx `FitConfigWidget` Function and Background are `QComboBox`es, drawn
