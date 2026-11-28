@@ -175,10 +175,8 @@ fn image_view_toolbar_starts_with_the_plot2d_toolbar() {
         },
     );
     let l = main_row(&h);
-    let mut image = IMAGE.map(String::from);
-    image[2] = "Aspect ratio is kept".into();
     assert_eq!(&l[..2], &ZOOM_PAN);
-    assert_eq!(&l[2..7], &image);
+    assert_eq!(&l[2..7], &IMAGE);
 }
 
 #[test]
