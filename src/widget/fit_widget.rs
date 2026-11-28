@@ -8,6 +8,7 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
+use crate::widget::icons;
 use std::collections::HashMap;
 
 /// Format a fitted parameter value together with its estimated error as
@@ -62,34 +63,40 @@ fn config_rows(
         .num_columns(4)
         .show(ui, |ui| {
             ui.label("Function");
-            egui::ComboBox::from_id_salt("fit_function_combo")
-                .width(COMBO_WIDTH)
-                .selected_text(choice.label())
-                .show_ui(ui, |ui| {
+            icons::fusion_combo(
+                ui,
+                "fit_function_combo",
+                Some(COMBO_WIDTH),
+                None,
+                choice.label(),
+                |ui| {
                     for c in FitModelChoice::ALL {
                         ui.selectable_value(choice, c, c.label())
                             .on_hover_text(c.description());
                     }
-                });
-            let function = ui
-                .button("Configure")
+                },
+            );
+            let function = icons::push_button(ui, "Configure", None, false, false)
                 .on_hover_text("Open a configuration dialog for the selected function")
                 .clicked();
             weight_checkbox(ui, weight_flag);
             ui.end_row();
 
             ui.label("Background");
-            egui::ComboBox::from_id_salt("fit_background_combo")
-                .width(COMBO_WIDTH)
-                .selected_text(background_label(*background))
-                .show_ui(ui, |ui| {
+            icons::fusion_combo(
+                ui,
+                "fit_background_combo",
+                Some(COMBO_WIDTH),
+                None,
+                background_label(*background),
+                |ui| {
                     for (bg, label) in BACKGROUND_CHOICES {
                         ui.selectable_value(background, bg, label)
                             .on_hover_text(background_description(bg));
                     }
-                });
-            let bg = ui
-                .button("Configure")
+                },
+            );
+            let bg = icons::push_button(ui, "Configure", None, false, false)
                 .on_hover_text("Open a configuration dialog for the selected background")
                 .clicked();
             ui.end_row();
@@ -101,10 +108,21 @@ fn config_rows(
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
 fn status_row(ui: &mut egui::Ui, status: &str, chisq: &str) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         ui.label("Status:");
-        ui.add(egui::TextEdit::singleline(&mut status.to_owned()).interactive(false));
+        let second_label = ui.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "Reduced chisq:".to_owned(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                egui::Color32::PLACEHOLDER,
+            )
+        });
+        // Both fields stretch equally over what the labels leave (QHBoxLayout).
+        let free = ui.available_width() - second_label.size().x - 2.0 * 6.0;
+        let width = (free / 2.0).floor().max(40.0);
+        icons::read_only_line_edit(ui, status, width);
         ui.label("Reduced chisq:");
-        ui.add(egui::TextEdit::singleline(&mut chisq.to_owned()).interactive(false));
+        icons::read_only_line_edit(ui, chisq, width);
     });
 }
 
@@ -116,11 +134,14 @@ struct ActionClicks {
     dismiss: bool,
 }
 
-/// silx `ParametersTab` (a `QTabWidget`): the selected tab `title` sits on
-/// the top-left of a bordered pane that holds `add`'s contents.
+/// silx `ParametersTab` (a `QTabWidget` under Fusion, measured over window
+/// 239): the selected tab `title` is a 28 px box on the top-left of a pane
+/// that holds `add`'s contents. Both are outlined at `darker(140)` (171); the
+/// tab's fill runs 255 to 251, the pane has a 251 line inside its outline and
+/// a 225 shadow row under it.
 fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-    let fill = ui.visuals().panel_fill;
+    let bg = ui.visuals().panel_fill;
+    let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
     let galley = ui.painter().layout_no_wrap(
         title.to_owned(),
         egui::TextStyle::Button.resolve(ui.style()),
@@ -129,7 +150,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(galley.size().x + 24.0, 24.0),
+        egui::vec2(galley.size().x + 24.0, 28.0),
         egui::Sense::click(),
     );
     ui.spacing_mut().item_spacing.y = spacing;
@@ -144,66 +165,91 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         sw: 0,
         se: 0,
     };
+    let (top, bottom) = (icons::scaled(bg, 255, 239), icons::scaled(bg, 251, 239));
+    let inner = rect.shrink(1.0);
+    let mut gradient = egui::Mesh::default();
+    gradient.colored_vertex(inner.left_top(), top);
+    gradient.colored_vertex(inner.right_top(), top);
+    gradient.colored_vertex(inner.right_bottom(), bottom);
+    gradient.colored_vertex(inner.left_bottom(), bottom);
+    gradient.add_triangle(0, 1, 2);
+    gradient.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(gradient));
     ui.painter()
-        .rect(rect, top_round, fill, stroke, egui::StrokeKind::Inside);
+        .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
     ui.painter().galley(
         rect.center() - galley.size() / 2.0,
         galley,
         ui.visuals().text_color(),
     );
-    let out = egui::Frame::new()
-        .stroke(stroke)
-        .inner_margin(egui::Margin::same(4))
+    let pane = egui::Frame::new()
+        .stroke(outline)
+        .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
-        })
-        .inner;
-    // The selected tab is open towards the pane: wipe the pane border under it.
-    let y = rect.bottom() + stroke.width / 2.0;
-    ui.painter().line_segment(
+        });
+    let (pane_rect, out) = (pane.response.rect, pane.inner);
+    let painter = ui.painter();
+    painter.rect_stroke(
+        pane_rect.shrink(1.0),
+        0.0,
+        egui::Stroke::new(1.0, icons::scaled(bg, 251, 239)),
+        egui::StrokeKind::Inside,
+    );
+    let shadow = pane_rect.bottom() + 0.5;
+    painter.line_segment(
         [
-            egui::pos2(rect.left() + stroke.width, y),
-            egui::pos2(rect.right() - stroke.width, y),
+            egui::pos2(pane_rect.left() + 1.0, shadow),
+            egui::pos2(pane_rect.right() - 1.0, shadow),
         ],
-        egui::Stroke::new(stroke.width, fill),
+        egui::Stroke::new(1.0, icons::scaled(bg, 225, 239)),
+    );
+    // The selected tab is open towards the pane: wipe the pane border under it.
+    let y = rect.bottom() + 0.5;
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + 1.0, y),
+            egui::pos2(rect.right() - 1.0, y),
+        ],
+        egui::Stroke::new(1.0, bottom),
     );
     out
 }
-
-/// Minimum width of a Qt `QPushButton`.
-const BUTTON_MIN_WIDTH: f32 = 80.0;
 
 /// silx `FitActionsButtons`: Estimate and Start Fit need data, Dismiss is
 /// always enabled. The buttons keep their natural size; two equal expanding
 /// spacers (the layout's `QSpacerItem`s) spread them over the row.
 fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let height = ui.spacing().interact_size.y;
     let labels = ["Estimate", "Start Fit", "Dismiss"];
-    let sizes = labels.map(|label| {
-        let text = ui.fonts_mut(|f| {
-            f.layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-        });
-        egui::vec2(
-            (text.size().x + 2.0 * ui.spacing().button_padding.x).max(BUTTON_MIN_WIDTH),
-            height,
-        )
-    });
-    let total: f32 = sizes.iter().map(|s| s.x).sum();
+    let total: f32 = labels
+        .iter()
+        .map(|label| {
+            let text = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    (*label).to_owned(),
+                    font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                )
+            });
+            icons::push_button_width(text.size().x)
+        })
+        .sum();
     let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
+        let mut click = |enabled: bool, label: &str| {
+            ui.add_enabled_ui(enabled, |ui| {
+                icons::push_button(ui, label, None, false, false)
+            })
+            .inner
+            .clicked()
+        };
         ActionClicks {
-            estimate: ui
-                .add_enabled(has_data, egui::Button::new(labels[0]).min_size(sizes[0]))
-                .clicked(),
-            start_fit: ui
-                .add_enabled(has_data, egui::Button::new(labels[1]).min_size(sizes[1]))
-                .clicked(),
-            dismiss: ui
-                .add(egui::Button::new(labels[2]).min_size(sizes[2]))
-                .clicked(),
+            estimate: click(has_data, labels[0]),
+            start_fit: click(has_data, labels[1]),
+            dismiss: click(true, labels[2]),
         }
     })
     .inner
@@ -211,7 +257,7 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
 
 /// silx `FitConfigWidget.WeightCheckBox`.
 fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
-    ui.checkbox(flag, "Weighted fit").on_hover_text(
+    icons::fusion_checkbox(ui, flag, "Weighted fit").on_hover_text(
         "Enable usage of weights in the least-square problem.\n Use the \
          uncertainties (sigma) if provided, else use sqrt(y).",
     );
@@ -946,14 +992,18 @@ fn constraint_cell(
 ) -> bool {
     let current = constraint_kind(constraints[i]);
     let mut kind = current;
-    egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
-        .width(ui.available_width())
-        .selected_text(constraint_kind_label(kind))
-        .show_ui(ui, |ui| {
+    icons::fusion_combo(
+        ui,
+        ("fit_constraint_combo", i),
+        Some(ui.available_width()),
+        None,
+        constraint_kind_label(kind),
+        |ui| {
             for choice in UI_CONSTRAINT_KINDS {
                 ui.selectable_value(&mut kind, choice, constraint_kind_label(choice));
             }
-        });
+        },
+    );
     if kind == ConstraintKind::Add {
         return true;
     }
@@ -1081,16 +1131,23 @@ fn apply_value_text(
     }
 }
 
-/// A text cell: shows `shown`, keeps what the user types while the cell has
-/// focus, and returns the text when editing finishes with a change.
+/// A text cell: plain text like silx's table cells until it has focus (silx's
+/// editor), keeps what the user types meanwhile, and returns the text when
+/// editing finishes with a change.
 fn text_cell(ui: &mut egui::Ui, id: egui::Id, shown: &str) -> Option<String> {
     let buffer = id.with("buffer");
     let mut text = ui
         .data_mut(|d| d.get_temp::<String>(buffer))
         .unwrap_or_else(|| shown.to_string());
+    let editing = ui.memory(|m| m.has_focus(id));
     let response = ui.add(
         egui::TextEdit::singleline(&mut text)
             .id(id)
+            .frame(egui::Frame::NONE.fill(if editing {
+                ui.visuals().extreme_bg_color
+            } else {
+                egui::Color32::TRANSPARENT
+            }))
             .desired_width(ui.available_width()),
     );
     if response.has_focus() {
@@ -2143,17 +2200,11 @@ impl FitWidget {
                     let mut new_estimation: Option<Vec<f64>> = None;
                     let mut add_requested = false;
                     let table_height = (ui.available_height() - 90.0).max(120.0);
-                    ui.style_mut().spacing.scroll = egui::style::ScrollStyle {
-                        bar_width: 14.0,
-                        ..egui::style::ScrollStyle::solid()
-                    };
-                    egui::ScrollArea::both()
-                        .auto_shrink([false, false])
-                        .max_height(table_height)
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                        )
-                        .show(ui, |ui| {
+                    icons::fusion_scroll_area(
+                        ui,
+                        "fit_params_scroll",
+                        egui::vec2(ui.available_width(), table_height),
+                        |ui| {
                             egui::Grid::new("fit_params_grid")
                                 .num_columns(TABLE_COLUMNS.len() + 1)
                                 .spacing(egui::Vec2::ZERO)
@@ -2243,7 +2294,8 @@ impl FitWidget {
                                         ui.end_row();
                                     }
                                 });
-                        });
+                        },
+                    );
                     if new_estimation.is_some() {
                         self.initial_params = new_estimation;
                     }
@@ -2368,6 +2420,161 @@ mod tests {
         let (g1, g2) = (b.x0 - a.x1, c.x0 - b.x1);
         assert!(g1 > 20.0, "gap between buttons: {g1}");
         assert!((g1 - g2).abs() < 1.0, "equal gaps: {g1} vs {g2}");
+    }
+
+    /// silx `FitConfigWidget` Function and Background are `QComboBox`es, drawn
+    /// by Fusion 25 px tall.
+    #[test]
+    fn function_and_background_are_fusion_combos() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut choice = FitModelChoice::Gaussians;
+        let mut bg = Background::None;
+        let mut weight = false;
+        let h = row_harness(move |ui| {
+            config_rows(ui, &mut choice, &mut bg, &mut weight);
+        });
+        let heights: Vec<f64> = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|n| {
+                let r = n.accesskit_node().raw_bounds().unwrap();
+                r.y1 - r.y0
+            })
+            .collect();
+        assert_eq!(heights, [25.0, 25.0]);
+    }
+
+    /// silx's Configure, Estimate, Start Fit and Dismiss are `QPushButton`s:
+    /// 25 px high under Fusion.
+    #[test]
+    fn fit_buttons_are_fusion_push_buttons() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut choice = FitModelChoice::Gaussians;
+        let mut bg = Background::None;
+        let mut weight = false;
+        let h = row_harness(move |ui| {
+            config_rows(ui, &mut choice, &mut bg, &mut weight);
+            action_buttons(ui, true);
+        });
+        for label in ["Configure", "Estimate", "Start Fit", "Dismiss"] {
+            for n in h.get_all_by_label(label) {
+                let r = n.accesskit_node().raw_bounds().unwrap();
+                assert_eq!(r.y1 - r.y0, 25.0, "{label}");
+            }
+        }
+    }
+
+    /// silx's "Weighted fit" is a `QCheckBox`: Fusion draws a 14 px white box
+    /// with a grey outline, and the label 6 px to its right.
+    #[test]
+    fn weighted_fit_is_a_fusion_checkbox() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut flag = false;
+        let mut out = ctx.run_ui(input, |ui| weight_checkbox(ui, &mut flag));
+        out.textures_delta.clear();
+        let boxes: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::WHITE => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes.len(), 1, "{boxes:?}");
+        assert_eq!(boxes[0].size(), egui::vec2(14.0, 14.0));
+    }
+
+    /// silx's Status and Reduced chisq fields are read-only `QLineEdit`s:
+    /// Fusion draws each as a 25 px white box with an outline, sharing the row.
+    #[test]
+    fn status_fields_are_fusion_line_edits() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(430.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| status_row(ui, "Ready", ""));
+        out.textures_delta.clear();
+        let boxes: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::WHITE => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes.len(), 2, "{boxes:?}");
+        for b in &boxes {
+            assert_eq!(b.height(), 25.0);
+        }
+        assert!(
+            (boxes[0].width() - boxes[1].width()).abs() <= 1.0,
+            "{boxes:?}"
+        );
+    }
+
+    /// silx's table cells are plain text until a double click opens the
+    /// editor: an idle Estimation cell draws no text-edit box.
+    #[test]
+    fn an_idle_estimation_cell_has_no_edit_box() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(200.0, 100.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            text_cell(ui, egui::Id::new("cell"), "       0");
+        });
+        out.textures_delta.clear();
+        let white = ctx.global_style().visuals.extreme_bg_color;
+        assert!(!out.shapes.iter().any(|c| matches!(
+            &c.shape,
+            egui::Shape::Rect(r) if r.fill == white
+        )));
+    }
+
+    /// silx's "Fit" tab under Fusion: 28 px high, outlined at `darker(140)`
+    /// (171 over the 239 window) like the pane under it.
+    #[test]
+    fn the_fit_tab_and_pane_use_the_fusion_outline() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.visuals_mut().panel_fill = egui::Color32::from_gray(239);
+            parameters_tab(ui, "Fit", |ui| {
+                ui.label("x");
+            });
+        });
+        out.textures_delta.clear();
+        let outline = egui::Color32::from_gray(171);
+        let outlined: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.stroke.color == outline => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert!(outlined.iter().any(|r| r.height() == 28.0), "{outlined:?}");
+        assert!(outlined.iter().any(|r| r.width() > 100.0), "{outlined:?}");
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.

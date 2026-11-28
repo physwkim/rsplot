@@ -100,3 +100,26 @@ fn the_parameter_headers_are_framed_cells() {
     let line = darkest(&img, b.x0 - 6.0, b.x0 - 3.0, a.y0, a.y0);
     assert!(line + 60 < blank, "header edge {line} vs {blank}");
 }
+
+/// silx's table scroll bars are Fusion bars: the groove is darker than the
+/// window, the handle and the end arrows lighter.
+#[test]
+fn the_table_scroll_bar_groove_is_darker_than_the_window() {
+    let mut h = open_fit_window();
+    let img = h.render().expect("render");
+    let img = rsplot::egui::ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize, img.height() as usize],
+        img.as_raw(),
+    );
+    let bar = h
+        .query_all_by_role(Role::ScrollBar)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.x1 - r.x0 > r.y1 - r.y0)
+        .expect("horizontal bar");
+    let at = |x: f64, y: f64| img.pixels[y as usize * img.width() + x as usize].r();
+    let label = bounds(&h, "Function");
+    let window = at(label.x0 - 3.0, label.y0);
+    // Just left of the right arrow button: the far end of the groove.
+    let groove = at(bar.x1 - 14.0 - 3.0, (bar.y0 + bar.y1) / 2.0);
+    assert!(groove + 5 <= window, "groove {groove} vs window {window}");
+}

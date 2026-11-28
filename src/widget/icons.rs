@@ -438,6 +438,11 @@ fn paint_gradient_frame(
     );
 }
 
+/// Width of a Fusion `QPushButton` whose icon and text are `content` wide.
+pub(crate) fn push_button_width(content: f32) -> f32 {
+    (content + 14.0).max(80.0).ceil()
+}
+
 /// A `QPushButton` in Qt Fusion, measured over window 239: 25 px high and 80
 /// wide at least, 14 px of padding around the text (and a 16 px icon with 4 px
 /// before the text); a `darker(140)` outline over a gradient 253 to 237, or the
@@ -450,7 +455,7 @@ pub(crate) fn push_button(
     checked: bool,
     default: bool,
 ) -> egui::Response {
-    push_button_sized(ui, text, icon, checked, default, 80.0)
+    push_button_sized(ui, text, icon, checked, default, 0.0)
 }
 
 /// [`push_button`] at least `min_width` wide (a `QPushButton` stretched by a
@@ -479,7 +484,7 @@ pub(crate) fn push_button_sized(
         0.0
     };
     let content = icon_w + galley.size().x;
-    let size = vec2((content + 14.0).max(min_width).ceil(), 25.0);
+    let size = vec2(push_button_width(content).max(min_width.ceil()), 25.0);
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -826,36 +831,63 @@ pub(crate) fn lut_icon(ui: &Ui, key: &str, lut: &[[u8; 4]]) -> egui::Image<'stat
 
 /// A `QComboBox` whose entries carry an icon before their text, shown in the
 /// box and in the list. Returns the entry picked this frame, else `selected`.
-///
-/// The box is drawn as Fusion draws it, measured on silx's render (panel
-/// colour 239): a 25 px tall rounded box outlined at `darker(140)`, filled
-/// with a vertical gradient from 253 to 237, the icon 6 px in from the left,
-/// and the down arrow (7 px wide, text colour at alpha 160) centred 11.5 px
-/// in from the right edge.
 pub(crate) fn icon_combo(
     ui: &mut Ui,
     id_salt: &str,
     selected: usize,
     items: &[(&'static str, String)],
 ) -> usize {
+    let (icon, text) = &items[selected];
+    let mut picked = selected;
+    fusion_combo(ui, id_salt, None, Some(icon), text, |ui| {
+        for (index, (icon, text)) in items.iter().enumerate() {
+            let entry = match combo_icon(ui, icon) {
+                Some(image) => egui::Button::image_and_text(image, text.as_str()),
+                None => egui::Button::new(text.as_str()),
+            };
+            if ui.add(entry.selected(index == selected)).clicked() {
+                picked = index;
+                ui.close();
+            }
+        }
+    });
+    picked
+}
+
+/// A `QComboBox` box showing `text` (after `icon`), whose list `popup` fills;
+/// `width` is its width, else the natural one.
+///
+/// The box is drawn as Fusion draws it, measured on silx's render (panel
+/// colour 239): a 25 px tall rounded box outlined at `darker(140)`, filled
+/// with a vertical gradient from 253 to 237, the icon 6 px in from the left,
+/// and the down arrow (7 px wide, text colour at alpha 160) centred 11.5 px
+/// in from the right edge.
+pub(crate) fn fusion_combo(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    width: Option<f32>,
+    icon: Option<&'static str>,
+    text: &str,
+    popup: impl FnOnce(&mut Ui),
+) {
     const HEIGHT: f32 = 25.0;
     const PAD_LEFT: f32 = 6.0;
     const ICON_GAP: f32 = 4.0;
     const ARROW_AREA: f32 = 25.5;
-    let entry = |ui: &Ui, (icon, text): &(&'static str, String)| match combo_icon(ui, icon) {
-        Some(image) => egui::Button::image_and_text(image, text.as_str()),
-        None => egui::Button::new(text.as_str()),
-    };
-    let (icon, text) = &items[selected];
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
-        .layout_no_wrap(text.clone(), font, ui.visuals().text_color());
-    let width = PAD_LEFT + COMBO_ICON_PX + ICON_GAP + galley.size().x + ARROW_AREA;
+        .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
+    let icon_w = if icon.is_some() {
+        COMBO_ICON_PX + ICON_GAP
+    } else {
+        0.0
+    };
+    let width = width.unwrap_or(PAD_LEFT + icon_w + galley.size().x + ARROW_AREA);
     let (rect, button) = ui.allocate_exact_size(vec2(width, HEIGHT), egui::Sense::click());
     ui.ctx().accesskit_node_builder(button.id, |node| {
         node.set_role(egui::accesskit::Role::ComboBox);
-        node.set_label(text.as_str());
+        node.set_label(text);
     });
     if ui.is_rect_visible(rect) {
         let bg = ui.visuals().panel_fill;
@@ -878,14 +910,14 @@ pub(crate) fn icon_combo(
         );
         let color = ui.visuals().text_color();
         let mut x = rect.min.x + PAD_LEFT;
-        if let Some(image) = combo_icon(ui, icon) {
+        if let Some(image) = icon.and_then(|name| combo_icon(ui, name)) {
             let icon_rect = Rect::from_min_size(
                 egui::pos2(x, rect.center().y - COMBO_ICON_PX / 2.0),
                 vec2(COMBO_ICON_PX, COMBO_ICON_PX),
             );
             image.paint_at(ui, icon_rect);
         }
-        x += COMBO_ICON_PX + ICON_GAP;
+        x += icon_w;
         ui.painter().galley(
             egui::pos2(x, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -898,21 +930,333 @@ pub(crate) fn icon_combo(
             color,
         );
     }
-    let mut picked = selected;
     egui::Popup::menu(&button)
         .id(egui::Id::new(id_salt))
-        .show(|ui| {
-            for (index, item) in items.iter().enumerate() {
-                if ui
-                    .add(entry(ui, item).selected(index == selected))
-                    .clicked()
-                {
-                    picked = index;
-                    ui.close();
-                }
-            }
+        .show(popup);
+}
+
+/// A `QCheckBox` in Qt Fusion, measured over window 239: a 14 px box outlined
+/// at `darker(140)` (the window colour times 100/127), white with a one pixel
+/// lighter top row, the label 6 px to its right.
+pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
+    const BOX: f32 = 14.0;
+    const GAP: f32 = 6.0;
+    let enabled = ui.is_enabled();
+    let color = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let height = galley.size().y.max(BOX);
+    let size = vec2(BOX + GAP + galley.size().x, height);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *value, text)
+    });
+    if ui.is_rect_visible(rect) {
+        let bg = ui.visuals().panel_fill;
+        let indicator = Rect::from_min_size(
+            pos2(rect.min.x, rect.center().y - BOX / 2.0),
+            vec2(BOX, BOX),
+        );
+        let painter = ui.painter();
+        painter.rect_filled(indicator, 2.0, Color32::WHITE);
+        painter.rect_filled(
+            Rect::from_min_size(indicator.min + vec2(1.0, 1.0), vec2(BOX - 2.0, 1.0)),
+            0.0,
+            scaled(bg, 240, 239),
+        );
+        painter.rect_stroke(
+            indicator,
+            2.0,
+            egui::Stroke::new(1.0, scaled(bg, 100, 127)),
+            egui::StrokeKind::Inside,
+        );
+        if *value {
+            let c = indicator.center();
+            painter.add(egui::Shape::line(
+                vec![
+                    c + vec2(-3.0, 0.0),
+                    c + vec2(-1.0, 3.0),
+                    c + vec2(3.5, -3.5),
+                ],
+                egui::Stroke::new(1.8, color),
+            ));
+        }
+        painter.galley(
+            pos2(
+                indicator.max.x + GAP,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            color,
+        );
+    }
+    response
+}
+
+/// A read-only `QLineEdit` in Qt Fusion, measured over window 239: a 25 px
+/// high box outlined at `darker(140)`, white with a 237 row under the top
+/// outline, the text 4 px in from the left edge.
+pub(crate) fn read_only_line_edit(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 25.0), egui::Sense::hover());
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::TextInput);
+        node.set_read_only();
+        node.set_value(text);
+    });
+    if ui.is_rect_visible(rect) {
+        let bg = ui.visuals().panel_fill;
+        let painter = ui.painter();
+        painter.rect_filled(rect, 2.0, Color32::WHITE);
+        painter.rect_filled(
+            Rect::from_min_size(rect.min + vec2(2.0, 1.0), vec2(width - 4.0, 1.0)),
+            0.0,
+            scaled(bg, 237, 239),
+        );
+        painter.rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(1.0, scaled(bg, 100, 140)),
+            egui::StrokeKind::Inside,
+        );
+        let color = ui.visuals().text_color();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+        painter.with_clip_rect(rect.shrink(1.0)).galley(
+            pos2(rect.min.x + 4.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+    }
+    response
+}
+
+/// Thickness of a Fusion scroll bar and of its end buttons.
+const SCROLL_BAR: f32 = 14.0;
+/// Pixels a click on a scroll bar's end button scrolls (Qt `singleStep`).
+const SCROLL_STEP: f32 = 20.0;
+
+/// A scroll area of `size` framed as a `QAbstractScrollArea` under Fusion
+/// (measured over window 239): a 184 frame, both bars always shown, each 14 px
+/// thick with an arrow button at both ends, a 230 groove and a 254 to 242
+/// gradient handle; the groove alone when the content fits.
+pub(crate) fn fusion_scroll_area<R>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    size: egui::Vec2,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let (outer, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let bg = ui.visuals().panel_fill;
+    let frame = Rect::from_min_max(outer.min + vec2(1.0, 1.0), outer.max - vec2(1.0, 1.0));
+    let viewport = Rect::from_min_max(frame.min, frame.max - vec2(SCROLL_BAR, SCROLL_BAR));
+    ui.painter()
+        .rect_filled(frame, 0.0, ui.visuals().extreme_bg_color);
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
+    inner.set_clip_rect(viewport);
+    let out = egui::ScrollArea::both()
+        .id_salt(id_salt)
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(&mut inner, add);
+    let mut offset = out.state.offset;
+    let max = (out.content_size - out.inner_rect.size()).max(vec2(0.0, 0.0));
+    let horizontal = Rect::from_min_size(
+        pos2(viewport.min.x, viewport.max.y),
+        vec2(viewport.width(), SCROLL_BAR),
+    );
+    let vertical = Rect::from_min_size(
+        pos2(viewport.max.x, viewport.min.y),
+        vec2(SCROLL_BAR, viewport.height()),
+    );
+    let view = out.inner_rect.size();
+    offset.x = scroll_bar(
+        ui,
+        horizontal,
+        true,
+        offset.x,
+        max.x,
+        view.x,
+        out.content_size.x,
+    );
+    offset.y = scroll_bar(
+        ui,
+        vertical,
+        false,
+        offset.y,
+        max.y,
+        view.y,
+        out.content_size.y,
+    );
+    if offset != out.state.offset {
+        let mut state = out.state;
+        state.offset = offset;
+        state.store(ui.ctx(), out.id);
+        ui.ctx().request_repaint();
+    }
+    let corner = Rect::from_min_size(viewport.max, vec2(SCROLL_BAR, SCROLL_BAR));
+    ui.painter().rect_filled(corner, 0.0, bg);
+    ui.painter().rect_stroke(
+        outer,
+        0.0,
+        egui::Stroke::new(1.0, scaled(bg, 184, 239)),
+        egui::StrokeKind::Inside,
+    );
+    out.inner
+}
+
+/// One Fusion scroll bar in `bar`; returns the offset after this frame's
+/// clicks and drags. `max` is the largest offset, `view` and `content` the
+/// viewport and content lengths along the bar.
+fn scroll_bar(
+    ui: &mut Ui,
+    bar: Rect,
+    horizontal: bool,
+    offset: f32,
+    max: f32,
+    view: f32,
+    content: f32,
+) -> f32 {
+    let along = |v: egui::Vec2| if horizontal { v.x } else { v.y };
+    let span = |from: f32, to: f32| {
+        if horizontal {
+            Rect::from_min_max(
+                pos2(bar.min.x + from, bar.min.y),
+                pos2(bar.min.x + to, bar.max.y),
+            )
+        } else {
+            Rect::from_min_max(
+                pos2(bar.min.x, bar.min.y + from),
+                pos2(bar.max.x, bar.min.y + to),
+            )
+        }
+    };
+    let length = along(bar.size());
+    let track_len = (length - 2.0 * SCROLL_BAR).max(0.0);
+    let bg = ui.visuals().panel_fill;
+    let id = ui.id().with(("fusion_scroll_bar", horizontal));
+    let track = ui.interact(
+        span(SCROLL_BAR, length - SCROLL_BAR),
+        id,
+        egui::Sense::click_and_drag(),
+    );
+    ui.ctx().accesskit_node_builder(track.id, |node| {
+        node.set_role(egui::accesskit::Role::ScrollBar);
+        node.set_orientation(if horizontal {
+            egui::accesskit::Orientation::Horizontal
+        } else {
+            egui::accesskit::Orientation::Vertical
         });
-    picked
+    });
+    let handle_len = if max > 0.0 {
+        (track_len * view / content).clamp(SCROLL_BAR.min(track_len), track_len)
+    } else {
+        0.0
+    };
+    let travel = track_len - handle_len;
+    let handle_at = if max > 0.0 {
+        offset / max * travel
+    } else {
+        0.0
+    };
+    let mut offset = offset;
+    if max > 0.0 && travel > 0.0 {
+        if track.dragged() {
+            offset += along(track.drag_delta()) / travel * max;
+        } else if track.clicked()
+            && let Some(p) = track.interact_pointer_pos()
+        {
+            let rel = along(p - track.rect.min);
+            let page = if rel < handle_at {
+                -view
+            } else if rel > handle_at + handle_len {
+                view
+            } else {
+                0.0
+            };
+            offset += page;
+        }
+    }
+    let mut arrow = |ui: &mut Ui, from: f32, to: f32, dir: f32| {
+        let rect = span(from, to);
+        let r = ui.interact(rect, id.with(from.to_bits()), egui::Sense::click());
+        if r.clicked() && max > 0.0 {
+            offset += dir * SCROLL_STEP;
+        }
+        let painter = ui.painter();
+        painter.add(vertical_gradient_along(
+            rect.shrink(1.0),
+            horizontal,
+            scaled(bg, 253, 239),
+            scaled(bg, 236, 239),
+        ));
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0, scaled(bg, 184, 239)),
+            egui::StrokeKind::Inside,
+        );
+        let c = rect.center();
+        let (tip, a, b) = match (horizontal, dir < 0.0) {
+            (true, true) => (vec2(-1.5, 0.0), vec2(2.5, -4.0), vec2(2.5, 4.0)),
+            (true, false) => (vec2(1.5, 0.0), vec2(-2.5, -4.0), vec2(-2.5, 4.0)),
+            (false, true) => (vec2(0.0, -1.5), vec2(-4.0, 2.5), vec2(4.0, 2.5)),
+            (false, false) => (vec2(0.0, 1.5), vec2(-4.0, -2.5), vec2(4.0, -2.5)),
+        };
+        painter.add(egui::Shape::convex_polygon(
+            vec![c + tip, c + a, c + b],
+            Color32::from_gray(92),
+            egui::Stroke::NONE,
+        ));
+    };
+    let groove = track.rect;
+    ui.painter().rect_filled(groove, 0.0, scaled(bg, 230, 239));
+    if max > 0.0 {
+        let handle = span(SCROLL_BAR + handle_at, SCROLL_BAR + handle_at + handle_len);
+        ui.painter().add(vertical_gradient_along(
+            handle.shrink(1.0),
+            horizontal,
+            scaled(bg, 254, 239),
+            scaled(bg, 242, 239),
+        ));
+        ui.painter().rect_stroke(
+            handle,
+            0.0,
+            egui::Stroke::new(1.0, scaled(bg, 184, 239)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    arrow(ui, 0.0, SCROLL_BAR, -1.0);
+    arrow(ui, length - SCROLL_BAR, length, 1.0);
+    (offset).clamp(0.0, max.max(0.0))
+}
+
+/// A gradient across `rect`'s thickness: top to bottom for a horizontal bar,
+/// left to right for a vertical one.
+fn vertical_gradient_along(
+    rect: Rect,
+    horizontal: bool,
+    first: Color32,
+    last: Color32,
+) -> egui::Shape {
+    if horizontal {
+        return vertical_gradient(rect, first, last);
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), first);
+    mesh.colored_vertex(rect.right_top(), last);
+    mesh.colored_vertex(rect.right_bottom(), last);
+    mesh.colored_vertex(rect.left_bottom(), first);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    egui::Shape::mesh(mesh)
 }
 
 /// An icon button when silx shows an icon for this action, else the text
@@ -1095,6 +1439,45 @@ mod tests {
         assert_eq!(arrow.width(), 7.0);
         assert_eq!(frame.max.x - arrow.center().x, 11.5);
         assert!(frame.contains_rect(arrow));
+    }
+
+    /// A click on a scroll bar's right end button scrolls by Qt's single
+    /// step, and the content moves with it.
+    #[test]
+    fn a_scroll_bar_end_button_scrolls_one_step() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let content_x = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+        let seen = content_x.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(200.0, 100.0))
+            .build_ui(move |ui| {
+                fusion_scroll_area(ui, "area", vec2(150.0, 60.0), |ui| {
+                    ui.allocate_space(vec2(600.0, 20.0));
+                    seen.set(ui.min_rect().min.x);
+                });
+            });
+        h.run();
+        let before = content_x.get();
+        let track = h
+            .get_all_by_role(egui::accesskit::Role::ScrollBar)
+            .find(|n| {
+                let r = n.accesskit_node().raw_bounds().unwrap();
+                r.x1 - r.x0 > r.y1 - r.y0
+            })
+            .unwrap()
+            .accesskit_node()
+            .raw_bounds()
+            .unwrap();
+        let button = egui::pos2(
+            (track.x1 + 7.0) as f32,
+            ((track.y0 + track.y1) / 2.0) as f32,
+        );
+        h.hover_at(button);
+        h.drag_at(button);
+        h.run();
+        h.drop_at(button);
+        h.run();
+        assert_eq!(before - content_x.get(), SCROLL_STEP);
     }
 
     #[test]
