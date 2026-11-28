@@ -1146,13 +1146,14 @@ impl ColormapDialog {
 
                 // "Fixed scale on:" (silx `_visibleAreaButton` /
                 // `_selectedAreaButton`, ColormapDialog.py:1009-1028), shown
-                // only with an item to scale to (`_syncScaleToButtonsEnabled`).
-                if source.visible_bounds.is_some()
+                // only with an item to scale to (`_syncScaleToButtonsEnabled`);
+                // the `QFormLayout` label stays whatever the buttons do.
+                let scale_to = source.visible_bounds.is_some()
                     && source.pixels.is_some()
-                    && self.colormap.editable
-                {
-                    ui.horizontal(|ui| {
-                        ui.label("Fixed scale on:");
+                    && self.colormap.editable;
+                ui.horizontal(|ui| {
+                    ui.label("Fixed scale on:");
+                    if scale_to {
                         if icons::push_button(ui, "Visible Area", None, false, false).clicked() {
                             scale_visible = true;
                         }
@@ -1172,8 +1173,9 @@ impl ColormapDialog {
                         {
                             self.selecting = !self.selecting;
                         }
-                    });
-                } else {
+                    }
+                });
+                if !scale_to {
                     self.selecting = false;
                 }
 
@@ -3077,7 +3079,7 @@ mod tests {
     #[test]
     fn fixed_scale_row_needs_an_item_to_scale_to() {
         use egui_kittest::kittest::Queryable;
-        let show = |pixels: Option<&'static [f64]>, bounds| {
+        let show = |pixels: Option<&'static [f64]>, bounds| -> (bool, bool) {
             let dialog = std::rc::Rc::new(std::cell::RefCell::new(ColormapDialog::new()));
             dialog.borrow_mut().open = true;
             let mut cmap = Colormap::autoscale(ColormapName::Gray);
@@ -3095,13 +3097,17 @@ mod tests {
                         .show_colormap(ui.ctx(), &mut cmap, &source);
                 });
             h.run();
-            h.query_by_label("Visible Area").is_some()
+            (
+                h.query_by_label("Fixed scale on:").is_some(),
+                h.query_by_label("Visible Area").is_some(),
+            )
         };
         let px: &'static [f64] = &[1.0, 2.0, 3.0, 4.0];
         let bounds = Some((0.0, 2.0, 0.0, 2.0));
-        assert!(show(Some(px), bounds));
-        assert!(!show(Some(px), None), "no view rectangle");
-        assert!(!show(None, bounds), "no image");
+        assert_eq!(show(Some(px), bounds), (true, true));
+        // The `QFormLayout` label is its own widget: only the buttons hide.
+        assert_eq!(show(Some(px), None), (true, false), "no view rectangle");
+        assert_eq!(show(None, bounds), (true, false), "no image");
     }
 
     /// silx `_updateDisplayMode` draws the range bar from `setDataRange`
