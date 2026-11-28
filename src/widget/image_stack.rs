@@ -485,7 +485,7 @@ impl FrameNav {
 /// A navigation action selected from the toolbar this frame (silx
 /// `FrameBrowser` first/prev/next/last buttons and the slider).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NavAction {
+pub(crate) enum NavAction {
     First,
     Previous,
     Next,
@@ -495,6 +495,19 @@ enum NavAction {
 }
 
 impl NavAction {
+    /// The frame index this action selects from `current` in a stack of `len`
+    /// frames (clipped as `FrameBrowser.setValue` does).
+    pub(crate) fn target(self, current: usize, len: usize) -> usize {
+        let last = len.saturating_sub(1);
+        match self {
+            NavAction::First => 0,
+            NavAction::Previous => current.saturating_sub(1),
+            NavAction::Next => (current + 1).min(last),
+            NavAction::Last => last,
+            NavAction::Goto(index) => index.min(last),
+        }
+    }
+
     /// Apply this action to `nav`, mirroring the silx `FrameBrowser` slots.
     fn apply(self, nav: &mut FrameNav) {
         match self {
@@ -589,8 +602,20 @@ fn navigation_toolbar_ui(
     if len == 0 {
         return None;
     }
+    ui.horizontal(|ui| navigation_controls(ui, current, len, play))
+        .inner
+}
+
+/// The slider and `FrameBrowser` controls of [`navigation_toolbar_ui`] inside
+/// the caller's layout (silx `HorizontalSliderWithBrowser`).
+pub(crate) fn navigation_controls(
+    ui: &mut egui::Ui,
+    current: usize,
+    len: usize,
+    play: &mut PlayState,
+) -> Option<NavAction> {
     let mut action = None;
-    ui.horizontal(|ui| {
+    {
         // silx `HorizontalSliderWithBrowser`: the slider, then the
         // `FrameBrowser` (first, previous, 0-based index edit, limits label,
         // next, last).
@@ -649,7 +674,7 @@ fn navigation_toolbar_ui(
                     .on_hover_text("Step between displayed frames");
             });
         });
-    });
+    }
     action
 }
 
