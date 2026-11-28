@@ -217,6 +217,8 @@ impl ColorBarWidget {
                 column.bottom() - COLORBAR_MARGIN,
             ),
         );
+        ui.painter()
+            .rect_filled(column, egui::CornerRadius::ZERO, Color32::WHITE);
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             self.ui(ui, inner.size())
         })
@@ -973,6 +975,22 @@ mod tests {
             }
         }
         assert!(checked > 0, "no tick labels painted");
+    }
+
+    #[test]
+    fn the_side_column_is_painted_white() {
+        // silx's colorbar column is white, not the host panel colour.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show_column(ui, column);
+        });
+        let covers = out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Rect(r) => r.fill == Color32::WHITE && r.rect.contains_rect(column),
+            _ => false,
+        });
+        assert!(covers, "no white rect covering the column");
     }
 
     // --- tick_frac (silx _TickBar._getRelativePosition) -------------------
