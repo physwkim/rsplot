@@ -229,3 +229,31 @@ fn apply_and_not_finite_buttons_are_framed_push_buttons() {
         );
     }
 }
+
+/// silx `FloatEdit` is a Fusion `QLineEdit`: a field in the base colour, 25 px
+/// high, in a `darker(140)` outline (measured on silx's dock).
+#[test]
+fn threshold_min_is_a_framed_line_edit() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let edit = h
+        .get_all_by_value("0")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .unwrap();
+    // The node is the text area inside the 1 px outline.
+    assert!((edit.height() + 2.0 - 25.0).abs() < 0.6, "{edit:?}");
+    let px = |x: f32, y: f32| img.get_pixel(x.round() as u32, y.round() as u32).0[0];
+    let mid = (edit.min.y + edit.max.y) / 2.0;
+    let fill = h.ctx.global_style().visuals.extreme_bg_color.r();
+    assert_eq!(px(edit.min.x - 2.0, mid), fill);
+    let panel = px(edit.min.x - 10.0, mid);
+    let want = (f32::from(panel) / 1.4).round() as i32;
+    let ring: Vec<i32> = (-7..=-3)
+        .map(|d| i32::from(px(edit.min.x + d as f32, mid)))
+        .collect();
+    assert!(
+        ring.iter().any(|v| (v - want).abs() <= 1),
+        "{ring:?} want {want}"
+    );
+}

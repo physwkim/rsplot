@@ -493,12 +493,31 @@ pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
         .data_mut(|d| d.get_temp::<String>(id))
         .filter(|_| editing)
         .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
-    let response = egui::TextEdit::singleline(&mut text)
-        .id(id)
-        .horizontal_align(egui::Align::RIGHT)
-        .desired_width(f32::INFINITY)
-        .show(ui)
-        .response;
+    let outline = ui.visuals().panel_fill;
+    let outline = egui::Color32::from_rgb(
+        (f32::from(outline.r()) / 1.4).round() as u8,
+        (f32::from(outline.g()) / 1.4).round() as u8,
+        (f32::from(outline.b()) / 1.4).round() as u8,
+    );
+    // Fusion `QLineEdit`: white field, 25 px high, `darker(140)` outline.
+    let response = egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(egui::Stroke::new(1.0, outline))
+        .corner_radius(2.0)
+        .inner_margin(egui::Margin::symmetric(4, 0))
+        .show(ui, |ui| {
+            ui.set_min_height(23.0);
+            egui::TextEdit::singleline(&mut text)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .vertical_align(egui::Align::Center)
+                .horizontal_align(egui::Align::RIGHT)
+                .desired_width(f32::INFINITY)
+                .min_size(egui::vec2(0.0, 23.0))
+                .show(ui)
+                .response
+        })
+        .inner;
     if response.changed()
         && let Ok(v) = text.trim().parse::<f32>()
         && v.is_finite()
