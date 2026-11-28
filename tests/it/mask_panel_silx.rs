@@ -131,3 +131,14 @@ fn threshold_min_is_a_full_width_g_formatted_edit() {
     assert!(edit.width() > 100.0, "{edit:?}");
     assert!(edit.max.x > group_right - 30.0, "{edit:?} vs {group_right}");
 }
+
+/// silx lays `applyMaskBtn` and `maskNanBtn` out in a `QVBoxLayout`, so both
+/// span the group (`_BaseMaskToolsWidget.py:930-945, 962-975`).
+#[test]
+fn apply_and_not_finite_buttons_span_the_group_width() {
+    let (h, _) = plot2d();
+    let thr = h.get_by_label("Mask below").rect();
+    let nan = h.get_by_label("Mask not finite values").rect();
+    assert!(thr.width() > 170.0, "{thr:?}");
+    assert!(nan.width() > 170.0, "{nan:?}");
+}

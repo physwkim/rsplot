@@ -9433,7 +9433,11 @@ impl PlotWidget {
         // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
         crate::widget::mask_tools::group_box(ui, "Other tools", |ui| {
             if ui
-                .add_enabled(matches, egui::Button::new("Mask not finite values"))
+                .add_enabled(
+                    matches,
+                    egui::Button::new("Mask not finite values")
+                        .min_size(egui::vec2(ui.available_width(), 0.0)),
+                )
                 .on_hover_text("Mask Not a Number and infinite values")
                 .clicked()
             {

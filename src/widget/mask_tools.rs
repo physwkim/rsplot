@@ -1078,7 +1078,11 @@ impl MaskToolsWidget {
                 });
             }
             if ui
-                .add_enabled(applicable, egui::Button::new(mode.apply_label()))
+                .add_enabled(
+                    applicable,
+                    egui::Button::new(mode.apply_label())
+                        .min_size(egui::vec2(ui.available_width(), 0.0)),
+                )
                 .on_hover_text(mode.tooltip())
                 .clicked()
             {
