@@ -580,12 +580,15 @@ impl ScatterMaskWidget {
         self.show_panel(ui, points);
     }
 
-    fn tool_button(&mut self, ui: &mut egui::Ui, tool: MaskTool, text: &str, tip: &str) {
-        if ui
-            .selectable_label(self.tool == tool, text)
-            .on_hover_text(tip)
-            .clicked()
-        {
+    fn tool_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        tool: MaskTool,
+        icon: Option<&'static str>,
+        text: &str,
+        tip: &str,
+    ) {
+        if icons::icon_or_text_button(ui, icon, text, self.tool == tool, tip).clicked() {
             self.tool = tool;
         }
     }
@@ -595,31 +598,44 @@ impl ScatterMaskWidget {
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Mask:");
-                self.tool_button(ui, MaskTool::None, "○", "Disable masking");
-                self.tool_button(
-                    ui,
-                    MaskTool::Pencil,
-                    "Pencil",
-                    "Draw mask (hold Ctrl to erase)",
-                );
-                self.tool_button(
-                    ui,
-                    MaskTool::Eraser,
-                    "Eraser",
-                    "Erase mask (hold Ctrl to draw)",
-                );
+                self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
                 self.tool_button(
                     ui,
                     MaskTool::Rectangle,
+                    Some("shape-rectangle"),
                     "Rectangle",
-                    "Draw a rectangular region",
+                    "Rectangle selection tool: (Un)Mask a rectangular region R",
                 );
-                self.tool_button(ui, MaskTool::Polygon, "Polygon", "Draw a polygonal region");
                 self.tool_button(
                     ui,
                     MaskTool::Ellipse,
+                    Some("shape-ellipse"),
                     "Ellipse",
-                    "Draw an elliptical region",
+                    "Elipse selection tool: (Un)Mask a elipse region R",
+                );
+                self.tool_button(
+                    ui,
+                    MaskTool::Polygon,
+                    Some("shape-polygon"),
+                    "Polygon",
+                    "Polygon selection tool: (Un)Mask a polygonal region S\n\
+                     Left-click to place new polygon corners\n\
+                     Left-click on first corner to close the polygon",
+                );
+                self.tool_button(
+                    ui,
+                    MaskTool::Pencil,
+                    Some("draw-pencil"),
+                    "Pencil",
+                    "Pencil tool: (Un)Mask using a pencil P",
+                );
+                // No silx counterpart: silx erases with the Unmask radio.
+                self.tool_button(
+                    ui,
+                    MaskTool::Eraser,
+                    None,
+                    "Eraser",
+                    "Erase mask (hold Ctrl to draw)",
                 );
                 ui.separator();
                 ui.selectable_value(&mut self.mask_state, true, "Mask")
@@ -1898,6 +1914,28 @@ mod tests {
             });
         h.run();
         h
+    }
+
+    /// silx `_initDrawGroupBox`: browse, rectangle, ellipse, polygon, pencil,
+    /// each with its silx tooltip.
+    #[test]
+    fn draw_tools_follow_the_silx_order_and_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let h = panel_harness(&m);
+        let tips = [
+            "Rectangle selection tool: (Un)Mask a rectangular region R",
+            "Elipse selection tool: (Un)Mask a elipse region R",
+            "Polygon selection tool: (Un)Mask a polygonal region S\n\
+             Left-click to place new polygon corners\n\
+             Left-click on first corner to close the polygon",
+            "Pencil tool: (Un)Mask using a pencil P",
+        ];
+        let xs: Vec<f32> = tips
+            .iter()
+            .map(|t| h.get_by_label(t).rect().left())
+            .collect();
+        assert!(xs.windows(2).all(|p| p[0] < p[1]), "tool order: {xs:?}");
     }
 
     #[test]
