@@ -2818,6 +2818,28 @@ mod tests {
         }
     }
 
+    /// silx `estimate_height_position_fwhm` with no peak found and no forced
+    /// peak returns no parameters: the estimate succeeds with an empty table
+    /// and opens no box.
+    #[test]
+    fn estimate_with_no_peak_and_no_forced_peak_leaves_an_empty_table() {
+        for choice in [FitModelChoice::Gaussians, FitModelChoice::Hypermet] {
+            let mut fit = FitWidget::new(1);
+            let x: Vec<f64> = (0..100).map(f64::from).collect();
+            fit.set_data(&x, &[3.0; 100]);
+            fit.set_selected_choice(choice);
+            fit.set_constraint_flags(FitConstraintFlags {
+                force_peak_presence: false,
+                ..Default::default()
+            });
+            fit.estimate_clicked();
+            assert_eq!(fit.status, "Ready to Fit", "{choice:?}");
+            assert_eq!(fit.message(), None, "{choice:?}");
+            assert_eq!(fit.initial_params(), Some(&[][..]), "{choice:?}");
+            assert!(fit.parameter_names().is_empty(), "{choice:?}");
+        }
+    }
+
     /// silx `leastsq` reports a singular normal matrix as LinAlgError.
     #[test]
     fn fit_from_zero_estimates_reports_the_singular_matrix() {

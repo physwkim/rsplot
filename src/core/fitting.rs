@@ -2120,6 +2120,7 @@ fn estimate_step(
             flags,
         )
         .map(|(seeds, _)| seeds)
+        .filter(|seeds| !seeds.is_empty())
     } else {
         None
     };
@@ -2272,6 +2273,9 @@ pub fn estimate_hypermet_peaks(
     }
     let (seeds, seed_cons) = estimate_multi_gaussian(x, y, search_fwhm, sensitivity, flags)?;
     let npeaks = seeds.len() / 3;
+    if npeaks == 0 {
+        return Some((Vec::new(), Vec::new()));
+    }
     let cfg = &flags.hypermet;
     let yscaling = match flags.yscaling {
         crate::core::peaks::YScaling::Fixed(v) if v != 0.0 => v,
@@ -3144,7 +3148,8 @@ pub fn estimate_multi_gaussian(
     let found = crate::core::peaks::padded_peak_search(y, search_fwhm, search_sens, flags.yscaling);
     let peaks: Vec<usize> = if found.is_empty() {
         if !flags.force_peak_presence {
-            return None;
+            // silx returns no parameters (an empty table), not an error.
+            return Some((Vec::new(), Vec::new()));
         }
         // silx ForcePeakPresence: the (first) global maximum of `y − bg`
         // (fittheories.py:361-364).
@@ -5224,14 +5229,17 @@ mod tests {
     }
 
     #[test]
-    fn constraint_flags_force_peak_presence_off_returns_none_on_flat_data() {
+    fn constraint_flags_force_peak_presence_off_returns_no_peaks_on_flat_data() {
         let xs = grid(100);
         let ys = vec![1.0; 100];
         let off = FitConstraintFlags {
             force_peak_presence: false,
             ..Default::default()
         };
-        assert!(estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &off).is_none());
+        assert_eq!(
+            estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &off),
+            Some((Vec::new(), Vec::new()))
+        );
         assert!(
             estimate_multi_gaussian(&xs, &ys, 8.0, DEFAULT_FIT_SENSITIVITY, &Default::default())
                 .is_some()
