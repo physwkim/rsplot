@@ -267,6 +267,8 @@ impl PositionInfo {
         extra: &[(&str, String)],
     ) {
         ui.horizontal(|ui| {
+            // QHBoxLayout's default spacing between the labels.
+            ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
             let values = self.values(cursor);
             let columns = self
                 .converters
@@ -282,16 +284,33 @@ impl PositionInfo {
                         .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size))
                         .color(egui::Color32::BLACK),
                 );
-                if snapped {
-                    ui.label(value);
-                } else {
-                    ui.colored_label(egui::Color32::RED, value);
-                }
-                ui.add_space(8.0);
+                // `_PositionInfoLabel.sizeHint`: at least 14 `#` wide.
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let min_width = ui
+                    .painter()
+                    .layout_no_wrap("#".repeat(14), font, egui::Color32::BLACK)
+                    .size()
+                    .x;
+                let size = egui::vec2(min_width, ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(
+                    size,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(min_width);
+                        if snapped {
+                            ui.label(value);
+                        } else {
+                            ui.colored_label(egui::Color32::RED, value);
+                        }
+                    },
+                );
             }
         });
     }
 }
+
+/// Gap between the layout's widgets (Qt `QHBoxLayout` default spacing).
+const LAYOUT_SPACING: f32 = 6.0;
 
 /// The silx empty-field placeholder shown when no cursor is available
 /// (PositionInfo.py:131).
@@ -1188,5 +1207,35 @@ mod converter_error_tests {
         for name in ["X:", "Y:"] {
             assert_eq!(label_format(&shapes, name).color, egui::Color32::BLACK);
         }
+    }
+
+    #[test]
+    fn value_fields_are_at_least_fourteen_hashes_wide() {
+        // `_PositionInfoLabel.sizeHint`: the "------" field is padded to the
+        // width of "##############", so the next name starts that far on.
+        use crate::test_util::HeadlessRun;
+        let bar = PositionInfo::with_xy();
+        let ctx = egui::Context::default();
+        let mut hashes = 0.0;
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            hashes = ui
+                .painter()
+                .layout_no_wrap("#".repeat(14), font, egui::Color32::BLACK)
+                .size()
+                .x;
+            bar.ui(ui, None);
+        });
+        let x_of = |text: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let step = x_of("Y:") - x_of("X:");
+        assert!(step >= hashes + 2.0 * LAYOUT_SPACING, "{step} vs {hashes}");
     }
 }
