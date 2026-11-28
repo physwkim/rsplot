@@ -16571,7 +16571,9 @@ impl ImageView {
                     dragged_levels = dragged.dragged_levels;
                     dragged_gamma = dragged.dragged_gamma;
                 } else {
-                    self.colorbar().ui(ui, egui::vec2(colorbar_w, img_h));
+                    let column =
+                        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(colorbar_w, img_h));
+                    self.colorbar().show_column(ui, column);
                 }
             }
             response

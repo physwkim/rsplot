@@ -592,9 +592,7 @@ impl<'a> PlotView<'a> {
         );
         if let Some(bar) = &side_bar {
             let column = Rect::from_min_size(rect.right_top(), egui::vec2(bar_w, rect.height()));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
-                bar.ui(ui, column.size());
-            });
+            bar.show_column(ui, column);
         }
         cancel_on_mode_change(&response, interaction_mode);
         if let Some(shape) = self.graph_cursor

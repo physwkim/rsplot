@@ -202,6 +202,16 @@ impl ColorBarWidget {
         self
     }
 
+    /// Lay the bar out as a side column filling `column` (screen coordinates)
+    /// and advance `ui` past it: the one column layout `ImageView` and the
+    /// plot's side colorbar share, so both get the same bar and hover tooltip.
+    pub(crate) fn show_column(&self, ui: &mut egui::Ui, column: Rect) -> egui::Response {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+            self.ui(ui, column.size())
+        })
+        .inner
+    }
+
     /// Paint the colorbar into a `desired`-sized region of `ui` and return the
     /// allocated [`egui::Response`]. The gradient strip, ticks, labels, end
     /// labels, and (when set) the rotated legend are drawn inside the allotted
