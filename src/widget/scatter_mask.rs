@@ -14,11 +14,12 @@
 
 use egui::Color32;
 
-use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
-    MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
-    group_box, pencil_preview_circle, pencil_preview_cursor, pencil_steps,
+    MaskAction, MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS,
+    ThresholdMode, column_push_button, display_rows, draw_tool_rows, framed_line_edit, group_box,
+    level_row, mask_action_row, pencil_preview_circle, pencil_preview_cursor, pencil_rows,
+    pencil_steps, threshold_mode_row,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -580,119 +581,36 @@ impl ScatterMaskWidget {
         self.show_panel(ui, points);
     }
 
-    fn tool_button(
-        &mut self,
-        ui: &mut egui::Ui,
-        tool: MaskTool,
-        icon: Option<&'static str>,
-        text: &str,
-        tip: &str,
-    ) {
-        if icons::icon_or_text_button(ui, icon, text, self.tool == tool, tip).clicked() {
-            self.tool = tool;
-        }
-    }
-
     pub(crate) fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         let enabled = !points.x.is_empty();
         ui.add_enabled_ui(enabled, |ui| {
             group_box(ui, "Mask", |ui| {
-                ui.horizontal(|ui| self.show_mask_actions(ui, points.x.len()));
+                self.show_mask_actions(ui, points.x.len());
                 if self.multiple_masks == MultipleMasks::Exclusive {
-                    ui.horizontal(|ui| {
-                        let caption = ui.label("Mask level:");
-                        ui.add(egui::DragValue::new(&mut self.level).range(1..=255))
-                            .labelled_by(caption.id)
-                            .on_hover_text(
-                                "Choose which mask level is edited.\n\
-                                 A mask can have up to 255 non-overlapping levels.",
-                            );
-                    });
+                    let mut level = self.level;
+                    if level_row(ui, &mut level) {
+                        self.level = level;
+                    }
                 }
                 let mut alpha = self.alpha;
-                ui.horizontal(|ui| {
-                    ui.label("Display:");
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut alpha, 0.3..=1.0)
-                                .step_by(0.1)
-                                .show_value(false),
-                        )
-                        .on_hover_text("Set the transparency of the mask display")
-                        .changed()
-                    {
-                        self.set_transparency(alpha);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Transparent").small().strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new("Opaque").small().strong());
-                    });
-                });
+                if display_rows(ui, &mut alpha) {
+                    self.set_transparency(alpha);
+                }
             });
             group_box(ui, "Draw tools", |ui| {
-                ui.horizontal(|ui| {
-                    self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
-                    self.tool_button(
-                        ui,
-                        MaskTool::Rectangle,
-                        Some("shape-rectangle"),
-                        "Rectangle",
-                        "Rectangle selection tool: (Un)Mask a rectangular region R",
-                    );
-                    self.tool_button(
-                        ui,
-                        MaskTool::Ellipse,
-                        Some("shape-ellipse"),
-                        "Ellipse",
-                        "Elipse selection tool: (Un)Mask a elipse region R",
-                    );
-                    self.tool_button(
-                        ui,
-                        MaskTool::Polygon,
-                        Some("shape-polygon"),
-                        "Polygon",
-                        "Polygon selection tool: (Un)Mask a polygonal region S\n\
-                         Left-click to place new polygon corners\n\
-                         Left-click on first corner to close the polygon",
-                    );
-                    self.tool_button(
-                        ui,
-                        MaskTool::Pencil,
-                        Some("draw-pencil"),
-                        "Pencil",
-                        "Pencil tool: (Un)Mask using a pencil P",
-                    );
-                });
-                if self.tool != MaskTool::None {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.mask_state, true, "Mask")
-                            .on_hover_text(
-                                "Drawing masks with current level. Press Ctrl to unmask",
-                            );
-                        ui.selectable_value(&mut self.mask_state, false, "Unmask")
-                            .on_hover_text(
-                                "Drawing unmasks with current level. Press Ctrl to mask",
-                            );
-                    });
-                }
+                draw_tool_rows(ui, &mut self.tool, &mut self.mask_state);
                 if self.tool == MaskTool::Pencil {
-                    ui.horizontal(|ui| {
-                        let caption = ui.label("Pencil size:");
-                        ui.add(egui::DragValue::new(&mut self.brush_size).range(1..=1024))
-                            .labelled_by(caption.id);
-                    });
-                    ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).show_value(false));
+                    pencil_rows(ui, &mut self.brush_size);
                 }
             });
             self.show_threshold(ui, points);
             group_box(ui, "Other tools", |ui| {
-                if ui
-                    .button("Mask not finite values")
-                    .on_hover_text("Mask Not a Number and infinite values")
-                    .clicked()
-                {
+                if column_push_button(
+                    ui,
+                    "Mask not finite values",
+                    true,
+                    "Mask Not a Number and infinite values",
+                ) {
                     self.mask_not_finite(points.values);
                     self.commit();
                 }
@@ -706,107 +624,66 @@ impl ScatterMaskWidget {
     /// The silx "Mask" group's action row: load, save, undo, redo, invert,
     /// clear, clear all.
     fn show_mask_actions(&mut self, ui: &mut egui::Ui, npoints: usize) {
-        if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked() {
-            self.load_dialog(npoints);
-        }
-        if icons::icon_button(ui, "document-save", false, true, "Save mask to file").clicked() {
-            self.save_dialog();
-        }
-        if ui
-            .add_enabled(self.can_undo(), egui::Button::new("Undo"))
-            .on_hover_text("Undo last mask change Ctrl+Z")
-            .on_disabled_hover_text("Undo last mask change Ctrl+Z")
-            .clicked()
-        {
-            self.undo();
-        }
-        if ui
-            .add_enabled(self.can_redo(), egui::Button::new("Redo"))
-            .on_hover_text("Redo last undone mask change Ctrl+Y")
-            .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
-            .clicked()
-        {
-            self.redo();
-        }
-        let invert_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-        if icons::icon_button(
-            ui,
-            "mask-invert",
-            false,
-            true,
-            "Invert current mask (Ctrl+I)",
-        )
-        .clicked()
-            || invert_key
-        {
-            self.invert();
-            self.commit();
-        }
         // silx `clearAction` shortcut `QKeySequence.Delete`; a focused text
         // field keeps its own Delete.
         let clear_key = !ui.ctx().egui_wants_keyboard_input()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
-        if icons::icon_button(
+        let action = mask_action_row(
             ui,
-            "mask-clear",
-            false,
-            true,
-            "Clear current mask level (Del)",
+            self.can_undo(),
+            self.can_redo(),
+            self.multiple_masks == MultipleMasks::Exclusive,
         )
-        .clicked()
-            || clear_key
-        {
-            self.clear();
-            self.commit();
-        }
-        if self.multiple_masks == MultipleMasks::Exclusive
-            && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
-                .clicked()
-        {
-            self.clear_all();
-            self.commit();
+        .or(clear_key.then_some(MaskAction::Clear));
+        match action {
+            Some(MaskAction::Load) => self.load_dialog(npoints),
+            Some(MaskAction::Save) => self.save_dialog(),
+            Some(MaskAction::Undo) => {
+                self.undo();
+            }
+            Some(MaskAction::Redo) => {
+                self.redo();
+            }
+            Some(MaskAction::Invert) => {
+                self.invert();
+                self.commit();
+            }
+            Some(MaskAction::Clear) => {
+                self.clear();
+                self.commit();
+            }
+            Some(MaskAction::ClearAll) => {
+                self.clear_all();
+                self.commit();
+            }
+            None => {}
         }
     }
 
     fn show_threshold(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         group_box(ui, "Threshold", |ui| {
-            ui.horizontal(|ui| {
-                for mode in ThresholdMode::ALL {
-                    if icons::icon_button(
-                        ui,
-                        mode.icon(),
-                        self.threshold.mode == mode,
-                        true,
-                        mode.tooltip(),
-                    )
-                    .clicked()
-                    {
-                        self.threshold.mode = mode;
-                    }
-                }
-                if ui
-                    .button("Set min-max from colormap")
-                    .on_hover_text("Set min and max values from current colormap range")
-                    .clicked()
-                {
-                    let range = points
-                        .colormap_range
-                        .unwrap_or_else(|| value_min_max(points.values));
-                    self.load_threshold_range(range);
-                }
-            });
-            ui.horizontal(|ui| {
-                let mode = self.threshold.mode;
-                if mode != ThresholdMode::Above {
+            if threshold_mode_row(ui, &mut self.threshold.mode) {
+                let range = points
+                    .colormap_range
+                    .unwrap_or_else(|| value_min_max(points.values));
+                self.load_threshold_range(range);
+            }
+            let mode = self.threshold.mode;
+            if mode != ThresholdMode::Above {
+                ui.horizontal(|ui| {
                     ui.label("Min:");
-                    ui.text_edit_singleline(&mut self.threshold.min);
-                }
-                if mode != ThresholdMode::Below {
+                    let id = ui.make_persistent_id("scatter_threshold_min");
+                    framed_line_edit(ui, id, &mut self.threshold.min);
+                });
+            }
+            if mode != ThresholdMode::Below {
+                ui.horizontal(|ui| {
                     ui.label("Max:");
-                    ui.text_edit_singleline(&mut self.threshold.max);
-                }
-            });
-            if ui.button(self.threshold.mode.apply_label()).clicked() {
+                    let id = ui.make_persistent_id("scatter_threshold_max");
+                    framed_line_edit(ui, id, &mut self.threshold.max);
+                });
+            }
+            if column_push_button(ui, mode.apply_label(), true, mode.tooltip()) {
                 self.apply_threshold(points.values);
             }
         });
@@ -1951,13 +1828,13 @@ mod tests {
     fn mask_actions_follow_the_silx_order() {
         use egui_kittest::kittest::Queryable;
         let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
-        let mut h = panel_harness(&m);
+        let h = panel_harness(&m);
         assert!(h.query_by_label("Save...").is_none(), "Save is icon-only");
         let xs: Vec<f32> = [
             "Load mask from file",
             "Save mask to file",
-            "Undo",
-            "Redo",
+            "Undo last mask change Ctrl+Z",
+            "Redo last undone mask change Ctrl+Y",
             "Invert current mask (Ctrl+I)",
             "Clear current mask level (Del)",
             "Clear all mask levels",
@@ -1966,14 +1843,6 @@ mod tests {
         .map(|t| h.get_by_label(t).rect().left())
         .collect();
         assert!(xs.windows(2).all(|p| p[0] < p[1]), "action order: {xs:?}");
-        for (button, tip) in [
-            ("Undo", "Undo last mask change Ctrl+Z"),
-            ("Redo", "Redo last undone mask change Ctrl+Y"),
-        ] {
-            h.get_by_label(button).hover();
-            h.run();
-            assert!(h.query_by_label(tip).is_some(), "{button}");
-        }
     }
 
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.

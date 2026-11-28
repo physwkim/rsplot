@@ -231,3 +231,99 @@ fn scatter_panel_docks_at_the_bottom_and_shrinks_the_plot() {
     let tools = h.get_by_label("Draw tools").rect();
     assert!(tools.min.y >= open.max.y, "{tools:?} {open:?}");
 }
+
+fn open_panel() -> Harness<'static> {
+    let (app, mut h) = harness();
+    app.borrow_mut().set_mask_tools_open(true);
+    h.step();
+    h.step();
+    h
+}
+
+/// `undoAction` / `redoAction` of `_BaseMaskToolsWidget` are icon actions in the
+/// same Fusion tool buttons as `MaskToolsWidget`, not text buttons.
+#[test]
+fn scatter_undo_and_redo_are_framed_icon_buttons() {
+    let h = open_panel();
+    assert!(h.query_by_label("Undo").is_none());
+    assert!(h.query_by_label("Redo").is_none());
+    let undo = h.get_by_label("Undo last mask change Ctrl+Z").rect();
+    let redo = h.get_by_label("Redo last undone mask change Ctrl+Y").rect();
+    assert!((undo.width() - 24.0).abs() < 1.5, "{undo:?}");
+    assert_eq!(redo.min.x - undo.min.x, 25.0);
+}
+
+/// silx `levelSpinBox` and `pencilSpinBox` are `QSpinBox`es with step arrows,
+/// the same as in `MaskToolsWidget`.
+#[test]
+fn scatter_level_and_pencil_size_are_spin_boxes() {
+    let mut h = open_panel();
+    assert!(h.query_by_label("Increase mask level").is_some());
+    h.get_by_label("Pencil tool: (Un)Mask using a pencil P")
+        .click();
+    h.run();
+    h.get_by_label("Increase pencil size").click();
+    h.run();
+    assert!(h.query_by_value("2").is_some());
+}
+
+/// The `transparencySlider` and `pencilSlider` are Fusion `QSlider`s: the groove
+/// is filled with the highlight colour left of the handle, and the
+/// "Transparent"/"Opaque" captions are `<small><b>` (61 and 39 px).
+#[test]
+fn scatter_sliders_fill_the_groove_and_captions_are_bold() {
+    let mut h = open_panel();
+    let img = h.render().expect("render");
+    let r = h
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .next()
+        .unwrap()
+        .rect();
+    let y = r.center().y.round() as u32;
+    let left = img
+        .get_pixel((r.min.x + r.width() * 0.2).round() as u32, y)
+        .0;
+    assert!(i32::from(left[2]) - i32::from(left[0]) > 80, "{left:?}");
+    let t = h.get_by_label("Transparent").rect().width();
+    assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
+}
+
+/// The draw tool buttons are Fusion tool buttons, 24x23 at a 25 px pitch.
+#[test]
+fn scatter_draw_tools_are_framed_tool_buttons() {
+    let h = open_panel();
+    let rects: Vec<_> = [
+        "Disable masking",
+        "Rectangle selection tool: (Un)Mask a rectangular region R",
+        "Pencil tool: (Un)Mask using a pencil P",
+    ]
+    .iter()
+    .map(|t| h.get_by_label(t).rect())
+    .collect();
+    for r in &rects {
+        assert_eq!((r.width(), r.height()), (24.0, 23.0), "{r:?}");
+    }
+    assert_eq!(rects[1].min.x - rects[0].min.x, 25.0);
+}
+
+/// The threshold and "Other tools" controls of `_BaseMaskToolsWidget`: push
+/// buttons 25 px high, a framed `FloatEdit`, and the colormap-range icon button.
+#[test]
+fn scatter_threshold_controls_are_fusion_widgets() {
+    let h = open_panel();
+    for label in ["Mask below", "Mask not finite values"] {
+        let r = h.get_by_label(label).rect();
+        assert!((r.height() - 25.0).abs() < 0.6, "{label} {r:?}");
+        assert!(r.width() > 170.0, "{label} {r:?}");
+    }
+    let refresh = h
+        .get_by_label("Set min and max values from current colormap range")
+        .rect();
+    assert_eq!((refresh.width(), refresh.height()), (24.0, 23.0));
+    let edit = h
+        .get_all_by_value("0")
+        .map(|n| n.rect())
+        .find(|r| r.min.x < 300.0 && r.width() > 50.0)
+        .expect("threshold edit");
+    assert!((edit.height() - 23.0).abs() < 0.6, "{edit:?}");
+}

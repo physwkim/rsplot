@@ -1407,6 +1407,9 @@ struct ToolbarOverflow {
 /// a 250 line, a 248 to 239 gradient, a 183 line and a 245 line.
 const TOOLBAR_AREA_HEIGHT: f32 = 39.0;
 
+/// Where the buttons start inside that area (frame rows 4..34 on silx).
+const TOOLBAR_BUTTON_TOP: f32 = 4.0;
+
 /// That area as one shape, set into a placeholder added before the buttons.
 fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::Shape {
     let bg = ui.visuals().panel_fill;
@@ -1419,16 +1422,27 @@ fn toolbar_area_shape(ui: &egui::Ui, left: f32, right: f32, top: f32) -> egui::S
             egui::Stroke::new(1.0, c),
         )
     };
-    egui::Shape::Vec(vec![
-        line(0.0, icons::scaled(bg, 1008, 1000)),
-        icons::vertical_gradient(
-            egui::Rect::from_min_max(egui::pos2(left, top + 1.0), egui::pos2(right, top + 37.0)),
-            bg,
-            icons::scaled(bg, 964, 1000),
-        ),
-        line(37.0, icons::scaled(bg, 738, 1000)),
-        line(38.0, icons::scaled(bg, 988, 1000)),
-    ])
+    // Qt quantises the gradient: row y is `bg - y / 4` (rows 1-3 are `bg`).
+    let mut shapes = vec![line(0.0, icons::scaled(bg, 1008, 1000))];
+    for step in 0..=9u8 {
+        let rows = (4.0 * f32::from(step)).max(1.0)..(4.0 * f32::from(step) + 4.0).min(37.0);
+        let c = egui::Color32::from_rgb(
+            bg.r().saturating_sub(step),
+            bg.g().saturating_sub(step),
+            bg.b().saturating_sub(step),
+        );
+        shapes.push(egui::Shape::rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(left, top + rows.start),
+                egui::pos2(right, top + rows.end),
+            ),
+            0.0,
+            c,
+        ));
+    }
+    shapes.push(line(37.0, icons::scaled(bg, 738, 1000)));
+    shapes.push(line(38.0, icons::scaled(bg, 988, 1000)));
+    egui::Shape::Vec(shapes)
 }
 
 /// The row every plot toolbar lives in. Like a `QToolBar` it never wraps (Qt
@@ -1448,8 +1462,10 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     let prev: Option<ToolbarOverflow> = ui.data(|d| d.get_temp(state_id));
     let layout = egui::Layout::left_to_right(egui::Align::Center);
 
-    let initial =
-        egui::Rect::from_min_size(origin, egui::vec2(width, ui.spacing().interact_size.y));
+    let initial = egui::Rect::from_min_size(
+        origin + egui::vec2(0.0, TOOLBAR_BUTTON_TOP),
+        egui::vec2(width, ui.spacing().interact_size.y),
+    );
     let area = ui.painter().add(egui::Shape::Noop);
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(initial).layout(layout));
     row.spacing_mut().item_spacing.x = 1.0;
@@ -1468,7 +1484,7 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
             origin,
             egui::vec2(
                 used.width().min(width),
-                used.height().max(TOOLBAR_AREA_HEIGHT - gap),
+                (used.max.y - origin.y).max(TOOLBAR_AREA_HEIGHT - gap),
             ),
         ),
         egui::Sense::hover(),
@@ -21329,22 +21345,44 @@ mod tests {
         assert!(line(0.5, 250), "top highlight");
         assert!(line(37.5, 183), "dark line");
         assert!(line(38.5, 245), "light line");
-        let gradient = shapes.iter().any(|s| match s {
-            egui::Shape::Mesh(m) => {
-                let b = m.calc_bounds();
-                let at = |y: f32| {
-                    m.vertices
-                        .iter()
-                        .find(|v| v.pos.y == y)
-                        .map(|v| v.color.r())
-                };
-                b.width() >= 399.0
-                    && at(1.0).is_some_and(|c| c.abs_diff(248) <= 1)
-                    && at(37.0).is_some_and(|c| c.abs_diff(239) <= 1)
+    }
+
+    /// silx quantises the gradient: row y in 1..=36 is 248 - y/4 (248 for
+    /// rows 1-3, 247 for 4-7 ... 239 for 36), as measured on five captures.
+    #[test]
+    fn toolbar_area_gradient_steps_every_4_rows() {
+        let (shapes, _) = toolbar_row_paint();
+        let mut rows = [None; 37];
+        for r in shapes.iter().filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.fill.r() == r.fill.g() && r.rect.width() >= 399.0 => Some(r),
+            _ => None,
+        }) {
+            let (from, to) = (r.rect.min.y.round() as usize, r.rect.max.y.round() as usize);
+            for row in rows.iter_mut().take(to).skip(from) {
+                *row = Some(r.fill.r());
             }
-            _ => false,
+        }
+        for (y, row) in rows.iter().enumerate().skip(1) {
+            assert_eq!(*row, Some(248 - (y / 4) as u8), "row {y}");
+        }
+    }
+
+    /// silx plot2d_image: the checked button's frame spans y=4..34 of the
+    /// toolbar area (rsplot drew it at 0..30), the handle dots start at y=11.
+    #[test]
+    fn toolbar_buttons_sit_4px_into_the_area() {
+        let top = std::cell::Cell::new(f32::NAN);
+        let _ = icons::textured_meshes(|ui| {
+            toolbar_row(ui, |ui| {
+                top.set(
+                    icons::icon_button(ui, "remove", false, true, "t")
+                        .rect
+                        .min
+                        .y,
+                );
+            });
         });
-        assert!(gradient, "gradient rows 1..37");
+        assert_eq!(top.get(), TOOLBAR_BUTTON_TOP);
     }
 
     #[test]

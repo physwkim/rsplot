@@ -647,6 +647,10 @@ fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui
 
 const PLAY_ARROW_WIDTH: f32 = 12.0;
 
+/// silx `HorizontalSliderWithBrowser`'s layout spacing between the slider, the
+/// browser and the play button.
+const HSLIDER_SPACING: f32 = 2.0;
+
 /// silx `_playButton`: a checkable `QToolButton` in `MenuButtonPopup` mode.
 /// Fusion frames it at rest (it is not auto-raised): the camera button, then
 /// the 12px arrow part glued to its right, both sunken while `playing`.
@@ -833,28 +837,33 @@ pub(crate) fn navigation_controls(
     // The browser keeps its natural width, computed up front, and the slider
     // takes the rest of the row in the same frame.
     let mut action = None;
+    let caller_spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, HSLIDER_SPACING);
     let width = (ui.available_width() - browser_width(ui, len - 1)).max(SLIDER_HANDLE.x);
     let mut idx = current;
     if frame_slider(ui, &mut idx, len - 1, width) {
         action = Some(NavAction::Goto(idx));
     }
-    if nav_icon_button(ui, "first", "").clicked() {
-        action = Some(NavAction::First);
-    }
-    if nav_icon_button(ui, "previous", "").clicked() {
-        action = Some(NavAction::Previous);
-    }
-    let mut edited = current;
-    if index_edit(ui, &mut edited, len - 1) {
-        action = Some(NavAction::Goto(edited));
-    }
-    ui.label(limits_text(len - 1));
-    if nav_icon_button(ui, "next", "").clicked() {
-        action = Some(NavAction::Next);
-    }
-    if nav_icon_button(ui, "last", "").clicked() {
-        action = Some(NavAction::Last);
-    }
+    // silx `FrameBrowser`: a layout of spacing 0.
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if nav_icon_button(ui, "first", "").clicked() {
+            action = Some(NavAction::First);
+        }
+        if nav_icon_button(ui, "previous", "").clicked() {
+            action = Some(NavAction::Previous);
+        }
+        let mut edited = current;
+        if index_edit(ui, &mut edited, len - 1) {
+            action = Some(NavAction::Goto(edited));
+        }
+        ui.label(limits_text(len - 1));
+        if nav_icon_button(ui, "next", "").clicked() {
+            action = Some(NavAction::Next);
+        }
+        if nav_icon_button(ui, "last", "").clicked() {
+            action = Some(NavAction::Last);
+        }
+    });
     // silx `_playButton`: a checkable camera button with a popup menu.
     let (button, arrow) = play_split_button(ui, play.playing);
     if button.clicked() {
@@ -874,6 +883,7 @@ pub(crate) fn navigation_controls(
                 .on_hover_text("Step between displayed frames");
         });
     });
+    ui.spacing_mut().item_spacing.x = caller_spacing;
     action
 }
 
@@ -905,13 +915,13 @@ fn browser_width(ui: &egui::Ui, last: usize) -> f32 {
         .size()
         .x
     });
-    const ITEMS: f32 = 7.0; // first, previous, index, limits, next, last, play
+    const GAPS: f32 = 2.0; // slider|browser, browser|play
     4.0 * nav_button_size(px).x
         + index_width(ui, last)
         + limits
         + play_button_size(px).x
         + PLAY_ARROW_WIDTH
-        + ITEMS * ui.spacing().item_spacing.x
+        + GAPS * HSLIDER_SPACING
 }
 
 /// Browse an in-memory ordered list of 2D frames.
@@ -2111,6 +2121,16 @@ mod tests {
             rect_of("next"),
             rect_of("last"),
         )
+    }
+
+    /// silx `FrameBrowser` lays its buttons out with spacing 0, and
+    /// `HorizontalSliderWithBrowser` puts 2 px around the browser.
+    #[test]
+    fn browser_buttons_touch_and_the_row_spacing_is_two_pixels() {
+        let ctx = egui::Context::default();
+        let (first, prev, next, last) = capture_toolbar_rects(&ctx, 1, 3);
+        assert_eq!(prev.min.x - first.max.x, 0.0);
+        assert_eq!(last.min.x - next.max.x, 0.0);
     }
 
     #[test]
