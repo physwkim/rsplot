@@ -97,3 +97,39 @@ mod layout {
         assert!(e.max.x <= s.min.x && s.max.x <= d.min.x);
     }
 }
+
+mod hosted {
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+    use rsplot::Plot1D;
+    use rsplot::egui::Color32;
+    use rsplot::egui_wgpu::RendererOptions;
+    use std::{cell::RefCell, rc::Rc};
+
+    /// With popup off, the fit stays open and synced but only the host's
+    /// `ui()` draws it: one "Status:" line, no floating window.
+    #[test]
+    fn a_fit_with_popup_off_is_drawn_only_by_the_host() {
+        let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+        rsplot::install(&rs);
+        let mut plot = Plot1D::new(&rs, 0);
+        let x: Vec<f64> = (0..=100).map(f64::from).collect();
+        let y: Vec<f64> = x.iter().map(|&x| 2.0 * x + 1.0).collect();
+        plot.add_curve_with_legend(&x, &y, Color32::BLUE, "line");
+        plot.set_fit_open(true);
+        assert!(plot.fit_widget().popup());
+        plot.fit_widget_mut().set_popup(false);
+        let plot = Rc::new(RefCell::new(plot));
+        let host = plot.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(rsplot::egui::vec2(900.0, 900.0))
+            .build_ui(move |ui| {
+                let mut plot = host.borrow_mut();
+                plot.show_with_toolbar(ui);
+                plot.fit_widget_mut().ui(ui);
+            });
+        h.run();
+        assert_eq!(h.query_all_by_label("Status:").count(), 1);
+        assert!(plot.borrow().fit_widget().is_open());
+    }
+}
