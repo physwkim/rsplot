@@ -79,7 +79,9 @@ mod layout {
             "Status field"
         );
         assert_eq!(
+            // The table's estimation cells are text inputs holding numbers.
             h.query_all_by_role(rsplot::egui::accesskit::Role::TextInput)
+                .filter(|n| n.value().is_none_or(|v| v.trim().parse::<f64>().is_err()))
                 .count(),
             2,
             "Status and Reduced chisq"

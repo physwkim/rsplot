@@ -828,65 +828,133 @@ fn constraint_cell(
     }
 }
 
+/// The two editable value columns of a constraint row (silx `val1`, `val2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValueColumn {
+    /// "Min/Parame": the QUOTED minimum, or the FACTOR/DELTA/SUM reference name.
+    Val1,
+    /// "Max/Factor/Delta": the QUOTED maximum, or the FACTOR/DELTA/SUM value.
+    Val2,
+}
+
+/// What silx stores for a number typed into a cell: `float(text)` written back
+/// as `"%8g"` and read again; `None` when the text is not a number (silx
+/// `Parameters.validate`).
+fn parse_cell_number(text: &str) -> Option<f64> {
+    let v: f64 = text.trim().parse().ok()?;
+    format_g(v, 0, 6).parse().ok()
+}
+
+/// Apply the text typed into a value cell of row `i`, as silx `onCellChanged`
+/// does: unparsable text, or a reference that is not a candidate name, leaves
+/// the constraint as it was. QUOTED keeps `min <= max` (`configureLine`
+/// swaps `cons1`/`cons2`).
+fn apply_value_text(
+    constraints: &mut [Constraint],
+    i: usize,
+    column: ValueColumn,
+    text: &str,
+    names: &[String],
+) {
+    let tieable: Vec<bool> = constraints
+        .iter()
+        .enumerate()
+        .map(|(j, c)| j != i && !is_tied(*c))
+        .collect();
+    match (&mut constraints[i], column) {
+        (Constraint::Quoted { min, max }, col) => {
+            let Some(v) = parse_cell_number(text) else {
+                return;
+            };
+            let (a, b) = match col {
+                ValueColumn::Val1 => (v, *max),
+                ValueColumn::Val2 => (*min, v),
+            };
+            (*min, *max) = (a.min(b), a.max(b));
+        }
+        (
+            Constraint::Factor { reference, .. }
+            | Constraint::Delta { reference, .. }
+            | Constraint::Sum { reference, .. },
+            ValueColumn::Val1,
+        ) => {
+            if let Some(j) = names
+                .iter()
+                .enumerate()
+                .position(|(j, n)| n == text && tieable[j])
+            {
+                *reference = j;
+            }
+        }
+        (
+            Constraint::Factor { factor: v, .. }
+            | Constraint::Delta { delta: v, .. }
+            | Constraint::Sum { sum: v, .. },
+            ValueColumn::Val2,
+        ) => {
+            if let Some(n) = parse_cell_number(text) {
+                *v = n;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A text cell: shows `shown`, keeps what the user types while the cell has
+/// focus, and returns the text when editing finishes with a change.
+fn text_cell(ui: &mut egui::Ui, id: egui::Id, shown: &str) -> Option<String> {
+    let buffer = id.with("buffer");
+    let mut text = ui
+        .data_mut(|d| d.get_temp::<String>(buffer))
+        .unwrap_or_else(|| shown.to_string());
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .desired_width(70.0),
+    );
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(buffer, text.clone()));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<String>(buffer));
+    }
+    (response.lost_focus() && text != shown).then_some(text)
+}
+
 /// The "Min/Parame" and "Max/Factor/Delta" cells of parameter `i` (silx
 /// `val1`/`val2`): the QUOTED min and max, or the FACTOR/DELTA/SUM reference
-/// parameter and its value; empty for the other codes.
+/// parameter name and its value, edited as text; empty for the other codes.
 fn constraint_value_cells(
     ui: &mut egui::Ui,
     i: usize,
     names: &[String],
     constraints: &mut [Constraint],
 ) {
-    // Reference-picker candidates (snapshot before the &mut borrow below).
-    let tieable: Vec<bool> = constraints
-        .iter()
-        .enumerate()
-        .map(|(j, c)| j != i && !is_tied(*c))
-        .collect();
-    match &mut constraints[i] {
-        Constraint::Quoted { min, max } => {
-            ui.add(egui::DragValue::new(min).speed(0.1));
-            ui.add(egui::DragValue::new(max).speed(0.1));
+    let (val1, val2) = match constraints[i] {
+        Constraint::Quoted { min, max } => (value_cell_text(min), value_cell_text(max)),
+        Constraint::Factor {
+            reference,
+            factor: v,
         }
-        Constraint::Factor { reference, factor } => {
-            reference_param_combo(ui, i, reference, names, &tieable);
-            ui.add(egui::DragValue::new(factor).speed(0.1));
+        | Constraint::Delta {
+            reference,
+            delta: v,
         }
-        Constraint::Delta { reference, delta } => {
-            reference_param_combo(ui, i, reference, names, &tieable);
-            ui.add(egui::DragValue::new(delta).speed(0.1));
-        }
-        Constraint::Sum { reference, sum } => {
-            reference_param_combo(ui, i, reference, names, &tieable);
-            ui.add(egui::DragValue::new(sum).speed(0.1));
-        }
+        | Constraint::Sum { reference, sum: v } => (
+            names.get(reference).cloned().unwrap_or_default(),
+            value_cell_text(v),
+        ),
         _ => {
             ui.label("");
             ui.label("");
+            return;
+        }
+    };
+    for (column, shown) in [(ValueColumn::Val1, val1), (ValueColumn::Val2, val2)] {
+        let id = egui::Id::new(("fit_value_cell", i, column as u8));
+        if let Some(text) = text_cell(ui, id, &shown) {
+            apply_value_text(constraints, i, column, &text, names);
         }
     }
-}
-
-/// A combo that picks the *reference* parameter for a `FACTOR`/`DELTA`/`SUM`
-/// tie on `param_index`, offering every other parameter not itself tied/ignored
-/// (`tieable[j]`), shown by name (silx `relatedto` candidate list).
-fn reference_param_combo(
-    ui: &mut egui::Ui,
-    param_index: usize,
-    reference: &mut usize,
-    names: &[String],
-    tieable: &[bool],
-) {
-    let selected = names.get(*reference).map(String::as_str).unwrap_or("?");
-    egui::ComboBox::from_id_salt(("fit_ref_combo", param_index))
-        .selected_text(selected)
-        .show_ui(ui, |ui| {
-            for (j, nm) in names.iter().enumerate() {
-                if tieable.get(j).copied().unwrap_or(false) {
-                    ui.selectable_value(reference, j, nm.as_str());
-                }
-            }
-        });
 }
 
 /// The fit functions of the [`FitWidget`] combo: silx `fittheories.THEORY`,
@@ -1801,6 +1869,7 @@ impl FitWidget {
                         let u = ir.uncertainties();
                         (u.len() >= n).then(|| &u[u.len() - n..])
                     });
+                    let mut new_estimation: Option<Vec<f64>> = None;
                     egui::Grid::new("fit_params_grid")
                         .num_columns(TABLE_COLUMNS.len() + 1)
                         .show(ui, |ui| {
@@ -1810,10 +1879,24 @@ impl FitWidget {
                                 ui.label(name);
                                 match self.initial_params.as_mut() {
                                     Some(p0) if p0.len() == n => {
-                                        ui.add(egui::DragValue::new(&mut p0[i]).speed(0.1));
+                                        let id = egui::Id::new(("fit_estimation_cell", i));
+                                        if let Some(v) = text_cell(ui, id, &value_cell_text(p0[i]))
+                                            .and_then(|t| parse_cell_number(&t))
+                                        {
+                                            p0[i] = v;
+                                        }
                                     }
                                     _ => {
-                                        ui.label(value_cell_text(0.0));
+                                        let id = egui::Id::new(("fit_estimation_cell", i));
+                                        // silx edits the table before any
+                                        // estimate: the other rows are 0.
+                                        if let Some(v) = text_cell(ui, id, &value_cell_text(0.0))
+                                            .and_then(|t| parse_cell_number(&t))
+                                        {
+                                            let mut p0 = vec![0.0; n];
+                                            p0[i] = v;
+                                            new_estimation = Some(p0);
+                                        }
                                     }
                                 }
                                 match &fitted {
@@ -1838,6 +1921,9 @@ impl FitWidget {
                                 ui.end_row();
                             }
                         });
+                    if new_estimation.is_some() {
+                        self.initial_params = new_estimation;
+                    }
                     ui.separator();
                 }
 
@@ -2479,7 +2565,7 @@ mod tests {
             (0.0001, "  0.0001", "0.0001"),
             (1.234e-5, "1.234e-05", "1.23e-05"),
             (1e-10, "   1e-10", " 1e-10"),
-            (3.14159265, " 3.14159", "  3.14"),
+            (42.123456789, " 42.1235", "  42.1"),
             (100000.0, "  100000", " 1e+05"),
             (999999.5, "   1e+06", " 1e+06"),
             (1e21, "   1e+21", " 1e+21"),
@@ -2493,6 +2579,92 @@ mod tests {
             assert_eq!(format_g(v, 8, 6), w8, "%8g of {v}");
             assert_eq!(format_g(v, 6, 3), w63, "%6.3g of {v}");
         }
+    }
+
+    fn names3() -> Vec<String> {
+        ["Height", "Position", "FWHM"].map(String::from).to_vec()
+    }
+
+    /// silx `onCellChanged` + `configureLine`: QUOTED min/max are stored as
+    /// `%8g` text, swapped when reversed, and unparsable text is dropped.
+    #[test]
+    fn quoted_value_cells_take_text_and_keep_the_old_value_on_garbage() {
+        let names = names3();
+        let mut c = vec![Constraint::Quoted { min: 0.0, max: 1.0 }; 1];
+        apply_value_text(&mut c, 0, ValueColumn::Val2, "2.123456789", &names);
+        assert_eq!(
+            c[0],
+            Constraint::Quoted {
+                min: 0.0,
+                max: 2.12346
+            }
+        );
+        apply_value_text(&mut c, 0, ValueColumn::Val1, "x1", &names);
+        assert_eq!(
+            c[0],
+            Constraint::Quoted {
+                min: 0.0,
+                max: 2.12346
+            }
+        );
+        apply_value_text(&mut c, 0, ValueColumn::Val1, " 5 ", &names);
+        assert_eq!(
+            c[0],
+            Constraint::Quoted {
+                min: 2.12346,
+                max: 5.0
+            }
+        );
+    }
+
+    /// silx `validate`: a FACTOR/DELTA/SUM reference must be a candidate name;
+    /// the value is a number.
+    #[test]
+    fn tie_value_cells_take_a_candidate_name_and_a_number() {
+        let names = names3();
+        let mut c = vec![
+            Constraint::Free,
+            Constraint::Factor {
+                reference: 0,
+                factor: 1.0,
+            },
+            Constraint::Ignored,
+        ];
+        apply_value_text(&mut c, 1, ValueColumn::Val1, "FWHM", &names);
+        assert_eq!(
+            c[1],
+            Constraint::Factor {
+                reference: 0,
+                factor: 1.0
+            },
+            "ignored row is no candidate"
+        );
+        apply_value_text(&mut c, 1, ValueColumn::Val1, "Position", &names);
+        assert_eq!(
+            c[1],
+            Constraint::Factor {
+                reference: 0,
+                factor: 1.0
+            },
+            "itself is no candidate"
+        );
+        apply_value_text(&mut c, 1, ValueColumn::Val1, "Height", &names);
+        assert_eq!(
+            c[1],
+            Constraint::Factor {
+                reference: 0,
+                factor: 1.0
+            }
+        );
+        apply_value_text(&mut c, 1, ValueColumn::Val2, "0.5", &names);
+        apply_value_text(&mut c, 1, ValueColumn::Val2, "half", &names);
+        assert_eq!(
+            c[1],
+            Constraint::Factor {
+                reference: 0,
+                factor: 0.5
+            }
+        );
     }
 
     #[test]

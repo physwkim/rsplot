@@ -821,7 +821,12 @@ fn table_shows_zero_before_estimate_and_fit() {
     let h = open_fit_window(fit.clone());
     assert_eq!(h.query_all_by_label("—").count(), 0, "no dash placeholder");
     // silx formats the cells "%8g" (estimation, fit value) and "%6.3g" (sigma).
-    assert_eq!(h.query_all_by_label("       0").count(), 2 * rows);
+    assert_eq!(h.query_all_by_label("       0").count(), rows, "fit value");
+    let zero_inputs = h
+        .query_all_by_role(rsplot::egui::accesskit::Role::TextInput)
+        .filter(|n| n.value().as_deref() == Some("       0"))
+        .count();
+    assert_eq!(zero_inputs, rows, "estimation");
     assert_eq!(h.query_all_by_label("     0").count(), rows);
 }
 
@@ -848,4 +853,62 @@ fn table_numbers_its_rows_from_one() {
         );
     }
     assert_eq!(h.query_all_by_label(&(rows + 1).to_string()).count(), 0);
+}
+
+fn edit_first_estimation_cell(h: &mut egui_kittest::Harness<'static>, text: &str) {
+    use egui_kittest::kittest::Queryable;
+    let role = rsplot::egui::accesskit::Role::TextInput;
+    h.get_all_by_role(role)
+        .next()
+        .expect("estimation cell")
+        .click();
+    h.step();
+    h.key_press_modifiers(rsplot::egui::Modifiers::COMMAND, rsplot::egui::Key::A);
+    h.step();
+    h.get_all_by_role(role).next().unwrap().type_text(text);
+    h.step();
+    h.key_press(rsplot::egui::Key::Enter);
+    h.step();
+    h.step();
+}
+
+/// silx edits the Estimation cell as text, before any estimate too, and
+/// stores it as `"%8g" % float(text)`.
+#[test]
+fn estimation_cell_is_edited_as_text_before_any_estimate() {
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    fit.borrow_mut()
+        .set_selected_choice(rsplot::FitModelChoice::Gaussians);
+    let mut h = open_fit_window(fit.clone());
+    assert!(fit.borrow().initial_params().is_none());
+    edit_first_estimation_cell(&mut h, "12.3456789");
+    let fit_ref = fit.borrow();
+    let p0 = fit_ref.initial_params().expect("edit created the table");
+    assert_eq!(p0[0], 12.3457, "stored as the %8g text");
+    assert!(p0[1..].iter().all(|&v| v == 0.0));
+}
+
+/// silx `Parameters.onCellChanged`: text that is not a number is dropped and
+/// the old value stays.
+#[test]
+fn estimation_cell_keeps_the_old_value_when_the_text_does_not_parse() {
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    fit.borrow_mut()
+        .set_selected_choice(rsplot::FitModelChoice::Gaussians);
+    let mut h = open_fit_window(fit.clone());
+    edit_first_estimation_cell(&mut h, "5");
+    edit_first_estimation_cell(&mut h, "abc");
+    assert_eq!(fit.borrow().initial_params().unwrap()[0], 5.0);
+    assert!(h.query_all_by_value("       5").next().is_some());
 }
