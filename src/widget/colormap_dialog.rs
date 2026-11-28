@@ -218,24 +218,17 @@ fn normalization_icon(norm: Normalization) -> &'static str {
     }
 }
 
-/// Fusion's `QComboBox` arrow: a 7 px wide, 4 px high triangle centred 11.5 px
-/// in from the box's right edge, 2 px above its middle, in the text colour at
-/// alpha 160 (the one `icons::fusion_combo` draws).
+/// Fusion's `QComboBox` arrow, painted as `icons::fusion_combo` does: centred
+/// 11.5 px in from the box's right edge, 2 px above its middle. `box_right_pad`
+/// is the gap between the icon rect egui hands over and the box's right edge.
 fn fusion_combo_arrow(
     box_right_pad: f32,
 ) -> impl FnOnce(&egui::Ui, egui::Rect, &egui::style::WidgetVisuals, bool) + 'static {
-    move |ui, rect, visuals, _open| {
-        let color = visuals.fg_stroke.color.gamma_multiply(160.0 / 255.0);
-        let (x, y) = (rect.right() + box_right_pad - 11.5, rect.center().y - 2.0);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(x - 3.5, y),
-                egui::pos2(x + 3.5, y),
-                egui::pos2(x, y + 4.0),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
+    move |ui, rect, _visuals, _open| {
+        crate::widget::icons::paint_combo_arrow(
+            ui,
+            egui::pos2(rect.right() + box_right_pad - 11.5, rect.center().y - 2.0),
+        );
     }
 }
 

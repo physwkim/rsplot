@@ -656,6 +656,34 @@ pub(crate) fn popup_icon_button(
     response
 }
 
+/// The arrow of a Fusion `QComboBox`, `base` being the middle of its top edge.
+/// Qt anti-aliases the 8 px wide, 4 px high triangle (text colour at alpha 160)
+/// onto whole pixels; egui's feathered path would smear it, so this paints the
+/// measured coverage (silx's capture) as unfeathered pixel quads.
+pub(crate) fn paint_combo_arrow(ui: &Ui, base: egui::Pos2) {
+    // Coverage per row, from the leftmost pixel, as eighths.
+    const ROWS: [(i32, &[u8]); 5] = [
+        (-4, &[1, 4, 4, 4, 4, 4, 4, 4, 1]),
+        (-3, &[4, 8, 8, 8, 8, 8, 4]),
+        (-2, &[4, 8, 8, 8, 4]),
+        (-1, &[4, 8, 4]),
+        (0, &[2]),
+    ];
+    let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
+    let (centre, top) = ((base.x - 0.5).round(), (base.y - 0.5).round());
+    let mut mesh = egui::Mesh::default();
+    for (row, (first, coverage)) in ROWS.iter().enumerate() {
+        for (i, c) in coverage.iter().enumerate() {
+            let min = egui::pos2(centre + *first as f32 + i as f32, top + row as f32);
+            mesh.add_colored_rect(
+                Rect::from_min_size(min, vec2(1.0, 1.0)),
+                color.gamma_multiply(f32::from(*c) / 8.0),
+            );
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
 /// Fusion's down arrow: a triangle `width` wide with its base at `base_y`
 /// centred on `x`, in `color` at alpha 160.
 fn paint_down_arrow(ui: &Ui, base: egui::Pos2, width: f32, color: Color32) {
@@ -923,12 +951,7 @@ pub(crate) fn fusion_combo(
             galley,
             color,
         );
-        paint_down_arrow(
-            ui,
-            egui::pos2(rect.max.x - 11.5, rect.min.y + 10.5),
-            7.0,
-            color,
-        );
+        paint_combo_arrow(ui, egui::pos2(rect.max.x - 11.5, rect.min.y + 10.5));
     }
     egui::Popup::menu(&button)
         .id(egui::Id::new(id_salt))
@@ -1488,12 +1511,15 @@ mod tests {
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
-                egui::Shape::Path(p) if p.points.len() == 3 => Some(Rect::from_points(&p.points)),
+                egui::Shape::Mesh(m) if m.vertices.len() > 4 => Some(Rect::from_points(
+                    &m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(),
+                )),
                 _ => None,
             })
             .expect("a dropdown arrow");
-        assert_eq!(arrow.width(), 7.0);
-        assert_eq!(frame.max.x - arrow.center().x, 11.5);
+        assert_eq!((arrow.width(), arrow.height()), (9.0, 5.0));
+        // The arrow sits on whole pixels, the frame edge need not.
+        assert!((frame.max.x - arrow.center().x - 11.5).abs() <= 0.5);
         assert!(frame.contains_rect(arrow));
     }
 
