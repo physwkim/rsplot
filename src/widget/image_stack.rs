@@ -614,18 +614,6 @@ fn paint_push_frame(ui: &egui::Ui, rect: egui::Rect, pressed: bool, hovered: boo
     ));
 }
 
-/// Qt's `WindowText`/`Text` colour: the palette's strongest text, black on the
-/// light palette. egui's plain label colour is a dimmer grey that silx never uses.
-pub(crate) fn window_text(ui: &egui::Ui) -> egui::Color32 {
-    ui.visuals().strong_text_color()
-}
-
-/// A label in [`window_text`] colour.
-pub(crate) fn window_text_label(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
-    let color = window_text(ui);
-    ui.label(egui::RichText::new(text).color(color))
-}
-
 /// A frame-browser button: silx `FrameBrowser` uses a `QPushButton` with the
 /// icon (`first`, `previous`, `next`, `last`) at the font height, spacing 0.
 fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui::Response {
@@ -805,7 +793,6 @@ fn index_width(ui: &egui::Ui, last: usize) -> f32 {
 fn index_edit(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
     let bg = ui.visuals().panel_fill;
     let base = ui.visuals().extreme_bg_color;
-    let text = window_text(ui);
     let outline = egui::Stroke::new(1.0, scaled(bg, 100, 140));
     let width = index_width(ui, last);
     ui.scope(|ui| {
@@ -816,7 +803,6 @@ fn index_edit(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
             s.bg_fill = base;
             s.bg_stroke = outline;
             s.corner_radius = 2.0.into();
-            s.fg_stroke.color = text;
         }
         ui.add(egui::DragValue::new(value).range(0..=last))
             .changed()
@@ -870,7 +856,7 @@ pub(crate) fn navigation_controls(
         if index_edit(ui, &mut edited, len - 1) {
             action = Some(NavAction::Goto(edited));
         }
-        window_text_label(ui, limits_text(len - 1));
+        ui.label(limits_text(len - 1));
         if nav_icon_button(ui, "next", "").clicked() {
             action = Some(NavAction::Next);
         }
@@ -2145,42 +2131,6 @@ mod tests {
         let (first, prev, next, last) = capture_toolbar_rects(&ctx, 1, 3);
         assert_eq!(prev.min.x - first.max.x, 0.0);
         assert_eq!(last.min.x - next.max.x, 0.0);
-    }
-
-    /// silx draws the browser's texts in the palette's WindowText/Text (black
-    /// on Fusion's light palette), not in egui's dimmer label grey.
-    #[test]
-    fn browser_texts_are_the_palette_text_colour() {
-        let ctx = egui::Context::default();
-        ctx.set_visuals(egui::Visuals::light());
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 60.0),
-            )),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            let _ = navigation_toolbar_ui(ui, 1, 3, &mut PlayState::default());
-        });
-        out.textures_delta.clear();
-        let mut seen = Vec::new();
-        for s in &out.shapes {
-            if let egui::Shape::Text(t) = &s.shape {
-                let section = t.galley.job.sections[0].format.color;
-                let color = if section == egui::Color32::PLACEHOLDER {
-                    t.fallback_color
-                } else {
-                    section
-                };
-                seen.push((t.galley.text().to_owned(), color));
-            }
-        }
-        for (text, color) in &seen {
-            assert_eq!(*color, egui::Color32::BLACK, "{text:?} in {seen:?}");
-        }
-        assert!(seen.iter().any(|(t, _)| t.contains("limits")), "{seen:?}");
-        assert!(seen.iter().any(|(t, _)| t.trim() == "1"), "{seen:?}");
     }
 
     #[test]

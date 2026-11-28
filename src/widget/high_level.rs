@@ -20735,7 +20735,7 @@ impl StackView {
             let (y, x) = p.display_axes();
             format!("Dim{}-Dim{}", first + y, first + x)
         };
-        crate::widget::image_stack::window_text_label(ui, "Axes selection:");
+        ui.label("Axes selection:");
         let planes = [
             StackPerspective::Axis0,
             StackPerspective::Axis1,
@@ -20802,7 +20802,7 @@ impl StackView {
         let action = ui
             .horizontal(|ui| {
                 self.plane_selection_ui(ui);
-                crate::widget::image_stack::window_text_label(ui, label);
+                ui.label(label);
                 ui.add_enabled_ui(loaded, |ui| {
                     crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
                 })
