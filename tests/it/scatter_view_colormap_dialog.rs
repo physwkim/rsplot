@@ -62,3 +62,15 @@ fn a_dialog_edit_goes_to_the_scatter_colormap() {
     let bar = v.borrow().colorbar_colormap().unwrap().clone();
     assert_eq!((bar.vmin, bar.vmax), (10.0, 59.0), "the colorbar follows");
 }
+
+/// silx `ScatterView` paints its `ColorBarWidget` background white
+/// (`palette.setColor(QPalette.Window, Qt.white)`).
+#[test]
+fn the_colorbar_column_is_filled_white() {
+    let (v, mut h) = harness();
+    load(&v);
+    h.run();
+    let img = h.render().expect("render");
+    let px = img.get_pixel(img.width() - 10, img.height() / 2).0;
+    assert_eq!(&px[..3], &[255, 255, 255], "colorbar column fill");
+}

@@ -592,7 +592,18 @@ impl<'a> PlotView<'a> {
         );
         if let Some(bar) = &side_bar {
             let column = Rect::from_min_size(rect.right_top(), egui::vec2(bar_w, rect.height()));
-            bar.show_column(ui, column);
+            match plot.colorbar_background {
+                Some(fill) => {
+                    ui.painter().rect_filled(column, 0.0, fill);
+                    ui.scope(|ui| {
+                        ui.visuals_mut().override_text_color = Some(plot.foreground);
+                        bar.show_column(ui, column);
+                    });
+                }
+                None => {
+                    bar.show_column(ui, column);
+                }
+            }
         }
         cancel_on_mode_change(&response, interaction_mode);
         if let Some(shape) = self.graph_cursor
