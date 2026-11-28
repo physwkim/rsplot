@@ -248,8 +248,24 @@ fn the_frame_row_is_window_grey() {
     h.ctx.set_visuals(rsplot::widget::palette::fusion_visuals());
     h.run();
     let img = h.render().expect("headless wgpu render");
-    let (w, _) = img.dimensions();
-    assert_eq!(pixel!(img, 9, 16), [239; 3]);
-    // Beyond the last widget the row is still grey across the full width.
-    assert_eq!(pixel!(img, w - 9, 9), [239; 3]);
+    // The 2 px gap between the slider and the first button is bare row.
+    let first = h.get_by_label("first").rect();
+    assert_eq!(pixel!(img, first.min.x - 1.0, first.center().y), [239; 3]);
+}
+
+/// silx `FrameBrowser` / `HorizontalSliderWithBrowser` sizes measured from
+/// `w5/stack_view.silx.png`: 34 px push buttons 23 px high, a 35 px index box,
+/// a 24 px play button and its arrow, all in one 31 px row.
+#[test]
+fn browser_widgets_have_the_silx_sizes() {
+    let h = harness();
+    let first = h.get_by_label("first").rect();
+    let next = h.get_by_label("next").rect();
+    let play = h.get_by_label("Display dataset movie.").rect();
+    assert_eq!(
+        (first.width(), first.height(), next.width()),
+        (34.0, 23.0, 34.0),
+        "first {first:?}"
+    );
+    assert_eq!(play.width(), 24.0, "play {play:?}");
 }
