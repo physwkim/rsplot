@@ -10,6 +10,9 @@ pub(crate) const TITLE_BAR: f32 = 23.0;
 /// Width of the dock's contents (silx `QDockWidget` of the mask tools).
 pub(crate) const CONTENT: f32 = 230.0;
 
+/// The height of a bottom dock's content area, below its title bar.
+const BOTTOM_CONTENT: f32 = 260.0;
+
 const BACKGROUND: Color32 = Color32::from_gray(239);
 
 /// Where a dock sits (`Qt.RightDockWidgetArea` / `Qt.BottomDockWidgetArea`).
@@ -61,7 +64,7 @@ pub(crate) fn dock_widget(
     let frame = egui::Frame::NONE.fill(BACKGROUND);
     let size = match side {
         DockSide::Right => CONTENT + HANDLE,
-        DockSide::Bottom => 260.0 + HANDLE,
+        DockSide::Bottom => BOTTOM_CONTENT + TITLE_BAR + HANDLE,
     };
     let panel = match side {
         DockSide::Right => egui::Panel::right(id),
