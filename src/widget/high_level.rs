@@ -7837,7 +7837,9 @@ impl PlotWidget {
     /// Draw an egui-native plot toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
-        toolbar_row(ui, |ui| self.show_toolbar_controls(ui, &mut out, None));
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, None, None)
+        });
         out
     }
 
@@ -7851,7 +7853,22 @@ impl PlotWidget {
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools))
+            self.show_toolbar_controls(ui, &mut out, Some(tools), None)
+        });
+        out
+    }
+
+    /// [`Self::show_toolbar_inserting`] with `menu` drawn at the end of the
+    /// trailing "…" menu, for the rsplot buttons silx does not show.
+    pub(crate) fn show_toolbar_split(
+        &mut self,
+        ui: &mut egui::Ui,
+        tools: &mut dyn FnMut(&mut egui::Ui),
+        menu: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        let mut out = ToolbarResponse::default();
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, Some(tools), Some(menu))
         });
         out
     }
@@ -7920,7 +7937,7 @@ impl PlotWidget {
         let mut out = ToolbarResponse::default();
         let mut extra = None;
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None);
+            self.show_toolbar_controls(ui, &mut out, None, None);
             icons::toolbar_separator(ui);
             extra = Some(add_contents(ui, self));
         });
@@ -7956,6 +7973,7 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
         inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
+        menu: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
         use crate::widget::toolbars::{CurveToolBar, InteractiveModeToolBar, OutputToolBar};
         let kind = self.toolbar_kind;
@@ -8032,6 +8050,9 @@ impl PlotWidget {
                 .changed()
             {
                 crate::widget::actions::control::toggle_pan_with_arrow_keys(self);
+            }
+            if let Some(menu) = menu {
+                menu(ui);
             }
         })
         .response
@@ -13504,6 +13525,19 @@ impl Plot2D {
         out
     }
 
+    /// [`Self::show_toolbar_inserting`] with `menu` in the "…" menu.
+    fn show_toolbar_split(
+        &mut self,
+        ui: &mut egui::Ui,
+        tools: &mut dyn FnMut(&mut egui::Ui),
+        menu: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        self.inner.tool_checked = self.tool_checks();
+        let out = self.inner.show_toolbar_split(ui, tools, menu);
+        self.finish_toolbar(ui, &out);
+        out
+    }
+
     pub(crate) fn show_toolbar_without_colormap_dialog(
         &mut self,
         ui: &mut egui::Ui,
@@ -16324,9 +16358,10 @@ impl ImageView {
         let mut colorbar_clicked = false;
         let mut histograms_clicked = false;
         let show_histograms = self.show_side_histograms;
-        let _ = self.image_plot.show_toolbar_with(ui, |ui, _| {
-            let id = egui::Id::new(plot_id);
-            // silx `ShowSideHistogramsAction` (ImageView.py:345).
+        let id = egui::Id::new(plot_id);
+        // silx buttons: `ShowSideHistogramsAction` (ImageView.py:345) and
+        // `AggregationModeAction`.
+        let mut tools = |ui: &mut egui::Ui| {
             histograms_clicked = icons::icon_button(
                 ui,
                 "side-histograms",
@@ -16337,42 +16372,49 @@ impl ImageView {
             .clicked();
             Self::settings_window_button(
                 ui,
-                id.with("interp_open"),
-                None,
-                "interp",
-                false,
-                "Image interpolation",
-            );
-            Self::settings_window_button(
-                ui,
                 id.with("agg_open"),
                 Some("aggregation-mode"),
                 "agg",
                 agg_active,
                 "Aggregation (level-of-detail)",
             );
-            Self::settings_window_button(
-                ui,
-                id.with("alpha_open"),
-                None,
-                "alpha",
-                false,
-                "Image transparency",
-            );
-            // Colorbar is a plain toggle (silx `ColorBarAction`), not a
-            // settings window.
-            if icons::icon_button(
-                ui,
-                "colorbar",
-                show_colorbar,
-                true,
-                "Show/hide the colorbar",
-            )
-            .clicked()
-            {
-                colorbar_clicked = true;
-            }
-        });
+        };
+        // rsplot-only buttons go in the trailing "…" menu.
+        let mut menu = |ui: &mut egui::Ui| {
+            ui.horizontal_wrapped(|ui| {
+                Self::settings_window_button(
+                    ui,
+                    id.with("interp_open"),
+                    None,
+                    "interp",
+                    false,
+                    "Image interpolation",
+                );
+                Self::settings_window_button(
+                    ui,
+                    id.with("alpha_open"),
+                    None,
+                    "alpha",
+                    false,
+                    "Image transparency",
+                );
+                // Colorbar is a plain toggle (silx `ColorBarAction`), not a
+                // settings window.
+                if icons::icon_button(
+                    ui,
+                    "colorbar",
+                    show_colorbar,
+                    true,
+                    "Show/hide the colorbar",
+                )
+                .clicked()
+                {
+                    colorbar_clicked = true;
+                }
+            });
+        };
+        self.image_plot
+            .show_toolbar_split(ui, &mut tools, &mut menu);
         if colorbar_clicked {
             crate::widget::actions::control::image_colorbar_toggle(self);
         }

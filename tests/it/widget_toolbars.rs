@@ -387,3 +387,45 @@ fn image_view_toolbar_has_the_show_side_histograms_action() {
     h.run();
     assert!(w.borrow().is_side_histogram_displayed());
 }
+
+#[test]
+fn image_view_toolbar_is_one_row_and_the_rsplot_buttons_sit_in_the_overflow_menu() {
+    let (mut h, _w) = harness(
+        |rs| ImageView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let rsplot_only = ["alpha", "Show/hide the colorbar", "interp"];
+    let l = main_row(&h);
+    for label in rsplot_only {
+        assert!(
+            !l.iter().any(|x| x == label),
+            "{label} on the main row: {l:?}"
+        );
+    }
+    let ys: Vec<(f32, String)> = h
+        .get_all_by_role(egui::accesskit::Role::Button)
+        .map(|n| {
+            (
+                n.rect().min.y,
+                n.accesskit_node().label().unwrap_or_default(),
+            )
+        })
+        .filter(|(_, label)| label != "…")
+        .collect();
+    assert!(
+        ys.iter().all(|(y, _)| (y - ys[0].0).abs() < 1.0),
+        "second row: {ys:?}"
+    );
+    // The "…" menu holds them.
+    h.get_by_label("…").click();
+    h.run();
+    let l = labels(&h);
+    for label in rsplot_only {
+        assert!(
+            l.iter().any(|x| x == label),
+            "{label} missing from the menu: {l:?}"
+        );
+    }
+}
