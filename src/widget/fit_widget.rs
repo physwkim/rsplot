@@ -121,6 +121,61 @@ struct ActionClicks {
     dismiss: bool,
 }
 
+/// silx `ParametersTab` (a `QTabWidget`): the selected tab `title` sits on
+/// the top-left of a bordered pane that holds `add`'s contents.
+fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    let fill = ui.visuals().panel_fill;
+    let galley = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 24.0, 24.0),
+        egui::Sense::click(),
+    );
+    ui.spacing_mut().item_spacing.y = spacing;
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Tab);
+        node.set_label(title);
+        node.set_selected(true);
+    });
+    let top_round = egui::CornerRadius {
+        nw: 3,
+        ne: 3,
+        sw: 0,
+        se: 0,
+    };
+    ui.painter()
+        .rect(rect, top_round, fill, stroke, egui::StrokeKind::Inside);
+    ui.painter().galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        ui.visuals().text_color(),
+    );
+    let out = egui::Frame::new()
+        .stroke(stroke)
+        .inner_margin(egui::Margin::same(4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner;
+    // The selected tab is open towards the pane: wipe the pane border under it.
+    let y = rect.bottom() + stroke.width / 2.0;
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.left() + stroke.width, y),
+            egui::pos2(rect.right() - stroke.width, y),
+        ],
+        egui::Stroke::new(stroke.width, fill),
+    );
+    out
+}
+
 /// Minimum width of a Qt `QPushButton`.
 const BUTTON_MIN_WIDTH: f32 = 80.0;
 
@@ -1999,12 +2054,6 @@ impl FitWidget {
                     }
                 }
 
-                // silx tab widget: the parameter table lives on the "Fit" tab.
-                ui.horizontal(|ui| {
-                    let _ = ui.selectable_label(true, "Fit");
-                });
-                ui.separator();
-
                 // silx `Parameters`: one table, Parameter / Estimation / Fit Value
                 // / Sigma / Constraints. Estimation is the editable start of the
                 // next fit and Constraints drives `leastsq_constrained`; both
@@ -2016,7 +2065,8 @@ impl FitWidget {
                     self.sync_table_len(model);
                 }
                 let names = self.parameter_names();
-                {
+                // silx tab widget: the parameter table lives on the "Fit" tab.
+                parameters_tab(ui, "Fit", |ui| {
                     // With a background theory the fit's parameter vector is
                     // the background's parameters first; the table lists the
                     // function's, which are the tail.
@@ -2099,8 +2149,7 @@ impl FitWidget {
                     if add_requested {
                         self.add_peak_group();
                     }
-                    ui.separator();
-                }
+                });
 
                 let chisq = format_reduced_chisq(
                     self.iterative_result

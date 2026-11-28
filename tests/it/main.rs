@@ -67,6 +67,7 @@ mod default_colors;
 mod double_click_over_item;
 mod draggable_image;
 mod fit_action_flow;
+mod fit_window_look;
 mod frame_outside_data_render;
 mod framebuffer_alpha_render;
 mod graph_cursor_shape;
