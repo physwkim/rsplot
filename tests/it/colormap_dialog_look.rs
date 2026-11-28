@@ -685,3 +685,12 @@ fn the_min_and_max_frames_sit_below_the_gamma_row_as_in_silx() {
     let [min, _] = min_max_fields(&h);
     assert_eq!(min.y0 - bounds(&h, "Gamma:").y0, 253.0 + 21.0);
 }
+
+/// The Scale row starts 7 px under the bound frames (silx capture: frames end
+/// at 353, the Autoscale button starts at 360).
+#[test]
+fn the_scale_row_is_7_px_below_the_bound_frames() {
+    let h = open_dialog();
+    let [min, _] = min_max_fields(&h);
+    assert_eq!(bounds(&h, "Autoscale").y0 - min.y1, 7.0);
+}

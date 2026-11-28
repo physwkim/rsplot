@@ -1231,6 +1231,8 @@ impl ColormapDialog {
                     changed = true;
                 }
 
+                // silx puts 7 px, not the grid's 6, under the bound frames.
+                ui.add_space(1.0);
                 // silx "Scale:" row: the `_AutoScaleButton`, checked when both
                 // bounds autoscale, beside the autoscale mode combo; the
                 // percentile slider below is enabled for Percentile only.
