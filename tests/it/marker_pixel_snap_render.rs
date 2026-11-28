@@ -14,7 +14,7 @@ use rsplot::{LineStyle, Marker, PlotWidget, ShapeKind, ShapeSpec, YAxis};
 
 const W: usize = 400;
 const H: usize = 300;
-const X: f64 = 0.37;
+const X: f64 = 0.375;
 
 /// Render a plot over 0..1 x 0..1 holding one red vertical line at `X` and
 /// assert its centre lies on a pixel edge.

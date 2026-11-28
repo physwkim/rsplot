@@ -608,11 +608,8 @@ impl<'a> PlotView<'a> {
         let chrome_request = chrome::ChromeRequest {
             colorbar: with_colorbar && interactive_bar,
             y2: with_y2,
-            title: plot.needs_title_gutter(),
-            x_label: plot.needs_x_label_gutter(),
-            y_label: plot.needs_y_label_gutter(),
-            y2_label: plot.y2_label.is_some(),
-            // Hidden axes zero the axis gutters (silx setAxesDisplayed(False)).
+            margins: plot.margins,
+            // Hidden axes zero the margins (silx setAxesDisplayed(False)).
             axes_hidden: !axes_displayed,
             extra: plot
                 .extra
@@ -624,7 +621,7 @@ impl<'a> PlotView<'a> {
                 .collect(),
         };
         let chrome_layout = chrome::layout(rect, &chrome_request);
-        let area = plot.margins.data_area(chrome_layout.data_area);
+        let area = chrome_layout.data_area;
 
         // A resize (or any write that bypassed the setters) re-fits the stored
         // limits to the new area, as silx `resizeGL` does through `setLimits`.
@@ -868,7 +865,7 @@ impl<'a> PlotView<'a> {
             let y2_label = plot.displayed_y2_label();
             chrome::draw_labels(
                 painter,
-                rect,
+                chrome_layout.plot,
                 area,
                 &chrome::Labels {
                     title: plot.title.as_deref(),
@@ -2902,6 +2899,27 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
             ..Default::default()
         }
+    }
+
+    /// silx `GLPlotFrame` margins are `int(ratio * size)` with the default ratios
+    /// (left, top, right, bottom) = (0.15, 0.1, 0.1, 0.15): one rule, no fixed
+    /// pixel gutters, and a title or axis label does not move the data area.
+    #[test]
+    fn data_area_is_the_default_margin_ratios_of_the_plot_rect() {
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 100.0, 0.0, 100.0);
+        let screen = egui::vec2(615.0, 470.0);
+        let (_, area) = run_frame(&ctx, &mut plot, screen_input(screen));
+        assert_eq!(
+            area,
+            Rect::from_min_max(egui::pos2(92.0, 47.0), egui::pos2(554.0, 400.0))
+        );
+        plot.title = Some("t".into());
+        plot.x_label = Some("x".into());
+        plot.y_label = Some("y".into());
+        let (_, labelled) = run_frame(&ctx, &mut plot, screen_input(screen));
+        assert_eq!(labelled, area);
     }
 
     #[test]

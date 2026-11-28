@@ -24,7 +24,7 @@ struct Shot {
 impl Shot {
     fn px(&self, x: f64, y: f64) -> [u8; 3] {
         let p = self.plot.borrow().data_to_pixel(x, y, YAxis::Left).unwrap();
-        let i = (p.y.round() as usize * W + p.x.round() as usize) * 4;
+        let i = (p.y.floor() as usize * W + p.x.floor() as usize) * 4;
         [self.raw[i], self.raw[i + 1], self.raw[i + 2]]
     }
     /// Red coverage (0..1) at a data position.

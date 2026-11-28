@@ -21,6 +21,7 @@ use crate::core::shape::{DrawSeq, Line, Shape, ShapeKind, triangulate_simple_pol
 use crate::core::ticklayout::{
     TICK_LABELS_PER_INCH_MICROSECONDS, adaptive_n_ticks, adaptive_n_ticks_density, nice_num,
 };
+use crate::core::transform::Margins;
 use crate::core::transform::{Axis, AxisSide, Scale, Transform, YAxis};
 use crate::core::triangles::Triangles;
 use crate::widget::interaction;
@@ -55,6 +56,9 @@ impl Style {
 
 /// Where the data area and (optional) colorbar sit inside the widget rect.
 pub struct ChromeLayout {
+    /// The plot frame rect the margins apply to (the widget rect minus the
+    /// interactive colorbar column).
+    pub plot: Rect,
     /// Rect the data layer (image/curve) and axes occupy.
     pub data_area: Rect,
     /// Colorbar strip rect, or `None` when the plot has no colormap.
@@ -91,19 +95,12 @@ pub struct ExtraAxisSlot {
 /// (GLPlotFrame.py:70, _PlotAxis.py:224).
 const TICK_LENGTH: f32 = 5.0;
 
-// Fixed-pixel gutters. Left holds Y tick labels; bottom holds X tick labels;
-// top/right are breathing room. With the histogram colorbar the right gutter also
-// holds it.
-const GUTTER_LEFT: f32 = 52.0;
-const GUTTER_BOTTOM: f32 = 30.0;
-const GUTTER_TOP: f32 = 12.0;
-const GUTTER_RIGHT: f32 = 12.0;
-const GUTTER_Y2: f32 = 52.0;
-// The interactive (histogram) colorbar reserves a gutter for the whole
+// Width of one extra (or y2) axis slot: its tick labels.
+const EXTRA_AXIS_W: f32 = 52.0;
+// The interactive (histogram) colorbar takes a column for the whole
 // HistogramColorBar (value histogram + gradient strip + level labels). Matches `INTERACTIVE_COLORBAR_WIDTH` in `high_level.rs`.
 const CBAR_INTERACTIVE_WIDTH: f32 = 175.0;
-// Extra gutter claimed by an axis title / label when present.
-const TITLE_H: f32 = 18.0;
+// Width of a rotated axis label beside an extra axis.
 const LABEL_H: f32 = 16.0;
 // Least distance from the data area's top edge at which a Rect/HRange/VRange
 // ROI's name label is anchored: the 11 pt label row plus its 3 px padding, so
@@ -111,136 +108,92 @@ const LABEL_H: f32 = 16.0;
 // title gutter. See [`draw_roi`].
 const ROI_LABEL_INSET: f32 = 16.0;
 
-/// What chrome the plot needs space reserved for. Drives [`layout`]'s gutter
-/// sizes so titles/labels, a colorbar, and a y2 axis all get room.
+/// What the chrome lays out around the data area: the plot's margins, plus the
+/// interactive colorbar column and the extra axes.
 #[derive(Clone, Default)]
 pub struct ChromeRequest {
-    /// The interactive histogram colorbar (drag-to-set levels) in the right
-    /// gutter. The static `ColorBarWidget` is not chrome: the plot allocates it
-    /// as a column beside the chrome rect.
+    /// silx `setAxesMargins`: the one rule that sizes the data area. Titles,
+    /// axis labels and ticks are drawn inside it.
+    pub margins: Margins,
+    /// The interactive histogram colorbar (drag-to-set levels), a column at the
+    /// right edge outside the margins. The static `ColorBarWidget` is not
+    /// chrome: the plot allocates it as a column beside the chrome rect.
     pub colorbar: bool,
-    /// A secondary right (y2) axis with ticks in the right gutter.
+    /// A secondary right (y2) axis; its ticks take the first slot beside the
+    /// data area that extra right axes stack after.
     pub y2: bool,
-    /// A graph title above the data area.
-    pub title: bool,
-    /// An X-axis label below the X tick labels.
-    pub x_label: bool,
-    /// A (left) Y-axis label at the far left.
-    pub y_label: bool,
-    /// A right (y2) Y-axis label at the far right (only honored with `y2`).
-    pub y2_label: bool,
     /// Whether the axes (frame/ticks/labels) are *hidden* (the inverse of silx
-    /// `isAxesDisplayed`). When `true` the axis gutters collapse to zero so the
-    /// data area fills the whole rect, mirroring silx `setAxesDisplayed(False)`
-    /// -> `setAxesMargins(0, 0, 0, 0)` (`PlotWidget.py:2838-2851`). Defaults to
-    /// `false` (axes shown, normal gutters), so a `ChromeRequest::default()`
-    /// reserves the usual gutters. The widget sets it from
+    /// `isAxesDisplayed`). The margins are then zero so the data area fills the
+    /// plot rect, silx `setAxesDisplayed(False)` -> `setAxesMargins(0, 0, 0, 0)`
+    /// (`PlotWidget.py:2838-2851`). The widget sets it from
     /// `!Plot::axes_displayed()`.
     pub axes_hidden: bool,
-    /// Extra Y axes to reserve stacked gutter space for, in `Plot::extra` order.
-    /// Each reserves a slot on its side outside the built-in gutters; honored
-    /// only when the axes are shown (`axes_hidden == false`).
+    /// Extra Y axes to stack beside the data area, in `Plot::extra` order. An
+    /// rsplot extension (silx has no extra axes): they are drawn inside the
+    /// margins like y2. Honored only when the axes are shown.
     pub extra: Vec<ExtraAxisChrome>,
 }
 
-/// Reserve gutters for axis labels (a colorbar and/or a right y2 axis, if
-/// requested) and return the resulting data area and colorbar rects. A colorbar
-/// and a y2 axis both claim the right gutter; the colorbar takes precedence when
-/// both are requested. Titles and axis labels each grow their own gutter.
+/// Size the data area by the margins (silx `GLPlotFrame.margins`) and place the
+/// interactive colorbar column and the extra axes. The colorbar column is taken
+/// from the right of `full` before the margins apply, as silx's `ColorBarWidget`
+/// sits outside the plot widget.
 pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
-    // The histogram colorbar lays a whole widget inside its rect, so the rect
-    // width is the reservation; it is pinned vertically to the data area.
-    let cbar_width = CBAR_INTERACTIVE_WIDTH;
-    let cbar_reserve = cbar_width;
-    let cbar_rect = |data_area: Rect| {
-        let x0 = data_area.right() + GUTTER_RIGHT;
+    let plot = if req.colorbar {
         Rect::from_min_max(
-            pos2(x0, data_area.top()),
-            pos2(x0 + cbar_width, data_area.bottom()),
+            full.min,
+            pos2(
+                (full.right() - CBAR_INTERACTIVE_WIDTH).max(full.left()),
+                full.bottom(),
+            ),
         )
+    } else {
+        full
     };
-
-    // Axes hidden: collapse every axis gutter to zero so the data area fills the
-    // whole rect (silx setAxesDisplayed(False) -> setAxesMargins(0,0,0,0)). A
-    // colorbar still claims its right strip, matching silx where the colorbar is
-    // a separate widget unaffected by the axes-margins toggle.
+    let margins = if req.axes_hidden {
+        Margins::ZERO
+    } else {
+        req.margins
+    };
+    let data_area = margins.data_area(plot);
+    let colorbar = req.colorbar.then(|| {
+        Rect::from_min_max(
+            pos2(plot.right(), data_area.top()),
+            pos2(full.right(), data_area.bottom()),
+        )
+    });
     if req.axes_hidden {
-        let right = if req.colorbar {
-            GUTTER_RIGHT + cbar_reserve
-        } else {
-            0.0
-        };
-        let data_area = Rect::from_min_max(
-            pos2(full.left(), full.top()),
-            pos2(full.right() - right, full.bottom()),
-        );
-        let colorbar = req.colorbar.then(|| cbar_rect(data_area));
         return ChromeLayout {
+            plot,
             data_area,
             colorbar,
             extra: Vec::new(),
         };
     }
 
-    let right_axis = if req.colorbar {
-        GUTTER_RIGHT + cbar_reserve
-    } else if req.y2 {
-        GUTTER_Y2
-    } else {
-        GUTTER_RIGHT
-    };
-    // A y2 label adds rotated text outside the y2 ticks.
-    let base_right = right_axis + if req.y2 && req.y2_label { LABEL_H } else { 0.0 };
-    let base_left = GUTTER_LEFT + if req.y_label { LABEL_H } else { 0.0 };
-    let top = GUTTER_TOP + if req.title { TITLE_H } else { 0.0 };
-    let bottom = GUTTER_BOTTOM + if req.x_label { LABEL_H } else { 0.0 };
-
-    // Extra axes stack outward beyond the base gutters: each reserves a tick
-    // slot (`GUTTER_Y2`) on its side plus room for its rotated label.
-    let extra_slot = |label: bool| GUTTER_Y2 + if label { LABEL_H } else { 0.0 };
-    let mut extra_left_reserve = 0.0;
-    let mut extra_right_reserve = 0.0;
-    for ax in &req.extra {
-        match ax.side {
-            AxisSide::Left => extra_left_reserve += extra_slot(ax.label),
-            AxisSide::Right => extra_right_reserve += extra_slot(ax.label),
-        }
-    }
-    let left = base_left + extra_left_reserve;
-    let right = base_right + extra_right_reserve;
-
-    let data_area = Rect::from_min_max(
-        pos2(full.left() + left, full.top() + top),
-        pos2(full.right() - right, full.bottom() - bottom),
-    );
-    let colorbar = req.colorbar.then(|| cbar_rect(data_area));
-
-    // Position each extra axis just outside the base gutter on its side, then
-    // step the per-side cursor outward (toward the widget edge) for the next.
-    let mut right_cursor = data_area.right() + base_right;
-    let mut left_cursor = data_area.left() - base_left;
+    // Extra axes stack outward from the data area; y2 owns the first right slot.
+    let mut right_cursor = data_area.right() + if req.y2 { EXTRA_AXIS_W } else { 0.0 };
+    let mut left_cursor = data_area.left();
     let mut extra = Vec::with_capacity(req.extra.len());
     for ax in &req.extra {
-        let slot = extra_slot(ax.label);
+        let slot = EXTRA_AXIS_W + if ax.label { LABEL_H } else { 0.0 };
         let entry = match ax.side {
             AxisSide::Right => {
                 let baseline_x = right_cursor;
-                let label_x = baseline_x + GUTTER_Y2 + LABEL_H * 0.5;
                 right_cursor += slot;
                 ExtraAxisSlot {
                     side: ax.side,
                     baseline_x,
-                    label_x,
+                    label_x: baseline_x + EXTRA_AXIS_W + LABEL_H * 0.5,
                 }
             }
             AxisSide::Left => {
                 let baseline_x = left_cursor;
-                let label_x = baseline_x - GUTTER_Y2 - LABEL_H * 0.5;
                 left_cursor -= slot;
                 ExtraAxisSlot {
                     side: ax.side,
                     baseline_x,
-                    label_x,
+                    label_x: baseline_x - EXTRA_AXIS_W - LABEL_H * 0.5,
                 }
             }
         };
@@ -248,6 +201,7 @@ pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
     }
 
     ChromeLayout {
+        plot,
         data_area,
         colorbar,
         extra,
@@ -1051,7 +1005,7 @@ pub fn draw_extra_y_ticks(
         };
         draw_rotated_label(
             painter,
-            pos2(label_x, area.center().y),
+            (pos2(label_x, area.center().y), 0.0),
             angle,
             text,
             plot_font::font_id(painter.ctx(), plot_font::text_px()),
@@ -1103,11 +1057,20 @@ pub fn draw_labels(
             style.text,
         );
     }
+    // silx `_updateTitleOffset`: the X label hangs `bottom // 2` below the axis,
+    // the Y label's edge sits `3 * left // 4` left of it and the y2 label's
+    // `3 * right // 4` right of it.
+    let x_label_offset = ((full.bottom() - area.bottom()) as i32).div_euclid(2) as f32;
+    let y_label_x = area.left() + (-3 * (area.left() - full.left()) as i32).div_euclid(4) as f32;
+    let y2_label_x = area.right() + (3 * (full.right() - area.right()) as i32).div_euclid(4) as f32;
     if let Some(t) = labels.x {
         let galley = elided_singleline(painter, t, label_font.clone(), style.text, h_max);
         let size = galley.size();
         painter.galley(
-            pos2(area.center().x - size.x * 0.5, full.bottom() - 2.0 - size.y),
+            pos2(
+                area.center().x - size.x * 0.5,
+                area.bottom() + x_label_offset,
+            ),
             galley,
             style.text,
         );
@@ -1118,7 +1081,7 @@ pub fn draw_labels(
     if let Some(t) = labels.y {
         draw_rotated_label(
             painter,
-            pos2(full.left() + LABEL_H * 0.5, area.center().y),
+            (pos2(y_label_x, area.center().y), -0.5),
             -std::f32::consts::FRAC_PI_2,
             t,
             label_font.clone(),
@@ -1131,7 +1094,7 @@ pub fn draw_labels(
     if with_y2 && let Some(t) = labels.y2 {
         draw_rotated_label(
             painter,
-            pos2(full.right() - LABEL_H * 0.5, area.center().y),
+            (pos2(y2_label_x, area.center().y), 0.5),
             std::f32::consts::FRAC_PI_2,
             t,
             label_font,
@@ -1150,10 +1113,12 @@ pub fn draw_labels(
 /// that pushes a long left label into the data area and a long right (y2) label
 /// past the gutter and out of the clip rect entirely. Pre-subtracting the galley
 /// center cancels the offset so both axis labels sit centered in their gutters
-/// regardless of length.
+/// regardless of length. `lift` then moves the center along x by that many
+/// text heights, so `center.x` can be the label's inner edge (silx anchors an axis
+/// title by its edge: `-0.5` for text lying left of it, `0.5` for right).
 fn draw_rotated_label(
     painter: &Painter,
-    center: Pos2,
+    (center, lift): (Pos2, f32),
     angle: f32,
     text: &str,
     font: FontId,
@@ -1161,6 +1126,7 @@ fn draw_rotated_label(
     max_len: f32,
 ) {
     let galley = elided_singleline(painter, text, font, color, max_len);
+    let center = center + vec2(lift * galley.size().y, 0.0);
     let pos = center - galley.rect.center().to_vec2();
     painter.add(egui::Shape::Text(
         TextShape::new(pos, galley, color).with_angle_and_anchor(angle, Align2::CENTER_CENTER),
@@ -4119,14 +4085,11 @@ mod tests {
     }
 
     #[test]
-    fn layout_reserves_right_gutter_for_y2_without_colorbar() {
+    fn layout_y2_axis_is_drawn_inside_the_margins() {
+        // silx draws the y2 axis in the same right margin: the data area is the
+        // same with or without it, and no colorbar rect appears.
         let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
-        let plain = layout(
-            full,
-            &ChromeRequest {
-                ..Default::default()
-            },
-        );
+        let plain = layout(full, &ChromeRequest::default());
         let with_y2 = layout(
             full,
             &ChromeRequest {
@@ -4134,10 +4097,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        // A y2 axis narrows the data area (right gutter holds y2 labels) but
-        // adds no colorbar rect.
         assert!(with_y2.colorbar.is_none());
-        assert!(with_y2.data_area.right() < plain.data_area.right());
+        assert_eq!(with_y2.data_area, plain.data_area);
     }
 
     #[test]
@@ -4162,10 +4123,8 @@ mod tests {
             ..Default::default()
         };
         let l = layout(full, &req);
-        // Extra right axes narrow the data area on the right, the left one on the
-        // left, beyond the plain gutters.
-        assert!(l.data_area.right() < plain.data_area.right());
-        assert!(l.data_area.left() > plain.data_area.left());
+        // Extra axes are drawn inside the margins: the data area is unchanged.
+        assert_eq!(l.data_area, plain.data_area);
         assert_eq!(l.extra.len(), 3);
         // Two right axes stack outward (second baseline is further right), and the
         // left axis sits left of the data area.
@@ -4197,64 +4156,30 @@ mod tests {
     }
 
     #[test]
-    fn layout_grows_each_gutter_for_its_label() {
-        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
-        let base = layout(full, &ChromeRequest::default()).data_area;
-
-        let titled = layout(
-            full,
-            &ChromeRequest {
-                title: true,
-                ..Default::default()
-            },
-        )
-        .data_area;
-        assert!(titled.top() > base.top(), "title grows the top gutter");
-
-        let xlab = layout(
-            full,
-            &ChromeRequest {
-                x_label: true,
-                ..Default::default()
-            },
-        )
-        .data_area;
-        assert!(
-            xlab.bottom() < base.bottom(),
-            "x label grows the bottom gutter"
+    fn layout_margins_are_int_truncated_ratios_of_the_plot_rect() {
+        // silx `GLPlotFrame.margins`: int(ratio * size) per side.
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(615.0, 470.0));
+        let l = layout(full, &ChromeRequest::default());
+        assert_eq!(l.plot, full);
+        assert_eq!(
+            l.data_area,
+            Rect::from_min_max(pos2(92.0, 47.0), pos2(554.0, 400.0))
         );
-
-        let ylab = layout(
+        let custom = layout(
             full,
             &ChromeRequest {
-                y_label: true,
+                margins: Margins {
+                    left: 0.2,
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.5,
+                },
                 ..Default::default()
             },
-        )
-        .data_area;
-        assert!(ylab.left() > base.left(), "y label grows the left gutter");
-
-        // A y2 label only claims space when the y2 axis is present.
-        let y2lab = layout(
-            full,
-            &ChromeRequest {
-                y2: true,
-                y2_label: true,
-                ..Default::default()
-            },
-        )
-        .data_area;
-        let y2_only = layout(
-            full,
-            &ChromeRequest {
-                y2: true,
-                ..Default::default()
-            },
-        )
-        .data_area;
-        assert!(
-            y2lab.right() < y2_only.right(),
-            "y2 label grows the right gutter"
+        );
+        assert_eq!(
+            custom.data_area,
+            Rect::from_min_max(pos2(123.0, 0.0), pos2(615.0, 235.0))
         );
     }
 

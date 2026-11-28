@@ -246,9 +246,10 @@ pub fn ensure_aspect_ratio(
     }
 }
 
-/// Plot margins as fractions of the full widget rect, matching silx
-/// `setAxesMargins`. Insetting the full widget rect by these yields the data
-/// area that a [`Transform`] maps into.
+/// Plot margins as fractions of the plot rect, silx `setAxesMargins`
+/// (left, top, right, bottom). The data area is the plot rect inset by
+/// `int(ratio * size)` pixels, as silx `GLPlotFrame.margins`; the title, axis
+/// labels and ticks are drawn inside that inset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Margins {
     pub left: f32,
@@ -257,8 +258,21 @@ pub struct Margins {
     pub bottom: f32,
 }
 
+impl Default for Margins {
+    /// silx `PlotWidget` default `setAxesMargins(0.15, 0.1, 0.1, 0.15)`.
+    fn default() -> Self {
+        Margins {
+            left: 0.15,
+            top: 0.1,
+            right: 0.1,
+            bottom: 0.15,
+        }
+    }
+}
+
 impl Margins {
-    /// No margins: the data area is the whole widget rect.
+    /// No margins: the data area is the whole plot rect (silx
+    /// `setAxesDisplayed(False)`).
     pub const ZERO: Margins = Margins {
         left: 0.0,
         top: 0.0,
@@ -266,15 +280,18 @@ impl Margins {
         bottom: 0.0,
     };
 
-    /// Inset `full` by these fractions to get the data area.
+    /// Inset `full` by `int(ratio * size)` pixels per side to get the data area.
     pub fn data_area(&self, full: Rect) -> Rect {
         let w = full.width();
         let h = full.height();
         Rect::from_min_max(
-            pos2(full.left() + self.left * w, full.top() + self.top * h),
             pos2(
-                full.right() - self.right * w,
-                full.bottom() - self.bottom * h,
+                full.left() + (self.left * w).trunc(),
+                full.top() + (self.top * h).trunc(),
+            ),
+            pos2(
+                full.right() - (self.right * w).trunc(),
+                full.bottom() - (self.bottom * h).trunc(),
             ),
         )
     }

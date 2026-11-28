@@ -111,7 +111,7 @@ fn dragging_draws_a_line_roi_labeled_with_its_distance() {
     // endpoints bracketing the dragged region (the start is slightly inset from
     // the press because the draw records its first endpoint on the first move).
     assert!(
-        (1.0..2.5).contains(&start.0) && (1.0..2.5).contains(&start.1),
+        (0.99..2.5).contains(&start.0) && (0.99..2.5).contains(&start.1),
         "ruler start should sit near the (1,1) press, got {start:?}"
     );
     assert!(

@@ -460,7 +460,8 @@ pub struct Plot {
     pub background: Color32,
     /// Data-space limits `(x_min, x_max, y_min, y_max)`.
     pub limits: (f64, f64, f64, f64),
-    /// Margins reserving extra space inside the chrome gutters. Zero by default.
+    /// silx `setAxesMargins`: the one rule sizing the data area inside the plot
+    /// rect. Defaults to silx's (0.15, 0.1, 0.1, 0.15).
     pub margins: Margins,
     /// Colormap drawn as the colorbar (mirrors the displayed image's colormap).
     /// `None` hides the colorbar (`doc/design.md` §5·§8).
@@ -492,17 +493,6 @@ pub struct Plot {
     /// (handles move within it). `None` falls back to the colormap's
     /// `vmin`/`vmax`.
     pub colorbar_value_range: Option<(f64, f64)>,
-    /// Reserve the title gutter even when [`title`](Self::title) is `None`. Lets a
-    /// side panel (e.g. an `ImageView` profile) keep its data area aligned with a
-    /// reference plot that *does* carry a title, so the two data areas coincide
-    /// by construction. Defaults to `false`.
-    pub reserve_title_gutter: bool,
-    /// Reserve the X-axis-label gutter even when [`x_label`](Self::x_label) is
-    /// `None` (see [`reserve_title_gutter`](Self::reserve_title_gutter)).
-    pub reserve_x_label_gutter: bool,
-    /// Reserve the (left) Y-axis-label gutter even when [`y_label`](Self::y_label)
-    /// is `None` (see [`reserve_title_gutter`](Self::reserve_title_gutter)).
-    pub reserve_y_label_gutter: bool,
     /// Armed by a view reset (Reset Zoom / Zoom Back / reset-to-data) so residual
     /// pointer-scroll *momentum* cannot immediately re-zoom and undo the reset.
     /// The pointer sits over the data area during a right-click "Reset Zoom", and
@@ -828,16 +818,13 @@ impl Plot {
             curve_cycle: CurveColorCycle::default(),
             background: Color32::WHITE,
             limits: (0.0, 100.0, 0.0, 100.0),
-            margins: Margins::ZERO,
+            margins: Margins::default(),
             colormap: None,
             colorbar_empty: false,
             show_colorbar: true,
             colorbar_interactive: false,
             colorbar_histogram: None,
             colorbar_value_range: None,
-            reserve_title_gutter: false,
-            reserve_x_label_gutter: false,
-            reserve_y_label_gutter: false,
             reset_scroll_guard: false,
             scroll_zoom: true,
             x_scale: Scale::Linear,
@@ -1411,26 +1398,6 @@ impl Plot {
     pub fn displayed_y2_label(&self) -> Option<String> {
         let label = self.y2_axis_label(self.active_y2_label.as_deref());
         (!label.is_empty()).then_some(label)
-    }
-
-    /// Whether the title gutter must be reserved this frame: a title is present,
-    /// or [`reserve_title_gutter`](Self::reserve_title_gutter) forces it (e.g. an
-    /// `ImageView` profile aligning to a titled reference plot). Single source of
-    /// truth for the chrome request bool, so the three gutters stay parallel.
-    pub fn needs_title_gutter(&self) -> bool {
-        self.title.is_some() || self.reserve_title_gutter
-    }
-
-    /// Whether the X-axis-label gutter must be reserved this frame. See
-    /// [`needs_title_gutter`](Self::needs_title_gutter).
-    pub fn needs_x_label_gutter(&self) -> bool {
-        self.x_label.is_some() || self.reserve_x_label_gutter
-    }
-
-    /// Whether the (left) Y-axis-label gutter must be reserved this frame. See
-    /// [`needs_title_gutter`](Self::needs_title_gutter).
-    pub fn needs_y_label_gutter(&self) -> bool {
-        self.y_label.is_some() || self.reserve_y_label_gutter
     }
 
     /// The explicit grid-line color override (silx `getGridColor`). `None` means
@@ -2890,41 +2857,6 @@ mod tests {
         assert!(plot.rois.is_empty());
     }
 
-    #[test]
-    fn needs_gutter_defaults_false_without_label_or_reserve() {
-        let plot = Plot::new(0);
-        assert!(!plot.needs_title_gutter());
-        assert!(!plot.needs_x_label_gutter());
-        assert!(!plot.needs_y_label_gutter());
-    }
-
-    #[test]
-    fn needs_gutter_true_when_label_present() {
-        let mut plot = Plot::new(0);
-        plot.title = Some("T".into());
-        plot.x_label = Some("X".into());
-        plot.y_label = Some("Y".into());
-        assert!(plot.needs_title_gutter());
-        assert!(plot.needs_x_label_gutter());
-        assert!(plot.needs_y_label_gutter());
-    }
-
-    #[test]
-    fn needs_gutter_true_when_reserve_flag_set_without_label() {
-        // The ImageView-profile path: labels cleared (no text drawn), gutter
-        // still reserved so the data area aligns with the reference plot.
-        let mut plot = Plot::new(0);
-        assert!(plot.title.is_none() && plot.x_label.is_none() && plot.y_label.is_none());
-        plot.reserve_title_gutter = true;
-        plot.reserve_x_label_gutter = true;
-        plot.reserve_y_label_gutter = true;
-        assert!(plot.needs_title_gutter());
-        assert!(plot.needs_x_label_gutter());
-        assert!(plot.needs_y_label_gutter());
-        // Reservation must not synthesise label text.
-        assert!(plot.displayed_x_label().is_none());
-        assert!(plot.displayed_y_label().is_none());
-    }
     /// silx sorts the base layer by z first: a z=0 shape added after a z=1
     /// curve still draws under it, but after an equal-z image added before it.
     #[test]

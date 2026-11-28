@@ -79,12 +79,12 @@ fn render_markers(markers: &[(Symbol, f64, f64)]) -> (Vec<u8>, Vec<Pos2>) {
     (raw, projected)
 }
 
-/// The RGBA pixel at framebuffer position `(x, y)` (rounded). Panics if the probe
+/// The RGBA pixel containing framebuffer position `(x, y)`. Panics if the probe
 /// falls outside the frame, so a mislocated probe fails loudly rather than
 /// silently reading the wrong pixel.
 fn pixel_at(raw: &[u8], x: f32, y: f32) -> [u8; 4] {
-    let col = x.round() as i64;
-    let row = y.round() as i64;
+    let col = x.floor() as i64;
+    let row = y.floor() as i64;
     assert!(
         col >= 0 && (col as usize) < W && row >= 0 && (row as usize) < H,
         "probe ({x:.1},{y:.1}) is outside the {W}x{H} frame"

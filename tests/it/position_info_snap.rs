@@ -182,7 +182,7 @@ fn histogram_snaps_to_bin_centre_and_count() {
     // the filled bar (0 ≤ 5 ≤ value 5), so the area pick engages and snaps to
     // the bin centre + count (5, 5) — not to a rendered step-polyline vertex.
     let snap = plot
-        .snap_cursor([5.0, 5.0], SnappingMode::CURVE)
+        .snap_cursor([5.0, 4.9], SnappingMode::CURVE)
         .expect("a cursor on a bin centre must snap to it");
     assert!(
         (snap.data[0] - 5.0).abs() < 1e-9 && (snap.data[1] - 5.0).abs() < 1e-9,

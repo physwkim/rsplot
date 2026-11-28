@@ -10,7 +10,7 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui::{self, Color32};
 use rsplot::egui_wgpu::RendererOptions;
-use rsplot::{CurveSpec, LineStyle, PlotWidget, Symbol, YAxis};
+use rsplot::{CurveSpec, LineStyle, Margins, PlotWidget, Symbol, YAxis};
 
 const W: usize = 200;
 const H: usize = 150;
@@ -105,6 +105,14 @@ pub fn rendered_area(sym: Symbol, symbol_size: f32) -> f32 {
     c.symbol_size = symbol_size;
     plot.add_curve_spec(c);
     plot.set_show_colorbar(false);
+    // Pin the data area to x 52..188, y 12..120 so the marker keeps the pixel
+    // phase the silx reference integral assumes.
+    plot.set_axes_margins(Margins {
+        left: 0.2601,
+        top: 0.0801,
+        right: 0.0601,
+        bottom: 0.2001,
+    });
     plot.set_auto_reset_zoom(false);
     plot.set_graph_x_limits(0.0, 1.0);
     plot.set_graph_y_limits(0.0, 1.0, YAxis::Left);
