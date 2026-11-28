@@ -462,3 +462,29 @@ fn the_combos_and_plot_end_3_px_short_of_the_content_edge() {
         .expect("histogram plot");
     assert_eq!(edge - plot.x1, 3.0, "{plot:?}");
 }
+
+/// silx's percentile widget is a 42 px high row (slider, ticks, spin box)
+/// under the Scale row (capture: Close 78 px below the mode combo, slider
+/// centre 27 px below it), starting at the mode combo's left edge and ending
+/// 12 px short of the content edge.
+#[test]
+fn the_percentile_row_aligns_with_the_mode_combo_and_is_42_px_high() {
+    let h = open_dialog();
+    let close = bounds(&h, "Close");
+    let mode = combo_bounds(&h)[2];
+    let slider = h
+        .get_by_role(rsplot::egui::accesskit::Role::Slider)
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let up = bounds(&h, "Increase percentile");
+    assert_eq!(close.y0 - mode.y1, 78.0, "{close:?} {mode:?}");
+    assert_eq!(
+        (slider.y0 + slider.y1) / 2.0 - mode.y1,
+        27.0,
+        "{slider:?} {mode:?}"
+    );
+    assert_eq!(slider.x0, mode.x0, "{slider:?} {mode:?}");
+    // The spin frame ends 4 px (stroke + margin) past the up button.
+    assert_eq!(close.x1 - (up.x1 + 4.0), 12.0, "{up:?} {close:?}");
+}

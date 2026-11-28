@@ -891,6 +891,9 @@ impl ColormapDialog {
                     // `colormap.isEditable()`.
                     let editable = self.colormap.editable;
                     let mut edits: Vec<(Bound, f64)> = Vec::new();
+                    // Left edge of the autoscale-mode combo: the percentile
+                    // widget below starts there.
+                    let mut mode_left = 0.0;
                     ui.add_enabled_ui(editable, |ui| {
                         ui.horizontal(|ui| {
                             crate::widget::form::label(ui, LABEL_W, "Colormap:");
@@ -1122,24 +1125,28 @@ impl ColormapDialog {
                             }
                             let prev_mode = self.colormap.autoscale_mode;
                             // A Fusion `QComboBox` is 25 px high.
-                            ui.scope(|ui| {
-                                ui.spacing_mut().interact_size.y = 25.0;
-                                egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                                    .selected_text(self.colormap.autoscale_mode.label())
-                                    .width(ui.available_width() - FIELD_COLUMN_INSET)
-                                    .show_ui(ui, |ui| {
-                                        for mode in AutoscaleMode::ALL {
-                                            ui.selectable_value(
-                                                &mut self.colormap.autoscale_mode,
-                                                mode,
-                                                mode.label(),
-                                            );
-                                        }
-                                    })
-                                    .response
-                            })
-                            .inner
-                            .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
+                            let mode_response = ui
+                                .scope(|ui| {
+                                    ui.spacing_mut().interact_size.y = 25.0;
+                                    egui::ComboBox::from_id_salt("cmap_autoscale_mode")
+                                        .selected_text(self.colormap.autoscale_mode.label())
+                                        .width(ui.available_width() - FIELD_COLUMN_INSET)
+                                        .show_ui(ui, |ui| {
+                                            for mode in AutoscaleMode::ALL {
+                                                ui.selectable_value(
+                                                    &mut self.colormap.autoscale_mode,
+                                                    mode,
+                                                    mode.label(),
+                                                );
+                                            }
+                                        })
+                                        .response
+                                })
+                                .inner
+                                .on_hover_text(autoscale_mode_tooltip(
+                                    self.colormap.autoscale_mode,
+                                ));
+                            mode_left = mode_response.rect.left();
                             if self.colormap.autoscale_mode != prev_mode {
                                 changed = true;
                             }
@@ -1151,17 +1158,24 @@ impl ColormapDialog {
                     ui.add_enabled_ui(
                         self.colormap.autoscale_mode == AutoscaleMode::Percentile,
                         |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add_space(LABEL_W);
+                            // silx's percentile widget: a 42 px high row whose
+                            // slider centre is 21 px and spin box top 10 px
+                            // below the row top, ending 12 px short of the edge.
+                            ui.horizontal_top(|ui| {
+                                ui.add_space(mode_left - ui.cursor().left());
                                 let mut saturation =
                                     self.saturation_drag.unwrap_or(self.saturation());
                                 // Leave room for the spin box (measured 61 px) and its gap.
-                                ui.spacing_mut().slider_width =
-                                    (ui.available_width() - 61.0 - ui.spacing().item_spacing.x)
-                                        .max(50.0);
+                                ui.spacing_mut().slider_width = (ui.available_width()
+                                    - 61.0
+                                    - ui.spacing().item_spacing.x
+                                    - 12.0)
+                                    .max(50.0);
                                 let slider = ui
                                     .vertical(|ui| {
+                                        ui.set_min_height(42.0);
                                         ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.add_space(12.0);
                                         let slider = ui.add(
                                             egui::Slider::new(&mut saturation, 0..=100)
                                                 .show_value(false),
@@ -1171,15 +1185,23 @@ impl ColormapDialog {
                                     })
                                     .inner;
                                 // silx `ColormapPercentilesWidget._spinBox`: a QSpinBox.
-                                let spin = crate::widget::mask_tools::spin_box(
-                                    ui,
-                                    &mut saturation,
-                                    0..=100,
-                                    slider.id,
-                                    "Percentile",
-                                    "Increase percentile",
-                                    "Decrease percentile",
-                                );
+                                let spin = ui
+                                    .vertical(|ui| {
+                                        ui.add_space(10.0);
+                                        ui.horizontal(|ui| {
+                                            crate::widget::mask_tools::spin_box(
+                                                ui,
+                                                &mut saturation,
+                                                0..=100,
+                                                slider.id,
+                                                "Percentile",
+                                                "Increase percentile",
+                                                "Decrease percentile",
+                                            )
+                                        })
+                                        .inner
+                                    })
+                                    .inner;
                                 if slider.dragged() {
                                     self.saturation_drag = Some(saturation);
                                 } else {
