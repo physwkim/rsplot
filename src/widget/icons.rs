@@ -454,6 +454,28 @@ pub(crate) fn toolbar_separator(ui: &mut Ui) {
     toolbar_grip(ui, 15.0);
 }
 
+/// The rects of the toolbar handles laid out since the last [`Self::take`]:
+/// `toolbar_row` needs them, as they are not interactive widgets, to cut a row
+/// at an item boundary.
+pub(crate) struct ToolbarGrips;
+
+impl ToolbarGrips {
+    fn id() -> egui::Id {
+        egui::Id::new("rsplot_toolbar_grips")
+    }
+
+    fn record(ctx: &egui::Context, rect: egui::Rect) {
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Vec<egui::Rect>>(Self::id())
+                .push(rect);
+        });
+    }
+
+    pub(crate) fn take(ctx: &egui::Context) -> Vec<egui::Rect> {
+        ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<egui::Rect>>(Self::id())))
+    }
+}
+
 /// The handle before the first group: silx's toolbar starts with one too,
 /// 12px wide so that the first button sits 13px in.
 pub(crate) fn toolbar_leading_grip(ui: &mut Ui) {
@@ -467,6 +489,7 @@ pub(crate) fn toolbar_leading_grip(ui: &mut Ui) {
 fn toolbar_grip(ui: &mut Ui, width: f32) {
     let size = vec2(width, TOOLBAR_ICON_PX + BUTTON_PAD.y);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ToolbarGrips::record(ui.ctx(), rect);
     if !ui.is_rect_visible(rect) {
         return;
     }

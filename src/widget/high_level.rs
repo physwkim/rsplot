@@ -1254,6 +1254,10 @@ const TOOLBAR_EXTENSION_WIDTH: f32 = 24.0;
 struct ToolbarOverflow {
     /// Width of the items that stay in the row, from its left edge.
     cut: f32,
+    /// Where the menu's items start: `cut`, moved past the handles that
+    /// follow the last visible item (QToolBar's extension menu does not open
+    /// on a separator).
+    menu_from: f32,
     /// Width of every item laid out in one line.
     total: f32,
 }
@@ -1282,7 +1286,9 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     let mut clip = ui.clip_rect();
     clip.max.x = clip.max.x.min(origin.x + prev.map_or(width, |p| p.cut));
     row.set_clip_rect(clip);
+    crate::widget::icons::ToolbarGrips::take(ui.ctx());
     let row_result = add(&mut row);
+    let grips = crate::widget::icons::ToolbarGrips::take(ui.ctx());
     let used = row.min_rect();
     ui.allocate_rect(
         egui::Rect::from_min_size(origin, egui::vec2(used.width().min(width), used.height())),
@@ -1305,8 +1311,18 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
                 .map(|w| w.rect.max.x)
                 .fold(origin.x, f32::max)
         });
+        // A handle that starts where the visible items end belongs behind
+        // the cut, not at the head of the menu.
+        let mut menu_from = right;
+        while let Some(grip) = grips
+            .iter()
+            .find(|g| g.min.x >= menu_from - 0.5 && g.min.x <= menu_from + 1.5)
+        {
+            menu_from = grip.max.x;
+        }
         ToolbarOverflow {
             cut: right - origin.x,
+            menu_from: menu_from - origin.x,
             total: used.width(),
         }
     });
@@ -1333,11 +1349,11 @@ pub(crate) fn toolbar_row<R: Default + PartialEq>(
     let height = used.height();
     let menu_result = egui::Popup::menu(&button).show(|menu| {
         let (area, _) = menu.allocate_exact_size(
-            egui::vec2(state.total - state.cut, height),
+            egui::vec2(state.total - state.menu_from, height),
             egui::Sense::hover(),
         );
         let shifted = egui::Rect::from_min_size(
-            egui::pos2(area.min.x - state.cut, area.min.y),
+            egui::pos2(area.min.x - state.menu_from, area.min.y),
             egui::vec2(state.total, height),
         );
         let mut hidden = menu.new_child(egui::UiBuilder::new().max_rect(shifted).layout(layout));
@@ -20181,6 +20197,41 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    /// A QToolBar's extension menu starts at the first item that did not fit:
+    /// a separator right after the last visible button stays behind the cut.
+    #[test]
+    fn a_separator_after_the_last_visible_button_does_not_open_the_menu() {
+        use egui_kittest::kittest::Queryable;
+        let id = std::rc::Rc::new(std::cell::Cell::new(None));
+        let ids = id.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(207.0, 100.0))
+            .with_pixels_per_point(1.0)
+            .build_ui(move |ui| {
+                ids.set(Some(ui.id().with("toolbar_row_overflow")));
+                super::toolbar_row(ui, |ui| {
+                    for _ in 0..5 {
+                        super::icons::icon_button(ui, "remove", false, true, "t");
+                    }
+                    super::icons::toolbar_separator(ui);
+                    for _ in 0..5 {
+                        super::icons::icon_button(ui, "remove", false, true, "t");
+                    }
+                });
+            });
+        for _ in 0..4 {
+            h.step();
+        }
+        let key = id.get().unwrap();
+        let state: super::ToolbarOverflow =
+            h.ctx.data(|d| d.get_temp(key)).expect("the row overflows");
+        // Five buttons of 32px and 1px spacing, then the 15px separator: the
+        // menu starts after the separator, 5 * 33 + 15 from the row's edge.
+        assert_eq!(state.cut, 5.0 * 33.0 - 1.0);
+        assert_eq!(state.menu_from, 5.0 * 33.0 + 15.0);
+        let _ = h.query_by_label("»");
+    }
+
     /// silx `_setActiveItem` highlights whichever curve becomes active, also
     /// the one `addCurve` activates in legacy mode.
     #[test]
