@@ -315,7 +315,7 @@ impl PositionInfo {
 
 /// Height of a `QLabel` line in silx's 9 pt Fusion font, which is the whole
 /// row (measured on w5/plot2d_image.silx.png: 17 px).
-const ROW_HEIGHT: f32 = 17.0;
+pub(crate) const ROW_HEIGHT: f32 = 17.0;
 
 /// Gap between the layout's widgets (Qt `QHBoxLayout` default spacing).
 const LAYOUT_SPACING: f32 = 6.0;

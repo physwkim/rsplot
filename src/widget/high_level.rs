@@ -11818,13 +11818,13 @@ impl PositionBar {
         snapped: bool,
         extra: &[(&str, String)],
     ) {
-        // The strip is the window grey (silx `QWidget` background) with no rule.
-        let frame = egui::Frame::side_top_panel(ui.style())
-            .fill(egui::Color32::from_gray(239))
-            .stroke(egui::Stroke::NONE);
+        // The strip is the window grey (silx `QWidget` background) with no
+        // rule and no margin (`PositionInfo.py:123` zero contents margins).
+        let frame = egui::Frame::NONE.fill(egui::Color32::from_gray(239));
         egui::Panel::bottom(egui::Id::new(plot_id).with("position_bar"))
             .frame(frame)
             .show_separator_line(false)
+            .exact_size(crate::widget::position_info::ROW_HEIGHT)
             .show(ui, |ui| {
                 self.info.ui_with_extra(ui, shown, snapped, extra);
             });
