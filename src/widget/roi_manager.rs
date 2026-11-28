@@ -185,10 +185,13 @@ impl RoiManagerWidget {
             )
             .on_hover_text("Line width");
             // Line style (silx setLineStyle).
-            egui::ComboBox::from_id_salt(("roi_line_style", i))
-                .selected_text(r.line_style.label())
-                .width(36.0)
-                .show_ui(ui, |ui| {
+            icons::fusion_combo(
+                ui,
+                ("roi_line_style", i),
+                None,
+                None,
+                r.line_style.label(),
+                |ui| {
                     for s in [
                         RoiLineStyle::Solid,
                         RoiLineStyle::Dashed,
@@ -196,7 +199,8 @@ impl RoiManagerWidget {
                     ] {
                         ui.selectable_value(&mut r.line_style, s, s.label());
                     }
-                });
+                },
+            );
             // Gap color for dashed/dotted outlines (silx setLineGapColor): a
             // checkbox enables it, then a swatch edits it. Only affects
             // non-solid line styles.
@@ -598,9 +602,13 @@ impl RoiModeSelector {
         let mut picked = None;
         ui.horizontal(|ui| {
             ui.label("Mode:");
-            egui::ComboBox::from_id_salt(id_salt)
-                .selected_text(current.map_or("", RoiInteractionMode::label))
-                .show_ui(ui, |ui| {
+            icons::fusion_combo(
+                ui,
+                id_salt,
+                None,
+                None,
+                current.map_or("", RoiInteractionMode::label),
+                |ui| {
                     for &mode in roi.available_interaction_modes() {
                         if ui
                             .selectable_label(current == Some(mode), mode.label())
@@ -611,7 +619,8 @@ impl RoiModeSelector {
                             picked = Some(mode);
                         }
                     }
-                });
+                },
+            );
         });
         picked
     }
@@ -1184,6 +1193,43 @@ mod tests {
         );
         crate::install(&rs);
         PlotWidget::new(&rs, 0)
+    }
+
+    /// Qt's Fusion `QComboBox`: the mode row's combo and the table's line-style
+    /// combo are the 25 px framed boxes the colormap dialog uses.
+    #[test]
+    fn roi_combos_are_25px_fusion_boxes() {
+        use egui_kittest::kittest::Queryable;
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = PlotWidget::new(&rs, 0);
+        let band = plot.add_roi(Roi::Band {
+            begin: (0.0, 0.0),
+            end: (4.0, 4.0),
+            width: 1.0,
+        });
+        plot.set_current_roi(Some(band));
+        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.panel(ui, plot, true);
+            });
+        harness.run();
+        let combos: Vec<_> = harness
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|c| c.rect())
+            .collect();
+        assert_eq!(combos.len(), 2, "mode combo and line-style combo");
+        for c in combos {
+            assert_eq!(c.height(), 25.0, "{c:?}");
+        }
     }
 
     #[test]
