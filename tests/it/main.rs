@@ -55,6 +55,7 @@ mod curve_no_caps_joins;
 mod curve_segment_pick;
 mod curve_size_points_render;
 mod curve_symbol_orientation_render;
+mod curves_roi_markers;
 mod default_colormap_gray;
 mod default_colors;
 mod double_click_over_item;

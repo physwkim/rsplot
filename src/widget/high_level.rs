@@ -11878,11 +11878,33 @@ impl PositionBar {
     }
 }
 
+/// The three X markers of one curve ROI (silx `_RoiMarkerHandler`): the `min`
+/// and `max` limits and the `middle` marker that translates the ROI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CurvesRoiMarkers {
+    pub min: ItemHandle,
+    pub max: ItemHandle,
+    pub middle: ItemHandle,
+}
+
+/// A curve ROI's markers and the span they were last synchronised to, so a
+/// frame can tell a marker drag from a ROI edited elsewhere.
+struct CurvesRoiMarkerSet {
+    roi_index: usize,
+    handles: CurvesRoiMarkers,
+    span: (f64, f64),
+}
+
 /// High-level 1D plot. Methods are inherited from [`PlotWidget`] via `Deref`.
 pub struct Plot1D {
     inner: PlotWidget,
     curves_roi: crate::widget::curves_roi_widget::CurvesRoiWidget,
     curves_roi_open: bool,
+    /// The X markers drawn for the curve ROIs, one set per curve ROI in list
+    /// order (silx `_RoiMarkerManager`).
+    curves_roi_markers: Vec<CurvesRoiMarkerSet>,
+    /// silx `setMiddleROIMarkerFlag` (default off).
+    middle_roi_marker: bool,
     legends_open: bool,
     legend_selector: crate::widget::legend_selector::LegendSelector,
     stats_open: bool,
@@ -11924,6 +11946,8 @@ impl Plot1D {
             inner: curves_plot(render_state, id),
             curves_roi: Default::default(),
             curves_roi_open: false,
+            curves_roi_markers: Vec::new(),
+            middle_roi_marker: false,
             legends_open: false,
             legend_selector: Default::default(),
             stats_open: false,
@@ -12126,28 +12150,154 @@ impl Plot1D {
         };
         let mut roi = ManagedRoi::new(Roi::VRange { x: (from, to) });
         roi.name = name;
+        // Drawn as markers, not as the ROI band.
+        roi.visible = false;
         let index = self.inner.add_managed_roi_with(roi, false);
         // silx `ROITable.addRoi` makes the new ROI the active one.
         self.curves_roi.select(Some(index));
         index
     }
 
-    /// Draw the curve ROIs as silx `_RoiMarkerHandler` does: markers only for
-    /// the selected ROI (every ROI with "show all ROI"), black and not
-    /// draggable for `ICR`, blue and draggable for the others.
-    fn style_curves_roi_markers(&mut self) {
+    /// The markers of the ROI at `roi_index` in the plot's ROI list, once
+    /// the curves ROI window has drawn them.
+    pub fn curves_roi_markers(&self, roi_index: usize) -> Option<CurvesRoiMarkers> {
+        self.curves_roi_markers
+            .iter()
+            .find(|set| set.roi_index == roi_index)
+            .map(|set| set.handles)
+    }
+
+    /// Whether non-`ICR` curve ROIs show a middle marker (silx
+    /// `_middleROIMarkerFlag`).
+    pub fn middle_roi_marker_flag(&self) -> bool {
+        self.middle_roi_marker
+    }
+
+    /// silx `CurvesROIWidget.setMiddleROIMarkerFlag`: a middle marker lets the
+    /// user shift both limits of a ROI at once.
+    pub fn set_middle_roi_marker_flag(&mut self, flag: bool) {
+        self.middle_roi_marker = flag;
+    }
+
+    fn clear_curves_roi_markers(&mut self) {
+        for set in std::mem::take(&mut self.curves_roi_markers) {
+            for handle in [set.handles.min, set.handles.max, set.handles.middle] {
+                self.inner.remove_marker(handle);
+            }
+        }
+    }
+
+    /// Draw the curve ROIs as silx `_RoiMarkerHandler` does and apply marker
+    /// drags to the ROIs (`_handleROIMarkerEvent` / `changePosition`): a
+    /// "<name> min" and "<name> max" X marker per ROI (`ICR` black and fixed,
+    /// the others blue and draggable) and an optional yellow middle marker.
+    /// Markers show only for the selected ROI, or every ROI with "show all
+    /// ROI". The ROI itself is not drawn.
+    fn sync_curves_roi_markers(&mut self) {
+        let indices = self.curves_roi_indices();
+        let stale = self.curves_roi_markers.len() != indices.len()
+            || self
+                .curves_roi_markers
+                .iter()
+                .zip(&indices)
+                .any(|(set, &i)| set.roi_index != i);
+        if stale {
+            self.clear_curves_roi_markers();
+            for &index in &indices {
+                let span = crate::widget::roi_stats::roi_x_span(&self.inner.rois()[index].roi)
+                    .unwrap_or((0.0, 0.0));
+                let icr = self.inner.rois()[index].name == "ICR";
+                let mut add = |x: f64, color: egui::Color32| {
+                    self.inner.add_marker(MarkerSpec {
+                        x: Some(x),
+                        y: None,
+                        text: None,
+                        color,
+                        symbol: None,
+                        symbol_size: 0.0,
+                        line_style: LineStyle::Solid,
+                        line_width: 1.0,
+                        y_axis: YAxis::Left,
+                        bg_color: None,
+                        font: None,
+                        is_draggable: !icr,
+                        constraint: MarkerConstraint::None,
+                    })
+                };
+                let color = if icr {
+                    egui::Color32::BLACK
+                } else {
+                    egui::Color32::BLUE
+                };
+                let handles = CurvesRoiMarkers {
+                    min: add(span.0, color),
+                    max: add(span.1, color),
+                    middle: add(0.5 * (span.0 + span.1), egui::Color32::YELLOW),
+                };
+                self.curves_roi_markers.push(CurvesRoiMarkerSet {
+                    roi_index: index,
+                    handles,
+                    span,
+                });
+            }
+        }
         let selected = self.curves_roi.selected();
         let show_all = self.curves_roi.show_all_markers();
-        for index in self.curves_roi_indices() {
+        let flag = self.middle_roi_marker;
+        for k in 0..self.curves_roi_markers.len() {
+            let (index, handles, last) = {
+                let set = &self.curves_roi_markers[k];
+                (set.roi_index, set.handles, set.span)
+            };
+            let pos = |inner: &PlotWidget, h| inner.marker_position(h).map_or(f64::NAN, |p| p.0);
+            let (mn, mx, md) = (
+                pos(&self.inner, handles.min),
+                pos(&self.inner, handles.max),
+                pos(&self.inner, handles.middle),
+            );
             let managed = &mut self.inner.rois_mut()[index];
-            let icr = managed.name == "ICR";
-            managed.visible = show_all || selected == Some(index);
-            managed.editable = !icr;
-            managed.color = Some(if icr {
-                egui::Color32::BLACK
-            } else {
-                egui::Color32::BLUE
-            });
+            managed.visible = false;
+            let name = managed.name.clone();
+            let icr = name == "ICR";
+            let Roi::VRange { x } = &mut managed.roi else {
+                continue;
+            };
+            // A marker the user moved since the last frame drives the ROI
+            // (silx `changePosition`); otherwise the ROI drives the markers.
+            if mn != last.0 {
+                x.0 = mn;
+            } else if mx != last.1 {
+                x.1 = mx;
+            } else if md != 0.5 * (last.0 + last.1) {
+                let delta = md - 0.5 * (x.0 + x.1);
+                x.0 += delta;
+                x.1 += delta;
+            }
+            let span = *x;
+            self.curves_roi_markers[k].span = span;
+            let visible = show_all || selected == Some(index);
+            for (handle, value, kind, shown) in [
+                (handles.min, span.0, "min", visible),
+                (handles.max, span.1, "max", visible),
+                (
+                    handles.middle,
+                    0.5 * (span.0 + span.1),
+                    "middle",
+                    visible && flag && !icr,
+                ),
+            ] {
+                if pos(&self.inner, handle) != value {
+                    self.inner
+                        .edit_marker(handle, |m| m.set_position(value, 0.0));
+                }
+                let text = format!("{name} {kind}");
+                if self.inner.marker(handle).and_then(|m| m.text.as_deref()) != Some(&text) {
+                    self.inner.set_marker_text(handle, Some(&text));
+                }
+                if self.inner.is_item_visible(handle) != shown {
+                    self.inner.set_item_visible(handle, shown);
+                }
+            }
         }
     }
 
@@ -12234,6 +12384,7 @@ impl Plot1D {
                 };
                 let mut roi = ManagedRoi::new(Roi::VRange { x: (from, to) });
                 roi.name = name;
+                roi.visible = false;
                 loaded.push(roi);
             }
             Ok(())
@@ -12532,8 +12683,8 @@ impl Plot1D {
         }
         if self.curves_roi_open {
             self.follow_icr_to_active_curve();
+            self.sync_curves_roi_markers();
             self.inner.feed_curves_roi_stats(&mut self.curves_roi);
-            self.style_curves_roi_markers();
             let id = egui::Id::new(self.inner.plot().id).with("curves_roi_window");
             let curves_roi = &mut self.curves_roi;
             let mut action = None;
@@ -12551,6 +12702,8 @@ impl Plot1D {
             if signals.close_requested {
                 self.curves_roi_open = false;
             }
+        } else if !self.curves_roi_markers.is_empty() {
+            self.clear_curves_roi_markers();
         }
     }
 

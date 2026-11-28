@@ -647,16 +647,24 @@ fn plot1d_roi_markers_follow_the_selection_and_the_icr_rules() {
     }
     h.run();
     let visible = |p: &Rc<RefCell<rsplot::Plot1D>>| -> Vec<bool> {
-        p.borrow().rois().iter().map(|r| r.visible).collect()
+        let p = p.borrow();
+        (0..2)
+            .map(|i| p.is_item_visible(p.curves_roi_markers(i).unwrap().min))
+            .collect()
     };
     // A new ROI becomes the selected one.
     assert_eq!(visible(&p), [false, true]);
     {
         let p = p.borrow();
-        assert!(!p.rois()[0].editable);
-        assert!(p.rois()[1].editable);
-        assert_eq!(p.rois()[0].color, Some(egui::Color32::BLACK));
-        assert_eq!(p.rois()[1].color, Some(egui::Color32::BLUE));
+        let marker = |i| {
+            p.marker(p.curves_roi_markers(i).unwrap().min)
+                .unwrap()
+                .clone()
+        };
+        assert!(!marker(0).is_draggable);
+        assert!(marker(1).is_draggable);
+        assert_eq!(marker(0).color, egui::Color32::BLACK);
+        assert_eq!(marker(1).color, egui::Color32::BLUE);
     }
     h.get_by_label("ICR").click();
     h.run();
