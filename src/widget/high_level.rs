@@ -16062,14 +16062,7 @@ fn draw_scatter_profile_overlay(
     }
 }
 
-/// Draw a profile ROI on the plot's data area, mirroring silx's on-plot profile
-/// ROI (`tools/profile/rois.py`): a full-span line at the row / column, plus —
-/// when `line_width > 1` — the shaded integration band of the averaged pixels
-/// (silx `_ImageProfileArea`). `dims` is the source image `(width, height)`, used
-/// to clamp the band exactly as the extraction does ([`aligned_band`]). The
-/// caller clips to the data area (`ui.painter_at(transform.area)`); `line_width`
-/// is ignored by the line / rectangle kinds and other ROI kinds draw nothing.
-/// The image an overlay is drawn over: the bands and the cross snap to its pixels.
+/// The image an overlay is drawn over: the areas follow its pixels.
 #[derive(Clone, Copy)]
 struct OverlayImage {
     origin: (f64, f64),
@@ -16084,12 +16077,6 @@ impl OverlayImage {
         scale: (1.0, 1.0),
         dims: (0, 0),
     };
-}
-
-/// The centre of the pixel under the plot position `p` of an image.
-fn cross_centre(p: (f64, f64), origin: (f64, f64), scale: (f64, f64)) -> (f64, f64) {
-    let c = |v: f64, o: f64, s: f64| o + (((v - o) / s).floor() + 0.5) * s;
-    (c(p.0, origin.0, scale.0), c(p.1, origin.1, scale.1))
 }
 
 /// The pixels a profile ROI integrates, as the four corners silx's
@@ -16207,6 +16194,10 @@ fn profile_area_shapes(
         .collect()
 }
 
+/// Draw a profile ROI on the plot's data area, mirroring silx's on-plot profile
+/// ROI (`tools/profile/rois.py`): its area ([`profile_area_shapes`]) under its
+/// line and handles ([`draw_profile_roi_marks`]). The caller clips to the data
+/// area (`ui.painter_at(transform.area)`).
 fn draw_profile_roi_overlay(
     painter: &egui::Painter,
     t: &Transform,
@@ -16222,7 +16213,7 @@ fn draw_profile_roi_overlay(
         &profile_area_shapes(roi, geom, line_width, stroke.color),
         true,
     );
-    draw_profile_roi_marks(painter, t, roi, geom, line_width, stroke, mode);
+    draw_profile_roi_marks(painter, t, roi, stroke, mode);
 }
 
 /// The lines and handles of a profile ROI, over its area.
@@ -16230,36 +16221,23 @@ fn draw_profile_roi_marks(
     painter: &egui::Painter,
     t: &Transform,
     roi: &Roi,
-    geom: OverlayImage,
-    line_width: u32,
     stroke: egui::Stroke,
     mode: ProfileMode,
 ) {
-    let OverlayImage {
-        origin,
-        scale,
-        dims: (img_w, img_h),
-    } = geom;
     match roi {
         Roi::HRange { y } => {
-            // Integration band (rows `[lo, hi]`) spanning data-y `[lo, hi+1]`
-            // under identity image geometry — the same band the profile averages.
-            let row = (((y.0 + y.1) * 0.5 - origin.1) / scale.1).floor();
-            let (lo, hi) = crate::widget::profile_window::aligned_band(row, img_h, line_width);
-            let top = t.data_to_pixel(t.x.min, origin.1 + lo as f64 * scale.1).y;
-            let bot = t
-                .data_to_pixel(t.x.min, origin.1 + (hi + 1) as f64 * scale.1)
-                .y;
-            painter.hline(t.area.x_range(), (top + bot) * 0.5, stroke);
+            painter.hline(
+                t.area.x_range(),
+                t.data_to_pixel(t.x.min, (y.0 + y.1) * 0.5).y,
+                stroke,
+            );
         }
         Roi::VRange { x } => {
-            let col = (((x.0 + x.1) * 0.5 - origin.0) / scale.0).floor();
-            let (lo, hi) = crate::widget::profile_window::aligned_band(col, img_w, line_width);
-            let left = t.data_to_pixel(origin.0 + lo as f64 * scale.0, t.y.min).x;
-            let right = t
-                .data_to_pixel(origin.0 + (hi + 1) as f64 * scale.0, t.y.min)
-                .x;
-            painter.vline((left + right) * 0.5, t.area.y_range(), stroke);
+            painter.vline(
+                t.data_to_pixel((x.0 + x.1) * 0.5, t.y.min).x,
+                t.area.y_range(),
+                stroke,
+            );
         }
         Roi::Line { start, end } => {
             painter.line_segment(
@@ -16271,8 +16249,7 @@ fn draw_profile_roi_marks(
             );
         }
         Roi::Cross { center } => {
-            let c = cross_centre(*center, origin, scale);
-            let c = t.data_to_pixel(c.0, c.1);
+            let c = t.data_to_pixel(center.0, center.1);
             painter.hline(t.area.x_range(), c.y, stroke);
             painter.vline(c.x, t.area.y_range(), stroke);
         }
@@ -16294,10 +16271,7 @@ fn draw_profile_roi_marks(
     let handles = match roi {
         Roi::HRange { .. } | Roi::VRange { .. } => Vec::new(),
         Roi::Cross { center } => vec![crate::core::roi::RoiHandle {
-            pos: {
-                let c = cross_centre(*center, origin, scale);
-                [c.0, c.1]
-            },
+            pos: [center.0, center.1],
             kind: crate::core::roi::HandleKind::Vertex,
         }],
         other => other.handles(),
@@ -24275,11 +24249,6 @@ mod tests {
                 ui.painter(),
                 &t,
                 roi,
-                OverlayImage {
-                    dims: (10, 10),
-                    ..OverlayImage::PLAIN
-                },
-                1,
                 egui::Stroke::new(1.5_f32, egui::Color32::RED),
                 mode,
             );
@@ -24335,40 +24304,45 @@ mod tests {
         );
     }
 
-    /// A horizontal profile line over an image with origin 20 and scale 3 sits
-    /// in the middle of its pixel row, in plot coordinates.
+    /// silx draws the profile line at the ROI value (`HorizontalLineROI`'s
+    /// marker), not at the middle of the pixel row it averages.
     #[test]
-    fn overlay_hline_snaps_to_the_scaled_pixel_row() {
+    fn overlay_lines_sit_at_the_roi_value() {
         let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
         let t = Transform::new(0.0, 10.0, 0.0, 100.0, area);
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            draw_profile_roi_marks(
-                ui.painter(),
-                &t,
-                &Roi::HRange { y: (33.5, 33.5) },
-                OverlayImage {
-                    origin: (0.0, 20.0),
-                    scale: (1.0, 3.0),
-                    dims: (10, 10),
+            for roi in [
+                Roi::HRange { y: (32.5, 32.5) },
+                Roi::VRange { x: (4.2, 4.2) },
+                Roi::Cross {
+                    center: (4.2, 32.5),
                 },
-                1,
-                egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                ProfileMode::Horizontal,
-            );
+            ] {
+                draw_profile_roi_marks(
+                    ui.painter(),
+                    &t,
+                    &roi,
+                    egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                    ProfileMode::Horizontal,
+                );
+            }
         });
         out.textures_delta.clear();
-        // Row 4 spans plot y 32..35; its middle is 33.5.
-        let want = t.data_to_pixel(0.0, 33.5).y;
-        let ys: Vec<f32> = out
+        // Only the lines are 1.5 wide: one hline, one vline, then the cross's two.
+        let lines: Vec<[egui::Pos2; 2]> = out
             .shapes
             .iter()
             .filter_map(|s| match &s.shape {
-                egui::Shape::LineSegment { points, .. } => Some(points[0].y),
+                egui::Shape::LineSegment { points, stroke } if stroke.width == 1.5 => Some(*points),
                 _ => None,
             })
             .collect();
-        assert_eq!(ys, vec![want]);
+        let (y, x) = (t.data_to_pixel(0.0, 32.5).y, t.data_to_pixel(4.2, 0.0).x);
+        let at_y = |l: &[egui::Pos2; 2]| l[0].y == y && l[1].y == y;
+        let at_x = |l: &[egui::Pos2; 2]| l[0].x == x && l[1].x == x;
+        assert_eq!(lines.len(), 4);
+        assert!(at_y(&lines[0]) && at_x(&lines[1]) && at_y(&lines[2]) && at_x(&lines[3]));
     }
 
     const AREA_IMAGE: OverlayImage = OverlayImage {
