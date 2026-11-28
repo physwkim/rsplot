@@ -1209,7 +1209,12 @@ pub fn draw_rois(
         }
         let appearance = roi_appearance(r, default_color);
         let mode = r.interaction_mode();
-        let handles = displayed_handles(&r.roi, mode, r.handles());
+        // A non-editable ROI draws no handles (silx `__updateEditable`).
+        let handles = if r.editable {
+            displayed_handles(&r.roi, mode, r.handles())
+        } else {
+            Vec::new()
+        };
         draw_roi_with_handles(painter, t, &r.roi, &appearance, style, mode, &handles);
     }
 }
@@ -3367,6 +3372,7 @@ mod tests {
                 end_angle: std::f64::consts::PI,
             });
             assert!(m.set_interaction_mode(mode));
+            m.editable = true;
             let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
             let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
             let ctx = egui::Context::default();
@@ -3397,6 +3403,40 @@ mod tests {
         assert_eq!(glyphs(RoiInteractionMode::ArcTranslation), (2, 0));
         let (_, polar_squares) = glyphs(RoiInteractionMode::ArcPolar);
         assert_eq!(polar_squares, 4, "polar mode keeps its four vertex handles");
+    }
+
+    #[test]
+    fn draw_rois_draws_handles_only_for_an_editable_roi() {
+        use crate::core::roi::ManagedRoi;
+        let squares = |editable: bool| {
+            let mut m = ManagedRoi::new(Roi::Rect {
+                x: (0.2, 0.6),
+                y: (0.2, 0.5),
+            });
+            m.editable = editable;
+            let area = Rect::from_min_max(pos2(60.0, 20.0), pos2(460.0, 320.0));
+            let t = Transform::new(0.0, 1.0, 0.0, 1.0, area);
+            let ctx = egui::Context::default();
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+                draw_rois(
+                    ui.painter(),
+                    &t,
+                    std::slice::from_ref(&m),
+                    Color32::RED,
+                    &Style::new(Color32::WHITE, Color32::from_gray(27), None),
+                )
+            });
+            out.shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::epaint::Shape::Rect(r) if r.rect.size() == vec2(6.0, 6.0)))
+                .count()
+        };
+        assert_eq!(
+            squares(false),
+            0,
+            "silx draws no handle on a non-editable ROI"
+        );
+        assert!(squares(true) > 0);
     }
 
     #[test]

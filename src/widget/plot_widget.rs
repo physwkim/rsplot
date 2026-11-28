@@ -1993,6 +1993,7 @@ fn apply_interaction(
                 }
                 None => {
                     let mut managed = ManagedRoi::new(roi);
+                    managed.editable = true;
                     managed.set_being_created(true);
                     let index = plot.add_roi(managed);
                     roi_creation_started = Some(index);
@@ -5146,6 +5147,7 @@ mod tests {
             x: (1.0, 9.0),
             y: (1.0, 9.0),
         }));
+        plot.rois[0].editable = true;
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -5303,6 +5305,7 @@ mod tests {
                 x: (2.0, 8.0),
                 y: (2.0, 8.0),
             }));
+            plot.rois[0].editable = true;
             let _ = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
             let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
             (ctx, plot, resp.transform)
@@ -5451,6 +5454,7 @@ mod tests {
             center: (5.0, 5.0),
             radius: 3.0,
         }));
+        plot.rois[0].editable = true;
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -5504,6 +5508,7 @@ mod tests {
             x: (2.0, 7.0),
             y: (2.0, 7.0),
         }));
+        plot.rois[0].editable = true;
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -5551,6 +5556,7 @@ mod tests {
             radii: (3.0, 2.0),
             orientation: 0.0,
         }));
+        plot.rois[0].editable = true;
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 
