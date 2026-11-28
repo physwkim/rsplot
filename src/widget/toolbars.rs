@@ -66,7 +66,7 @@ fn draw_items(
 fn standalone(
     ui: &mut egui::Ui,
     plot: &mut PlotWidget,
-    draw: impl FnOnce(&mut egui::Ui, &mut PlotWidget, &mut ToolbarResponse),
+    mut draw: impl FnMut(&mut egui::Ui, &mut PlotWidget, &mut ToolbarResponse),
 ) -> ToolbarResponse {
     let mut out = ToolbarResponse::default();
     toolbar_row(ui, |ui| draw(ui, plot, &mut out));

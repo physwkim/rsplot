@@ -1246,13 +1246,109 @@ fn profile_mode_texts(mode: ProfileMode) -> Option<(&'static str, &'static str)>
     })
 }
 
-/// The wrapped row every plot toolbar lives in; Qt Fusion's `QToolBar` puts
-/// its buttons 1px apart.
-pub(crate) fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        ui.horizontal_wrapped(add);
+/// Width of the extension button at the end of an overflowing toolbar row.
+const TOOLBAR_EXTENSION_WIDTH: f32 = 24.0;
+
+/// What the previous frame learned about a toolbar row (see [`toolbar_row`]).
+#[derive(Clone, Copy, PartialEq)]
+struct ToolbarOverflow {
+    /// Width of the items that stay in the row, from its left edge.
+    cut: f32,
+    /// Width of every item laid out in one line.
+    total: f32,
+}
+
+/// The row every plot toolbar lives in. Like a `QToolBar` it never wraps (Qt
+/// Fusion puts its buttons 1px apart): the items that do not fit are hidden
+/// and an extension button at the row's end opens them in a menu. `add` is
+/// called again for that menu, so it must be repeatable; the menu shows the
+/// same row shifted so that only the hidden items remain. The result of the
+/// run that is not the default wins, so a click in either place is reported.
+/// The overflow is measured one frame late.
+pub(crate) fn toolbar_row<R: Default + PartialEq>(
+    ui: &mut egui::Ui,
+    mut add: impl FnMut(&mut egui::Ui) -> R,
+) -> R {
+    let state_id = ui.id().with("toolbar_row_overflow");
+    let origin = ui.next_widget_position();
+    let width = ui.available_width();
+    let prev: Option<ToolbarOverflow> = ui.data(|d| d.get_temp(state_id));
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+
+    let initial =
+        egui::Rect::from_min_size(origin, egui::vec2(width, ui.spacing().interact_size.y));
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(initial).layout(layout));
+    row.spacing_mut().item_spacing.x = 1.0;
+    let mut clip = ui.clip_rect();
+    clip.max.x = clip.max.x.min(origin.x + prev.map_or(width, |p| p.cut));
+    row.set_clip_rect(clip);
+    let row_result = add(&mut row);
+    let used = row.min_rect();
+    ui.allocate_rect(
+        egui::Rect::from_min_size(origin, egui::vec2(used.width().min(width), used.height())),
+        egui::Sense::hover(),
+    );
+
+    let overflowing = used.width() > width + 0.5;
+    let now = overflowing.then(|| {
+        let limit = origin.x + width - TOOLBAR_EXTENSION_WIDTH;
+        let right = ui.ctx().viewport(|v| {
+            v.this_pass
+                .widgets
+                .get_layer(ui.layer_id())
+                .filter(|w| {
+                    w.rect.min.x >= origin.x - 0.5
+                        && w.rect.min.y >= used.min.y - 0.5
+                        && w.rect.max.y <= used.max.y + 0.5
+                        && w.rect.max.x <= limit + 0.01
+                })
+                .map(|w| w.rect.max.x)
+                .fold(origin.x, f32::max)
+        });
+        ToolbarOverflow {
+            cut: right - origin.x,
+            total: used.width(),
+        }
     });
+    if now != prev {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| match now {
+        Some(state) => {
+            d.insert_temp(state_id, state);
+        }
+        None => d.remove::<ToolbarOverflow>(state_id),
+    });
+    let (Some(state), true) = (prev.filter(|_| overflowing), overflowing) else {
+        return row_result;
+    };
+
+    let button_rect = egui::Rect::from_min_size(
+        egui::pos2(origin.x + width - TOOLBAR_EXTENSION_WIDTH, used.min.y),
+        egui::vec2(TOOLBAR_EXTENSION_WIDTH, used.height()),
+    );
+    let button = ui
+        .put(button_rect, egui::Button::new("»"))
+        .on_hover_text("More");
+    let height = used.height();
+    let menu_result = egui::Popup::menu(&button).show(|menu| {
+        let (area, _) = menu.allocate_exact_size(
+            egui::vec2(state.total - state.cut, height),
+            egui::Sense::hover(),
+        );
+        let shifted = egui::Rect::from_min_size(
+            egui::pos2(area.min.x - state.cut, area.min.y),
+            egui::vec2(state.total, height),
+        );
+        let mut hidden = menu.new_child(egui::UiBuilder::new().max_rect(shifted).layout(layout));
+        hidden.spacing_mut().item_spacing.x = 1.0;
+        hidden.set_clip_rect(area);
+        add(&mut hidden)
+    });
+    match menu_result {
+        Some(menu_result) if menu_result.inner != R::default() => menu_result.inner,
+        _ => row_result,
+    }
 }
 
 /// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`: the icon follows
@@ -5138,6 +5234,12 @@ impl PlotWidget {
         if let Some(record) = self.item_record_mut(handle) {
             record.curve_data = curve_data;
         }
+        // The backend holds the base style until the highlight is laid over
+        // it: an item activated before its data was retained (`addCurve` in
+        // legacy mode) or just updated is highlighted from here.
+        if self.is_highlighted_curve(handle) {
+            self.sync_curve_highlight(handle);
+        }
     }
 
     /// The retained full [`CurveData`] for a curve-like item, if any.
@@ -5481,14 +5583,6 @@ impl PlotWidget {
             self.set_record_curve_data(handle, Some(curve_data));
             if let Some(record) = self.item_record_mut(handle) {
                 record.alpha = alpha;
-            }
-            // The base push above renders the new BASE style. If this is the
-            // active (highlighted) curve, re-overlay the highlight through the
-            // single owner so updating it does not silently drop the highlight
-            // (silx re-applies the current style on data/style change). For
-            // non-active curves the base push is already correct, so skip.
-            if self.is_highlighted_curve(handle) {
-                self.sync_curve_highlight(handle);
             }
             self.apply_auto_limits();
             true
@@ -7951,23 +8045,21 @@ impl PlotWidget {
     ///
     /// The closure receives this plot after the built-in controls have been
     /// drawn, so custom actions can mutate plot state while still sharing the
-    /// standard toolbar layout.
-    pub fn show_toolbar_with<R>(
+    /// standard toolbar layout. The row never wraps: items that do not fit
+    /// move behind its extension button, so `add_contents` may run twice in a
+    /// frame (the non-default result wins, hence the bounds on `R`).
+    pub fn show_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_contents: impl FnOnce(&mut egui::Ui, &mut Self) -> R,
+        mut add_contents: impl FnMut(&mut egui::Ui, &mut Self) -> R,
     ) -> (ToolbarResponse, R) {
         let mut out = ToolbarResponse::default();
-        let mut extra = None;
-        toolbar_row(ui, |ui| {
+        let extra = toolbar_row(ui, |ui| {
             self.show_toolbar_controls(ui, &mut out, None, None);
             icons::toolbar_separator(ui);
-            extra = Some(add_contents(ui, self));
+            add_contents(ui, self)
         });
-        (
-            out,
-            extra.expect("egui horizontal layout closure should run exactly once"),
-        )
+        (out, extra)
     }
 
     /// The standard toolbar with `menu` drawn inside its trailing "…" menu,
@@ -7992,10 +8084,10 @@ impl PlotWidget {
     }
 
     /// Draw the standard toolbar plus caller controls, then draw the plot.
-    pub fn show_with_toolbar_with<R>(
+    pub fn show_with_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut Self) -> R,
+        add_toolbar_contents: impl FnMut(&mut egui::Ui, &mut Self) -> R,
     ) -> (PlotWithToolbarResponse, R) {
         let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
         let plot = self.show(ui);
@@ -12037,10 +12129,10 @@ impl Plot1D {
 
     /// Draw the standard toolbar plus caller controls in the same row, and
     /// the tool windows.
-    pub fn show_toolbar_with<R>(
+    pub fn show_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+        add_contents: impl FnMut(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (ToolbarResponse, R) {
         self.inner.tool_checked = self.tool_checks();
         let (out, extra) = self.inner.show_toolbar_with(ui, add_contents);
@@ -12069,10 +12161,10 @@ impl Plot1D {
     }
 
     /// Draw the toolbar plus caller controls, its tool windows, then the plot.
-    pub fn show_with_toolbar_with<R>(
+    pub fn show_with_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+        add_toolbar_contents: impl FnMut(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (PlotWithToolbarResponse, R) {
         let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
         let plot = self.show(ui);
@@ -13507,10 +13599,10 @@ impl Plot2D {
 
     /// Draw the standard toolbar plus caller controls in the same row, and
     /// the tool windows.
-    pub fn show_toolbar_with<R>(
+    pub fn show_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+        add_contents: impl FnMut(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (ToolbarResponse, R) {
         self.inner.tool_checked = self.tool_checks();
         let (out, extra) = self.inner.show_toolbar_with(ui, add_contents);
@@ -13526,10 +13618,10 @@ impl Plot2D {
     }
 
     /// Draw the toolbar plus caller controls, its tool windows, then the plot.
-    pub fn show_with_toolbar_with<R>(
+    pub fn show_with_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+        add_toolbar_contents: impl FnMut(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (PlotWithToolbarResponse, R) {
         let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
         let plot = self.show(ui);
@@ -20116,6 +20208,23 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    /// silx `_setActiveItem` highlights whichever curve becomes active, also
+    /// the one `addCurve` activates in legacy mode.
+    #[test]
+    fn a_curve_activated_when_added_in_legacy_mode_is_drawn_highlighted() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = super::Plot1D::new(&rs, 0);
+        plot.inner
+            .set_active_curve_selection_mode(super::ActiveCurveSelectionMode::Legacy);
+        let h = plot.add_curve_auto(&[0.0, 1.0], &[0.0, 1.0]);
+        assert_eq!(plot.inner.active_curve(), Some(h));
+        assert_eq!(plot.inner.backend.drawn_curve(h).unwrap().width, 2.0);
+    }
+
     /// silx `_initOtherToolsGroupBox`: the button reads "Mask not finite
     /// values".
     #[test]
