@@ -11410,7 +11410,7 @@ impl Plot1D {
             legend_selector: Default::default(),
             stats_open: false,
             stats: crate::widget::stats_widget::StatsWidget::new(),
-            fit: crate::widget::fit_widget::FitWidget::new(render_state, id | FIT_PLOT_ID_BIT),
+            fit: crate::widget::fit_widget::FitWidget::new(id | FIT_PLOT_ID_BIT),
             fit_item: None,
             x_range_updated_on_zoom: false,
             fitted_item_updated_from_active_curve: false,

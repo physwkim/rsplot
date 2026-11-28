@@ -26,7 +26,7 @@ fn fit_target_seeds_range_from_visible_x_window() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (plot, handle) = zoomed_line_plot(&rs);
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
 
     assert!(plot.set_fit_target(&mut fit, handle));
     let (lo, hi) = fit.fit_range().expect("range seeded from the view window");
@@ -49,7 +49,7 @@ fn fit_overlay_appears_updates_in_place_and_hides_without_result() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (mut plot, handle) = zoomed_line_plot(&rs);
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
 
     // No fit yet → no overlay is created (silx adds the curve only on
     // FitFinished).
@@ -103,7 +103,7 @@ fn weight_flag_weights_the_fit_like_silx() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (xs, ys) = silx_reference_curve();
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     fit.set_data(&xs, &ys);
     fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
     fit.set_fit_background(rsplot::Background::Constant);
@@ -150,7 +150,7 @@ fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (xs, ys) = silx_reference_curve();
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     fit.set_data(&xs, &ys);
     fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
     fit.set_weight_flag(true);
@@ -169,7 +169,6 @@ fn weighted_fit_without_background_reaches_the_same_minimum_as_silx() {
 #[test]
 fn estimate_constraints_follow_the_switches_automatically_like_silx() {
     use rsplot::Constraint::{Free, Positive};
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     // silx ref18.py: "Pseudo-Voigt Line" + Constant, heavy-tailed peak.
     let xs: Vec<f64> = (0..201).map(|i| i as f64 * 0.05).collect();
     let ys: Vec<f64> = xs
@@ -181,7 +180,7 @@ fn estimate_constraints_follow_the_switches_automatically_like_silx() {
         })
         .collect();
     let fit_with = |quoted_eta: bool, bg: Option<rsplot::Background>| {
-        let mut fit = FitWidget::new(&rs, 1);
+        let mut fit = FitWidget::new(1);
         fit.set_data(&xs, &ys);
         fit.set_selected_choice(rsplot::FitModelChoice::IterativePseudoVoigt);
         if let Some(bg) = bg {
@@ -234,7 +233,6 @@ fn estimate_constraints_follow_the_switches_automatically_like_silx() {
 
 #[test]
 fn hypermet_tails_are_fixed_or_quoted_by_count_thresholds_like_silx() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     // silx ref20.py: FitManager "Hypermet" + Constant on a peak with a
     // shoulder; `a` sets the counts the tail thresholds look at.
     let xs: Vec<f64> = (0..201).map(|i| i as f64 * 0.1).collect();
@@ -250,7 +248,7 @@ fn hypermet_tails_are_fixed_or_quoted_by_count_thresholds_like_silx() {
                     + noise * 0.01 * a / 50.0
             })
             .collect();
-        let mut fit = FitWidget::new(&rs, 1);
+        let mut fit = FitWidget::new(1);
         fit.set_data(&xs, &ys);
         fit.set_selected_choice(rsplot::FitModelChoice::IterativeHypermet);
         fit.set_fit_background(rsplot::Background::Constant);
@@ -309,7 +307,7 @@ fn fit_manager_estimator_runs_without_smoothing_like_silx() {
     rsplot::install(&rs);
     let (xs, mut ys) = silx_reference_curve();
     ys[10] = 0.0;
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     fit.set_data(&xs, &ys);
     fit.set_selected_choice(rsplot::FitModelChoice::MultiGaussian);
     fit.set_fit_background(rsplot::Background::Constant);
@@ -335,7 +333,7 @@ fn weight_flag_weights_the_linear_choice_like_silx_leastsq() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (xs, ys) = silx_reference_curve();
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     fit.set_data(&xs, &ys);
     fit.set_selected_choice(rsplot::FitModelChoice::Linear);
     fit.set_weight_flag(true);
@@ -360,8 +358,7 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
-    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
     fit.borrow_mut().set_open(true);
     let ui_fit = fit.clone();
     let mut harness = Harness::builder()
@@ -437,7 +434,7 @@ fn fit_widget_returns_the_data_it_fits() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (plot, handle) = zoomed_line_plot(&rs);
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     assert!(fit.x_data().is_none() && fit.y_data().is_none());
 
     assert!(plot.set_fit_target(&mut fit, handle));
@@ -475,7 +472,7 @@ fn estimate_start_fit_and_dismiss_follow_the_silx_enable_rules() {
     use std::{cell::RefCell, rc::Rc};
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
-    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
     let mut h = open_fit_window(fit.clone());
     let disabled =
         |h: &egui_kittest::Harness<'_>, l: &str| h.get_by_label(l).accesskit_node().is_disabled();
@@ -502,7 +499,7 @@ fn estimate_fills_the_table_then_start_fit_reports_chisq() {
     use std::{cell::RefCell, rc::Rc};
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
-    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
     let (x, y) = gaussian_curve();
     fit.borrow_mut().set_data(&x, &y);
     fit.borrow_mut()
@@ -535,7 +532,7 @@ fn parameters_are_one_table_with_the_silx_columns() {
     use std::{cell::RefCell, rc::Rc};
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
-    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
     let (x, y) = gaussian_curve();
     fit.borrow_mut().set_data(&x, &y);
     fit.borrow_mut()
@@ -567,7 +564,7 @@ fn estimate_fills_the_table_for_every_choice() {
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
     for choice in rsplot::FitModelChoice::ALL {
-        let mut fit = FitWidget::new(&rs, 1);
+        let mut fit = FitWidget::new(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(choice);
         fit.estimate();
@@ -595,7 +592,7 @@ fn start_fit_leaves_the_estimation_column_alone() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     fit.set_data(&x, &y);
     fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
     fit.estimate();
@@ -613,7 +610,7 @@ fn start_fit_without_a_table_fails() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     fit.set_data(&x, &y);
     fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
     fit.start_fit();
@@ -636,7 +633,7 @@ fn start_fit_seeds_from_the_edited_table() {
         (FitModelChoice::MultiGaussian, Background::Constant),
     ] {
         let label = format!("{} over {background:?}", choice.label());
-        let mut fit = FitWidget::new(&rs, 1);
+        let mut fit = FitWidget::new(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(choice);
         fit.set_fit_background(background);
@@ -663,7 +660,7 @@ fn parameter_names_match_the_estimation_column() {
     let (x, y) = gaussian_curve();
     for background in [rsplot::Background::None, rsplot::Background::Constant] {
         for choice in rsplot::FitModelChoice::ALL {
-            let mut fit = FitWidget::new(&rs, 1);
+            let mut fit = FitWidget::new(1);
             fit.set_data(&x, &y);
             fit.set_selected_choice(choice);
             fit.set_fit_background(background);
@@ -677,7 +674,7 @@ fn parameter_names_match_the_estimation_column() {
             );
         }
     }
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     fit.set_data(&x, &y);
     fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
     assert_eq!(fit.parameter_names(), ["Height", "Position", "FWHM"]);
@@ -691,7 +688,7 @@ fn fitted_parameters_are_the_fit_value_column() {
     rsplot::install(&rs);
     let (x, y) = gaussian_curve();
     for background in [rsplot::Background::None, rsplot::Background::Constant] {
-        let mut fit = FitWidget::new(&rs, 1);
+        let mut fit = FitWidget::new(1);
         fit.set_data(&x, &y);
         fit.set_selected_choice(rsplot::FitModelChoice::IterativeGaussian);
         fit.set_fit_background(background);
@@ -720,7 +717,7 @@ fn background_dialog_previews_the_fit_range() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let (plot, handle) = zoomed_line_plot(&rs);
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     assert!(plot.set_fit_target(&mut fit, handle));
     let range = fit.fit_range().expect("range seeded from the view window");
     fit.open_background_dialog();
@@ -736,8 +733,7 @@ fn closing_a_configuration_dialog_empties_the_parameter_table() {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
-    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
     fit.borrow_mut().set_open(true);
     let ui_fit = fit.clone();
     let mut harness = Harness::builder()
@@ -779,8 +775,7 @@ fn closing_a_configuration_dialog_empties_the_parameter_table() {
 /// `QMessageBox` ("Estimate Error" / "Fit Error") and emit nothing else.
 #[test]
 fn a_failed_estimate_or_fit_opens_a_message_box() {
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
-    let mut fit = FitWidget::new(&rs, 1);
+    let mut fit = FitWidget::new(1);
     fit.set_data(&[1.0], &[1.0]);
     assert_eq!(fit.message(), None);
 
@@ -802,8 +797,7 @@ fn the_fit_config_title_bar_close_rejects_it() {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
-    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
     fit.borrow_mut().set_open(true);
     let ui_fit = fit.clone();
     let mut harness = Harness::builder()

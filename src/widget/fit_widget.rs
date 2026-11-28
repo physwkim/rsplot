@@ -1,7 +1,3 @@
-use egui::Color32;
-use egui_wgpu::RenderState;
-
-use crate::core::backend::ItemHandle;
 use crate::core::background::{
     Background, BackgroundAlgorithm, BackgroundConfig, BackgroundParams,
 };
@@ -13,8 +9,6 @@ use crate::core::fitting::{
 };
 use crate::core::peaks::{YScaling, guess_fwhm};
 use crate::core::plot::PlotId;
-use crate::render::gpu_curve::CurveData;
-use crate::widget::high_level::PlotWidget;
 
 /// Format a fitted parameter value together with its estimated error as
 /// `value ± error`, mirroring the silx `FitWidget` results table which shows a
@@ -1060,9 +1054,6 @@ impl PeakSearchConfig {
 
 /// A window widget to perform curve fitting on 1D data and display the result.
 pub struct FitWidget {
-    plot: PlotWidget,
-    data_handle: Option<ItemHandle>,
-    fit_handle: Option<ItemHandle>,
     win: crate::widget::detached::DetachedWindow,
     open: bool,
 
@@ -1128,16 +1119,10 @@ pub struct FitWidget {
 }
 
 impl FitWidget {
-    /// Create a new FitWidget with a backing curve plot (a `Plot1D`'s
-    /// widget; not a `Plot1D` itself, which owns a `FitWidget`).
-    pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
-        let mut plot = crate::widget::high_level::curves_plot(render_state, plot_id);
-        plot.set_graph_title("Fit Result");
-
+    /// Create a new FitWidget. It draws no plot: the fit result is shown on
+    /// the plot that owns it as the `Fit <legend>` curve (silx `FitAction`).
+    pub fn new(plot_id: PlotId) -> Self {
         Self {
-            plot,
-            data_handle: None,
-            fit_handle: None,
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new(plot_id).with("fit_widget"),
                 egui::vec2(600.0, 400.0),
@@ -1406,30 +1391,14 @@ impl FitWidget {
         self.y_data = y.to_vec();
         self.sigma_data = sigma.map(<[f64]>::to_vec);
 
-        let curve = CurveData::new(self.x_data.clone(), self.y_data.clone(), Color32::BLUE);
-        if let Some(handle) = self.data_handle {
-            self.plot.update_curve_data(handle, &curve);
-        } else {
-            self.data_handle = Some(self.plot.add_curve_with_legend(
-                &self.x_data,
-                &self.y_data,
-                Color32::BLUE,
-                "Data",
-            ));
-        }
-
         self.clear_fit();
         self.initial_params = None;
         self.estimation_names.clear();
         self.estimated_constraints.clear();
-        self.plot.reset_zoom_to_data();
     }
 
-    /// Drop the previous fit: its curve and results.
+    /// Drop the previous fit's results.
     fn clear_fit(&mut self) {
-        if let Some(handle) = self.fit_handle.take() {
-            self.plot.remove(handle);
-        }
         self.fit_result = None;
         self.fit_points = None;
         self.iterative_result = None;
@@ -1607,15 +1576,6 @@ impl FitWidget {
     fn show_fit(&mut self, result: FitResult) {
         let (cx, cy) =
             fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
-        let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
-        if let Some(handle) = self.fit_handle {
-            self.plot.update_curve_data(handle, &curve);
-        } else {
-            self.fit_handle = Some(
-                self.plot
-                    .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
-            );
-        }
         self.fit_points = Some((cx, cy));
         self.fit_result = Some(result);
         self.status = "Ready";
@@ -1661,34 +1621,17 @@ impl FitWidget {
         let Ok(sigma) = self.ranged_sigma() else {
             self.fit_result = None;
             self.fit_points = None;
-            if let Some(handle) = self.fit_handle.take() {
-                self.plot.remove(handle);
-            }
             return;
         };
         if let Some(result) = func.fit_weighted(&xs, &ys, sigma.as_deref()) {
             let (cx, cy) =
                 fit_curve_with_gaps(&self.x_data, &self.y_data, self.fit_range, &result.y_fit);
-            let curve = CurveData::new(cx.clone(), cy.clone(), Color32::RED);
-            if let Some(handle) = self.fit_handle {
-                self.plot.update_curve_data(handle, &curve);
-            } else {
-                self.fit_handle =
-                    Some(
-                        self.plot
-                            .add_curve_with_legend(&cx, &cy, Color32::RED, "Fit"),
-                    );
-            }
             self.fit_points = Some((cx, cy));
             self.fit_result = Some(result);
         } else {
             // Fit failed
             self.fit_result = None;
             self.fit_points = None;
-            if let Some(handle) = self.fit_handle {
-                self.plot.remove(handle);
-                self.fit_handle = None;
-            }
         }
     }
 
@@ -1969,9 +1912,6 @@ impl FitWidget {
                 if clicks.dismiss {
                     self.open = false;
                 }
-
-                // Show the plot
-                self.plot.show(ui);
             });
         self.win.apply_signals(&signals, &mut self.open);
         self.show_background_dialog(ctx);
