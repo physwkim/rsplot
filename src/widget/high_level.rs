@@ -893,6 +893,9 @@ struct ToolChecks {
     profile_method: ProfileOptionToolButton,
 }
 
+/// Actions a window appends to its plot toolbar; they may read the plot.
+type PlotToolsSlot<'a> = &'a mut dyn FnMut(&mut egui::Ui, &PlotWidget);
+
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
 /// `Plot2D` (`PlotWindow.py`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -8003,7 +8006,7 @@ impl PlotWidget {
     pub(crate) fn show_toolbar_stacked(
         &mut self,
         ui: &mut egui::Ui,
-        plot_tools: &mut dyn FnMut(&mut egui::Ui, &PlotWidget),
+        plot_tools: PlotToolsSlot<'_>,
         tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
@@ -8125,7 +8128,7 @@ impl PlotWidget {
         &mut self,
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
-        plot_tools: Option<&mut dyn FnMut(&mut egui::Ui, &PlotWidget)>,
+        plot_tools: Option<PlotToolsSlot<'_>>,
         inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
         menu: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
@@ -13701,21 +13704,6 @@ impl Plot2D {
         if let Some(method) = out.profile_method {
             self.profile.host.edit_params(|p| p.method = method);
         }
-    }
-
-    /// The toolbar and its tool windows except the colormap dialog, which a
-    /// host that owns the displayed colormap (`ComplexImageView`) draws itself.
-    /// [`Self::show_toolbar`] with `tools` between the output buttons and the
-    /// profile tools.
-    fn show_toolbar_inserting(
-        &mut self,
-        ui: &mut egui::Ui,
-        tools: &mut dyn FnMut(&mut egui::Ui),
-    ) -> ToolbarResponse {
-        self.inner.tool_checked = self.tool_checks();
-        let out = self.inner.show_toolbar_inserting(ui, tools);
-        self.finish_toolbar(ui, &out);
-        out
     }
 
     /// [`PlotWidget::show_toolbar_stacked`] with the tool checks refreshed.
