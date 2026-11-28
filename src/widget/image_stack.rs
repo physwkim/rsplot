@@ -548,7 +548,8 @@ impl Default for PlayState {
 impl PlayState {
     /// Seconds between two ticks (silx `int(1 / framerate * 1e3)` ms).
     pub fn interval(&self) -> f32 {
-        1.0 / self.fps.max(1) as f32
+        // QTimer takes whole milliseconds: 30 fps is 33 ms, not 33.3.
+        ((1.0 / f64::from(self.fps.max(1)) * 1e3) as u32) as f32 / 1e3
     }
 
     /// Start or stop the movie (silx `_playButtonToggled`).
@@ -1352,6 +1353,17 @@ fn shows_waiting_overlay(nav: &FrameNav, schedule: &LoadSchedule) -> bool {
 mod tests {
     use super::*;
     use crate::test_util::HeadlessRun;
+
+    #[test]
+    fn the_play_interval_is_truncated_to_whole_milliseconds() {
+        let play = |fps| PlayState {
+            fps,
+            ..PlayState::default()
+        };
+        assert_eq!(play(30).interval(), 0.033);
+        assert_eq!(play(7).interval(), 0.142);
+        assert_eq!(play(10).interval(), 0.1);
+    }
 
     fn frame(label: &str) -> Option<Frame> {
         Some(Frame::new(
