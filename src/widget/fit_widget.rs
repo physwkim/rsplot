@@ -477,6 +477,19 @@ fn table_cell<R>(
     header: bool,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    table_cell_inset(ui, col, height, header, cell_margin(header), add)
+}
+
+/// `table_cell` with `inset` px between the cell edge and its content; a cell
+/// widget (silx `setCellWidget`) fills the cell less 1 px, not the text margin.
+fn table_cell_inset<R>(
+    ui: &mut egui::Ui,
+    col: usize,
+    height: f32,
+    header: bool,
+    inset: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(COLUMN_WIDTHS[col], height), egui::Sense::hover());
     let visuals = ui.visuals();
@@ -508,7 +521,7 @@ fn table_cell<R>(
     ui.painter().extend(chrome);
     let mut cell = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(cell_margin(header), 0.0)))
+            .max_rect(rect.shrink2(egui::vec2(inset, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     add(&mut cell)
@@ -2368,9 +2381,10 @@ impl FitWidget {
                                     ui.label(format_g(sigma, 6, 3));
                                 });
                                 if self.constraints.len() == n {
-                                    add_requested |= table_cell(ui, 5, ROW_HEIGHT, false, |ui| {
-                                        constraint_cell(ui, i, &mut self.constraints, group(i))
-                                    });
+                                    add_requested |=
+                                        table_cell_inset(ui, 5, ROW_HEIGHT, false, 1.0, |ui| {
+                                            constraint_cell(ui, i, &mut self.constraints, group(i))
+                                        });
                                     constraint_value_cells(
                                         ui,
                                         i,
@@ -2574,6 +2588,35 @@ mod tests {
         let header = h.get_by_label("Parameter").rect().center().y;
         let row = h.get_by_label("Height1").rect().center().y;
         assert!((row - header - 25.5).abs() <= 1.0, "{header} {row}");
+    }
+
+    /// silx sets the Constraints combo as the cell widget, so it fills the
+    /// 100 px column less 1 px each side (98 px wide).
+    #[test]
+    fn constraint_combo_fills_its_column_less_one_pixel_each_side() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(429.0, 393.0));
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let column = h.get_by_label("Constraints").rect().min.x - cell_margin(true);
+        let combo = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|n| n.rect())
+            .find(|r| r.min.x > column && r.min.x < column + 10.0)
+            .expect("a Constraints combo");
+        assert!(
+            (combo.min.x - column - 1.0).abs() <= 0.5,
+            "{combo:?} {column}"
+        );
+        assert!((combo.width() - 98.0).abs() <= 0.5, "{combo:?}");
     }
 
     /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout
