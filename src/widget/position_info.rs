@@ -267,6 +267,8 @@ impl PositionInfo {
         extra: &[(&str, String)],
     ) {
         ui.horizontal(|ui| {
+            // QHBoxLayout's default spacing between the labels.
+            ui.spacing_mut().item_spacing.x = LAYOUT_SPACING;
             let values = self.values(cursor);
             let columns = self
                 .converters
@@ -275,17 +277,40 @@ impl PositionInfo {
                 .zip(values)
                 .chain(extra.iter().map(|(label, value)| (*label, value.clone())));
             for (label, value) in columns {
-                ui.strong(format!("{label}:"));
-                if snapped {
-                    ui.label(value);
-                } else {
-                    ui.colored_label(egui::Color32::RED, value);
-                }
-                ui.add_space(8.0);
+                // silx `QLabel("<b>" + name + ":</b>")` (PositionInfo.py:128).
+                let size = ui.style().text_styles[&egui::TextStyle::Body].size;
+                ui.label(
+                    egui::RichText::new(format!("{label}:"))
+                        .font(crate::widget::plot_font::bold_font_id(ui.ctx(), size))
+                        .color(egui::Color32::BLACK),
+                );
+                // `_PositionInfoLabel.sizeHint`: at least 14 `#` wide.
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let min_width = ui
+                    .painter()
+                    .layout_no_wrap("#".repeat(14), font, egui::Color32::BLACK)
+                    .size()
+                    .x;
+                let size = egui::vec2(min_width, ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(
+                    size,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(min_width);
+                        if snapped {
+                            ui.label(value);
+                        } else {
+                            ui.colored_label(egui::Color32::RED, value);
+                        }
+                    },
+                );
             }
         });
     }
 }
+
+/// Gap between the layout's widgets (Qt `QHBoxLayout` default spacing).
+const LAYOUT_SPACING: f32 = 6.0;
 
 /// The silx empty-field placeholder shown when no cursor is available
 /// (PositionInfo.py:131).
@@ -1132,5 +1157,85 @@ mod converter_error_tests {
         bar.push("Boom", Box::new(|_, _| panic!("converter bug")));
         assert_eq!(bar.values(Some([1.0, 2.0])), ["1", "2", "Error"]);
         assert_eq!(bar.values(None), ["------", "------", "------"]);
+    }
+
+    /// Shapes of the second pass: the plot fonts register after the first.
+    fn bar_shapes(extra: &[(&str, String)]) -> Vec<egui::epaint::ClippedShape> {
+        use crate::test_util::HeadlessRun;
+        let bar = PositionInfo::with_xy();
+        let ctx = egui::Context::default();
+        let mut out = None;
+        for _ in 0..2 {
+            out = Some(ctx.run_headless(egui::RawInput::default(), |ui| {
+                bar.ui_with_extra(ui, None, true, extra);
+            }));
+        }
+        out.unwrap().shapes
+    }
+
+    fn label_format(shapes: &[egui::epaint::ClippedShape], text: &str) -> egui::TextFormat {
+        shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.galley.job.sections[0].format.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {text:?} text"))
+    }
+
+    #[test]
+    fn field_names_are_bold() {
+        // PositionInfo.py:128: `QLabel("<b>" + name + ":</b>")`.
+        let shapes = bar_shapes(&[("Data", "1".into())]);
+        for name in ["X:", "Y:", "Data:"] {
+            let f = label_format(&shapes, name);
+            assert_eq!(f.font_id.family, crate::widget::plot_font::bold_family());
+        }
+        let value = label_format(&shapes, "------");
+        assert_ne!(
+            value.font_id.family,
+            crate::widget::plot_font::bold_family()
+        );
+    }
+
+    #[test]
+    fn field_names_are_black() {
+        // silx QLabel text is the palette's WindowText, not egui's grey.
+        let shapes = bar_shapes(&[]);
+        for name in ["X:", "Y:"] {
+            assert_eq!(label_format(&shapes, name).color, egui::Color32::BLACK);
+        }
+    }
+
+    #[test]
+    fn value_fields_are_at_least_fourteen_hashes_wide() {
+        // `_PositionInfoLabel.sizeHint`: the "------" field is padded to the
+        // width of "##############", so the next name starts that far on.
+        use crate::test_util::HeadlessRun;
+        let bar = PositionInfo::with_xy();
+        let ctx = egui::Context::default();
+        let mut hashes = 0.0;
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            hashes = ui
+                .painter()
+                .layout_no_wrap("#".repeat(14), font, egui::Color32::BLACK)
+                .size()
+                .x;
+            bar.ui(ui, None);
+        });
+        let x_of = |text: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let step = x_of("Y:") - x_of("X:");
+        assert!(step >= hashes + 2.0 * LAYOUT_SPACING, "{step} vs {hashes}");
     }
 }

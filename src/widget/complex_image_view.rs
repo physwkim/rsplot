@@ -536,7 +536,8 @@ pub const RANGE_DIALOG_TEXT: &str = "Set Amplitude Range...";
 /// Pure over an [`egui::Ui`] and the `current` mode (no GPU / [`Plot2D`]).
 /// [`ComplexImageView::show_mode_toolbar`] applies the returned event.
 pub fn mode_toolbar_ui(ui: &mut egui::Ui, current: ComplexMode) -> ModeToolbarEvent {
-    let face = icons::icon_button(ui, mode_icon(current), false, true, &mode_tooltip(current));
+    let face =
+        icons::popup_icon_button(ui, mode_icon(current), false, true, &mode_tooltip(current));
     let mut event = ModeToolbarEvent::default();
     egui::Popup::menu(&face).show(|ui| {
         for &mode in ComplexImageView::supported_complex_modes() {

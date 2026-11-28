@@ -88,3 +88,124 @@ fn panel_docks_right_and_shrinks_the_plot() {
     let tools = h.get_by_label("Draw tools").rect();
     assert!(tools.min.x >= open.max.x, "{tools:?} {open:?}");
 }
+
+/// silx `undoAction`/`redoAction` carry the arrow icons (`_BaseMaskToolsWidget.py:614-627`).
+#[test]
+fn undo_and_redo_are_icon_buttons() {
+    let (h, _) = plot2d();
+    assert!(h.query_by_label("Undo").is_none());
+    assert!(h.query_by_label("Redo").is_none());
+    assert!(h.query_by_label("Undo last mask change Ctrl+Z").is_some());
+    assert!(
+        h.query_by_label("Redo last undone mask change Ctrl+Y")
+            .is_some()
+    );
+}
+
+/// silx `loadColormapRangeBtn` is an icon button at the right of the threshold
+/// button row (`_BaseMaskToolsWidget.py:888-910`).
+#[test]
+fn set_min_max_from_colormap_is_a_refresh_icon_at_the_right_of_the_threshold_row() {
+    let (h, _) = plot2d();
+    let refresh = h
+        .get_by_label("Set min and max values from current colormap range")
+        .rect();
+    assert!(refresh.width() < 40.0, "{refresh:?}");
+    let above = h.get_by_label("Mask image where values are above given threshold");
+    let panel_right = h.get_by_label("Other tools").rect().max.x;
+    assert!(refresh.min.x > above.rect().max.x + 20.0, "{refresh:?}");
+    assert!(refresh.max.x > panel_right - 60.0, "{refresh:?}");
+}
+
+/// silx `minLineEdit` is a `FloatEdit` printing `%g` and spanning the group
+/// (`_BaseMaskToolsWidget.py:917-919`): "0", not "0.0", right of the label.
+#[test]
+fn threshold_min_is_a_full_width_g_formatted_edit() {
+    let (h, _) = plot2d();
+    let edit = h
+        .get_all_by_value("0")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .unwrap();
+    let group_right = h.get_by_label("Other tools").rect().max.x;
+    assert!(edit.width() > 100.0, "{edit:?}");
+    assert!(edit.max.x > group_right - 30.0, "{edit:?} vs {group_right}");
+}
+
+/// silx lays `applyMaskBtn` and `maskNanBtn` out in a `QVBoxLayout`, so both
+/// span the group (`_BaseMaskToolsWidget.py:930-945, 962-975`).
+#[test]
+fn apply_and_not_finite_buttons_span_the_group_width() {
+    let (h, _) = plot2d();
+    let thr = h.get_by_label("Mask below").rect();
+    let nan = h.get_by_label("Mask not finite values").rect();
+    assert!(thr.width() > 170.0, "{thr:?}");
+    assert!(nan.width() > 170.0, "{nan:?}");
+}
+
+/// silx `levelSpinBox` is a `QSpinBox` (1..255) with step arrows
+/// (`_BaseMaskToolsWidget.py:588`).
+#[test]
+fn mask_level_has_step_arrows() {
+    let (mut h, _) = plot2d();
+    h.get_by_label("Increase mask level").click();
+    h.run();
+    assert!(h.query_by_value("2").is_some());
+    h.get_by_label("Decrease mask level").click();
+    h.run();
+    h.get_by_label("Decrease mask level").click();
+    h.run();
+    assert!(
+        h.query_by_value("1").is_some(),
+        "level stays at the minimum"
+    );
+}
+
+/// silx grids "Display:" with a slider spanning the group and puts the
+/// "Transparent" and "Opaque" labels under its two ends
+/// (`_BaseMaskToolsWidget.py:568-579`).
+#[test]
+fn transparency_labels_sit_under_the_slider_ends() {
+    let (h, _) = plot2d();
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let transparent = h.get_by_label("Transparent").rect();
+    let opaque = h.get_by_label("Opaque").rect();
+    assert!(slider.width() > 100.0, "{slider:?}");
+    assert!(
+        (transparent.min.x - slider.min.x).abs() < 6.0,
+        "{transparent:?} {slider:?}"
+    );
+    assert!(
+        (opaque.max.x - slider.max.x).abs() < 12.0,
+        "{opaque:?} {slider:?}"
+    );
+}
+
+/// Fusion frames a `QToolButton` outside a toolbar even at rest: 24x23 around
+/// a 16 px icon, 25 px pitch (measured on silx's mask dock).
+#[test]
+fn panel_tool_buttons_are_framed_24_by_23() {
+    let (h, _) = plot2d();
+    for tip in [
+        "Undo last mask change Ctrl+Z",
+        "Redo last undone mask change Ctrl+Y",
+        "Load mask from file",
+        "Disable masking",
+        "Mask image where values are below given threshold",
+    ] {
+        let r = h.get_by_label(tip).rect();
+        assert_eq!((r.width(), r.height()), (24.0, 23.0), "{tip}");
+    }
+    let undo = h.get_by_label("Undo last mask change Ctrl+Z").rect();
+    let redo = h.get_by_label("Redo last undone mask change Ctrl+Y").rect();
+    assert_eq!(redo.min.x - undo.min.x, 25.0);
+}
+
+/// silx's mask dock is about 230 px wide; the group content is the panel less
+/// the panel and group margins (2 x 15 px).
+#[test]
+fn mask_panel_is_about_230_px_wide() {
+    let (h, _) = plot2d();
+    let w = h.get_by_label("Mask below").rect().width();
+    assert!((196.0..=204.0).contains(&w), "{w}");
+}

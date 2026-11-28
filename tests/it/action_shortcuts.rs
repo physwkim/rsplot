@@ -106,7 +106,7 @@ fn overflow_menu_toggles_pan_with_arrow_keys() {
         });
     h.run();
     assert!(plot.borrow().pan_with_arrow_keys());
-    h.get_by_label("…").click();
+    h.get_by_label("Plot options").click();
     h.run();
     h.get_by_label("Pan with arrow keys").click();
     h.run();

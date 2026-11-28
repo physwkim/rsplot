@@ -26,6 +26,7 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2};
 
 use crate::core::colormap::{Colormap, Normalization};
 use crate::core::ticklayout::{nice_numbers, number_of_digits};
+use crate::widget::plot_font;
 
 /// Orientation of the gradient bar (silx `ColorBar` is orientation-agnostic;
 /// `ColorScaleBar`/`_TickBar` lay out vertically, the horizontal form mirrors
@@ -88,8 +89,8 @@ const LINE_WIDTH: f32 = 10.0;
 /// Gradient-strip thickness in points (silx `_ColorScale.setFixedWidth(25)`),
 /// minus its 1px border on each side.
 const BAR_THICKNESS: f32 = 25.0;
-/// Tick label font size in points (silx `_TickBar._FONT_SIZE`).
-const TICK_FONT_SIZE: f32 = 11.0;
+/// Tick label font size in pixels (silx `_TickBar._FONT_SIZE`, a pixel size).
+const TICK_FONT_SIZE: f32 = 10.0;
 /// Gap between a tick mark and its label, in points.
 const TICK_LABEL_GAP: f32 = 3.0;
 /// Height reserved for each min/max end-label row above and below a vertical
@@ -98,6 +99,8 @@ const END_LABEL_HEIGHT: f32 = 14.0;
 /// Margin kept free at both ends of the bar so edge tick labels fit (silx
 /// `ColorScaleBar._TEXT_MARGIN`, shared by `_ColorScale` and `_TickBar`).
 const TEXT_MARGIN: f32 = 5.0;
+/// Gradient control points (silx `ColorScaleBar._NB_CONTROL_POINTS`).
+const NB_CONTROL_POINTS: usize = 256;
 /// silx default tick density (`_TickBar.DEFAULT_TICK_DENSITY`): ticks per pixel.
 const DEFAULT_TICK_DENSITY: f64 = 0.015;
 
@@ -217,6 +220,8 @@ impl ColorBarWidget {
                 column.bottom() - COLORBAR_MARGIN,
             ),
         );
+        ui.painter()
+            .rect_filled(column, egui::CornerRadius::ZERO, Color32::WHITE);
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             self.ui(ui, inner.size())
         })
@@ -232,7 +237,8 @@ impl ColorBarWidget {
         if !ui.is_rect_visible(rect) {
             return response;
         }
-        let fg = ui.visuals().text_color();
+        // silx draws with the palette's `WindowText` on white: black.
+        let fg = Color32::BLACK;
         let painter = ui.painter_at(rect);
         self.paint(&painter, rect, fg);
         // Hover over the gradient shows the value under the pointer (silx
@@ -291,7 +297,7 @@ impl ColorBarWidget {
         let gradient_rect = self.gradient_rect(bar_rect);
         // No colormap: the Disabled WindowText pen and no gradient.
         let stroke = if self.colormap.is_some() {
-            self.paint_gradient(painter, gradient_rect);
+            self.paint_gradient(painter, bar_rect, gradient_rect);
             stroke
         } else {
             Stroke::new(1.0_f32, fg.gamma_multiply(0.4))
@@ -409,38 +415,68 @@ impl ColorBarWidget {
         }
     }
 
-    /// Fill the strip with 256 gradient steps (silx `_ColorScale`,
-    /// `_NB_CONTROL_POINTS = 256`). `vmax` is at the high-value end.
-    fn paint_gradient(&self, painter: &egui::Painter, bar_rect: Rect) {
+    /// Fill `strip` with the colormap gradient (silx `_ColorScale`): a linear
+    /// gradient with `_NB_CONTROL_POINTS = 256` stops stretched over the whole
+    /// `bar_rect` (`QGradient.StretchToDeviceMode`) and shown through `strip`,
+    /// so colours blend smoothly between control points.
+    fn paint_gradient(&self, painter: &egui::Painter, bar_rect: Rect, strip: Rect) {
         let Some(colormap) = &self.colormap else {
             return;
         };
-        let n = 256usize;
-        let length = self.bar_length(bar_rect);
-        let step = length / n as f32;
-        for i in 0..n {
-            // i = 0 at the low-value end -> LUT 0 (vmin); i = n-1 -> LUT 255.
-            let c = colormap.sample(i, 256);
-            let color = Color32::from_rgb(c[0], c[1], c[2]);
-            let strip = match self.orientation {
+        let along = |r: Rect| match self.orientation {
+            ColorBarOrientation::Vertical => (r.top(), r.bottom()),
+            ColorBarOrientation::Horizontal => (r.left(), r.right()),
+        };
+        let (bar_lo, bar_hi) = along(bar_rect);
+        let (lo, hi) = along(strip);
+        // Stop position `t` (0 = vmin end) -> coordinate along the axis.
+        let coord = |t: f32| match self.orientation {
+            ColorBarOrientation::Vertical => bar_hi - t * (bar_hi - bar_lo),
+            ColorBarOrientation::Horizontal => bar_lo + t * (bar_hi - bar_lo),
+        };
+        let t_at = |c: f32| match self.orientation {
+            ColorBarOrientation::Vertical => (bar_hi - c) / (bar_hi - bar_lo),
+            ColorBarOrientation::Horizontal => (c - bar_lo) / (bar_hi - bar_lo),
+        };
+        let last = (NB_CONTROL_POINTS - 1) as f32;
+        let color_at = |t: f32| {
+            let x = (t * last).clamp(0.0, last);
+            let (i, f) = (x.floor() as usize, x.fract());
+            let a = colormap.sample(i, NB_CONTROL_POINTS);
+            let b = colormap.sample((i + 1).min(NB_CONTROL_POINTS - 1), NB_CONTROL_POINTS);
+            let mix = |k: usize| (f32::from(a[k]) * (1.0 - f) + f32::from(b[k]) * f).round() as u8;
+            Color32::from_rgb(mix(0), mix(1), mix(2))
+        };
+        // Cut positions: both edges of the strip and every control point
+        // between them, in increasing coordinate.
+        let mut cuts = vec![lo];
+        let mut stops: Vec<f32> = (0..NB_CONTROL_POINTS)
+            .map(|i| coord(i as f32 / last))
+            .filter(|&c| c > lo && c < hi)
+            .collect();
+        stops.sort_by(f32::total_cmp);
+        cuts.extend(stops);
+        cuts.push(hi);
+        let mut mesh = egui::Mesh::default();
+        for c in cuts {
+            let color = color_at(t_at(c));
+            match self.orientation {
                 ColorBarOrientation::Vertical => {
-                    // Low value (i = 0) at the bottom, high at the top.
-                    let y1 = bar_rect.bottom() - i as f32 * step;
-                    Rect::from_min_max(
-                        pos2(bar_rect.left(), y1 - step - 0.5),
-                        pos2(bar_rect.right(), y1),
-                    )
+                    mesh.colored_vertex(pos2(strip.left(), c), color);
+                    mesh.colored_vertex(pos2(strip.right(), c), color);
                 }
                 ColorBarOrientation::Horizontal => {
-                    let x0 = bar_rect.left() + i as f32 * step;
-                    Rect::from_min_max(
-                        pos2(x0, bar_rect.top()),
-                        pos2(x0 + step + 0.5, bar_rect.bottom()),
-                    )
+                    mesh.colored_vertex(pos2(c, strip.top()), color);
+                    mesh.colored_vertex(pos2(c, strip.bottom()), color);
                 }
-            };
-            painter.rect_filled(strip, egui::CornerRadius::ZERO, color);
+            }
+            let n = mesh.vertices.len() as u32;
+            if n >= 4 {
+                mesh.add_triangle(n - 4, n - 3, n - 2);
+                mesh.add_triangle(n - 3, n - 1, n - 2);
+            }
         }
+        painter.add(egui::Shape::mesh(mesh));
     }
 
     /// Draw major ticks (with labels) and minor sub-ticks along the bar.
@@ -453,7 +489,7 @@ impl ColorBarWidget {
         }
         let length = self.bar_length(bar_rect) as f64;
         let nticks = self.nb_ticks(length);
-        let font = FontId::proportional(TICK_FONT_SIZE);
+        let font = plot_font::font_id(painter.ctx(), TICK_FONT_SIZE);
         let Some(layout) = self.tick_layout(nticks, &|text: &str| {
             painter
                 .layout_no_wrap(text.to_owned(), font.clone(), fg)
@@ -463,9 +499,7 @@ impl ColorBarWidget {
             return;
         };
         let stroke = Stroke::new(1.0_f32, fg);
-        // silx paints the `_TickBar` in its own widget, so a tick outside the
-        // value range (extrapolated past the bar) is clipped, not drawn over
-        // the end labels.
+        // silx paints the `_TickBar` in its own widget; keep it off the end labels.
         let painter =
             &painter.with_clip_rect(painter.clip_rect().intersect(match self.orientation {
                 ColorBarOrientation::Vertical => Rect::from_min_max(
@@ -500,14 +534,15 @@ impl ColorBarWidget {
         font: &FontId,
         fg: Color32,
     ) {
-        // UNCLAMPED fraction (silx `_getRelativePosition`, ColorBar.py:808-820):
-        // an out-of-range tick extrapolates past the bar and is clipped by the
-        // widget viewport rather than landing on the bar edge with a wrong label.
+        // silx shows no tick whose value lies outside the colormap range (the
+        // reference render has no `0.0` tick under a bar starting at 0.0183).
         let Some(colormap) = &self.colormap else {
             return;
         };
         let frac = tick_frac(colormap, v);
-        let in_bar = (0.0..=1.0).contains(&frac);
+        if !(0.0..=1.0).contains(&frac) {
+            return;
+        }
         let line_width = if label.is_some() {
             LINE_WIDTH
         } else {
@@ -524,24 +559,17 @@ impl ColorBarWidget {
                     stroke,
                 );
                 if let Some(label) = label {
-                    // An in-range tick landing at the bar edge (frac 0/1) would
-                    // center its label on the clip boundary and lose half the
-                    // glyph; clamp the text center into the bar span
-                    // (chrome::clamp_label_center). An OUT-of-range tick must
-                    // NOT be pulled back in — its label extrapolates with the
-                    // line and clips away (silx viewport clipping).
+                    // A tick at the bar edge (frac 0/1) would center its label
+                    // on the clip boundary and lose half the glyph; clamp the
+                    // text center into the bar span (chrome::clamp_label_center).
                     let galley = painter.layout_no_wrap(label, font.clone(), fg);
                     let half_h = galley.size().y * 0.5;
-                    let cy = if in_bar {
-                        crate::widget::chrome::clamp_label_center(
-                            y,
-                            bar_rect.top(),
-                            bar_rect.bottom(),
-                            half_h,
-                        )
-                    } else {
-                        y
-                    };
+                    let cy = crate::widget::chrome::clamp_label_center(
+                        y,
+                        bar_rect.top(),
+                        bar_rect.bottom(),
+                        half_h,
+                    );
                     painter.galley(
                         pos2(bar_rect.left() - WIDTH_DISP_VAL, cy - half_h),
                         galley,
@@ -559,20 +587,15 @@ impl ColorBarWidget {
                     stroke,
                 );
                 if let Some(label) = label {
-                    // Same edge-overhang guard on the horizontal (x) axis,
-                    // same out-of-range exemption.
+                    // Same edge-overhang guard on the horizontal (x) axis.
                     let galley = painter.layout_no_wrap(label, font.clone(), fg);
                     let half_w = galley.size().x * 0.5;
-                    let cx = if in_bar {
-                        crate::widget::chrome::clamp_label_center(
-                            x,
-                            bar_rect.left(),
-                            bar_rect.right(),
-                            half_w,
-                        )
-                    } else {
-                        x
-                    };
+                    let cx = crate::widget::chrome::clamp_label_center(
+                        x,
+                        bar_rect.left(),
+                        bar_rect.right(),
+                        half_w,
+                    );
                     painter.galley(
                         pos2(cx - half_w, bar_rect.bottom() + TICK_LABEL_GAP),
                         galley,
@@ -586,7 +609,7 @@ impl ColorBarWidget {
     /// Draw the formatted `vmin`/`vmax` labels at the bar ends (silx
     /// `ColorScaleBar._updateMinMax`).
     fn paint_end_labels(&self, painter: &egui::Painter, bar_rect: Rect, fg: Color32) {
-        let font = FontId::proportional(TICK_FONT_SIZE);
+        let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
         let Some((min_text, max_text)) = self.end_label_texts() else {
             return;
         };
@@ -630,7 +653,7 @@ impl ColorBarWidget {
     /// Draw the legend text rotated to run along the bar (silx
     /// `_VerticalLegend`: rotated 270° for the vertical layout).
     fn paint_legend(&self, painter: &egui::Painter, area: Rect, fg: Color32) {
-        let font = FontId::proportional(TICK_FONT_SIZE);
+        let font = plot_font::font_id(painter.ctx(), plot_font::text_px());
         let galley = painter.layout_no_wrap(self.legend.clone(), font, fg);
         match self.orientation {
             ColorBarOrientation::Vertical => {
@@ -948,8 +971,9 @@ mod tests {
     // --- tick clipping (silx paints the _TickBar inside its own widget) ----
 
     #[test]
-    fn a_tick_below_the_range_is_clipped_to_the_tick_bar() {
-        // 0.0183..1.0 has a nice tick at 0.0, below the bar.
+    fn a_tick_outside_the_range_is_not_drawn() {
+        // 0.0183..1.0 has a nice tick at 0.0, past the bar's end: its line
+        // falls below the tick bar and silx's clipping leaves nothing visible.
         let w = ColorBarWidget::new(Colormap::viridis(0.0183, 1.0));
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(70.0, 300.0));
         let bar = w.bar_rect(rect);
@@ -964,15 +988,100 @@ mod tests {
             };
             if t.galley.text().contains('.') && t.galley.text().len() <= 4 {
                 checked += 1;
-                assert!(
-                    s.clip_rect.bottom() <= bar.bottom() + 0.5,
-                    "tick label {:?} clipped to {:?}, bar {bar:?}",
-                    t.galley.text(),
-                    s.clip_rect
-                );
+                assert_ne!(t.galley.text(), "0.0", "tick below vmin was drawn");
             }
         }
         assert!(checked > 0, "no tick labels painted");
+        for s in &out.shapes {
+            if let egui::Shape::LineSegment { points, .. } = &s.shape {
+                assert!(points[0].y <= bar.bottom(), "tick line below the bar");
+            }
+        }
+    }
+
+    #[test]
+    fn labels_and_marks_are_black_with_silx_font_sizes() {
+        // silx: `WindowText` pen (black); tick labels `_FONT_SIZE` = 10 px,
+        // end labels and legend the default 10 pt QLabel font.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0)).with_legend("Legend");
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show_column(ui, column);
+        });
+        let (mut ticks, mut ends) = (0, 0);
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Text(t) => {
+                    let f = &t.galley.job.sections[0].format;
+                    assert_eq!(f.color, Color32::BLACK, "{:?}", t.galley.text());
+                    let text = t.galley.text();
+                    if text.contains('.') && text.len() <= 4 {
+                        ticks += 1;
+                        assert_eq!(f.font_id.size, TICK_FONT_SIZE, "{text:?}");
+                    } else {
+                        ends += 1;
+                        assert_eq!(f.font_id.size, plot_font::text_px(), "{text:?}");
+                    }
+                }
+                egui::Shape::LineSegment { stroke, .. } => {
+                    assert_eq!(stroke.color, Color32::BLACK)
+                }
+                egui::Shape::Rect(r) if r.fill == Color32::TRANSPARENT => {
+                    assert_eq!(r.stroke.color, Color32::BLACK)
+                }
+                _ => {}
+            }
+        }
+        assert!(ticks > 0 && ends > 0);
+    }
+
+    #[test]
+    fn the_side_column_is_painted_white() {
+        // silx's colorbar column is white, not the host panel colour.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let column = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(COLORBAR_WIDTH, 300.0));
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.show_column(ui, column);
+        });
+        let covers = out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Rect(r) => r.fill == Color32::WHITE && r.rect.contains_rect(column),
+            _ => false,
+        });
+        assert!(covers, "no white rect covering the column");
+    }
+
+    #[test]
+    fn the_gradient_is_one_smooth_mesh_not_bands() {
+        // silx `_ColorScale`: a 256-stop QLinearGradient, interpolated between stops.
+        let w = ColorBarWidget::new(Colormap::viridis(0.0, 1.0));
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(70.0, 300.0));
+        let gradient = w.gradient_rect(w.bar_rect(rect));
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            w.paint(ui.painter(), rect, Color32::BLACK);
+        });
+        let bands = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT))
+            .count();
+        assert_eq!(bands, 0, "filled strips are stepped bands");
+        let mesh = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("gradient mesh");
+        let ys: Vec<f32> = mesh.vertices.iter().map(|v| v.pos.y).collect();
+        let lo = ys.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!((lo, hi), (gradient.top(), gradient.bottom()));
+        // One vertex pair per control point inside the strip, plus its edges.
+        assert!(mesh.vertices.len() >= 2 * 240, "{}", mesh.vertices.len());
     }
 
     // --- tick_frac (silx _TickBar._getRelativePosition) -------------------

@@ -8,11 +8,18 @@ use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{Context, FontData, FontFamily, FontId};
 
 const FAMILY_NAME: &str = "rsplot-dejavu-sans";
+const BOLD_FAMILY_NAME: &str = "rsplot-dejavu-sans-bold";
+const DEJAVU_SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf");
 pub(crate) const DEJAVU_SANS: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
 
 /// The named family holding DejaVu Sans.
 pub(crate) fn family() -> FontFamily {
     FontFamily::Name(FAMILY_NAME.into())
+}
+
+/// The named family holding DejaVu Sans Bold (silx's `<b>` labels).
+pub(crate) fn bold_family() -> FontFamily {
+    FontFamily::Name(BOLD_FAMILY_NAME.into())
 }
 
 /// Plot text size: silx's default `QFont` is 10 pt, also for the title.
@@ -30,14 +37,30 @@ pub(crate) fn font_id(ctx: &Context, size: f32) -> FontId {
     if registered {
         return FontId::new(size, family());
     }
-    ctx.add_font(FontInsert::new(
-        FAMILY_NAME,
-        FontData::from_static(DEJAVU_SANS),
-        vec![InsertFontFamily {
-            family: family(),
-            priority: FontPriority::Highest,
-        }],
-    ));
+    for (name, data, family) in [
+        (FAMILY_NAME, DEJAVU_SANS, family()),
+        (BOLD_FAMILY_NAME, DEJAVU_SANS_BOLD, bold_family()),
+    ] {
+        ctx.add_font(FontInsert::new(
+            name,
+            FontData::from_static(data),
+            vec![InsertFontFamily {
+                family,
+                priority: FontPriority::Highest,
+            }],
+        ));
+    }
     ctx.request_repaint();
     FontId::proportional(size)
+}
+
+/// A DejaVu Sans Bold font of `size` logical pixels, with the same
+/// first-pass fallback as [`font_id`].
+pub(crate) fn bold_font_id(ctx: &Context, size: f32) -> FontId {
+    let regular = font_id(ctx, size);
+    if regular.family == family() {
+        FontId::new(size, bold_family())
+    } else {
+        regular
+    }
 }

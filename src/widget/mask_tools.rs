@@ -475,6 +475,120 @@ pub struct MaskToolsWidget {
     events: std::sync::Mutex<Vec<MaskEvent>>,
 }
 
+/// silx `FloatEdit`: a right-aligned line edit spanning the rest of the row,
+/// printing the value as `%g`. Text is parsed as it is typed; unparsable text
+/// leaves the value alone and is replaced by the value once focus is lost.
+/// Gap between neighbouring framed tool buttons: Fusion's 25 px pitch over
+/// 24 px buttons.
+const FRAMED_BUTTON_GAP: f32 = 1.0;
+
+/// Extra gap silx's action layout leaves between button groups (measured 32 px
+/// pitch where neighbours sit 25 px apart).
+const FRAMED_GROUP_GAP: f32 = 7.0;
+
+pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
+    let id = ui.make_persistent_id(salt);
+    let editing = ui.memory(|m| m.has_focus(id));
+    let mut text = ui
+        .data_mut(|d| d.get_temp::<String>(id))
+        .filter(|_| editing)
+        .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
+    let response = egui::TextEdit::singleline(&mut text)
+        .id(id)
+        .horizontal_align(egui::Align::RIGHT)
+        .desired_width(f32::INFINITY)
+        .show(ui)
+        .response;
+    if response.changed()
+        && let Ok(v) = text.trim().parse::<f32>()
+        && v.is_finite()
+    {
+        *value = v;
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<String>(id));
+    }
+}
+
+/// silx `QSpinBox`: a white rounded field holding the value, with a pair of
+/// step arrows at its right edge. Returns the response of the whole box, marked
+/// changed when the value moved.
+pub(crate) fn spin_box(
+    ui: &mut egui::Ui,
+    value: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+    caption: egui::Id,
+    tooltip: &str,
+    up_label: &str,
+    down_label: &str,
+) -> egui::Response {
+    let mut changed = false;
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(3.0)
+        .inner_margin(egui::Margin::symmetric(3, 1));
+    let mut response = frame
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let widgets = &mut ui.visuals_mut().widgets;
+            for w in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+            ] {
+                w.weak_bg_fill = egui::Color32::TRANSPARENT;
+                w.bg_fill = egui::Color32::TRANSPARENT;
+                w.bg_stroke = egui::Stroke::NONE;
+            }
+            ui.add(egui::DragValue::new(value).range(range.clone()))
+                .labelled_by(caption)
+                .on_hover_text(tooltip);
+            let arrow = egui::vec2(11.0, 9.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (up, label) in [(true, up_label), (false, down_label)] {
+                    let (rect, r) = ui.allocate_exact_size(arrow, egui::Sense::click());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                    });
+                    let enabled = if up {
+                        *value < *range.end()
+                    } else {
+                        *value > *range.start()
+                    };
+                    let color = if enabled {
+                        ui.visuals().text_color()
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
+                    let c = rect.center();
+                    let (a, b) = if up { (-2.0, 2.0) } else { (2.0, -2.0) };
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![
+                            c + egui::vec2(0.0, a),
+                            c + egui::vec2(3.0, b),
+                            c + egui::vec2(-3.0, b),
+                        ],
+                        color,
+                        egui::Stroke::NONE,
+                    ));
+                    if r.clicked() && enabled {
+                        *value = if up { *value + 1 } else { *value - 1 };
+                        changed = true;
+                    }
+                }
+            });
+        })
+        .response;
+    if changed {
+        response.mark_changed();
+    }
+    response
+}
+
 /// A titled group box (silx `QGroupBox`): the bold title above a framed
 /// column spanning the panel width.
 pub(crate) fn group_box<R>(
@@ -980,15 +1094,14 @@ impl MaskToolsWidget {
         text: &str,
         tooltip: &str,
     ) {
-        if crate::widget::icons::icon_or_text_button(
-            ui,
-            icon,
-            text,
-            self.active_tool == tool,
-            tooltip,
-        )
-        .clicked()
-        {
+        let checked = self.active_tool == tool;
+        let response = match icon {
+            Some(name) => icons::framed_icon_button(ui, name, checked, true, tooltip),
+            None => ui
+                .add(egui::Button::new(text).selected(checked))
+                .on_hover_text(tooltip),
+        };
+        if response.clicked() {
             self.active_tool = tool;
         }
     }
@@ -1006,8 +1119,9 @@ impl MaskToolsWidget {
     ) {
         group_box(ui, "Threshold", |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
                 for mode in ThresholdMode::ALL {
-                    if icons::icon_button(
+                    if icons::framed_icon_button(
                         ui,
                         mode.icon(),
                         self.threshold_mode == mode,
@@ -1019,30 +1133,41 @@ impl MaskToolsWidget {
                         self.threshold_mode = mode;
                     }
                 }
-                if ui
-                    .button("Set min-max from colormap")
-                    .on_hover_text("Set min and max values from current colormap range")
+                // silx `loadColormapRangeBtn`, after an expanding spacer.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::framed_icon_button(
+                        ui,
+                        "view-refresh",
+                        false,
+                        true,
+                        "Set min and max values from current colormap range",
+                    )
                     .clicked()
-                {
-                    self.threshold_min = colormap_range.0;
-                    self.threshold_max = colormap_range.1;
-                }
+                    {
+                        self.threshold_min = colormap_range.0;
+                        self.threshold_max = colormap_range.1;
+                    }
+                });
             });
             let mode = self.threshold_mode;
             if mode.shows_min() {
                 ui.horizontal(|ui| {
                     ui.label("Min:");
-                    ui.add(egui::DragValue::new(&mut self.threshold_min).speed(0.1));
+                    float_edit(ui, "threshold_min", &mut self.threshold_min);
                 });
             }
             if mode.shows_max() {
                 ui.horizontal(|ui| {
                     ui.label("Max:");
-                    ui.add(egui::DragValue::new(&mut self.threshold_max).speed(0.1));
+                    float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });
             }
             if ui
-                .add_enabled(applicable, egui::Button::new(mode.apply_label()))
+                .add_enabled(
+                    applicable,
+                    egui::Button::new(mode.apply_label())
+                        .min_size(egui::vec2(ui.available_width(), 0.0)),
+                )
                 .on_hover_text(mode.tooltip())
                 .clicked()
             {
@@ -1088,14 +1213,17 @@ impl MaskToolsWidget {
                 ui.horizontal(|ui| {
                     let caption = ui.label("Mask level:");
                     let mut level = self.level;
-                    if ui
-                        .add(egui::DragValue::new(&mut level).range(1..=255))
-                        .labelled_by(caption.id)
-                        .on_hover_text(
-                            "Choose which mask level is edited.\n\
-                             A mask can have up to 255 non-overlapping levels.",
-                        )
-                        .changed()
+                    if spin_box(
+                        ui,
+                        &mut level,
+                        1..=255,
+                        caption.id,
+                        "Choose which mask level is edited.\n\
+                         A mask can have up to 255 non-overlapping levels.",
+                        "Increase mask level",
+                        "Decrease mask level",
+                    )
+                    .changed()
                     {
                         self.level = level;
                     }
@@ -1106,8 +1234,10 @@ impl MaskToolsWidget {
             // alpha, other masked levels at half. Routed through `set_transparency`
             // so the change clamps and re-renders the overlay LUT.
             let mut alpha = self.alpha;
+            let mut label_width = 0.0;
             ui.horizontal(|ui| {
-                ui.label("Display:");
+                label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
+                ui.spacing_mut().slider_width = ui.available_width();
                 if ui
                     .add(
                         egui::Slider::new(&mut alpha, 0.3..=1.0)
@@ -1120,7 +1250,9 @@ impl MaskToolsWidget {
                     self.set_transparency(alpha);
                 }
             });
+            // The labels sit under the slider's two ends (grid columns 1 and 3).
             ui.horizontal(|ui| {
+                ui.add_space(label_width);
                 ui.label(egui::RichText::new("Transparent").small().strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new("Opaque").small().strong());
@@ -1130,6 +1262,7 @@ impl MaskToolsWidget {
 
         group_box(ui, "Draw tools", |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
                 self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
                 self.tool_button(
                     ui,
@@ -1199,39 +1332,54 @@ impl MaskToolsWidget {
     /// The silx "Mask" group's action row: load, save, undo, redo, invert,
     /// clear, clear all.
     fn show_mask_actions(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = FRAMED_BUTTON_GAP;
         // Load.../Save... file actions (silx `loadAction`/`saveAction`,
         // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
         // the file; for HDF5 the dataset choice then runs through the modal
         // below. Errors from the native shims are swallowed like silx's
         // QMessageBox warnings (no in-app caller to surface them to here).
-        if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked() {
+        if icons::framed_icon_button(ui, "document-open", false, true, "Load mask from file")
+            .clicked()
+        {
             let _ = self.load_mask_dialog();
         }
-        if icons::icon_button(ui, "document-save", false, true, "Save mask to file").clicked() {
+        if icons::framed_icon_button(ui, "document-save", false, true, "Save mask to file")
+            .clicked()
+        {
             let _ = self.save_mask_dialog();
         }
-        if ui
-            .add_enabled(self.can_undo(), egui::Button::new("Undo"))
-            .on_hover_text("Undo last mask change Ctrl+Z")
-            .on_disabled_hover_text("Undo last mask change Ctrl+Z")
-            .clicked()
+        ui.add_space(FRAMED_GROUP_GAP);
+        // silx `undoAction` / `redoAction`: the SP_ArrowBack / SP_ArrowForward
+        // standard icons, enabled by `sigUndoable` / `sigRedoable`.
+        if icons::framed_icon_button(
+            ui,
+            "mask-undo",
+            false,
+            self.can_undo(),
+            "Undo last mask change Ctrl+Z",
+        )
+        .clicked()
         {
             self.undo();
         }
-        if ui
-            .add_enabled(self.can_redo(), egui::Button::new("Redo"))
-            .on_hover_text("Redo last undone mask change Ctrl+Y")
-            .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
-            .clicked()
+        if icons::framed_icon_button(
+            ui,
+            "mask-redo",
+            false,
+            self.can_redo(),
+            "Redo last undone mask change Ctrl+Y",
+        )
+        .clicked()
         {
             self.redo();
         }
+        ui.add_space(FRAMED_GROUP_GAP);
         // Invert the current level, either by button or the silx Ctrl+I
         // shortcut (`invertAction`, `_BaseMaskToolsWidget.py:649`). `COMMAND`
         // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
         let invert_shortcut =
             ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-        if icons::icon_button(
+        if icons::framed_icon_button(
             ui,
             "mask-invert",
             false,
@@ -1244,7 +1392,7 @@ impl MaskToolsWidget {
             self.invert();
             self.commit();
         }
-        if icons::icon_button(
+        if icons::framed_icon_button(
             ui,
             "mask-clear",
             false,
@@ -1257,7 +1405,7 @@ impl MaskToolsWidget {
             self.commit();
         }
         if self.multiple_masks == MultipleMasks::Exclusive
-            && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
+            && icons::framed_icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
                 .clicked()
         {
             self.clear_all();
@@ -2975,18 +3123,16 @@ mod tests {
     #[test]
     fn undo_and_redo_have_the_silx_tooltips() {
         use egui_kittest::kittest::Queryable;
-        for (button, tip) in [
-            ("Undo", "Undo last mask change Ctrl+Z"),
-            ("Redo", "Redo last undone mask change Ctrl+Y"),
+        for tip in [
+            "Undo last mask change Ctrl+Z",
+            "Redo last undone mask change Ctrl+Y",
         ] {
             let w = std::rc::Rc::new(std::cell::RefCell::new(MaskToolsWidget::new(4, 4)));
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(900.0, 300.0))
                 .build_ui(move |ui| w.borrow_mut().show_toolbar(ui));
             h.run();
-            h.get_by_label(button).hover();
-            h.run();
-            assert!(h.query_by_label(tip).is_some(), "{button}");
+            assert!(h.query_by_label(tip).is_some(), "{tip}");
         }
     }
 
@@ -3055,8 +3201,8 @@ mod tests {
         let xs: Vec<f32> = [
             "Load mask from file",
             "Save mask to file",
-            "Undo",
-            "Redo",
+            "Undo last mask change Ctrl+Z",
+            "Redo last undone mask change Ctrl+Y",
             "Invert current mask (Ctrl+I)",
             "Clear current mask level (Del)",
             "Clear all mask levels",
@@ -3172,10 +3318,10 @@ mod tests {
     fn toolbar_tool_buttons_paint_silx_icon_textures() {
         // silx `drawActionGroup`: browse (pan), rectangle, ellipse, polygon
         // and pencil are icon-only tool buttons, plus load, save, invert, clear
-        // and clear all; there is no eraser action.
+        // clear all, undo and redo; there is no eraser action.
         let mut w = MaskToolsWidget::new(4, 4);
         let n = crate::widget::icons::textured_meshes(|ui| w.show_toolbar(ui));
-        assert_eq!(n, 10);
+        assert_eq!(n, 12);
     }
 
     use super::*;

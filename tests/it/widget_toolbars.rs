@@ -51,6 +51,22 @@ fn click<W>(h: &mut Harness<'_>, _w: &Rc<RefCell<W>>, label: &str) {
     h.run();
 }
 
+/// Right-click the empty end of the toolbar row, which holds the rsplot-only
+/// controls of a window that has no silx options button.
+fn open_extras_menu(h: &mut Harness<'_>) {
+    let pos = egui::pos2(1590.0, 15.0);
+    h.hover_at(pos);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        });
+    }
+    h.run();
+}
+
 const ZOOM_PAN: [&str; 2] = ["Zoom-in on mouse selection", "Pan the view"];
 const OUTPUT: [&str; 3] = [
     "Copy a snapshot of the plot into the clipboard",
@@ -81,7 +97,10 @@ fn expect(parts: &[&[&str]]) -> Vec<String> {
 
 /// The labels of the main row: silx toolbars only, without the overflow menu.
 fn main_row(h: &Harness<'_>) -> Vec<String> {
-    labels(h).into_iter().filter(|l| l != "…").collect()
+    labels(h)
+        .into_iter()
+        .filter(|l| l != "Plot options")
+        .collect()
 }
 
 #[test]
@@ -282,8 +301,8 @@ fn compare_images_modes_are_silx_dropdown_buttons_and_a_keypoints_toggle() {
 fn compare_images_toolbar_is_silx_order_with_the_rest_in_the_extras_menu() {
     // silx CompareImages: InteractiveModeToolBar, ImageToolBar (reset,
     // colormap, aspect, X/Y origin), CompareImagesToolBar. The rsplot-only
-    // buttons sit in the trailing "…" menu.
-    let (mut h, w) = harness(
+    // buttons sit in the options menu.
+    let (mut h, _w) = harness(
         |rs| CompareImages::new(rs, 0),
         |ui, v| {
             v.show_toolbar(ui);
@@ -306,7 +325,7 @@ fn compare_images_toolbar_is_silx_order_with_the_rest_in_the_extras_menu() {
         ],
         "{l:?}"
     );
-    click(&mut h, &w, "…");
+    open_extras_menu(&mut h);
     for want in [
         "X-axis scale is linear",
         "Y-axis scale is linear",
@@ -457,15 +476,14 @@ fn image_view_toolbar_is_one_row_and_the_rsplot_buttons_sit_in_the_overflow_menu
                 n.accesskit_node().label().unwrap_or_default(),
             )
         })
-        .filter(|(_, label)| label != "…")
+        .filter(|(_, label)| label != "Plot options")
         .collect();
     assert!(
         ys.iter().all(|(y, _)| (y - ys[0].0).abs() < 1.0),
         "second row: {ys:?}"
     );
-    // The "…" menu holds them.
-    h.get_by_label("…").click();
-    h.run();
+    // The options menu holds them.
+    open_extras_menu(&mut h);
     let l = labels(&h);
     for label in rsplot_only {
         assert!(

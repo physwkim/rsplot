@@ -37,6 +37,7 @@ macro_rules! icon_table {
 }
 
 icon_table!(
+    "mdi6-menu",
     "compare-align-auto",
     "compare-align-center",
     "compare-align-origin",
@@ -138,6 +139,9 @@ icon_table!(
     "mask-invert",
     "mask-clear",
     "mask-clear-all",
+    "mask-undo",
+    "view-refresh",
+    "mask-redo",
     "document-open",
     "plot-roi-below",
     "plot-roi-between",
@@ -307,7 +311,7 @@ pub(crate) fn paint_icon(ui: &Ui, rect: Rect, name: &'static str, mode: IconMode
 pub(crate) const TOOLBAR_ICON_PX: f32 = 24.0;
 
 /// Padding Qt Fusion adds around the icon in a `QToolButton` (32x31 for 24 px).
-const BUTTON_PAD: egui::Vec2 = vec2(8.0, 7.0);
+pub(crate) const BUTTON_PAD: egui::Vec2 = vec2(8.0, 7.0);
 
 /// An icon-only button, as a silx toolbar/`QToolButton`: `checked` is a
 /// background highlight, `!enabled` paints the Qt disabled pixmap.
@@ -382,11 +386,80 @@ pub(crate) fn paint_frame(ui: &Ui, rect: Rect, checked: bool, hovered: bool, pre
     }
 }
 
+/// The resting frame of an always-framed Fusion tool button: the
+/// `darker(140)` outline over a vertical gradient `lighter(107)` to
+/// `lighter(101)`.
+fn paint_idle_frame(ui: &Ui, rect: Rect, enabled: bool) {
+    let bg = ui.visuals().panel_fill;
+    let (top, bottom) = (scaled(bg, 107, 100), scaled(bg, 101, 100));
+    let inner = rect.shrink(1.0);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(inner.left_top(), top);
+    mesh.colored_vertex(inner.right_top(), top);
+    mesh.colored_vertex(inner.right_bottom(), bottom);
+    mesh.colored_vertex(inner.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    let painter = ui.painter();
+    painter.add(mesh);
+    let outline = scaled(bg, 100, 140);
+    let outline = if enabled {
+        outline
+    } else {
+        outline.gamma_multiply(0.5)
+    };
+    painter.rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0, outline),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// The shared button frame: size, hover/checked highlight, disabled mode and
 /// tooltip. `paint` draws the content into the icon rect (mode, foreground).
 pub(crate) fn icon_button_with(
     ui: &mut Ui,
     icon_px: f32,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+    paint: impl FnOnce(&Ui, Rect, IconMode, Color32),
+) -> egui::Response {
+    icon_button_core(ui, icon_px, false, checked, enabled, tooltip, paint)
+}
+
+/// A `QToolButton` outside a toolbar: Fusion draws it with its frame at rest
+/// (measured 24x23 around a 16 px icon, outline `darker(140)` over a vertical
+/// gradient from `lighter(107)` to `lighter(101)`), as in silx's panels.
+pub(crate) fn framed_icon_button(
+    ui: &mut Ui,
+    name: &'static str,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    icon_button_core(
+        ui,
+        FRAMED_ICON_PX,
+        true,
+        checked,
+        enabled,
+        tooltip,
+        |ui, rect, mode, _| {
+            paint_icon(ui, rect, name, mode);
+        },
+    )
+}
+
+/// Icon size of a button in a panel rather than a toolbar (silx default
+/// `QToolButton` icon size, Fusion `PM_ButtonIconSize`).
+pub(crate) const FRAMED_ICON_PX: f32 = 16.0;
+
+fn icon_button_core(
+    ui: &mut Ui,
+    icon_px: f32,
+    framed: bool,
     checked: bool,
     enabled: bool,
     tooltip: &str,
@@ -407,13 +480,13 @@ pub(crate) fn icon_button_with(
     });
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, checked);
-        paint_frame(
-            ui,
-            rect,
-            checked,
-            enabled && response.hovered(),
-            response.is_pointer_button_down_on(),
-        );
+        let hovered = enabled && response.hovered();
+        let pressed = response.is_pointer_button_down_on();
+        if framed && !checked && !hovered && !pressed {
+            paint_idle_frame(ui, rect, enabled);
+        } else {
+            paint_frame(ui, rect, checked, hovered, pressed);
+        }
         let (mode, color) = if enabled {
             (IconMode::Normal, visuals.fg_stroke.color)
         } else {
@@ -430,6 +503,46 @@ pub(crate) fn icon_button_with(
         );
     }
     response
+}
+
+/// An [`icon_button`] that opens a menu, as a `QToolButton` with
+/// `InstantPopup`: Fusion draws the down arrow inside the button's bottom-right
+/// corner (`QFusionStyle::drawComplexControl`, `PM_MenuButtonIndicator` 12:
+/// a 6x6 cell at `(right - 7, height - 8)` holding the arrow).
+pub(crate) fn popup_icon_button(
+    ui: &mut Ui,
+    name: &'static str,
+    checked: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let response = icon_button(ui, name, checked, enabled, tooltip);
+    if ui.is_rect_visible(response.rect) {
+        let cell = response.rect.max - vec2(8.0, 8.0);
+        let color = if enabled && ui.is_enabled() {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        paint_down_arrow(ui, egui::pos2(cell.x + 3.0, cell.y + 1.0), 6.0, color);
+    }
+    response
+}
+
+/// Fusion's down arrow: a triangle `width` wide with its base at `base_y`
+/// centred on `x`, in `color` at alpha 160.
+fn paint_down_arrow(ui: &Ui, base: egui::Pos2, width: f32, color: Color32) {
+    let color = color.gamma_multiply(160.0 / 255.0);
+    let half = width / 2.0;
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(base.x - half, base.y),
+            egui::pos2(base.x + half, base.y),
+            egui::pos2(base.x, base.y + half + 0.5),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
 }
 
 /// The arrow part of a Qt `MenuButtonPopup` tool button (silx `ZoomModeAction`
@@ -461,17 +574,12 @@ pub(crate) fn dropdown_arrow_button(
             response.hovered(),
             response.is_pointer_button_down_on(),
         );
-        let color = ui.visuals().text_color().gamma_multiply(160.0 / 255.0);
-        let (cx, y) = (rect.center().x, rect.min.y + 13.0);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(cx - 4.0, y),
-                egui::pos2(cx + 4.0, y),
-                egui::pos2(cx, y + 4.5),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
+        paint_down_arrow(
+            ui,
+            egui::pos2(rect.center().x, rect.min.y + 13.0),
+            8.0,
+            ui.visuals().text_color(),
+        );
     }
     response
 }
@@ -705,6 +813,52 @@ mod tests {
         );
     }
 
+    /// The down-arrow triangles (3-point paths) `add` paints, with the rect
+    /// of the response it returns.
+    fn arrows(add: impl FnOnce(&mut Ui) -> egui::Response) -> (Rect, Vec<Rect>) {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut add = Some(add);
+        let mut button = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            if let Some(add) = add.take() {
+                button = add(ui).rect;
+            }
+        });
+        out.textures_delta.clear();
+        let found = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Path(p) if p.points.len() == 3 => Some(Rect::from_points(&p.points)),
+                _ => None,
+            })
+            .collect();
+        (button, found)
+    }
+
+    #[test]
+    fn a_popup_icon_button_draws_fusions_arrow_in_its_bottom_right_corner() {
+        let (button, found) = arrows(|ui| popup_icon_button(ui, "plot-symbols", false, true, "t"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        let arrow = found[0];
+        // Measured on silx (32x31 button): the arrow spans 6 px, 4 rows,
+        // 8 px in from the right edge and 7 above the bottom.
+        assert_eq!(arrow.width(), 6.0);
+        assert!((3.5..=4.5).contains(&arrow.height()), "{arrow:?}");
+        assert_eq!(arrow.min.x, button.max.x - 8.0);
+        assert_eq!(arrow.min.y, button.max.y - 7.0);
+    }
+
+    #[test]
+    fn a_plain_icon_button_has_no_arrow() {
+        let (_, found) = arrows(|ui| icon_button(ui, "plot-symbols", false, true, "t"));
+        assert!(found.is_empty());
+    }
+
     #[test]
     fn silx_icons_of_the_mask_ruler_viewpoint_and_roi_controls_are_bundled() {
         for name in [
@@ -818,6 +972,42 @@ mod tests {
             })
             .collect();
         (button, rects)
+    }
+
+    #[test]
+    fn framed_button_rests_on_a_gradient_inside_the_outline() {
+        // Measured on silx's mask dock over window 236: outline 171, fill
+        // running 253 (top) to 238 (bottom).
+        let ctx = Context::default();
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = Color32::from_gray(236);
+        ctx.set_visuals(visuals);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 100.0))),
+            ..Default::default()
+        };
+        let mut size = vec2(0.0, 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            size = framed_icon_button(ui, "mask-undo", false, true, "t")
+                .rect
+                .size();
+        });
+        out.textures_delta.clear();
+        assert_eq!(size, vec2(24.0, 23.0));
+        let (mut outline, mut colours) = (false, Vec::new());
+        for c in &out.shapes {
+            match &c.shape {
+                egui::Shape::Rect(r) if r.stroke.color.r().abs_diff(171) <= 3 => outline = true,
+                egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() => {
+                    colours.extend(m.vertices.iter().map(|v| v.color));
+                }
+                _ => {}
+            }
+        }
+        assert!(outline);
+        let near = |c: Color32, v: u8| c.r().abs_diff(v) <= 1;
+        assert!(colours.iter().any(|&c| near(c, 253)), "{colours:?}");
+        assert!(colours.iter().any(|&c| near(c, 238)), "{colours:?}");
     }
 
     #[test]
