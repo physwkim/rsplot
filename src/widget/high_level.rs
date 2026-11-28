@@ -2996,7 +2996,7 @@ fn marker_spec_from_data(marker: &Marker) -> MarkerSpec<'_> {
         bg_color: marker.bgcolor,
         font: marker.font,
         is_draggable: marker.is_draggable,
-        constraint: marker.constraint,
+        constraint: marker.constraint.clone(),
     }
 }
 

@@ -63,8 +63,8 @@ pub use crate::core::fitting::{
 };
 pub use crate::core::items::{Baseline, ErrorBars, LineStyle, ScalarMask, Symbol};
 pub use crate::core::marker::{
-    DEFAULT_MARKER_SIZE, Marker, MarkerConstraint, MarkerFont, MarkerKind, TextAnchor,
-    apply_constraint,
+    DEFAULT_MARKER_SIZE, Marker, MarkerConstraint, MarkerFilter, MarkerFont, MarkerKind,
+    TextAnchor, apply_constraint,
 };
 pub use crate::core::peaks::{
     DEFAULT_PEAK_SENSITIVITY, Peak, YScaling, guess_fwhm, guess_yscaling, padded_peak_search,

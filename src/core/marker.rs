@@ -62,7 +62,7 @@ pub enum MarkerKind {
 /// custom filter at drag time with [`Marker::drag_with`] (the faithful port of
 /// silx's callable `setConstraint`), or compose the enum presets with the pure
 /// [`apply_constraint`] free function.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum MarkerConstraint {
     /// No filtering: the marker moves freely to the cursor position (silx
     /// `_defaultConstraint`, which returns its arguments unchanged).
@@ -74,7 +74,36 @@ pub enum MarkerConstraint {
     /// Pin the Y coordinate to the marker's current Y, leaving X free (silx
     /// `Marker._verticalConstraint`: `return x, self.getYPosition()`).
     Vertical,
+    /// An arbitrary filter (silx `setConstraint(callable)`): given the data
+    /// position the cursor dragged to, the position the marker may take.
+    Custom(MarkerFilter),
 }
+
+/// The callable of [`MarkerConstraint::Custom`], shared by the marker mirrors a
+/// backend keeps. Two filters are equal only when they are the same closure.
+#[derive(Clone)]
+pub struct MarkerFilter(std::sync::Arc<dyn Fn(f64, f64) -> (f64, f64) + Send + Sync>);
+
+impl MarkerFilter {
+    /// Wrap `filter`, which maps the dragged-to `(x, y)` to the allowed one.
+    pub fn new(filter: impl Fn(f64, f64) -> (f64, f64) + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(filter))
+    }
+}
+
+impl std::fmt::Debug for MarkerFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MarkerFilter(..)")
+    }
+}
+
+impl PartialEq for MarkerFilter {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for MarkerFilter {}
 
 /// Apply a drag constraint, returning the position the marker is allowed to move
 /// to (silx `MarkerBase.setPosition` calling `getConstraint()(x, y)`,
@@ -87,11 +116,9 @@ pub enum MarkerConstraint {
 /// - [`MarkerConstraint::None`] returns `to` unchanged.
 /// - [`MarkerConstraint::Horizontal`] keeps `from.0` (the current X) and `to.1`.
 /// - [`MarkerConstraint::Vertical`] keeps `to.0` and `from.1` (the current Y).
-///
-/// For a silx arbitrary callable, call the closure directly on `to` rather than
-/// going through a [`MarkerConstraint`].
+/// - [`MarkerConstraint::Custom`] returns what its filter makes of `to`.
 pub fn apply_constraint(
-    constraint: MarkerConstraint,
+    constraint: &MarkerConstraint,
     from: (f64, f64),
     to: (f64, f64),
 ) -> (f64, f64) {
@@ -99,6 +126,7 @@ pub fn apply_constraint(
         MarkerConstraint::None => to,
         MarkerConstraint::Horizontal => (from.0, to.1),
         MarkerConstraint::Vertical => (to.0, from.1),
+        MarkerConstraint::Custom(filter) => (filter.0)(to.0, to.1),
     }
 }
 
@@ -488,8 +516,8 @@ impl Marker {
     /// silx `drag` is `setPosition`, and only the interaction checks
     /// `isDraggable()` before it starts a drag.
     pub fn drag(&mut self, from: (f64, f64), to: (f64, f64)) {
-        let constraint = self.constraint;
-        self.drag_with(to, |x, y| apply_constraint(constraint, from, (x, y)));
+        let constraint = self.constraint.clone();
+        self.drag_with(to, |x, y| apply_constraint(&constraint, from, (x, y)));
     }
 
     /// Drag the marker to `to`, filtering the target through an arbitrary
@@ -665,7 +693,7 @@ mod tests {
         let from = (1.0, 2.0);
         let to = (5.0, 6.0);
         assert_eq!(
-            apply_constraint(MarkerConstraint::None, from, to),
+            apply_constraint(&MarkerConstraint::None, from, to),
             (5.0, 6.0)
         );
     }
@@ -676,7 +704,7 @@ mod tests {
         let from = (1.0, 2.0);
         let to = (5.0, 6.0);
         assert_eq!(
-            apply_constraint(MarkerConstraint::Horizontal, from, to),
+            apply_constraint(&MarkerConstraint::Horizontal, from, to),
             (1.0, 6.0)
         );
     }
@@ -687,8 +715,26 @@ mod tests {
         let from = (1.0, 2.0);
         let to = (5.0, 6.0);
         assert_eq!(
-            apply_constraint(MarkerConstraint::Vertical, from, to),
+            apply_constraint(&MarkerConstraint::Vertical, from, to),
             (5.0, 2.0)
+        );
+    }
+
+    #[test]
+    fn a_custom_constraint_filters_every_drag_and_set_position() {
+        // silx `setConstraint(callable)`: the callable sees each target.
+        let mut m = Marker::vline(1.0).with_constraint(MarkerConstraint::Custom(
+            MarkerFilter::new(|x, y| (x.min(5.0), y)),
+        ));
+        m.drag((1.0, 0.0), (9.0, 3.0));
+        assert_eq!(m.x_position(), Some(5.0));
+        m.set_position(2.0, 0.0);
+        assert_eq!(m.x_position(), Some(2.0));
+        let same = m.constraint.clone();
+        assert_eq!(same, m.constraint);
+        assert_ne!(
+            same,
+            MarkerConstraint::Custom(MarkerFilter::new(|x, y| (x, y)))
         );
     }
 
