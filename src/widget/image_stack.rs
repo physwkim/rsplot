@@ -587,11 +587,62 @@ impl PlayState {
 /// [`Plot2D`]), so the toolbar's button/slider behaviour is unit-testable with
 /// a headless egui context. [`ImageStack::navigation_ui`] applies the returned
 /// [`NavAction`] to its [`FrameNav`].
-/// A frame-browser button: silx `FrameBrowser` sets the icon (`first`,
-/// `previous`, `next`, `last`) with an icon size of the font height.
+/// Scales each channel by `num/den` (Qt `QColor::darker`/`lighter`).
+fn scaled(c: egui::Color32, num: u32, den: u32) -> egui::Color32 {
+    let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
+    egui::Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
+}
+
+/// Qt Fusion's push-button frame, drawn even at rest (unlike a toolbar
+/// button): a `darker(140)` outline, a slightly raised fill, sunken while
+/// pressed.
+fn paint_push_frame(ui: &egui::Ui, rect: egui::Rect, pressed: bool, hovered: bool) {
+    let bg = ui.visuals().panel_fill;
+    let fill = if pressed {
+        scaled(bg, 100, 109)
+    } else if hovered {
+        scaled(bg, 108, 100)
+    } else {
+        scaled(bg, 104, 100)
+    };
+    ui.painter().add(egui::epaint::RectShape::new(
+        rect,
+        2.0,
+        fill,
+        egui::Stroke::new(1.0, scaled(bg, 100, 140)),
+        egui::StrokeKind::Inside,
+    ));
+}
+
+/// A frame-browser button: silx `FrameBrowser` uses a `QPushButton` with the
+/// icon (`first`, `previous`, `next`, `last`) at the font height, spacing 0.
 fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui::Response {
     let px = ui.text_style_height(&egui::TextStyle::Body);
-    icons::icon_button_sized(ui, name, px, false, true, tooltip)
+    let size = egui::vec2(px, px) + egui::vec2(12.0, 10.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_text(tooltip);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name));
+    if ui.is_rect_visible(rect) {
+        paint_push_frame(
+            ui,
+            rect,
+            response.is_pointer_button_down_on(),
+            response.hovered(),
+        );
+        let mode = if ui.is_enabled() {
+            icons::IconMode::Normal
+        } else {
+            icons::IconMode::Disabled
+        };
+        icons::paint_icon(
+            ui,
+            egui::Rect::from_center_size(rect.center(), egui::vec2(px, px)),
+            name,
+            mode,
+        );
+    }
+    response
 }
 
 fn navigation_toolbar_ui(
