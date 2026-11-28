@@ -1,0 +1,52 @@
+//! Qt Fusion light palette as egui [`Visuals`], the look of silx widgets.
+
+use egui::{Color32, Visuals};
+
+/// The Fusion light palette: Window/Button 239, Base 255, text 0,
+/// Highlight (48, 140, 198).
+pub fn fusion_visuals() -> Visuals {
+    let window = Color32::from_gray(239);
+    let text = Color32::BLACK;
+    let outline = Color32::from_gray(170);
+    let mut v = Visuals::light();
+    v.panel_fill = window;
+    v.window_fill = window;
+    v.faint_bg_color = Color32::from_gray(247);
+    v.extreme_bg_color = Color32::WHITE;
+    v.override_text_color = None;
+    v.weak_text_color = Some(Color32::from_gray(190));
+    v.hyperlink_color = Color32::from_rgb(0, 0, 255);
+    v.selection.bg_fill = Color32::from_rgb(48, 140, 198);
+    v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = window;
+    w.noninteractive.weak_bg_fill = window;
+    w.noninteractive.bg_stroke = egui::Stroke::new(1.0, outline);
+    w.noninteractive.fg_stroke = egui::Stroke::new(1.0, text);
+    for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        s.weak_bg_fill = window;
+        s.bg_fill = window;
+        s.bg_stroke = egui::Stroke::new(1.0, outline);
+        s.fg_stroke = egui::Stroke::new(1.0, text);
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fusion_roles_match_qt_palette() {
+        let v = fusion_visuals();
+        assert_eq!(v.panel_fill, Color32::from_gray(239));
+        assert_eq!(v.window_fill, Color32::from_gray(239));
+        assert_eq!(v.extreme_bg_color, Color32::from_gray(255));
+        assert_eq!(v.text_color(), Color32::BLACK);
+        assert_eq!(v.widgets.noninteractive.fg_stroke.color, Color32::BLACK);
+        assert_eq!(v.widgets.inactive.weak_bg_fill, Color32::from_gray(239));
+        assert_eq!(v.selection.bg_fill, Color32::from_rgb(48, 140, 198));
+        assert_eq!(v.selection.stroke.color, Color32::WHITE);
+        assert_eq!(v.hyperlink_color, Color32::from_rgb(0, 0, 255));
+    }
+}
