@@ -20819,6 +20819,10 @@ impl StackView {
         // The row sits on the window grey (silx `QWidget` background), under
         // the widgets, across the full width.
         let background = ui.painter().add(egui::Shape::Noop);
+        // silx's layout spacing: 6 px of window grey above the widgets.
+        let top = ui.cursor().top();
+        // The row centres its 23 px buttons 1 px down.
+        ui.add_space(5.0);
         let row = ui.horizontal(|ui| {
             self.plane_selection_ui(ui);
             ui.label(label);
@@ -20829,7 +20833,7 @@ impl StackView {
         });
         let action = row.inner;
         let full_width =
-            egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), row.response.rect.y_range());
+            egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=row.response.rect.bottom());
         ui.painter().set(
             background,
             egui::Shape::rect_filled(full_width, 0.0, ui.visuals().panel_fill),
