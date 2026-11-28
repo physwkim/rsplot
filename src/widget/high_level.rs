@@ -11485,7 +11485,23 @@ impl Plot1D {
                 }
             }
         }
+        self.refresh_fit_title();
         self.fit.set_open(open);
+    }
+
+    /// silx `FitAction.__updateFitWidget`: the window title names the fitted
+    /// item and the X range it is fitted on.
+    fn refresh_fit_title(&mut self) {
+        let title = match (
+            self.fit_item.and_then(|h| self.inner.item_legend(h)),
+            self.fit.fit_range(),
+        ) {
+            (Some(legend), Some((xmin, xmax))) => {
+                format!("Fitting {legend} on x range {xmin:.6}-{xmax:.6}")
+            }
+            _ => "No curve selected".to_owned(),
+        };
+        self.fit.set_title(title);
     }
 
     /// Ask which curve or histogram to fit (silx `ItemsSelectionDialog`
@@ -11545,6 +11561,7 @@ impl Plot1D {
             let item = handles[*index];
             self.fit_item = Some(item);
             self.inner.set_fit_target(&mut self.fit, item);
+            self.refresh_fit_title();
             self.fit.set_open(true);
         }
     }
@@ -12069,6 +12086,7 @@ impl Plot1D {
             }
             self.inner.sync_fit_overlay(&self.fit, item);
         }
+        self.refresh_fit_title();
     }
 
     /// Apply the toolbar's tool-button clicks and draw the open tool windows.

@@ -266,25 +266,6 @@ fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
     ui.end_row();
 }
 
-/// The finite x extent of `x_data` as a `(min, max)` fit window, or `(0.0, 1.0)`
-/// when there is no finite sample. Used to seed the FitWidget's xmin/xmax when
-/// the user first enables range limiting (silx defaults them to the curve's x
-/// range).
-fn default_fit_range_of(x_data: &[f64]) -> (f64, f64) {
-    let mut it = x_data.iter().copied().filter(|v| v.is_finite());
-    match it.next() {
-        Some(first) => {
-            let (mut lo, mut hi) = (first, first);
-            for v in it {
-                lo = lo.min(v);
-                hi = hi.max(v);
-            }
-            (lo, hi)
-        }
-        None => (0.0, 1.0),
-    }
-}
-
 /// Select the fit-ready `(x, y)` pairs: drop any pair with a non-finite
 /// member, and keep only in-range points when `range` is set (bounds
 /// normalized, inclusive). silx FitManager builds
@@ -1056,6 +1037,8 @@ impl PeakSearchConfig {
 pub struct FitWidget {
     win: crate::widget::detached::DetachedWindow,
     open: bool,
+    /// The window title (silx `FitAction` sets it from the fitted item and range).
+    title: String,
 
     // Data
     x_data: Vec<f64>,
@@ -1128,6 +1111,7 @@ impl FitWidget {
                 egui::vec2(600.0, 400.0),
             ),
             open: false,
+            title: "Fit Widget".to_owned(),
             x_data: Vec::new(),
             y_data: Vec::new(),
             selected_function_idx: 0,
@@ -1161,13 +1145,6 @@ impl FitWidget {
     /// Enable or disable `sqrt(y)` weighting of the fit (silx `WeightFlag`).
     pub fn set_weight_flag(&mut self, flag: bool) {
         self.weight_flag = flag;
-    }
-
-    /// The default fit window when the user first enables range limiting: the
-    /// data's finite x extent (silx initialises xmin/xmax from the active
-    /// curve's x range).
-    fn default_fit_range(&self) -> (f64, f64) {
-        default_fit_range_of(&self.x_data)
     }
 
     /// Set the fit range `[xmin, xmax]`; only points inside it are fitted
@@ -1355,6 +1332,16 @@ impl FitWidget {
     /// last successful fit used an iterative peak model.
     pub fn iterative_result(&self) -> Option<&IterativeFitResult> {
         self.iterative_result.as_ref()
+    }
+
+    /// The window title.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Set the window title (silx `FitAction.__updateFitWidget`).
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = title.into();
     }
 
     /// Is the window currently open?
@@ -1784,7 +1771,7 @@ impl FitWidget {
         let id = self.win.id();
         let size = self.win.size();
         let signals =
-            crate::widget::detached::show_detached(ctx, id, "Fit Widget", size, pos, |ui| {
+            crate::widget::detached::show_detached(ctx, id, &self.title.clone(), size, pos, |ui| {
                 let mut choice = self.selected_choice;
                 let configure = function_row(ui, &mut choice);
                 self.set_selected_choice(choice);
@@ -1810,28 +1797,6 @@ impl FitWidget {
 
                 // silx `FitConfig` WeightFlag: weight by sqrt(y) uncertainties.
                 weight_checkbox(ui, &mut self.weight_flag);
-
-                // Fit-range selection (silx `FitWidget` xmin/xmax): the checkbox
-                // toggles whole-curve vs a restricted `[xmin, xmax]` window, and
-                // the two DragValues edit the bounds (consumed by
-                // `in_range_points` on the next fit). Enabling defaults the window
-                // to the data's x extent.
-                ui.horizontal(|ui| {
-                    let mut limited = self.fit_range.is_some();
-                    if ui
-                        .checkbox(&mut limited, "Fit range")
-                        .on_hover_text("Restrict the fit to an x window (silx xmin/xmax)")
-                        .changed()
-                    {
-                        self.fit_range = limited.then(|| self.default_fit_range());
-                    }
-                    if let Some((xmin, xmax)) = self.fit_range.as_mut() {
-                        ui.label("min");
-                        ui.add(egui::DragValue::new(xmin).speed(0.1));
-                        ui.label("max");
-                        ui.add(egui::DragValue::new(xmax).speed(0.1));
-                    }
-                });
 
                 // silx `Parameters`: one table, Parameter / Estimation / Fit Value
                 // / Sigma / Constraints. Estimation is the editable start of the
@@ -2211,18 +2176,6 @@ mod tests {
         assert_eq!(format_reduced_chisq(None), " ");
         assert_eq!(format_reduced_chisq(Some(f64::INFINITY)), "   inf");
         assert_eq!(format_reduced_chisq(Some(f64::NAN)), "   nan");
-    }
-
-    #[test]
-    fn default_fit_range_uses_finite_x_extent() {
-        // The seed window is the finite min/max of the data, skipping NaN/inf.
-        assert_eq!(
-            default_fit_range_of(&[3.0, 1.0, f64::NAN, 5.0, f64::INFINITY]),
-            (1.0, 5.0)
-        );
-        // No finite sample -> the (0, 1) fallback.
-        assert_eq!(default_fit_range_of(&[]), (0.0, 1.0));
-        assert_eq!(default_fit_range_of(&[f64::NAN]), (0.0, 1.0));
     }
 
     #[test]
