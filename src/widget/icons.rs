@@ -915,7 +915,6 @@ pub(crate) fn fusion_combo(
     popup: impl FnOnce(&mut Ui),
 ) {
     const HEIGHT: f32 = 25.0;
-    const PAD_LEFT: f32 = 6.0;
     const ICON_GAP: f32 = 4.0;
     // Qt's `QComboBox::sizeHint` adds this to the text's `boundingRect`.
     const SIZE_HINT_EXTRA: f32 = 30.0;
@@ -929,7 +928,31 @@ pub(crate) fn fusion_combo(
         0.0
     };
     let width = width.unwrap_or(ink_width(&galley) + icon_w + SIZE_HINT_EXTRA);
-    let (rect, button) = ui.allocate_exact_size(vec2(width, HEIGHT), egui::Sense::click());
+    fusion_combo_sized(ui, id_salt, vec2(width, HEIGHT), icon, text, popup);
+}
+
+/// `fusion_combo` at a given `size`, for a combo whose geometry is not its
+/// size hint (a table cell widget fills the cell's visual rect).
+pub(crate) fn fusion_combo_sized(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    size: egui::Vec2,
+    icon: Option<&'static str>,
+    text: &str,
+    popup: impl FnOnce(&mut Ui),
+) {
+    const PAD_LEFT: f32 = 6.0;
+    const ICON_GAP: f32 = 4.0;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, ui.visuals().text_color());
+    let icon_w = if icon.is_some() {
+        COMBO_ICON_PX + ICON_GAP
+    } else {
+        0.0
+    };
+    let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
     ui.ctx().accesskit_node_builder(button.id, |node| {
         node.set_role(egui::accesskit::Role::ComboBox);
         node.set_label(text);
@@ -968,7 +991,7 @@ pub(crate) fn fusion_combo(
             galley,
             color,
         );
-        paint_combo_arrow(ui, egui::pos2(rect.max.x - 11.5, rect.min.y + 10.5));
+        paint_combo_arrow(ui, egui::pos2(rect.max.x - 11.5, rect.center().y - 2.0));
     }
     egui::Popup::menu(&button)
         .id(egui::Id::new(id_salt))
@@ -1614,6 +1637,21 @@ mod tests {
         // The arrow sits on whole pixels, the frame edge need not.
         assert!((frame.max.x - arrow.center().x - 11.5).abs() <= 0.5);
         assert!(frame.contains_rect(arrow));
+    }
+
+    /// A combo given a size (a table cell widget) is exactly that size and
+    /// keeps its arrow 11.5 px from the right edge, centred vertically.
+    #[test]
+    fn a_sized_combo_takes_the_given_geometry() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(200.0, 100.0))
+            .build_ui(|ui| {
+                fusion_combo_sized(ui, "c", vec2(99.0, 29.0), None, "FREE", |_| {});
+            });
+        h.run();
+        let r = h.get_by_role(egui::accesskit::Role::ComboBox).rect();
+        assert_eq!((r.width(), r.height()), (99.0, 29.0));
     }
 
     /// A click on a scroll bar's right end button scrolls by Qt's single
