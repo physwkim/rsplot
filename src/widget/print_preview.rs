@@ -102,13 +102,6 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
     Rect::from_min_size(rect.min, vec2(nw.max(MIN_ITEM_SIZE), nh.max(MIN_ITEM_SIZE)))
 }
 
-/// Place a freshly added image of pixel size `img` onto a `page` at silx's
-/// default print geometry ([`PrintGeometry::default`]).
-fn default_placement(page: Vec2, img: Vec2) -> Rect {
-    placement(&PrintGeometry::default(), page, img)
-        .expect("the default geometry always fits its page")
-}
-
 /// `geometry`'s view box on `page` for an image of pixel size `img`.
 fn placement(geometry: &PrintGeometry, page: Vec2, img: Vec2) -> Result<Rect, String> {
     let aspect = if img.x > 0.0 { img.y / img.x } else { 1.0 };
@@ -228,9 +221,6 @@ struct PageItem {
 pub struct PrintPreview {
     /// Printable page size in page pixels.
     page_size: Vec2,
-    /// Geometry [`Self::add_plot_image`] places plots at (silx
-    /// `PrintPreviewToolButton._printGeometry`).
-    print_geometry: PrintGeometry,
     /// Placed items, drawn bottom (first) to top (last).
     items: Vec<PageItem>,
     /// Index of the selected item, if any.
@@ -291,7 +281,6 @@ impl PrintPreview {
     pub fn new() -> Self {
         Self {
             page_size: DEFAULT_PAGE,
-            print_geometry: PrintGeometry::default(),
             items: Vec::new(),
             selected: None,
             hovered_handle: None,
@@ -361,47 +350,32 @@ impl PrintPreview {
         ));
     }
 
-    /// The geometry [`Self::add_plot_image`] places plots at.
-    pub fn print_geometry(&self) -> &PrintGeometry {
-        &self.print_geometry
-    }
-
-    /// Replace the print geometry (silx `_setPrintConfiguration`). A geometry
-    /// that does not fit the page is refused with silx's "Invalid print size"
-    /// message and the previous one kept.
-    pub fn set_print_geometry(&mut self, geometry: PrintGeometry) -> Result<(), String> {
-        placement(&geometry, self.page_size, vec2(1.0, 1.0))?;
-        self.print_geometry = geometry;
-        Ok(())
-    }
-
-    /// [`Self::add_image`] for a plot snapshot: placed in the print geometry
-    /// ([`PrintGeometry::default`] until set; what `PrintPreviewToolButton`
-    /// hands `addSvgItem` as its view box and `keepRatio`) instead of at its
-    /// own size. A geometry the page no longer fits (after a page resize)
-    /// falls back to the default one.
+    /// [`Self::add_image`] for a plot snapshot (silx `addSvgItem`): placed in
+    /// `geometry`'s view box with its `keep_aspect_ratio` (what
+    /// `PrintPreviewToolButton` passes as `viewBox` and `keepRatio`). A
+    /// geometry the page does not fit is an `Err` with silx's `ValueError`
+    /// text and nothing is added.
     pub fn add_plot_image(
         &mut self,
         rgba: Vec<u8>,
         width: u32,
         height: u32,
-        title: impl Into<String>,
-        comment: impl Into<String>,
-        comment_pos: CommentPosition,
-    ) {
-        let img = vec2(width as f32, height as f32);
-        let rect = placement(&self.print_geometry, self.page_size, img)
-            .unwrap_or_else(|_| default_placement(self.page_size, img));
-        let mut item = PageItem::new(
-            rgba,
-            (width, height),
-            rect,
-            (title.into(), comment.into(), comment_pos),
-        );
+        (title, comment, comment_pos): (String, String, CommentPosition),
+        geometry: &PrintGeometry,
+    ) -> Result<(), String> {
+        let rect = placement(geometry, self.page_size, vec2(width as f32, height as f32))?;
+        let mut item = PageItem::new(rgba, (width, height), rect, (title, comment, comment_pos));
         if let Some(item) = item.as_mut() {
-            item.keep_ratio = self.print_geometry.keep_aspect_ratio;
+            item.keep_ratio = geometry.keep_aspect_ratio;
         }
         self.push_item(item);
+        Ok(())
+    }
+
+    /// Whether `geometry` fits the page (silx `_getViewBox` raising
+    /// `ValueError`); the error is the text silx shows.
+    pub fn check_print_geometry(&self, geometry: &PrintGeometry) -> Result<(), String> {
+        placement(geometry, self.page_size, vec2(1.0, 1.0)).map(|_| ())
     }
 
     /// Place `item`, first clearing a printed page (silx `addPixmap`); a
@@ -836,15 +810,25 @@ mod tests {
     }
 
     #[test]
-    fn default_placement_fits_wide_and_tall_images_keeping_aspect() {
+    fn placement_fits_wide_and_tall_images_keeping_aspect() {
         // Wide image (aspect 0.5): width-bound at 90% page width.
-        let r = default_placement(vec2(800.0, 1000.0), vec2(200.0, 100.0));
+        let r = placement(
+            &PrintGeometry::default(),
+            vec2(800.0, 1000.0),
+            vec2(200.0, 100.0),
+        )
+        .unwrap();
         approx(r.min.x, 80.0);
         approx(r.min.y, 100.0);
         approx(r.width(), 720.0);
         approx(r.height(), 360.0);
         // Tall image (aspect 4.0): height-bound at 90% page height.
-        let r = default_placement(vec2(800.0, 1000.0), vec2(100.0, 400.0));
+        let r = placement(
+            &PrintGeometry::default(),
+            vec2(800.0, 1000.0),
+            vec2(100.0, 400.0),
+        )
+        .unwrap();
         approx(r.width(), 225.0);
         approx(r.height(), 900.0);
     }
@@ -892,8 +876,29 @@ mod tests {
         assert_eq!(page[3], 255);
     }
 
+    fn add_plot(pv: &mut PrintPreview, rgba: Vec<u8>, w: u32, h: u32, title: &str, comment: &str) {
+        pv.add_plot_image(
+            rgba,
+            w,
+            h,
+            (title.into(), comment.into(), CommentPosition::Center),
+            &PrintGeometry::default(),
+        )
+        .unwrap();
+    }
+
+    fn send(pv: &mut PrintPreview, g: &PrintGeometry) -> Result<(), String> {
+        pv.add_plot_image(
+            vec![0; 16],
+            2,
+            2,
+            (String::new(), String::new(), CommentPosition::Center),
+            g,
+        )
+    }
+
     #[test]
-    fn plot_images_follow_the_set_print_geometry() {
+    fn plot_images_follow_the_given_print_geometry() {
         let mut pv = PrintPreview::new().with_page_size(800, 1000);
         let g = PrintGeometry {
             x_offset: 0.0,
@@ -903,29 +908,42 @@ mod tests {
             units: crate::widget::print_dialog::PrintUnits::Page,
             keep_aspect_ratio: false,
         };
-        pv.set_print_geometry(g).unwrap();
-        pv.add_plot_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        send(&mut pv, &g).unwrap();
         let it = &pv.items[0];
         assert_eq!(
             it.rect,
             Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 500.0))
         );
         assert!(!it.keep_ratio);
-        let too_wide = PrintGeometry {
-            width: Some(0.95),
-            ..PrintGeometry::default()
+    }
+
+    #[test]
+    fn a_geometry_the_page_no_longer_fits_is_refused() {
+        use crate::widget::print_dialog::PrintUnits;
+        let mut pv = PrintPreview::new().with_page_size(800, 1000);
+        let inch = PrintGeometry {
+            x_offset: 0.0,
+            y_offset: 0.0,
+            width: Some(8.0),
+            height: Some(10.0),
+            units: PrintUnits::Inch,
+            keep_aspect_ratio: false,
         };
-        assert!(pv.set_print_geometry(too_wide).is_err());
-        assert_eq!(*pv.print_geometry(), g);
+        assert!(pv.check_print_geometry(&inch).is_ok());
+        pv.set_page_size(400, 500);
+        let err = pv.check_print_geometry(&inch).unwrap_err();
+        assert!(err.starts_with("Available width"), "{err}");
+        assert_eq!(send(&mut pv, &inch), Err(err));
+        assert_eq!(pv.item_count(), 0, "silx raises ValueError, nothing added");
     }
 
     #[test]
     fn add_image_rejects_zero_size_and_mismatched_buffer() {
         let mut pv = PrintPreview::new();
-        pv.add_plot_image(vec![0; 4], 0, 1, "", "", CommentPosition::Center);
-        pv.add_plot_image(vec![0; 3], 1, 1, "", "", CommentPosition::Center); // wrong length
+        add_plot(&mut pv, vec![0; 4], 0, 1, "", "");
+        add_plot(&mut pv, vec![0; 3], 1, 1, "", ""); // wrong length
         assert_eq!(pv.item_count(), 0);
-        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "t", "c", CommentPosition::Center);
+        add_plot(&mut pv, vec![1, 2, 3, 4], 1, 1, "t", "c");
         assert_eq!(pv.item_count(), 1);
     }
 
@@ -934,7 +952,7 @@ mod tests {
         // silx addPixmap never selects the rect item, so Remove right after an
         // add removes nothing.
         let mut pv = PrintPreview::new();
-        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        add_plot(&mut pv, vec![1, 2, 3, 4], 1, 1, "", "");
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
     }
@@ -964,14 +982,7 @@ mod tests {
     #[test]
     fn a_resize_depends_on_the_total_drag_not_its_path() {
         let mut pv = PrintPreview::new();
-        pv.add_plot_image(
-            vec![0; 400 * 200 * 4],
-            400,
-            200,
-            "",
-            "",
-            CommentPosition::Center,
-        );
+        add_plot(&mut pv, vec![0; 400 * 200 * 4], 400, 200, "", "");
         let start = pv.items[0].rect;
         let corner = start.max - vec2(5.0, 5.0);
         pv.begin_drag(corner);
@@ -986,7 +997,7 @@ mod tests {
     #[test]
     fn hovering_the_resize_handle_deselects_and_lights_it() {
         let mut pv = PrintPreview::new();
-        pv.add_plot_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        add_plot(&mut pv, vec![0; 16], 2, 2, "", "");
         let rect = pv.items[0].rect;
         pv.begin_drag(rect.center());
         pv.drag = None;
@@ -1002,7 +1013,7 @@ mod tests {
     #[test]
     fn the_title_and_comment_drag_apart_from_the_item() {
         let mut pv = PrintPreview::new();
-        pv.add_plot_image(vec![0; 16], 2, 2, "t", "c", CommentPosition::Center);
+        add_plot(&mut pv, vec![0; 16], 2, 2, "t", "c");
         let rect = pv.items[0].rect;
         pv.items[0].title_rect =
             Rect::from_min_size(pos2(rect.min.x, rect.min.y - 20.0), vec2(40.0, 15.0));
@@ -1024,7 +1035,7 @@ mod tests {
         // silx _GraphicsResizeRectItem.mousePressEvent calls
         // scene.clearSelection(), so a resized item ends up unselected.
         let mut pv = PrintPreview::new();
-        pv.add_plot_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        add_plot(&mut pv, vec![0; 16], 2, 2, "", "");
         let rect = pv.items[0].rect;
         pv.begin_drag(rect.center()); // select by pressing the body
         let handle = pv.items[0].rect.max - vec2(5.0, 5.0);
@@ -1045,12 +1056,12 @@ mod tests {
         let path = dir.join("page.png");
         let mut pv = PrintPreview::new().with_page_size(8, 8);
         pv.set_open(true);
-        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        add_plot(&mut pv, vec![1, 2, 3, 4], 1, 1, "", "");
         pv.save_page_to(&path).unwrap();
         assert!(path.exists());
         assert!(!pv.is_open(), "printing hides the dialog");
         assert_eq!(pv.item_count(), 1, "items stay until the next use");
-        pv.add_plot_image(vec![5, 6, 7, 8], 1, 1, "", "", CommentPosition::Center);
+        add_plot(&mut pv, vec![5, 6, 7, 8], 1, 1, "", "");
         assert_eq!(pv.item_count(), 1, "the printed item was cleared first");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1060,7 +1071,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rsplot_pp2_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut pv = PrintPreview::new().with_page_size(8, 8);
-        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        add_plot(&mut pv, vec![1, 2, 3, 4], 1, 1, "", "");
         pv.save_page_to(&dir.join("p.png")).unwrap();
         pv.set_open(true);
         assert_eq!(pv.item_count(), 0);
@@ -1070,8 +1081,8 @@ mod tests {
     #[test]
     fn clear_all_and_remove_selected_manage_items() {
         let mut pv = PrintPreview::new();
-        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
-        pv.add_plot_image(vec![5, 6, 7, 8], 1, 1, "", "", CommentPosition::Center);
+        add_plot(&mut pv, vec![1, 2, 3, 4], 1, 1, "", "");
+        add_plot(&mut pv, vec![5, 6, 7, 8], 1, 1, "", "");
         assert_eq!(pv.item_count(), 2);
         // Click the second item (it sits on top of the first) to select it.
         let p = pv.items[1].rect.center();
@@ -1080,7 +1091,7 @@ mod tests {
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
         assert_eq!(pv.selected, None);
-        pv.add_plot_image(vec![9, 9, 9, 9], 1, 1, "", "", CommentPosition::Center);
+        add_plot(&mut pv, vec![9, 9, 9, 9], 1, 1, "", "");
         pv.clear_all();
         assert_eq!(pv.item_count(), 0);
         assert_eq!(pv.selected, None);
@@ -1090,7 +1101,7 @@ mod tests {
     fn take_page_png_encodes_a_page_sized_image() {
         let mut pv = PrintPreview::new().with_page_size(16, 24);
         assert_eq!(pv.page_size(), (16, 24));
-        pv.add_plot_image(vec![255, 0, 0, 255], 1, 1, "", "", CommentPosition::Center);
+        add_plot(&mut pv, vec![255, 0, 0, 255], 1, 1, "", "");
         let png = pv.take_page_png().expect("encode page png");
         // Valid PNG signature, and the IHDR width/height (big-endian at fixed
         // offsets 16..24) match the page size.
@@ -1120,14 +1131,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut pv = PrintPreview::new();
         pv.set_open(true);
-        pv.add_plot_image(
-            vec![10, 20, 30, 255],
-            1,
-            1,
-            "title",
-            "comment",
-            CommentPosition::Center,
-        );
+        add_plot(&mut pv, vec![10, 20, 30, 255], 1, 1, "title", "comment");
         let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             pv.show(ui.ctx());
         });
@@ -1157,7 +1161,7 @@ mod tests {
     #[test]
     fn set_page_size_keeps_items_and_replaces_the_page() {
         let mut pv = PrintPreview::new();
-        pv.add_plot_image(vec![255; 16], 2, 2, "t", "c", CommentPosition::Center);
+        add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
         pv.set_page_size(1123, 794);
         assert_eq!(pv.page_size(), (1123, 794));
         assert_eq!(pv.item_count(), 1);
@@ -1171,7 +1175,7 @@ mod tests {
     fn hide_button_closes_the_preview_and_keeps_its_items() {
         use egui_kittest::kittest::Queryable;
         let mut pv = PrintPreview::new();
-        pv.add_plot_image(vec![255; 16], 2, 2, "t", "c", CommentPosition::Center);
+        add_plot(&mut pv, vec![255; 16], 2, 2, "t", "c");
         pv.set_open(true);
         let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
         h.get_by_label("Hide").click();
