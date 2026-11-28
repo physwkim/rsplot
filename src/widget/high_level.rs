@@ -18291,7 +18291,7 @@ impl ScatterView {
     }
 
     /// The scatter mask panel and its on-plot drawing (silx `ScatterView` mask
-    /// dock): call after [`Self::show`] with its response. The pencil, eraser,
+    /// dock): call after [`Self::show`] with its response. The pencil,
     /// shape tools, threshold, undo/redo and save/load are
     /// [`ScatterMaskWidget::show`]; the mask scatter is redrawn afterwards.
     ///

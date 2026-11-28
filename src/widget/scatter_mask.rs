@@ -629,14 +629,6 @@ impl ScatterMaskWidget {
                     "Pencil",
                     "Pencil tool: (Un)Mask using a pencil P",
                 );
-                // No silx counterpart: silx erases with the Unmask radio.
-                self.tool_button(
-                    ui,
-                    MaskTool::Eraser,
-                    None,
-                    "Eraser",
-                    "Erase mask (hold Ctrl to draw)",
-                );
                 ui.separator();
                 ui.selectable_value(&mut self.mask_state, true, "Mask")
                     .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
@@ -862,7 +854,7 @@ impl ScatterMaskWidget {
             return;
         }
         match self.tool {
-            MaskTool::Pencil | MaskTool::Eraser => {
+            MaskTool::Pencil => {
                 self.shape_draw = None;
                 self.handle_pencil(ui, plot_response, points);
                 self.paint_brush_preview(ui, plot_response, points);
@@ -927,8 +919,7 @@ impl ScatterMaskWidget {
         for (pos, finished) in steps {
             let (x, y) = pr.transform.pixel_to_data(pos);
             let ctrl = ui.input(|i| i.modifiers.command);
-            // silx `_isMasking()`: the Mask/Unmask state, flipped by Ctrl. The
-            // Eraser is an rsplot tool, always unmasking.
+            // silx `_isMasking()`: the Mask/Unmask state, flipped by Ctrl.
             let base = self.tool == MaskTool::Pencil && self.mask_state;
             let do_mask = base ^ ctrl;
             let level = self.level;

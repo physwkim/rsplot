@@ -13,12 +13,11 @@ use crate::widget::plot_widget::{
 };
 
 /// Drawing tools mirroring silx `_BaseMaskToolsWidget` draw modes
-/// (rectangle, ellipse, polygon, pencil/eraser).
+/// (rectangle, ellipse, polygon, pencil).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaskTool {
     None,
     Pencil,
-    Eraser,
     Rectangle,
     Polygon,
     Ellipse,
@@ -37,9 +36,9 @@ impl MaskTool {
             MaskTool::Rectangle => Some(DrawMode::Rectangle),
             MaskTool::Ellipse => Some(DrawMode::Ellipse),
             MaskTool::Polygon => Some(DrawMode::Polygon),
-            // None / Pencil / Eraser are not shape draws (the brush paints
+            // None / Pencil are not shape draws (the brush paints
             // per-pointer; None disables masking).
-            MaskTool::None | MaskTool::Pencil | MaskTool::Eraser => None,
+            MaskTool::None | MaskTool::Pencil => None,
         }
     }
 }
@@ -279,8 +278,7 @@ impl MaskHistory {
 ///
 /// The mask mirrors silx `ImageMask`: a `uint8` array the same shape as the
 /// image, where `0` means unmasked and `1..=255` are the (up to 254)
-/// non-overlapping mask levels. Drawing writes the current [`level`], the
-/// eraser clears it back to `0`.
+/// non-overlapping mask levels. Drawing writes the current [`level`].
 ///
 /// [`level`]: Self::level
 /// Which silx `DatasetDialog` mode the HDF5 dataset picker is in.
@@ -421,8 +419,7 @@ pub struct MaskToolsWidget {
     /// polygon), mirroring silx `maskStateGroup` (`_BaseMaskToolsWidget.py:802`):
     /// `true` masks the current level, `false` unmasks it. Holding **Ctrl**
     /// during a draw inverts it, matching silx `_isMasking()`
-    /// (`_BaseMaskToolsWidget.py:1175-1177`). The pencil follows it too; the
-    /// eraser (no silx counterpart) always unmasks; Ctrl inverts both.
+    /// (`_BaseMaskToolsWidget.py:1175-1177`). The pencil follows it too; Ctrl inverts it.
     pub mask_state: bool,
 
     /// Selected threshold-masking mode for the threshold group box (silx
@@ -442,13 +439,13 @@ pub struct MaskToolsWidget {
     /// (silx `_setMaskColors(level, alpha)`), so a different `level` makes the
     /// overlay stale even though `level` is a public field.
     uploaded_level: Option<u8>,
-    /// Last array cell `(row, col)` painted in the current pencil/eraser
+    /// Last array cell `(row, col)` painted in the current pencil
     /// stroke, or `None` between strokes. Mirrors silx `_lastPencilPos`: it
     /// anchors the interpolating line so a fast drag leaves no gap, and is
     /// cleared when the stroke finishes or the image geometry changes.
     last_pencil_pos: Option<(i64, i64)>,
 
-    /// Whether a pencil/eraser stroke is running (button pressed on the plot,
+    /// Whether a pencil stroke is running (button pressed on the plot,
     /// not yet released). The direction is not stored: silx re-reads
     /// `_isMasking()` on every pencil event (`MaskToolsWidget.py:855`), so
     /// Ctrl pressed mid-stroke takes effect at once.
@@ -1102,14 +1099,6 @@ impl MaskToolsWidget {
                 "Pencil",
                 "Pencil tool: (Un)Mask using a pencil P",
             );
-            // No silx counterpart: silx erases with the Unmask radio.
-            self.tool_button(
-                ui,
-                MaskTool::Eraser,
-                None,
-                "Eraser",
-                "Erase mask (hold Ctrl to draw)",
-            );
 
             // Mask vs. unmask direction for the shape draws (silx
             // `maskStateGroup`); Ctrl inverts it during a draw (silx
@@ -1246,7 +1235,7 @@ impl MaskToolsWidget {
             ui.label(egui::RichText::new("Transparent").small().strong());
             ui.label(egui::RichText::new("Opaque").small().strong());
 
-            if matches!(self.active_tool, MaskTool::Pencil | MaskTool::Eraser) {
+            if self.active_tool == MaskTool::Pencil {
                 // silx pencil width: a 1-50 slider for quick adjust plus a 1-1024
                 // spin box for precise/large widths (_BaseMaskToolsWidget.py
                 // :822-846, synced via _pencilWidthChanged). Both edit the same
@@ -1267,7 +1256,7 @@ impl MaskToolsWidget {
     }
 
     /// The direction of the active brush before Ctrl: the pencil follows the
-    /// Mask/Unmask state (silx `maskStateGroup`), the eraser always unmasks.
+    /// Mask/Unmask state (silx `maskStateGroup`), .
     fn brush_masks(&self) -> bool {
         self.active_tool == MaskTool::Pencil && self.mask_state
     }
@@ -1290,7 +1279,7 @@ impl MaskToolsWidget {
     /// disk at the point. Releasing the button ends the stroke
     /// (`Self::end_pencil_stroke`) so the next stroke starts fresh.
     pub fn handle_interaction(&mut self, plot_response: &PlotResponse) {
-        if !matches!(self.active_tool, MaskTool::Pencil | MaskTool::Eraser) {
+        if self.active_tool != MaskTool::Pencil {
             // Not in a drawing tool: drop any in-progress stroke so re-entering
             // a drawing tool does not connect to a stale position.
             self.end_pencil_stroke();
@@ -1310,7 +1299,7 @@ impl MaskToolsWidget {
         let base_do_mask = self.brush_masks();
         for (pos, finished) in steps {
             let (data_x, data_y) = plot_response.transform.pixel_to_data(pos);
-            // Pencil masks the current level; eraser unmasks it; holding Ctrl
+            // Pencil masks or unmasks the current level; holding Ctrl
             // inverts the direction (silx `_isMasking()`), re-read on every
             // event. `command` is Ctrl on Windows/Linux and Cmd on macOS,
             // matching Qt's platform remap of `Qt.ControlModifier`.
@@ -1328,7 +1317,7 @@ impl MaskToolsWidget {
         self.stroke_active = active;
     }
 
-    /// Paint one pencil/eraser sample at array cell `(row, col)`, interpolating
+    /// Paint one pencil sample at array cell `(row, col)`, interpolating
     /// from the previous sample of the current stroke so a fast drag leaves no
     /// gap.
     ///
@@ -1336,8 +1325,7 @@ impl MaskToolsWidget {
     /// the cell differs from the last one, draw a thick Bresenham line from the
     /// previous sample (silx `updateLine`, width = brush size) — skipped on the
     /// first sample — then a disk of radius `brush_size / 2` at the point (silx
-    /// `updateDisk`). `do_mask` masks (pencil) or unmasks the current level
-    /// (eraser). Both go through [`Self::update_line`] / [`Self::update_disk`],
+    /// `updateDisk`). `do_mask` masks (pencil) or unmasks the current level. Both go through [`Self::update_line`] / [`Self::update_disk`],
     /// so on-plot painting shares one faithful implementation with the shape
     /// tools instead of an inline brush.
     fn paint_pencil_point(&mut self, row: i64, col: i64, do_mask: bool) {
@@ -1422,7 +1410,7 @@ impl MaskToolsWidget {
     /// widget onto a bare [`Plot2D`], so a caller gets the full tool set without
     /// reaching for the crate-internal shape-draw / preview pieces.
     ///
-    /// Dispatches on the active tool: pencil / eraser brush strokes
+    /// Dispatches on the active tool: pencil brush strokes
     /// ([`Self::handle_interaction`]), rectangle / ellipse / polygon shape draws
     /// (`Self::handle_shape_draw`), each with the matching cursor preview
     /// (silx `MaskToolsWidget._plotDrawEvent`). The caller still calls
@@ -1434,7 +1422,7 @@ impl MaskToolsWidget {
             return;
         }
         match self.active_tool {
-            MaskTool::Pencil | MaskTool::Eraser => {
+            MaskTool::Pencil => {
                 // Leaving a shape tool: drop any in-progress shape so it does not
                 // resume if the user switches back.
                 self.cancel_shape_draw();
@@ -1454,7 +1442,7 @@ impl MaskToolsWidget {
         }
     }
 
-    /// Paint the pencil / eraser brush footprint — an unfilled dashed circle of
+    /// Paint the pencil brush footprint — an unfilled dashed circle of
     /// radius `brush_size / 2` (data coords) — at the live cursor, mirroring silx
     /// `DrawFreeHand.updatePencilShape` (`PlotInteraction.py:1011-1017`,
     /// `fill="none"`), shown both while hovering and while painting (silx draws
@@ -1465,7 +1453,7 @@ impl MaskToolsWidget {
     /// The single owner of the brush-preview render, shared by the standalone
     /// [`Self::handle_draw`] and [`crate::widget::high_level::ImageView`].
     pub(crate) fn paint_brush_preview(&self, ui: &egui::Ui, plot_response: &PlotResponse) {
-        if !matches!(self.active_tool, MaskTool::Pencil | MaskTool::Eraser) {
+        if self.active_tool != MaskTool::Pencil {
             return;
         }
         let area = plot_response.transform.area;
@@ -1709,7 +1697,7 @@ impl MaskToolsWidget {
     /// current pencil width. Coordinates are `(x, y) = (col, row)` to match the
     /// plot's data-coordinate ordering; `width` is the brush width in pixels.
     /// Always masks (sets the current level); use [`update_line`] with
-    /// `mask = false` for the eraser.
+    /// `mask = false` to unmask.
     ///
     /// [`update_line`]: Self::update_line
     pub fn draw_line(&mut self, from: (i32, i32), to: (i32, i32), width: u32) {

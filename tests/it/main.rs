@@ -93,6 +93,7 @@ mod marker_pixel_snap_render;
 mod marker_selectable;
 mod marker_symbols_render;
 mod mask_h5_picker;
+mod mask_panel_silx;
 mod mask_pointer_offset;
 mod mask_transparency_slider;
 mod median_filter_original;
