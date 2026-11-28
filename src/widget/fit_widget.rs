@@ -47,6 +47,9 @@ fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
     peak
 }
 
+/// Margin around the fit widget's layout, from its client-area edge.
+const LAYOUT_MARGIN: i8 = 11;
+
 /// Width of the Function and Background combos, so both rows line up.
 const COMBO_WIDTH: f32 = 142.0;
 
@@ -245,9 +248,9 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
             icons::push_button_width(text.size().x)
         })
         .sum();
-    // The widget's own 11 px grid margins.
+    // The buttons' own grid margins, inside the dialog's.
     egui::Frame::NONE
-        .inner_margin(egui::Margin::same(11))
+        .inner_margin(egui::Margin::same(LAYOUT_MARGIN))
         .show(ui, |ui| {
             let gap = ((ui.available_width() - total) / 2.0).max(ui.spacing().item_spacing.x);
             ui.horizontal(|ui| {
@@ -2224,6 +2227,13 @@ impl FitWidget {
     /// floating window. The Configure dialogs and fit messages it opens are
     /// shown through `ui`'s context. "Dismiss" clears [`Self::is_open`].
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        // The dialog's own 11 px layout margin (`QGridLayout` under Fusion).
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::same(LAYOUT_MARGIN))
+            .show(ui, |ui| self.content(ui));
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) {
         let mut choice = self.selected_choice;
         let mut background = self.background;
         let mut weight = self.weight_flag;
@@ -2494,6 +2504,28 @@ mod tests {
         h.get_by_label("Dismiss").click();
         h.run();
         assert!(!fit.borrow().is_open());
+    }
+
+    /// silx's client area keeps an 11 px layout margin: "Function" starts 12 px
+    /// from the left edge and its combo 11 px from the top (measured on the
+    /// 429x393 window).
+    #[test]
+    fn hosted_content_keeps_the_silx_layout_margin() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, ui.max_rect().size());
+                let mut client = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                host.borrow_mut().ui(&mut client);
+            });
+        h.run();
+        let function = h.get_by_label("Function").rect();
+        assert!((function.min.x - 12.0).abs() <= 1.5, "{function:?}");
+        assert!((function.center().y - 23.0).abs() <= 1.5, "{function:?}");
     }
 
     /// silx adds the weight checkbox to grid rows 0-1 (`addWidget(.., 0, 3, 2, 1)`),
