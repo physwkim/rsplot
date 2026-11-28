@@ -3603,6 +3603,9 @@ pub struct PlotWidget {
     image_toolbar: crate::widget::toolbars::ImageToolBar,
     /// Which silx window's toolbar layout [`Self::show_toolbar`] follows.
     toolbar_kind: ToolbarKind,
+    /// Whether the image toolbar draws the profile tools; a host with its own
+    /// profile toolbar (silx `Profile3DToolBar` on `StackView`) turns them off.
+    image_profile_tools: bool,
     /// silx `ZoomModeAction.isAxesMenuEnabled` (default off; `Plot1D` turns it on).
     axes_menu_enabled: bool,
     /// The save dialog's registered name filters (silx `SaveAction._filters`).
@@ -3712,6 +3715,7 @@ impl PlotWidget {
             last_pixels_per_point: 1.0,
             image_toolbar: crate::widget::toolbars::ImageToolBar::new(),
             toolbar_kind: ToolbarKind::default(),
+            image_profile_tools: true,
             axes_menu_enabled: false,
             file_filters: Default::default(),
             tool_checked: ToolChecks::default(),
@@ -7991,7 +7995,7 @@ impl PlotWidget {
             icons::toolbar_separator(ui);
             tools(ui);
         }
-        if kind == ToolbarKind::Image {
+        if kind == ToolbarKind::Image && self.image_profile_tools {
             icons::toolbar_separator(ui);
             for item in [
                 ToolbarItem::Profile,
@@ -13488,6 +13492,19 @@ impl Plot2D {
 
     /// The toolbar and its tool windows except the colormap dialog, which a
     /// host that owns the displayed colormap (`ComplexImageView`) draws itself.
+    /// [`Self::show_toolbar`] with `tools` between the output buttons and the
+    /// profile tools.
+    fn show_toolbar_inserting(
+        &mut self,
+        ui: &mut egui::Ui,
+        tools: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        self.inner.tool_checked = self.tool_checks();
+        let out = self.inner.show_toolbar_inserting(ui, tools);
+        self.finish_toolbar(ui, &out);
+        out
+    }
+
     pub(crate) fn show_toolbar_without_colormap_dialog(
         &mut self,
         ui: &mut egui::Ui,
@@ -18862,6 +18879,7 @@ impl StackView {
         inner.set_position_visible(false);
         inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
+        inner.inner.image_profile_tools = false;
         inner.set_default_colormap(Colormap::viridis(0.0, 1.0));
         let mut view = Self {
             inner,
@@ -19425,66 +19443,33 @@ impl StackView {
     /// actions over a [`StackView`]). The selected tool/dimension drives the
     /// interactive drag in [`show`](Self::show).
     pub fn show_profile3d_toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let mut mode = self.profile_mode;
-            profile_mode_button(ui, &mut mode, ProfileMode::None, None, "○", "No profile");
-            profile_mode_button(
-                ui,
-                &mut mode,
-                ProfileMode::Horizontal,
-                Some("shape-horizontal"),
-                "H",
-                "Horizontal line profile over the stack",
-            );
-            profile_mode_button(
-                ui,
-                &mut mode,
-                ProfileMode::Vertical,
-                Some("shape-vertical"),
-                "V",
-                "Vertical line profile over the stack",
-            );
-            profile_mode_button(
-                ui,
-                &mut mode,
-                ProfileMode::Line,
-                Some("shape-diagonal"),
-                "L",
-                "Line profile over the stack (draw a line)",
-            );
-            if mode != self.profile_mode {
-                self.set_profile_mode(mode);
-            }
+        let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
+        ui.horizontal(|ui| profile3d_controls(ui, &mut mode, &mut dimension));
+        self.apply_profile3d(mode, dimension);
+    }
 
-            ui.separator();
-            ui.label("Profile:");
-            let mut dimension = self.profile_dimension();
-            if icons::icon_button(
-                ui,
-                "profile1D",
-                dimension == StackProfileDimension::OneD,
-                true,
-                "Profile of the current frame",
-            )
-            .clicked()
-            {
-                dimension = StackProfileDimension::OneD;
-            }
-            if icons::icon_button(
-                ui,
-                "profile2D",
-                dimension == StackProfileDimension::TwoD,
-                true,
-                "Profile stacked over all frames",
-            )
-            .clicked()
-            {
-                dimension = StackProfileDimension::TwoD;
-            }
-            if dimension != self.profile_dimension() {
-                self.set_profile_dimension(dimension);
-            }
+    fn apply_profile3d(&mut self, mode: ProfileMode, dimension: StackProfileDimension) {
+        if mode != self.profile_mode {
+            self.set_profile_mode(mode);
+        }
+        if dimension != self.profile_dimension() {
+            self.set_profile_dimension(dimension);
+        }
+    }
+
+    /// The silx StackView toolbar: the Plot2D toolbar with the aggregation
+    /// action and `Profile3DToolBar` in place of the image profile tools.
+    pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
+        let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
+        let mut aggregation = self.aggregation;
+        let out = self.inner.show_toolbar_inserting(ui, &mut |ui| {
+            aggregation_action(ui, &mut aggregation);
+            icons::toolbar_separator(ui);
+            profile3d_controls(ui, &mut mode, &mut dimension);
         });
+        self.set_aggregation(aggregation);
+        self.apply_profile3d(mode, dimension);
+        out
     }
 
     /// Number of frames in the stack.
@@ -19811,6 +19796,92 @@ impl StackView {
         self.show_profile(ui, &response);
         response
     }
+}
+
+/// silx `Profile3DToolBar`: the profile ROI buttons and the 1D/2D profile type.
+fn profile3d_controls(
+    ui: &mut egui::Ui,
+    profile_mode: &mut ProfileMode,
+    profile_dimension: &mut StackProfileDimension,
+) {
+    let mut mode = *profile_mode;
+    profile_mode_button(ui, &mut mode, ProfileMode::None, None, "○", "No profile");
+    profile_mode_button(
+        ui,
+        &mut mode,
+        ProfileMode::Horizontal,
+        Some("shape-horizontal"),
+        "H",
+        "Horizontal line profile over the stack",
+    );
+    profile_mode_button(
+        ui,
+        &mut mode,
+        ProfileMode::Vertical,
+        Some("shape-vertical"),
+        "V",
+        "Vertical line profile over the stack",
+    );
+    profile_mode_button(
+        ui,
+        &mut mode,
+        ProfileMode::Line,
+        Some("shape-diagonal"),
+        "L",
+        "Line profile over the stack (draw a line)",
+    );
+    *profile_mode = mode;
+
+    ui.separator();
+    ui.label("Profile:");
+    let mut dimension = *profile_dimension;
+    if icons::icon_button(
+        ui,
+        "profile1D",
+        dimension == StackProfileDimension::OneD,
+        true,
+        "Profile of the current frame",
+    )
+    .clicked()
+    {
+        dimension = StackProfileDimension::OneD;
+    }
+    if icons::icon_button(
+        ui,
+        "profile2D",
+        dimension == StackProfileDimension::TwoD,
+        true,
+        "Profile stacked over all frames",
+    )
+    .clicked()
+    {
+        dimension = StackProfileDimension::TwoD;
+    }
+    *profile_dimension = dimension;
+}
+
+/// silx `AggregationModeAction`: a menu button choosing the pixel filter.
+fn aggregation_action(ui: &mut egui::Ui, aggregation: &mut AggregationMode) {
+    let button = icons::icon_button(
+        ui,
+        "aggregation-mode",
+        *aggregation != AggregationMode::None,
+        true,
+        "Pixel aggregation filter",
+    );
+    egui::Popup::menu(&button).show(|ui| {
+        for (mode, text) in [
+            (AggregationMode::None, "No filter"),
+            (AggregationMode::Max, "Max filter"),
+            (AggregationMode::Mean, "Mean filter"),
+            (AggregationMode::Min, "Min filter"),
+        ] {
+            if ui.selectable_label(*aggregation == mode, text).clicked() {
+                *aggregation = mode;
+                ui.close();
+            }
+        }
+    });
 }
 
 impl Deref for StackView {
