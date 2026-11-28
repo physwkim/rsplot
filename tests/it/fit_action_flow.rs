@@ -774,3 +774,52 @@ fn closing_a_configuration_dialog_empties_the_parameter_table() {
         assert_eq!(fit.borrow().initial_params(), None, "{button} on Strip");
     }
 }
+
+/// silx `FitWidget.estimate` / `startFit` report a raised error in a
+/// `QMessageBox` ("Estimate Error" / "Fit Error") and emit nothing else.
+#[test]
+fn a_failed_estimate_or_fit_opens_a_message_box() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut fit = FitWidget::new(&rs, 1);
+    fit.set_data(&[1.0], &[1.0]);
+    assert_eq!(fit.message(), None);
+
+    fit.estimate_clicked();
+    assert_eq!(fit.message_title(), Some("Estimate Error"));
+    assert_eq!(fit.message(), Some("Error on estimate: Estimate failed"));
+
+    fit.start_fit_clicked();
+    assert_eq!(fit.message_title(), Some("Fit Error"));
+    assert_eq!(fit.message(), Some("Error on Fit: Fit failed"));
+}
+
+/// The `FitConfig` QDialog's title-bar close is a reject: the window closes
+/// and the table is emptied like any other close.
+#[test]
+fn the_fit_config_title_bar_close_rejects_it() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let fit = Rc::new(RefCell::new(FitWidget::new(&rs, 1)));
+    fit.borrow_mut().set_open(true);
+    let ui_fit = fit.clone();
+    let mut harness = Harness::builder()
+        .with_size(rsplot::egui::vec2(700.0, 900.0))
+        .build_ui(move |ui| ui_fit.borrow_mut().show(ui.ctx()));
+    harness.run();
+    fit.borrow_mut().set_initial_params(Some(vec![1.0, 2.0]));
+    harness
+        .query_all_by_label("Configure…")
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    assert!(fit.borrow().config_dialog_is_open());
+    harness.get_by_label("Close window").click();
+    harness.run();
+    assert!(!fit.borrow().config_dialog_is_open());
+    assert_eq!(fit.borrow().initial_params(), None);
+}
