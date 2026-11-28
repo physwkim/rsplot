@@ -50,6 +50,9 @@ fn total_curve(bp: BackgroundPeakFit) -> IterativeFitResult {
 /// Margin around the fit widget's layout, from its client-area edge.
 const LAYOUT_MARGIN: i8 = 11;
 
+/// Vertical spacing of silx's grid layouts under Fusion.
+const FORM_ROW_SPACING: f32 = 6.0;
+
 /// Width of the Function and Background combos, so both rows line up.
 const COMBO_WIDTH: f32 = 142.0;
 
@@ -65,8 +68,10 @@ fn config_rows(
     // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
     // beside the grid, centred on its height.
     ui.horizontal(|ui| {
+        let spacing = egui::vec2(ui.spacing().item_spacing.x, FORM_ROW_SPACING);
         let grid = egui::Grid::new("fit_config_grid")
             .num_columns(3)
+            .spacing(spacing)
             .show(ui, |ui| {
                 ui.label("Function");
                 icons::fusion_combo(
@@ -2562,6 +2567,25 @@ mod tests {
         let header = h.get_by_label("Parameter").rect().center().y;
         let row = h.get_by_label("Height1").rect().center().y;
         assert!((row - header - 25.5).abs() <= 1.0, "{header} {row}");
+    }
+
+    /// silx's `FitConfigWidget` grid spaces its rows 6 px (Fusion layout
+    /// spacing): the Function and Background labels are 31 px apart.
+    #[test]
+    fn function_and_background_rows_are_31px_apart() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(429.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        let function = h.get_by_label("Function").rect().center().y;
+        let background = h.get_by_label("Background").rect().center().y;
+        assert!(
+            (background - function - 31.0).abs() <= 1.0,
+            "{function} {background}"
+        );
     }
 
     /// silx adds the weight checkbox to grid rows 0-1 (`addWidget(.., 0, 3, 2, 1)`),
