@@ -24,7 +24,7 @@ fn hypermet_estimation_is_exported_at_the_root() {
     let flags = FitConstraintFlags::default();
     let (height, position, _) = estimate_height_position_fwhm_with(&x, &y, &flags).unwrap();
     assert!(height > 50.0 && (position - 20.0).abs() < 1.0);
-    assert!(estimate_hypermet(&x, &y, &flags).is_some());
+    assert!(estimate_hypermet(&x, &y, &flags).is_ok());
     let cfg = HypermetConfig::default();
     let _: HypermetTail = cfg.short_tail;
 }
