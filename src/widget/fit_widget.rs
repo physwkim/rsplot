@@ -2199,185 +2199,182 @@ impl FitWidget {
         let size = self.win.size();
         let signals =
             crate::widget::detached::show_detached(ctx, id, &self.title.clone(), size, pos, |ui| {
-                let mut choice = self.selected_choice;
-                let mut background = self.background;
-                let mut weight = self.weight_flag;
-                let (configure_function, configure_background) =
-                    config_rows(ui, &mut choice, &mut background, &mut weight);
-                self.weight_flag = weight;
-                self.set_selected_choice(choice);
-                if configure_function {
-                    self.open_config_dialog(ConfigTab::Constraints);
-                }
-                self.set_fit_background(background);
-                if configure_background {
-                    // silx: Strip and Snip have the BackgroundDialog, every
-                    // other theory the FitConfig dialog.
-                    if matches!(self.background, Background::Strip | Background::Snip) {
-                        self.open_background_dialog();
-                    } else {
-                        self.open_config_dialog(ConfigTab::Background);
-                    }
-                }
-
-                // silx `Parameters`: one table, Parameter / Estimation / Fit Value
-                // / Sigma / Constraints. Estimation is the editable start of the
-                // next fit and Constraints drives `leastsq_constrained`; both
-                // exist for the single-peak iterative models only. Sigma is the
-                // constraint-propagated uncertainty silx shows
-                // (`infodict["uncertainties"]`, fitmanager.py:904-909).
-                let peak_model = self.selected_choice.peak_model();
-                if let Some(model) = peak_model {
-                    self.sync_table_len(model);
-                }
-                let names = self.parameter_names();
-                // silx tab widget: the parameter table lives on the "Fit" tab.
-                parameters_tab(ui, "Fit", |ui| {
-                    // With a background theory the fit's parameter vector is
-                    // the background's parameters first; the table lists the
-                    // function's, which are the tail.
-                    let n = names.len();
-                    // The rows of the peak a row belongs to (silx "group");
-                    // single-peak models are one group.
-                    let per_peak = match peak_model {
-                        Some(m) if m.is_multi_peak() => m.param_names().len(),
-                        _ => n.max(1),
-                    };
-                    let group = |i: usize| {
-                        let start = i / per_peak * per_peak;
-                        start..(start + per_peak).min(n)
-                    };
-                    let fitted = self.fitted_parameters();
-                    let errors = self.parameter_sigmas();
-                    let mut new_estimation: Option<Vec<f64>> = None;
-                    let mut add_requested = false;
-                    let table_height = (ui.available_height() - 90.0).max(120.0);
-                    icons::fusion_scroll_area(
-                        ui,
-                        "fit_params_scroll",
-                        egui::vec2(ui.available_width(), table_height),
-                        |ui| {
-                            egui::Grid::new("fit_params_grid")
-                                .num_columns(TABLE_COLUMNS.len() + 1)
-                                .spacing(egui::Vec2::ZERO)
-                                .min_col_width(0.0)
-                                .show(ui, |ui| {
-                                    parameters_header(ui, &TABLE_COLUMNS);
-                                    for (i, name) in names.iter().enumerate() {
-                                        let cell = |ui: &mut egui::Ui,
-                                                    col: usize,
-                                                    add: &mut dyn FnMut(&mut egui::Ui)| {
-                                            table_cell(ui, col, ROW_HEIGHT, false, add)
-                                        };
-                                        cell(ui, 0, &mut |ui| {
-                                            ui.label((i + 1).to_string());
-                                        });
-                                        cell(ui, 1, &mut |ui| {
-                                            ui.label(name);
-                                        });
-                                        match self.initial_params.as_mut() {
-                                            Some(p0) if p0.len() == n => {
-                                                let id = egui::Id::new(("fit_estimation_cell", i));
-                                                let typed =
-                                                    table_cell(ui, 2, ROW_HEIGHT, false, |ui| {
-                                                        text_cell(ui, id, &value_cell_text(p0[i]))
-                                                    });
-                                                if let Some(v) =
-                                                    typed.and_then(|t| parse_cell_number(&t))
-                                                {
-                                                    p0[i] = v;
-                                                }
-                                            }
-                                            _ => {
-                                                let id = egui::Id::new(("fit_estimation_cell", i));
-                                                // silx edits the table before any
-                                                // estimate: the other rows are 0.
-                                                let typed =
-                                                    table_cell(ui, 2, ROW_HEIGHT, false, |ui| {
-                                                        text_cell(ui, id, &value_cell_text(0.0))
-                                                    });
-                                                if let Some(v) =
-                                                    typed.and_then(|t| parse_cell_number(&t))
-                                                {
-                                                    let mut p0 = vec![0.0; n];
-                                                    p0[i] = v;
-                                                    new_estimation = Some(p0);
-                                                }
-                                            }
-                                        }
-                                        let (value, sigma) = match &fitted {
-                                            Some(values) => (
-                                                values[i],
-                                                errors
-                                                    .as_ref()
-                                                    .and_then(|e| e.get(i))
-                                                    .copied()
-                                                    .unwrap_or(0.0),
-                                            ),
-                                            None => (0.0, 0.0),
-                                        };
-                                        cell(ui, 3, &mut |ui| {
-                                            ui.label(value_cell_text(value));
-                                        });
-                                        cell(ui, 4, &mut |ui| {
-                                            ui.label(format_g(sigma, 6, 3));
-                                        });
-                                        if self.constraints.len() == n {
-                                            add_requested |=
-                                                table_cell(ui, 5, ROW_HEIGHT, false, |ui| {
-                                                    constraint_cell(
-                                                        ui,
-                                                        i,
-                                                        &mut self.constraints,
-                                                        group(i),
-                                                    )
-                                                });
-                                            constraint_value_cells(
-                                                ui,
-                                                i,
-                                                &names,
-                                                &mut self.constraints,
-                                                &mut self.quoted_typed,
-                                            );
-                                        } else {
-                                            for col in [5, 6, 7] {
-                                                cell(ui, col, &mut |_| {});
-                                            }
-                                        }
-                                        ui.end_row();
-                                    }
-                                });
-                        },
-                    );
-                    if new_estimation.is_some() {
-                        self.initial_params = new_estimation;
-                    }
-                    if add_requested {
-                        self.add_peak_group();
-                    }
-                });
-
-                let chisq = format_reduced_chisq(
-                    self.iterative_result
-                        .as_ref()
-                        .and_then(IterativeFitResult::reduced_chisq),
-                );
-                status_row(ui, self.status, &chisq);
-                let clicks = action_buttons(ui, !self.x_data.is_empty());
-                if clicks.estimate {
-                    self.estimate_clicked();
-                }
-                if clicks.start_fit {
-                    self.start_fit_clicked();
-                }
-                if clicks.dismiss {
-                    self.open = false;
-                }
+                self.ui(ui);
             });
         self.win.apply_signals(&signals, &mut self.open);
-        self.show_background_dialog(ctx);
-        self.show_config_dialog(ctx);
-        self.show_message(ctx);
+    }
+
+    /// The fit widget's content without window chrome (silx `FitWidget` client
+    /// area), for hosts that lay it out themselves; [`Self::show`] draws it in a
+    /// floating window. The Configure dialogs and fit messages it opens are
+    /// shown through `ui`'s context. "Dismiss" clears [`Self::is_open`].
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let mut choice = self.selected_choice;
+        let mut background = self.background;
+        let mut weight = self.weight_flag;
+        let (configure_function, configure_background) =
+            config_rows(ui, &mut choice, &mut background, &mut weight);
+        self.weight_flag = weight;
+        self.set_selected_choice(choice);
+        if configure_function {
+            self.open_config_dialog(ConfigTab::Constraints);
+        }
+        self.set_fit_background(background);
+        if configure_background {
+            // silx: Strip and Snip have the BackgroundDialog, every
+            // other theory the FitConfig dialog.
+            if matches!(self.background, Background::Strip | Background::Snip) {
+                self.open_background_dialog();
+            } else {
+                self.open_config_dialog(ConfigTab::Background);
+            }
+        }
+
+        // silx `Parameters`: one table, Parameter / Estimation / Fit Value
+        // / Sigma / Constraints. Estimation is the editable start of the
+        // next fit and Constraints drives `leastsq_constrained`; both
+        // exist for the single-peak iterative models only. Sigma is the
+        // constraint-propagated uncertainty silx shows
+        // (`infodict["uncertainties"]`, fitmanager.py:904-909).
+        let peak_model = self.selected_choice.peak_model();
+        if let Some(model) = peak_model {
+            self.sync_table_len(model);
+        }
+        let names = self.parameter_names();
+        // silx tab widget: the parameter table lives on the "Fit" tab.
+        parameters_tab(ui, "Fit", |ui| {
+            // With a background theory the fit's parameter vector is
+            // the background's parameters first; the table lists the
+            // function's, which are the tail.
+            let n = names.len();
+            // The rows of the peak a row belongs to (silx "group");
+            // single-peak models are one group.
+            let per_peak = match peak_model {
+                Some(m) if m.is_multi_peak() => m.param_names().len(),
+                _ => n.max(1),
+            };
+            let group = |i: usize| {
+                let start = i / per_peak * per_peak;
+                start..(start + per_peak).min(n)
+            };
+            let fitted = self.fitted_parameters();
+            let errors = self.parameter_sigmas();
+            let mut new_estimation: Option<Vec<f64>> = None;
+            let mut add_requested = false;
+            let table_height = (ui.available_height() - 90.0).max(120.0);
+            icons::fusion_scroll_area(
+                ui,
+                "fit_params_scroll",
+                egui::vec2(ui.available_width(), table_height),
+                |ui| {
+                    egui::Grid::new("fit_params_grid")
+                        .num_columns(TABLE_COLUMNS.len() + 1)
+                        .spacing(egui::Vec2::ZERO)
+                        .min_col_width(0.0)
+                        .show(ui, |ui| {
+                            parameters_header(ui, &TABLE_COLUMNS);
+                            for (i, name) in names.iter().enumerate() {
+                                let cell = |ui: &mut egui::Ui,
+                                            col: usize,
+                                            add: &mut dyn FnMut(&mut egui::Ui)| {
+                                    table_cell(ui, col, ROW_HEIGHT, false, add)
+                                };
+                                cell(ui, 0, &mut |ui| {
+                                    ui.label((i + 1).to_string());
+                                });
+                                cell(ui, 1, &mut |ui| {
+                                    ui.label(name);
+                                });
+                                match self.initial_params.as_mut() {
+                                    Some(p0) if p0.len() == n => {
+                                        let id = egui::Id::new(("fit_estimation_cell", i));
+                                        let typed = table_cell(ui, 2, ROW_HEIGHT, false, |ui| {
+                                            text_cell(ui, id, &value_cell_text(p0[i]))
+                                        });
+                                        if let Some(v) = typed.and_then(|t| parse_cell_number(&t)) {
+                                            p0[i] = v;
+                                        }
+                                    }
+                                    _ => {
+                                        let id = egui::Id::new(("fit_estimation_cell", i));
+                                        // silx edits the table before any
+                                        // estimate: the other rows are 0.
+                                        let typed = table_cell(ui, 2, ROW_HEIGHT, false, |ui| {
+                                            text_cell(ui, id, &value_cell_text(0.0))
+                                        });
+                                        if let Some(v) = typed.and_then(|t| parse_cell_number(&t)) {
+                                            let mut p0 = vec![0.0; n];
+                                            p0[i] = v;
+                                            new_estimation = Some(p0);
+                                        }
+                                    }
+                                }
+                                let (value, sigma) = match &fitted {
+                                    Some(values) => (
+                                        values[i],
+                                        errors
+                                            .as_ref()
+                                            .and_then(|e| e.get(i))
+                                            .copied()
+                                            .unwrap_or(0.0),
+                                    ),
+                                    None => (0.0, 0.0),
+                                };
+                                cell(ui, 3, &mut |ui| {
+                                    ui.label(value_cell_text(value));
+                                });
+                                cell(ui, 4, &mut |ui| {
+                                    ui.label(format_g(sigma, 6, 3));
+                                });
+                                if self.constraints.len() == n {
+                                    add_requested |= table_cell(ui, 5, ROW_HEIGHT, false, |ui| {
+                                        constraint_cell(ui, i, &mut self.constraints, group(i))
+                                    });
+                                    constraint_value_cells(
+                                        ui,
+                                        i,
+                                        &names,
+                                        &mut self.constraints,
+                                        &mut self.quoted_typed,
+                                    );
+                                } else {
+                                    for col in [5, 6, 7] {
+                                        cell(ui, col, &mut |_| {});
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                },
+            );
+            if new_estimation.is_some() {
+                self.initial_params = new_estimation;
+            }
+            if add_requested {
+                self.add_peak_group();
+            }
+        });
+
+        let chisq = format_reduced_chisq(
+            self.iterative_result
+                .as_ref()
+                .and_then(IterativeFitResult::reduced_chisq),
+        );
+        status_row(ui, self.status, &chisq);
+        let clicks = action_buttons(ui, !self.x_data.is_empty());
+        if clicks.estimate {
+            self.estimate_clicked();
+        }
+        if clicks.start_fit {
+            self.start_fit_clicked();
+        }
+        if clicks.dismiss {
+            self.open = false;
+        }
+        let ctx = ui.ctx().clone();
+        self.show_background_dialog(&ctx);
+        self.show_config_dialog(&ctx);
+        self.show_message(&ctx);
     }
 }
 
@@ -2454,6 +2451,34 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    /// A host lays the fit content out itself through [`FitWidget::ui`]: no
+    /// window (so no title bar), and "Dismiss" still closes the widget.
+    #[test]
+    fn ui_draws_the_fit_content_without_window_chrome() {
+        use egui_kittest::kittest::Queryable;
+        let fit = std::rc::Rc::new(std::cell::RefCell::new(FitWidget::new(1)));
+        fit.borrow_mut().set_open(true);
+        fit.borrow_mut().set_title("Fitting curve");
+        let host = fit.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(430.0, 393.0))
+            .build_ui(move |ui| host.borrow_mut().ui(ui));
+        h.run();
+        for label in [
+            "Function",
+            "Background",
+            "Weighted fit",
+            "Estimate",
+            "Dismiss",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+        assert!(h.query_by_label("Fitting curve").is_none(), "window title");
+        h.get_by_label("Dismiss").click();
+        h.run();
+        assert!(!fit.borrow().is_open());
     }
 
     /// silx adds the weight checkbox to grid rows 0-1 (`addWidget(.., 0, 3, 2, 1)`),
