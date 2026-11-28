@@ -1870,7 +1870,8 @@ fn draw_marker_label(painter: &Painter, label: &MarkerLabel<'_>, pixel_padding: 
     if marker_font.is_some_and(|f| f.monospace) {
         font.family = egui::FontFamily::Monospace;
     }
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.trim_matches('\n').to_owned(), font, color);
     job.sections[0].format.italics = marker_font.is_some_and(|f| f.italic);
     let galley = painter.layout_job(job);
     let size = galley.size();
@@ -2957,6 +2958,29 @@ mod tests {
             }
             assert_eq!(texts, 1);
         }
+    }
+
+    /// silx rasterises marker text with `text.strip("\n")`
+    /// (`utils/matplotlib.py rasterMathText`), so the ColormapDialog's
+    /// `"\n\nMax"` draws as "Max": a newline is never a glyph.
+    #[test]
+    fn marker_text_drops_its_leading_and_trailing_newlines() {
+        let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
+        let marker = Marker::vline(5.0).with_text("\n\nMax\n");
+        let ctx = egui::Context::default();
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            draw_markers(ui.painter(), &t, None, std::slice::from_ref(&marker));
+        });
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(tx) => Some(tx.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["Max"]);
     }
 
     /// silx anchors a tick label at the tick end with no extra gap: the x label's

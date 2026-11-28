@@ -206,6 +206,91 @@ const NORMALIZATIONS: [(Normalization, &str); 5] = [
     (Normalization::Sqrt, "Square root"),
 ];
 
+/// silx `colormap-norm-<name>` icon of a normalization (`ColormapDialog`
+/// normalization combo).
+fn normalization_icon(norm: Normalization) -> &'static str {
+    match norm {
+        Normalization::Linear => "colormap-norm-linear",
+        Normalization::Gamma => "colormap-norm-gamma",
+        Normalization::Arcsinh => "colormap-norm-arcsinh",
+        Normalization::Log => "colormap-norm-log",
+        Normalization::Sqrt => "colormap-norm-sqrt",
+    }
+}
+
+/// A combo box whose box and list entries carry an icon (a Qt `QComboBox` with
+/// item icons): the box text is shifted right to leave room for `icon`.
+fn icon_combo_box(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    text: String,
+    icon: Option<egui::Image<'static>>,
+    add_items: impl FnOnce(&mut egui::Ui),
+) {
+    const ICON_PX: f32 = 16.0;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text,
+        if icon.is_some() { ICON_PX + 4.0 } else { 0.0 },
+        egui::TextFormat::simple(
+            egui::TextStyle::Button.resolve(ui.style()),
+            ui.visuals().text_color(),
+        ),
+    );
+    let response = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(job)
+        .width(ui.available_width())
+        .show_ui(ui, add_items)
+        .response;
+    if let Some(icon) = icon {
+        let at = egui::pos2(
+            response.rect.left() + ui.spacing().button_padding.x,
+            response.rect.center().y - ICON_PX / 2.0,
+        );
+        icon.paint_at(
+            ui,
+            egui::Rect::from_min_size(at, egui::vec2(ICON_PX, ICON_PX)),
+        );
+    }
+}
+
+/// silx draws the histogram with the matplotlib backend, whose outward y
+/// ticks are clipped to the figure: what remains is one pixel in the area's
+/// left column at each of the six ticks 0, 0.2 ... 1 of the normalised axis
+/// (bottom to top), as pixel rows: silx shows rows 285, 250, 214, 178, 143, 107
+/// for an area spanning rows 107 to 285.
+fn histogram_left_ticks(area: egui::Rect) -> [f32; 6] {
+    // The matplotlib axes span half a pixel less than the rows they cover.
+    let span = area.height() - 0.5;
+    std::array::from_fn(|i| {
+        (area.top() + (span * (5 - i) as f32 / 5.0).round()).min(area.bottom() - 1.0)
+    })
+}
+
+/// Qt `QSlider.TicksBelow` under the percentile slider: a tick every 10 (the
+/// default page step) from 0 to 100, `strip` being the slider's own rect. The
+/// groove spans the slider rect less the handle radius at each end.
+fn percentile_tick_marks(ui: &mut egui::Ui, slider: egui::Rect) {
+    const LENGTH: f32 = 4.0;
+    let (strip, _) = ui.allocate_exact_size(
+        egui::vec2(slider.width(), LENGTH + 2.0),
+        egui::Sense::hover(),
+    );
+    let radius = slider.height() / 2.5;
+    let (left, right) = (slider.left() + radius, slider.right() - radius);
+    let stroke = egui::Stroke::new(1.0, ui.visuals().text_color());
+    for i in 0..=10 {
+        let x = egui::lerp(left..=right, i as f32 / 10.0).round() + 0.5;
+        ui.painter().line_segment(
+            [
+                egui::pos2(x, strip.top() + 1.0),
+                egui::pos2(x, strip.top() + 1.0 + LENGTH),
+            ],
+            stroke,
+        );
+    }
+}
+
 /// silx `_AutoscaleModeComboBox.DATA` tooltips.
 fn autoscale_mode_tooltip(mode: AutoscaleMode) -> &'static str {
     match mode {
@@ -783,24 +868,31 @@ impl ColormapDialog {
                         crate::widget::form::label(ui, LABEL_W, "Colormap:");
                         let current = self.name();
                         let mut picked = None;
-                        egui::ComboBox::from_id_salt("cmap_name")
-                            .selected_text(colormap_choice_label(current.as_deref()))
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
+                        let lut_icon = |ui: &egui::Ui, name: Option<&str>| {
+                            let colormap = name
+                                .and_then(|n| Colormap::from_name(n, 0.0, 1.0))
+                                .unwrap_or_else(|| self.build_colormap(0.0, 1.0));
+                            icons::lut_icon(ui, name.unwrap_or("custom"), &colormap.n_colors(32))
+                        };
+                        icon_combo_box(
+                            ui,
+                            "cmap_name",
+                            colormap_choice_label(current.as_deref()),
+                            Some(lut_icon(ui, current.as_deref())),
+                            |ui| {
                                 for name in colormap_choices(current.as_deref()) {
                                     let selected = current.as_deref() == Some(name.as_str());
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            colormap_choice_label(Some(&name)),
-                                        )
-                                        .clicked()
-                                        && !selected
-                                    {
+                                    let entry = egui::Button::image_and_text(
+                                        lut_icon(ui, Some(&name)),
+                                        colormap_choice_label(Some(&name)),
+                                    )
+                                    .selected(selected);
+                                    if ui.add(entry).clicked() && !selected {
                                         picked = Some(name);
                                     }
                                 }
-                            });
+                            },
+                        );
                         if let Some(name) = picked
                             && self.set_name(&name)
                         {
@@ -811,14 +903,27 @@ impl ColormapDialog {
                     ui.horizontal(|ui| {
                         crate::widget::form::label(ui, LABEL_W, "Normalization:");
                         let prev_norm = self.normalization;
-                        egui::ComboBox::from_id_salt("cmap_norm")
-                            .selected_text(normalization_label(self.normalization))
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
+                        icon_combo_box(
+                            ui,
+                            "cmap_norm",
+                            normalization_label(self.normalization).to_owned(),
+                            icons::combo_icon(ui, normalization_icon(self.normalization)),
+                            |ui| {
                                 for (norm, label) in NORMALIZATIONS {
-                                    ui.selectable_value(&mut self.normalization, norm, label);
+                                    let entry =
+                                        match icons::combo_icon(ui, normalization_icon(norm)) {
+                                            Some(image) => {
+                                                egui::Button::image_and_text(image, label)
+                                            }
+                                            None => egui::Button::new(label),
+                                        };
+                                    if ui.add(entry.selected(self.normalization == norm)).clicked()
+                                    {
+                                        self.normalization = norm;
+                                    }
                                 }
-                            });
+                            },
+                        );
                         if self.normalization != prev_norm {
                             changed = true;
                         }
@@ -832,7 +937,8 @@ impl ColormapDialog {
                             self.normalization == Normalization::Gamma,
                             egui::DragValue::new(&mut self.gamma)
                                 .speed(0.1)
-                                .max_decimals(4)
+                                // silx _gammaSpinBox.setDecimals(4).
+                                .fixed_decimals(4)
                                 // silx _gammaSpinBox.setRange(0.01, 100.0)
                                 // (ColormapDialog.py:947).
                                 .range(0.01..=100.0),
@@ -855,40 +961,43 @@ impl ColormapDialog {
                             changed = true;
                         }
                     });
-
-                    ui.separator();
                 });
 
                 // Data-distribution histogram behind the colormap range (silx
                 // ColormapDialog histogram mode). Only shown when a histogram is
                 // available (user-set or auto-derived from the active image).
                 if self.histogram.is_some() || self.data_range.is_some() {
-                    ui.separator();
-                    // silx's display-mode toolbar: two exclusive icon actions.
-                    ui.horizontal(|ui| {
-                        for (mode, icon, tooltip) in [
-                            (
-                                DisplayMode::Range,
-                                "colormap-range",
-                                "Display the data range within the colormap range. \
+                    // silx `_plotToolbar`: a vertical toolbar of two exclusive
+                    // 8 px icon actions at the left of the histogram plot,
+                    // 2 px apart (`plotBoxLayout.setSpacing(2)`).
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (mode, icon, tooltip) in [
+                                (
+                                    DisplayMode::Range,
+                                    "colormap-range",
+                                    "Display the data range within the colormap range. \
                                      A fast data processing have to be done.",
-                            ),
-                            (
-                                DisplayMode::Histogram,
-                                "colormap-histogram",
-                                "Display the data histogram within the colormap range. \
+                                ),
+                                (
+                                    DisplayMode::Histogram,
+                                    "colormap-histogram",
+                                    "Display the data histogram within the colormap range. \
                                      A slow data processing have to be done. ",
-                            ),
-                        ] {
-                            let checked = self.display_mode == mode;
-                            if icons::icon_button_sized(ui, icon, 16.0, checked, true, tooltip)
-                                .clicked()
-                            {
-                                self.display_mode = mode;
+                                ),
+                            ] {
+                                let checked = self.display_mode == mode;
+                                if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
+                                    .clicked()
+                                {
+                                    self.display_mode = mode;
+                                }
                             }
-                        }
+                        });
+                        changed |= self.draw_histogram_panel(ui);
                     });
-                    changed |= self.draw_histogram_panel(ui);
                 }
 
                 ui.add_enabled_ui(editable, |ui| {
@@ -940,7 +1049,7 @@ impl ColormapDialog {
                         crate::widget::form::label(ui, LABEL_W, "Scale:");
                         let both = self.vmin_auto && self.vmax_auto;
                         if ui
-                            .selectable_label(both, "Autoscale")
+                            .add(egui::Button::new("Autoscale").selected(both))
                             .on_hover_text("Enable/disable the autoscale for both min and max")
                             .clicked()
                         {
@@ -968,21 +1077,39 @@ impl ColormapDialog {
                     });
                 });
                 // silx `ColormapPercentilesWidget`: a slider with tracking
-                // off, so the colormap follows on release.
+                // off and tick marks below, beside a `QSpinBox` holding the
+                // same saturation; the colormap follows on release.
                 ui.add_enabled_ui(
                     self.colormap.autoscale_mode == AutoscaleMode::Percentile,
                     |ui| {
-                        let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
-                        let resp = ui.add(egui::Slider::new(&mut saturation, 0..=100).suffix("%"));
-                        if resp.dragged() {
-                            self.saturation_drag = Some(saturation);
-                        } else {
-                            let released = self.saturation_drag.take().is_some();
-                            if (released || resp.changed()) && saturation != self.saturation() {
-                                self.set_saturation(saturation);
-                                changed = true;
+                        ui.horizontal(|ui| {
+                            ui.add_space(LABEL_W);
+                            let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
+                            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(50.0);
+                            let slider = ui
+                                .vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    let slider = ui.add(
+                                        egui::Slider::new(&mut saturation, 0..=100)
+                                            .show_value(false),
+                                    );
+                                    percentile_tick_marks(ui, slider.rect);
+                                    slider
+                                })
+                                .inner;
+                            let spin = ui.add(egui::DragValue::new(&mut saturation).range(0..=100));
+                            if slider.dragged() {
+                                self.saturation_drag = Some(saturation);
+                            } else {
+                                let released = self.saturation_drag.take().is_some();
+                                if (released || slider.changed() || spin.changed())
+                                    && saturation != self.saturation()
+                                {
+                                    self.set_saturation(saturation);
+                                    changed = true;
+                                }
                             }
-                        }
+                        });
                     },
                 );
 
@@ -1011,7 +1138,6 @@ impl ColormapDialog {
                     self.selecting = false;
                 }
 
-                ui.separator();
                 ui.horizontal(|ui| {
                     if self.modal {
                         if ui.button("OK").clicked() {
@@ -1021,19 +1147,32 @@ impl ColormapDialog {
                             changed |= self.reject();
                         }
                     } else {
-                        if ui.button("Close").clicked() {
-                            self.accept();
-                        }
+                        // silx `QDialogButtonBox(Close | Reset)`: Reset then
+                        // Close, each with its icon; Close is the default
+                        // button (`setDefault(True)`), so it takes the focus
+                        // when the dialog opens and Enter presses it.
                         let modified = self.is_modified();
-                        if ui
-                            .add_enabled(
-                                modified && self.colormap.editable,
-                                egui::Button::new("Reset"),
-                            )
-                            .clicked()
-                        {
-                            changed |= self.reset();
-                        }
+                        let button = |ui: &mut egui::Ui, icon: &'static str, text: &str| {
+                            let button = match icons::combo_icon(ui, icon) {
+                                Some(image) => egui::Button::image_and_text(image, text),
+                                None => egui::Button::new(text),
+                            };
+                            ui.add(button)
+                        };
+                        ui.add_enabled_ui(modified && self.colormap.editable, |ui| {
+                            if button(ui, "dialog-reset", "Reset").clicked() {
+                                changed |= self.reset();
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let close = button(ui, "dialog-close", "Close");
+                            if just_opened {
+                                close.request_focus();
+                            }
+                            if close.clicked() {
+                                self.accept();
+                            }
+                        });
                     }
                 });
             });
@@ -1232,6 +1371,17 @@ impl ColormapDialog {
         {
             self.histogram_area = response.transform.area;
         }
+
+        // A mesh quad, not `rect_filled`: that one feathers a 1 px rect to a blend.
+        let mut ticks = egui::Mesh::default();
+        for y in histogram_left_ticks(response.transform.area) {
+            let min = egui::pos2(response.transform.area.left().round(), y);
+            ticks.add_colored_rect(
+                egui::Rect::from_min_size(min, egui::vec2(1.0, 1.0)),
+                egui::Color32::from_gray(127),
+            );
+        }
+        ui.painter().add(egui::Shape::mesh(ticks));
 
         let bound_of = |handle| {
             HISTOGRAM_MARKERS
@@ -2153,6 +2303,17 @@ mod tests {
         h.event(button(to, false));
         h.step();
         dialog
+    }
+
+    #[test]
+    fn histogram_left_ticks_sit_in_the_left_column_at_fifths_of_the_height() {
+        // silx: rows 107..=285 of its figure carry ticks at 285, 250, 214,
+        // 178, 143, 107.
+        let area = egui::Rect::from_min_max(egui::pos2(32.0, 107.0), egui::pos2(342.0, 286.0));
+        assert_eq!(
+            histogram_left_ticks(area),
+            [285.0, 250.0, 214.0, 178.0, 143.0, 107.0]
+        );
     }
 
     #[test]

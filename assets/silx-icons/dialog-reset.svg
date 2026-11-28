@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg version="1.1" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
+<style>
+.dark * {
+    stroke: #ffffff;
+}
+</style>
+<path d="m21 4-6 11" fill="none" stroke="#232629" stroke-linecap="round" stroke-width="3"/>
+<path d="m10 15h10l3 4-2 9h-12l-2-9z" fill="#a7a9ac" stroke="#232629" stroke-linejoin="round" stroke-width="1.5"/>
+</svg>
