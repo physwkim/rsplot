@@ -7898,9 +7898,14 @@ impl PlotWidget {
         let labeled = self.stats_labeled_data(true);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
-            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .map(|(label, data, _)| (label.as_str(), retained_data_to_stats_input(data)))
             .collect();
-        stats.recompute(&inputs, viewport);
+        let hidden: Vec<&str> = labeled
+            .iter()
+            .filter(|(_, _, visible)| !visible)
+            .map(|(label, _, _)| label.as_str())
+            .collect();
+        stats.recompute(&inputs, &hidden, viewport);
         !inputs.is_empty()
     }
 
@@ -7921,17 +7926,24 @@ impl PlotWidget {
         let labeled = self.stats_labeled_data(false);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
-            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .map(|(label, data, _)| (label.as_str(), retained_data_to_stats_input(data)))
             .collect();
-        stats.recompute(&inputs, viewport);
-        inputs.len()
+        let hidden: Vec<&str> = labeled
+            .iter()
+            .filter(|(_, _, visible)| !visible)
+            .map(|(label, _, _)| label.as_str())
+            .collect();
+        stats.recompute(&inputs, &hidden, viewport);
+        inputs.len() - hidden.len()
     }
 
-    /// `(legend, retained data)` of the items a silx `StatsWidget` lists: with
-    /// `active_only` the active curve, scatter and image (`getSelectedItems`
-    /// over `_ACTIVE_ITEM_KINDS`), else every visible item (`getItems`) in item
-    /// order; only those with retained scalar data.
-    fn stats_labeled_data(&self, active_only: bool) -> Vec<(String, &RetainedItemData)> {
+    /// `(legend, retained data, visible)` of the items a silx `StatsWidget`
+    /// knows: with `active_only` the active curve, scatter and image
+    /// (`getSelectedItems` over `_ACTIVE_ITEM_KINDS`), else every item
+    /// (`getItems` lists the visible ones; the hidden ones let a manual-mode
+    /// table keep their row) in item order; only those with retained scalar
+    /// data.
+    fn stats_labeled_data(&self, active_only: bool) -> Vec<(String, &RetainedItemData, bool)> {
         let active = [self.active.curve, self.active.scatter, self.active.image];
         let records: Vec<&ItemRecord> = if active_only {
             active
@@ -7940,18 +7952,16 @@ impl PlotWidget {
                 .filter_map(|h| self.item_record(h))
                 .collect()
         } else {
-            self.item_records
-                .iter()
-                .filter(|r| self.backend.is_item_visible(r.handle))
-                .collect()
+            self.item_records.iter().collect()
         };
         records
             .into_iter()
             .filter_map(|record| {
+                let visible = active_only || self.backend.is_item_visible(record.handle);
                 record
                     .data
                     .as_ref()
-                    .map(|data| (self.legend_label(record), data))
+                    .map(|data| (self.legend_label(record), data, visible))
             })
             .collect()
     }
@@ -8288,9 +8298,14 @@ impl PlotWidget {
         let labeled = self.stats_labeled_data(true);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
-            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .map(|(label, data, _)| (label.as_str(), retained_data_to_stats_input(data)))
             .collect();
-        stats.ui(ui, &inputs, viewport);
+        let hidden: Vec<&str> = labeled
+            .iter()
+            .filter(|(_, _, visible)| !visible)
+            .map(|(label, _, _)| label.as_str())
+            .collect();
+        stats.ui(ui, &inputs, &hidden, viewport);
     }
 
     /// Feed *all* items with retained scalar data into a [`StatsWidget`](crate::StatsWidget) and
@@ -8308,9 +8323,14 @@ impl PlotWidget {
         let labeled = self.stats_labeled_data(false);
         let inputs: Vec<(&str, crate::widget::stats_widget::StatsInput<'_>)> = labeled
             .iter()
-            .map(|(label, data)| (label.as_str(), retained_data_to_stats_input(data)))
+            .map(|(label, data, _)| (label.as_str(), retained_data_to_stats_input(data)))
             .collect();
-        stats.ui(ui, &inputs, viewport);
+        let hidden: Vec<&str> = labeled
+            .iter()
+            .filter(|(_, _, visible)| !visible)
+            .map(|(label, _, _)| label.as_str())
+            .collect();
+        stats.ui(ui, &inputs, &hidden, viewport);
     }
 
     /// Draw an egui-native plot toolbar.
@@ -22601,7 +22621,7 @@ mod tests {
         let input = retained_data_to_stats_input(&data);
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Auto);
-        w.recompute(&[("curve", input)], None);
+        w.recompute(&[("curve", input)], &[], None);
         let rows = w.rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "curve");
@@ -22634,7 +22654,7 @@ mod tests {
         let input = retained_data_to_stats_input(&data);
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Auto);
-        w.recompute(&[("image", input)], None);
+        w.recompute(&[("image", input)], &[], None);
         let rows = w.rows();
         assert_eq!(rows.len(), 1);
         let core = crate::core::stats::Stats::for_image(
@@ -22660,7 +22680,7 @@ mod tests {
         let input = retained_data_to_stats_input(&data);
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Auto);
-        w.recompute(&[("histogram", input)], None);
+        w.recompute(&[("histogram", input)], &[], None);
         let rows = w.rows();
         assert_eq!(rows.len(), 1);
         let s = &rows[0].1;
@@ -22764,7 +22784,7 @@ mod tests {
         let input = retained_data_to_stats_input(&data);
         let mut w = StatsWidget::new();
         w.set_update_mode(UpdateMode::Auto);
-        w.recompute(&[("scatter", input)], None);
+        w.recompute(&[("scatter", input)], &[], None);
         let rows = w.rows();
         assert_eq!(rows.len(), 1);
         let core = crate::core::stats::Stats::for_scatter(

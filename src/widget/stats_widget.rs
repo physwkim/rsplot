@@ -493,10 +493,14 @@ impl StatsWidget {
     /// In [`UpdateMode::Auto`] this always recomputes; in
     /// [`UpdateMode::Manual`] it recomputes only when an update was requested.
     /// `viewport` is the visible data rectangle `((x0, x1), (y0, y1))`, used
-    /// only when on-visible-data is enabled.
+    /// only when on-visible-data is enabled. `hidden` names the inputs whose
+    /// item is not visible: they are listed only while an earlier manual-mode
+    /// table still shows their row (silx `_plotItemChanged` returns in manual
+    /// mode, and `getItems` lists the visible items at the next rebuild).
     pub fn recompute(
         &mut self,
         inputs: &[(&str, StatsInput<'_>)],
+        hidden: &[&str],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
         let should_all = self.update_mode == UpdateMode::Auto || self.needs_update;
@@ -509,9 +513,16 @@ impl StatsWidget {
             .collect();
         let compute_all = should_all;
         let old_rows = std::mem::take(&mut self.rows);
+        // A row already shown for a hidden item stays until a rebuild.
+        let is_kept_hidden = |label: &str| {
+            !compute_all && hidden.contains(&label) && old_rows.iter().any(|(l, _)| l == label)
+        };
         let old_kinds = std::mem::take(&mut self.kinds);
         let old_custom = std::mem::take(&mut self.custom_values);
         for (label, input) in listed {
+            if hidden.contains(label) && !is_kept_hidden(label) {
+                continue;
+            }
             let kept = (!compute_all)
                 .then(|| old_rows.iter().position(|(l, _)| l == label))
                 .flatten();
@@ -548,6 +559,7 @@ impl StatsWidget {
         &mut self,
         ui: &mut egui::Ui,
         inputs: &[(&str, StatsInput<'_>)],
+        hidden: &[&str],
         viewport: Option<((f64, f64), (f64, f64))>,
     ) {
         ui.horizontal(|ui| {
@@ -593,7 +605,7 @@ impl StatsWidget {
             }
         });
 
-        self.recompute(inputs, viewport);
+        self.recompute(inputs, hidden, viewport);
 
         egui::ScrollArea::both()
             .auto_shrink([false, true])
@@ -1437,7 +1449,7 @@ mod tests {
         let ys = [1.0, 2.0, 3.0];
         let inputs: Vec<(&str, StatsInput<'_>)> =
             vec![("c", StatsInput::Curve { xs: &xs, ys: &ys })];
-        w.recompute(&inputs, None);
+        w.recompute(&inputs, &[], None);
         assert_eq!(w.rows().len(), 1);
         assert_eq!(w.rows()[0].0, "c");
         assert_eq!(w.rows()[0].1.included_count, 3);
@@ -1461,12 +1473,12 @@ mod tests {
                 },
             ),
         ];
-        w.recompute(&inputs, None);
+        w.recompute(&inputs, &[], None);
         // Curve mask drops the NaN x; scatter mask `(x<from)|(x>to)` keeps it.
         assert_eq!(w.rows()[0].1.included_count, 2);
         assert_eq!(w.rows()[1].1.included_count, 3);
         w.set_x_range_roi(None);
-        w.recompute(&inputs, None);
+        w.recompute(&inputs, &[], None);
         assert_eq!(w.rows()[1].1.included_count, 5);
     }
 
@@ -1479,19 +1491,56 @@ mod tests {
         let inputs: Vec<(&str, StatsInput<'_>)> =
             vec![("c", StatsInput::Curve { xs: &xs, ys: &ys })];
         // First call: needs_update is true from new(); recomputes once.
-        w.recompute(&inputs, None);
+        w.recompute(&inputs, &[], None);
         assert_eq!(w.rows().len(), 1);
         // Mutate inputs and recompute without request: rows stay stale.
         let xs2 = [0.0, 1.0, 2.0, 3.0];
         let ys2 = [1.0, 1.0, 1.0, 1.0];
         let inputs2: Vec<(&str, StatsInput<'_>)> =
             vec![("c", StatsInput::Curve { xs: &xs2, ys: &ys2 })];
-        w.recompute(&inputs2, None);
+        w.recompute(&inputs2, &[], None);
         assert_eq!(w.rows()[0].1.included_count, 2, "should not have refreshed");
         // After explicit request, it refreshes.
         w.request_update();
-        w.recompute(&inputs2, None);
+        w.recompute(&inputs2, &[], None);
         assert_eq!(w.rows()[0].1.included_count, 4);
+    }
+
+    #[test]
+    fn manual_mode_keeps_the_row_of_an_item_hidden_since_the_last_rebuild() {
+        // silx `_plotItemChanged` returns in manual mode: the row stays until
+        // the next request rebuilds the table from the visible items.
+        let mut w = StatsWidget::new();
+        w.set_update_mode(UpdateMode::Manual);
+        let ys = [1.0, 2.0];
+        let xs = [0.0, 1.0];
+        let inputs: Vec<(&str, StatsInput<'_>)> = vec![
+            ("a", StatsInput::Curve { xs: &xs, ys: &ys }),
+            ("b", StatsInput::Curve { xs: &xs, ys: &ys }),
+        ];
+        w.recompute(&inputs, &[], None);
+        w.recompute(&inputs, &["b"], None);
+        let labels: Vec<&str> = w.rows().iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels.len(), 2);
+        assert!(labels.contains(&"b"));
+        w.request_update();
+        w.recompute(&inputs, &["b"], None);
+        let labels: Vec<&str> = w.rows().iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, ["a"]);
+    }
+
+    #[test]
+    fn auto_mode_lists_only_visible_items() {
+        let mut w = StatsWidget::new();
+        let ys = [1.0, 2.0];
+        let xs = [0.0, 1.0];
+        let inputs: Vec<(&str, StatsInput<'_>)> = vec![
+            ("a", StatsInput::Curve { xs: &xs, ys: &ys }),
+            ("b", StatsInput::Curve { xs: &xs, ys: &ys }),
+        ];
+        w.recompute(&inputs, &["b"], None);
+        assert_eq!(w.rows().len(), 1);
+        assert_eq!(w.rows()[0].0, "a");
     }
 
     #[test]
@@ -1503,13 +1552,13 @@ mod tests {
         let (xs, ys) = ([0.0, 1.0, 2.0, 3.0], [1.0, 2.0, 3.0, 4.0]);
         let inputs: Vec<(&str, StatsInput<'_>)> =
             vec![("c", StatsInput::Curve { xs: &xs, ys: &ys })];
-        w.recompute(&inputs, Some(((0.0, 3.0), (0.0, 4.0))));
+        w.recompute(&inputs, &[], Some(((0.0, 3.0), (0.0, 4.0))));
         assert_eq!(w.rows()[0].1.included_count, 4);
         w.set_on_visible_data(true);
-        w.recompute(&inputs, Some(((0.0, 1.0), (0.0, 4.0))));
+        w.recompute(&inputs, &[], Some(((0.0, 1.0), (0.0, 4.0))));
         assert_eq!(w.rows()[0].1.included_count, 4, "manual: no refresh");
         w.request_update();
-        w.recompute(&inputs, Some(((0.0, 1.0), (0.0, 4.0))));
+        w.recompute(&inputs, &[], Some(((0.0, 1.0), (0.0, 4.0))));
         assert_eq!(w.rows()[0].1.included_count, 2);
     }
 
@@ -1528,13 +1577,13 @@ mod tests {
                 },
             )]
         };
-        w.recompute(&a(&[1.0, 2.0]), None);
+        w.recompute(&a(&[1.0, 2.0]), &[], None);
         w.set_active_items(&["c"]);
-        w.recompute(&a(&[1.0, 9.0]), None);
+        w.recompute(&a(&[1.0, 9.0]), &[], None);
         assert_eq!(w.rows()[0].1.max, Some(2.0), "all-items manual: stale");
         // In active-only mode the same change rebuilds the table.
         w.set_display_only_active_item(true);
-        w.recompute(&a(&[1.0, 9.0]), None);
+        w.recompute(&a(&[1.0, 9.0]), &[], None);
         assert_eq!(w.rows()[0].1.max, Some(9.0));
     }
 
@@ -1550,9 +1599,13 @@ mod tests {
             xs: &[0.0, 1.0],
             ys,
         };
-        w.recompute(&[("a", a(&[1.0, 2.0])), ("gone", a(&[1.0, 2.0]))], None);
+        w.recompute(
+            &[("a", a(&[1.0, 2.0])), ("gone", a(&[1.0, 2.0]))],
+            &[],
+            None,
+        );
         assert_eq!(w.rows().len(), 2);
-        w.recompute(&[("a", a(&[1.0, 9.0])), ("b", a(&[5.0, 7.0]))], None);
+        w.recompute(&[("a", a(&[1.0, 9.0])), ("b", a(&[5.0, 7.0]))], &[], None);
         let rows: Vec<_> = w.rows().iter().map(|r| (r.0.as_str(), r.1.max)).collect();
         assert_eq!(rows, [("a", Some(2.0)), ("b", Some(7.0))]);
     }
@@ -1577,7 +1630,7 @@ mod tests {
                 .map(|i| w.row_texts(i)[0].clone())
                 .collect()
         };
-        w.recompute(&inputs, None);
+        w.recompute(&inputs, &[], None);
         assert_eq!(legends(&w), ["c", "b", "a"], "starts legend descending");
         w.sort_by_column(Some((4, true)));
         assert_eq!(legends(&w), ["a", "b", "c"]);
@@ -1585,7 +1638,7 @@ mod tests {
         assert_eq!(legends(&w), ["c", "b", "a"]);
         // Legend column: plain text order. The sort survives a recompute.
         w.sort_by_column(Some((0, true)));
-        w.recompute(&inputs, None);
+        w.recompute(&inputs, &[], None);
         assert_eq!(legends(&w), ["a", "b", "c"]);
     }
 
@@ -1603,7 +1656,7 @@ mod tests {
             ("a", a(&[0.0, 1.0])),
             ("c", a(&[0.0, 1.0])),
         ];
-        w.recompute(&inputs, None);
+        w.recompute(&inputs, &[], None);
         let legends: Vec<String> = (0..w.rows().len())
             .map(|i| w.row_texts(i)[0].clone())
             .collect();
@@ -1633,11 +1686,11 @@ mod tests {
         let inputs: Vec<(&str, StatsInput<'_>)> =
             vec![("c", StatsInput::Curve { xs: &xs, ys: &ys })];
         // Viewport x in [1,3] keeps 3 points.
-        w.recompute(&inputs, Some(((1.0, 3.0), (-1e9, 1e9))));
+        w.recompute(&inputs, &[], Some(((1.0, 3.0), (-1e9, 1e9))));
         assert_eq!(w.rows()[0].1.included_count, 3);
         // Without viewport given, on-visible falls back to All.
         w.request_update();
-        w.recompute(&inputs, None);
+        w.recompute(&inputs, &[], None);
         assert_eq!(w.rows()[0].1.included_count, 5);
     }
 
@@ -1655,7 +1708,7 @@ mod tests {
                 scale: (1.0, 1.0),
             },
         )];
-        w.recompute(&inputs, None);
+        w.recompute(&inputs, &[], None);
         let s = &w.rows()[0].1;
         assert_eq!(s.max, Some(9.0));
         // argmax at col=1,row=1 -> coords (1,1).
@@ -1694,7 +1747,7 @@ mod table_tests {
     fn legend_and_kind_columns_lead_the_table() {
         let mut w = StatsWidget::new();
         w.sort_by_column(None); // these cases read rows in item order
-        w.recompute(&items(), None);
+        w.recompute(&items(), &[], None);
         let cols = w.columns();
         assert_eq!(&cols[..3], ["Legend", "Kind", "Min"]);
         assert_eq!(&w.row_texts(0)[..3], ["c", "curve", "1.000"]);
@@ -1706,14 +1759,14 @@ mod table_tests {
         let mut w = StatsWidget::new();
         w.set_display_only_active_item(true);
         w.set_active_items(&["i"]);
-        w.recompute(&items(), None);
+        w.recompute(&items(), &[], None);
         assert_eq!(w.rows().len(), 1);
         assert_eq!(w.rows()[0].0, "i");
         w.set_active_items(&[]);
-        w.recompute(&items(), None);
+        w.recompute(&items(), &[], None);
         assert!(w.rows().is_empty());
         w.set_display_only_active_item(false);
-        w.recompute(&items(), None);
+        w.recompute(&items(), &[], None);
         assert_eq!(w.rows().len(), 2);
     }
 
@@ -1725,7 +1778,7 @@ mod table_tests {
         w.sort_by_column(None); // these cases read rows in item order
         w.set_display_only_active_item(true);
         w.set_active_items(&["c", "i"]);
-        w.recompute(&items(), None);
+        w.recompute(&items(), &[], None);
         let legends: Vec<_> = w.rows().iter().map(|r| r.0.as_str()).collect();
         assert_eq!(legends, ["c", "i"]);
     }
@@ -1790,7 +1843,7 @@ mod table_tests {
         // cells: `StatBase.getToolTip` (stats.py:958, 979, 1011).
         let mut w = StatsWidget::new();
         w.add_custom_stat(CustomStat::new("k", |_, _| None).with_description("d"));
-        w.recompute(&items(), None);
+        w.recompute(&items(), &[], None);
         let headers: Vec<_> = (0..w.columns().len())
             .map(|c| w.header_tooltip(c))
             .collect();
@@ -1835,7 +1888,7 @@ mod table_tests {
             StatsInput::Curve { xs, ys } => Stats::for_curve(xs, ys, scope).max.map(|m| 2.0 * m),
             _ => None,
         }));
-        w.recompute(&items(), None);
+        w.recompute(&items(), &[], None);
         assert_eq!(w.columns().last().unwrap(), "Twice max");
         // No formatter: silx `StatsHandler.format` returns `str(val)`.
         assert_eq!(w.row_texts(0).last().unwrap(), "6.0");
@@ -1853,7 +1906,7 @@ mod table_tests {
                 .with_kinds(&["image", "scatter"])
                 .with_fixed_decimals(3),
         );
-        w.recompute(&items(), None);
+        w.recompute(&items(), &[], None);
         assert_eq!(w.row_texts(0).last().unwrap(), "--", "curve");
         assert_eq!(w.row_texts(1).last().unwrap(), "1.000", "image");
     }
@@ -1873,7 +1926,7 @@ mod table_tests {
             })
             .with_fixed_decimals(3),
         );
-        w.recompute(&items(), None);
+        w.recompute(&items(), &[], None);
         assert_eq!(w.row_texts(0).last().unwrap(), "6.000");
         assert_eq!(w.row_texts(1).last().unwrap(), "--");
     }
