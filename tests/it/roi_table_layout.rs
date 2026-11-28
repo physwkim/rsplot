@@ -57,3 +57,17 @@ fn a_narrow_panel_elides_the_coordinates_column() {
     let remove = h.get_by_label("Remove this ROI").rect();
     assert!(remove.right() <= WIDTH, "remove button {remove:?}");
 }
+
+/// silx's ROI dock (`plotInteractiveImageROI.py`) stacks the creation
+/// `QToolBar` above the `RegionOfInterestTableWidget`, and `show_roi_manager`
+/// draws the panel hosts show.
+#[test]
+fn show_roi_manager_puts_the_creation_toolbar_above_the_table() {
+    let h = panel();
+    let label = h.get_by_label("Label").rect();
+    let add_point = h
+        .get_all_by_role(egui::accesskit::Role::Button)
+        .filter(|b| b.rect().max.y < label.min.y)
+        .count();
+    assert_eq!(add_point, 12, "creation buttons above the table header");
+}
