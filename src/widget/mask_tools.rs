@@ -475,6 +475,35 @@ pub struct MaskToolsWidget {
     events: std::sync::Mutex<Vec<MaskEvent>>,
 }
 
+/// silx `FloatEdit`: a right-aligned line edit spanning the rest of the row,
+/// printing the value as `%g`. Text is parsed as it is typed; unparsable text
+/// leaves the value alone and is replaced by the value once focus is lost.
+pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
+    let id = ui.make_persistent_id(salt);
+    let editing = ui.memory(|m| m.has_focus(id));
+    let mut text = ui
+        .data_mut(|d| d.get_temp::<String>(id))
+        .filter(|_| editing)
+        .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
+    let response = egui::TextEdit::singleline(&mut text)
+        .id(id)
+        .horizontal_align(egui::Align::RIGHT)
+        .desired_width(f32::INFINITY)
+        .show(ui)
+        .response;
+    if response.changed()
+        && let Ok(v) = text.trim().parse::<f32>()
+        && v.is_finite()
+    {
+        *value = v;
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<String>(id));
+    }
+}
+
 /// A titled group box (silx `QGroupBox`): the bold title above a framed
 /// column spanning the panel width.
 pub(crate) fn group_box<R>(
@@ -1039,13 +1068,13 @@ impl MaskToolsWidget {
             if mode.shows_min() {
                 ui.horizontal(|ui| {
                     ui.label("Min:");
-                    ui.add(egui::DragValue::new(&mut self.threshold_min).speed(0.1));
+                    float_edit(ui, "threshold_min", &mut self.threshold_min);
                 });
             }
             if mode.shows_max() {
                 ui.horizontal(|ui| {
                     ui.label("Max:");
-                    ui.add(egui::DragValue::new(&mut self.threshold_max).speed(0.1));
+                    float_edit(ui, "threshold_max", &mut self.threshold_max);
                 });
             }
             if ui

@@ -116,3 +116,18 @@ fn set_min_max_from_colormap_is_a_refresh_icon_at_the_right_of_the_threshold_row
     assert!(refresh.min.x > above.rect().max.x + 20.0, "{refresh:?}");
     assert!(refresh.max.x > panel_right - 60.0, "{refresh:?}");
 }
+
+/// silx `minLineEdit` is a `FloatEdit` printing `%g` and spanning the group
+/// (`_BaseMaskToolsWidget.py:917-919`): "0", not "0.0", right of the label.
+#[test]
+fn threshold_min_is_a_full_width_g_formatted_edit() {
+    let (h, _) = plot2d();
+    let edit = h
+        .get_all_by_value("0")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .unwrap();
+    let group_right = h.get_by_label("Other tools").rect().max.x;
+    assert!(edit.width() > 100.0, "{edit:?}");
+    assert!(edit.max.x > group_right - 30.0, "{edit:?} vs {group_right}");
+}
