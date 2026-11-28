@@ -12685,6 +12685,10 @@ impl Plot2D {
         inner.set_graph_x_label("Columns");
         inner.set_graph_y_label("Rows", YAxis::Left);
         inner.toolbar_kind = ToolbarKind::Image;
+        // silx `ColorBarWidget._connectPlot`: with nothing active the bar
+        // shows the plot's default colormap.
+        let default = inner.default_colormap().clone();
+        inner.set_default_colormap(default);
         Self {
             inner,
             colormap_dialog: crate::widget::colormap_dialog::ColormapDialog::for_plot(id),
