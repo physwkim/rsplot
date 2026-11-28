@@ -176,57 +176,68 @@ impl RoiManagerWidget {
         } else {
             ui.spacing().interact_size.y + ui.spacing().item_spacing.y
         };
-        RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
-            // Per-ROI color (defaults to the plot's ROI color).
-            let mut color = r.color.unwrap_or(default_color);
-            if ui.color_edit_button_srgba(&mut color).changed() {
-                r.color = Some(color);
-            }
-            // Line width (silx setLineWidth).
-            ui.add(
-                egui::DragValue::new(&mut r.line_width)
-                    .speed(0.1)
-                    .range(0.1..=20.0)
-                    .prefix("w "),
-            )
-            .on_hover_text("Line width");
-            // Line style (silx setLineStyle).
-            icons::fusion_combo(
-                ui,
-                ("roi_line_style", i),
-                None,
-                None,
-                r.line_style.label(),
-                |ui| {
-                    for s in [
-                        RoiLineStyle::Solid,
-                        RoiLineStyle::Dashed,
-                        RoiLineStyle::Dotted,
-                    ] {
-                        ui.selectable_value(&mut r.line_style, s, s.label());
+        // silx's dock sits the table frame 9 px in from the left and 4 px
+        // from the right of the panel.
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: 9,
+                right: 4,
+                top: 0,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                RegionOfInterestTableWidget::ui_with(ui, plot, header, below, |ui, i, r| {
+                    // Per-ROI color (defaults to the plot's ROI color).
+                    let mut color = r.color.unwrap_or(default_color);
+                    if ui.color_edit_button_srgba(&mut color).changed() {
+                        r.color = Some(color);
                     }
-                },
-            );
-            // Gap color for dashed/dotted outlines (silx setLineGapColor): a
-            // checkbox enables it, then a swatch edits it. Only affects
-            // non-solid line styles.
-            let mut has_gap = r.gap_color.is_some();
-            if ui
-                .checkbox(&mut has_gap, "gap")
-                .on_hover_text("Fill dash/dot gaps with a color")
-                .changed()
-            {
-                r.gap_color = has_gap.then_some(default_color);
-            }
-            if let Some(mut gap) = r.gap_color
-                && ui.color_edit_button_srgba(&mut gap).changed()
-            {
-                r.gap_color = Some(gap);
-            }
-            // Fill toggle (silx setFill).
-            ui.checkbox(&mut r.fill, "fill")
-                .on_hover_text("Fill interior");
-        });
+                    // Line width (silx setLineWidth).
+                    ui.add(
+                        egui::DragValue::new(&mut r.line_width)
+                            .speed(0.1)
+                            .range(0.1..=20.0)
+                            .prefix("w "),
+                    )
+                    .on_hover_text("Line width");
+                    // Line style (silx setLineStyle).
+                    icons::fusion_combo(
+                        ui,
+                        ("roi_line_style", i),
+                        None,
+                        None,
+                        r.line_style.label(),
+                        |ui| {
+                            for s in [
+                                RoiLineStyle::Solid,
+                                RoiLineStyle::Dashed,
+                                RoiLineStyle::Dotted,
+                            ] {
+                                ui.selectable_value(&mut r.line_style, s, s.label());
+                            }
+                        },
+                    );
+                    // Gap color for dashed/dotted outlines (silx setLineGapColor): a
+                    // checkbox enables it, then a swatch edits it. Only affects
+                    // non-solid line styles.
+                    let mut has_gap = r.gap_color.is_some();
+                    if ui
+                        .checkbox(&mut has_gap, "gap")
+                        .on_hover_text("Fill dash/dot gaps with a color")
+                        .changed()
+                    {
+                        r.gap_color = has_gap.then_some(default_color);
+                    }
+                    if let Some(mut gap) = r.gap_color
+                        && ui.color_edit_button_srgba(&mut gap).changed()
+                    {
+                        r.gap_color = Some(gap);
+                    }
+                    // Fill toggle (silx setFill).
+                    ui.checkbox(&mut r.fill, "fill")
+                        .on_hover_text("Fill interior");
+                });
+            });
 
         if !plot.rois().is_empty() && ui.button("Clear all").clicked() {
             plot.clear_rois();
@@ -1360,6 +1371,59 @@ mod tests {
             viewport.max.y > clear.min.y - 10.0,
             "viewport {viewport:?} stops short of Clear all {clear:?}"
         );
+    }
+
+    /// silx's dock puts the table frame 9 px further right and 4 px further
+    /// left than rsplot did when the frame (grid plus 4 px) ran 4 px outside
+    /// the panel on both sides.
+    #[test]
+    fn table_frame_is_inset_from_the_panel_edges() {
+        let mut plot = test_plot();
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let mut manager = RoiManagerWidget::new();
+        let ctx = egui::Context::default();
+        ctx.set_visuals(crate::widget::palette::fusion_visuals());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut panel = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            manager.panel(ui, &mut plot, false);
+            panel = ui.min_rect();
+            panel.max.x = ui.max_rect().max.x;
+        });
+        out.textures_delta.clear();
+        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
+            }
+        }
+        let mut flat = Vec::new();
+        for clipped in out.shapes {
+            flatten(clipped.shape, &mut flat);
+        }
+        let viewport = flat
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.fill == egui::Color32::WHITE && r.rect.width() > 200.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("table viewport");
+        let (left, right) = (viewport.min.x - panel.min.x, panel.max.x - viewport.max.x);
+        assert!((left - 5.0).abs() <= 1.0, "left inset {left}");
+        assert!(right.abs() <= 1.0, "right inset {right}");
     }
 
     /// silx's Label column is plain item text (a `QTableWidgetItem` with a check
