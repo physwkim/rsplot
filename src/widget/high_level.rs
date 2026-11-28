@@ -7278,6 +7278,8 @@ impl PlotWidget {
                         symbol: data.symbol,
                         visible: self.backend.is_item_visible(record.handle),
                         highlighted: self.active.contains(record.handle),
+                        colormap: None,
+                        symbol_colormap: None,
                     },
                 ))
             })

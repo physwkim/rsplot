@@ -172,6 +172,8 @@ impl LegendSelector {
                 symbol: row.symbol,
                 visible: row.visible,
                 highlighted: row.active,
+                colormap: None,
+                symbol_colormap: None,
             };
             for shape in legend_icon_shapes(&entry, icon_rect) {
                 painter.add(shape);
