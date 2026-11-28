@@ -31,6 +31,9 @@ pub struct RoiManagerWidget {
     /// `PlotResponse::roi_created` of the last plot frame, consumed by the next
     /// [`Self::ui`] to stop a single-shot creation.
     roi_created: bool,
+    /// Whether the panel ends with an rsplot-only "Clear all" button; silx's
+    /// dock has none.
+    clear_all: bool,
 }
 
 /// The ROI kinds the manager offers creation actions for, in silx
@@ -69,6 +72,7 @@ impl Default for RoiManagerWidget {
             open: false,
             single_shot: false,
             roi_created: false,
+            clear_all: false,
         }
     }
 }
@@ -84,6 +88,14 @@ impl RoiManagerWidget {
     #[must_use]
     pub fn with_single_shot(mut self, single_shot: bool) -> Self {
         self.single_shot = single_shot;
+        self
+    }
+
+    /// Show an rsplot-only "Clear all" button under the table (off by default,
+    /// as silx's dock has none); it calls `clear_rois`.
+    #[must_use]
+    pub fn with_clear_all(mut self, clear_all: bool) -> Self {
+        self.clear_all = clear_all;
         self
     }
 
@@ -164,14 +176,14 @@ impl RoiManagerWidget {
 
     /// The one layout of silx's ROI dock, shared by [`Self::ui`] and
     /// `PlotWidget::show_roi_manager`: creation toolbar, mode selector, table
-    /// (with the "Appearance" column when `appearance`), then "Clear all".
+    /// (with the "Appearance" column when `appearance`), then "Clear all" when [`Self::with_clear_all`].
     pub fn panel(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget, appearance: bool) {
         self.creation_toolbar(ui, plot);
         // The plot owns the fallback colour; read it before the row loop.
         let default_color = plot.plot().roi_color;
         let header = appearance.then_some("Appearance");
         // "Clear all" is pinned under the table, which takes the rest.
-        let below = if plot.rois().is_empty() {
+        let below = if plot.rois().is_empty() || !self.clear_all {
             0.0
         } else {
             ui.spacing().interact_size.y + ui.spacing().item_spacing.y
@@ -239,7 +251,7 @@ impl RoiManagerWidget {
                 });
             });
 
-        if !plot.rois().is_empty() && ui.button("Clear all").clicked() {
+        if self.clear_all && !plot.rois().is_empty() && ui.button("Clear all").clicked() {
             plot.clear_rois();
         }
     }
@@ -1307,6 +1319,27 @@ mod tests {
         }
     }
 
+    /// silx's ROI dock has no "Clear all" button; a host opts in.
+    #[test]
+    fn clear_all_is_hidden_unless_the_host_opts_in() {
+        use egui_kittest::kittest::Queryable;
+        let mut plot = test_plot();
+        plot.add_roi(Roi::Rect {
+            x: (1.0, 4.0),
+            y: (2.0, 3.0),
+        });
+        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app_ui = app.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(420.0, 300.0))
+            .build_ui(move |ui| {
+                let (manager, plot) = &mut *app_ui.borrow_mut();
+                manager.panel(ui, plot, false);
+            });
+        h.run();
+        assert!(h.query_by_label("Clear all").is_none());
+    }
+
     /// silx's `RegionOfInterestTableWidget` takes all the height the dock
     /// leaves: its white viewport and frame run to the bottom, with "Clear all"
     /// (an rsplot extra) pinned under it.
@@ -1319,7 +1352,10 @@ mod tests {
             y: (2.0, 3.0),
         });
         let height = 400.0;
-        let app = std::rc::Rc::new(std::cell::RefCell::new((RoiManagerWidget::new(), plot)));
+        let app = std::rc::Rc::new(std::cell::RefCell::new((
+            RoiManagerWidget::new().with_clear_all(true),
+            plot,
+        )));
         let app_ui = app.clone();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(420.0, height))

@@ -1447,6 +1447,9 @@ impl PeakSearchConfig {
 pub struct FitWidget {
     win: crate::widget::detached::DetachedWindow,
     open: bool,
+    /// Whether [`Self::show`] draws the floating window (silx's FitWidget is a
+    /// window); a host that lays out [`Self::ui`] itself turns it off.
+    popup: bool,
     /// The window title (silx `FitAction` sets it from the fitted item and range).
     title: String,
 
@@ -1524,6 +1527,7 @@ impl FitWidget {
                 egui::vec2(430.0, 393.0),
             ),
             open: false,
+            popup: true,
             title: "Fit Widget".to_owned(),
             x_data: Vec::new(),
             y_data: Vec::new(),
@@ -1790,6 +1794,17 @@ impl FitWidget {
     /// Open or close the window.
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
+    }
+
+    /// Does [`Self::show`] draw the floating window? Default `true`.
+    pub fn popup(&self) -> bool {
+        self.popup
+    }
+
+    /// Turn the floating window off for a host that draws [`Self::ui`] itself;
+    /// the widget stays open and synced.
+    pub fn set_popup(&mut self, popup: bool) {
+        self.popup = popup;
     }
 
     /// Set the data to fit.
@@ -2191,7 +2206,7 @@ impl FitWidget {
 
     /// Show the fit widget using the given egui context.
     pub fn show(&mut self, ctx: &egui::Context) {
-        if !self.open {
+        if !self.open || !self.popup {
             return;
         }
         let pos = self.win.position(ctx);
