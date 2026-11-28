@@ -96,7 +96,7 @@ const TICK_LABEL_GAP: f32 = 3.0;
 /// Height of each min/max end-label row above and below a vertical bar: silx
 /// `ColorScaleBar` grid rows 0 and 2, an 11 px `QLabel` line plus the 6 px
 /// layout spacing before the scale (qtgeom: scale y=65, bar y=48).
-const END_LABEL_HEIGHT: f32 = 14.0;
+const END_LABEL_HEIGHT: f32 = 11.0 + 6.0;
 /// Margin kept free at both ends of the bar so edge tick labels fit (silx
 /// `ColorScaleBar._TEXT_MARGIN`, shared by `_ColorScale` and `_TickBar`).
 const TEXT_MARGIN: f32 = 5.0;
@@ -1064,6 +1064,14 @@ mod tests {
         // ends at 691 = 700 - 9.
         let r = qt_column_outline();
         assert_eq!((r.left(), r.right()), (54.0, 79.0));
+    }
+
+    #[test]
+    fn the_scale_starts_below_the_end_label_row() {
+        // ColorBarWidget y=39 h=464, margins 9; _ColorScale y=65 h=412 (a 17 px
+        // label row above and below); gradient (0, 5, w-1, h-11): y 70..471.
+        let r = qt_column_outline();
+        assert_eq!((r.top(), r.bottom()), (70.0 - 39.0, 471.0 - 39.0));
     }
 
     #[test]
