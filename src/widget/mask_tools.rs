@@ -582,11 +582,30 @@ pub(crate) struct SpinSpec<'a, T> {
     pub down_label: &'a str,
 }
 
-/// [`spin_box`] over any numeric value.
+/// [`spin_box`] over any numeric value, as wide as Fusion sizes it to its
+/// widest text.
 pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
     spec: &SpinSpec<'_, T>,
+) -> egui::Response {
+    // Fusion sizes a `QSpinBox` to its widest text: 45 px for three digits,
+    // 7 px per further character.
+    let widest = |v: T| match spec.decimals {
+        Some(d) => format!("{:.*}", d, v.to_f64()).len(),
+        None => format!("{}", v.to_f64()).len(),
+    };
+    let chars = widest(*spec.range.start()).max(widest(*spec.range.end()));
+    spin_box_by_width(ui, value, spec, 24.0 + 7.0 * chars as f32)
+}
+
+/// [`spin_box_by`] with an explicit outer `width` in px (silx's
+/// `ColormapDialog` gamma `QDoubleSpinBox` is stretched to 242 px); 24 px high.
+pub(crate) fn spin_box_by_width<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    spec: &SpinSpec<'_, T>,
+    width: f32,
 ) -> egui::Response {
     let SpinSpec {
         range,
@@ -598,16 +617,6 @@ pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
         down_label,
     } = spec;
     let mut changed = false;
-    // Fusion sizes a `QSpinBox` to its widest text: 45 px for three digits,
-    // 7 px per further character; 24 px high.
-    let chars = {
-        let widest = |v: T| match decimals {
-            Some(d) => format!("{:.*}", *d, v.to_f64()).len(),
-            None => format!("{}", v.to_f64()).len(),
-        };
-        widest(*range.start()).max(widest(*range.end()))
-    };
-    let width = 24.0 + 7.0 * chars as f32;
     let frame = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
@@ -3422,6 +3431,36 @@ mod tests {
     }
 
     /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
+    #[test]
+    fn spin_box_by_width_sets_the_outer_width_and_spin_box_by_keeps_its_own() {
+        let widths = std::rc::Rc::new(std::cell::Cell::new((0.0f32, 0.0f32, 0.0f32)));
+        let w = widths.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(600.0, 200.0))
+            .build_ui(move |ui| {
+                let spec = SpinSpec {
+                    range: 0.01..=100.0f64,
+                    decimals: Some(4),
+                    step: |v: f64, up| if up { v + 1.0 } else { v - 1.0 },
+                    caption: egui::Id::new("cap"),
+                    tooltip: "t",
+                    up_label: "up",
+                    down_label: "down",
+                };
+                let (mut a, mut b) = (1.0f64, 1.0f64);
+                ui.horizontal(|ui| {
+                    let wide = spin_box_by_width(ui, &mut a, &spec, 242.0).rect;
+                    let own = spin_box_by(ui, &mut b, &spec).rect;
+                    w.set((wide.width(), wide.height(), own.width()));
+                });
+            });
+        h.run();
+        let (wide, high, own) = widths.get();
+        assert_eq!((wide, high), (242.0, 24.0));
+        // "100.0000" is 8 characters: 24 + 7 * 8.
+        assert_eq!(own, 80.0);
+    }
+
     #[test]
     fn level_tooltip_and_transparency_captions_are_silx() {
         use egui_kittest::kittest::Queryable;
