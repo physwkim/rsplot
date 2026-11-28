@@ -1609,6 +1609,28 @@ fn draw_roi_with_handles(
     }
 }
 
+/// Draw only the name label of `roi` in `color`, where silx hangs it (the plain
+/// marker text of a profile ROI's line marker, `rois.py` `setName("Profile")`).
+pub fn draw_roi_name(painter: &Painter, t: &Transform, roi: &Roi, name: &str, color: Color32) {
+    if name.is_empty() {
+        return;
+    }
+    if let Some((attach, anchor)) = roi_label_placement(painter, roi, false, t) {
+        draw_marker_label(
+            painter,
+            &MarkerLabel {
+                attach,
+                anchor,
+                text: name,
+                color,
+                bg: None,
+                font: None,
+            },
+            (3.0, 3.0),
+        );
+    }
+}
+
 /// Where silx puts a ROI's name and how the text hangs from that point
 /// (`BackendOpenGL._renderItems` marker text): a label handle or point marker
 /// hangs below-right of its point (above-right when the Y axis is inverted); a

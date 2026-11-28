@@ -13079,6 +13079,23 @@ impl ProfileHost {
         overlay_roi_of(kind, self.manager.geometry(id)?)
     }
 
+    /// Every root ROI of the manager as the overlay draws it, with its colour
+    /// and name (silx draws each ROI of the manager, not only the one being
+    /// dragged). The lines of a cross are drawn by the cross.
+    fn overlay_rois(&self) -> Vec<(Roi, egui::Color32, String)> {
+        self.manager
+            .rois()
+            .into_iter()
+            .filter(|&id| self.manager.focus_proxy(id).is_none())
+            .filter_map(|id| {
+                let roi = overlay_roi_of(self.manager.kind(id)?, self.manager.geometry(id)?)?;
+                let [r, g, b, a] = self.manager.color(id)?;
+                let name = self.manager.name(id)?.to_owned();
+                Some((roi, egui::Color32::from_rgba_unmultiplied(r, g, b, a), name))
+            })
+            .collect()
+    }
+
     /// Follow the windows the user closed, open and update those the manager's
     /// profiles call for, and draw them.
     fn show_windows(&mut self, ctx: &egui::Context) {
@@ -13200,9 +13217,10 @@ impl ProfileTool {
             {
                 self.host.place(kind, geometry);
             }
-            if let Some(roi) = self.host.overlay_roi() {
+            for (roi, color, name) in self.host.overlay_rois() {
+                let painter = ui.painter_at(t.area);
                 draw_profile_roi_overlay(
-                    &ui.painter_at(t.area),
+                    &painter,
                     t,
                     &roi,
                     OverlayImage {
@@ -13211,9 +13229,19 @@ impl ProfileTool {
                         dims,
                     },
                     self.host.params.line_width,
-                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                    egui::Stroke::new(1.5_f32, color),
                     self.mode,
                 );
+                // silx's line marker carries the ROI name at its right end /
+                // top end, in the ROI colour.
+                let marker = match roi {
+                    Roi::HRange { y } => Some(Roi::HLine { y: y.0 }),
+                    Roi::VRange { x } => Some(Roi::VLine { x: x.0 }),
+                    _ => None,
+                };
+                if let Some(marker) = marker {
+                    crate::widget::chrome::draw_roi_name(&painter, t, &marker, &name, color);
+                }
             }
         } else {
             self.host.drag_start = None;
