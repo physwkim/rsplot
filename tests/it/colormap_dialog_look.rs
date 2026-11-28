@@ -136,3 +136,32 @@ fn gamma_shows_four_decimals() {
         .expect("gamma spin box");
     assert_eq!(gamma.accesskit_node().value().as_deref(), Some("2.0000"));
 }
+
+/// silx `_plotToolbar` is a vertical `QToolBar` with 8 px icons at the left of
+/// the histogram plot: the two mode buttons are stacked and small.
+#[test]
+fn the_display_mode_buttons_are_a_small_vertical_toolbar_at_the_left() {
+    let h = open_dialog();
+    let range = h
+        .get_by_label_contains("Display the data range")
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let histo = h
+        .get_by_label_contains("Display the data histogram")
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let caption = bounds(&h, "Colormap:");
+    assert!(
+        histo.y0 >= range.y1 - 1.0,
+        "not stacked: {range:?} {histo:?}"
+    );
+    assert!((histo.x0 - range.x0).abs() < 1.0, "not one column");
+    assert!(
+        range.x1 - range.x0 <= 16.0,
+        "{} px wide",
+        range.x1 - range.x0
+    );
+    assert!(range.x0 < caption.x0 + 30.0, "not at the left: {range:?}");
+}

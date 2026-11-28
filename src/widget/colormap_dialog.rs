@@ -933,31 +933,37 @@ impl ColormapDialog {
                 // available (user-set or auto-derived from the active image).
                 if self.histogram.is_some() || self.data_range.is_some() {
                     ui.separator();
-                    // silx's display-mode toolbar: two exclusive icon actions.
-                    ui.horizontal(|ui| {
-                        for (mode, icon, tooltip) in [
-                            (
-                                DisplayMode::Range,
-                                "colormap-range",
-                                "Display the data range within the colormap range. \
+                    // silx `_plotToolbar`: a vertical toolbar of two exclusive
+                    // 8 px icon actions at the left of the histogram plot,
+                    // 2 px apart (`plotBoxLayout.setSpacing(2)`).
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (mode, icon, tooltip) in [
+                                (
+                                    DisplayMode::Range,
+                                    "colormap-range",
+                                    "Display the data range within the colormap range. \
                                      A fast data processing have to be done.",
-                            ),
-                            (
-                                DisplayMode::Histogram,
-                                "colormap-histogram",
-                                "Display the data histogram within the colormap range. \
+                                ),
+                                (
+                                    DisplayMode::Histogram,
+                                    "colormap-histogram",
+                                    "Display the data histogram within the colormap range. \
                                      A slow data processing have to be done. ",
-                            ),
-                        ] {
-                            let checked = self.display_mode == mode;
-                            if icons::icon_button_sized(ui, icon, 16.0, checked, true, tooltip)
-                                .clicked()
-                            {
-                                self.display_mode = mode;
+                                ),
+                            ] {
+                                let checked = self.display_mode == mode;
+                                if icons::icon_button_sized(ui, icon, 8.0, checked, true, tooltip)
+                                    .clicked()
+                                {
+                                    self.display_mode = mode;
+                                }
                             }
-                        }
+                        });
+                        changed |= self.draw_histogram_panel(ui);
                     });
-                    changed |= self.draw_histogram_panel(ui);
                 }
 
                 ui.add_enabled_ui(editable, |ui| {
