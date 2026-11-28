@@ -181,8 +181,10 @@ fn blit_nearest(page: &mut [u8], pw: u32, ph: u32, it: &PagePlacement) {
 enum DragKind {
     /// Translating the whole item.
     Move,
-    /// Resizing from the bottom-right handle.
-    Resize,
+    /// Resizing from the bottom-right handle: the item's rectangle at the
+    /// press and the handle's total displacement since (silx
+    /// `_GraphicsResizeRectItem` `_x/_y/_w/_h` and `pos() - _point0`).
+    Resize { start: Rect, total: Vec2 },
 }
 
 /// A drag in progress on a specific item.
@@ -601,7 +603,10 @@ impl PrintPreview {
                 self.selected = None;
                 self.drag = Some(Drag {
                     item: i,
-                    kind: DragKind::Resize,
+                    kind: DragKind::Resize {
+                        start: rect,
+                        total: Vec2::ZERO,
+                    },
                 });
                 return;
             }
@@ -620,7 +625,7 @@ impl PrintPreview {
 
     /// Apply a per-frame page-space `delta` to the dragged item.
     fn apply_drag(&mut self, delta: Vec2) {
-        let Some(drag) = &self.drag else {
+        let Some(drag) = &mut self.drag else {
             return;
         };
         let i = drag.item;
@@ -628,13 +633,14 @@ impl PrintPreview {
             self.drag = None;
             return;
         }
-        match drag.kind {
+        match &mut drag.kind {
             DragKind::Move => {
                 self.items[i].rect = self.items[i].rect.translate(delta);
             }
-            DragKind::Resize => {
+            DragKind::Resize { start, total } => {
+                *total += delta;
                 let keep = self.items[i].keep_ratio;
-                self.items[i].rect = resize_item_rect(self.items[i].rect, delta, keep);
+                self.items[i].rect = resize_item_rect(*start, *total, keep);
             }
         }
     }
@@ -762,6 +768,29 @@ mod tests {
         pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
+    }
+
+    /// silx `_GraphicsResizeRectItem.mouseMoveEvent` sizes the item from the
+    /// press-time rectangle and the total handle displacement, so the result
+    /// does not depend on the path the pointer took.
+    #[test]
+    fn a_resize_depends_on_the_total_drag_not_its_path() {
+        let mut pv = PrintPreview::new();
+        pv.add_image(
+            vec![0; 400 * 200 * 4],
+            400,
+            200,
+            "",
+            "",
+            CommentPosition::Center,
+        );
+        let start = pv.items[0].rect;
+        let corner = start.max - vec2(5.0, 5.0);
+        pv.begin_drag(corner);
+        pv.apply_drag(vec2(50.0, 0.0));
+        pv.apply_drag(vec2(0.0, 100.0));
+        let expected = resize_item_rect(start, vec2(50.0, 100.0), true);
+        assert_eq!(pv.items[0].rect, expected);
     }
 
     #[test]
