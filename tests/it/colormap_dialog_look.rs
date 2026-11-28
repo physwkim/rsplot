@@ -610,3 +610,69 @@ fn the_content_fills_the_352_by_499_client_area() {
         "{close:?} plot {plot:?}"
     );
 }
+
+/// silx draws the range with `addHistogram(color="gray")`: opaque #a0a0a4.
+#[test]
+fn the_range_fill_is_silx_gray() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot");
+    let (x, y) = (
+        ((plot.x0 + plot.x1) / 2.0) as usize,
+        (plot.y0 + 100.0) as usize,
+    );
+    let c = img.pixels[y * img.width() + x];
+    assert_eq!([c.r(), c.g(), c.b()], [160, 160, 164]);
+}
+
+/// silx's percentile slider (capture): a 6 px groove across the whole slider,
+/// shaded 138, 137, 168, 175, 148, 171 from its top, and a light handle at
+/// 98 %, 15 px wide, at the slider's right end.
+#[test]
+fn the_percentile_slider_draws_a_groove_and_a_handle() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let r = h
+        .get_by_role(rsplot::egui::accesskit::Role::Slider)
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let px = |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
+    let top = ((r.y0 + r.y1) / 2.0).round() - 3.0;
+    let groove: Vec<u8> = (0..6)
+        .map(|i| px(r.x0 + 30.0, top + f64::from(i)))
+        .collect();
+    assert_eq!(groove, [138, 137, 168, 175, 148, 171]);
+    assert!(px(r.x1 - 9.0, top + 3.0) >= 245, "handle");
+    assert_eq!(px(r.x1 - 18.0, top + 3.0), 175, "groove left of the handle");
+}
+
+/// silx's Fusion combo arrow (capture): 7 px wide at its first full row, 4 rows high,
+/// its centre 11.5 px in from the box's right edge, starting 10 px below the
+/// box top.
+#[test]
+fn the_combo_arrow_is_fusions_small_triangle() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    for combo in combo_bounds(&h) {
+        let dark = |x: f64, y: f64| {
+            let c = img.pixels[y.round() as usize * img.width() + x.round() as usize];
+            c.r() < 225
+        };
+        let (top, cx) = (combo.y0 + 10.0, combo.x1 - 11.5);
+        let width_at = |row: f64| {
+            (0..16)
+                .filter(|dx| dark(cx - 8.0 + f64::from(*dx), top + row))
+                .count()
+        };
+        assert_eq!(
+            [width_at(1.0), width_at(2.0), width_at(3.0), width_at(5.0)],
+            [7, 5, 3, 0],
+            "{combo:?}"
+        );
+    }
+}

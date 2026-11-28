@@ -10,7 +10,7 @@ use rsplot::egui_wgpu::{RenderState, RendererOptions};
 use rsplot::widget::high_level::{StackPerspective, StackProfileDimension};
 use rsplot::widget::profile_manager::{
     AxisLabels, ImageItem, ManagedGeometry, ManagedKind, PlotLimits, ProfileItem, ProfileManager,
-    ProfileRoiKind, ProfileWindows, StackItem,
+    ProfileRoiId, ProfileRoiKind, ProfileWindows, StackItem,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,6 +19,8 @@ struct App {
     rs: RenderState,
     manager: ProfileManager,
     windows: ProfileWindows,
+    /// The ROI whose window the host draws in its own ui, and whether it did.
+    hosted: Option<(ProfileRoiId, bool)>,
 }
 
 impl App {
@@ -46,12 +48,16 @@ impl App {
             rs,
             manager,
             windows: ProfileWindows::new(100),
+            hosted: None,
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         self.windows.sync(&self.manager, &self.rs, None);
         self.windows.show(ui.ctx());
+        if let Some((id, drawn)) = &mut self.hosted {
+            *drawn = self.windows.ui(*id, ui);
+        }
     }
 }
 
@@ -197,4 +203,26 @@ fn a_curve_window_stays_open_when_its_item_goes_away() {
     h.run();
     assert_eq!(app.borrow().windows.rois(), vec![id]);
     assert!(app.borrow_mut().windows.take_closed().is_empty());
+}
+
+/// A host that embeds the windows (silx `createProfileWindow` override) keeps
+/// `show` from popping them up and draws a ROI's content itself.
+#[test]
+fn a_hosted_window_is_drawn_by_ui_and_not_popped_up() {
+    use egui_kittest::kittest::Queryable;
+    let (app, mut h) = harness();
+    let id = app.borrow_mut().manager.add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageHLine),
+        ManagedGeometry::Position(29.0),
+    );
+    app.borrow_mut().windows.set_popup(false);
+    h.run();
+    assert!(!app.borrow().windows.popup());
+    assert_eq!(app.borrow().windows.rois(), vec![id]);
+    assert!(h.query_by_label("Open a fit dialog").is_none(), "popped up");
+
+    app.borrow_mut().hosted = Some((id, false));
+    h.run();
+    assert_eq!(app.borrow().hosted, Some((id, true)));
+    assert!(h.query_by_label("Open a fit dialog").is_some());
 }
