@@ -1240,16 +1240,16 @@ impl ColormapDialog {
             );
         }
 
-        // Colormap gradient strip across [vmin, vmax], clamped outside the range.
+        // Colormap gradient strip across [vmin, vmax] only (silx `_lutItem`).
         let strip_top = rect.bottom() - strip_h;
         let n = 64usize;
         for s in 0..n {
             let fx0 = rect.left() + (s as f32 / n as f32) * rect.width();
             let fx1 = rect.left() + ((s + 1) as f32 / n as f32) * rect.width();
             let value = histogram_axis_value((s as f64 + 0.5) / n as f64, lo, hi, norm);
-            let frac = histogram_axis_fraction(value, vmin, vmax, norm)
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0);
+            let Some(frac) = histogram_strip_fraction(value, vmin, vmax, norm) else {
+                continue;
+            };
             let col = histogram_strip_color(&self.lut, norm, self.gamma, frac);
             painter.rect_filled(
                 egui::Rect::from_min_max(
@@ -1369,6 +1369,15 @@ fn histogram_marker_sense(editable: bool) -> egui::Sense {
     } else {
         egui::Sense::hover()
     }
+}
+
+/// The colormap fraction the strip shows at `value`, `None` outside
+/// `[vmin, vmax]` where silx draws no colour.
+fn histogram_strip_fraction(value: f64, vmin: f64, vmax: f64, norm: Normalization) -> Option<f64> {
+    if value < vmin || value > vmax {
+        return None;
+    }
+    histogram_axis_fraction(value, vmin, vmax, norm)
 }
 
 /// Text and row (leading newlines) of a histogram marker's label, silx
@@ -1953,6 +1962,22 @@ mod tests {
         let again = ColormapDialog::new().with_colormap(&cmap);
         assert_eq!(again.name().as_deref(), Some("reversed gray"));
         assert!(!d.set_name("no such colormap"));
+    }
+
+    #[test]
+    fn histogram_strip_covers_only_the_colormap_range() {
+        // silx `_updateLutItem` places the LUT between posMin and posMax; outside
+        // that span no colour is drawn.
+        let f = |v, norm| histogram_strip_fraction(v, 2.0, 6.0, norm);
+        assert_eq!(f(1.0, Normalization::Linear), None);
+        assert_eq!(f(7.0, Normalization::Linear), None);
+        assert_eq!(f(2.0, Normalization::Linear), Some(0.0));
+        assert_eq!(f(4.0, Normalization::Linear), Some(0.5));
+        assert_eq!(f(6.0, Normalization::Linear), Some(1.0));
+        assert_eq!(
+            histogram_strip_fraction(-1.0, 1.0, 100.0, Normalization::Log),
+            None
+        );
     }
 
     #[test]
