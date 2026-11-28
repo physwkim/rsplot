@@ -307,6 +307,10 @@ pub fn point_in_rect(rect: Rect, p: Pos2) -> bool {
     rect.contains(p)
 }
 
+/// Margin Qt's `QGraphicsView.fitInView` leaves on each side, in pixels.
+const FIT_IN_VIEW_MARGIN: f32 = 2.0;
+/// `QGraphicsView` background: the palette base colour (white).
+const BACKGROUND: Color32 = Color32::WHITE;
 /// Light-gray fill of the data area (silx `_DATA_BRUSH = QColor("light gray")`,
 /// `RadarView.py:163`).
 const DATA_FILL: Color32 = Color32::from_rgb(0xD3, 0xD3, 0xD3);
@@ -494,7 +498,7 @@ impl RadarView {
             .iter()
             .flatten()
             .fold(self.data_extent.union(&self.viewport), |u, r| u.union(r));
-        RadarMapping::fit_with(&bounds, widget, !self.y_inverted)
+        RadarMapping::fit_with(&bounds, widget.shrink(FIT_IN_VIEW_MARGIN), !self.y_inverted)
     }
 
     /// Paint the overview into a `desired_size` region of `ui` and handle a
@@ -568,6 +572,7 @@ impl RadarView {
     /// outline) into `rect` using `mapping`.
     fn paint(&self, ui: &egui::Ui, rect: Rect, mapping: &RadarMapping) {
         let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, BACKGROUND);
 
         let data_px = mapping.data_rect_to_widget(&self.data_extent);
         painter.rect_filled(data_px, 0.0, DATA_FILL);
@@ -620,13 +625,18 @@ mod tests {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0))
     }
 
+    /// The widget rect whose `fitInView` margin leaves `widget_rect()` for the content.
+    fn outer_rect() -> Rect {
+        widget_rect().expand(FIT_IN_VIEW_MARGIN)
+    }
+
     /// A 1:1 (square) data extent fitted into a square widget maps the extent
     /// to fill the whole widget, with the expected scale.
     #[test]
     fn square_extent_fills_square_widget() {
         let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
         let view = RadarView::new(extent);
-        let mapping = view.mapping(widget_rect());
+        let mapping = view.mapping(outer_rect());
 
         assert!((mapping.scale - 20.0).abs() < EPS); // 200px / 10 data units
         let r = mapping.data_rect_to_widget(&extent);
@@ -637,6 +647,36 @@ mod tests {
     }
 
     /// data → widget → data round-trips exactly for the fit mapping.
+    #[test]
+    fn fit_leaves_qt_fit_in_view_margin() {
+        let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
+        let view = RadarView::new(extent);
+        let r = view.mapping(widget_rect()).data_rect_to_widget(&extent);
+        assert_eq!(r, Rect::from_min_max(pos2(2.0, 2.0), pos2(198.0, 198.0)));
+    }
+
+    /// silx draws on the `QGraphicsView` base colour, white.
+    #[test]
+    fn background_is_painted_white_under_the_data_rect() {
+        use crate::test_util::HeadlessRun;
+        let ctx = egui::Context::default();
+        let mut view = RadarView::new(DataRect::new(0.0, 0.0, 10.0, 10.0));
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
+            view.ui(ui, vec2(200.0, 200.0));
+        });
+        let fills: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills.len(), 2, "{fills:?}");
+        assert_eq!(fills[0], (view.rect(), Color32::WHITE));
+        assert_eq!(fills[1].1, Color32::from_rgb(0xD3, 0xD3, 0xD3));
+    }
+
     #[test]
     fn data_widget_data_round_trip() {
         let extent = DataRect::new(-3.0, 7.0, 5.0, 9.0);
@@ -675,7 +715,7 @@ mod tests {
         // 20 wide × 10 tall data into 200×200 widget: scale = min(10, 20) = 10.
         let extent = DataRect::new(0.0, 0.0, 20.0, 10.0);
         let view = RadarView::new(extent);
-        let mapping = view.mapping(widget_rect());
+        let mapping = view.mapping(outer_rect());
 
         assert!((mapping.scale - 10.0).abs() < EPS);
         let r = mapping.data_rect_to_widget(&extent);
@@ -695,7 +735,7 @@ mod tests {
         // 10 wide × 20 tall into 200×200: scale = min(20, 10) = 10.
         let extent = DataRect::new(0.0, 0.0, 10.0, 20.0);
         let view = RadarView::new(extent);
-        let mapping = view.mapping(widget_rect());
+        let mapping = view.mapping(outer_rect());
 
         assert!((mapping.scale - 10.0).abs() < EPS);
         let r = mapping.data_rect_to_widget(&extent);
@@ -850,12 +890,12 @@ mod tests {
         let mut view = RadarView::new(extent);
 
         // Default (no plot connected): y grows downward.
-        let m = view.mapping(widget_rect());
+        let m = view.mapping(outer_rect());
         assert!((m.data_to_widget(0.0, 0.0).y - 0.0).abs() < 1e-4);
         assert!((m.data_to_widget(0.0, 10.0).y - 200.0).abs() < 1e-4);
 
         view.set_y_inverted(false);
-        let m = view.mapping(widget_rect());
+        let m = view.mapping(outer_rect());
         assert!((m.data_to_widget(0.0, 0.0).y - 200.0).abs() < 1e-4);
         assert!((m.data_to_widget(0.0, 10.0).y - 0.0).abs() < 1e-4);
         // x is untouched and the mapping stays invertible.
@@ -1068,15 +1108,15 @@ mod tests {
     fn visible_active_item_rect_enters_the_fitted_bounds() {
         let extent = DataRect::new(0.0, 0.0, 10.0, 10.0);
         let mut view = RadarView::new(extent);
-        assert!((view.mapping(widget_rect()).scale - 20.0).abs() < EPS);
+        assert!((view.mapping(outer_rect()).scale - 20.0).abs() < EPS);
 
         view.set_active_item_bounds(
             RadarActiveItem::Curve,
             Some(DataRect::new(0.0, 0.0, 20.0, 5.0)),
         );
-        assert!((view.mapping(widget_rect()).scale - 10.0).abs() < EPS);
+        assert!((view.mapping(outer_rect()).scale - 10.0).abs() < EPS);
 
         view.set_active_item_bounds(RadarActiveItem::Curve, None);
-        assert!((view.mapping(widget_rect()).scale - 20.0).abs() < EPS);
+        assert!((view.mapping(outer_rect()).scale - 20.0).abs() < EPS);
     }
 }
