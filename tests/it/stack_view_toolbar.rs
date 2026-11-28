@@ -79,3 +79,23 @@ fn the_toolbar_has_no_show_axis_button() {
         .x;
     assert!(y_origin < colorbar && colorbar < mask);
 }
+
+/// silx `StackView.__init__` appends the aggregation action to the plot
+/// toolbar, so it sits before the output toolbar (copy, save, print).
+#[test]
+fn the_aggregation_button_ends_the_plot_toolbar_before_the_output_buttons() {
+    let (h, _) = harness();
+    let aggregation = h.get_by_label("Pixel aggregation filter").rect().min.x;
+    let mask = h.get_by_label("Display/hide mask tools").rect().min.x;
+    let copy = h
+        .get_by_label("Copy a snapshot of the plot into the clipboard")
+        .rect()
+        .min
+        .x;
+    let profile = h
+        .get_by_label("Horizontal line profile over the stack")
+        .rect()
+        .min
+        .x;
+    assert!(mask < aggregation && aggregation < copy && copy < profile);
+}

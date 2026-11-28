@@ -7978,7 +7978,7 @@ impl PlotWidget {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, None)
+            self.show_toolbar_controls(ui, &mut out, None, None, None)
         });
         out
     }
@@ -7993,7 +7993,22 @@ impl PlotWidget {
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools), None)
+            self.show_toolbar_controls(ui, &mut out, None, Some(tools), None)
+        });
+        out
+    }
+
+    /// [`Self::show_toolbar_inserting`] with `plot_tools` appended to the plot
+    /// toolbar, ahead of the output toolbar.
+    pub(crate) fn show_toolbar_stacked(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot_tools: &mut dyn FnMut(&mut egui::Ui),
+        tools: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        let mut out = ToolbarResponse::default();
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, Some(plot_tools), Some(tools), None)
         });
         out
     }
@@ -8008,7 +8023,7 @@ impl PlotWidget {
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools), Some(menu))
+            self.show_toolbar_controls(ui, &mut out, None, Some(tools), Some(menu))
         });
         out
     }
@@ -8078,7 +8093,7 @@ impl PlotWidget {
     ) -> (ToolbarResponse, R) {
         let mut out = ToolbarResponse::default();
         let extra = toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, None);
+            self.show_toolbar_controls(ui, &mut out, None, None, None);
             icons::toolbar_separator(ui);
             add_contents(ui, self)
         });
@@ -8110,6 +8125,7 @@ impl PlotWidget {
         &mut self,
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
+        plot_tools: Option<&mut dyn FnMut(&mut egui::Ui)>,
         inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
         menu: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
@@ -8151,6 +8167,11 @@ impl PlotWidget {
             }
         }
         self.image_toolbar = image;
+        // Actions a window appends to its own "Plot" toolbar (silx
+        // `toolBar().addAction`), ahead of the output toolbar.
+        if let Some(plot_tools) = plot_tools {
+            plot_tools(ui);
+        }
         icons::toolbar_separator(ui);
         if kind != ToolbarKind::Compare {
             OutputToolBar::new().draw(ui, self, out);
@@ -13693,6 +13714,19 @@ impl Plot2D {
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
         let out = self.inner.show_toolbar_inserting(ui, tools);
+        self.finish_toolbar(ui, &out);
+        out
+    }
+
+    /// [`PlotWidget::show_toolbar_stacked`] with the tool checks refreshed.
+    fn show_toolbar_stacked(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot_tools: &mut dyn FnMut(&mut egui::Ui),
+        tools: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        self.inner.tool_checked = self.tool_checks();
+        let out = self.inner.show_toolbar_stacked(ui, plot_tools, tools);
         self.finish_toolbar(ui, &out);
         out
     }
@@ -19723,11 +19757,11 @@ impl StackView {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
         let mut aggregation = self.aggregation;
-        let out = self.inner.show_toolbar_inserting(ui, &mut |ui| {
-            aggregation_action(ui, &mut aggregation);
-            icons::toolbar_separator(ui);
-            profile3d_controls(ui, &mut mode, &mut dimension);
-        });
+        let out = self.inner.show_toolbar_stacked(
+            ui,
+            &mut |ui| aggregation_action(ui, &mut aggregation),
+            &mut |ui| profile3d_controls(ui, &mut mode, &mut dimension),
+        );
         self.set_aggregation(aggregation);
         self.apply_profile3d(mode, dimension);
         out
