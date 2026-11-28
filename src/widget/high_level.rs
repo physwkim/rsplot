@@ -18779,7 +18779,6 @@ pub struct StackView {
     width: u32,
     height: u32,
     frames: Vec<Vec<f32>>,
-    colormap: Colormap,
     image_handle: Option<ItemHandle>,
     current_frame: usize,
     dirty: bool,
@@ -18839,12 +18838,12 @@ impl StackView {
         inner.set_position_visible(false);
         inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
+        inner.set_default_colormap(Colormap::viridis(0.0, 1.0));
         Self {
             inner,
             width: 0,
             height: 0,
             frames: Vec::new(),
-            colormap: Colormap::viridis(0.0, 1.0),
             image_handle: None,
             current_frame: 0,
             dirty: false,
@@ -18970,7 +18969,6 @@ impl StackView {
             });
         }
         self.volume = Some((data, shape));
-        self.apply_colormap(colormap);
         if let Some(perspective) = perspective
             && perspective != self.perspective
         {
@@ -18985,6 +18983,9 @@ impl StackView {
         // The rebuild drops the image item, so the new perspective and
         // calibrations apply when it is re-added.
         self.rebuild_volume_frames();
+        // After the rebuild dropped the image, so the plot default is what
+        // the re-added image takes.
+        self.apply_colormap(colormap);
         self.stack_events
             .push(StackViewEvent::StackChanged(expected));
         self.keep_view_on_add = !reset;
@@ -19255,7 +19256,7 @@ impl StackView {
             index: self.current_frame,
             origin,
             scale,
-            colormap: self.colormap.clone(),
+            colormap: self.colormap().clone(),
         })
     }
 
@@ -19506,7 +19507,9 @@ impl StackView {
     /// written: silx shows every stack with `getColormap`, the plot default.
     fn apply_colormap(&mut self, colormap: Colormap) {
         self.inner.set_default_colormap(colormap.clone());
-        self.colormap = colormap;
+        if self.image_handle.is_some() {
+            self.inner.set_dialog_colormap(colormap);
+        }
         self.mark_dirty();
     }
 
@@ -19574,7 +19577,7 @@ impl StackView {
             draggable: handle
                 .and_then(|h| self.inner.is_item_draggable(h))
                 .unwrap_or(false),
-            colormap: self.colormap.clone(),
+            colormap: self.colormap().clone(),
         })
     }
 
@@ -19606,7 +19609,9 @@ impl StackView {
 
     /// The colormap applied to the frames (silx `getColormap`).
     pub fn colormap(&self) -> &Colormap {
-        &self.colormap
+        self.image_handle
+            .and_then(|handle| self.inner.image_colormap(handle))
+            .unwrap_or_else(|| self.inner.default_colormap())
     }
 
     /// Pin the colormap range to the range of the whole stack under `mode`
@@ -19616,9 +19621,10 @@ impl StackView {
             return;
         };
         let data: Vec<f64> = data.iter().map(|&v| f64::from(v)).collect();
-        let (vmin, vmax) = self.colormap.autoscale_range(&data);
-        self.colormap.set_vrange(vmin, vmax);
-        self.mark_dirty();
+        let mut colormap = self.colormap().clone();
+        let (vmin, vmax) = colormap.autoscale_range(&data);
+        colormap.set_vrange(vmin, vmax);
+        self.apply_colormap(colormap);
     }
 
     /// Show or hide the browsing options (silx `setOptionVisible`): the plane
@@ -19758,13 +19764,14 @@ impl StackView {
     /// Render the currently selected frame.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
         if self.dirty && !self.frames.is_empty() {
+            let colormap = self.colormap().clone();
             let frame = &self.frames[self.current_frame];
             // The calibrated origin/scale (silx `_stackItem.setOrigin/setScale`
             // from `_getImageOrigin/Scale`) and the per-frame block aggregation
             // (silx `_stackItem.setAggregationMode`) both ride on the spec, so a
             // calibration or aggregation-mode change re-applies on every frame.
             let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
-            let mut spec = ImageSpec::scalar(self.width, self.height, frame, self.colormap.clone());
+            let mut spec = ImageSpec::scalar(self.width, self.height, frame, colormap);
             spec.origin = origin;
             spec.scale = scale;
             spec.aggregation = self.aggregation;
