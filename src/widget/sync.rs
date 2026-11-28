@@ -467,7 +467,7 @@ enum Axis {
     Y,
 }
 
-/// One aspect's per-frame sync: pick the source (the first live plot whose
+/// One aspect's per-frame sync: pick the source (the first plot whose
 /// state differs from `prev`, or the first plot when `prev` is unset), write
 /// it to every live plot, and remember it. Returns the source plot.
 fn sync_aspect<T: Copy + PartialEq>(
@@ -481,7 +481,7 @@ fn sync_aspect<T: Copy + PartialEq>(
     let source = match (main, *prev) {
         (Some(m), _) => Some(m),
         (None, None) => Some(0),
-        (None, Some(p)) => (0..plots.len()).find(|&i| live[i] && get(plots[i].plot) != p),
+        (None, Some(p)) => (0..plots.len()).find(|&i| get(plots[i].plot) != p),
     }?;
     let value = get(plots[source].plot);
     for (i, plot) in plots.iter_mut().enumerate() {
@@ -494,7 +494,7 @@ fn sync_aspect<T: Copy + PartialEq>(
 }
 
 /// Center sync of one axis kind (silx `__axisCenterChanged`): the source is
-/// the plot forced by `main`, else the first live one whose limits differ from
+/// the plot forced by `main`, else the first one whose limits differ from
 /// its own last-seen ones (the first plot on the first call); every other live
 /// plot is moved so its center matches, keeping its own range. With `zoom`
 /// (silx `__axisCenterAndZoomChanged`) the others instead take the source's
@@ -512,7 +512,7 @@ fn sync_center(
     let source = match main {
         Some(m) => Some(m),
         None if prev.len() != plots.len() => Some(0),
-        None => (0..plots.len()).find(|&i| live[i] && plots[i].limits(axis) != prev[i]),
+        None => (0..plots.len()).find(|&i| plots[i].limits(axis) != prev[i]),
     };
     let source = source?;
     if plots[source].scale(axis) == Scale::Linear {
@@ -857,9 +857,10 @@ mod tests {
         assert_eq!((b.limits.0, b.limits.1), (1.0, 2.0));
     }
 
-    // A hidden plot differing from the last-seen value is not a source.
+    // silx `__axesToUpdate` filters only the plots to update: a hidden plot
+    // whose limits changed still drives the others.
     #[test]
-    fn a_hidden_plot_is_never_the_source() {
+    fn a_hidden_plot_still_drives_the_others() {
         let mut sync = SyncAxes::new().with_filter_hidden_plots(true);
         let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
@@ -869,6 +870,6 @@ mod tests {
             SyncPlot::new(&mut a),
             SyncPlot::new(&mut b).with_visible(false),
         ]);
-        assert_eq!((a.limits.0, a.limits.1), (0.0, 5.0));
+        assert_eq!((a.limits.0, a.limits.1), (3.0, 4.0));
     }
 }
