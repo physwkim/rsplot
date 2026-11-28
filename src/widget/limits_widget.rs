@@ -90,7 +90,7 @@ impl LimitsWidget {
         if !self.open {
             return;
         }
-        let mut apply = false;
+        let (mut apply_x, mut apply_y) = (false, false);
         let pos = self.win.position(ctx);
         let id = self.win.id();
         let size = self.win.size();
@@ -110,14 +110,14 @@ impl LimitsWidget {
                             .add(egui::DragValue::new(&mut self.x_min).speed(0.1))
                             .changed()
                         {
-                            apply = true;
+                            apply_x = true;
                         }
                         ui.label("Max:");
                         if ui
                             .add(egui::DragValue::new(&mut self.x_max).speed(0.1))
                             .changed()
                         {
-                            apply = true;
+                            apply_x = true;
                         }
                     });
                     if ui.checkbox(&mut self.x_log, "Log Scale").changed() {
@@ -133,14 +133,14 @@ impl LimitsWidget {
                             .add(egui::DragValue::new(&mut self.y_min).speed(0.1))
                             .changed()
                         {
-                            apply = true;
+                            apply_y = true;
                         }
                         ui.label("Max:");
                         if ui
                             .add(egui::DragValue::new(&mut self.y_max).speed(0.1))
                             .changed()
                         {
-                            apply = true;
+                            apply_y = true;
                         }
                     });
                     if ui.checkbox(&mut self.y_log, "Log Scale").changed() {
@@ -170,13 +170,21 @@ impl LimitsWidget {
 
         self.win.apply_signals(&signals, &mut self.open);
 
-        if apply {
-            // Apply limits to plot
-            plot.set_graph_x_limits(self.x_min, self.x_max);
-            plot.set_graph_y_limits(self.y_min, self.y_max, YAxis::Left);
-            // Our own change is not an external one: keep the staged values.
-            self.seen = Some(Self::plot_limits(plot));
+        if apply_x || apply_y {
+            self.apply(plot, apply_x, apply_y);
         }
+    }
+
+    /// Push the staged limits of the edited axes to the plot.
+    fn apply(&mut self, plot: &mut Plot2D, x: bool, y: bool) {
+        if x {
+            plot.set_graph_x_limits(self.x_min, self.x_max);
+        }
+        if y {
+            plot.set_graph_y_limits(self.y_min, self.y_max, YAxis::Left);
+        }
+        // Our own change is not an external one: keep the staged values.
+        self.seen = Some(Self::plot_limits(plot));
     }
 }
 
@@ -186,6 +194,44 @@ mod tests {
 
     const A: PlotLimits = ((0.0, 1.0), Some((0.0, 1.0)));
     const B: PlotLimits = ((2.0, 3.0), Some((0.0, 1.0)));
+
+    fn plot() -> Plot2D {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = Plot2D::new(&rs, 0);
+        plot.set_graph_x_limits(0.0, 10.0);
+        plot.set_graph_y_limits(0.0, 10.0, YAxis::Left);
+        plot
+    }
+
+    /// silx `_xFloatEditChanged` sets the X limits only: a Y field the user
+    /// has not committed does not reach the plot.
+    #[test]
+    fn applying_the_x_edit_leaves_the_y_limits_alone() {
+        let mut plot = plot();
+        let mut w = LimitsWidget::new();
+        w.x_min = 2.0;
+        w.x_max = 4.0;
+        w.y_min = 5.0;
+        w.y_max = 6.0;
+        w.apply(&mut plot, true, false);
+        assert_eq!(plot.get_graph_x_limits(), (2.0, 4.0));
+        assert_eq!(plot.get_graph_y_limits(YAxis::Left), Some((0.0, 10.0)));
+    }
+
+    /// silx swaps a reversed pair before `setLimits`.
+    #[test]
+    fn a_reversed_pair_is_applied_ordered() {
+        let mut plot = plot();
+        let mut w = LimitsWidget::new();
+        w.y_min = 8.0;
+        w.y_max = 3.0;
+        w.apply(&mut plot, false, true);
+        assert_eq!(plot.get_graph_y_limits(YAxis::Left), Some((3.0, 8.0)));
+    }
 
     #[test]
     fn staged_values_are_refreshed_only_when_the_plot_limits_move() {

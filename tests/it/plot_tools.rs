@@ -297,7 +297,12 @@ fn plot1d_fit_follows_zoom_and_active_curve_only_when_enabled() {
 }
 
 fn roi_names(p: &Rc<RefCell<rsplot::Plot1D>>) -> Vec<String> {
-    p.borrow().rois().iter().map(|r| r.name.clone()).collect()
+    p.borrow()
+        .curves_roi_widget()
+        .rows()
+        .iter()
+        .map(|r| r.label.clone())
+        .collect()
 }
 
 /// silx `CurvesROIWidget` buttons: Add ROI / Delete ROI / Reset, and the INI
@@ -562,9 +567,7 @@ fn plot1d_roi_table_keeps_its_rows_without_an_active_curve() {
         let mut p = p.borrow_mut();
         let curve = p.add_curve_with_legend(&x, &x, egui::Color32::BLUE, "c");
         p.set_active_item(Some(curve));
-        p.add_managed_roi(rsplot::ManagedRoi::new(rsplot::Roi::VRange {
-            x: (2.0, 5.0),
-        }));
+        p.add_curves_roi();
         p.set_curves_roi_open(true);
     }
     h.run();
@@ -575,7 +578,7 @@ fn plot1d_roi_table_keeps_its_rows_without_an_active_curve() {
     assert_eq!(w.rows().len(), 1);
     let row = w.rows()[0].clone();
     assert_eq!(w.cell_text(&row, C::RawCounts), "????????");
-    assert_eq!(w.cell_text(&row, C::From), "2.0");
+    assert_eq!(w.cell_text(&row, C::From), "0.0");
 }
 
 /// silx `CurvesROIWidget._add`: the ICR ROI is of type `Default`, the others
@@ -647,16 +650,24 @@ fn plot1d_roi_markers_follow_the_selection_and_the_icr_rules() {
     }
     h.run();
     let visible = |p: &Rc<RefCell<rsplot::Plot1D>>| -> Vec<bool> {
-        p.borrow().rois().iter().map(|r| r.visible).collect()
+        let p = p.borrow();
+        (0..2)
+            .map(|i| p.is_item_visible(p.curves_roi_markers(i).unwrap().min))
+            .collect()
     };
     // A new ROI becomes the selected one.
     assert_eq!(visible(&p), [false, true]);
     {
         let p = p.borrow();
-        assert!(!p.rois()[0].editable);
-        assert!(p.rois()[1].editable);
-        assert_eq!(p.rois()[0].color, Some(egui::Color32::BLACK));
-        assert_eq!(p.rois()[1].color, Some(egui::Color32::BLUE));
+        let marker = |i| {
+            p.marker(p.curves_roi_markers(i).unwrap().min)
+                .unwrap()
+                .clone()
+        };
+        assert!(!marker(0).is_draggable);
+        assert!(marker(1).is_draggable);
+        assert_eq!(marker(0).color, egui::Color32::BLACK);
+        assert_eq!(marker(1).color, egui::Color32::BLUE);
     }
     h.get_by_label("ICR").click();
     h.run();

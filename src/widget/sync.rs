@@ -14,6 +14,38 @@ pub enum SyncAxesError {
     AlreadySynchronizing,
     /// [`SyncAxes::stop`] while not synchronizing.
     NotSynchronizing,
+    /// `syncCenter`/`syncZoom` over an axis with a non-linear scale (silx
+    /// raises `NotImplementedError("Log scale not implemented")`).
+    LogScaleNotImplemented,
+    /// `syncZoom` without `syncCenter` (silx raises `NotImplementedError`
+    /// when connecting the axes).
+    ZoomWithoutCenterNotImplemented,
+}
+
+/// One axis of a plot in a [`SyncAxes`] group (silx passes `Axis` objects).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncAxis {
+    /// The X axis.
+    X,
+    /// The left Y axis.
+    Y,
+}
+
+/// A member of a [`SyncAxes`] group: the axis `axis` of the plot at index
+/// `plot` of the slice given to [`SyncAxes::sync`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisRef {
+    /// Index of the plot in the synchronized slice.
+    pub plot: usize,
+    /// Which of its axes.
+    pub axis: SyncAxis,
+}
+
+impl AxisRef {
+    /// Axis `axis` of plot `plot`.
+    pub fn new(plot: usize, axis: SyncAxis) -> Self {
+        Self { plot, axis }
+    }
 }
 
 /// Synchronize one or more axes (X and/or Y) across a set of [`Plot`]
@@ -67,7 +99,8 @@ pub struct SyncAxes {
     /// [`Self::sync_limits`]. Default `false`.
     pub sync_center: bool,
     /// Synchronize the zoom (size per pixel) along with the center (silx
-    /// `syncZoom`). Needs [`Self::sync_center`]; alone it synchronizes nothing,
+    /// `syncZoom`). Needs [`Self::sync_center`]; alone,
+    /// synchronizing returns [`SyncAxesError::ZoomWithoutCenterNotImplemented`],
     /// as silx raises `NotImplementedError`. Exclusive with
     /// [`Self::sync_limits`]. Default `false`.
     pub sync_zoom: bool,
@@ -75,19 +108,14 @@ pub struct SyncAxes {
     /// `filterHiddenPlots`); a plot shown again is re-synchronized from the
     /// last reference plot. Default `false`.
     pub filter_hidden_plots: bool,
+    /// Explicit members (silx's `axes` list, any mix of plots and axis kinds);
+    /// `None` links all plots' X and/or Y per [`Self::sync_x`]/[`Self::sync_y`].
+    axes: Option<Vec<AxisRef>>,
     synchronizing: bool,
     prev_visible: Vec<bool>,
     last_main: Option<usize>,
-    /// Per-plot limits seen at the last center sync (the plots keep their own
-    /// ranges, so one shared "previous" value cannot detect the changed one).
-    prev_center_x: Vec<(f64, f64)>,
-    prev_center_y: Vec<(f64, f64)>,
-    prev_x: Option<(f64, f64)>,
-    prev_y: Option<(f64, f64)>,
-    prev_x_scale: Option<Scale>,
-    prev_y_scale: Option<Scale>,
-    prev_x_inverted: Option<bool>,
-    prev_y_inverted: Option<bool>,
+    /// Last-seen state per group (see [`Self::groups`]).
+    state: Vec<GroupState>,
 }
 
 impl Default for SyncAxes {
@@ -101,17 +129,11 @@ impl Default for SyncAxes {
             sync_center: false,
             sync_zoom: false,
             filter_hidden_plots: false,
+            axes: None,
             prev_visible: Vec::new(),
             last_main: None,
             synchronizing: true,
-            prev_center_x: Vec::new(),
-            prev_center_y: Vec::new(),
-            prev_x: None,
-            prev_y: None,
-            prev_x_scale: None,
-            prev_y_scale: None,
-            prev_x_inverted: None,
-            prev_y_inverted: None,
+            state: Vec::new(),
         }
     }
 }
@@ -121,6 +143,14 @@ impl SyncAxes {
     /// (the silx default).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Synchronize exactly these axes, as silx's `SyncAxes(axes)`: any mix of
+    /// plots and axis kinds (one plot's X with another's Y). Replaces the
+    /// per-plot [`sync_x`](Self::sync_x)/[`sync_y`](Self::sync_y) linking.
+    pub fn with_axes(mut self, axes: impl IntoIterator<Item = AxisRef>) -> Self {
+        self.axes = Some(axes.into_iter().collect());
+        self
     }
 
     /// Enable or disable X-axis linking.
@@ -211,22 +241,14 @@ impl SyncAxes {
         }
         self.synchronizing = true;
         self.reset();
-        self.sync(plots);
-        Ok(())
+        self.sync(plots)
     }
 
     /// Reset the remembered state so the next [`sync`](Self::sync) call
     /// re-initializes from the first plot. Call this when replacing all plots.
     pub fn reset(&mut self) {
         self.prev_visible.clear();
-        self.prev_center_x.clear();
-        self.prev_center_y.clear();
-        self.prev_x = None;
-        self.prev_y = None;
-        self.prev_x_scale = None;
-        self.prev_y_scale = None;
-        self.prev_x_inverted = None;
-        self.prev_y_inverted = None;
+        self.state.clear();
     }
 
     /// Synchronize the enabled aspects across all `plots` for this frame.
@@ -241,29 +263,56 @@ impl SyncAxes {
     /// The plots carry no pixel size or visibility here, so
     /// [`sync_zoom`](Self::sync_zoom) leaves them out; use
     /// [`sync_with`](Self::sync_with) for those.
-    pub fn sync(&mut self, plots: &mut [&mut Plot]) {
+    pub fn sync(&mut self, plots: &mut [&mut Plot]) -> Result<(), SyncAxesError> {
         let mut targets: Vec<SyncPlot> = plots.iter_mut().map(|p| SyncPlot::new(p)).collect();
-        self.sync_with(&mut targets);
+        self.sync_with(&mut targets)
     }
 
     /// [`sync`](Self::sync) for plots that report their pixel size and
     /// visibility (see [`SyncPlot`]).
-    pub fn sync_with(&mut self, plots: &mut [SyncPlot]) {
+    pub fn sync_with(&mut self, plots: &mut [SyncPlot]) -> Result<(), SyncAxesError> {
         if self.synchronizing {
-            self.run(plots, None);
+            self.run(plots, None)?;
         }
+        Ok(())
     }
 
     /// Push plot `main`'s state to all the others now, whatever was seen
     /// before (silx `synchronize(mainAxis)`). Works while stopped too.
-    pub fn synchronize(&mut self, plots: &mut [&mut Plot], main: usize) {
+    pub fn synchronize(
+        &mut self,
+        plots: &mut [&mut Plot],
+        main: usize,
+    ) -> Result<(), SyncAxesError> {
         let mut targets: Vec<SyncPlot> = plots.iter_mut().map(|p| SyncPlot::new(p)).collect();
-        self.run(&mut targets, Some(main));
+        self.run(&mut targets, Some(main))
     }
 
-    fn run(&mut self, plots: &mut [SyncPlot], main: Option<usize>) {
+    /// The synchronized groups: the explicit member list as one group (silx
+    /// `SyncAxes(axes)`), else all plots' X and/or Y as one group each.
+    fn groups(&self, plot_count: usize) -> Vec<Vec<AxisRef>> {
+        if let Some(axes) = &self.axes {
+            return vec![axes.clone()];
+        }
+        let mut groups = Vec::new();
+        for (on, axis) in [(self.sync_x, SyncAxis::X), (self.sync_y, SyncAxis::Y)] {
+            if on {
+                groups.push(
+                    (0..plot_count)
+                        .map(|plot| AxisRef::new(plot, axis))
+                        .collect(),
+                );
+            }
+        }
+        groups
+    }
+
+    fn run(&mut self, plots: &mut [SyncPlot], main: Option<usize>) -> Result<(), SyncAxesError> {
+        if self.sync_zoom && !self.sync_center {
+            return Err(SyncAxesError::ZoomWithoutCenterNotImplemented);
+        }
         if plots.is_empty() {
-            return;
+            return Ok(());
         }
 
         // silx `__axisVisibilityChanged`: a plot that becomes visible is
@@ -288,110 +337,62 @@ impl SyncAxes {
             .iter()
             .map(|p| !self.filter_hidden_plots || p.visible)
             .collect();
+        let groups = self.groups(plots.len());
+        self.state.resize_with(groups.len(), GroupState::default);
         let mut source = None;
-
-        if self.sync_x {
-            let axis = Axis::X;
+        for (members, state) in groups.iter().zip(&mut self.state) {
+            // A forced source counts only inside a group it belongs to.
+            let main = main.and_then(|m| members.iter().position(|r| r.plot == m));
+            let mut found = None;
             if self.sync_center {
                 let zoom = self.sync_zoom;
-                source = sync_center(
-                    plots,
-                    &live,
-                    main,
-                    &mut self.prev_center_x,
-                    zoom.then_some(axis),
-                    axis,
-                )
-                .or(source);
+                found =
+                    sync_center(plots, &live, members, main, &mut state.centers, zoom)?.or(found);
             }
             if self.sync_limits {
-                source = sync_aspect(
+                found = sync_aspect(
                     plots,
                     &live,
+                    members,
                     main,
-                    &mut self.prev_x,
-                    |p| (p.limits.0, p.limits.1),
-                    |p, (x0, x1)| p.limits = (x0, x1, p.limits.2, p.limits.3),
+                    &mut state.limits,
+                    |p, a| p.limits(a),
+                    |p, a, v| p.set_limits(a, v),
                 )
-                .or(source);
+                .or(found);
             }
             if self.sync_scale {
-                source = sync_aspect(
+                found = sync_aspect(
                     plots,
                     &live,
+                    members,
                     main,
-                    &mut self.prev_x_scale,
-                    |p| p.x_scale,
-                    |p, s| p.x_scale = s,
+                    &mut state.scale,
+                    |p, a| p.scale(a),
+                    |p, a, v| p.set_scale(a, v),
                 )
-                .or(source);
+                .or(found);
             }
             if self.sync_direction {
-                source = sync_aspect(
+                found = sync_aspect(
                     plots,
                     &live,
+                    members,
                     main,
-                    &mut self.prev_x_inverted,
-                    |p| p.x_inverted,
-                    |p, v| p.x_inverted = v,
+                    &mut state.inverted,
+                    |p, a| p.inverted(a),
+                    |p, a, v| p.set_inverted(a, v),
                 )
-                .or(source);
+                .or(found);
             }
-        }
-
-        if self.sync_y {
-            let axis = Axis::Y;
-            if self.sync_center {
-                let zoom = self.sync_zoom;
-                source = sync_center(
-                    plots,
-                    &live,
-                    main,
-                    &mut self.prev_center_y,
-                    zoom.then_some(axis),
-                    axis,
-                )
-                .or(source);
-            }
-            if self.sync_limits {
-                source = sync_aspect(
-                    plots,
-                    &live,
-                    main,
-                    &mut self.prev_y,
-                    |p| (p.limits.2, p.limits.3),
-                    |p, (y0, y1)| p.limits = (p.limits.0, p.limits.1, y0, y1),
-                )
-                .or(source);
-            }
-            if self.sync_scale {
-                source = sync_aspect(
-                    plots,
-                    &live,
-                    main,
-                    &mut self.prev_y_scale,
-                    |p| p.y_scale,
-                    |p, s| p.y_scale = s,
-                )
-                .or(source);
-            }
-            if self.sync_direction {
-                source = sync_aspect(
-                    plots,
-                    &live,
-                    main,
-                    &mut self.prev_y_inverted,
-                    |p| p.y_inverted,
-                    |p, v| p.y_inverted = v,
-                )
-                .or(source);
-            }
+            source = found.map(|k| members[k].plot).or(source);
         }
         // silx `__lastMainAxis`: the plot a change came from, kept so a plot
         // shown later can be re-synchronized from it.
         if let Some(m) = main.or(source) {
             self.last_main = Some(m);
         }
+        Ok(())
     }
 }
 
@@ -430,118 +431,157 @@ impl<'a> SyncPlot<'a> {
         self
     }
 
-    fn pixel_range(&self, axis: Axis) -> f64 {
+    fn pixel_range(&self, axis: SyncAxis) -> f64 {
         self.pixel_size.map_or(0.0, |(w, h)| match axis {
-            Axis::X => w as f64,
-            Axis::Y => h as f64,
+            SyncAxis::X => w as f64,
+            SyncAxis::Y => h as f64,
         })
     }
 
-    fn limits(&self, axis: Axis) -> (f64, f64) {
+    fn limits(&self, axis: SyncAxis) -> (f64, f64) {
         let l = self.plot.limits;
         match axis {
-            Axis::X => (l.0, l.1),
-            Axis::Y => (l.2, l.3),
+            SyncAxis::X => (l.0, l.1),
+            SyncAxis::Y => (l.2, l.3),
         }
     }
 
-    fn set_limits(&mut self, axis: Axis, (a, b): (f64, f64)) {
+    fn set_limits(&mut self, axis: SyncAxis, (a, b): (f64, f64)) {
         let l = self.plot.limits;
         self.plot.limits = match axis {
-            Axis::X => (a, b, l.2, l.3),
-            Axis::Y => (l.0, l.1, a, b),
+            SyncAxis::X => (a, b, l.2, l.3),
+            SyncAxis::Y => (l.0, l.1, a, b),
         };
     }
 
-    fn scale(&self, axis: Axis) -> Scale {
+    fn set_scale(&mut self, axis: SyncAxis, scale: Scale) {
         match axis {
-            Axis::X => self.plot.x_scale,
-            Axis::Y => self.plot.y_scale,
+            SyncAxis::X => self.plot.x_scale = scale,
+            SyncAxis::Y => self.plot.y_scale = scale,
+        }
+    }
+
+    fn inverted(&self, axis: SyncAxis) -> bool {
+        match axis {
+            SyncAxis::X => self.plot.x_inverted,
+            SyncAxis::Y => self.plot.y_inverted,
+        }
+    }
+
+    fn set_inverted(&mut self, axis: SyncAxis, inverted: bool) {
+        match axis {
+            SyncAxis::X => self.plot.x_inverted = inverted,
+            SyncAxis::Y => self.plot.y_inverted = inverted,
+        }
+    }
+
+    fn scale(&self, axis: SyncAxis) -> Scale {
+        match axis {
+            SyncAxis::X => self.plot.x_scale,
+            SyncAxis::Y => self.plot.y_scale,
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Axis {
-    X,
-    Y,
+/// What a group last saw, per aspect (silx keeps no such state; its
+/// per-axis callbacks fire on the change itself).
+#[derive(Clone, Debug, Default)]
+struct GroupState {
+    limits: Option<(f64, f64)>,
+    scale: Option<Scale>,
+    inverted: Option<bool>,
+    /// Per member, as the plots keep their own ranges.
+    centers: Vec<(f64, f64)>,
 }
 
-/// One aspect's per-frame sync: pick the source (the first live plot whose
-/// state differs from `prev`, or the first plot when `prev` is unset), write
-/// it to every live plot, and remember it. Returns the source plot.
+/// One aspect's per-frame sync over a group: pick the source member (`main`,
+/// else the first whose state differs from `prev`, or the first when `prev`
+/// is unset), write it to every live member, and remember it. Returns the
+/// source member's index.
 fn sync_aspect<T: Copy + PartialEq>(
     plots: &mut [SyncPlot],
     live: &[bool],
+    members: &[AxisRef],
     main: Option<usize>,
     prev: &mut Option<T>,
-    get: impl Fn(&Plot) -> T,
-    mut set: impl FnMut(&mut Plot, T),
+    get: impl Fn(&SyncPlot, SyncAxis) -> T,
+    mut set: impl FnMut(&mut SyncPlot, SyncAxis, T),
 ) -> Option<usize> {
     let source = match (main, *prev) {
         (Some(m), _) => Some(m),
         (None, None) => Some(0),
-        (None, Some(p)) => (0..plots.len()).find(|&i| live[i] && get(plots[i].plot) != p),
+        (None, Some(p)) => {
+            (0..members.len()).find(|&k| get(&plots[members[k].plot], members[k].axis) != p)
+        }
     }?;
-    let value = get(plots[source].plot);
-    for (i, plot) in plots.iter_mut().enumerate() {
-        if live[i] {
-            set(plot.plot, value);
+    let value = get(&plots[members[source].plot], members[source].axis);
+    for m in members {
+        if live[m.plot] {
+            set(&mut plots[m.plot], m.axis, value);
         }
     }
     *prev = Some(value);
     Some(source)
 }
 
-/// Center sync of one axis kind (silx `__axisCenterChanged`): the source is
-/// the plot forced by `main`, else the first live one whose limits differ from
-/// its own last-seen ones (the first plot on the first call); every other live
-/// plot is moved so its center matches, keeping its own range. With `zoom`
-/// (silx `__axisCenterAndZoomChanged`) the others instead take the source's
-/// size per pixel, so they show the same data per pixel; a plot without a
-/// pixel size is skipped, as silx skips a source of 0 pixels. A non-linear
-/// source scale is not synchronized (silx raises `NotImplementedError`).
+/// Center sync over a group (silx `__axisCenterChanged`): the source is
+/// `main`, else the first member whose limits differ from its own last-seen
+/// ones (the first on the first call); every other live member is moved so
+/// its center matches, keeping its own range. With `zoom` (silx
+/// `__axisCenterAndZoomChanged`) the others instead take the source's size
+/// per pixel; a member without a pixel size is skipped, as silx skips a
+/// source of 0 pixels. A non-linear scale on the source or on a target is
+/// an error, as silx's `NotImplementedError("Log scale not implemented")`.
 fn sync_center(
     plots: &mut [SyncPlot],
     live: &[bool],
+    members: &[AxisRef],
     main: Option<usize>,
     prev: &mut Vec<(f64, f64)>,
-    zoom: Option<Axis>,
-    axis: Axis,
-) -> Option<usize> {
+    zoom: bool,
+) -> Result<Option<usize>, SyncAxesError> {
+    let limits = |plots: &[SyncPlot], k: usize| plots[members[k].plot].limits(members[k].axis);
     let source = match main {
         Some(m) => Some(m),
-        None if prev.len() != plots.len() => Some(0),
-        None => (0..plots.len()).find(|&i| live[i] && plots[i].limits(axis) != prev[i]),
+        None if prev.len() != members.len() => Some(0),
+        None => (0..members.len()).find(|&k| limits(plots, k) != prev[k]),
     };
-    let source = source?;
-    if plots[source].scale(axis) == Scale::Linear {
-        let (lo, hi) = plots[source].limits(axis);
-        let center = (lo + hi) * 0.5;
-        let source_pixels = plots[source].pixel_range(axis);
-        let pixel_size = (hi - lo) / source_pixels;
-        if zoom.is_none() || source_pixels != 0.0 {
-            for (i, plot) in plots.iter_mut().enumerate() {
-                if i == source || !live[i] {
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    let src = members[source];
+    if plots[src.plot].scale(src.axis) != Scale::Linear {
+        return Err(SyncAxesError::LogScaleNotImplemented);
+    }
+    let (lo, hi) = limits(plots, source);
+    let center = (lo + hi) * 0.5;
+    let source_pixels = plots[src.plot].pixel_range(src.axis);
+    let pixel_size = (hi - lo) / source_pixels;
+    if !zoom || source_pixels != 0.0 {
+        for (k, m) in members.iter().enumerate() {
+            if k == source || !live[m.plot] {
+                continue;
+            }
+            let plot = &mut plots[m.plot];
+            if plot.scale(m.axis) != Scale::Linear {
+                return Err(SyncAxesError::LogScaleNotImplemented);
+            }
+            let half = if zoom {
+                let pixels = plot.pixel_range(m.axis);
+                if pixels == 0.0 {
                     continue;
                 }
-                let half = if zoom.is_some() {
-                    let pixels = plot.pixel_range(axis);
-                    if pixels == 0.0 {
-                        continue;
-                    }
-                    pixels * 0.5 * pixel_size
-                } else {
-                    let (a, b) = plot.limits(axis);
-                    (b - a) * 0.5
-                };
-                let (a, b) = (center - half, center + half);
-                plot.set_limits(axis, if a > b { (b, a) } else { (a, b) });
-            }
+                pixels * 0.5 * pixel_size
+            } else {
+                let (a, b) = plot.limits(m.axis);
+                (b - a) * 0.5
+            };
+            let (a, b) = (center - half, center + half);
+            plot.set_limits(m.axis, if a > b { (b, a) } else { (a, b) });
         }
     }
-    *prev = plots.iter().map(|p| p.limits(axis)).collect();
-    Some(source)
+    *prev = (0..members.len()).map(|k| limits(plots, k)).collect();
+    Ok(Some(source))
 }
 
 #[cfg(test)]
@@ -559,7 +599,7 @@ mod tests {
         let mut sync = SyncAxes::new();
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(0.0, 1.0, 0.0, 10.0); // different limits
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         // b should now match a's limits
         assert_eq!(b.limits, (0.0, 5.0, -1.0, 1.0));
         assert_eq!(a.limits, (0.0, 5.0, -1.0, 1.0));
@@ -571,11 +611,11 @@ mod tests {
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         // Frame 1: initialize
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
 
         // Frame 2: a pans to [1, 6]
         a.limits = (1.0, 6.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!(b.limits.0, 1.0);
         assert_eq!(b.limits.1, 6.0);
     }
@@ -585,7 +625,7 @@ mod tests {
         let mut sync = SyncAxes::new().with_sync_y(false);
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(0.0, 1.0, -2.0, 2.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         // X synced; Y not changed
         assert_eq!(b.limits.0, 0.0); // b x → 0.0 (from a)
         assert_eq!(b.limits.1, 5.0);
@@ -598,7 +638,7 @@ mod tests {
         let mut sync = SyncAxes::new().with_sync_x(false);
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(10.0, 20.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         // Y synced; X not changed
         assert_eq!(b.limits.0, 10.0); // b x unchanged
         assert_eq!(b.limits.2, -1.0); // b y → from a (already same)
@@ -609,20 +649,20 @@ mod tests {
         let mut sync = SyncAxes::new();
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
 
         // Reset and replace with new limits
         sync.reset();
         a.limits = (100.0, 200.0, 50.0, 60.0);
         b.limits = (0.0, 1.0, 0.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!(b.limits, (100.0, 200.0, 50.0, 60.0));
     }
 
     #[test]
     fn empty_slice_is_noop() {
         let mut sync = SyncAxes::new();
-        sync.sync(&mut []); // must not panic
+        sync.sync(&mut []).unwrap(); // must not panic
     }
 
     #[test]
@@ -632,11 +672,11 @@ mod tests {
         let mut sync = SyncAxes::new();
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]); // initialize
+        sync.sync(&mut [&mut a, &mut b]).unwrap(); // initialize
 
         a.x_scale = Scale::Log10;
         a.y_scale = Scale::Log10;
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!(b.x_scale, Scale::Log10);
         assert_eq!(b.y_scale, Scale::Log10);
     }
@@ -648,10 +688,10 @@ mod tests {
         let mut sync = SyncAxes::new();
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]); // initialize
+        sync.sync(&mut [&mut a, &mut b]).unwrap(); // initialize
 
         a.y_inverted = true;
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert!(b.y_inverted);
         assert!(!b.x_inverted, "the untouched direction stays put");
     }
@@ -665,7 +705,7 @@ mod tests {
         a.x_scale = Scale::Log10;
         a.x_inverted = true;
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!(b.x_scale, Scale::Log10);
         assert!(b.x_inverted);
     }
@@ -679,12 +719,12 @@ mod tests {
             .with_sync_direction(false);
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]); // initialize
+        sync.sync(&mut [&mut a, &mut b]).unwrap(); // initialize
 
         a.x_scale = Scale::Log10;
         a.x_inverted = true;
         a.limits = (1.0, 6.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!(b.x_scale, Scale::Linear, "scale must stay independent");
         assert!(!b.x_inverted, "direction must stay independent");
         assert_eq!(b.limits.0, 1.0, "limits still sync");
@@ -697,12 +737,12 @@ mod tests {
         let mut sync = SyncAxes::new().with_sync_x(false);
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]); // initialize
+        sync.sync(&mut [&mut a, &mut b]).unwrap(); // initialize
 
         a.x_scale = Scale::Log10;
         a.x_inverted = true;
         a.y_scale = Scale::Log10;
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!(b.x_scale, Scale::Linear);
         assert!(!b.x_inverted);
         assert_eq!(b.y_scale, Scale::Log10);
@@ -715,12 +755,12 @@ mod tests {
         assert!(sync.is_synchronizing());
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
 
         sync.stop().unwrap();
         assert!(!sync.is_synchronizing());
         a.limits = (1.0, 6.0, -1.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!(b.limits, (0.0, 5.0, -1.0, 1.0), "stopped: no propagation");
 
         // start() synchronizes at once, with the first plot as reference.
@@ -746,7 +786,7 @@ mod tests {
         let mut a = plot_with_limits(0.0, 5.0, -1.0, 1.0);
         let mut b = plot_with_limits(10.0, 20.0, 3.0, 4.0);
         b.x_scale = Scale::Log10;
-        sync.synchronize(&mut [&mut a, &mut b], 1);
+        sync.synchronize(&mut [&mut a, &mut b], 1).unwrap();
         assert_eq!(a.limits, (10.0, 20.0, 3.0, 4.0));
         assert_eq!(a.x_scale, Scale::Log10);
     }
@@ -760,18 +800,18 @@ mod tests {
             .with_sync_center(true);
         let mut a = plot_with_limits(0.0, 10.0, 0.0, 1.0);
         let mut b = plot_with_limits(0.0, 2.0, 0.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]); // initialize: a is the reference
+        sync.sync(&mut [&mut a, &mut b]).unwrap(); // initialize: a is the reference
         assert_eq!(b.limits.0, 4.0); // center 5, own width 2 -> [4, 6]
         assert_eq!(b.limits.1, 6.0);
 
         a.limits = (10.0, 20.0, 0.0, 1.0); // center 15
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!((b.limits.0, b.limits.1), (14.0, 16.0));
         assert_eq!((a.limits.0, a.limits.1), (10.0, 20.0));
 
         // b panned: a follows with its own width 10 (center 3 -> [-2, 8]).
         b.limits = (2.0, 4.0, 0.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!((a.limits.0, a.limits.1), (-2.0, 8.0));
     }
 
@@ -795,7 +835,8 @@ mod tests {
             sync.sync_with(&mut [
                 SyncPlot::new(a).with_pixel_size(100.0, 50.0),
                 SyncPlot::new(b).with_pixel_size(400.0, 50.0),
-            ]);
+            ])
+            .unwrap();
         };
         frame(&mut sync, &mut a, &mut b);
         // a: 10 units / 100 px = 0.1 per px; b has 400 px -> 40 units wide.
@@ -814,7 +855,7 @@ mod tests {
         let mut sync = SyncAxes::new().with_sync_center(true).with_sync_zoom(true);
         let mut a = plot_with_limits(0.0, 10.0, 0.0, 1.0);
         let mut b = plot_with_limits(0.0, 2.0, 0.0, 1.0);
-        sync.sync(&mut [&mut a, &mut b]);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
         assert_eq!((b.limits.0, b.limits.1), (0.0, 2.0));
     }
 
@@ -835,7 +876,8 @@ mod tests {
         sync.sync_with(&mut [
             SyncPlot::new(&mut a),
             SyncPlot::new(&mut b).with_visible(false),
-        ]);
+        ])
+        .unwrap();
         assert_eq!(b.limits, (0.0, 1.0, 0.0, 1.0));
     }
 
@@ -847,7 +889,8 @@ mod tests {
         let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
         let frame = |sync: &mut SyncAxes, a: &mut Plot, b: &mut Plot, b_visible| {
-            sync.sync_with(&mut [SyncPlot::new(a), SyncPlot::new(b).with_visible(b_visible)]);
+            sync.sync_with(&mut [SyncPlot::new(a), SyncPlot::new(b).with_visible(b_visible)])
+                .unwrap();
         };
         frame(&mut sync, &mut a, &mut b, true);
         a.limits = (1.0, 2.0, 0.0, 1.0);
@@ -857,18 +900,97 @@ mod tests {
         assert_eq!((b.limits.0, b.limits.1), (1.0, 2.0));
     }
 
-    // A hidden plot differing from the last-seen value is not a source.
+    // silx `__axesToUpdate` filters only the plots to update: a hidden plot
+    // whose limits changed still drives the others.
     #[test]
-    fn a_hidden_plot_is_never_the_source() {
+    fn a_hidden_plot_still_drives_the_others() {
         let mut sync = SyncAxes::new().with_filter_hidden_plots(true);
         let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
         let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
-        sync.sync_with(&mut [SyncPlot::new(&mut a), SyncPlot::new(&mut b)]);
+        sync.sync_with(&mut [SyncPlot::new(&mut a), SyncPlot::new(&mut b)])
+            .unwrap();
         b.limits = (3.0, 4.0, 0.0, 1.0);
         sync.sync_with(&mut [
             SyncPlot::new(&mut a),
             SyncPlot::new(&mut b).with_visible(false),
-        ]);
-        assert_eq!((a.limits.0, a.limits.1), (0.0, 5.0));
+        ])
+        .unwrap();
+        assert_eq!((a.limits.0, a.limits.1), (3.0, 4.0));
+    }
+
+    // silx `SyncAxes(axes)`: any mix of axes, here one plot's X with
+    // another's Y.
+    #[test]
+    fn a_group_can_mix_one_plots_x_with_anothers_y() {
+        let mut sync =
+            SyncAxes::new().with_axes([AxisRef::new(0, SyncAxis::X), AxisRef::new(1, SyncAxis::Y)]);
+        let mut a = plot_with_limits(0.0, 5.0, 100.0, 200.0);
+        let mut b = plot_with_limits(10.0, 20.0, -1.0, 1.0);
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        // The first member is the reference: b's Y takes a's X.
+        assert_eq!((b.limits.2, b.limits.3), (0.0, 5.0));
+        assert_eq!(a.limits, (0.0, 5.0, 100.0, 200.0), "a's Y is not a member");
+        assert_eq!(
+            (b.limits.0, b.limits.1),
+            (10.0, 20.0),
+            "b's X is not a member"
+        );
+        // Moving b's Y moves a's X.
+        b.limits.2 = 1.0;
+        b.limits.3 = 2.0;
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        assert_eq!((a.limits.0, a.limits.1), (1.0, 2.0));
+    }
+
+    #[test]
+    fn mixed_members_sync_scale_and_direction_too() {
+        let mut sync =
+            SyncAxes::new().with_axes([AxisRef::new(0, SyncAxis::X), AxisRef::new(1, SyncAxis::Y)]);
+        let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        a.x_inverted = true;
+        sync.sync(&mut [&mut a, &mut b]).unwrap();
+        assert!(b.y_inverted);
+        assert!(!b.x_inverted);
+    }
+
+    // silx `__getAxesCenter` / `__getLimitsFromCenter`: NotImplementedError.
+    #[test]
+    fn center_sync_over_a_log_scale_is_an_error() {
+        let mut sync = SyncAxes::new().with_sync_center(true);
+        let mut a = plot_with_limits(1.0, 100.0, 0.0, 1.0);
+        let mut b = plot_with_limits(1.0, 10.0, 0.0, 1.0);
+        a.x_scale = Scale::Log10;
+        assert_eq!(
+            sync.sync(&mut [&mut a, &mut b]),
+            Err(SyncAxesError::LogScaleNotImplemented)
+        );
+        // A log target is an error as well.
+        let mut sync = SyncAxes::new()
+            .with_sync_center(true)
+            .with_sync_scale(false);
+        let mut a = plot_with_limits(1.0, 100.0, 0.0, 1.0);
+        let mut b = plot_with_limits(1.0, 10.0, 0.0, 1.0);
+        b.x_scale = Scale::Log10;
+        assert_eq!(
+            sync.sync(&mut [&mut a, &mut b]),
+            Err(SyncAxesError::LogScaleNotImplemented)
+        );
+    }
+
+    #[test]
+    fn sync_zoom_without_center_is_an_error() {
+        let mut a = plot_with_limits(0.0, 5.0, 0.0, 1.0);
+        let mut b = plot_with_limits(0.0, 1.0, 0.0, 1.0);
+        let mut sync = SyncAxes::new().with_sync_zoom(true);
+        assert_eq!(
+            sync.sync(&mut [&mut a, &mut b]),
+            Err(SyncAxesError::ZoomWithoutCenterNotImplemented)
+        );
+        assert_eq!(
+            sync.synchronize(&mut [&mut a, &mut b], 0),
+            Err(SyncAxesError::ZoomWithoutCenterNotImplemented)
+        );
+        assert_eq!(b.limits, (0.0, 1.0, 0.0, 1.0));
     }
 }

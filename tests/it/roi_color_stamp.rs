@@ -26,12 +26,43 @@ fn a_later_manager_colour_does_not_recolour_existing_rois() {
 }
 
 #[test]
-fn an_explicit_roi_colour_is_kept() {
+fn add_roi_overwrites_an_explicit_colour_with_the_manager_colour() {
     let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
     rsplot::install(&rs);
     let mut p = PlotWidget::new(&rs, 0);
     let mut managed = rsplot::ManagedRoi::new(rect(0.0));
     managed.color = Some(Color32::BLUE);
     let i = p.add_managed_roi(managed);
+    assert_eq!(
+        p.rois()[i].color,
+        Some(Color32::RED),
+        "useManagerColor=True"
+    );
+}
+
+#[test]
+fn an_explicit_roi_colour_is_kept_without_use_manager_color() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut p = PlotWidget::new(&rs, 0);
+    let mut managed = rsplot::ManagedRoi::new(rect(0.0));
+    managed.color = Some(Color32::BLUE);
+    let i = p.add_managed_roi_with(managed, false);
     assert_eq!(p.rois()[i].color, Some(Color32::BLUE));
+}
+
+#[test]
+fn loaded_rois_keep_their_saved_colour() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut p = PlotWidget::new(&rs, 0);
+    let mut managed = rsplot::ManagedRoi::new(rect(0.0));
+    managed.color = Some(Color32::BLUE);
+    p.add_managed_roi_with(managed, false);
+    let path = std::env::temp_dir().join(format!("rsplot-roi-colour-{}.rois", std::process::id()));
+    p.save_rois_to_path(&path).unwrap();
+    p.clear_rois();
+    p.load_rois_from_path(&path).unwrap();
+    std::fs::remove_file(&path).ok();
+    assert_eq!(p.rois()[0].color, Some(Color32::BLUE));
 }

@@ -7,7 +7,7 @@
 //! analogue: a detachable window showing a white page on a gray backdrop, onto
 //! which a plot snapshot (any RGBA8 image, e.g. from
 //! [`crate::render::save::render_plot_rgba`]) is placed via
-//! [`PrintPreview::add_image`]. Each item can be dragged to reposition and
+//! [`PrintPreview::add_plot_image`] (or [`PrintPreview::add_image`] at its own size). Each item can be dragged to reposition and
 //! resized from its bottom-right handle (keep-aspect by default, silx
 //! `_GraphicsResizeRectItem`); a toolbar offers Clear All, Remove,
 //! Zoom +/- (silx `_zoomPlus`/`_zoomMinus`), a per-item keep-aspect toggle, and
@@ -105,14 +105,14 @@ pub fn resize_item_rect(rect: Rect, delta: Vec2, keep_ratio: bool) -> Rect {
 /// Place a freshly added image of pixel size `img` onto a `page` at silx's
 /// default print geometry ([`PrintGeometry::default`]).
 fn default_placement(page: Vec2, img: Vec2) -> Rect {
+    placement(&PrintGeometry::default(), page, img)
+        .expect("the default geometry always fits its page")
+}
+
+/// `geometry`'s view box on `page` for an image of pixel size `img`.
+fn placement(geometry: &PrintGeometry, page: Vec2, img: Vec2) -> Result<Rect, String> {
     let aspect = if img.x > 0.0 { img.y / img.x } else { 1.0 };
-    print_view_box(
-        &PrintGeometry::default(),
-        (96.0, 96.0),
-        (page.x, page.y),
-        aspect,
-    )
-    .expect("the default geometry always fits its page")
+    print_view_box(geometry, (96.0, 96.0), (page.x, page.y), aspect)
 }
 
 /// One item to composite onto the page: its destination rectangle in page
@@ -181,8 +181,14 @@ fn blit_nearest(page: &mut [u8], pw: u32, ph: u32, it: &PagePlacement) {
 enum DragKind {
     /// Translating the whole item.
     Move,
-    /// Resizing from the bottom-right handle.
-    Resize,
+    /// Translating the item's title text.
+    Title,
+    /// Translating the item's comment text.
+    Comment,
+    /// Resizing from the bottom-right handle: the item's rectangle at the
+    /// press and the handle's total displacement since (silx
+    /// `_GraphicsResizeRectItem` `_x/_y/_w/_h` and `pos() - _point0`).
+    Resize { start: Rect, total: Vec2 },
 }
 
 /// A drag in progress on a specific item.
@@ -205,6 +211,13 @@ struct PageItem {
     comment: String,
     /// Alignment of the comment under the item.
     comment_pos: CommentPosition,
+    /// Where the user dragged the title / comment from their default spot
+    /// (page units; silx moves each text item separately).
+    title_offset: Vec2,
+    comment_offset: Vec2,
+    /// Page-space rectangles the texts were last drawn in (hit-testing).
+    title_rect: Rect,
+    comment_rect: Rect,
     /// Source RGBA8 pixels, kept for the page-to-PNG composite.
     rgba: Vec<u8>,
     /// Lazily-created display texture (built on the first `show`).
@@ -215,10 +228,16 @@ struct PageItem {
 pub struct PrintPreview {
     /// Printable page size in page pixels.
     page_size: Vec2,
+    /// Geometry [`Self::add_plot_image`] places plots at (silx
+    /// `PrintPreviewToolButton._printGeometry`).
+    print_geometry: PrintGeometry,
     /// Placed items, drawn bottom (first) to top (last).
     items: Vec<PageItem>,
     /// Index of the selected item, if any.
     selected: Option<usize>,
+    /// The item whose resize handle the pointer is over (silx
+    /// `_GraphicsResizeRectItem.hoverEnterEvent`).
+    hovered_handle: Option<usize>,
     /// On-screen zoom of the page view (silx `_viewScale`).
     view_scale: f32,
     /// Whether the window is open.
@@ -232,6 +251,35 @@ pub struct PrintPreview {
     to_be_cleared: bool,
 }
 
+impl PageItem {
+    /// An unselected, keep-ratio item; `None` for a zero-sized or
+    /// length-mismatched buffer.
+    fn new(
+        rgba: Vec<u8>,
+        (width, height): (u32, u32),
+        rect: Rect,
+        (title, comment, comment_pos): (String, String, CommentPosition),
+    ) -> Option<Self> {
+        if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+            return None;
+        }
+        Some(Self {
+            orig: vec2(width as f32, height as f32),
+            rect,
+            keep_ratio: true,
+            title,
+            comment,
+            comment_pos,
+            title_offset: Vec2::ZERO,
+            comment_offset: Vec2::ZERO,
+            title_rect: Rect::NOTHING,
+            comment_rect: Rect::NOTHING,
+            rgba,
+            texture: None,
+        })
+    }
+}
+
 impl Default for PrintPreview {
     fn default() -> Self {
         Self::new()
@@ -243,8 +291,10 @@ impl PrintPreview {
     pub fn new() -> Self {
         Self {
             page_size: DEFAULT_PAGE,
+            print_geometry: PrintGeometry::default(),
             items: Vec::new(),
             selected: None,
+            hovered_handle: None,
             view_scale: 0.5,
             open: false,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(480.0, 640.0)),
@@ -288,10 +338,11 @@ impl PrintPreview {
         self.items.len()
     }
 
-    /// Add an RGBA8 snapshot (`width × height`, tightly packed `width*height*4`)
-    /// to the page at silx's default print geometry, unselected. `title` is
-    /// drawn above and `comment` (aligned per `comment_pos`) below. A
-    /// zero-sized or length-mismatched buffer is ignored.
+    /// Add an RGBA8 image (`width × height`, tightly packed `width*height*4`)
+    /// at its own size, 20 px right and 40 px down from the page corner, and
+    /// unselected (silx `addImage` / `addPixmap`). `title` is drawn above and
+    /// `comment` (aligned per `comment_pos`) below. A zero-sized or
+    /// length-mismatched buffer is ignored.
     pub fn add_image(
         &mut self,
         rgba: Vec<u8>,
@@ -301,24 +352,68 @@ impl PrintPreview {
         comment: impl Into<String>,
         comment_pos: CommentPosition,
     ) {
-        if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
-            return;
+        let rect = Rect::from_min_size(pos2(21.0, 41.0), vec2(width as f32, height as f32));
+        self.push_item(PageItem::new(
+            rgba,
+            (width, height),
+            rect,
+            (title.into(), comment.into(), comment_pos),
+        ));
+    }
+
+    /// The geometry [`Self::add_plot_image`] places plots at.
+    pub fn print_geometry(&self) -> &PrintGeometry {
+        &self.print_geometry
+    }
+
+    /// Replace the print geometry (silx `_setPrintConfiguration`). A geometry
+    /// that does not fit the page is refused with silx's "Invalid print size"
+    /// message and the previous one kept.
+    pub fn set_print_geometry(&mut self, geometry: PrintGeometry) -> Result<(), String> {
+        placement(&geometry, self.page_size, vec2(1.0, 1.0))?;
+        self.print_geometry = geometry;
+        Ok(())
+    }
+
+    /// [`Self::add_image`] for a plot snapshot: placed in the print geometry
+    /// ([`PrintGeometry::default`] until set; what `PrintPreviewToolButton`
+    /// hands `addSvgItem` as its view box and `keepRatio`) instead of at its
+    /// own size. A geometry the page no longer fits (after a page resize)
+    /// falls back to the default one.
+    pub fn add_plot_image(
+        &mut self,
+        rgba: Vec<u8>,
+        width: u32,
+        height: u32,
+        title: impl Into<String>,
+        comment: impl Into<String>,
+        comment_pos: CommentPosition,
+    ) {
+        let img = vec2(width as f32, height as f32);
+        let rect = placement(&self.print_geometry, self.page_size, img)
+            .unwrap_or_else(|_| default_placement(self.page_size, img));
+        let mut item = PageItem::new(
+            rgba,
+            (width, height),
+            rect,
+            (title.into(), comment.into(), comment_pos),
+        );
+        if let Some(item) = item.as_mut() {
+            item.keep_ratio = self.print_geometry.keep_aspect_ratio;
         }
+        self.push_item(item);
+    }
+
+    /// Place `item`, first clearing a printed page (silx `addPixmap`); a
+    /// snapshot the buffer does not match is dropped.
+    fn push_item(&mut self, item: Option<PageItem>) {
+        let Some(item) = item else {
+            return;
+        };
         if self.to_be_cleared {
             self.clear_all();
         }
-        let orig = vec2(width as f32, height as f32);
-        let rect = default_placement(self.page_size, orig);
-        self.items.push(PageItem {
-            orig,
-            rect,
-            keep_ratio: true,
-            title: title.into(),
-            comment: comment.into(),
-            comment_pos,
-            rgba,
-            texture: None,
-        });
+        self.items.push(item);
     }
 
     /// Remove every item, keeping the page (silx `_clearAll`).
@@ -397,6 +492,19 @@ impl PrintPreview {
     fn handle_rect(rect: Rect) -> Rect {
         let s = RESIZE_HANDLE.min(rect.width()).min(rect.height());
         Rect::from_min_size(pos2(rect.max.x - s, rect.max.y - s), vec2(s, s))
+    }
+
+    /// Track the pointer over the page (page-space `p`, `None` when it left).
+    fn set_hover(&mut self, p: Option<Pos2>) {
+        self.hovered_handle = p.and_then(|p| {
+            (0..self.items.len())
+                .rev()
+                .find(|&i| Self::handle_rect(self.items[i].rect).contains(p))
+        });
+        // silx `hoverEnterEvent`: the item the handle belongs to is deselected.
+        if self.hovered_handle.is_some() && self.selected == self.hovered_handle {
+            self.selected = None;
+        }
     }
 
     /// Topmost item index under page-space point `p`.
@@ -535,19 +643,29 @@ impl PrintPreview {
         }
 
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        for (i, it) in self.items.iter().enumerate() {
+        let to_page = |r: Rect| {
+            Rect::from_min_max(
+                ((r.min - origin) / scale).to_pos2(),
+                ((r.max - origin) / scale).to_pos2(),
+            )
+        };
+        let selected = self.selected;
+        for (i, it) in self.items.iter_mut().enumerate() {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
             if let Some(tex) = &it.texture {
                 painter.image(tex.id(), scr, uv, Color32::WHITE);
             }
+            it.title_rect = Rect::NOTHING;
+            it.comment_rect = Rect::NOTHING;
             if !it.title.is_empty() {
-                painter.text(
-                    pos2(scr.center().x, scr.top()),
+                let r = painter.text(
+                    pos2(scr.center().x, scr.top()) + it.title_offset * scale,
                     egui::Align2::CENTER_BOTTOM,
                     &it.title,
                     egui::FontId::proportional(12.0),
                     Color32::BLACK,
                 );
+                it.title_rect = to_page(r);
             }
             if !it.comment.is_empty() {
                 let (anchor, x) = match it.comment_pos {
@@ -555,27 +673,39 @@ impl PrintPreview {
                     CommentPosition::Center => (egui::Align2::CENTER_TOP, scr.center().x),
                     CommentPosition::Right => (egui::Align2::RIGHT_TOP, scr.right()),
                 };
-                painter.text(
-                    pos2(x, scr.bottom()),
+                let r = painter.text(
+                    pos2(x, scr.bottom()) + it.comment_offset * scale,
                     anchor,
                     &it.comment,
                     egui::FontId::proportional(11.0),
                     Color32::BLACK,
                 );
+                it.comment_rect = to_page(r);
             }
-            if self.selected == Some(i) {
+            if selected == Some(i) {
                 painter.rect_stroke(
                     scr,
                     egui::CornerRadius::ZERO,
                     egui::Stroke::new(1.0_f32, Color32::RED),
                     egui::StrokeKind::Inside,
                 );
+            }
+            if self.hovered_handle == Some(i) {
                 let h = Self::handle_rect(it.rect);
                 let hs = Rect::from_min_max(to_screen(h.min), to_screen(h.max));
-                painter.rect_filled(hs, egui::CornerRadius::ZERO, Color32::from_rgb(255, 220, 0));
+                painter.rect_filled(hs, egui::CornerRadius::ZERO, Color32::YELLOW);
+                ui.ctx().set_cursor_icon(if it.keep_ratio {
+                    egui::CursorIcon::ResizeNwSe
+                } else {
+                    egui::CursorIcon::AllScroll
+                });
             }
         }
 
+        if self.drag.is_none() {
+            let hover = resp.hover_pos().map(|sp| ((sp - origin) / scale).to_pos2());
+            self.set_hover(hover);
+        }
         if resp.drag_started() {
             if let Some(sp) = resp.interact_pointer_pos() {
                 self.begin_drag(((sp - origin) / scale).to_pos2());
@@ -596,12 +726,27 @@ impl PrintPreview {
     fn begin_drag(&mut self, p: Pos2) {
         for i in (0..self.items.len()).rev() {
             let rect = self.items[i].rect;
+            // The texts sit above their item (silx z-value 2 / 1): they take
+            // the press first and leave the selection alone.
+            for kind in [DragKind::Title, DragKind::Comment] {
+                let text = match kind {
+                    DragKind::Title => self.items[i].title_rect,
+                    _ => self.items[i].comment_rect,
+                };
+                if text.contains(p) {
+                    self.drag = Some(Drag { item: i, kind });
+                    return;
+                }
+            }
             if Self::handle_rect(rect).contains(p) {
                 // silx's handle press clears the scene selection.
                 self.selected = None;
                 self.drag = Some(Drag {
                     item: i,
-                    kind: DragKind::Resize,
+                    kind: DragKind::Resize {
+                        start: rect,
+                        total: Vec2::ZERO,
+                    },
                 });
                 return;
             }
@@ -620,7 +765,7 @@ impl PrintPreview {
 
     /// Apply a per-frame page-space `delta` to the dragged item.
     fn apply_drag(&mut self, delta: Vec2) {
-        let Some(drag) = &self.drag else {
+        let Some(drag) = &mut self.drag else {
             return;
         };
         let i = drag.item;
@@ -628,13 +773,16 @@ impl PrintPreview {
             self.drag = None;
             return;
         }
-        match drag.kind {
+        match &mut drag.kind {
             DragKind::Move => {
                 self.items[i].rect = self.items[i].rect.translate(delta);
             }
-            DragKind::Resize => {
+            DragKind::Title => self.items[i].title_offset += delta,
+            DragKind::Comment => self.items[i].comment_offset += delta,
+            DragKind::Resize { start, total } => {
+                *total += delta;
                 let keep = self.items[i].keep_ratio;
-                self.items[i].rect = resize_item_rect(self.items[i].rect, delta, keep);
+                self.items[i].rect = resize_item_rect(*start, *total, keep);
             }
         }
     }
@@ -745,12 +893,39 @@ mod tests {
     }
 
     #[test]
+    fn plot_images_follow_the_set_print_geometry() {
+        let mut pv = PrintPreview::new().with_page_size(800, 1000);
+        let g = PrintGeometry {
+            x_offset: 0.0,
+            y_offset: 0.0,
+            width: Some(0.5),
+            height: Some(0.5),
+            units: crate::widget::print_dialog::PrintUnits::Page,
+            keep_aspect_ratio: false,
+        };
+        pv.set_print_geometry(g).unwrap();
+        pv.add_plot_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        let it = &pv.items[0];
+        assert_eq!(
+            it.rect,
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 500.0))
+        );
+        assert!(!it.keep_ratio);
+        let too_wide = PrintGeometry {
+            width: Some(0.95),
+            ..PrintGeometry::default()
+        };
+        assert!(pv.set_print_geometry(too_wide).is_err());
+        assert_eq!(*pv.print_geometry(), g);
+    }
+
+    #[test]
     fn add_image_rejects_zero_size_and_mismatched_buffer() {
         let mut pv = PrintPreview::new();
-        pv.add_image(vec![0; 4], 0, 1, "", "", CommentPosition::Center);
-        pv.add_image(vec![0; 3], 1, 1, "", "", CommentPosition::Center); // wrong length
+        pv.add_plot_image(vec![0; 4], 0, 1, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![0; 3], 1, 1, "", "", CommentPosition::Center); // wrong length
         assert_eq!(pv.item_count(), 0);
-        pv.add_image(vec![1, 2, 3, 4], 1, 1, "t", "c", CommentPosition::Center);
+        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "t", "c", CommentPosition::Center);
         assert_eq!(pv.item_count(), 1);
     }
 
@@ -759,9 +934,89 @@ mod tests {
         // silx addPixmap never selects the rect item, so Remove right after an
         // add removes nothing.
         let mut pv = PrintPreview::new();
-        pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
+    }
+
+    /// silx `_GraphicsResizeRectItem.mouseMoveEvent` sizes the item from the
+    /// press-time rectangle and the total handle displacement, so the result
+    /// does not depend on the path the pointer took.
+    /// silx `addPixmap` puts the pixmap at its own size, 20 px right and 40 px
+    /// down from the page corner (rect at (1, 1), moved by (20, 40)).
+    #[test]
+    fn add_image_places_the_pixmap_at_its_natural_size() {
+        let mut pv = PrintPreview::new();
+        pv.add_image(
+            vec![0; 300 * 100 * 4],
+            300,
+            100,
+            "",
+            "",
+            CommentPosition::Center,
+        );
+        assert_eq!(
+            pv.items[0].rect,
+            Rect::from_min_size(pos2(21.0, 41.0), vec2(300.0, 100.0))
+        );
+    }
+
+    #[test]
+    fn a_resize_depends_on_the_total_drag_not_its_path() {
+        let mut pv = PrintPreview::new();
+        pv.add_plot_image(
+            vec![0; 400 * 200 * 4],
+            400,
+            200,
+            "",
+            "",
+            CommentPosition::Center,
+        );
+        let start = pv.items[0].rect;
+        let corner = start.max - vec2(5.0, 5.0);
+        pv.begin_drag(corner);
+        pv.apply_drag(vec2(50.0, 0.0));
+        pv.apply_drag(vec2(0.0, 100.0));
+        let expected = resize_item_rect(start, vec2(50.0, 100.0), true);
+        assert_eq!(pv.items[0].rect, expected);
+    }
+
+    /// silx `_GraphicsResizeRectItem.hoverEnterEvent` deselects the item and
+    /// lights the handle; leaving hides it again.
+    #[test]
+    fn hovering_the_resize_handle_deselects_and_lights_it() {
+        let mut pv = PrintPreview::new();
+        pv.add_plot_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        let rect = pv.items[0].rect;
+        pv.begin_drag(rect.center());
+        pv.drag = None;
+        assert_eq!(pv.selected, Some(0));
+        pv.set_hover(Some(rect.max - vec2(5.0, 5.0)));
+        assert_eq!(pv.hovered_handle, Some(0));
+        assert_eq!(pv.selected, None);
+        pv.set_hover(Some(rect.center()));
+        assert_eq!(pv.hovered_handle, None);
+    }
+
+    /// silx makes the title and comment text items movable on their own.
+    #[test]
+    fn the_title_and_comment_drag_apart_from_the_item() {
+        let mut pv = PrintPreview::new();
+        pv.add_plot_image(vec![0; 16], 2, 2, "t", "c", CommentPosition::Center);
+        let rect = pv.items[0].rect;
+        pv.items[0].title_rect =
+            Rect::from_min_size(pos2(rect.min.x, rect.min.y - 20.0), vec2(40.0, 15.0));
+        pv.items[0].comment_rect =
+            Rect::from_min_size(pos2(rect.min.x, rect.max.y + 5.0), vec2(40.0, 15.0));
+        pv.begin_drag(pv.items[0].title_rect.center());
+        pv.apply_drag(vec2(10.0, 5.0));
+        pv.drag = None;
+        pv.begin_drag(pv.items[0].comment_rect.center());
+        pv.apply_drag(vec2(-3.0, 2.0));
+        pv.drag = None;
+        assert_eq!(pv.items[0].title_offset, vec2(10.0, 5.0));
+        assert_eq!(pv.items[0].comment_offset, vec2(-3.0, 2.0));
+        assert_eq!(pv.items[0].rect, rect);
     }
 
     #[test]
@@ -769,7 +1024,7 @@ mod tests {
         // silx _GraphicsResizeRectItem.mousePressEvent calls
         // scene.clearSelection(), so a resized item ends up unselected.
         let mut pv = PrintPreview::new();
-        pv.add_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![0; 16], 2, 2, "", "", CommentPosition::Center);
         let rect = pv.items[0].rect;
         pv.begin_drag(rect.center()); // select by pressing the body
         let handle = pv.items[0].rect.max - vec2(5.0, 5.0);
@@ -790,12 +1045,12 @@ mod tests {
         let path = dir.join("page.png");
         let mut pv = PrintPreview::new().with_page_size(8, 8);
         pv.set_open(true);
-        pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
         pv.save_page_to(&path).unwrap();
         assert!(path.exists());
         assert!(!pv.is_open(), "printing hides the dialog");
         assert_eq!(pv.item_count(), 1, "items stay until the next use");
-        pv.add_image(vec![5, 6, 7, 8], 1, 1, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![5, 6, 7, 8], 1, 1, "", "", CommentPosition::Center);
         assert_eq!(pv.item_count(), 1, "the printed item was cleared first");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -805,7 +1060,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rsplot_pp2_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut pv = PrintPreview::new().with_page_size(8, 8);
-        pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
         pv.save_page_to(&dir.join("p.png")).unwrap();
         pv.set_open(true);
         assert_eq!(pv.item_count(), 0);
@@ -815,8 +1070,8 @@ mod tests {
     #[test]
     fn clear_all_and_remove_selected_manage_items() {
         let mut pv = PrintPreview::new();
-        pv.add_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
-        pv.add_image(vec![5, 6, 7, 8], 1, 1, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![1, 2, 3, 4], 1, 1, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![5, 6, 7, 8], 1, 1, "", "", CommentPosition::Center);
         assert_eq!(pv.item_count(), 2);
         // Click the second item (it sits on top of the first) to select it.
         let p = pv.items[1].rect.center();
@@ -825,7 +1080,7 @@ mod tests {
         pv.remove_selected();
         assert_eq!(pv.item_count(), 1);
         assert_eq!(pv.selected, None);
-        pv.add_image(vec![9, 9, 9, 9], 1, 1, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![9, 9, 9, 9], 1, 1, "", "", CommentPosition::Center);
         pv.clear_all();
         assert_eq!(pv.item_count(), 0);
         assert_eq!(pv.selected, None);
@@ -835,7 +1090,7 @@ mod tests {
     fn take_page_png_encodes_a_page_sized_image() {
         let mut pv = PrintPreview::new().with_page_size(16, 24);
         assert_eq!(pv.page_size(), (16, 24));
-        pv.add_image(vec![255, 0, 0, 255], 1, 1, "", "", CommentPosition::Center);
+        pv.add_plot_image(vec![255, 0, 0, 255], 1, 1, "", "", CommentPosition::Center);
         let png = pv.take_page_png().expect("encode page png");
         // Valid PNG signature, and the IHDR width/height (big-endian at fixed
         // offsets 16..24) match the page size.
@@ -865,7 +1120,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut pv = PrintPreview::new();
         pv.set_open(true);
-        pv.add_image(
+        pv.add_plot_image(
             vec![10, 20, 30, 255],
             1,
             1,
@@ -902,7 +1157,7 @@ mod tests {
     #[test]
     fn set_page_size_keeps_items_and_replaces_the_page() {
         let mut pv = PrintPreview::new();
-        pv.add_image(vec![255; 16], 2, 2, "t", "c", CommentPosition::Center);
+        pv.add_plot_image(vec![255; 16], 2, 2, "t", "c", CommentPosition::Center);
         pv.set_page_size(1123, 794);
         assert_eq!(pv.page_size(), (1123, 794));
         assert_eq!(pv.item_count(), 1);
@@ -916,7 +1171,7 @@ mod tests {
     fn hide_button_closes_the_preview_and_keeps_its_items() {
         use egui_kittest::kittest::Queryable;
         let mut pv = PrintPreview::new();
-        pv.add_image(vec![255; 16], 2, 2, "t", "c", CommentPosition::Center);
+        pv.add_plot_image(vec![255; 16], 2, 2, "t", "c", CommentPosition::Center);
         pv.set_open(true);
         let mut h = egui_kittest::Harness::new_ui(|ui| pv.ui(ui));
         h.get_by_label("Hide").click();

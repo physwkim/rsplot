@@ -316,7 +316,7 @@ let mut sync = SyncAxes::new();          // sync both X and Y
 // in frame loop, before show():
 {
     let [a, b, c, d] = &mut self.plots;
-    sync.sync(&mut [a.plot_mut(), b.plot_mut(), c.plot_mut(), d.plot_mut()]);
+    sync.sync(&mut [a.plot_mut(), b.plot_mut(), c.plot_mut(), d.plot_mut()])?;
 }
 ```
 
