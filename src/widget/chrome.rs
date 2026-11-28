@@ -9,7 +9,6 @@
 use egui::epaint::TextShape;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
-use crate::core::colormap::{Colormap, Normalization};
 use crate::core::dtime_ticks::{self, DateTime, TimeZone};
 use crate::core::items::{LineStyle, Symbol, points_to_px};
 use crate::core::marker::{Marker, MarkerFont, MarkerKind, TextAnchor};
@@ -100,8 +99,6 @@ const GUTTER_BOTTOM: f32 = 30.0;
 const GUTTER_TOP: f32 = 12.0;
 const GUTTER_RIGHT: f32 = 12.0;
 const GUTTER_Y2: f32 = 52.0;
-const CBAR_WIDTH: f32 = 16.0;
-const CBAR_LABELS: f32 = 46.0;
 // An interactive (histogram) colorbar reserves a wider gutter: the whole
 // HistogramColorBar (value histogram + gradient strip + level labels) is laid
 // out inside the colorbar rect, not just the strip with labels painted beside
@@ -155,13 +152,24 @@ pub struct ChromeRequest {
 /// and a y2 axis both claim the right gutter; the colorbar takes precedence when
 /// both are requested. Titles and axis labels each grow their own gutter.
 pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
-    // An interactive colorbar lays the whole HistogramColorBar inside its rect, so
-    // its rect width == its reservation width; a static strip is `CBAR_WIDTH` wide
-    // with `CBAR_LABELS` painted beside it (rect is just the strip).
-    let (cbar_reserve, cbar_width) = if req.colorbar_interactive {
-        (CBAR_INTERACTIVE_WIDTH, CBAR_INTERACTIVE_WIDTH)
+    // Both colorbars lay a whole widget inside their rect, so the rect width is
+    // the reservation. The static `ColorBarWidget` spans the full widget height
+    // (silx docks it beside the plot, its min/max labels above and below the
+    // bar); the interactive histogram bar is pinned to the data area.
+    let cbar_width = if req.colorbar_interactive {
+        CBAR_INTERACTIVE_WIDTH
     } else {
-        (CBAR_WIDTH + CBAR_LABELS, CBAR_WIDTH)
+        crate::widget::colorbar::COLORBAR_WIDTH
+    };
+    let cbar_reserve = cbar_width;
+    let cbar_rect = |data_area: Rect| {
+        let (top, bottom) = if req.colorbar_interactive {
+            (data_area.top(), data_area.bottom())
+        } else {
+            (full.top(), full.bottom())
+        };
+        let x0 = data_area.right() + GUTTER_RIGHT;
+        Rect::from_min_max(pos2(x0, top), pos2(x0 + cbar_width, bottom))
     };
 
     // Axes hidden: collapse every axis gutter to zero so the data area fills the
@@ -178,13 +186,7 @@ pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
             pos2(full.left(), full.top()),
             pos2(full.right() - right, full.bottom()),
         );
-        let colorbar = req.colorbar.then(|| {
-            let x0 = data_area.right() + GUTTER_RIGHT;
-            Rect::from_min_max(
-                pos2(x0, data_area.top()),
-                pos2(x0 + cbar_width, data_area.bottom()),
-            )
-        });
+        let colorbar = req.colorbar.then(|| cbar_rect(data_area));
         return ChromeLayout {
             data_area,
             colorbar,
@@ -223,13 +225,7 @@ pub fn layout(full: Rect, req: &ChromeRequest) -> ChromeLayout {
         pos2(full.left() + left, full.top() + top),
         pos2(full.right() - right, full.bottom() - bottom),
     );
-    let colorbar = req.colorbar.then(|| {
-        let x0 = data_area.right() + GUTTER_RIGHT;
-        Rect::from_min_max(
-            pos2(x0, data_area.top()),
-            pos2(x0 + cbar_width, data_area.bottom()),
-        )
-    });
+    let colorbar = req.colorbar.then(|| cbar_rect(data_area));
 
     // Position each extra axis just outside the base gutter on its side, then
     // step the per-side cursor outward (toward the widget edge) for the next.
@@ -374,22 +370,10 @@ fn log_decade_ticks(min: f64, max: f64) -> Vec<f64> {
     ticks
 }
 
-/// Format a log-axis decade tick VALUE: plain decimal in the everyday range,
-/// scientific notation outside it (e.g. 1e-6, 1e9). Used by the inline colorbar,
-/// which labels values like silx's colorbar; the data axes use
-/// [`format_axis_log_tick`] instead.
-fn format_log_tick(v: f64) -> String {
-    if (1e-4..1e6).contains(&v) {
-        format!("{v}")
-    } else {
-        format!("{v:e}")
-    }
-}
-
 /// Axis log-decade tick label — silx `GLPlotFrame.py:395` `"1e%+03d" % logPos`:
 /// the base-10 exponent, signed, zero-padded to at least two digits, e.g.
 /// `1e+02`, `1e-06`, `1e+12`. The data axes label the exponent (matching silx's
-/// GL frame); the inline colorbar keeps value labels via [`format_log_tick`].
+/// GL frame).
 fn format_axis_log_tick(v: f64) -> String {
     let logpos = v.log10().round() as i32;
     format!("1e{logpos:+03}")
@@ -2487,83 +2471,6 @@ pub(crate) fn clamp_label_center(center: f32, lo_edge: f32, hi_edge: f32, half: 
     }
 }
 
-/// The colorbar of a plot whose bar has no colormap (silx `_ColorScale` with
-/// `setColormap(None)`): the outline in the Disabled pen, no gradient, ticks or
-/// labels.
-pub fn draw_empty_colorbar(painter: &Painter, rect: Rect, style: &Style) {
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::ZERO,
-        Stroke::new(1.0_f32, style.axis.gamma_multiply(0.4)),
-        egui::StrokeKind::Inside,
-    );
-}
-
-/// Draw a vertical colorbar matching `cmap` (top = vmax, bottom = vmin), with a
-/// border and value labels on its right edge.
-pub fn draw_colorbar(painter: &Painter, rect: Rect, cmap: &Colormap, style: &Style) {
-    // Fill with horizontal strips top→bottom; the +0.5 height overlap avoids
-    // hairline gaps from rounding strip boundaries to pixels.
-    let n = 64usize;
-    let strip_h = rect.height() / n as f32;
-    for i in 0..n {
-        // i = 0 at the top maps to LUT 255 (vmax); i = n-1 to LUT 0 (vmin).
-        let lut_idx = (255 * (n - 1 - i) / (n - 1)).min(255);
-        let c = cmap.sample(lut_idx, 256);
-        let y0 = rect.top() + i as f32 * strip_h;
-        let strip = Rect::from_min_max(
-            pos2(rect.left(), y0),
-            pos2(rect.right(), y0 + strip_h + 0.5),
-        );
-        painter.rect_filled(
-            strip,
-            egui::CornerRadius::ZERO,
-            Color32::from_rgb(c[0], c[1], c[2]),
-        );
-    }
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::ZERO,
-        Stroke::new(1.0_f32, style.axis),
-        egui::StrokeKind::Inside,
-    );
-
-    let font = FontId::proportional(11.0);
-    let axis = Stroke::new(1.0_f32, style.axis);
-    if cmap.vmax <= cmap.vmin {
-        return;
-    }
-    // Ticks and their labels follow the normalization, like the data axes:
-    // decade ticks under log, nice ticks otherwise. Each tick is placed at the
-    // bar fraction the image colors that value at (`Colormap::normalize`), so
-    // the colorbar matches the image under any normalization (`doc/design.md` §5).
-    let labeled: Vec<(f64, String)> = match cmap.normalization {
-        Normalization::Log => log_decade_ticks(cmap.vmin, cmap.vmax)
-            .into_iter()
-            .map(|v| (v, format_log_tick(v)))
-            .collect(),
-        _ => {
-            let (ticks, step) = nice_ticks(cmap.vmin, cmap.vmax, 6);
-            ticks
-                .into_iter()
-                .map(|v| (v, format_tick(v, step)))
-                .collect()
-        }
-    };
-    for (v, label) in labeled {
-        let frac = cmap.normalize(v); // 0 at vmin, 1 at vmax, under the normalization
-        let py = rect.bottom() - frac * rect.height(); // vmin at bottom
-        painter.line_segment([pos2(rect.right(), py), pos2(rect.right() + 3.0, py)], axis);
-        // Keep the whole label within the bar's vertical span: the extreme
-        // labels are centered on the bar edges and would otherwise overhang into
-        // a gutter that may be clipped (see `clamp_label_center`).
-        let galley = painter.layout_no_wrap(label, font.clone(), style.text);
-        let half_h = galley.size().y * 0.5;
-        let cy = clamp_label_center(py, rect.top(), rect.bottom(), half_h);
-        painter.galley(pos2(rect.right() + 5.0, cy - half_h), galley, style.text);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3891,13 +3798,6 @@ mod tests {
             },
         );
         assert_eq!(label, "2021-01-04 09:00:00.000, 1");
-    }
-
-    #[test]
-    fn format_log_tick_plain_in_range_scientific_outside() {
-        assert_eq!(format_log_tick(10.0), "10");
-        assert_eq!(format_log_tick(0.01), "0.01");
-        assert_eq!(format_log_tick(1e8), "1e8");
     }
 
     #[test]

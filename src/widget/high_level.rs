@@ -15343,9 +15343,8 @@ fn split_composite(
 /// A colorbar column sits at the far right, synced to the active image's
 /// colormap (silx `ImageView` grid column 2, ImageView.py:501).
 ///
-/// Width in points reserved for the right-hand colorbar column. Wide enough for
-/// the 25 pt gradient strip (silx `_ColorScale`) plus ticks and end labels.
-const COLORBAR_WIDTH: f32 = 70.0;
+/// Width in points reserved for the right-hand colorbar column.
+const COLORBAR_WIDTH: f32 = crate::widget::colorbar::COLORBAR_WIDTH;
 
 /// Width in points for the side colorbar column when the interactive
 /// [`HistogramColorBar`](crate::widget::histogram_colorbar::HistogramColorBar) is

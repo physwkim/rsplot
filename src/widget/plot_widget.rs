@@ -21,6 +21,7 @@ use egui::{Pos2, Rect, Sense, Stroke, Ui};
 use crate::core::plot::{EnabledAxes, Plot};
 use crate::core::roi::{ManagedRoi, RoiInteractionMode};
 use crate::core::transform::{Scale, Transform};
+use crate::widget::colorbar::ColorBarWidget;
 use crate::widget::interaction::{RoiDrawKind, RoiGrab};
 
 /// Pixel radius for grabbing an ROI edge handle.
@@ -824,28 +825,30 @@ impl<'a> PlotView<'a> {
             }
         }
         // Colorbar: the interactive histogram colorbar (drag-to-set levels) when
-        // the plot opts in, else the static strip. The interactive bar is the
+        // the plot opts in, else the silx `ColorBarWidget`. The interactive bar is the
         // shared `HistogramColorBar` widget rendered into the gutter rect, pinned
         // to the data-area guides so it aligns with the frame (`with_bar_bounds`).
         // The drag is surfaced for the caller to apply (single-owner).
         let mut colorbar_dragged_levels = None;
         let mut colorbar_dragged_gamma = None;
-        if let (Some(cbar), None) = (chrome_layout.colorbar, plot.colormap.as_ref()) {
-            chrome::draw_empty_colorbar(painter, cbar, &style);
-        }
-        if let (Some(cbar), Some(cmap)) = (chrome_layout.colorbar, plot.colormap.as_ref()) {
-            if plot.colorbar_interactive {
-                let range = plot.colorbar_value_range.unwrap_or((cmap.vmin, cmap.vmax));
-                let bar = crate::widget::histogram_colorbar::HistogramColorBar::new(cmap.clone())
-                    .with_data_range(range)
-                    .with_histogram(plot.colorbar_histogram.clone())
-                    .with_levels(cmap.vmin, cmap.vmax)
-                    .with_bar_bounds(cbar.top(), cbar.bottom());
-                let dragged = bar.ui_at(ui, cbar);
-                colorbar_dragged_levels = dragged.dragged_levels;
-                colorbar_dragged_gamma = dragged.dragged_gamma;
-            } else {
-                chrome::draw_colorbar(painter, cbar, cmap, &style);
+        if let Some(cbar) = chrome_layout.colorbar {
+            match plot.colormap.as_ref() {
+                Some(cmap) if plot.colorbar_interactive => {
+                    let range = plot.colorbar_value_range.unwrap_or((cmap.vmin, cmap.vmax));
+                    let bar =
+                        crate::widget::histogram_colorbar::HistogramColorBar::new(cmap.clone())
+                            .with_data_range(range)
+                            .with_histogram(plot.colorbar_histogram.clone())
+                            .with_levels(cmap.vmin, cmap.vmax)
+                            .with_bar_bounds(cbar.top(), cbar.bottom());
+                    let dragged = bar.ui_at(ui, cbar);
+                    colorbar_dragged_levels = dragged.dragged_levels;
+                    colorbar_dragged_gamma = dragged.dragged_gamma;
+                }
+                // The same widget ImageView draws; no colormap is silx's
+                // colormap-less bar.
+                Some(cmap) => ColorBarWidget::new(cmap.clone()).paint(painter, cbar, style.text),
+                None => ColorBarWidget::empty().paint(painter, cbar, style.text),
             }
         }
 
@@ -2574,6 +2577,36 @@ mod tests {
         let want = 0.5_f64.ln() / v.ln();
         let got = last.expect("gamma drag reported");
         assert!((got - want).abs() < 1e-3 * want, "{got} vs {want}");
+    }
+
+    /// silx `Plot2D` draws its colorbar with `ColorBarWidget`: the value range
+    /// shows as min/max end labels, and the bar is the same one `ImageView` draws.
+    #[test]
+    fn the_side_colorbar_is_the_colorbar_widget() {
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect_texts(s, out)),
+                _ => {}
+            }
+        }
+        let cmap = crate::core::colormap::Colormap::viridis(0.0183, 1.0);
+        let widget = crate::widget::colorbar::ColorBarWidget::new(cmap.clone());
+        let (min_text, max_text) = widget.end_label_texts().expect("end labels shown");
+
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        plot.colormap = Some(cmap);
+        let out = ctx.run_headless(screen_input(egui::vec2(400.0, 300.0)), |ui| {
+            let _ = PlotView::new().show(ui, &mut plot);
+        });
+        let mut texts = Vec::new();
+        out.shapes
+            .iter()
+            .for_each(|s| collect_texts(&s.shape, &mut texts));
+        assert!(texts.contains(&min_text), "no {min_text:?} in {texts:?}");
+        assert!(texts.contains(&max_text), "no {max_text:?} in {texts:?}");
     }
 
     #[test]

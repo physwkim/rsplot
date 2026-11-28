@@ -73,6 +73,10 @@ pub enum TickDisplay {
     Scientific,
 }
 
+/// Width of a vertical colorbar widget (silx `ColorBarWidget`: the 25 px
+/// `_ColorScale` plus the `_TickBar` and its labels); the side column of
+/// `ImageView` and `Plot2D` is this wide.
+pub(crate) const COLORBAR_WIDTH: f32 = 70.0;
 /// Width of the tick-label gutter (silx `_TickBar._WIDTH_DISP_VAL`).
 const WIDTH_DISP_VAL: f32 = 45.0;
 /// Tick line length in points (silx `_TickBar._LINE_WIDTH`).
@@ -179,7 +183,7 @@ impl ColorBarWidget {
     }
 
     /// The `(min, max)` end-label texts, `None` when hidden.
-    fn end_label_texts(&self) -> Option<(String, String)> {
+    pub(crate) fn end_label_texts(&self) -> Option<(String, String)> {
         self.min_max_visible.then(|| match &self.colormap {
             Some(cm) => (format_end_label(cm.vmin), format_end_label(cm.vmax)),
             None => (String::new(), String::new()),
