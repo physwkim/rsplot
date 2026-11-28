@@ -537,3 +537,32 @@ fn group_frames_keep_silx_insets_in_the_dock() {
         "{cols:?}"
     );
 }
+
+/// silx centres a form row's caption on its field: "Mask level:" on the 24 px
+/// spin box and "Min:" on the 25 px line edit.
+#[test]
+fn captions_are_centred_on_their_fields() {
+    let (mut h, _) = plot2d();
+    h.run();
+    let cy = |label: &str| h.get_by_label(label).rect().center().y;
+    let spin = h
+        .get_all_by_role(egui::accesskit::Role::SpinButton)
+        .next()
+        .unwrap()
+        .rect();
+    let edit = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .next()
+        .unwrap()
+        .rect();
+    assert!(
+        (cy("Mask level:") - spin.center().y).abs() <= 0.5,
+        "{:?} {spin:?}",
+        h.get_by_label("Mask level:").rect()
+    );
+    assert!(
+        (cy("Min:") - edit.center().y).abs() <= 0.5,
+        "{:?} {edit:?}",
+        h.get_by_label("Min:").rect()
+    );
+}
