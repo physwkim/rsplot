@@ -99,3 +99,18 @@ fn the_aggregation_button_ends_the_plot_toolbar_before_the_output_buttons() {
         .x;
     assert!(mask < aggregation && aggregation < copy && copy < profile);
 }
+
+/// silx `StackView.__init__` shows `getIntensityHistogramAction()`, which sits
+/// after the mask button in the plot toolbar.
+#[test]
+fn the_toolbar_shows_the_intensity_histogram_button_after_the_mask() {
+    let (h, _) = harness();
+    let mask = h.get_by_label("Display/hide mask tools").rect().min.x;
+    let histogram = h
+        .get_by_label("Compute image intensity distribution")
+        .rect()
+        .min
+        .x;
+    let aggregation = h.get_by_label("Pixel aggregation filter").rect().min.x;
+    assert!(mask < histogram && histogram < aggregation);
+}

@@ -8003,7 +8003,7 @@ impl PlotWidget {
     pub(crate) fn show_toolbar_stacked(
         &mut self,
         ui: &mut egui::Ui,
-        plot_tools: &mut dyn FnMut(&mut egui::Ui),
+        plot_tools: &mut dyn FnMut(&mut egui::Ui, &PlotWidget),
         tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
@@ -8125,7 +8125,7 @@ impl PlotWidget {
         &mut self,
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
-        plot_tools: Option<&mut dyn FnMut(&mut egui::Ui)>,
+        plot_tools: Option<&mut dyn FnMut(&mut egui::Ui, &PlotWidget)>,
         inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
         menu: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
@@ -8170,7 +8170,7 @@ impl PlotWidget {
         // Actions a window appends to its own "Plot" toolbar (silx
         // `toolBar().addAction`), ahead of the output toolbar.
         if let Some(plot_tools) = plot_tools {
-            plot_tools(ui);
+            plot_tools(ui, self);
         }
         icons::toolbar_separator(ui);
         if kind != ToolbarKind::Compare {
@@ -13726,7 +13726,16 @@ impl Plot2D {
         tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
-        let out = self.inner.show_toolbar_stacked(ui, plot_tools, tools);
+        // silx `StackView` shows `PixelIntensitiesHistoAction` after the mask.
+        let histogram = &mut self.pixel_histogram;
+        let out = self.inner.show_toolbar_stacked(
+            ui,
+            &mut |ui, plot| {
+                histogram.toolbar_button(ui, true, |widget| widget.set_selected_item(plot));
+                plot_tools(ui);
+            },
+            tools,
+        );
         self.finish_toolbar(ui, &out);
         out
     }
