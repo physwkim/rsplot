@@ -149,3 +149,28 @@ fn the_toolbar_mask_button_opens_and_closes_the_panel() {
             .is_none()
     );
 }
+
+/// silx `_adjustColorAndBrushSize`: the overlay colour is the scatter
+/// colormap's cursor colour, and follows a colormap change.
+#[test]
+fn the_overlay_colour_follows_the_scatter_colormap() {
+    let (app, mut h) = harness();
+    let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+    let cursor = |cm: &Colormap| {
+        let [r, g, b, _] = cm.cursor_color;
+        [r, g, b]
+    };
+    let viridis = Colormap::viridis(0.0, 1.0);
+    assert_eq!(
+        rgb(app.borrow().scatter_mask().current_mask_color()),
+        cursor(&viridis)
+    );
+    let gray = Colormap::new(rsplot::ColormapName::Blue, 0.0, 1.0);
+    assert_ne!(cursor(&gray), cursor(&viridis));
+    app.borrow_mut().set_colormap(gray.clone());
+    h.step();
+    assert_eq!(
+        rgb(app.borrow().scatter_mask().current_mask_color()),
+        cursor(&gray)
+    );
+}

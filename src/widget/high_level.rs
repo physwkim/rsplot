@@ -18276,6 +18276,9 @@ impl ScatterView {
         // The grid image must not be re-ranged over its own (f32, NaN-padded)
         // pixels, so it is drawn with the pinned copy.
         let (resolved, colormap) = scatter_rendering_colormap(&colormap, colormapped);
+        // silx `_adjustColorAndBrushSize`: the overlay colour is the colormap's
+        // cursor colour.
+        self.mask.set_overlay_color_for_colormap(&resolved);
         self.colormap = Some(resolved);
         self.inner
             .set_scatter_colormap(self.scatter_handle, colormap.clone());
