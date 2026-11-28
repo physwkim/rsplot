@@ -70,7 +70,7 @@ fn config_rows(
                     }
                 });
             let function = ui
-                .button("Configure…")
+                .button("Configure")
                 .on_hover_text("Open a configuration dialog for the selected function")
                 .clicked();
             weight_checkbox(ui, weight_flag);
@@ -87,7 +87,7 @@ fn config_rows(
                     }
                 });
             let bg = ui
-                .button("Configure…")
+                .button("Configure")
                 .on_hover_text("Open a configuration dialog for the selected background")
                 .clicked();
             ui.end_row();
@@ -261,10 +261,49 @@ const PARAMETER_HEADERS: [(&str, &str); 7] = [
     ),
 ];
 /// The `PARAMETER_HEADERS` columns the table shows, in silx's order.
-const TABLE_COLUMNS: [usize; 5] = [0, 1, 2, 3, 4];
+const TABLE_COLUMNS: [usize; 7] = [0, 1, 2, 3, 4, 5, 6];
+
+/// C `printf("%{width}.{precision}g", v)` as Python formats it: silx
+/// `Parameters.configureLine` writes the estimation, fit value and the
+/// QUOTED/FACTOR/DELTA/SUM value cells with `%8g` and the sigma with `%6.3g`.
+fn format_g(v: f64, width: usize, precision: usize) -> String {
+    let body = if v.is_nan() {
+        "nan".to_string()
+    } else if v.is_infinite() {
+        if v < 0.0 { "-inf" } else { "inf" }.to_string()
+    } else if v == 0.0 {
+        if v.is_sign_negative() { "-0" } else { "0" }.to_string()
+    } else {
+        let p = precision.max(1);
+        let sci = format!("{:.*e}", p - 1, v);
+        let (mantissa, exp) = sci.split_once('e').expect("`e` format has an exponent");
+        let exp: i32 = exp.parse().expect("`e` format exponent is an integer");
+        let trim = |t: &str| {
+            if t.contains('.') {
+                t.trim_end_matches('0').trim_end_matches('.').to_string()
+            } else {
+                t.to_string()
+            }
+        };
+        if exp < -4 || exp >= p as i32 {
+            let sign = if exp < 0 { '-' } else { '+' };
+            format!("{}e{sign}{:02}", trim(mantissa), exp.abs())
+        } else {
+            trim(&format!("{:.*}", (p as i32 - 1 - exp) as usize, v))
+        }
+    };
+    format!("{body:>width$}")
+}
+
+/// A value cell of the table: silx's `%8g`.
+fn value_cell_text(v: f64) -> String {
+    format_g(v, 8, 6)
+}
 
 /// One header row of a parameter table, then `end_row`.
 fn parameters_header(ui: &mut egui::Ui, columns: &[usize]) {
+    // Corner above the row-number header.
+    ui.label("");
     for &c in columns {
         let (label, tip) = PARAMETER_HEADERS[c];
         ui.label(label).on_hover_text(tip);
@@ -639,6 +678,9 @@ enum ConstraintKind {
     Sum,
     /// `IGNORE` — held and stripped from the model call.
     Ignore,
+    /// `ADD` — not a constraint: clones the row's peak group
+    /// ([`FitWidget::add_peak_group`]).
+    Add,
 }
 
 /// silx `Parameters.code_options` display string for a [`ConstraintKind`].
@@ -652,6 +694,7 @@ fn constraint_kind_label(kind: ConstraintKind) -> &'static str {
         ConstraintKind::Delta => "DELTA",
         ConstraintKind::Sum => "SUM",
         ConstraintKind::Ignore => "IGNORE",
+        ConstraintKind::Add => "ADD",
     }
 }
 
@@ -669,13 +712,8 @@ fn constraint_kind(constraint: Constraint) -> ConstraintKind {
     }
 }
 
-/// The constraint codes offered in the editor combo — silx
-/// `Parameters.code_options` minus the group-management `ADD`/`SHOW` pseudo-codes
-/// and `IGNORE`. rsplot fits a single model (one parameter group), so there is
-/// no redundant grouped parameter for `IGNORE` to drop, and no second group for
-/// `ADD`; the remaining seven are the per-parameter constraints
-/// `core::fitting::leastsq_constrained` enforces.
-const UI_CONSTRAINT_KINDS: [ConstraintKind; 7] = [
+/// The codes offered in the editor combo: silx `Parameters.code_options`.
+const UI_CONSTRAINT_KINDS: [ConstraintKind; 9] = [
     ConstraintKind::Free,
     ConstraintKind::Positive,
     ConstraintKind::Quoted,
@@ -683,6 +721,8 @@ const UI_CONSTRAINT_KINDS: [ConstraintKind; 7] = [
     ConstraintKind::Factor,
     ConstraintKind::Delta,
     ConstraintKind::Sum,
+    ConstraintKind::Ignore,
+    ConstraintKind::Add,
 ];
 
 /// Whether `constraint` ties a parameter to another (`FACTOR`/`DELTA`/`SUM`) or
@@ -729,6 +769,7 @@ fn make_constraint(
         ConstraintKind::Quoted => Constraint::Quoted { min: 0.0, max: 1.0 },
         ConstraintKind::Fixed => Constraint::Fixed,
         ConstraintKind::Ignore => Constraint::Ignored,
+        ConstraintKind::Add => return None,
         ConstraintKind::Factor => Constraint::Factor {
             reference: default_related_reference(param_index, constraints)?,
             factor: 1.0,
@@ -744,81 +785,185 @@ fn make_constraint(
     })
 }
 
-/// The Constraints cell of silx's `Parameters` table for parameter `i`: a code
-/// combo (`UI_CONSTRAINT_KINDS`) and the payload editor for the selected code
-/// (QUOTED min/max, FACTOR/DELTA/SUM reference picker + value).
-fn constraint_cell(ui: &mut egui::Ui, i: usize, names: &[String], constraints: &mut [Constraint]) {
-    ui.horizontal(|ui| {
-        let current = constraint_kind(constraints[i]);
-        let mut kind = current;
-        egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
-            .selected_text(constraint_kind_label(kind))
-            .show_ui(ui, |ui| {
-                for choice in UI_CONSTRAINT_KINDS {
-                    ui.selectable_value(&mut kind, choice, constraint_kind_label(choice));
-                }
-            });
-        if kind != current {
-            // silx rejects FACTOR/DELTA/SUM when no
-            // related parameter exists; leave it.
-            if let Some(c) = make_constraint(kind, i, constraints) {
-                constraints[i] = c;
-            }
+/// Apply the code picked for row `i`, silx `Parameters.setCodeValue`:
+/// `IGNORE` ignores every parameter of the row's `group` (the rows of one
+/// peak); any other code on a row that was ignored frees the rest of the
+/// group. A tie with no candidate is rejected and changes nothing.
+fn apply_constraint_kind(
+    kind: ConstraintKind,
+    i: usize,
+    constraints: &mut [Constraint],
+    group: std::ops::Range<usize>,
+) {
+    if kind == ConstraintKind::Ignore {
+        constraints[group].fill(Constraint::Ignored);
+        return;
+    }
+    let Some(new) = make_constraint(kind, i, constraints) else {
+        return;
+    };
+    if constraints[i] == Constraint::Ignored {
+        for j in group.filter(|&j| j != i) {
+            constraints[j] = Constraint::Free;
         }
-        // Reference-picker candidates (snapshot
-        // before the &mut borrow below).
-        let tieable: Vec<bool> = constraints
-            .iter()
-            .enumerate()
-            .map(|(j, c)| j != i && !is_tied(*c))
-            .collect();
-        match &mut constraints[i] {
-            Constraint::Quoted { min, max } => {
-                ui.label("min");
-                ui.add(egui::DragValue::new(min).speed(0.1));
-                ui.label("max");
-                ui.add(egui::DragValue::new(max).speed(0.1));
-            }
-            Constraint::Factor { reference, factor } => {
-                reference_param_combo(ui, i, reference, names, &tieable);
-                ui.label("×");
-                ui.add(egui::DragValue::new(factor).speed(0.1));
-            }
-            Constraint::Delta { reference, delta } => {
-                reference_param_combo(ui, i, reference, names, &tieable);
-                ui.label("+");
-                ui.add(egui::DragValue::new(delta).speed(0.1));
-            }
-            Constraint::Sum { reference, sum } => {
-                reference_param_combo(ui, i, reference, names, &tieable);
-                ui.label("Σ−");
-                ui.add(egui::DragValue::new(sum).speed(0.1));
-            }
-            _ => {}
-        }
-    });
+    }
+    constraints[i] = new;
 }
 
-/// A combo that picks the *reference* parameter for a `FACTOR`/`DELTA`/`SUM`
-/// tie on `param_index`, offering every other parameter not itself tied/ignored
-/// (`tieable[j]`), shown by name (silx `relatedto` candidate list).
-fn reference_param_combo(
+/// The Constraints cell of silx's `Parameters` table for parameter `i`: the
+/// code combo (`UI_CONSTRAINT_KINDS`). Returns true when `ADD` was picked,
+/// which silx treats as an action: the row keeps its code.
+fn constraint_cell(
     ui: &mut egui::Ui,
-    param_index: usize,
-    reference: &mut usize,
-    names: &[String],
-    tieable: &[bool],
-) {
-    let selected = names.get(*reference).map(String::as_str).unwrap_or("?");
-    egui::ComboBox::from_id_salt(("fit_ref_combo", param_index))
-        .selected_text(selected)
+    i: usize,
+    constraints: &mut [Constraint],
+    group: std::ops::Range<usize>,
+) -> bool {
+    let current = constraint_kind(constraints[i]);
+    let mut kind = current;
+    egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
+        .selected_text(constraint_kind_label(kind))
         .show_ui(ui, |ui| {
-            for (j, nm) in names.iter().enumerate() {
-                if tieable.get(j).copied().unwrap_or(false) {
-                    ui.selectable_value(reference, j, nm.as_str());
-                }
+            for choice in UI_CONSTRAINT_KINDS {
+                ui.selectable_value(&mut kind, choice, constraint_kind_label(choice));
             }
         });
+    if kind == ConstraintKind::Add {
+        return true;
+    }
+    if kind != current {
+        apply_constraint_kind(kind, i, constraints, group);
+    }
+    false
+}
+
+/// The two editable value columns of a constraint row (silx `val1`, `val2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValueColumn {
+    /// "Min/Parame": the QUOTED minimum, or the FACTOR/DELTA/SUM reference name.
+    Val1,
+    /// "Max/Factor/Delta": the QUOTED maximum, or the FACTOR/DELTA/SUM value.
+    Val2,
+}
+
+/// What silx stores for a number typed into a cell: `float(text)` written back
+/// as `"%8g"` and read again; `None` when the text is not a number (silx
+/// `Parameters.validate`).
+fn parse_cell_number(text: &str) -> Option<f64> {
+    let v: f64 = text.trim().parse().ok()?;
+    format_g(v, 0, 6).parse().ok()
+}
+
+/// Apply the text typed into a value cell of row `i`, as silx `onCellChanged`
+/// does: unparsable text, or a reference that is not a candidate name, leaves
+/// the constraint as it was. QUOTED keeps `min <= max` (`configureLine`
+/// swaps `cons1`/`cons2`).
+fn apply_value_text(
+    constraints: &mut [Constraint],
+    i: usize,
+    column: ValueColumn,
+    text: &str,
+    names: &[String],
+) {
+    let tieable: Vec<bool> = constraints
+        .iter()
+        .enumerate()
+        .map(|(j, c)| j != i && !is_tied(*c))
+        .collect();
+    match (&mut constraints[i], column) {
+        (Constraint::Quoted { min, max }, col) => {
+            let Some(v) = parse_cell_number(text) else {
+                return;
+            };
+            let (a, b) = match col {
+                ValueColumn::Val1 => (v, *max),
+                ValueColumn::Val2 => (*min, v),
+            };
+            (*min, *max) = (a.min(b), a.max(b));
+        }
+        (
+            Constraint::Factor { reference, .. }
+            | Constraint::Delta { reference, .. }
+            | Constraint::Sum { reference, .. },
+            ValueColumn::Val1,
+        ) => {
+            if let Some(j) = names
+                .iter()
+                .enumerate()
+                .position(|(j, n)| n == text && tieable[j])
+            {
+                *reference = j;
+            }
+        }
+        (
+            Constraint::Factor { factor: v, .. }
+            | Constraint::Delta { delta: v, .. }
+            | Constraint::Sum { sum: v, .. },
+            ValueColumn::Val2,
+        ) => {
+            if let Some(n) = parse_cell_number(text) {
+                *v = n;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A text cell: shows `shown`, keeps what the user types while the cell has
+/// focus, and returns the text when editing finishes with a change.
+fn text_cell(ui: &mut egui::Ui, id: egui::Id, shown: &str) -> Option<String> {
+    let buffer = id.with("buffer");
+    let mut text = ui
+        .data_mut(|d| d.get_temp::<String>(buffer))
+        .unwrap_or_else(|| shown.to_string());
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .desired_width(70.0),
+    );
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(buffer, text.clone()));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<String>(buffer));
+    }
+    (response.lost_focus() && text != shown).then_some(text)
+}
+
+/// The "Min/Parame" and "Max/Factor/Delta" cells of parameter `i` (silx
+/// `val1`/`val2`): the QUOTED min and max, or the FACTOR/DELTA/SUM reference
+/// parameter name and its value, edited as text; empty for the other codes.
+fn constraint_value_cells(
+    ui: &mut egui::Ui,
+    i: usize,
+    names: &[String],
+    constraints: &mut [Constraint],
+) {
+    let (val1, val2) = match constraints[i] {
+        Constraint::Quoted { min, max } => (value_cell_text(min), value_cell_text(max)),
+        Constraint::Factor {
+            reference,
+            factor: v,
+        }
+        | Constraint::Delta {
+            reference,
+            delta: v,
+        }
+        | Constraint::Sum { reference, sum: v } => (
+            names.get(reference).cloned().unwrap_or_default(),
+            value_cell_text(v),
+        ),
+        _ => {
+            ui.label("");
+            ui.label("");
+            return;
+        }
+    };
+    for (column, shown) in [(ValueColumn::Val1, val1), (ValueColumn::Val2, val2)] {
+        let id = egui::Id::new(("fit_value_cell", i, column as u8));
+        if let Some(text) = text_cell(ui, id, &shown) {
+            apply_value_text(constraints, i, column, &text, names);
+        }
+    }
 }
 
 /// The fit functions of the [`FitWidget`] combo: silx `fittheories.THEORY`,
@@ -1446,6 +1591,33 @@ impl FitWidget {
         }
     }
 
+    /// silx `Parameters.addGroup` (the combo's `ADD`): append one more parameter
+    /// group to the table, named with the next group number, estimated 0 and
+    /// FREE. Only the multi-peak models have a group to clone; for the others
+    /// (one fixed parameter set) nothing is added.
+    pub fn add_peak_group(&mut self) {
+        let Some(model) = self.selected_choice.peak_model() else {
+            return;
+        };
+        if !model.is_multi_peak() {
+            return;
+        }
+        let group = model.param_names().len();
+        let n = self.parameter_names().len();
+        let new_n = n + group;
+        let mut p0 = self
+            .initial_params
+            .take()
+            .filter(|p| p.len() == n)
+            .unwrap_or_else(|| vec![0.0; n]);
+        p0.resize(new_n, 0.0);
+        self.initial_params = Some(p0);
+        self.constraints.resize(new_n, Constraint::Free);
+        if !self.estimation_names.is_empty() {
+            self.estimation_names = model.param_names_for(new_n);
+        }
+    }
+
     /// silx `FitWidget.startFit`: fit the selected function from the table
     /// (`FitManager.runfit`): the Estimation column and the constraints seed
     /// the fit, which writes the Fit Value and Sigma columns only. An empty
@@ -1718,50 +1890,81 @@ impl FitWidget {
                     // the background's parameters first; the table lists the
                     // function's, which are the tail.
                     let n = names.len();
+                    // The rows of the peak a row belongs to (silx "group");
+                    // single-peak models are one group.
+                    let per_peak = match peak_model {
+                        Some(m) if m.is_multi_peak() => m.param_names().len(),
+                        _ => n.max(1),
+                    };
+                    let group = |i: usize| {
+                        let start = i / per_peak * per_peak;
+                        start..(start + per_peak).min(n)
+                    };
                     let fitted = self.fitted_parameters();
                     let errors: Option<&[f64]> = self.iterative_result.as_ref().and_then(|ir| {
                         let u = ir.uncertainties();
                         (u.len() >= n).then(|| &u[u.len() - n..])
                     });
+                    let mut new_estimation: Option<Vec<f64>> = None;
+                    let mut add_requested = false;
                     egui::Grid::new("fit_params_grid")
-                        .num_columns(TABLE_COLUMNS.len())
+                        .num_columns(TABLE_COLUMNS.len() + 1)
                         .show(ui, |ui| {
                             parameters_header(ui, &TABLE_COLUMNS);
                             for (i, name) in names.iter().enumerate() {
+                                ui.label((i + 1).to_string());
                                 ui.label(name);
                                 match self.initial_params.as_mut() {
                                     Some(p0) if p0.len() == n => {
-                                        ui.add(egui::DragValue::new(&mut p0[i]).speed(0.1));
+                                        let id = egui::Id::new(("fit_estimation_cell", i));
+                                        if let Some(v) = text_cell(ui, id, &value_cell_text(p0[i]))
+                                            .and_then(|t| parse_cell_number(&t))
+                                        {
+                                            p0[i] = v;
+                                        }
                                     }
                                     _ => {
-                                        ui.label("—");
+                                        let id = egui::Id::new(("fit_estimation_cell", i));
+                                        // silx edits the table before any
+                                        // estimate: the other rows are 0.
+                                        if let Some(v) = text_cell(ui, id, &value_cell_text(0.0))
+                                            .and_then(|t| parse_cell_number(&t))
+                                        {
+                                            let mut p0 = vec![0.0; n];
+                                            p0[i] = v;
+                                            new_estimation = Some(p0);
+                                        }
                                     }
                                 }
                                 match &fitted {
                                     Some(values) => {
-                                        ui.label(format!("{:.6}", values[i]));
-                                        match errors.and_then(|e| e.get(i)) {
-                                            Some(&err) if err.is_finite() => {
-                                                ui.label(format!("{err:.6}"));
-                                            }
-                                            _ => {
-                                                ui.label("");
-                                            }
-                                        }
+                                        ui.label(value_cell_text(values[i]));
+                                        let sigma = errors.and_then(|e| e.get(i)).copied();
+                                        ui.label(format_g(sigma.unwrap_or(0.0), 6, 3));
                                     }
                                     None => {
-                                        ui.label("");
-                                        ui.label("");
+                                        ui.label(value_cell_text(0.0));
+                                        ui.label(format_g(0.0, 6, 3));
                                     }
                                 }
                                 if self.constraints.len() == n {
-                                    constraint_cell(ui, i, &names, &mut self.constraints);
+                                    add_requested |=
+                                        constraint_cell(ui, i, &mut self.constraints, group(i));
+                                    constraint_value_cells(ui, i, &names, &mut self.constraints);
                                 } else {
+                                    ui.label("");
+                                    ui.label("");
                                     ui.label("");
                                 }
                                 ui.end_row();
                             }
                         });
+                    if new_estimation.is_some() {
+                        self.initial_params = new_estimation;
+                    }
+                    if add_requested {
+                        self.add_peak_group();
+                    }
                     ui.separator();
                 }
 
@@ -1875,7 +2078,7 @@ mod tests {
             config_rows(ui, &mut choice, &mut bg, &mut weight);
         });
         assert!(
-            h.get_all_by_label("Configure…")
+            h.get_all_by_label("Configure")
                 .all(|n| !n.accesskit_node().is_disabled())
         );
     }
@@ -2360,7 +2563,7 @@ mod tests {
         assert_eq!(constraint_kind_label(ConstraintKind::Sum), "SUM");
         assert_eq!(constraint_kind_label(ConstraintKind::Ignore), "IGNORE");
         // The combo exposes silx `code_options` minus the group-management
-        // `ADD`/`SHOW` and the group-only `IGNORE`.
+        // `ADD` pseudo-code.
         assert_eq!(
             UI_CONSTRAINT_KINDS,
             [
@@ -2371,8 +2574,231 @@ mod tests {
                 ConstraintKind::Factor,
                 ConstraintKind::Delta,
                 ConstraintKind::Sum,
+                ConstraintKind::Ignore,
+                ConstraintKind::Add,
             ]
         );
+        assert_eq!(constraint_kind_label(ConstraintKind::Add), "ADD");
+    }
+
+    /// silx `Parameters.addGroup`: ADD clones the row's parameter group with
+    /// the next group number, new rows FREE and estimated 0; the row's own
+    /// code is unchanged.
+    #[test]
+    fn add_clones_a_peak_group_with_the_next_number() {
+        let mut fit = FitWidget::new(1);
+        let x: Vec<f64> = (0..50).map(f64::from).collect();
+        fit.set_data(&x, &x);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        assert_eq!(fit.parameter_names().len(), 3);
+        fit.set_initial_params(Some(vec![1.0, 2.0, 3.0]));
+        fit.add_peak_group();
+        assert_eq!(
+            fit.parameter_names(),
+            [
+                "Height1",
+                "Position1",
+                "FWHM1",
+                "Height2",
+                "Position2",
+                "FWHM2"
+            ]
+            .map(String::from)
+        );
+        assert_eq!(
+            fit.initial_params().unwrap(),
+            [1.0, 2.0, 3.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(fit.constraints, vec![Constraint::Free; 6]);
+    }
+
+    /// silx `FitManager.runfit` writes `fitresult` and `sigma` for the ignored
+    /// rows too (the table's integer code never equals `"IGNORE"`): leastsq
+    /// returns 0 for both. The Fit Value and Sigma cells of an ignored peak
+    /// read 0.
+    #[test]
+    fn an_ignored_peak_has_fit_value_and_sigma_zero_after_a_fit() {
+        let x: Vec<f64> = (0..200).map(f64::from).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|&x| {
+                10.0 * (-((x - 60.0) / 8.0).powi(2) / 2.0).exp()
+                    + 6.0 * (-((x - 140.0) / 8.0).powi(2) / 2.0).exp()
+            })
+            .collect();
+        let mut fit = FitWidget::new(1);
+        fit.set_data(&x, &y);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.estimate();
+        assert_eq!(fit.parameter_names().len(), 6, "two peaks estimated");
+        fit.constraints[3..].fill(Constraint::Ignored);
+        fit.start_fit();
+        let values = fit.fitted_parameters().expect("fitted");
+        assert_eq!(&values[3..], &[0.0; 3]);
+        let sigmas = fit.iterative_result.as_ref().unwrap().uncertainties();
+        assert_eq!(&sigmas[3..], &[0.0; 3]);
+        assert!(values[..3].iter().all(|&v| v != 0.0));
+    }
+
+    /// Before any estimate the table holds one peak of zeros; ADD makes two.
+    #[test]
+    fn add_before_any_estimate_adds_a_zero_group() {
+        let mut fit = FitWidget::new(1);
+        let x: Vec<f64> = (0..50).map(f64::from).collect();
+        fit.set_data(&x, &x);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.add_peak_group();
+        assert_eq!(fit.initial_params().unwrap(), [0.0; 6]);
+        assert_eq!(fit.parameter_names().len(), 6);
+    }
+
+    /// A model with a single parameter group (polynomials, steps) has no
+    /// group to clone: its fit function cannot take more parameters.
+    #[test]
+    fn add_is_rejected_for_single_group_models() {
+        let mut fit = FitWidget::new(1);
+        let x: Vec<f64> = (0..50).map(f64::from).collect();
+        fit.set_data(&x, &x);
+        fit.set_selected_choice(FitModelChoice::Polynomial2);
+        let before = fit.parameter_names();
+        fit.add_peak_group();
+        assert_eq!(fit.parameter_names(), before);
+    }
+
+    /// silx `setCodeValue`: IGNORE ignores every parameter of the row's group;
+    /// picking another code on an ignored row frees the rest of the group.
+    #[test]
+    fn ignore_covers_the_group_and_leaving_it_frees_the_group() {
+        let mut c = vec![Constraint::Free; 6];
+        apply_constraint_kind(ConstraintKind::Ignore, 4, &mut c, 3..6);
+        assert_eq!(&c[..3], &[Constraint::Free; 3], "other group untouched");
+        assert_eq!(&c[3..], &[Constraint::Ignored; 3]);
+        apply_constraint_kind(ConstraintKind::Fixed, 4, &mut c, 3..6);
+        assert_eq!(c[3], Constraint::Free);
+        assert_eq!(c[4], Constraint::Fixed);
+        assert_eq!(c[5], Constraint::Free);
+    }
+
+    /// Python `"%8g" % v` and `"%6.3g" % v`, the formats of silx's
+    /// `Parameters.configureLine`.
+    #[test]
+    fn format_g_matches_python_percent_g() {
+        let cases: [(f64, &str, &str); 17] = [
+            (0.0, "       0", "     0"),
+            (1.0, "       1", "     1"),
+            (-2.5, "    -2.5", "  -2.5"),
+            (123456.0, "  123456", "1.23e+05"),
+            (1234567.0, "1.23457e+06", "1.23e+06"),
+            (0.0001, "  0.0001", "0.0001"),
+            (1.234e-5, "1.234e-05", "1.23e-05"),
+            (1e-10, "   1e-10", " 1e-10"),
+            (42.123456789, " 42.1235", "  42.1"),
+            (100000.0, "  100000", " 1e+05"),
+            (999999.5, "   1e+06", " 1e+06"),
+            (1e21, "   1e+21", " 1e+21"),
+            (f64::INFINITY, "     inf", "   inf"),
+            (f64::NAN, "     nan", "   nan"),
+            (-0.0, "      -0", "    -0"),
+            (0.5, "     0.5", "   0.5"),
+            (2.5e-5, " 2.5e-05", "2.5e-05"),
+        ];
+        for (v, w8, w63) in cases {
+            assert_eq!(format_g(v, 8, 6), w8, "%8g of {v}");
+            assert_eq!(format_g(v, 6, 3), w63, "%6.3g of {v}");
+        }
+    }
+
+    fn names3() -> Vec<String> {
+        ["Height", "Position", "FWHM"].map(String::from).to_vec()
+    }
+
+    /// silx `onCellChanged` + `configureLine`: QUOTED min/max are stored as
+    /// `%8g` text, swapped when reversed, and unparsable text is dropped.
+    #[test]
+    fn quoted_value_cells_take_text_and_keep_the_old_value_on_garbage() {
+        let names = names3();
+        let mut c = vec![Constraint::Quoted { min: 0.0, max: 1.0 }; 1];
+        apply_value_text(&mut c, 0, ValueColumn::Val2, "2.123456789", &names);
+        assert_eq!(
+            c[0],
+            Constraint::Quoted {
+                min: 0.0,
+                max: 2.12346
+            }
+        );
+        apply_value_text(&mut c, 0, ValueColumn::Val1, "x1", &names);
+        assert_eq!(
+            c[0],
+            Constraint::Quoted {
+                min: 0.0,
+                max: 2.12346
+            }
+        );
+        apply_value_text(&mut c, 0, ValueColumn::Val1, " 5 ", &names);
+        assert_eq!(
+            c[0],
+            Constraint::Quoted {
+                min: 2.12346,
+                max: 5.0
+            }
+        );
+    }
+
+    /// silx `validate`: a FACTOR/DELTA/SUM reference must be a candidate name;
+    /// the value is a number.
+    #[test]
+    fn tie_value_cells_take_a_candidate_name_and_a_number() {
+        let names = names3();
+        let mut c = vec![
+            Constraint::Free,
+            Constraint::Factor {
+                reference: 0,
+                factor: 1.0,
+            },
+            Constraint::Ignored,
+        ];
+        apply_value_text(&mut c, 1, ValueColumn::Val1, "FWHM", &names);
+        assert_eq!(
+            c[1],
+            Constraint::Factor {
+                reference: 0,
+                factor: 1.0
+            },
+            "ignored row is no candidate"
+        );
+        apply_value_text(&mut c, 1, ValueColumn::Val1, "Position", &names);
+        assert_eq!(
+            c[1],
+            Constraint::Factor {
+                reference: 0,
+                factor: 1.0
+            },
+            "itself is no candidate"
+        );
+        apply_value_text(&mut c, 1, ValueColumn::Val1, "Height", &names);
+        assert_eq!(
+            c[1],
+            Constraint::Factor {
+                reference: 0,
+                factor: 1.0
+            }
+        );
+        apply_value_text(&mut c, 1, ValueColumn::Val2, "0.5", &names);
+        apply_value_text(&mut c, 1, ValueColumn::Val2, "half", &names);
+        assert_eq!(
+            c[1],
+            Constraint::Factor {
+                reference: 0,
+                factor: 0.5
+            }
+        );
+    }
+
+    #[test]
+    fn a_rejected_tie_leaves_the_constraints_alone() {
+        let mut c = vec![Constraint::Free];
+        apply_constraint_kind(ConstraintKind::Factor, 0, &mut c, 0..1);
+        assert_eq!(c, [Constraint::Free]);
     }
 
     #[test]

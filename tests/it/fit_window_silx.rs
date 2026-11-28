@@ -64,7 +64,7 @@ mod layout {
     fn weighted_fit_sits_right_of_the_configure_buttons() {
         let h = window();
         let configure_right = h
-            .query_all_by_label("Configure…")
+            .query_all_by_label("Configure")
             .map(|n| n.rect().max.x)
             .fold(f32::MIN, f32::max);
         let weighted = h.get_by_label("Weighted fit").rect();
@@ -79,7 +79,9 @@ mod layout {
             "Status field"
         );
         assert_eq!(
+            // The table's estimation cells are text inputs holding numbers.
             h.query_all_by_role(rsplot::egui::accesskit::Role::TextInput)
+                .filter(|n| n.value().is_none_or(|v| v.trim().parse::<f64>().is_err()))
                 .count(),
             2,
             "Status and Reduced chisq"
