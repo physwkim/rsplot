@@ -13682,6 +13682,9 @@ impl Plot2D {
             .resizable(true)
             .default_size(230.0)
             .show(ui, |ui| {
+                // silx `QDockWidget` title bar.
+                ui.label("Mask");
+                ui.add_space(7.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let state = self.inner.mask_panel_state();
                     mask.set_enabled(state.panel_enabled());

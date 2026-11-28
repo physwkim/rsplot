@@ -493,12 +493,7 @@ pub(crate) fn float_edit(ui: &mut egui::Ui, salt: &str, value: &mut f32) {
         .data_mut(|d| d.get_temp::<String>(id))
         .filter(|_| editing)
         .unwrap_or_else(|| crate::widget::profile_window::format_g(f64::from(*value)));
-    let outline = ui.visuals().panel_fill;
-    let outline = egui::Color32::from_rgb(
-        (f32::from(outline.r()) / 1.4).round() as u8,
-        (f32::from(outline.g()) / 1.4).round() as u8,
-        (f32::from(outline.b()) / 1.4).round() as u8,
-    );
+    let outline = icons::scaled(ui.visuals().panel_fill, 100, 140);
     // Fusion `QLineEdit`: white field, 25 px high, `darker(140)` outline.
     let response = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
@@ -664,20 +659,41 @@ pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
     response
 }
 
-/// A titled group box (silx `QGroupBox`): the bold title above a framed
-/// column spanning the panel width.
+/// A titled group box (silx Fusion `QGroupBox`, measured on its dock): the
+/// title 4 px below the top, a 1 px framed column starting 20 px below it with
+/// 11 px of padding, and 6 px before the next group.
 pub(crate) fn group_box<R>(
     ui: &mut egui::Ui,
     title: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    ui.label(egui::RichText::new(title).strong());
-    egui::Frame::group(ui.style())
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+    let spacing = ui.spacing().item_spacing;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let top = ui.cursor().min.y;
+        ui.add_space(4.0);
+        ui.label(title);
+        ui.add_space((top + 20.0 - ui.cursor().min.y).max(0.0));
+        let bg = ui.visuals().panel_fill;
+        let r = egui::Frame::new()
+            .fill(icons::scaled(bg, 236, 239))
+            .stroke(egui::Stroke::new(1.0, icons::scaled(bg, 215, 239)))
+            .corner_radius(2.0)
+            // The content's `min_rect` ends one item spacing below its last widget.
+            .inner_margin(egui::Margin {
+                bottom: (11.0 - spacing.y).round() as i8,
+                ..egui::Margin::same(11)
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = spacing;
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner;
+        ui.add_space(6.0);
+        r
+    })
+    .inner
 }
 
 impl MaskToolsWidget {

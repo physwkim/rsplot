@@ -201,13 +201,13 @@ fn panel_tool_buttons_are_framed_24_by_23() {
     assert_eq!(redo.min.x - undo.min.x, 25.0);
 }
 
-/// silx's mask dock is about 230 px wide; the group content is the panel less
-/// the panel and group margins (2 x 15 px).
+/// silx's 230 px dock leaves the group content 188 px (9 px dock margin, 12 px
+/// group padding each side; measured).
 #[test]
 fn mask_panel_is_about_230_px_wide() {
     let (h, _) = plot2d();
     let w = h.get_by_label("Mask below").rect().width();
-    assert!((196.0..=204.0).contains(&w), "{w}");
+    assert!((186.0..=191.0).contains(&w), "{w}");
 }
 
 /// `applyMaskBtn` and `maskNanBtn` are `QPushButton`s: Fusion frames them,
@@ -283,4 +283,29 @@ fn transparency_captions_are_silx_sized_bold_text() {
     let o = h.get_by_label("Opaque").rect().width();
     assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
     assert!((o - 39.1).abs() < 1.5, "Opaque {o}");
+}
+
+/// silx `QGroupBox` (Fusion, measured on its 230 px dock): the title sits 28 px
+/// above the first widget and 22 px below the previous group's last widget;
+/// the dock itself carries a "Mask" title above the groups.
+#[test]
+fn group_boxes_are_spaced_as_silx_and_the_dock_has_a_title() {
+    let (h, _) = plot2d();
+    let title = h.get_by_label("Other tools").rect();
+    let button = h.get_by_label("Mask not finite values").rect();
+    let above = h.get_by_label("Mask below").rect();
+    assert!(
+        (button.min.y - title.min.y - 28.0).abs() < 1.5,
+        "{title:?} {button:?}"
+    );
+    assert!(
+        (title.min.y - above.max.y - 22.0).abs() < 1.5,
+        "{above:?} {title:?}"
+    );
+    let masks: Vec<_> = h.get_all_by_label("Mask").map(|n| n.rect()).collect();
+    assert_eq!(masks.len(), 2, "dock title and group title: {masks:?}");
+    assert!(
+        (masks[1].min.y - masks[0].min.y - 29.0).abs() < 2.0,
+        "{masks:?}"
+    );
 }

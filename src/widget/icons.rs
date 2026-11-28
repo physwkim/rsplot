@@ -348,7 +348,7 @@ pub(crate) fn icon_button_sized(
 
 /// Scales each channel by `num/den` (Qt `QColor::darker(den/num*100)` /
 /// `lighter`, which for the gray panels measured here is the same).
-fn scaled(c: Color32, num: u32, den: u32) -> Color32 {
+pub(crate) fn scaled(c: Color32, num: u32, den: u32) -> Color32 {
     let f = |v: u8| ((u32::from(v) * num + den / 2) / den).min(255) as u8;
     Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
 }
