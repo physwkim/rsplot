@@ -779,7 +779,7 @@ fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize, width: f32) -
 /// The width of the [`index_edit`] box: `"%05d" % last` (`setFixedWidth(boundingRect(..).width())`).
 fn index_width(ui: &egui::Ui, last: usize) -> f32 {
     let digits = last.to_string().len().max(5);
-    let text = ui.fonts_mut(|f| {
+    ui.fonts_mut(|f| {
         f.layout_no_wrap(
             "0".repeat(digits),
             egui::TextStyle::Body.resolve(ui.style()),
@@ -787,8 +787,7 @@ fn index_width(ui: &egui::Ui, last: usize) -> f32 {
         )
         .size()
         .x
-    });
-    text
+    })
 }
 
 /// silx `FrameBrowser._textInput`: a `QLineEdit`, filled with the palette's
