@@ -232,6 +232,8 @@ pub struct PrintPreview {
     view_scale: f32,
     /// Whether the window is open.
     open: bool,
+    /// The egui pass [`Self::show`] last drew in.
+    last_shown_pass: Option<u64>,
     /// Detached-window placement state.
     win: DetachedWindow,
     /// Pointer drag in progress.
@@ -286,6 +288,7 @@ impl PrintPreview {
             hovered_handle: None,
             view_scale: 0.5,
             open: false,
+            last_shown_pass: None,
             win: DetachedWindow::new(egui::Id::new("rsplot_print_preview"), vec2(480.0, 640.0)),
             drag: None,
             to_be_cleared: false,
@@ -315,6 +318,11 @@ impl PrintPreview {
             self.clear_all();
         }
         self.open = open;
+    }
+
+    /// Whether item `index` keeps its aspect ratio when resized.
+    pub fn item_keeps_ratio(&self, index: usize) -> bool {
+        self.items.get(index).is_some_and(|it| it.keep_ratio)
     }
 
     /// The page size in pixels.
@@ -490,9 +498,12 @@ impl PrintPreview {
 
     /// Show the preview window (when open).
     pub fn show(&mut self, ctx: &egui::Context) {
-        if !self.open {
+        // Several tool buttons share one singleton preview: draw it once per pass.
+        let pass = ctx.cumulative_pass_nr();
+        if !self.open || self.last_shown_pass == Some(pass) {
             return;
         }
+        self.last_shown_pass = Some(pass);
         let pos = self.win.position(ctx);
         let id = self.win.id();
         let size = self.win.size();

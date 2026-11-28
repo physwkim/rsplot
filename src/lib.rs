@@ -208,6 +208,10 @@ pub use crate::widget::position_info::{
     FallibleConverter, PositionInfo, SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind,
     SnappingMode, Value, format_value, snap_to_nearest, snapping_candidates,
 };
+pub use crate::widget::print_dialog::{
+    PrintGeometry, PrintGeometryAction, PrintGeometryDialog, PrintPreviewToolButton, PrintUnits,
+    SharedPrintPreview,
+};
 pub use crate::widget::print_preview::{
     CommentPosition, PagePreset, PrintPreview, compose_page, resize_item_rect,
 };
