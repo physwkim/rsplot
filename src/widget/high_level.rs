@@ -19400,6 +19400,10 @@ pub struct StackView {
     /// `setFirstStackDimension`); numbers the default labels and the frame
     /// browser label.
     first_stack_dimension: usize,
+    /// The dimension the frame browser's label names (silx `_browser_label`
+    /// text): set by a perspective change and by `set_first_stack_dimension`,
+    /// whichever came last.
+    browser_dimension: usize,
     /// Per-dimension axis calibrations (silx `calibrations3D`, array order
     /// `[d0, d1, d2]`). Default identity. They place the displayed image
     /// (origin + scale) and compute the per-frame Z value.
@@ -19461,6 +19465,7 @@ impl StackView {
                 default_dimension_label(2),
             ],
             first_stack_dimension: 0,
+            browser_dimension: 0,
             calibrations: [Calibration::None; 3],
             aggregation: AggregationMode::None,
             profile_mode: ProfileMode::None,
@@ -19561,6 +19566,7 @@ impl StackView {
             && perspective != self.perspective
         {
             self.perspective = perspective;
+            self.browser_dimension = self.first_stack_dimension + perspective.axis();
             // silx `setStack(perspective=)` goes through `setPerspective`.
             self.stack_events
                 .push(StackViewEvent::PlaneSelectionChanged(perspective));
@@ -19595,6 +19601,7 @@ impl StackView {
             return;
         }
         self.perspective = perspective;
+        self.browser_dimension = self.first_stack_dimension + perspective.axis();
         let size = self.volume.as_ref().map(|(_, [d0, d1, d2])| d0 * d1 * d2);
         if size.is_some() {
             let on_first_frame = self.current_frame == 0;
@@ -19706,15 +19713,13 @@ impl StackView {
     /// [`Self::browser_label`] shift by it.
     pub fn set_first_stack_dimension(&mut self, first: usize) {
         self.first_stack_dimension = first;
+        self.browser_dimension = first;
     }
 
     /// The label of the frame browser, `"Image index (Dim<n>):"` for the
     /// browsed dimension `n` (silx `_browser_label`).
     pub fn browser_label(&self) -> String {
-        format!(
-            "Image index (Dim{}):",
-            self.first_stack_dimension + self.perspective.axis()
-        )
+        format!("Image index (Dim{}):", self.browser_dimension)
     }
 
     /// Set the plot axis labels for the current perspective from the resolved
