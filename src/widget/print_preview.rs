@@ -181,6 +181,10 @@ fn blit_nearest(page: &mut [u8], pw: u32, ph: u32, it: &PagePlacement) {
 enum DragKind {
     /// Translating the whole item.
     Move,
+    /// Translating the item's title text.
+    Title,
+    /// Translating the item's comment text.
+    Comment,
     /// Resizing from the bottom-right handle: the item's rectangle at the
     /// press and the handle's total displacement since (silx
     /// `_GraphicsResizeRectItem` `_x/_y/_w/_h` and `pos() - _point0`).
@@ -207,6 +211,13 @@ struct PageItem {
     comment: String,
     /// Alignment of the comment under the item.
     comment_pos: CommentPosition,
+    /// Where the user dragged the title / comment from their default spot
+    /// (page units; silx moves each text item separately).
+    title_offset: Vec2,
+    comment_offset: Vec2,
+    /// Page-space rectangles the texts were last drawn in (hit-testing).
+    title_rect: Rect,
+    comment_rect: Rect,
     /// Source RGBA8 pixels, kept for the page-to-PNG composite.
     rgba: Vec<u8>,
     /// Lazily-created display texture (built on the first `show`).
@@ -256,6 +267,10 @@ impl PageItem {
             title,
             comment,
             comment_pos,
+            title_offset: Vec2::ZERO,
+            comment_offset: Vec2::ZERO,
+            title_rect: Rect::NOTHING,
+            comment_rect: Rect::NOTHING,
             rgba,
             texture: None,
         })
@@ -602,19 +617,29 @@ impl PrintPreview {
         }
 
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        for (i, it) in self.items.iter().enumerate() {
+        let to_page = |r: Rect| {
+            Rect::from_min_max(
+                ((r.min - origin) / scale).to_pos2(),
+                ((r.max - origin) / scale).to_pos2(),
+            )
+        };
+        let selected = self.selected;
+        for (i, it) in self.items.iter_mut().enumerate() {
             let scr = Rect::from_min_max(to_screen(it.rect.min), to_screen(it.rect.max));
             if let Some(tex) = &it.texture {
                 painter.image(tex.id(), scr, uv, Color32::WHITE);
             }
+            it.title_rect = Rect::NOTHING;
+            it.comment_rect = Rect::NOTHING;
             if !it.title.is_empty() {
-                painter.text(
-                    pos2(scr.center().x, scr.top()),
+                let r = painter.text(
+                    pos2(scr.center().x, scr.top()) + it.title_offset * scale,
                     egui::Align2::CENTER_BOTTOM,
                     &it.title,
                     egui::FontId::proportional(12.0),
                     Color32::BLACK,
                 );
+                it.title_rect = to_page(r);
             }
             if !it.comment.is_empty() {
                 let (anchor, x) = match it.comment_pos {
@@ -622,15 +647,16 @@ impl PrintPreview {
                     CommentPosition::Center => (egui::Align2::CENTER_TOP, scr.center().x),
                     CommentPosition::Right => (egui::Align2::RIGHT_TOP, scr.right()),
                 };
-                painter.text(
-                    pos2(x, scr.bottom()),
+                let r = painter.text(
+                    pos2(x, scr.bottom()) + it.comment_offset * scale,
                     anchor,
                     &it.comment,
                     egui::FontId::proportional(11.0),
                     Color32::BLACK,
                 );
+                it.comment_rect = to_page(r);
             }
-            if self.selected == Some(i) {
+            if selected == Some(i) {
                 painter.rect_stroke(
                     scr,
                     egui::CornerRadius::ZERO,
@@ -674,6 +700,18 @@ impl PrintPreview {
     fn begin_drag(&mut self, p: Pos2) {
         for i in (0..self.items.len()).rev() {
             let rect = self.items[i].rect;
+            // The texts sit above their item (silx z-value 2 / 1): they take
+            // the press first and leave the selection alone.
+            for kind in [DragKind::Title, DragKind::Comment] {
+                let text = match kind {
+                    DragKind::Title => self.items[i].title_rect,
+                    _ => self.items[i].comment_rect,
+                };
+                if text.contains(p) {
+                    self.drag = Some(Drag { item: i, kind });
+                    return;
+                }
+            }
             if Self::handle_rect(rect).contains(p) {
                 // silx's handle press clears the scene selection.
                 self.selected = None;
@@ -713,6 +751,8 @@ impl PrintPreview {
             DragKind::Move => {
                 self.items[i].rect = self.items[i].rect.translate(delta);
             }
+            DragKind::Title => self.items[i].title_offset += delta,
+            DragKind::Comment => self.items[i].comment_offset += delta,
             DragKind::Resize { start, total } => {
                 *total += delta;
                 let keep = self.items[i].keep_ratio;
@@ -903,6 +943,27 @@ mod tests {
         assert_eq!(pv.selected, None);
         pv.set_hover(Some(rect.center()));
         assert_eq!(pv.hovered_handle, None);
+    }
+
+    /// silx makes the title and comment text items movable on their own.
+    #[test]
+    fn the_title_and_comment_drag_apart_from_the_item() {
+        let mut pv = PrintPreview::new();
+        pv.add_plot_image(vec![0; 16], 2, 2, "t", "c", CommentPosition::Center);
+        let rect = pv.items[0].rect;
+        pv.items[0].title_rect =
+            Rect::from_min_size(pos2(rect.min.x, rect.min.y - 20.0), vec2(40.0, 15.0));
+        pv.items[0].comment_rect =
+            Rect::from_min_size(pos2(rect.min.x, rect.max.y + 5.0), vec2(40.0, 15.0));
+        pv.begin_drag(pv.items[0].title_rect.center());
+        pv.apply_drag(vec2(10.0, 5.0));
+        pv.drag = None;
+        pv.begin_drag(pv.items[0].comment_rect.center());
+        pv.apply_drag(vec2(-3.0, 2.0));
+        pv.drag = None;
+        assert_eq!(pv.items[0].title_offset, vec2(10.0, 5.0));
+        assert_eq!(pv.items[0].comment_offset, vec2(-3.0, 2.0));
+        assert_eq!(pv.items[0].rect, rect);
     }
 
     #[test]
