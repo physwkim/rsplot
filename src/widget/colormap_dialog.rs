@@ -872,6 +872,8 @@ impl ColormapDialog {
                 // Form rows (silx ColormapDialog is a QFormLayout): fixed
                 // label column, combos stretching to the dialog width.
                 const LABEL_W: f32 = 100.0;
+                // `QFormLayout` spacing.
+                ui.spacing_mut().item_spacing.y = 6.0;
                 if self.no_real_data {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
