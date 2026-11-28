@@ -1,7 +1,7 @@
 //! silx's Plot2D toolbar is one row at 700 px; the trailing "…" menu stays on it.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::Plot2D;
 use rsplot::egui;
