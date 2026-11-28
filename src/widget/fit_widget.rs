@@ -134,11 +134,14 @@ struct ActionClicks {
     dismiss: bool,
 }
 
-/// silx `ParametersTab` (a `QTabWidget`): the selected tab `title` sits on
-/// the top-left of a bordered pane that holds `add`'s contents.
+/// silx `ParametersTab` (a `QTabWidget` under Fusion, measured over window
+/// 239): the selected tab `title` is a 28 px box on the top-left of a pane
+/// that holds `add`'s contents. Both are outlined at `darker(140)` (171); the
+/// tab's fill runs 255 to 251, the pane has a 251 line inside its outline and
+/// a 225 shadow row under it.
 fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-    let fill = ui.visuals().panel_fill;
+    let bg = ui.visuals().panel_fill;
+    let outline = egui::Stroke::new(1.0, icons::scaled(bg, 100, 140));
     let galley = ui.painter().layout_no_wrap(
         title.to_owned(),
         egui::TextStyle::Button.resolve(ui.style()),
@@ -147,7 +150,7 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(galley.size().x + 24.0, 24.0),
+        egui::vec2(galley.size().x + 24.0, 28.0),
         egui::Sense::click(),
     );
     ui.spacing_mut().item_spacing.y = spacing;
@@ -162,29 +165,54 @@ fn parameters_tab<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui:
         sw: 0,
         se: 0,
     };
+    let (top, bottom) = (icons::scaled(bg, 255, 239), icons::scaled(bg, 251, 239));
+    let inner = rect.shrink(1.0);
+    let mut gradient = egui::Mesh::default();
+    gradient.colored_vertex(inner.left_top(), top);
+    gradient.colored_vertex(inner.right_top(), top);
+    gradient.colored_vertex(inner.right_bottom(), bottom);
+    gradient.colored_vertex(inner.left_bottom(), bottom);
+    gradient.add_triangle(0, 1, 2);
+    gradient.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(gradient));
     ui.painter()
-        .rect(rect, top_round, fill, stroke, egui::StrokeKind::Inside);
+        .rect_stroke(rect, top_round, outline, egui::StrokeKind::Inside);
     ui.painter().galley(
         rect.center() - galley.size() / 2.0,
         galley,
         ui.visuals().text_color(),
     );
-    let out = egui::Frame::new()
-        .stroke(stroke)
-        .inner_margin(egui::Margin::same(4))
+    let pane = egui::Frame::new()
+        .stroke(outline)
+        .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
-        })
-        .inner;
-    // The selected tab is open towards the pane: wipe the pane border under it.
-    let y = rect.bottom() + stroke.width / 2.0;
-    ui.painter().line_segment(
+        });
+    let (pane_rect, out) = (pane.response.rect, pane.inner);
+    let painter = ui.painter();
+    painter.rect_stroke(
+        pane_rect.shrink(1.0),
+        0.0,
+        egui::Stroke::new(1.0, icons::scaled(bg, 251, 239)),
+        egui::StrokeKind::Inside,
+    );
+    let shadow = pane_rect.bottom() + 0.5;
+    painter.line_segment(
         [
-            egui::pos2(rect.left() + stroke.width, y),
-            egui::pos2(rect.right() - stroke.width, y),
+            egui::pos2(pane_rect.left() + 1.0, shadow),
+            egui::pos2(pane_rect.right() - 1.0, shadow),
         ],
-        egui::Stroke::new(stroke.width, fill),
+        egui::Stroke::new(1.0, icons::scaled(bg, 225, 239)),
+    );
+    // The selected tab is open towards the pane: wipe the pane border under it.
+    let y = rect.bottom() + 0.5;
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + 1.0, y),
+            egui::pos2(rect.right() - 1.0, y),
+        ],
+        egui::Stroke::new(1.0, bottom),
     );
     out
 }
@@ -2520,6 +2548,38 @@ mod tests {
             &c.shape,
             egui::Shape::Rect(r) if r.fill == white
         )));
+    }
+
+    /// silx's "Fit" tab under Fusion: 28 px high, outlined at `darker(140)`
+    /// (171 over the 239 window) like the pane under it.
+    #[test]
+    fn the_fit_tab_and_pane_use_the_fusion_outline() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.visuals_mut().panel_fill = egui::Color32::from_gray(239);
+            parameters_tab(ui, "Fit", |ui| {
+                ui.label("x");
+            });
+        });
+        out.textures_delta.clear();
+        let outline = egui::Color32::from_gray(171);
+        let outlined: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.stroke.color == outline => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert!(outlined.iter().any(|r| r.height() == 28.0), "{outlined:?}");
+        assert!(outlined.iter().any(|r| r.width() > 100.0), "{outlined:?}");
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
