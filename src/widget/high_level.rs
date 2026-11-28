@@ -18861,7 +18861,7 @@ impl StackView {
         inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
         inner.set_default_colormap(Colormap::viridis(0.0, 1.0));
-        Self {
+        let mut view = Self {
             inner,
             width: 0,
             height: 0,
@@ -18887,7 +18887,9 @@ impl StackView {
             title_callback: None,
             profile: ProfileHost::new(render_state, id),
             profile_item_stale: true,
-        }
+        };
+        view.apply_axis_labels();
+        view
     }
 
     /// Load a stack of frames.  Each frame must have `width * height` elements.
