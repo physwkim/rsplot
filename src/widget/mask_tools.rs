@@ -659,6 +659,54 @@ pub(crate) fn spin_box_by<T: egui::emath::Numeric>(
     response
 }
 
+/// silx `levelSpinBox` row (`_BaseMaskToolsWidget.py:588`): returns whether
+/// `level` changed.
+pub(crate) fn level_row(ui: &mut egui::Ui, level: &mut u8) -> bool {
+    ui.horizontal(|ui| {
+        let caption = ui.label("Mask level:");
+        spin_box(
+            ui,
+            level,
+            1..=255,
+            caption.id,
+            "Choose which mask level is edited.\n\
+             A mask can have up to 255 non-overlapping levels.",
+            "Increase mask level",
+            "Decrease mask level",
+        )
+        .changed()
+    })
+    .inner
+}
+
+/// silx `_createPencilSettings` (`_BaseMaskToolsWidget.py:825-846`): the
+/// "Pencil size:" spin box (1-1024) over a 1-50 slider, both editing `size`.
+pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
+    const TIP: &str =
+        "Set pencil drawing tool size in pixels of the image on which to make the mask.";
+    ui.horizontal(|ui| {
+        let caption = ui.label("Pencil size:");
+        let spec = SpinSpec {
+            range: 1..=1024u32,
+            decimals: None,
+            step: |v, up| {
+                if up {
+                    v.saturating_add(1)
+                } else {
+                    v.saturating_sub(1)
+                }
+            },
+            caption: caption.id,
+            tooltip: TIP,
+            up_label: "Increase pencil size",
+            down_label: "Decrease pencil size",
+        };
+        spin_box_by(ui, size, &spec);
+    });
+    ui.add(egui::Slider::new(size, 1..=50).show_value(false))
+        .on_hover_text(TIP);
+}
+
 /// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MaskAction {
@@ -1396,24 +1444,10 @@ impl MaskToolsWidget {
         group_box(ui, "Mask", |ui| {
             self.show_mask_actions(ui);
             if self.multiple_masks == MultipleMasks::Exclusive {
-                ui.horizontal(|ui| {
-                    let caption = ui.label("Mask level:");
-                    let mut level = self.level;
-                    if spin_box(
-                        ui,
-                        &mut level,
-                        1..=255,
-                        caption.id,
-                        "Choose which mask level is edited.\n\
-                         A mask can have up to 255 non-overlapping levels.",
-                        "Increase mask level",
-                        "Decrease mask level",
-                    )
-                    .changed()
-                    {
-                        self.level = level;
-                    }
-                });
+                let mut level = self.level;
+                if level_row(ui, &mut level) {
+                    self.level = level;
+                }
             }
             // Overlay transparency (silx `transparencySlider` -> `_setMaskColors`,
             // _BaseMaskToolsWidget.py:554-577): the selected level renders at this
@@ -1499,21 +1533,7 @@ impl MaskToolsWidget {
                 });
             }
             if self.active_tool == MaskTool::Pencil {
-                // silx pencil width: a 1-50 slider for quick adjust plus a 1-1024
-                // spin box for precise/large widths (_BaseMaskToolsWidget.py
-                // :822-846, synced via _pencilWidthChanged). Both edit the same
-                // `brush_size`, so egui keeps them in lockstep.
-                ui.horizontal(|ui| {
-                    let caption = ui.label("Pencil size:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.brush_size)
-                            .range(1..=1024)
-                            .speed(1.0),
-                    )
-                    .labelled_by(caption.id)
-                    .on_hover_text("Brush width in pixels (1-1024)");
-                });
-                ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).show_value(false));
+                pencil_rows(ui, &mut self.brush_size);
             }
         });
 

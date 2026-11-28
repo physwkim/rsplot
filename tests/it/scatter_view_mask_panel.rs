@@ -252,3 +252,17 @@ fn scatter_undo_and_redo_are_framed_icon_buttons() {
     assert!((undo.width() - 24.0).abs() < 1.5, "{undo:?}");
     assert_eq!(redo.min.x - undo.min.x, 25.0);
 }
+
+/// silx `levelSpinBox` and `pencilSpinBox` are `QSpinBox`es with step arrows,
+/// the same as in `MaskToolsWidget`.
+#[test]
+fn scatter_level_and_pencil_size_are_spin_boxes() {
+    let mut h = open_panel();
+    assert!(h.query_by_label("Increase mask level").is_some());
+    h.get_by_label("Pencil tool: (Un)Mask using a pencil P")
+        .click();
+    h.run();
+    h.get_by_label("Increase pencil size").click();
+    h.run();
+    assert!(h.query_by_value("2").is_some());
+}

@@ -18,8 +18,8 @@ use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskAction, MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS,
-    ThresholdMode, group_box, mask_action_row, pencil_preview_circle, pencil_preview_cursor,
-    pencil_steps,
+    ThresholdMode, group_box, level_row, mask_action_row, pencil_preview_circle,
+    pencil_preview_cursor, pencil_rows, pencil_steps,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -600,15 +600,10 @@ impl ScatterMaskWidget {
             group_box(ui, "Mask", |ui| {
                 self.show_mask_actions(ui, points.x.len());
                 if self.multiple_masks == MultipleMasks::Exclusive {
-                    ui.horizontal(|ui| {
-                        let caption = ui.label("Mask level:");
-                        ui.add(egui::DragValue::new(&mut self.level).range(1..=255))
-                            .labelled_by(caption.id)
-                            .on_hover_text(
-                                "Choose which mask level is edited.\n\
-                                 A mask can have up to 255 non-overlapping levels.",
-                            );
-                    });
+                    let mut level = self.level;
+                    if level_row(ui, &mut level) {
+                        self.level = level;
+                    }
                 }
                 let mut alpha = self.alpha;
                 ui.horizontal(|ui| {
@@ -679,12 +674,7 @@ impl ScatterMaskWidget {
                     });
                 }
                 if self.tool == MaskTool::Pencil {
-                    ui.horizontal(|ui| {
-                        let caption = ui.label("Pencil size:");
-                        ui.add(egui::DragValue::new(&mut self.brush_size).range(1..=1024))
-                            .labelled_by(caption.id);
-                    });
-                    ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).show_value(false));
+                    pencil_rows(ui, &mut self.brush_size);
                 }
             });
             self.show_threshold(ui, points);
