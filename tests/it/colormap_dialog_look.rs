@@ -307,3 +307,14 @@ fn gamma_is_a_spin_box_with_step_arrows() {
     );
     assert!(h.query_by_label("Decrease gamma").is_some());
 }
+
+/// silx `ColormapPercentilesWidget._spinBox` is a `QSpinBox`: step arrows.
+#[test]
+fn the_percentile_spin_box_has_step_arrows() {
+    let h = open_dialog();
+    assert!(
+        h.query_by_label("Increase percentile").is_some(),
+        "no percentile step arrows"
+    );
+    assert!(h.query_by_label("Decrease percentile").is_some());
+}

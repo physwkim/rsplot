@@ -1104,7 +1104,10 @@ impl ColormapDialog {
                         ui.horizontal(|ui| {
                             ui.add_space(LABEL_W);
                             let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
-                            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(50.0);
+                            // Leave room for the spin box (measured 61 px) and its gap.
+                            ui.spacing_mut().slider_width =
+                                (ui.available_width() - 61.0 - ui.spacing().item_spacing.x)
+                                    .max(50.0);
                             let slider = ui
                                 .vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -1116,7 +1119,16 @@ impl ColormapDialog {
                                     slider
                                 })
                                 .inner;
-                            let spin = ui.add(egui::DragValue::new(&mut saturation).range(0..=100));
+                            // silx `ColormapPercentilesWidget._spinBox`: a QSpinBox.
+                            let spin = crate::widget::mask_tools::spin_box(
+                                ui,
+                                &mut saturation,
+                                0..=100,
+                                slider.id,
+                                "Percentile",
+                                "Increase percentile",
+                                "Decrease percentile",
+                            );
                             if slider.dragged() {
                                 self.saturation_drag = Some(saturation);
                             } else {
