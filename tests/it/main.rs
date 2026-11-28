@@ -100,6 +100,7 @@ mod multi_axis_render;
 mod pick_items_api;
 mod pixel_histogram_window;
 mod plot2d_mask_placement;
+mod plot2d_toolbar_row;
 mod plot_default_data_background;
 mod plot_default_view_state;
 mod plot_position_bar;
