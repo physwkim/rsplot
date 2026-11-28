@@ -310,3 +310,63 @@ fn the_autoscale_ignores_non_finite_values() {
     assert_eq!(px[0], [0, 0, 0, 255]);
     assert_eq!(px[2], [255, 255, 255, 255]);
 }
+
+/// silx `CompareImagesStatusBar` draws each field in a sunken `WinPanel`
+/// `QFrame`: a bevel of four edge lines per panel, with no gap between them.
+#[test]
+fn status_bar_fields_sit_in_sunken_panels() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1((2, 2), &[1.0, 2.0, 3.0, 4.0]).unwrap();
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.show_status_bar(ui));
+    out.textures_delta.clear();
+    let edges = out
+        .shapes
+        .iter()
+        .filter(|s| matches!(s.shape, egui::epaint::Shape::LineSegment { .. }))
+        .count();
+    // Two fields (no transformation outside AUTO), four bevel edges each.
+    assert_eq!(edges, 8);
+}
+
+/// silx `_formatData`: an RGBA pixel reads `R:%d G:%d B:%d A:%d`, not its
+/// luminosity.
+#[test]
+fn status_bar_shows_rgba_pixels_as_channels() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    v.set_image1_rgba((1, 1), &[[10, 20, 30, 255]]).unwrap();
+    v.set_image2_rgba((1, 1), &[[1, 2, 3, 4]]).unwrap();
+    assert_eq!(
+        v.status_bar_texts(Some([0.5, 0.5])),
+        (
+            "ImageA: R:10 G:20 B:30 A:255".to_owned(),
+            "ImageB: R:1 G:2 B:3 A:4".to_owned()
+        )
+    );
+}
+
+/// silx `CompareImagesStatusBar` puts `getRawPixelData`'s string (`No image
+/// A`/`No image B`) in the field's tooltip; a position off the image has none.
+#[test]
+fn status_bar_tooltips_name_a_missing_image() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = CompareImages::new(&rs, 0);
+    let none = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(v.status_bar_tooltips(None), none("", ""));
+    v.set_image1((1, 1), &[1.0]).unwrap();
+    assert_eq!(
+        v.status_bar_tooltips(Some([0.5, 0.5])),
+        none("", "No image B")
+    );
+    assert_eq!(
+        v.status_bar_tooltips(Some([5.5, 0.5])),
+        none("", "No image B")
+    );
+    v.set_image2((1, 1), &[2.0]).unwrap();
+    assert_eq!(v.status_bar_tooltips(Some([5.5, 0.5])), none("", ""));
+}

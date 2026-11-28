@@ -14949,10 +14949,19 @@ impl CompareImages {
     /// `compare_aligned_coords`. Each value is `None` when that image has no
     /// data or the mapped position is outside it.
     pub fn raw_pixel_data(&self, x: f64, y: f64) -> (Option<f32>, Option<f32>) {
+        let ((xa, ya), (xb, yb)) = self.raw_pixel_coords(x, y);
+        (
+            compare_pixel_at(self.width_a, self.height_a, &self.data_a, xa, ya),
+            compare_pixel_at(self.width_b, self.height_b, &self.data_b, xb, yb),
+        )
+    }
+
+    /// Display position `(x, y)` mapped into each raw image's own coordinates.
+    fn raw_pixel_coords(&self, x: f64, y: f64) -> ((f64, f64), (f64, f64)) {
         // AUTO maps the display (A-grid) coordinate to B through the estimated
         // affine `(x_b, y_b) = matrix·(x, y) + offset`; A is identity (padded
         // top-left). Every other mode uses the analytic per-mode remap.
-        let ((xa, ya), (xb, yb)) = match (self.alignment, self.auto.as_ref()) {
+        match (self.alignment, self.auto.as_ref()) {
             (CompareAlignment::Auto, Some(al)) => {
                 let [[a, b], [c, d]] = al.matrix;
                 let (tx, ty) = al.offset;
@@ -14967,11 +14976,7 @@ impl CompareImages {
                 self.width_b,
                 self.height_b,
             ),
-        };
-        (
-            compare_pixel_at(self.width_a, self.height_a, &self.data_a, xa, ya),
-            compare_pixel_at(self.width_b, self.height_b, &self.data_b, xb, yb),
-        )
+        }
     }
 
     /// Show a status bar with the raw A / B pixel values under the cursor (silx `CompareImagesStatusBar`, the `ImageA:`/
@@ -14984,13 +14989,18 @@ impl CompareImages {
     /// the tests.
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
+            // silx `layout().setSpacing(0)`: the panels touch.
+            ui.spacing_mut().item_spacing.x = 0.0;
             let (a_text, b_text) = self.status_bar_texts(self.cursor);
-            ui.label(a_text);
-            ui.label(b_text);
+            let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
+            sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
+            sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
             if let Some(t) = self.transformation() {
-                ui.label(format!("Align: {}", align_summary(&t)))
-                    .on_hover_text(align_tooltip(&t));
+                sunken_panel(
+                    ui,
+                    format!("Align: {}", align_summary(&t)),
+                    Some(align_tooltip(&t)),
+                );
             }
         });
     }
@@ -15003,17 +15013,63 @@ impl CompareImages {
         let Some([x, y]) = cursor else {
             return ("ImageA: NA".to_owned(), "ImageB: NA".to_owned());
         };
-        let (a, b) = self.raw_pixel_data(x, y);
-        let a_text = match a {
-            Some(v) if !self.data_a.is_empty() => format!("{v:.6}"),
-            _ => "NA".to_owned(),
+        let ((xa, ya), (xb, yb)) = self.raw_pixel_coords(x, y);
+        let a_text = match self.status_pixel(
+            &self.rgba_a,
+            (self.width_a, self.height_a),
+            &self.data_a,
+            xa,
+            ya,
+        ) {
+            _ if self.data_a.is_empty() => "NA".to_owned(),
+            Some(text) => text,
+            None => "NA".to_owned(),
         };
         let b_text = if self.data_b.is_empty() {
             "NA".to_owned()
         } else {
-            b.map_or_else(|| "No data".to_owned(), |v| format!("{v:.6}"))
+            self.status_pixel(
+                &self.rgba_b,
+                (self.width_b, self.height_b),
+                &self.data_b,
+                xb,
+                yb,
+            )
+            .unwrap_or_else(|| "No data".to_owned())
         };
         (format!("ImageA: {a_text}"), format!("ImageB: {b_text}"))
+    }
+
+    /// The tooltips of the `ImageA:` / `ImageB:` fields at `cursor`: silx
+    /// `getRawPixelData` returns a string for a missing image (`No image A` /
+    /// `No image B`), which the status bar shows as `NA` with that tooltip;
+    /// every other case has none.
+    pub fn status_bar_tooltips(&self, cursor: Option<[f64; 2]>) -> (String, String) {
+        let tip = |data: &[f32], text: &str| match cursor {
+            Some(_) if data.is_empty() => text.to_owned(),
+            _ => String::new(),
+        };
+        (
+            tip(&self.data_a, "No image A"),
+            tip(&self.data_b, "No image B"),
+        )
+    }
+
+    /// One readout value (silx `_formatData`): `R:%d G:%d B:%d A:%d` for an
+    /// RGBA image, `%f` for a scalar one; `None` outside the image.
+    fn status_pixel(
+        &self,
+        rgba: &Option<Vec<[u8; 4]>>,
+        (w, h): (u32, u32),
+        data: &[f32],
+        x: f64,
+        y: f64,
+    ) -> Option<String> {
+        if let Some(pixels) = rgba {
+            let [r, g, b, a] = compare_pixel_at_rgba(w, h, pixels, x, y)?;
+            return Some(format!("R:{r} G:{g} B:{b} A:{a}"));
+        }
+        compare_pixel_at(w, h, data, x, y).map(|v| format!("{v:.6}"))
     }
 
     /// Build the composite RGBA pixel array for the current mode and split,
@@ -15268,6 +15324,24 @@ pub fn compare_pixel_at(width: u32, height: u32, data: &[f32], x: f64, y: f64) -
     data.get(row * width as usize + col).copied()
 }
 
+/// [`compare_pixel_at`] for RGBA pixels.
+fn compare_pixel_at_rgba(
+    width: u32,
+    height: u32,
+    data: &[[u8; 4]],
+    x: f64,
+    y: f64,
+) -> Option<[u8; 4]> {
+    if x < 0.0 || y < 0.0 {
+        return None;
+    }
+    let (col, row) = (x as usize, y as usize);
+    if col >= width as usize || row >= height as usize {
+        return None;
+    }
+    data.get(row * width as usize + col).copied()
+}
+
 /// Place a scalar image into a zero-padded `dst_w × dst_h` grid, mirroring silx
 /// `CompareImages.__createMarginImage` (intensity branch:
 /// `data = numpy.zeros(size); data[pos0:.., pos1:..] = image`). When `center`,
@@ -15448,6 +15522,30 @@ fn compare_aligned_coords(
 /// numpy `isclose(a, b)` with its default tolerances (`rtol=1e-5`, `atol=1e-8`).
 fn isclose(a: f64, b: f64, atol: f64) -> bool {
     (a - b).abs() <= atol + 1e-5 * b.abs()
+}
+
+/// A status-bar field in a sunken `QFrame.WinPanel` (silx
+/// `CompareImagesStatusBar`): the text inside a two-tone bevel, dark on the
+/// top and left edges, light on the bottom and right.
+fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
+    let visuals = &ui.visuals().widgets.noninteractive;
+    let dark = egui::Stroke::new(1.0, visuals.bg_stroke.color);
+    let light = egui::Stroke::new(1.0, visuals.bg_fill.gamma_multiply(1.6));
+    let inner = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(4, 2))
+        .show(ui, |ui| {
+            let response = ui.label(text);
+            match tooltip {
+                Some(tip) => response.on_hover_text(tip),
+                None => response,
+            }
+        });
+    let r = inner.response.rect;
+    let p = ui.painter();
+    p.line_segment([r.left_top(), r.right_top()], dark);
+    p.line_segment([r.left_top(), r.left_bottom()], dark);
+    p.line_segment([r.left_bottom(), r.right_bottom()], light);
+    p.line_segment([r.right_top(), r.right_bottom()], light);
 }
 
 /// The status-bar "Align:" summary of a SIFT affine, mirroring silx

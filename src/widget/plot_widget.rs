@@ -1993,7 +1993,6 @@ fn apply_interaction(
                 }
                 None => {
                     let mut managed = ManagedRoi::new(roi);
-                    managed.editable = true;
                     managed.set_being_created(true);
                     let index = plot.add_roi(managed);
                     roi_creation_started = Some(index);
@@ -4558,6 +4557,25 @@ mod tests {
         assert_eq!(plot.rois.len(), 1);
         assert!(!plot.rois[0].is_being_created());
         assert_eq!(end.roi_created, Some(0));
+    }
+
+    #[test]
+    fn a_drawn_roi_stays_non_editable_until_the_host_asks() {
+        // silx `CreateRoiModeAction.initRoi`/`finalizeRoi` are empty; the
+        // host calls `setEditable` itself.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+        assert_eq!(plot.rois.len(), 1);
+        assert!(!plot.rois[0].editable);
     }
 
     #[test]
