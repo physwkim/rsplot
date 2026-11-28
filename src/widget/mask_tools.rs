@@ -475,6 +475,22 @@ pub struct MaskToolsWidget {
     events: std::sync::Mutex<Vec<MaskEvent>>,
 }
 
+/// A titled group box (silx `QGroupBox`): the bold title above a framed
+/// column spanning the panel width.
+pub(crate) fn group_box<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.label(egui::RichText::new(title).strong());
+    egui::Frame::group(ui.style())
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
 impl MaskToolsWidget {
     /// Create a new MaskToolsWidget for an image of the given dimensions.
     pub fn new(width: u32, height: u32) -> Self {
@@ -988,51 +1004,52 @@ impl MaskToolsWidget {
         applicable: bool,
         colormap_range: (f32, f32),
     ) {
-        ui.label("Threshold");
-        ui.horizontal(|ui| {
-            for mode in ThresholdMode::ALL {
-                if icons::icon_button(
-                    ui,
-                    mode.icon(),
-                    self.threshold_mode == mode,
-                    true,
-                    mode.tooltip(),
-                )
-                .clicked()
-                {
-                    self.threshold_mode = mode;
+        group_box(ui, "Threshold", |ui| {
+            ui.horizontal(|ui| {
+                for mode in ThresholdMode::ALL {
+                    if icons::icon_button(
+                        ui,
+                        mode.icon(),
+                        self.threshold_mode == mode,
+                        true,
+                        mode.tooltip(),
+                    )
+                    .clicked()
+                    {
+                        self.threshold_mode = mode;
+                    }
                 }
+                if ui
+                    .button("Set min-max from colormap")
+                    .on_hover_text("Set min and max values from current colormap range")
+                    .clicked()
+                {
+                    self.threshold_min = colormap_range.0;
+                    self.threshold_max = colormap_range.1;
+                }
+            });
+            let mode = self.threshold_mode;
+            if mode.shows_min() {
+                ui.horizontal(|ui| {
+                    ui.label("Min:");
+                    ui.add(egui::DragValue::new(&mut self.threshold_min).speed(0.1));
+                });
+            }
+            if mode.shows_max() {
+                ui.horizontal(|ui| {
+                    ui.label("Max:");
+                    ui.add(egui::DragValue::new(&mut self.threshold_max).speed(0.1));
+                });
             }
             if ui
-                .button("Set min-max from colormap")
-                .on_hover_text("Set min and max values from current colormap range")
+                .add_enabled(applicable, egui::Button::new(mode.apply_label()))
+                .on_hover_text(mode.tooltip())
                 .clicked()
             {
-                self.threshold_min = colormap_range.0;
-                self.threshold_max = colormap_range.1;
+                self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
+                self.commit();
             }
         });
-        let mode = self.threshold_mode;
-        if mode.shows_min() {
-            ui.horizontal(|ui| {
-                ui.label("Min:");
-                ui.add(egui::DragValue::new(&mut self.threshold_min).speed(0.1));
-            });
-        }
-        if mode.shows_max() {
-            ui.horizontal(|ui| {
-                ui.label("Max:");
-                ui.add(egui::DragValue::new(&mut self.threshold_max).speed(0.1));
-            });
-        }
-        if ui
-            .add_enabled(applicable, egui::Button::new(mode.apply_label()))
-            .on_hover_text(mode.tooltip())
-            .clicked()
-        {
-            self.update_threshold(pixels, mode, self.threshold_min, self.threshold_max);
-            self.commit();
-        }
     }
 
     /// Show the masking tools toolbar.
@@ -1065,165 +1082,113 @@ impl MaskToolsWidget {
                 self.commit();
             }
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Mask:");
-
-            self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
-            self.tool_button(
-                ui,
-                MaskTool::Rectangle,
-                Some("shape-rectangle"),
-                "Rectangle",
-                "Rectangle selection tool: (Un)Mask a rectangular region R",
-            );
-            self.tool_button(
-                ui,
-                MaskTool::Ellipse,
-                Some("shape-ellipse"),
-                "Ellipse",
-                "Elipse selection tool: (Un)Mask a elipse region R",
-            );
-            self.tool_button(
-                ui,
-                MaskTool::Polygon,
-                Some("shape-polygon"),
-                "Polygon",
-                "Polygon selection tool: (Un)Mask a polygonal region S\n\
-                 Left-click to place new polygon corners\n\
-                 Left-click on first corner to close the polygon",
-            );
-            self.tool_button(
-                ui,
-                MaskTool::Pencil,
-                Some("draw-pencil"),
-                "Pencil",
-                "Pencil tool: (Un)Mask using a pencil P",
-            );
-
-            // Mask vs. unmask direction for the shape draws (silx
-            // `maskStateGroup`); Ctrl inverts it during a draw (silx
-            // `_isMasking()`). The hover texts mirror silx's radio tooltips.
-            if self.active_tool != MaskTool::None {
-                ui.separator();
-                ui.selectable_value(&mut self.mask_state, true, "Mask")
-                    .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
-                ui.selectable_value(&mut self.mask_state, false, "Unmask")
-                    .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
-            }
-
-            // A `Slider` with text lays itself out in a non-wrapping child ui, so
-            // it overflows the window when it starts mid-row; each slider
-            // therefore begins its own row.
-            ui.end_row();
-            // Load.../Save... file actions (silx `loadAction`/`saveAction`,
-            // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
-            // the file; for HDF5 the dataset choice then runs through the modal
-            // below. Errors from the native shims are swallowed like silx's
-            // QMessageBox warnings (no in-app caller to surface them to here).
-            if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked()
-            {
-                let _ = self.load_mask_dialog();
-            }
-            if icons::icon_button(ui, "document-save", false, true, "Save mask to file").clicked() {
-                let _ = self.save_mask_dialog();
-            }
-            if ui
-                .add_enabled(self.can_undo(), egui::Button::new("Undo"))
-                .on_hover_text("Undo last mask change Ctrl+Z")
-                .on_disabled_hover_text("Undo last mask change Ctrl+Z")
-                .clicked()
-            {
-                self.undo();
-            }
-            if ui
-                .add_enabled(self.can_redo(), egui::Button::new("Redo"))
-                .on_hover_text("Redo last undone mask change Ctrl+Y")
-                .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
-                .clicked()
-            {
-                self.redo();
-            }
-            // Invert the current level, either by button or the silx Ctrl+I
-            // shortcut (`invertAction`, `_BaseMaskToolsWidget.py:649`). `COMMAND`
-            // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
-            let invert_shortcut =
-                ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-            if icons::icon_button(
-                ui,
-                "mask-invert",
-                false,
-                true,
-                "Invert current mask (Ctrl+I)",
-            )
-            .clicked()
-                || invert_shortcut
-            {
-                self.invert();
-                self.commit();
-            }
-            if icons::icon_button(
-                ui,
-                "mask-clear",
-                false,
-                true,
-                "Clear current mask level (Del)",
-            )
-            .clicked()
-            {
-                self.clear();
-                self.commit();
-            }
-            if self.multiple_masks == MultipleMasks::Exclusive
-                && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
-                    .clicked()
-            {
-                self.clear_all();
-                self.commit();
-            }
-
-            ui.end_row();
+        group_box(ui, "Mask", |ui| {
+            ui.horizontal(|ui| self.show_mask_actions(ui));
             if self.multiple_masks == MultipleMasks::Exclusive {
-                ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"))
-                    .on_hover_text(
-                        "Choose which mask level is edited.\n\
-                         A mask can have up to 255 non-overlapping levels.",
-                    );
+                ui.horizontal(|ui| {
+                    let caption = ui.label("Mask level:");
+                    let mut level = self.level;
+                    if ui
+                        .add(egui::DragValue::new(&mut level).range(1..=255))
+                        .labelled_by(caption.id)
+                        .on_hover_text(
+                            "Choose which mask level is edited.\n\
+                             A mask can have up to 255 non-overlapping levels.",
+                        )
+                        .changed()
+                    {
+                        self.level = level;
+                    }
+                });
             }
-
             // Overlay transparency (silx `transparencySlider` -> `_setMaskColors`,
             // _BaseMaskToolsWidget.py:554-577): the selected level renders at this
             // alpha, other masked levels at half. Routed through `set_transparency`
             // so the change clamps and re-renders the overlay LUT.
-            ui.end_row();
             let mut alpha = self.alpha;
-            if ui
-                .add(
-                    egui::Slider::new(&mut alpha, 0.3..=1.0)
-                        .step_by(0.1)
-                        .text("Display:"),
-                )
-                .on_hover_text("Set the transparency of the mask display")
-                .changed()
-            {
-                self.set_transparency(alpha);
-            }
-            ui.end_row();
-            ui.label(egui::RichText::new("Transparent").small().strong());
-            ui.label(egui::RichText::new("Opaque").small().strong());
+            ui.horizontal(|ui| {
+                ui.label("Display:");
+                if ui
+                    .add(
+                        egui::Slider::new(&mut alpha, 0.3..=1.0)
+                            .step_by(0.1)
+                            .show_value(false),
+                    )
+                    .on_hover_text("Set the transparency of the mask display")
+                    .changed()
+                {
+                    self.set_transparency(alpha);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Transparent").small().strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("Opaque").small().strong());
+                });
+            });
+        });
 
+        group_box(ui, "Draw tools", |ui| {
+            ui.horizontal(|ui| {
+                self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
+                self.tool_button(
+                    ui,
+                    MaskTool::Rectangle,
+                    Some("shape-rectangle"),
+                    "Rectangle",
+                    "Rectangle selection tool: (Un)Mask a rectangular region R",
+                );
+                self.tool_button(
+                    ui,
+                    MaskTool::Ellipse,
+                    Some("shape-ellipse"),
+                    "Ellipse",
+                    "Elipse selection tool: (Un)Mask a elipse region R",
+                );
+                self.tool_button(
+                    ui,
+                    MaskTool::Polygon,
+                    Some("shape-polygon"),
+                    "Polygon",
+                    "Polygon selection tool: (Un)Mask a polygonal region S\n\
+                     Left-click to place new polygon corners\n\
+                     Left-click on first corner to close the polygon",
+                );
+                self.tool_button(
+                    ui,
+                    MaskTool::Pencil,
+                    Some("draw-pencil"),
+                    "Pencil",
+                    "Pencil tool: (Un)Mask using a pencil P",
+                );
+            });
+            // Mask vs. unmask direction for the shape draws (silx
+            // `maskStateGroup`); Ctrl inverts it during a draw (silx
+            // `_isMasking()`). The hover texts mirror silx's radio tooltips.
+            if self.active_tool != MaskTool::None {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.mask_state, true, "Mask")
+                        .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
+                    ui.selectable_value(&mut self.mask_state, false, "Unmask")
+                        .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
+                });
+            }
             if self.active_tool == MaskTool::Pencil {
                 // silx pencil width: a 1-50 slider for quick adjust plus a 1-1024
                 // spin box for precise/large widths (_BaseMaskToolsWidget.py
                 // :822-846, synced via _pencilWidthChanged). Both edit the same
                 // `brush_size`, so egui keeps them in lockstep.
-                ui.end_row();
-                ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Pencil size"));
-                ui.add(
-                    egui::DragValue::new(&mut self.brush_size)
-                        .range(1..=1024)
-                        .speed(1.0),
-                )
-                .on_hover_text("Brush width in pixels (1-1024)");
+                ui.horizontal(|ui| {
+                    let caption = ui.label("Pencil size:");
+                    ui.add(
+                        egui::DragValue::new(&mut self.brush_size)
+                            .range(1..=1024)
+                            .speed(1.0),
+                    )
+                    .labelled_by(caption.id)
+                    .on_hover_text("Brush width in pixels (1-1024)");
+                });
+                ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).show_value(false));
             }
         });
 
@@ -1231,8 +1196,77 @@ impl MaskToolsWidget {
         self.show_h5_picker(ui);
     }
 
+    /// The silx "Mask" group's action row: load, save, undo, redo, invert,
+    /// clear, clear all.
+    fn show_mask_actions(&mut self, ui: &mut egui::Ui) {
+        // Load.../Save... file actions (silx `loadAction`/`saveAction`,
+        // _BaseMaskToolsWidget.py:631-643). The native rfd picker resolves
+        // the file; for HDF5 the dataset choice then runs through the modal
+        // below. Errors from the native shims are swallowed like silx's
+        // QMessageBox warnings (no in-app caller to surface them to here).
+        if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked() {
+            let _ = self.load_mask_dialog();
+        }
+        if icons::icon_button(ui, "document-save", false, true, "Save mask to file").clicked() {
+            let _ = self.save_mask_dialog();
+        }
+        if ui
+            .add_enabled(self.can_undo(), egui::Button::new("Undo"))
+            .on_hover_text("Undo last mask change Ctrl+Z")
+            .on_disabled_hover_text("Undo last mask change Ctrl+Z")
+            .clicked()
+        {
+            self.undo();
+        }
+        if ui
+            .add_enabled(self.can_redo(), egui::Button::new("Redo"))
+            .on_hover_text("Redo last undone mask change Ctrl+Y")
+            .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
+            .clicked()
+        {
+            self.redo();
+        }
+        // Invert the current level, either by button or the silx Ctrl+I
+        // shortcut (`invertAction`, `_BaseMaskToolsWidget.py:649`). `COMMAND`
+        // is Ctrl on Windows/Linux and Cmd on macOS, matching Qt's `Qt.CTRL`.
+        let invert_shortcut =
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
+        if icons::icon_button(
+            ui,
+            "mask-invert",
+            false,
+            true,
+            "Invert current mask (Ctrl+I)",
+        )
+        .clicked()
+            || invert_shortcut
+        {
+            self.invert();
+            self.commit();
+        }
+        if icons::icon_button(
+            ui,
+            "mask-clear",
+            false,
+            true,
+            "Clear current mask level (Del)",
+        )
+        .clicked()
+        {
+            self.clear();
+            self.commit();
+        }
+        if self.multiple_masks == MultipleMasks::Exclusive
+            && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
+                .clicked()
+        {
+            self.clear_all();
+            self.commit();
+        }
+    }
+
     /// The direction of the active brush before Ctrl: the pencil follows the
-    /// Mask/Unmask state (silx `maskStateGroup`), .
+    /// Mask/Unmask state (silx `maskStateGroup`).
     fn brush_masks(&self) -> bool {
         self.active_tool == MaskTool::Pencil && self.mask_state
     }
@@ -2907,9 +2941,9 @@ mod tests {
     /// silx `pencilSetting.setVisible(self._drawingMode == "pencil")`.
     #[test]
     fn pencil_width_shows_only_for_the_pencil() {
-        assert!(!toolbar_shows(MaskTool::None, "Pencil size"));
-        assert!(!toolbar_shows(MaskTool::Rectangle, "Pencil size"));
-        assert!(toolbar_shows(MaskTool::Pencil, "Pencil size"));
+        assert!(!toolbar_shows(MaskTool::None, "Pencil size:"));
+        assert!(!toolbar_shows(MaskTool::Rectangle, "Pencil size:"));
+        assert!(toolbar_shows(MaskTool::Pencil, "Pencil size:"));
     }
 
     /// silx `_initDrawGroupBox`: browse, rectangle, ellipse, polygon, pencil,

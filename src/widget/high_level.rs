@@ -9187,20 +9187,22 @@ impl PlotWidget {
             .map(|(d, _, _)| d.iter().map(|&v| v as f32).collect())
             .unwrap_or_default();
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
-        // silx "Mask not finite values" button (_BaseMaskToolsWidget.py:296-304).
-        if ui
-            .add_enabled(matches, egui::Button::new("Mask not finite values"))
-            .on_hover_text("Mask Not a Number and infinite values")
-            .clicked()
-        {
-            mask.mask_not_finite(&pixels);
-            mask.commit();
-        }
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         ui.add_enabled_ui(state.threshold_enabled(), |ui| {
             let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
             let range = self.mask_threshold_range(data);
             mask.show_threshold_group(ui, &pixels, matches, range);
+        });
+        // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
+        crate::widget::mask_tools::group_box(ui, "Other tools", |ui| {
+            if ui
+                .add_enabled(matches, egui::Button::new("Mask not finite values"))
+                .on_hover_text("Mask Not a Number and infinite values")
+                .clicked()
+            {
+                mask.mask_not_finite(&pixels);
+                mask.commit();
+            }
         });
     }
 

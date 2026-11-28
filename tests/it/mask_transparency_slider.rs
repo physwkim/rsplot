@@ -8,6 +8,7 @@
 //! lowers the widget's transparency. `show_toolbar` is pure egui (the overlay
 //! LUT upload is a separate GPU step), so no wgpu render state is needed.
 
+use egui_kittest::kittest::NodeT;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -38,9 +39,7 @@ fn dragging_the_transparency_slider_lowers_the_overlay_alpha() {
     // low value. The label text and the slider share the label "Display:",
     // so disambiguate by the slider's accesskit role (egui renders a Slider as
     // a SpinButton node).
-    let rect = harness
-        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Display:")
-        .rect();
+    let rect = harness.get_by_role(egui::accesskit::Role::Slider).rect();
     // Overshoot far past the left edge so the value clamps to the slider
     // minimum regardless of the track's interior insets.
     let start = egui::pos2(rect.center().x, rect.center().y);
@@ -58,12 +57,11 @@ fn dragging_the_transparency_slider_lowers_the_overlay_alpha() {
     // The wiring identity: the widget's transparency now equals what the slider
     // displays (so the rendered slider drove `set_transparency`), and it dropped
     // far below the 0.8 default to the slider minimum, 0.3 (silx slider 3..10 of 10).
-    let node = harness.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Display:");
-    let shown: f32 = node
-        .value()
-        .expect("slider exposes its value")
-        .parse()
-        .expect("slider value parses as a number");
+    let node = harness.get_by_role(egui::accesskit::Role::Slider);
+    let shown = node
+        .accesskit_node()
+        .numeric_value()
+        .expect("slider exposes its value") as f32;
     let alpha = widget.borrow().transparency();
     assert!(
         (alpha - shown).abs() < 1e-3,

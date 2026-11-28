@@ -39,3 +39,25 @@ fn mask_colours_are_api_only() {
     let (h, _) = plot2d();
     assert!(h.query_by_label("Reset color").is_none());
 }
+
+#[test]
+fn panel_groups_follow_silx_order() {
+    let (h, _) = plot2d();
+    let y = |label: &str| {
+        h.query_all_by_label(label)
+            .map(|n| n.rect().min.y)
+            .min_by(f32::total_cmp)
+            .unwrap_or_else(|| panic!("no {label} group"))
+    };
+    let ys = [y("Mask"), y("Draw tools"), y("Threshold"), y("Other tools")];
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+}
+
+#[test]
+fn mask_level_is_a_spinbox_before_the_display_slider() {
+    let (h, _) = plot2d();
+    let level = h.get_by_label("Mask level:").rect();
+    let display = h.get_by_label("Display:").rect();
+    assert!(level.min.y < display.min.y);
+    assert!(h.query_by_label("Transparent").is_some() && h.query_by_label("Opaque").is_some());
+}
