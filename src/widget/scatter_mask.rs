@@ -642,18 +642,6 @@ impl ScatterMaskWidget {
                              A mask can have up to 255 non-overlapping levels.",
                         );
                 }
-                let mut c = self.current_mask_color();
-                if ui
-                    .color_edit_button_srgba(&mut c)
-                    .on_hover_text("Overlay color for the current mask level")
-                    .changed()
-                {
-                    let [r, g, b, _] = c.to_srgba_unmultiplied();
-                    self.set_mask_colors([r, g, b], Some(self.level));
-                }
-                if ui.button("Reset color").clicked() {
-                    self.reset_mask_colors(Some(self.level));
-                }
                 ui.end_row();
                 let mut alpha = self.alpha;
                 if ui

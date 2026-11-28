@@ -1190,30 +1190,6 @@ impl MaskToolsWidget {
                     );
             }
 
-            // Per-level overlay color override (silx `getCurrentMaskColor` /
-            // `setMaskColors` / `resetMaskColors`,
-            // _BaseMaskToolsWidget.py:973-1042): the swatch shows the current
-            // level's effective color (its override if set, else the base
-            // color) and editing it sets that level's override via the tested
-            // `set_mask_colors`; "Reset color" clears the override so the level
-            // falls back to the base color through `reset_mask_colors`.
-            let mut level_color = self.current_mask_color();
-            if ui
-                .color_edit_button_srgba(&mut level_color)
-                .on_hover_text("Overlay color for the current mask level")
-                .changed()
-            {
-                let [r, g, b, _] = level_color.to_srgba_unmultiplied();
-                self.set_mask_colors([r, g, b], Some(self.level));
-            }
-            if ui
-                .button("Reset color")
-                .on_hover_text("Reset the current level's color to the default")
-                .clicked()
-            {
-                self.reset_mask_colors(Some(self.level));
-            }
-
             // Overlay transparency (silx `transparencySlider` -> `_setMaskColors`,
             // _BaseMaskToolsWidget.py:554-577): the selected level renders at this
             // alpha, other masked levels at half. Routed through `set_transparency`

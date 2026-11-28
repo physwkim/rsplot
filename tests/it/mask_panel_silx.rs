@@ -33,3 +33,9 @@ fn there_is_no_eraser_tool() {
     let (h, _) = plot2d();
     assert!(h.query_by_label("Eraser").is_none());
 }
+
+#[test]
+fn mask_colours_are_api_only() {
+    let (h, _) = plot2d();
+    assert!(h.query_by_label("Reset color").is_none());
+}
