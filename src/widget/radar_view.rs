@@ -316,6 +316,8 @@ const DATA_STROKE: Color32 = Color32::WHITE;
 /// Blue 2px outline of the visible rect (silx `_VISIBLE_PEN`,
 /// `RadarView.py:168-169`).
 const VISIBLE_STROKE: Color32 = Color32::BLUE;
+/// Tooltip of the widget (silx `_TOOLTIP`).
+const TOOLTIP: &str = "Radar View:\nBlue contour: Visible area\nGray area: The image";
 /// Default widget size in points (silx `_PIXMAP_SIZE = 256`,
 /// `RadarView.py:174`).
 pub const DEFAULT_SIZE: f32 = 256.0;
@@ -499,6 +501,7 @@ impl RadarView {
     /// `RadarView.py:241-242`).
     pub fn ui(&mut self, ui: &mut egui::Ui, desired_size: Vec2) -> RadarResponse {
         let (rect, response) = ui.allocate_exact_size(desired_size, Sense::drag());
+        let response = response.on_hover_text(TOOLTIP);
 
         let mut dragged_limits = None;
 
@@ -1031,6 +1034,22 @@ mod tests {
         assert_eq!(frame(None), egui::CursorIcon::Grab);
         frame(Some(outside));
         assert_eq!(frame(None), egui::CursorIcon::Default);
+    }
+
+    /// silx `_TOOLTIP`.
+    #[test]
+    fn hovering_the_radar_explains_its_contours() {
+        use egui_kittest::kittest::Queryable;
+        let mut view = RadarView::default();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(300.0, 300.0))
+            .build_ui(move |ui| {
+                view.ui(ui, vec2(200.0, 200.0));
+            });
+        h.run();
+        h.hover_at(pos2(100.0, 100.0));
+        h.run();
+        h.get_by_label("Radar View:\nBlue contour: Visible area\nGray area: The image");
     }
 
     /// A visible active-item rect is a scene item, so `itemsBoundingRect`
