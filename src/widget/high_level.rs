@@ -7846,7 +7846,9 @@ impl PlotWidget {
     /// Draw an egui-native plot toolbar.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
-        toolbar_row(ui, |ui| self.show_toolbar_controls(ui, &mut out, None));
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, None, None)
+        });
         out
     }
 
@@ -7860,7 +7862,7 @@ impl PlotWidget {
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools))
+            self.show_toolbar_controls(ui, &mut out, Some(tools), None)
         });
         out
     }
@@ -7929,7 +7931,7 @@ impl PlotWidget {
         let mut out = ToolbarResponse::default();
         let mut extra = None;
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None);
+            self.show_toolbar_controls(ui, &mut out, None, None);
             icons::toolbar_separator(ui);
             extra = Some(add_contents(ui, self));
         });
@@ -7937,6 +7939,20 @@ impl PlotWidget {
             out,
             extra.expect("egui horizontal layout closure should run exactly once"),
         )
+    }
+
+    /// The standard toolbar with `menu` drawn inside its trailing "…" menu,
+    /// where this crate's own controls that silx's toolbar lacks go.
+    pub(crate) fn show_toolbar_menu_with(
+        &mut self,
+        ui: &mut egui::Ui,
+        menu: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        let mut out = ToolbarResponse::default();
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, None, Some(menu))
+        });
+        out
     }
 
     /// Draw toolbar then plot in the remaining UI.
@@ -7965,6 +7981,7 @@ impl PlotWidget {
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
         inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
+        menu_extra: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
         use crate::widget::toolbars::{CurveToolBar, InteractiveModeToolBar, OutputToolBar};
         let kind = self.toolbar_kind;
@@ -8035,6 +8052,9 @@ impl PlotWidget {
                 if ui.checkbox(&mut stats, "Curves stats").changed() {
                     out.stats_clicked = true;
                 }
+            }
+            if let Some(menu_extra) = menu_extra {
+                menu_extra(ui);
             }
             // silx `PanWithArrowKeysAction` (a control-menu entry).
             let mut pan = self.pan_with_arrow_keys();
@@ -11981,6 +12001,19 @@ impl Plot1D {
         let toolbar = self.show_toolbar(ui);
         let plot = self.show(ui);
         PlotWithToolbarResponse { toolbar, plot }
+    }
+
+    /// Like [`show_toolbar`](Self::show_toolbar) with `menu` drawn inside the
+    /// toolbar's trailing "…" menu.
+    pub(crate) fn show_toolbar_menu_with(
+        &mut self,
+        ui: &mut egui::Ui,
+        menu: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        self.inner.tool_checked = self.tool_checks();
+        let out = self.inner.show_toolbar_menu_with(ui, menu);
+        self.finish_toolbar(ui, &out);
+        out
     }
 
     /// Draw the toolbar plus caller controls, its tool windows, then the plot.
