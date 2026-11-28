@@ -19917,7 +19917,11 @@ impl StackView {
             Some(callback) => callback(index),
             None => format!(
                 "{} z={}",
-                self.stack_name.as_deref().unwrap_or("Image"),
+                // Python `self._stack_name or "Image"`: an empty name is unset.
+                self.stack_name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Image"),
                 crate::widget::stats_widget::format_g_python(self.image_z(index), 6)
             ),
         }

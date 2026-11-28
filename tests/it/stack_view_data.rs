@@ -428,3 +428,14 @@ fn set_colormap_named_builds_a_colormap_from_the_arguments() {
     assert_eq!(cm.normalization, Normalization::Linear);
     assert!(cm.vmin_auto && cm.vmax_auto);
 }
+
+/// silx `_defaultTitleCallback` uses `self._stack_name or "Image"`, so an empty
+/// name titles the frame as an unnamed stack.
+#[test]
+fn an_empty_stack_name_titles_the_frame_as_image() {
+    let mut v = loaded();
+    v.set_stack_name(Some(""));
+    v.set_frame(1);
+    frame(&mut v, 0.0);
+    assert_eq!(v.graph_title(), Some("Image z=1"));
+}
