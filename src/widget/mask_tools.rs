@@ -1331,9 +1331,12 @@ impl MaskToolsWidget {
             // The labels sit under the slider's two ends (grid columns 1 and 3).
             ui.horizontal(|ui| {
                 ui.add_space(label_width);
-                ui.label(egui::RichText::new("Transparent").small().strong());
+                // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
+                let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
+                let caption = |t| egui::RichText::new(t).font(font.clone());
+                ui.label(caption("Transparent"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("Opaque").small().strong());
+                    ui.label(caption("Opaque"));
                 });
             });
         });

@@ -273,3 +273,14 @@ fn display_slider_groove_is_filled_blue_left_of_the_handle() {
     assert!(i32::from(left[2]) - i32::from(left[0]) > 80, "{left:?}");
     assert!(i32::from(right[2]) - i32::from(right[0]) < 30, "{right:?}");
 }
+
+/// The captions are `<small><b>` labels: silx's dock measures "Transparent"
+/// 61 px and "Opaque" 39 px wide in bold.
+#[test]
+fn transparency_captions_are_silx_sized_bold_text() {
+    let (h, _) = plot2d();
+    let t = h.get_by_label("Transparent").rect().width();
+    let o = h.get_by_label("Opaque").rect().width();
+    assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
+    assert!((o - 39.1).abs() < 1.5, "Opaque {o}");
+}
