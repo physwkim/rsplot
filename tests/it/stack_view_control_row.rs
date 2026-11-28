@@ -59,3 +59,29 @@ fn choosing_a_plane_changes_the_browsed_dimension() {
     h.run();
     assert_eq!(app.borrow().browser_label(), "Image index (Dim1):");
 }
+
+/// silx `setStack` turns a list of 2D frames into a 3D stack, so the plane
+/// combo shows and the perspective reslices it.
+#[test]
+fn frames_loaded_with_set_stack_are_a_volume_with_the_plane_combo() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    let frames = (0..4).map(|_| vec![0.0; 6]).collect();
+    v.set_stack(3, 2, frames, Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let app = Rc::new(RefCell::new(v));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
+    h.run();
+    assert!(h.query_by_label("Axes selection:").is_some());
+    app.borrow_mut()
+        .set_perspective(rsplot::StackPerspective::Axis2);
+    h.run();
+    assert_eq!(app.borrow().browser_label(), "Image index (Dim2):");
+    assert_eq!(app.borrow().frame_count(), 3);
+}

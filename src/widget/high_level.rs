@@ -18902,8 +18902,8 @@ pub struct StackView {
     /// draw (silx `setOptionVisible`).
     options_visible: bool,
     /// The source 3D volume (`flat data`, `[d0, d1, d2]`) when loaded via
-    /// [`set_volume`](Self::set_volume); `None` in flat-frames mode
-    /// ([`set_stack`](Self::set_stack)). Re-sliced when the perspective changes.
+    /// [`set_volume`](Self::set_volume) or [`set_stack`](Self::set_stack);
+    /// `None` while empty. Re-sliced when the perspective changes.
     volume: Option<(Vec<f32>, [usize; 3])>,
     /// Which volume dimension the frame slider browses (silx perspective).
     perspective: StackPerspective,
@@ -19002,10 +19002,9 @@ impl StackView {
     }
 
     /// [`set_stack`](Self::set_stack) with the other `silx StackView.setStack`
-    /// arguments, as [`set_volume_with`](Self::set_volume_with): `perspective`
-    /// (`None` keeps the current one; the frames are already sliced, so it only
-    /// sets the dimension the frames are taken to run along), `reset` and
-    /// `calibrations` (`None` keeps the current ones).
+    /// arguments. The frames are loaded as the volume `[n, height, width]`
+    /// through [`set_volume_with`](Self::set_volume_with), so the perspective
+    /// reslices them like any other stack.
     pub fn set_stack_with(
         &mut self,
         (width, height): (u32, u32),
@@ -19024,30 +19023,11 @@ impl StackView {
                 });
             }
         }
-        self.width = width;
-        self.height = height;
-        self.frames = frames;
-        self.apply_colormap(colormap);
-        if let Some(perspective) = perspective
-            && perspective != self.perspective
-        {
-            self.perspective = perspective;
-            // silx `setStack(perspective=)` goes through `setPerspective`.
-            self.stack_events
-                .push(StackViewEvent::PlaneSelectionChanged(perspective));
-        }
-        if let Some(calibrations) = calibrations {
-            self.calibrations = calibrations;
-        }
-        self.keep_view_on_add = !reset;
-        self.goto_frame(0);
-        self.mark_dirty();
-        // Pre-sliced frames are not volume-browsable; leave perspective mode.
-        self.volume = None;
-        self.stack_events.push(StackViewEvent::StackChanged(
-            expected.saturating_mul(self.frames.len()),
-        ));
-        Ok(())
+        // silx `setStack` turns a list of 2D frames into a 3D stack
+        // (`ListOfImages`): one representation, the volume `[n, h, w]`.
+        let shape = [frames.len(), height as usize, width as usize];
+        let data = frames.into_iter().flatten().collect();
+        self.set_volume_with(data, shape, colormap, perspective, reset, calibrations)
     }
 
     /// Load a 3D volume and browse it as a stack along the current
@@ -19057,7 +19037,7 @@ impl StackView {
     /// element `(i, j, k)` at offset `(i * d1 + j) * d2 + k`. Unlike
     /// [`set_stack`](Self::set_stack) (which takes already-sliced frames), this
     /// keeps the volume so [`set_perspective`](Self::set_perspective) can
-    /// re-slice it along a different dimension. The axis labels are updated for
+    /// re-slice it along a different dimension (as does `set_stack`). The axis labels are updated for
     /// the current perspective.
     pub fn set_volume(
         &mut self,
@@ -19115,7 +19095,7 @@ impl StackView {
     }
 
     /// The volume dimension currently browsed by the frame slider (silx
-    /// `getPerspective`). Always [`StackPerspective::Axis0`] in flat-frames mode.
+    /// `getPerspective`).
     pub fn perspective(&self) -> StackPerspective {
         self.perspective
     }
@@ -19305,7 +19285,7 @@ impl StackView {
     ///
     /// Operates on the loaded volume under the current
     /// [`perspective`](Self::perspective); see [`stack_aligned_profile`] for the
-    /// band-placement rule. Returns `None` in flat-frames mode (no volume) or on
+    /// band-placement rule. Returns `None` without a loaded stack or on
     /// a shape mismatch. The data-layer half of the 3D-profile tool; rendering the
     /// stacked profile in a side plot is the caller's UI.
     pub fn stack_aligned_profile(
@@ -19329,8 +19309,8 @@ impl StackView {
 
     /// Extract a line-segment profile from every frame along the browsed
     /// dimension and stack them (silx `Profile3DToolBar`'s
-    /// `ProfileImageStackLineROI`). Requires a loaded volume; returns `None` in
-    /// flat-frames mode.
+    /// `ProfileImageStackLineROI`). Requires a loaded volume; returns `None`
+    /// without one.
     pub fn stack_line_profile(
         &self,
         start: (f64, f64),
@@ -19357,19 +19337,13 @@ impl StackView {
     }
 
     /// The volume as the profile manager profiles it (silx `ImageStack`): the
-    /// loaded volume, or the flat frames stacked along dimension 0.
+    /// loaded volume.
     fn profile_stack_item(&self) -> Option<StackItem> {
         if self.frames.is_empty() {
             return None;
         }
-        let (data, shape, perspective) = match &self.volume {
-            Some((data, shape)) => (data.clone(), *shape, self.perspective),
-            None => (
-                self.frames.concat(),
-                [self.frames.len(), self.height as usize, self.width as usize],
-                StackPerspective::Axis0,
-            ),
-        };
+        let (data, shape) = self.volume.as_ref()?;
+        let (data, shape, perspective) = (data.clone(), *shape, self.perspective);
         let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
         Some(StackItem {
             data,
@@ -19727,9 +19701,8 @@ impl StackView {
     }
 
     /// Show a perspective selector — a combo box choosing which volume
-    /// dimension the frame slider browses (silx `PlaneSelectionWidget`). Only
-    /// meaningful after [`set_volume`](Self::set_volume); a no-op in flat-frames
-    /// mode. Typically called before [`Self::show_frame_controls`].
+    /// dimension the frame slider browses (silx `PlaneSelectionWidget`). A no-op
+    /// while no stack is loaded. Typically called before [`Self::show_frame_controls`].
     pub fn perspective_ui(&mut self, ui: &mut egui::Ui) {
         if !self.options_visible || self.volume.is_none() {
             return;
