@@ -19918,18 +19918,25 @@ impl StackView {
             format!("Dim{}-Dim{}", first + y, first + x)
         };
         ui.label("Axes selection:");
-        let mut selected = self.perspective;
-        egui::ComboBox::from_id_salt("stack_view_plane_selection")
-            .selected_text(name(selected))
-            .show_ui(ui, |ui| {
-                for option in [
-                    StackPerspective::Axis0,
-                    StackPerspective::Axis1,
-                    StackPerspective::Axis2,
-                ] {
-                    ui.selectable_value(&mut selected, option, name(option));
-                }
-            });
+        let planes = [
+            StackPerspective::Axis0,
+            StackPerspective::Axis1,
+            StackPerspective::Axis2,
+        ];
+        // silx `PlanesWidget._setCBChoices`: the view of each plane as its icon.
+        let items = planes.map(|p| {
+            let icon = match p {
+                StackPerspective::Axis0 => "cube-front",
+                StackPerspective::Axis1 => "cube-bottom",
+                StackPerspective::Axis2 => "cube-left",
+            };
+            (icon, name(p))
+        });
+        let current = planes
+            .iter()
+            .position(|&p| p == self.perspective)
+            .unwrap_or(0);
+        let selected = planes[icons::icon_combo(ui, "stack_view_plane_selection", current, &items)];
         self.set_perspective(selected);
     }
 

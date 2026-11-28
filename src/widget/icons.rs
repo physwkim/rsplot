@@ -512,6 +512,60 @@ fn toolbar_grip(ui: &mut Ui, width: f32) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
+/// Edge of the icon of a combo entry: Qt `PM_SmallIconSize`.
+const COMBO_ICON_PX: f32 = 16.0;
+
+fn combo_icon(ui: &Ui, name: &'static str) -> Option<egui::Image<'static>> {
+    let ppp = ui.ctx().pixels_per_point();
+    let px = (COMBO_ICON_PX * ppp).round().max(1.0) as u32;
+    let bg = ui.visuals().panel_fill.to_array();
+    let tex = texture(
+        ui.ctx(),
+        name,
+        px,
+        ui.visuals().dark_mode,
+        IconMode::Normal,
+        [bg[0], bg[1], bg[2]],
+    )?;
+    Some(egui::Image::new(egui::load::SizedTexture::new(
+        tex.id(),
+        vec2(COMBO_ICON_PX, COMBO_ICON_PX),
+    )))
+}
+
+/// A `QComboBox` whose entries carry an icon before their text, shown in the
+/// box and in the list. Returns the entry picked this frame, else `selected`.
+pub(crate) fn icon_combo(
+    ui: &mut Ui,
+    id_salt: &str,
+    selected: usize,
+    items: &[(&'static str, String)],
+) -> usize {
+    let entry = |ui: &Ui, (icon, text): &(&'static str, String)| match combo_icon(ui, icon) {
+        Some(image) => egui::Button::image_and_text(image, text.as_str()),
+        None => egui::Button::new(text.as_str()),
+    };
+    let button = ui.add(entry(ui, &items[selected]));
+    ui.ctx().accesskit_node_builder(button.id, |node| {
+        node.set_role(egui::accesskit::Role::ComboBox);
+    });
+    let mut picked = selected;
+    egui::Popup::menu(&button)
+        .id(egui::Id::new(id_salt))
+        .show(|ui| {
+            for (index, item) in items.iter().enumerate() {
+                if ui
+                    .add(entry(ui, item).selected(index == selected))
+                    .clicked()
+                {
+                    picked = index;
+                    ui.close();
+                }
+            }
+        });
+    picked
+}
+
 /// An icon button when silx shows an icon for this action, else the text
 /// button (silx has no icon file for it).
 pub(crate) fn icon_or_text_button(
@@ -529,7 +583,7 @@ pub(crate) fn icon_or_text_button(
     }
 }
 
-/// Number of textured (icon) meshes `add` paints; for tests.
+/// Number of textured (icon) meshes and image rects `add` paints; for tests.
 #[cfg(test)]
 pub(crate) fn textured_meshes(add: impl FnOnce(&mut Ui)) -> usize {
     let ctx = Context::default();
@@ -546,7 +600,11 @@ pub(crate) fn textured_meshes(add: impl FnOnce(&mut Ui)) -> usize {
     out.textures_delta.clear();
     out.shapes
         .iter()
-        .filter(|c| matches!(&c.shape, egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default()))
+        .filter(|c| match &c.shape {
+            egui::Shape::Mesh(m) => m.texture_id != egui::TextureId::default(),
+            egui::Shape::Rect(r) => r.fill_texture_id() != egui::TextureId::default(),
+            _ => false,
+        })
         .count()
 }
 
@@ -575,6 +633,18 @@ mod tests {
         ] {
             assert!(svg_source(name).is_some(), "{name} is not bundled");
         }
+    }
+
+    #[test]
+    fn an_icon_combo_paints_the_icon_of_the_selected_entry() {
+        let items = [
+            ("cube-front", "Dim1-Dim2".to_owned()),
+            ("cube-bottom", "Dim0-Dim2".to_owned()),
+        ];
+        let n = textured_meshes(|ui| {
+            assert_eq!(icon_combo(ui, "combo", 1, &items), 1);
+        });
+        assert_eq!(n, 1);
     }
 
     #[test]
