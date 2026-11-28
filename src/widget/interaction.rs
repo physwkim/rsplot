@@ -127,7 +127,7 @@ pub fn zoom_about(
 /// the axes silx moves together (`Pan.drag` and `applyZoomToPlot` update x, y,
 /// and y2 in the same call, `PlotInteraction.py:260-335`,
 /// `_utils/panzoom.py:132-176`).
-pub type ViewLimits = (Limits, Option<(f64, f64)>);
+pub type ViewLimits = (Limits, (f64, f64));
 
 /// Translate the whole view — left axes *and* the right (y2) axis — by a
 /// screen-space drag delta, mirroring silx `Pan.drag`
@@ -152,7 +152,7 @@ pub fn pan_view(
     let next = pan(limits, area, delta_px, x_scale, y_scale);
     let h = area.height().max(1.0) as f64;
     // Same flipped-Y convention as `pan`: a downward drag shifts the view up.
-    let next_y2 = y2.map(|(lo, hi)| pan_axis(lo, hi, -(delta_px.y as f64), h, y_scale));
+    let next_y2 = pan_axis(y2.0, y2.1, -(delta_px.y as f64), h, y_scale);
     (next, next_y2)
 }
 
@@ -162,8 +162,7 @@ pub fn pan_view(
 /// centre pixel mapped through the *right-axis* transform (silx
 /// `plot.pixelToData(cx, cy, axis="right")`). The left-Y `y_scale` drives the
 /// y2 log flag exactly as silx passes `plot.getYAxis()._isLogarithmic()` for
-/// the right axis too. A `None` `cy2` (no right-axis transform this frame)
-/// leaves y2 unchanged.
+/// the right axis too.
 ///
 /// `enabled` mirrors silx's `EnabledAxes` gating inside
 /// `applyZoomToPlot` (`if enabled.xaxis: ...`): a disabled axis keeps its
@@ -173,7 +172,7 @@ pub fn zoom_view_about(
     view: ViewLimits,
     factor: f64,
     centre: (f64, f64),
-    cy2: Option<f64>,
+    cy2: f64,
     x_scale: Scale,
     y_scale: Scale,
     enabled: EnabledAxes,
@@ -193,11 +192,10 @@ pub fn zoom_view_about(
     } else {
         (y_min, y_max)
     };
-    let next_y2 = match (y2, cy2) {
-        (Some((lo, hi)), Some(c)) if enabled.y2 => {
-            Some(scale_1d_range(y_scale, lo, hi, c, silx_scale))
-        }
-        (y2, _) => y2,
+    let next_y2 = if enabled.y2 {
+        scale_1d_range(y_scale, y2.0, y2.1, cy2, silx_scale)
+    } else {
+        y2
     };
     ((nx0, nx1, ny0, ny1), next_y2)
 }
@@ -2145,11 +2143,11 @@ pub enum PlotPointerEvent {
         pixel: (f32, f32),
     },
     /// The display limits changed (silx `"limitsChanged"`), carrying the new
-    /// left-X, left-Y, and (optional) right-Y2 ranges as `(min, max)` tuples.
+    /// left-X, left-Y and right-Y2 ranges as `(min, max)` tuples.
     LimitsChanged {
         x: (f64, f64),
         y: (f64, f64),
-        y2: Option<(f64, f64)>,
+        y2: (f64, f64),
     },
 }
 
@@ -2188,7 +2186,7 @@ impl PlotPointerEvent {
 
     /// Build a [`PlotPointerEvent::LimitsChanged`] (silx
     /// `prepareLimitsChangedSignal`).
-    pub fn limits_changed(x: (f64, f64), y: (f64, f64), y2: Option<(f64, f64)>) -> Self {
+    pub fn limits_changed(x: (f64, f64), y: (f64, f64), y2: (f64, f64)) -> Self {
         PlotPointerEvent::LimitsChanged { x, y, y2 }
     }
 }
@@ -2412,32 +2410,18 @@ mod tests {
         // range. Drag 10px down on a 100px-high area: left y [0,10] shifts +1,
         // y2 [0,100] shifts +10 (both by 10% of their span).
         let (out, y2) = pan_view(
-            ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0))),
+            ((0.0, 10.0, 0.0, 10.0), (0.0, 100.0)),
             area_100(),
             vec2(0.0, 10.0),
             Scale::Linear,
             Scale::Linear,
         );
         assert!(close(out, (0.0, 10.0, 1.0, 11.0)), "{out:?}");
-        let (lo, hi) = y2.expect("y2 present");
+        let (lo, hi) = y2;
         assert!(
             (lo - 10.0).abs() <= 1e-9 && (hi - 110.0).abs() <= 1e-9,
             "{lo} {hi}"
         );
-    }
-
-    #[test]
-    fn pan_view_without_y2_axis_stays_none() {
-        // No right axis: the view pans exactly like `pan` and y2 stays absent.
-        let (out, y2) = pan_view(
-            ((0.0, 10.0, 0.0, 10.0), None),
-            area_100(),
-            vec2(10.0, 0.0),
-            Scale::Linear,
-            Scale::Linear,
-        );
-        assert!(close(out, (-1.0, 9.0, 0.0, 10.0)), "{out:?}");
-        assert_eq!(y2, None);
     }
 
     #[test]
@@ -2447,16 +2431,16 @@ mod tests {
         // about the middle of both axes: left y [0,10] -> [2.5,7.5], y2
         // [0,100] about 50 -> [25,75].
         let (out, y2) = zoom_view_about(
-            ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0))),
+            ((0.0, 10.0, 0.0, 10.0), (0.0, 100.0)),
             0.5,
             (5.0, 5.0),
-            Some(50.0),
+            50.0,
             Scale::Linear,
             Scale::Linear,
             EnabledAxes::default(),
         );
         assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
-        let (lo, hi) = y2.expect("y2 present");
+        let (lo, hi) = y2;
         assert!(
             (lo - 25.0).abs() <= 1e-9 && (hi - 75.0).abs() <= 1e-9,
             "{lo} {hi}"
@@ -2467,13 +2451,13 @@ mod tests {
     fn zoom_view_about_disabled_axis_keeps_its_range() {
         // silx `applyZoomToPlot` skips each disabled axis independently
         // (`if enabled.xaxis:` / `yaxis` / `y2axis`, _utils/panzoom.py:150-166).
-        let view = ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0)));
+        let view = ((0.0, 10.0, 0.0, 10.0), (0.0, 100.0));
         let zoom = |enabled| {
             zoom_view_about(
                 view,
                 0.5,
                 (5.0, 5.0),
-                Some(50.0),
+                50.0,
                 Scale::Linear,
                 Scale::Linear,
                 enabled,
@@ -2481,13 +2465,13 @@ mod tests {
         };
         let (out, y2) = zoom(EnabledAxes::new(false, true, true));
         assert!(close(out, (0.0, 10.0, 2.5, 7.5)), "{out:?}");
-        assert_eq!(y2, Some((25.0, 75.0)));
+        assert_eq!(y2, (25.0, 75.0));
         let (out, y2) = zoom(EnabledAxes::new(true, false, true));
         assert!(close(out, (2.5, 7.5, 0.0, 10.0)), "{out:?}");
-        assert_eq!(y2, Some((25.0, 75.0)), "left Y off leaves y2 zooming");
+        assert_eq!(y2, (25.0, 75.0), "left Y off leaves y2 zooming");
         let (out, y2) = zoom(EnabledAxes::new(true, true, false));
         assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
-        assert_eq!(y2, Some((0.0, 100.0)), "y2 off keeps y2 only");
+        assert_eq!(y2, (0.0, 100.0), "y2 off keeps y2 only");
     }
 
     #[test]
@@ -2497,34 +2481,18 @@ mod tests {
         let y2_before = (0.0, 100.0);
         let cy2 = 80.0;
         let (_, y2) = zoom_view_about(
-            ((0.0, 10.0, 0.0, 10.0), Some(y2_before)),
+            ((0.0, 10.0, 0.0, 10.0), y2_before),
             0.3,
             (5.0, 5.0),
-            Some(cy2),
+            cy2,
             Scale::Linear,
             Scale::Linear,
             EnabledAxes::default(),
         );
-        let (lo, hi) = y2.expect("y2 present");
+        let (lo, hi) = y2;
         let frac_before = (cy2 - y2_before.0) / (y2_before.1 - y2_before.0);
         let frac_after = (cy2 - lo) / (hi - lo);
         assert!((frac_before - frac_after).abs() <= 1e-9, "{lo} {hi}");
-    }
-
-    #[test]
-    fn zoom_view_about_without_centre_leaves_y2_unchanged() {
-        // No right-axis transform this frame (`cy2 == None`): y2 unchanged.
-        let (out, y2) = zoom_view_about(
-            ((0.0, 10.0, 0.0, 10.0), Some((0.0, 100.0))),
-            0.5,
-            (5.0, 5.0),
-            None,
-            Scale::Linear,
-            Scale::Linear,
-            EnabledAxes::default(),
-        );
-        assert!(close(out, (2.5, 7.5, 2.5, 7.5)), "{out:?}");
-        assert_eq!(y2, Some((0.0, 100.0)));
     }
 
     fn run_gesture(steps: &[(&str, Pos2, MouseButton)]) -> Vec<GestureEvent> {
@@ -3609,21 +3577,15 @@ mod tests {
 
     #[test]
     fn limits_changed_carries_ranges() {
-        let ev = PlotPointerEvent::limits_changed((0.0, 10.0), (1.0, 5.0), Some((2.0, 8.0)));
+        let ev = PlotPointerEvent::limits_changed((0.0, 10.0), (1.0, 5.0), (2.0, 8.0));
         assert_eq!(
             ev,
             PlotPointerEvent::LimitsChanged {
                 x: (0.0, 10.0),
                 y: (1.0, 5.0),
-                y2: Some((2.0, 8.0)),
+                y2: (2.0, 8.0),
             }
         );
-        // No y2 axis -> None.
-        let ev = PlotPointerEvent::limits_changed((0.0, 10.0), (1.0, 5.0), None);
-        assert!(matches!(
-            ev,
-            PlotPointerEvent::LimitsChanged { y2: None, .. }
-        ));
     }
 
     #[test]

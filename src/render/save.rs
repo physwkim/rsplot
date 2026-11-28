@@ -1353,10 +1353,10 @@ pub fn render_plot_rgba(
     let transform_right = plot.transform_y2_fitted(area);
     let ortho_left = transform.ortho_matrix_f64();
     let axis_scale_left = transform.axis_scales();
-    let (ortho_right, axis_scale_right) = match &transform_right {
-        Some(t) => (t.ortho_matrix_f64(), t.axis_scales()),
-        None => (ortho_left, axis_scale_left),
-    };
+    let (ortho_right, axis_scale_right) = (
+        transform_right.ortho_matrix_f64(),
+        transform_right.axis_scales(),
+    );
     // Per-extra-axis matrices (parallel to plot.extra); curves on extra axes
     // render in saves even though their tick chrome is not drawn here. An axis
     // with no range falls back to the left matrix.

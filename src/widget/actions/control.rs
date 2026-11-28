@@ -109,11 +109,11 @@ fn apply_zoom(plot: &mut PlotWidget, scale: f64) {
         None => {
             let (nx0, nx1) = scale_1d_range_about_midpoint(x_scale, xmin, xmax, scale);
             let (ny0, ny1) = scale_1d_range_about_midpoint(y_scale, ymin, ymax, scale);
-            let y2 = y2.map(|(lo, hi)| scale_1d_range_about_midpoint(y_scale, lo, hi, scale));
+            let y2 = scale_1d_range_about_midpoint(y_scale, y2.0, y2.1, scale);
             ((nx0, nx1, ny0, ny1), y2)
         }
     };
-    plot.set_limits(nxmin, nxmax, nymin, nymax, ny2);
+    plot.set_limits(nxmin, nxmax, nymin, nymax, Some(ny2));
 }
 
 /// The pixel silx `applyZoomToPlot` zooms about by default:
@@ -136,10 +136,9 @@ pub fn zoom_view_about_pixel_centre(
     scale: f64,
 ) -> ViewLimits {
     let c = zoom_centre_pixel(area);
-    let Some(centre) = to_data(c, YAxis::Left) else {
+    let (Some(centre), Some((_, cy2))) = (to_data(c, YAxis::Left), to_data(c, YAxis::Right)) else {
         return view;
     };
-    let cy2 = to_data(c, YAxis::Right).map(|d| d.1);
     zoom_view_about(
         view,
         1.0 / scale,
@@ -245,7 +244,7 @@ mod tests {
         // silx applyZoomToPlot: cx = left + width // 2. Width 101 -> 50, not 50.5.
         let area = Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(101.0, 51.0));
         let t = Transform::new(0.0, 101.0, 0.0, 51.0, area);
-        let view = ((0.0, 101.0, 0.0, 51.0), None);
+        let view = ((0.0, 101.0, 0.0, 51.0), (0.0, 100.0));
         let ((x0, x1, y0, y1), _) = zoom_view_about_pixel_centre(
             view,
             area,

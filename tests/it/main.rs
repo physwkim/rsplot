@@ -110,6 +110,7 @@ mod profile_tracking;
 mod profile_windows;
 mod reset_zoom_defaults;
 mod reset_zoom_fixed_axes;
+mod right_axis_visibility;
 mod roi_band_unbounded_render;
 mod roi_color_stamp;
 mod roi_events;

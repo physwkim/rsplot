@@ -491,12 +491,11 @@ pub enum PlotEvent {
     SelectedItemsChanged,
     /// The display limits changed (pan, zoom, or programmatic update), carrying
     /// the new ranges (silx `limitsChanged`, `PlotEvents.py:176-184`): `x` and
-    /// `y` are the left axes' `(min, max)`, `y2` the right axis' `(min, max)` or
-    /// `None` when no right axis is in use.
+    /// `y` are the left axes' `(min, max)`, `y2` the right axis' `(min, max)`.
     LimitsChanged {
         x: (f64, f64),
         y: (f64, f64),
-        y2: Option<(f64, f64)>,
+        y2: (f64, f64),
     },
     /// A ROI was added to the collection at `index` (silx `sigRoiAdded`),
     /// whether programmatically ([`PlotWidget::add_roi`] /
@@ -3488,7 +3487,7 @@ fn current_curve_style(base: &CurveData, highlight: &CurveStyle, highlighted: bo
     resolved
 }
 
-type LimitsSnapshot = ((f64, f64, f64, f64), Option<(f64, f64)>);
+type LimitsSnapshot = ((f64, f64, f64, f64), (f64, f64));
 
 /// High-level plot widget matching silx `PlotWidget`'s role.
 ///
@@ -8550,7 +8549,7 @@ impl PlotWidget {
         let (_, _, ymin, ymax) = self.backend.plot().limits;
         self.set_limits_internal(
             (xmin, xmax, ymin, ymax),
-            self.backend.plot().y2,
+            Some(self.backend.plot().y2),
             Some(KeepDim::X),
             None,
         );
@@ -8574,7 +8573,7 @@ impl PlotWidget {
                 let (xmin, xmax, _, _) = self.backend.plot().limits;
                 self.set_limits_internal(
                     (xmin, xmax, ymin, ymax),
-                    self.backend.plot().y2,
+                    Some(self.backend.plot().y2),
                     Some(KeepDim::Y),
                     None,
                 );
@@ -11112,7 +11111,7 @@ impl PlotWidget {
         let fixed = FixedAxes {
             x: (!x_auto).then_some((plot.limits.0, plot.limits.1)),
             y_left: (!y_auto).then_some((plot.limits.2, plot.limits.3)),
-            y_right: plot.y2.filter(|_| !y2_auto),
+            y_right: (!y2_auto).then_some(plot.y2),
         };
         if !fixed.any() {
             let mut range = raw_data_range_from_bounds(&self.data_bounds);
@@ -20903,7 +20902,7 @@ mod tests {
     fn widget_reset_with_all_autoscale_off_is_noop() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 2.0));
+        plot.y2 = (0.0, 2.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(false);
         plot.set_y2_autoscale(false);
@@ -20912,7 +20911,7 @@ mod tests {
             data_bounds((10.0, 20.0), (-5.0, 5.0), Some((-1.0, 1.0))),
         );
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
-        assert_eq!(plot.y2, Some((0.0, 2.0)));
+        assert_eq!(plot.y2, (0.0, 2.0));
     }
 
     #[test]
@@ -22110,7 +22109,7 @@ mod tests {
         let limits = PlotPointerEvent::LimitsChanged {
             x: (0.0, 1.0),
             y: (0.0, 1.0),
-            y2: None,
+            y2: (0.0, 1.0),
         };
         assert_eq!(cursor_from_pointer_event(Some(&limits)), None);
         assert_eq!(cursor_from_pointer_event(None), None);

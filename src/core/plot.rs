@@ -260,8 +260,7 @@ pub struct DataRange {
 /// autoscale flag, and label — the per-axis state the left/right axes spread
 /// across dedicated `Plot` fields, generalized to N axes for silx-style
 /// multi-axis plots. Curves bound to an axis with no `range` fall back to the
-/// left transform (so they still draw), mirroring the right axis' `y2 == None`
-/// fallback.
+/// left transform (so they still draw).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtraAxis {
     /// Data range `(min, max)`, or `None` until set explicitly or autoscaled.
@@ -534,10 +533,13 @@ pub struct Plot {
     aspect_area: Option<Rect>,
     /// The dimension the last limits write kept; see [`Plot::fit_aspect`].
     aspect_keep: Option<KeepDim>,
-    /// Secondary right Y axis limits `(y2_min, y2_max)`, or `None` for no y2
-    /// axis. Curves bound to [`crate::YAxis::Right`] are plotted against it and
-    /// its ticks are drawn in the right gutter (linear, `doc/design.md` §13 A5).
-    pub y2: Option<(f64, f64)>,
+    /// Right Y axis limits `(y2_min, y2_max)`. They always exist, starting at
+    /// 0..100 (silx `PlotWidget.__init__`); whether the axis is drawn is
+    /// [`Self::has_right_axis`]. Curves bound to [`crate::YAxis::Right`] are
+    /// plotted against it.
+    pub y2: (f64, f64),
+    /// Whether an item is on the right axis; set by the backend from its items.
+    right_axis: bool,
     /// Additional stacked Y axes beyond the built-in left/right pair (silx-style
     /// multi-axis). `extra[i]` backs [`crate::YAxis::Extra(i)`](crate::YAxis::Extra);
     /// curves bound there plot against its range/scale and its ticks/label are
@@ -609,7 +611,7 @@ pub struct Plot {
     /// `None` reserves no extra left space.
     pub y_label: Option<String>,
     /// Right (y2) Y-axis label, drawn rotated at the far right; only shown when
-    /// a [`Self::y2`] axis exists. `None` reserves no extra right space.
+    /// the right axis is drawn ([`Self::has_right_axis`]). `None` reserves no extra right space.
     pub y2_label: Option<String>,
     /// Active curve's X label, overriding [`Self::x_label`] while that curve is
     /// active (silx `Axis._currentLabel`, set by `_setActiveItem` from the active
@@ -750,7 +752,7 @@ impl Default for EnabledAxes {
 /// One snapshot in [`Plot::limits_history`]: the left-axes limits plus the
 /// optional right (y2) axis range, mirroring silx `LimitsHistory`'s
 /// `(xmin, xmax, ymin, ymax, y2min, y2max)` tuple.
-type LimitsHistoryEntry = ((f64, f64, f64, f64), Option<(f64, f64)>);
+type LimitsHistoryEntry = ((f64, f64, f64, f64), (f64, f64));
 
 /// One entry of the base layer's back-to-front list
 /// ([`Plot::base_draw_list`]).
@@ -847,7 +849,8 @@ impl Plot {
             keep_aspect: false,
             aspect_area: None,
             aspect_keep: None,
-            y2: None,
+            y2: (0.0, 100.0),
+            right_axis: false,
             extra: Vec::new(),
             crosshair: false,
             crosshair_readout: false,
@@ -1001,6 +1004,19 @@ impl Plot {
     pub fn clear_rois(&mut self) {
         self.rois.clear();
         self.current_roi = None;
+    }
+
+    /// Whether the right Y axis is drawn: any item is on it (silx
+    /// `BackendOpenGL` `_plotFrame.isY2Axis`). The one rule for the right
+    /// axis' ticks, label, gutter and transform.
+    pub fn has_right_axis(&self) -> bool {
+        self.right_axis
+    }
+
+    /// Whether the right axis is drawn. The backend sets it from its items; a
+    /// caller that uploads curves without a backend sets it itself.
+    pub fn set_right_axis(&mut self, on: bool) {
+        self.right_axis = on;
     }
 
     /// Append the current view (left limits plus the y2 range) to the limits
@@ -1470,11 +1486,6 @@ impl Plot {
     /// Every range then goes through `setLimits(margins=True)` semantics: the
     /// silx `checkAxisLimits` repair first, then the data margins
     /// (`PlotWidget.py:2705-2716`).
-    ///
-    /// rsplot's `y2 == None` means "no right axis displayed" (silx always has
-    /// one), so the y2 range is written only when a right axis already exists
-    /// or right-axis data is present; a `None` y2 on a y2-less plot stays
-    /// `None` rather than conjuring an axis.
     pub fn force_reset_zoom_to_data_range(&mut self, data: DataRange) {
         self.force_reset_zoom_with_margins(data, self.data_margins);
     }
@@ -1516,9 +1527,7 @@ impl Plot {
         (y2_min, y2_max) = DataMargins::expand_axis(y2_min, y2_max, m.y_min, m.y_max, self.y_scale);
 
         self.limits = (x_min, x_max, y_min, y_max);
-        if self.y2.is_some() || data.y2.is_some() {
-            self.y2 = Some((y2_min, y2_max));
-        }
+        self.y2 = (y2_min, y2_max);
         self.refit_aspect();
     }
 
@@ -1528,8 +1537,7 @@ impl Plot {
     pub(crate) fn reset_axes_auto(&self) -> (bool, bool, bool) {
         let (x_lo, _, y_lo, _) = self.limits;
         let x_auto = self.x_autoscale || (self.x_scale == Scale::Log10 && x_lo <= 0.0);
-        let y_log_force = self.y_scale == Scale::Log10
-            && (y_lo <= 0.0 || self.y2.map(|(lo, _)| lo <= 0.0).unwrap_or(false));
+        let y_log_force = self.y_scale == Scale::Log10 && (y_lo <= 0.0 || self.y2.0 <= 0.0);
         (
             x_auto,
             self.y_autoscale || y_log_force,
@@ -1655,9 +1663,9 @@ impl Plot {
     }
 
     /// [`Self::transform_y2`] for [`Self::transform_fitted`].
-    pub fn transform_y2_fitted(&self, area: Rect) -> Option<Transform> {
+    pub fn transform_y2_fitted(&self, area: Rect) -> Transform {
         let (_, y2) = self.aspect_fitted(area);
-        self.y2_in(self.transform_fitted(area), area, y2?)
+        self.y2_in(self.transform_fitted(area), area, y2)
     }
 
     /// [`Self::transform_extra`] for [`Self::transform_fitted`].
@@ -1684,26 +1692,22 @@ impl Plot {
 
     /// Build the transform for the secondary right (y2) axis, sharing the left
     /// transform's X axis exactly (including any aspect expansion) so curves on
-    /// both axes stay aligned in X. `None` when the plot has no y2 axis. The y2
+    /// both axes stay aligned in X. The limits always exist, so this is
+    /// defined whether or not the axis is drawn ([`Self::has_right_axis`]). The y2
     /// axis takes its scale and inversion from the left Y axis (silx
     /// `GLPlotFrame.isYAxisInverted`, `BackendOpenGL.setYAxisScale`).
-    pub fn transform_y2(&self, area: Rect) -> Option<Transform> {
-        self.y2_in(self.transform(area), area, self.y2?)
+    pub fn transform_y2(&self, area: Rect) -> Transform {
+        self.y2_in(self.transform(area), area, self.y2)
     }
 
-    fn y2_in(
-        &self,
-        left: Transform,
-        area: Rect,
-        (y2_min, y2_max): (f64, f64),
-    ) -> Option<Transform> {
+    fn y2_in(&self, left: Transform, area: Rect, (y2_min, y2_max): (f64, f64)) -> Transform {
         let y2 = Axis {
             min: y2_min,
             max: y2_max,
             scale: self.y_scale,
             inverted: self.y_inverted,
         };
-        Some(Transform::with_axes(left.x, y2, area))
+        Transform::with_axes(left.x, y2, area)
     }
 
     /// Append an extra Y axis on `side` (range/label unset, linear, autoscaling)
@@ -1732,7 +1736,7 @@ impl Plot {
     /// X axis exactly (including any aspect expansion) so curves on every axis
     /// stay aligned in X, and using the extra axis' own range and scale as Y.
     /// `None` when the index is unknown or the axis has no range yet (the caller
-    /// then falls back to the left transform, matching [`Self::transform_y2`]).
+    /// then falls back to the left transform).
     pub fn transform_extra(&self, index: usize, area: Rect) -> Option<Transform> {
         self.extra_in(self.transform(area), index, area)
     }
@@ -1908,9 +1912,12 @@ mod tests {
     }
 
     #[test]
-    fn transform_y2_is_none_without_y2_axis() {
+    fn right_axis_limits_exist_before_the_axis_is_drawn() {
+        // silx `PlotWidget.__init__` gives the right axis 0..100 up front;
+        // only an item on it makes the axis visible.
         let plot = Plot::new(0);
-        assert!(plot.transform_y2(area()).is_none());
+        assert_eq!(plot.y2, (0.0, 100.0));
+        assert!(!plot.has_right_axis());
     }
 
     #[test]
@@ -1937,16 +1944,16 @@ mod tests {
     fn limits_history_push_then_zoom_back_restores_previous() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 2.0));
+        plot.y2 = (0.0, 2.0);
         // Push the initial view, then change the view (as a zoom would).
         plot.push_limits();
         assert_eq!(plot.limits_history_len(), 1);
         plot.limits = (0.25, 0.75, 0.25, 0.75);
-        plot.y2 = Some((0.5, 1.5));
+        plot.y2 = (0.5, 1.5);
         // zoom_back restores the pushed view (limits AND y2) and pops the entry.
         assert!(plot.zoom_back());
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
-        assert_eq!(plot.y2, Some((0.0, 2.0)));
+        assert_eq!(plot.y2, (0.0, 2.0));
         assert_eq!(plot.limits_history_len(), 0);
     }
 
@@ -2038,9 +2045,9 @@ mod tests {
     fn transform_y2_shares_left_x_and_maps_its_own_y() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 100.0);
-        plot.y2 = Some((-1.0, 1.0));
+        plot.y2 = (-1.0, 1.0);
         let left = plot.transform(area());
-        let right = plot.transform_y2(area()).expect("y2 transform");
+        let right = plot.transform_y2(area());
 
         // X axis is shared exactly, so curves on both axes align in X.
         assert_eq!(left.x, right.x);
@@ -2058,16 +2065,16 @@ mod tests {
         // BackendOpenGL.setYAxisScale (:1580-1589) sets both Y axes' scale.
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 1.0, 1000.0);
-        plot.y2 = Some((1.0, 1000.0));
+        plot.y2 = (1.0, 1000.0);
         plot.y_inverted = true;
-        let t = plot.transform_y2(area()).expect("y2 transform");
+        let t = plot.transform_y2(area());
         assert!(
             (t.data_to_pixel(0.0, 1.0).y - area().top()).abs() < 1e-3,
             "inverted"
         );
         plot.y_inverted = false;
         plot.y_scale = Scale::Log10;
-        let t = plot.transform_y2(area()).expect("y2 transform");
+        let t = plot.transform_y2(area());
         let expected = area().bottom() + (area().top() - area().bottom()) / 3.0;
         assert!(
             (t.data_to_pixel(0.0, 10.0).y - expected).abs() < 1e-2,
@@ -2130,7 +2137,7 @@ mod tests {
     fn reset_zoom_with_all_autoscale_off_is_noop() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 2.0));
+        plot.y2 = (0.0, 2.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(false);
         plot.set_y2_autoscale(false);
@@ -2141,7 +2148,7 @@ mod tests {
         });
         // Nothing changes: every axis pinned.
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
-        assert_eq!(plot.y2, Some((0.0, 2.0)));
+        assert_eq!(plot.y2, (0.0, 2.0));
     }
 
     #[test]
@@ -2168,8 +2175,9 @@ mod tests {
         plot.limits = (3.0, 7.0, 2.0, 8.0);
         plot.reset_zoom_to_data_range(DataRange::default());
         assert_eq!(plot.limits, (1.0, 100.0, 1.0, 100.0));
-        // No right axis exists and no right data arrived: y2 stays absent.
-        assert_eq!(plot.y2, None);
+        // No right data: the right limits follow the left range
+        // (`_forceResetZoom` `yr = yl`).
+        assert_eq!(plot.y2, (1.0, 100.0));
     }
 
     #[test]
@@ -2179,14 +2187,14 @@ mod tests {
         // (PlotWidget.py:3330-3335). This is the y2-only-plot refit.
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 1.0));
+        plot.y2 = (0.0, 1.0);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((10.0, 20.0)),
             y: None,
             y2: Some((100.0, 200.0)),
         });
         assert_eq!(plot.limits, (10.0, 20.0, 100.0, 200.0));
-        assert_eq!(plot.y2, Some((100.0, 200.0)));
+        assert_eq!(plot.y2, (100.0, 200.0));
     }
 
     #[test]
@@ -2195,14 +2203,14 @@ mod tests {
         // (PlotWidget.py:3331-3332). Only applies when a right axis exists.
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((50.0, 60.0));
+        plot.y2 = (50.0, 60.0);
         plot.reset_zoom_to_data_range(DataRange {
             x: Some((10.0, 20.0)),
             y: Some((-5.0, 5.0)),
             y2: None,
         });
         assert_eq!(plot.limits, (10.0, 20.0, -5.0, 5.0));
-        assert_eq!(plot.y2, Some((-5.0, 5.0)));
+        assert_eq!(plot.y2, (-5.0, 5.0));
     }
 
     #[test]
@@ -2644,7 +2652,7 @@ mod tests {
     fn reset_zoom_refits_y2_independently() {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 1.0, 0.0, 1.0);
-        plot.y2 = Some((0.0, 1.0));
+        plot.y2 = (0.0, 1.0);
         plot.set_x_autoscale(false);
         plot.set_y_autoscale(false);
         plot.set_y2_autoscale(true);
@@ -2655,7 +2663,7 @@ mod tests {
         });
         // Only y2 refit.
         assert_eq!(plot.limits, (0.0, 1.0, 0.0, 1.0));
-        assert_eq!(plot.y2, Some((100.0, 200.0)));
+        assert_eq!(plot.y2, (100.0, 200.0));
     }
 
     #[test]
@@ -2691,7 +2699,7 @@ mod tests {
         let mut plot = Plot::new(0);
         plot.limits = (0.0, 10.0, 0.0, 10.0);
         plot.keep_aspect = true;
-        plot.y2 = Some((0.0, 5.0));
+        plot.y2 = (0.0, 5.0);
         // Tall data: the Y dimension is kept, so X is the one expanded.
         plot.set_data_range(DataRange {
             x: Some((0.0, 1.0)),
@@ -2700,7 +2708,7 @@ mod tests {
         });
         plot.fit_aspect(area());
         let left = plot.transform(area());
-        let right = plot.transform_y2(area()).expect("y2 transform");
+        let right = plot.transform_y2(area());
         assert_eq!(left.x, right.x);
         // Sanity: the lock actually widened X beyond the raw [0, 10].
         assert!(left.x.min < 0.0 && left.x.max > 10.0, "{:?}", left.x);

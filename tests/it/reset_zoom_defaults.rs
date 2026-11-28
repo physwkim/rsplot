@@ -30,7 +30,7 @@ fn right_axis_only_plot_refits_on_reset() {
     plot.reset_zoom_to_data();
 
     let limits = plot.plot().limits;
-    let y2 = plot.plot().y2.expect("right axis created from right data");
+    let y2 = plot.plot().y2;
     // X refits from its own data; the left axis adopts the right range
     // (silx `ranges.y is None` with yright present, PlotWidget.py:3330-3335).
     assert_eq!((limits.0, limits.1), (0.0, 10.0), "{limits:?}");
@@ -47,8 +47,9 @@ fn itemless_reset_lands_on_silx_home_view() {
     plot.plot_mut().limits = (3.0, 7.0, 2.0, 8.0);
     plot.reset_zoom_to_data();
 
-    // silx `_forceResetZoom` with no data: (1, 100) on both axes; no right
-    // axis is conjured on a y2-less plot.
+    // silx `_forceResetZoom` with no data: (1, 100) on both axes, and the
+    // right axis (no data of its own) takes the left range.
     assert_eq!(plot.plot().limits, (1.0, 100.0, 1.0, 100.0));
-    assert_eq!(plot.plot().y2, None);
+    assert_eq!(plot.plot().y2, (1.0, 100.0));
+    assert!(!plot.plot().has_right_axis());
 }
