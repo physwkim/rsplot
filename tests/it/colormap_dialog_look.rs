@@ -650,3 +650,29 @@ fn the_percentile_slider_draws_a_groove_and_a_handle() {
     assert!(px(r.x1 - 9.0, top + 3.0) >= 245, "handle");
     assert_eq!(px(r.x1 - 18.0, top + 3.0), 175, "groove left of the handle");
 }
+
+/// silx's Fusion combo arrow (capture): 7 px wide at its first full row, 4 rows high,
+/// its centre 11.5 px in from the box's right edge, starting 10 px below the
+/// box top.
+#[test]
+fn the_combo_arrow_is_fusions_small_triangle() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    for combo in combo_bounds(&h) {
+        let dark = |x: f64, y: f64| {
+            let c = img.pixels[y.round() as usize * img.width() + x.round() as usize];
+            c.r() < 225
+        };
+        let (top, cx) = (combo.y0 + 10.0, combo.x1 - 11.5);
+        let width_at = |row: f64| {
+            (0..16)
+                .filter(|dx| dark(cx - 8.0 + f64::from(*dx), top + row))
+                .count()
+        };
+        assert_eq!(
+            [width_at(1.0), width_at(2.0), width_at(3.0), width_at(5.0)],
+            [7, 5, 3, 0],
+            "{combo:?}"
+        );
+    }
+}
