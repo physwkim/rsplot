@@ -846,6 +846,7 @@ impl Default for ToolChecks {
             profile_chosen: ProfileMode::Horizontal,
             profile_clearable: false,
             profile_editable: false,
+            profile_available: false,
             profile_width: 1,
             profile_method: ProfileOptionToolButton::new(),
         }
@@ -869,6 +870,9 @@ struct ToolChecks {
     profile_clearable: bool,
     /// Whether a profile ROI exists for the editor to edit.
     profile_editable: bool,
+    /// Whether there is an active image to profile (silx disables the
+    /// profile mode actions otherwise).
+    profile_available: bool,
     profile_width: u32,
     profile_method: ProfileOptionToolButton,
 }
@@ -8359,17 +8363,28 @@ impl PlotWidget {
                 let current = self.tool_checked.profile;
                 let chosen = self.tool_checked.profile_chosen;
                 let active = current != ProfileMode::None;
-                if icons::icon_button(ui, profile_mode_icon(chosen), active, true, "Profile tool")
-                    .clicked()
+                let available = self.tool_checked.profile_available;
+                if icons::icon_button(
+                    ui,
+                    profile_mode_icon(chosen),
+                    active,
+                    available,
+                    "Profile tool",
+                )
+                .clicked()
                 {
                     out.profile_mode = Some(if active { ProfileMode::None } else { chosen });
                 }
-                let arrow = icons::dropdown_arrow_button(
-                    ui,
-                    active,
-                    "Profile modes",
-                    "Choose the profile mode",
-                );
+                let arrow = ui
+                    .add_enabled_ui(available, |ui| {
+                        icons::dropdown_arrow_button(
+                            ui,
+                            active,
+                            "Profile modes",
+                            "Choose the profile mode",
+                        )
+                    })
+                    .inner;
                 egui::Popup::menu(&arrow).show(|ui| {
                     ui.horizontal(|ui| {
                         for mode in [
@@ -13406,6 +13421,7 @@ impl Plot2D {
             profile_clearable: self.profile.mode != ProfileMode::None
                 || self.profile.host.has_profile(),
             profile_editable: self.profile.host.has_profile(),
+            profile_available: self.inner.active_profile_handle().is_some(),
             profile_width: self.profile.host.params.line_width,
             profile_method: {
                 let mut button = ProfileOptionToolButton::new();
