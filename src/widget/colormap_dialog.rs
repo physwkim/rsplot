@@ -237,11 +237,17 @@ fn icon_combo_box(
             ui.visuals().text_color(),
         ),
     );
-    let response = egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(job)
-        .width(ui.available_width())
-        .show_ui(ui, add_items)
-        .response;
+    // A Fusion `QComboBox` is 25 px high.
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.y = 25.0;
+            egui::ComboBox::from_id_salt(id_salt)
+                .selected_text(job)
+                .width(ui.available_width())
+                .show_ui(ui, add_items)
+                .response
+        })
+        .inner;
     if let Some(icon) = icon {
         let at = egui::pos2(
             response.rect.left() + ui.spacing().button_padding.x,
@@ -353,7 +359,7 @@ pub(crate) fn gamma_from_marker(pos: f64, vmin: f64, vmax: f64) -> f32 {
 /// read-only while the bound autoscales. The text is kept while editing and
 /// committed on Enter or focus loss; returns the new value when it parsed to a
 /// finite number different from `value`.
-fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64) -> Option<f64> {
+fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64, width: f32) -> Option<f64> {
     let id = ui.id().with(("cmap_bound_field", bound as u8));
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
@@ -363,7 +369,8 @@ fn bound_field(ui: &mut egui::Ui, bound: Bound, auto: bool, value: f64) -> Optio
             .id(id)
             .interactive(!auto)
             .horizontal_align(egui::Align::RIGHT)
-            .desired_width(80.0),
+            .desired_width(width)
+            .min_size(egui::vec2(width, 25.0)),
     );
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
@@ -432,7 +439,7 @@ impl Default for ColormapDialog {
             was_open: false,
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new("colormap_dialog"),
-                egui::vec2(320.0, 420.0),
+                egui::vec2(352.0, 499.0),
             ),
             open: false,
             modal: false,
@@ -461,7 +468,7 @@ impl ColormapDialog {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new(("colormap_dialog", plot)),
-                egui::vec2(320.0, 420.0),
+                egui::vec2(352.0, 499.0),
             ),
             ..Self::default()
         }
@@ -865,7 +872,9 @@ impl ColormapDialog {
             crate::widget::detached::show_detached(ctx, id, "Colormap Dialog", size, pos, |ui| {
                 // Form rows (silx ColormapDialog is a QFormLayout): fixed
                 // label column, combos stretching to the dialog width.
-                const LABEL_W: f32 = 100.0;
+                const LABEL_W: f32 = 85.0;
+                // `QFormLayout` spacing.
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 if self.no_real_data {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
@@ -993,6 +1002,7 @@ impl ColormapDialog {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         ui.vertical(|ui| {
+                            ui.set_min_width(20.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for (mode, icon, tooltip) in [
                                 (
@@ -1026,35 +1036,55 @@ impl ColormapDialog {
                     // toggle and a value field that is disabled while that bound
                     // autoscales, so "pin vmax, let vmin track the data" and its
                     // inverse are representable.
-                    ui.columns(2, |cols| {
-                        for (col, bound) in cols.iter_mut().zip([Bound::Min, Bound::Max]) {
+                    // The `QGridLayout` columns stretch 1:2:1:2:1 but each field
+                    // holds its 140 px minimum, so the rest splits into three
+                    // equal gaps.
+                    const FIELD_W: f32 = 140.0;
+                    let gap = ((ui.available_width() - 2.0 * FIELD_W) / 3.0).max(0.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(gap);
+                        for bound in [Bound::Min, Bound::Max] {
                             let (caption, auto, value) = if bound == Bound::Min {
                                 ("Min", &mut self.vmin_auto, self.vmin)
                             } else {
                                 ("Max", &mut self.vmax_auto, self.vmax)
                             };
-                            col.vertical_centered(|ui| ui.label(caption));
-                            col.horizontal(|ui| {
-                                // silx `_BoundaryWidget._autoToggleAction`: a leading
-                                // scale-auto / scale-fixed icon toggles the bound.
-                                let icon = if *auto { "scale-auto" } else { "scale-fixed" };
-                                if icons::icon_button_sized(
-                                    ui,
-                                    icon,
-                                    16.0,
-                                    false,
-                                    true,
-                                    "Toggle auto scale",
-                                )
-                                .clicked()
-                                {
-                                    *auto = !*auto;
-                                    changed = true;
-                                }
-                                if let Some(edited) = bound_field(ui, bound, *auto, value) {
-                                    edits.push((bound, edited));
-                                }
-                            });
+                            ui.add_space(if bound == Bound::Max { gap } else { 0.0 });
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(FIELD_W, 0.0),
+                                egui::Layout::top_down(egui::Align::Center),
+                                |ui| {
+                                    ui.label(caption);
+                                    ui.spacing_mut().interact_size.y = 25.0;
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        // silx `_BoundaryWidget._autoToggleAction`: a leading
+                                        // scale-auto / scale-fixed icon toggles the bound.
+                                        let icon = if *auto { "scale-auto" } else { "scale-fixed" };
+                                        let toggle = icons::icon_button_sized(
+                                            ui,
+                                            icon,
+                                            16.0,
+                                            false,
+                                            true,
+                                            "Toggle auto scale",
+                                        );
+                                        if toggle.clicked() {
+                                            *auto = !*auto;
+                                            changed = true;
+                                        }
+                                        let width = FIELD_W
+                                            - toggle.rect.width()
+                                            - ui.spacing().item_spacing.x;
+                                        if let Some(edited) =
+                                            bound_field(ui, bound, *auto, value, width)
+                                        {
+                                            edits.push((bound, edited));
+                                        }
+                                    });
+                                },
+                            );
                         }
                     });
                     for (bound, value) in edits.drain(..) {
@@ -1076,20 +1106,25 @@ impl ColormapDialog {
                             changed = true;
                         }
                         let prev_mode = self.colormap.autoscale_mode;
-                        egui::ComboBox::from_id_salt("cmap_autoscale_mode")
-                            .selected_text(self.colormap.autoscale_mode.label())
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                for mode in AutoscaleMode::ALL {
-                                    ui.selectable_value(
-                                        &mut self.colormap.autoscale_mode,
-                                        mode,
-                                        mode.label(),
-                                    );
-                                }
-                            })
-                            .response
-                            .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
+                        // A Fusion `QComboBox` is 25 px high.
+                        ui.scope(|ui| {
+                            ui.spacing_mut().interact_size.y = 25.0;
+                            egui::ComboBox::from_id_salt("cmap_autoscale_mode")
+                                .selected_text(self.colormap.autoscale_mode.label())
+                                .width(ui.available_width())
+                                .show_ui(ui, |ui| {
+                                    for mode in AutoscaleMode::ALL {
+                                        ui.selectable_value(
+                                            &mut self.colormap.autoscale_mode,
+                                            mode,
+                                            mode.label(),
+                                        );
+                                    }
+                                })
+                                .response
+                        })
+                        .inner
+                        .on_hover_text(autoscale_mode_tooltip(self.colormap.autoscale_mode));
                         if self.colormap.autoscale_mode != prev_mode {
                             changed = true;
                         }
@@ -1773,6 +1808,15 @@ mod tests {
     use super::*;
 
     // ── Item 1: NaN color control ───────────────────────────────────────────
+
+    /// silx `ColormapDialog` opens at its layout size, 352 x 499 (measured on
+    /// the `QDialog` capture), for a standalone dialog and one built per plot.
+    #[test]
+    fn dialog_opens_at_silx_size() {
+        let want = egui::vec2(352.0, 499.0);
+        assert_eq!(ColormapDialog::new().win.size(), want);
+        assert_eq!(ColormapDialog::for_plot(1).win.size(), want);
+    }
 
     #[test]
     fn nan_color_defaults_to_silx_transparent_white() {

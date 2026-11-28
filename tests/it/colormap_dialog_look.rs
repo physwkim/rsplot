@@ -318,3 +318,114 @@ fn the_percentile_spin_box_has_step_arrows() {
     );
     assert!(h.query_by_label("Decrease percentile").is_some());
 }
+
+fn combo_bounds(h: &egui_kittest::Harness<'_>) -> Vec<Rect> {
+    h.get_all_by_role(rsplot::egui::accesskit::Role::ComboBox)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect()
+}
+
+/// silx's colormap and normalization combos are Fusion `QComboBox`es 25 px
+/// high (measured on the 352 x 499 `QDialog` capture: 171-outline rows at
+/// y = 10 and 34).
+#[test]
+fn the_name_and_normalization_combos_are_25_px_high() {
+    let h = open_dialog();
+    for r in &combo_bounds(&h)[..2] {
+        assert_eq!(r.y1 - r.y0, 25.0, "{r:?}");
+    }
+}
+
+/// `QFormLayout` spacing is 6 px: the combo tops sit at y = 10 and 41.
+#[test]
+fn form_rows_are_6_px_apart() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    assert_eq!(combos[1].y0 - combos[0].y1, 6.0, "{combos:?}");
+}
+
+/// The combos start 91 px right of the caption column's left edge (silx: 101
+/// against the 10 px margin) and stretch to the same right edge.
+#[test]
+fn the_combos_start_91_px_from_the_captions_and_share_a_right_edge() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    let caption = bounds(&h, "Colormap:");
+    assert_eq!(combos[0].x0 - caption.x0, 91.0, "{combos:?} {caption:?}");
+    assert_eq!(combos[1].x0, combos[0].x0);
+    assert_eq!(combos[1].x1, combos[0].x1);
+}
+
+fn min_max_fields(h: &egui_kittest::Harness<'_>) -> [Rect; 2] {
+    // Each bound is a "Toggle auto scale" button followed by its text field:
+    // return the span of the pair (silx's `_BoundaryWidget`).
+    let toggles: Vec<_> = h
+        .get_all_by_label("Toggle auto scale")
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect();
+    let inputs: Vec<_> = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::TextInput)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .collect();
+    let span = |t: Rect, i: Rect| Rect {
+        x0: t.x0.min(i.x0),
+        y0: t.y0.min(i.y0),
+        x1: t.x1.max(i.x1),
+        y1: t.y1.max(i.y1),
+    };
+    [span(toggles[0], inputs[0]), span(toggles[1], inputs[1])]
+}
+
+/// silx `_BoundaryWidget.setMinimumWidth(140)`: each Min/Max field is 140 px
+/// wide and 25 px high.
+#[test]
+fn the_min_and_max_fields_are_140_by_25() {
+    let h = open_dialog();
+    for r in min_max_fields(&h) {
+        assert_eq!((r.x1 - r.x0, r.y1 - r.y0), (140.0, 25.0), "{r:?}");
+    }
+}
+
+/// The `QGridLayout` (column stretch 1:2:1:2:1, fields at their 140 px
+/// minimum) leaves three equal gaps: before Min, between the fields, and
+/// after Max.
+#[test]
+fn the_min_and_max_fields_leave_three_equal_gaps() {
+    let h = open_dialog();
+    let [min, max] = min_max_fields(&h);
+    let left = bounds(&h, "Colormap:").x0;
+    let right = combo_bounds(&h)[0].x1;
+    let gaps = [min.x0 - left, max.x0 - min.x1, right - max.x1];
+    for g in gaps {
+        assert!((g - gaps[0]).abs() <= 1.0, "gaps {gaps:?}");
+    }
+}
+
+/// The autoscale-mode combo is a 25 px `QComboBox` 6 px right of the
+/// Autoscale button (silx capture: button 100..179, combo 186..341), stretching
+/// to the same right edge as the other combos.
+#[test]
+fn the_autoscale_mode_combo_is_25_px_high_beside_the_button() {
+    let h = open_dialog();
+    let combos = combo_bounds(&h);
+    let (mode, button) = (combos[2], bounds(&h, "Autoscale"));
+    assert_eq!(mode.y1 - mode.y0, 25.0, "{mode:?}");
+    assert_eq!(mode.x0 - button.x1, 6.0, "{mode:?} {button:?}");
+    assert_eq!(mode.x1, combos[0].x1);
+}
+
+/// silx's `_plotToolbar` column is 20 px wide and 2 px from the histogram
+/// plot, which fills the rest of the row and is 200 px high (capture: plot at
+/// x = 32 with the dialog margin at 10, right edge flush with the combos).
+#[test]
+fn the_histogram_plot_sits_22_px_in_and_spans_to_the_right_edge() {
+    let h = open_dialog();
+    let plot = h
+        .get_all_by_role(rsplot::egui::accesskit::Role::Unknown)
+        .map(|n| n.accesskit_node().raw_bounds().unwrap())
+        .find(|r| r.y1 - r.y0 == 200.0)
+        .expect("histogram plot");
+    let caption = bounds(&h, "Colormap:");
+    assert_eq!(plot.x0 - caption.x0, 22.0, "{plot:?} {caption:?}");
+    assert_eq!(plot.x1, combo_bounds(&h)[0].x1, "{plot:?}");
+}
