@@ -912,3 +912,30 @@ fn estimation_cell_keeps_the_old_value_when_the_text_does_not_parse() {
     assert_eq!(fit.borrow().initial_params().unwrap()[0], 5.0);
     assert!(h.query_all_by_value("       5").next().is_some());
 }
+
+/// Picking ADD in a row's Constraints combo adds a parameter group; the
+/// row keeps its code (silx `setCodeValue` returns False for ADD).
+#[test]
+fn constraints_combo_add_appends_a_peak_group() {
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let fit = Rc::new(RefCell::new(FitWidget::new(1)));
+    let (x, y) = gaussian_curve();
+    fit.borrow_mut().set_data(&x, &y);
+    fit.borrow_mut()
+        .set_selected_choice(rsplot::FitModelChoice::Gaussians);
+    let mut h = open_fit_window(fit.clone());
+    assert_eq!(fit.borrow().parameter_names().len(), 3);
+    // The window's first two combos pick the function and the background.
+    h.get_all_by_role(rsplot::egui::accesskit::Role::ComboBox)
+        .nth(2)
+        .expect("constraint combo of row 1")
+        .click();
+    h.run();
+    h.get_by_label("ADD").click();
+    h.run();
+    assert_eq!(fit.borrow().parameter_names().len(), 6);
+    assert_eq!(h.query_all_by_label("6").count(), 1, "row header 6");
+}

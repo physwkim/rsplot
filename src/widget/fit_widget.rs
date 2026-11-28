@@ -678,6 +678,9 @@ enum ConstraintKind {
     Sum,
     /// `IGNORE` — held and stripped from the model call.
     Ignore,
+    /// `ADD` — not a constraint: clones the row's peak group
+    /// ([`FitWidget::add_peak_group`]).
+    Add,
 }
 
 /// silx `Parameters.code_options` display string for a [`ConstraintKind`].
@@ -691,6 +694,7 @@ fn constraint_kind_label(kind: ConstraintKind) -> &'static str {
         ConstraintKind::Delta => "DELTA",
         ConstraintKind::Sum => "SUM",
         ConstraintKind::Ignore => "IGNORE",
+        ConstraintKind::Add => "ADD",
     }
 }
 
@@ -708,10 +712,8 @@ fn constraint_kind(constraint: Constraint) -> ConstraintKind {
     }
 }
 
-/// The constraint codes offered in the editor combo: silx
-/// `Parameters.code_options` minus the `ADD` pseudo-code, which clones a
-/// peak group and which rsplot does by changing the peak search.
-const UI_CONSTRAINT_KINDS: [ConstraintKind; 8] = [
+/// The codes offered in the editor combo: silx `Parameters.code_options`.
+const UI_CONSTRAINT_KINDS: [ConstraintKind; 9] = [
     ConstraintKind::Free,
     ConstraintKind::Positive,
     ConstraintKind::Quoted,
@@ -720,6 +722,7 @@ const UI_CONSTRAINT_KINDS: [ConstraintKind; 8] = [
     ConstraintKind::Delta,
     ConstraintKind::Sum,
     ConstraintKind::Ignore,
+    ConstraintKind::Add,
 ];
 
 /// Whether `constraint` ties a parameter to another (`FACTOR`/`DELTA`/`SUM`) or
@@ -766,6 +769,7 @@ fn make_constraint(
         ConstraintKind::Quoted => Constraint::Quoted { min: 0.0, max: 1.0 },
         ConstraintKind::Fixed => Constraint::Fixed,
         ConstraintKind::Ignore => Constraint::Ignored,
+        ConstraintKind::Add => return None,
         ConstraintKind::Factor => Constraint::Factor {
             reference: default_related_reference(param_index, constraints)?,
             factor: 1.0,
@@ -807,13 +811,14 @@ fn apply_constraint_kind(
 }
 
 /// The Constraints cell of silx's `Parameters` table for parameter `i`: the
-/// code combo (`UI_CONSTRAINT_KINDS`).
+/// code combo (`UI_CONSTRAINT_KINDS`). Returns true when `ADD` was picked,
+/// which silx treats as an action: the row keeps its code.
 fn constraint_cell(
     ui: &mut egui::Ui,
     i: usize,
     constraints: &mut [Constraint],
     group: std::ops::Range<usize>,
-) {
+) -> bool {
     let current = constraint_kind(constraints[i]);
     let mut kind = current;
     egui::ComboBox::from_id_salt(("fit_constraint_combo", i))
@@ -823,9 +828,13 @@ fn constraint_cell(
                 ui.selectable_value(&mut kind, choice, constraint_kind_label(choice));
             }
         });
+    if kind == ConstraintKind::Add {
+        return true;
+    }
     if kind != current {
         apply_constraint_kind(kind, i, constraints, group);
     }
+    false
 }
 
 /// The two editable value columns of a constraint row (silx `val1`, `val2`).
@@ -1582,6 +1591,33 @@ impl FitWidget {
         }
     }
 
+    /// silx `Parameters.addGroup` (the combo's `ADD`): append one more parameter
+    /// group to the table, named with the next group number, estimated 0 and
+    /// FREE. Only the multi-peak models have a group to clone; for the others
+    /// (one fixed parameter set) nothing is added.
+    pub fn add_peak_group(&mut self) {
+        let Some(model) = self.selected_choice.peak_model() else {
+            return;
+        };
+        if !model.is_multi_peak() {
+            return;
+        }
+        let group = model.param_names().len();
+        let n = self.parameter_names().len();
+        let new_n = n + group;
+        let mut p0 = self
+            .initial_params
+            .take()
+            .filter(|p| p.len() == n)
+            .unwrap_or_else(|| vec![0.0; n]);
+        p0.resize(new_n, 0.0);
+        self.initial_params = Some(p0);
+        self.constraints.resize(new_n, Constraint::Free);
+        if !self.estimation_names.is_empty() {
+            self.estimation_names = model.param_names_for(new_n);
+        }
+    }
+
     /// silx `FitWidget.startFit`: fit the selected function from the table
     /// (`FitManager.runfit`): the Estimation column and the constraints seed
     /// the fit, which writes the Fit Value and Sigma columns only. An empty
@@ -1870,6 +1906,7 @@ impl FitWidget {
                         (u.len() >= n).then(|| &u[u.len() - n..])
                     });
                     let mut new_estimation: Option<Vec<f64>> = None;
+                    let mut add_requested = false;
                     egui::Grid::new("fit_params_grid")
                         .num_columns(TABLE_COLUMNS.len() + 1)
                         .show(ui, |ui| {
@@ -1911,7 +1948,8 @@ impl FitWidget {
                                     }
                                 }
                                 if self.constraints.len() == n {
-                                    constraint_cell(ui, i, &mut self.constraints, group(i));
+                                    add_requested |=
+                                        constraint_cell(ui, i, &mut self.constraints, group(i));
                                     constraint_value_cells(ui, i, &names, &mut self.constraints);
                                 } else {
                                     ui.label("");
@@ -1923,6 +1961,9 @@ impl FitWidget {
                         });
                     if new_estimation.is_some() {
                         self.initial_params = new_estimation;
+                    }
+                    if add_requested {
+                        self.add_peak_group();
                     }
                     ui.separator();
                 }
@@ -2534,8 +2575,66 @@ mod tests {
                 ConstraintKind::Delta,
                 ConstraintKind::Sum,
                 ConstraintKind::Ignore,
+                ConstraintKind::Add,
             ]
         );
+        assert_eq!(constraint_kind_label(ConstraintKind::Add), "ADD");
+    }
+
+    /// silx `Parameters.addGroup`: ADD clones the row's parameter group with
+    /// the next group number, new rows FREE and estimated 0; the row's own
+    /// code is unchanged.
+    #[test]
+    fn add_clones_a_peak_group_with_the_next_number() {
+        let mut fit = FitWidget::new(1);
+        let x: Vec<f64> = (0..50).map(f64::from).collect();
+        fit.set_data(&x, &x);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        assert_eq!(fit.parameter_names().len(), 3);
+        fit.set_initial_params(Some(vec![1.0, 2.0, 3.0]));
+        fit.add_peak_group();
+        assert_eq!(
+            fit.parameter_names(),
+            [
+                "Height1",
+                "Position1",
+                "FWHM1",
+                "Height2",
+                "Position2",
+                "FWHM2"
+            ]
+            .map(String::from)
+        );
+        assert_eq!(
+            fit.initial_params().unwrap(),
+            [1.0, 2.0, 3.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(fit.constraints, vec![Constraint::Free; 6]);
+    }
+
+    /// Before any estimate the table holds one peak of zeros; ADD makes two.
+    #[test]
+    fn add_before_any_estimate_adds_a_zero_group() {
+        let mut fit = FitWidget::new(1);
+        let x: Vec<f64> = (0..50).map(f64::from).collect();
+        fit.set_data(&x, &x);
+        fit.set_selected_choice(FitModelChoice::Gaussians);
+        fit.add_peak_group();
+        assert_eq!(fit.initial_params().unwrap(), [0.0; 6]);
+        assert_eq!(fit.parameter_names().len(), 6);
+    }
+
+    /// A model with a single parameter group (polynomials, steps) has no
+    /// group to clone: its fit function cannot take more parameters.
+    #[test]
+    fn add_is_rejected_for_single_group_models() {
+        let mut fit = FitWidget::new(1);
+        let x: Vec<f64> = (0..50).map(f64::from).collect();
+        fit.set_data(&x, &x);
+        fit.set_selected_choice(FitModelChoice::Polynomial2);
+        let before = fit.parameter_names();
+        fit.add_peak_group();
+        assert_eq!(fit.parameter_names(), before);
     }
 
     /// silx `setCodeValue`: IGNORE ignores every parameter of the row's group;
