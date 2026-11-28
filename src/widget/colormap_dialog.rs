@@ -871,9 +871,9 @@ impl ColormapDialog {
             crate::widget::detached::show_detached(ctx, id, "Colormap Dialog", size, pos, |ui| {
                 // Form rows (silx ColormapDialog is a QFormLayout): fixed
                 // label column, combos stretching to the dialog width.
-                const LABEL_W: f32 = 100.0;
+                const LABEL_W: f32 = 85.0;
                 // `QFormLayout` spacing.
-                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 if self.no_real_data {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
