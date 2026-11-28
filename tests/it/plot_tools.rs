@@ -717,3 +717,56 @@ fn plot1d_roi_window_adds_the_icr_roi_when_shown_empty() {
     h.run();
     assert_eq!(roi_names(&p), ["ICR"], "a non-empty table is left alone");
 }
+
+// silx draws every ROI of the profile manager on the plot, not only the one the
+// drag positions: a line added through the manager shows in its colour.
+#[test]
+fn a_manager_profile_line_is_drawn_on_the_image() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let p = Rc::new(RefCell::new(Plot2D::new(&rs, 0)));
+    let pc = p.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            pc.borrow_mut().show_with_toolbar(ui);
+        });
+    let data: Vec<f32> = (0..96 * 128).map(|i| (i % 128) as f32 / 127.0).collect();
+    p.borrow_mut()
+        .try_add_default_image(128, 96, &data)
+        .unwrap();
+    h.run();
+    // Magenta pixels on the data row 48 in the strip of the image right of the
+    // floating profile window (x >= 665).
+    let (y, _x0, x1) = {
+        let p = p.borrow();
+        let a = p.data_to_pixel(2.0, 48.0, rsplot::YAxis::Left).unwrap();
+        let b = p.data_to_pixel(126.0, 48.0, rsplot::YAxis::Left).unwrap();
+        (a.y, a.x, b.x + 8.0)
+    };
+    let magenta = |h: &mut Harness<'static>| {
+        let img = h.render().expect("render");
+        let mut n = 0;
+        for (px, py, c) in img.enumerate_pixels() {
+            let on_row = (py as f32 - y).abs() <= 4.0 && (665.0..x1).contains(&(px as f32));
+            if on_row && c[0] > 200 && c[1] < 120 && c[2] > 150 {
+                n += 1;
+            }
+        }
+        n
+    };
+    let before = magenta(&mut h);
+    p.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageHLine),
+        ManagedGeometry::Position(48.0),
+    );
+    h.run();
+    h.run();
+    let after = magenta(&mut h);
+    assert!(
+        after > before,
+        "magenta pixels before {before}, after {after}"
+    );
+}

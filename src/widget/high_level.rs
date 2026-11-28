@@ -79,6 +79,112 @@ pub enum ProfileMode {
     Rectangle,
 }
 
+/// The profile modes of a [`ScatterView`] (silx `ScatterProfileToolBar`:
+/// `createScatterActions` then `createScatterSliceActions`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScatterProfileMode {
+    /// Interpolated profile along a horizontal line (silx
+    /// `ProfileScatterHorizontalLineROI`); the first action, so the default.
+    #[default]
+    Horizontal,
+    /// Interpolated profile along a vertical line.
+    Vertical,
+    /// Interpolated profile along a drawn line.
+    Line,
+    /// Horizontal and vertical interpolated profiles through a point.
+    Cross,
+    /// Grid row of a regular scatter, without interpolation.
+    HorizontalSlice,
+    /// Grid column of a regular scatter, without interpolation.
+    VerticalSlice,
+    /// Grid row and column through a point.
+    CrossSlice,
+}
+
+impl ScatterProfileMode {
+    /// Every mode in silx's menu order.
+    pub const ALL: [Self; 7] = [
+        Self::Horizontal,
+        Self::Vertical,
+        Self::Line,
+        Self::Cross,
+        Self::HorizontalSlice,
+        Self::VerticalSlice,
+        Self::CrossSlice,
+    ];
+
+    /// The silx icon of the profile ROI class.
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Horizontal => "shape-horizontal",
+            Self::Vertical => "shape-vertical",
+            Self::Line => "shape-diagonal",
+            Self::Cross => "shape-cross",
+            Self::HorizontalSlice => "slice-horizontal",
+            Self::VerticalSlice => "slice-vertical",
+            Self::CrossSlice => "slice-cross",
+        }
+    }
+
+    /// Action text and tooltip of `ProfileManager.createProfileAction`.
+    fn texts(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Horizontal => (
+                "Define an horizontal line profile",
+                "Enables horizontal line profile selection mode",
+            ),
+            Self::Vertical => (
+                "Define a vertical line profile",
+                "Enables vertical line profile selection mode",
+            ),
+            Self::Line => (
+                "Define a line profile",
+                "Enables line profile selection mode",
+            ),
+            Self::Cross => (
+                "Define a cross profile",
+                "Enables cross profile selection mode",
+            ),
+            Self::HorizontalSlice => (
+                "Define an horizontal data slice profile",
+                "Enables horizontal data slice profile selection mode",
+            ),
+            Self::VerticalSlice => (
+                "Define a vertical data slice profile",
+                "Enables vertical data slice profile selection mode",
+            ),
+            Self::CrossSlice => (
+                "Define a cross data slice profile",
+                "Enables cross data slice profile selection mode",
+            ),
+        }
+    }
+
+    /// What a drag from `start` to `end` creates.
+    fn roi_from_drag(self, start: (f64, f64), end: (f64, f64)) -> (ManagedKind, ManagedGeometry) {
+        use ProfileRoiKind as K;
+        let line = |k| ManagedKind::Roi(k);
+        match self {
+            Self::Horizontal => (line(K::ScatterHLine), ManagedGeometry::Position(end.1)),
+            Self::Vertical => (line(K::ScatterVLine), ManagedGeometry::Position(end.0)),
+            Self::Line => (
+                line(K::ScatterLine),
+                ManagedGeometry::Segment { start, end },
+            ),
+            Self::Cross => (
+                ManagedKind::ScatterCross,
+                ManagedGeometry::Cross(end.0, end.1),
+            ),
+            Self::HorizontalSlice => (line(K::ScatterSliceH), ManagedGeometry::Position(end.1)),
+            Self::VerticalSlice => (line(K::ScatterSliceV), ManagedGeometry::Position(end.0)),
+            Self::CrossSlice => (
+                ManagedKind::ScatterSliceCross,
+                ManagedGeometry::Cross(end.0, end.1),
+            ),
+        }
+    }
+}
+
 /// Popup controls for the median-filter action (silx `MedianFilterDialog`).
 ///
 /// Held by the caller (e.g. in egui temp-memory) and passed to
@@ -13139,10 +13245,32 @@ impl ProfileHost {
             .collect()
     }
 
+    /// The geometry of the ROI the drag positions.
+    fn roi_geometry(&self) -> Option<ManagedGeometry> {
+        self.manager.geometry(self.roi?.0)
+    }
+
     /// The ROI as the overlay draws it (see [`overlay_roi_of`]).
     fn overlay_roi(&self) -> Option<Roi> {
         let (id, kind) = self.roi?;
         overlay_roi_of(kind, self.manager.geometry(id)?)
+    }
+
+    /// Every root ROI of the manager as the overlay draws it, with its colour
+    /// and name (silx draws each ROI of the manager, not only the one being
+    /// dragged). The lines of a cross are drawn by the cross.
+    fn overlay_rois(&self) -> Vec<(Roi, egui::Color32, String)> {
+        self.manager
+            .rois()
+            .into_iter()
+            .filter(|&id| self.manager.focus_proxy(id).is_none())
+            .filter_map(|id| {
+                let roi = overlay_roi_of(self.manager.kind(id)?, self.manager.geometry(id)?)?;
+                let [r, g, b, a] = self.manager.color(id)?;
+                let name = self.manager.name(id)?.to_owned();
+                Some((roi, egui::Color32::from_rgba_unmultiplied(r, g, b, a), name))
+            })
+            .collect()
     }
 
     /// Follow the windows the user closed, open and update those the manager's
@@ -13266,9 +13394,10 @@ impl ProfileTool {
             {
                 self.host.place(kind, geometry);
             }
-            if let Some(roi) = self.host.overlay_roi() {
+            for (roi, color, name) in self.host.overlay_rois() {
+                let painter = ui.painter_at(t.area);
                 draw_profile_roi_overlay(
-                    &ui.painter_at(t.area),
+                    &painter,
                     t,
                     &roi,
                     OverlayImage {
@@ -13277,9 +13406,19 @@ impl ProfileTool {
                         dims,
                     },
                     self.host.params.line_width,
-                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
+                    egui::Stroke::new(1.5_f32, color),
                     self.mode,
                 );
+                // silx's line marker carries the ROI name at its right end /
+                // top end, in the ROI colour.
+                let marker = match roi {
+                    Roi::HRange { y } => Some(Roi::HLine { y: y.0 }),
+                    Roi::VRange { x } => Some(Roi::VLine { x: x.0 }),
+                    _ => None,
+                };
+                if let Some(marker) = marker {
+                    crate::widget::chrome::draw_roi_name(&painter, t, &marker, &name, color);
+                }
             }
         } else {
             self.host.drag_start = None;
@@ -15954,6 +16093,36 @@ fn image_view_profile_values(
 /// on the plot so the extracted row/column/line is visible in place.
 const PROFILE_OVERLAY_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 64, 192);
 
+/// Draw a scatter line or slice profile ROI: a horizontal or vertical line
+/// across the data area, or both for a cross.
+fn draw_scatter_profile_overlay(
+    painter: &egui::Painter,
+    t: &Transform,
+    kind: ManagedKind,
+    geometry: ManagedGeometry,
+    stroke: egui::Stroke,
+) {
+    use ProfileRoiKind as K;
+    let hline = |y: f64| painter.hline(t.area.x_range(), t.data_to_pixel(t.x.min, y).y, stroke);
+    let vline = |x: f64| painter.vline(t.data_to_pixel(x, t.y.min).x, t.area.y_range(), stroke);
+    match (kind, geometry) {
+        (ManagedKind::Roi(K::ScatterHLine | K::ScatterSliceH), ManagedGeometry::Position(y)) => {
+            hline(y);
+        }
+        (ManagedKind::Roi(K::ScatterVLine | K::ScatterSliceV), ManagedGeometry::Position(x)) => {
+            vline(x);
+        }
+        (
+            ManagedKind::ScatterCross | ManagedKind::ScatterSliceCross,
+            ManagedGeometry::Cross(x, y),
+        ) => {
+            hline(y);
+            vline(x);
+        }
+        _ => {}
+    }
+}
+
 /// Draw a profile ROI on the plot's data area, mirroring silx's on-plot profile
 /// ROI (`tools/profile/rois.py`): a full-span line at the row / column, plus —
 /// when `line_width > 1` — the shaded integration band of the averaged pixels
@@ -17847,6 +18016,8 @@ pub struct ScatterView {
     /// Whether the interactive line-profile tool is armed. While armed, a
     /// primary drag on the scatter positions a [`ProfileRoiKind::ScatterLine`].
     profile_mode: bool,
+    /// The mode an armed profile tool creates ROIs for (silx `MultiModeAction`).
+    profile_scatter_mode: ScatterProfileMode,
     /// The toolbar's pixel-intensity histogram window.
     pixel_histogram: PixelHistogramWindow,
     /// Whether the mask panel is shown (silx `_maskDock`, hidden at start).
@@ -17890,6 +18061,7 @@ impl ScatterView {
             cursor: None,
             profile: ProfileHost::new(render_state, id),
             profile_mode: false,
+            profile_scatter_mode: ScatterProfileMode::default(),
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             mask_open: false,
             colormap_dialog: crate::widget::colormap_dialog::ColormapDialog::for_plot(id),
@@ -18196,6 +18368,20 @@ impl ScatterView {
         self.profile_mode
     }
 
+    /// The mode the profile tool creates ROIs for (silx `MultiModeAction`
+    /// current action).
+    pub fn profile_scatter_mode(&self) -> ScatterProfileMode {
+        self.profile_scatter_mode
+    }
+
+    /// Choose the profile mode and arm the tool (silx: picking an action of the
+    /// profile menu).
+    pub fn set_profile_scatter_mode(&mut self, mode: ScatterProfileMode) {
+        self.profile_scatter_mode = mode;
+        self.profile.drag_start = None;
+        self.set_profile_mode(true);
+    }
+
     /// Arm or disarm the interactive line-profile tool (silx
     /// `ScatterProfileToolBar`'s profile ROI). While armed, a primary drag across
     /// the scatter samples a line profile between its data-space endpoints and
@@ -18238,10 +18424,8 @@ impl ScatterView {
         );
         if self.profile_mode && self.points.is_some() {
             if let Some((start, end)) = self.profile.drag(plot_response) {
-                self.profile.place(
-                    ManagedKind::Roi(ProfileRoiKind::ScatterLine),
-                    ManagedGeometry::Segment { start, end },
-                );
+                let (kind, geometry) = self.profile_scatter_mode.roi_from_drag(start, end);
+                self.profile.place(kind, geometry);
             }
             if let Some(roi) = self.profile.overlay_roi() {
                 // A free line: no aligned band, so identity dims and unit width.
@@ -18253,6 +18437,16 @@ impl ScatterView {
                     1,
                     egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                     ProfileMode::Line,
+                );
+            } else if let Some((_, kind)) = self.profile.roi
+                && let Some(geometry) = self.profile.roi_geometry()
+            {
+                draw_scatter_profile_overlay(
+                    &ui.painter_at(t.area),
+                    t,
+                    kind,
+                    geometry,
+                    egui::Stroke::new(1.5_f32, PROFILE_OVERLAY_COLOR),
                 );
             }
         } else {
@@ -18891,7 +19085,8 @@ impl ScatterView {
         let profile_clearable = profile_armed || self.profile.has_profile();
         let mut toggle_mask = false;
         let mut toggle_profile = false;
-        let mut arm_profile = false;
+        let mut arm_profile = None;
+        let profile_scatter_mode = self.profile_scatter_mode;
         let mut clear_profile = false;
         let mut change = None;
         let mut out = ToolbarResponse::default();
@@ -18918,11 +19113,11 @@ impl ScatterView {
                 )
             });
             icons::toolbar_separator(ui);
-            // silx `ScatterProfileToolBar`: the profile tool with its mode
-            // menu, then clear.
+            // silx `ScatterProfileToolBar`: one MultiModeAction listing the
+            // scatter and the scatter slice actions, then clear.
             if icons::icon_button(
                 ui,
-                profile_mode_icon(ProfileMode::Line),
+                profile_scatter_mode.icon(),
                 profile_armed,
                 true,
                 "Profile tool",
@@ -18938,19 +19133,23 @@ impl ScatterView {
                 "Choose the profile mode",
             );
             egui::Popup::menu(&arrow).show(|ui| {
-                if let Some((text, tooltip)) = profile_mode_texts(ProfileMode::Line)
-                    && icons::icon_or_text_button(
-                        ui,
-                        Some(profile_mode_icon(ProfileMode::Line)),
-                        text,
-                        profile_armed,
-                        tooltip,
-                    )
-                    .clicked()
-                {
-                    arm_profile = true;
-                    ui.close();
-                }
+                ui.horizontal(|ui| {
+                    for mode in ScatterProfileMode::ALL {
+                        let (text, tooltip) = mode.texts();
+                        if icons::icon_or_text_button(
+                            ui,
+                            Some(mode.icon()),
+                            text,
+                            profile_armed && profile_scatter_mode == mode,
+                            tooltip,
+                        )
+                        .clicked()
+                        {
+                            arm_profile = Some(mode);
+                            ui.close();
+                        }
+                    }
+                });
             });
             if icons::icon_button(
                 ui,
@@ -18971,8 +19170,8 @@ impl ScatterView {
         if toggle_profile {
             self.set_profile_mode(!profile_armed);
         }
-        if arm_profile {
-            self.set_profile_mode(true);
+        if let Some(mode) = arm_profile {
+            self.set_profile_scatter_mode(mode);
         }
         if clear_profile {
             self.set_profile_mode(false);

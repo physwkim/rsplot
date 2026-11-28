@@ -1248,6 +1248,11 @@ impl ProfileManager {
         self.entry(id).map(|e| e.name.as_str())
     }
 
+    /// A ROI's kind.
+    pub fn kind(&self, id: ProfileRoiId) -> Option<ManagedKind> {
+        self.entry(id).map(|e| e.kind)
+    }
+
     /// A ROI's colour; the lines of a cross share it.
     pub fn color(&self, id: ProfileRoiId) -> Option<[u8; 4]> {
         self.entry(id).map(|e| e.color)
