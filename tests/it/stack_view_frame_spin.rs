@@ -30,8 +30,8 @@ fn dragging_the_frame_number_browses_the_stack() {
 
     let rect = harness
         .get_all_by_role(egui::accesskit::Role::SpinButton)
-        .find(|n| n.value().as_deref() == Some("1 / 10"))
-        .expect("frame spin box showing `1 / 10`")
+        .find(|n| n.value().as_deref() == Some("0"))
+        .expect("0-based frame index edit")
         .rect();
     let start = rect.center();
     let end = start + egui::vec2(60.0, 0.0);
@@ -68,10 +68,9 @@ fn hiding_the_options_hides_the_frame_controls() {
             .map(|n| n.value())
             .collect::<Vec<_>>()
     };
-    // The frame slider and the frame number drag value both carry the role.
+    // The 0-based index edit of silx `FrameBrowser` carries the role.
     let before = spin_values(&harness);
-    assert_eq!(before.len(), 2, "{before:?}");
-    assert!(before.contains(&Some("1 / 10".to_owned())), "{before:?}");
+    assert_eq!(before, [Some("0".to_owned())]);
     app.borrow_mut().set_option_visible(false);
     harness.step();
     harness.step();

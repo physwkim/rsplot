@@ -174,6 +174,7 @@ mod shape_overlay_flag;
 mod stack_profile_window;
 mod stack_view_axis_labels;
 mod stack_view_colormap_owner;
+mod stack_view_control_row;
 mod stack_view_data;
 mod stack_view_frame_spin;
 mod stack_view_signals_parity;

@@ -18847,6 +18847,8 @@ pub struct StackView {
     profile: ProfileHost,
     /// The volume or frame changed since the manager was last given the item.
     profile_item_stale: bool,
+    /// The browser's play button state (silx `_playButton`).
+    play: crate::widget::image_stack::PlayState,
 }
 
 impl StackView {
@@ -18887,6 +18889,7 @@ impl StackView {
             title_callback: None,
             profile: ProfileHost::new(render_state, id),
             profile_item_stale: true,
+            play: crate::widget::image_stack::PlayState::default(),
         };
         view.apply_axis_labels();
         view
@@ -19669,17 +19672,31 @@ impl StackView {
         if !self.options_visible || self.volume.is_none() {
             return;
         }
-        let labels = self.dim_labels.clone();
+        ui.horizontal(|ui| self.plane_selection_ui(ui));
+    }
+
+    /// silx `PlaneSelectionWidget`: "Axes selection:" and the plane combo, whose
+    /// entries name the two displayed dimensions (`Dim1-Dim2` browses Dim0).
+    fn plane_selection_ui(&mut self, ui: &mut egui::Ui) {
+        if self.volume.is_none() {
+            return;
+        }
+        let first = self.first_stack_dimension;
+        let name = |p: StackPerspective| {
+            let (y, x) = p.display_axes();
+            format!("Dim{}-Dim{}", first + y, first + x)
+        };
+        ui.label("Axes selection:");
         let mut selected = self.perspective;
-        egui::ComboBox::from_label("Browse dimension")
-            .selected_text(labels[selected.axis()].clone())
+        egui::ComboBox::from_id_salt("stack_view_plane_selection")
+            .selected_text(name(selected))
             .show_ui(ui, |ui| {
                 for option in [
                     StackPerspective::Axis0,
                     StackPerspective::Axis1,
                     StackPerspective::Axis2,
                 ] {
-                    ui.selectable_value(&mut selected, option, labels[option.axis()].clone());
+                    ui.selectable_value(&mut selected, option, name(option));
                 }
             });
         self.set_perspective(selected);
@@ -19703,7 +19720,9 @@ impl StackView {
         }
     }
 
-    /// Show a compact frame-navigation row: ← slider → with frame counter.
+    /// Show the silx `StackView` control row: the "Axes selection" plane combo
+    /// (volumes only), the browser label, then the slider with the
+    /// `FrameBrowser` and the play button (`HorizontalSliderWithBrowser`).
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
@@ -19711,58 +19730,28 @@ impl StackView {
             return;
         }
         let n = self.frames.len();
-        ui.horizontal(|ui| {
-            if ui.button("◀").on_hover_text("Previous frame").clicked() && self.current_frame > 0
-            {
-                self.goto_frame(self.current_frame - 1);
+        if self.play.playing {
+            let dt = ui.input(|i| i.unstable_dt);
+            if let Some(next) = self.play.tick(dt, self.current_frame, n - 1) {
+                self.goto_frame(next);
             }
-            let mut idx = self.current_frame;
-            if ui
-                .add(
-                    egui::Slider::new(&mut idx, 0..=n.saturating_sub(1)).text(self.browser_label()),
-                )
-                .changed()
-            {
-                self.goto_frame(idx);
-            }
-            if ui.button("▶").on_hover_text("Next frame").clicked() && self.current_frame + 1 < n
-            {
-                self.goto_frame(self.current_frame + 1);
-            }
-            let mut number = self.current_frame + 1;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut number)
-                        .range(1..=n)
-                        .suffix(format!(" / {n}")),
-                )
-                .changed()
-            {
-                self.goto_frame(number - 1);
-            }
-
-            // Per-frame aggregation selector (silx StackView
-            // `AggregationModeAction` -> `_stackItem.setAggregationMode`,
-            // mirroring [`ImageView::show_toolbar`]).
-            let mut aggregation = self.aggregation;
-            egui::ComboBox::from_label("agg")
-                .selected_text(match aggregation {
-                    AggregationMode::None => "none",
-                    AggregationMode::Max => "max",
-                    AggregationMode::Mean => "mean",
-                    AggregationMode::Min => "min",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut aggregation, AggregationMode::None, "none");
-                    ui.selectable_value(&mut aggregation, AggregationMode::Max, "max");
-                    ui.selectable_value(&mut aggregation, AggregationMode::Mean, "mean");
-                    ui.selectable_value(&mut aggregation, AggregationMode::Min, "min");
-                });
-
-            if aggregation != self.aggregation {
-                self.set_aggregation(aggregation);
-            }
-        });
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f32(self.play.interval()));
+        }
+        let mut play = self.play.clone();
+        let current = self.current_frame;
+        let label = self.browser_label();
+        let action = ui
+            .horizontal(|ui| {
+                self.plane_selection_ui(ui);
+                ui.label(label);
+                crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+            })
+            .inner;
+        self.play = play;
+        if let Some(action) = action {
+            self.goto_frame(action.target(current, n));
+        }
     }
 
     /// Queue [`StackViewEvent::ValueChanged`] for a pointer move (silx

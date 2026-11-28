@@ -1,0 +1,61 @@
+//! The StackView control row follows silx `StackView.__controlWidget`: the
+//! "Axes selection" plane combo, the browser label, then the slider with the
+//! `FrameBrowser` (first, previous, index, limits, next, last) and the play button.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::egui;
+use rsplot::egui_wgpu::RendererOptions;
+use rsplot::{Colormap, StackView};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn harness() -> (Harness<'static>, Rc<RefCell<StackView>>) {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let app = Rc::new(RefCell::new(v));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
+    h.run();
+    (h, app)
+}
+
+fn x(h: &Harness<'_>, label: &str) -> f32 {
+    h.get_by_label(label).rect().min.x
+}
+
+#[test]
+fn the_row_reads_axes_selection_then_the_browser_then_play() {
+    let (h, _) = harness();
+    let axes = x(&h, "Axes selection:");
+    let plane = h.get_by_role(egui::accesskit::Role::ComboBox).rect().min.x;
+    let browser = x(&h, "Image index (Dim0):");
+    let limits = x(&h, " limits: 0, 9 ");
+    let play = x(&h, "Display dataset movie.");
+    let order = [axes, plane, browser, limits, play];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+}
+
+#[test]
+fn the_row_has_no_aggregation_combo() {
+    let (h, _) = harness();
+    assert!(h.query_by_label("agg").is_none());
+}
+
+#[test]
+fn choosing_a_plane_changes_the_browsed_dimension() {
+    let (mut h, app) = harness();
+    h.get_by_role(egui::accesskit::Role::ComboBox).click();
+    h.run();
+    h.get_by_label("Dim0-Dim2").click();
+    h.run();
+    assert_eq!(app.borrow().browser_label(), "Image index (Dim1):");
+}
