@@ -89,3 +89,47 @@ fn the_index_box_is_a_bordered_edit_field() {
     assert_ne!(first, fill, "no outline: {first:?} == fill");
     assert_eq!(fill, [base.r(), base.g(), base.b()], "fill is not Base");
 }
+
+/// A Fusion `QSlider` is an outlined groove (outline, fill and background colours
+/// across its height) with a raised, framed handle that is taller than the groove.
+#[test]
+fn the_slider_has_an_outlined_groove_and_a_raised_handle() {
+    let mut h = harness();
+    let img = h.render().unwrap();
+    let r = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let x = r.max.x - 20.0;
+    let mut column: Vec<[u8; 3]> = (-8..=8)
+        .map(|dy| pixel!(img, x, r.center().y + dy as f32))
+        .collect();
+    column.sort_unstable();
+    column.dedup();
+    assert!(column.len() >= 3, "groove has no outline: {column:?}");
+    let handle = pixel!(img, r.min.x + 8.0, r.center().y + 6.0);
+    let bare = pixel!(img, x, r.center().y + 6.0);
+    assert_ne!(handle, bare, "no handle below the groove");
+}
+
+/// The custom handle still browses: clicking the right end goes to the last frame.
+#[test]
+fn clicking_the_slider_end_goes_to_the_last_frame() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let app = Rc::new(RefCell::new(v));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
+    h.run();
+    let r = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    h.hover_at(egui::pos2(r.max.x - 2.0, r.center().y));
+    h.step();
+    h.drag_at(egui::pos2(r.max.x - 2.0, r.center().y));
+    h.step();
+    h.drop_at(egui::pos2(r.max.x - 2.0, r.center().y));
+    h.run();
+    assert_eq!(app.borrow().frame(), 9);
+}

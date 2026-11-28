@@ -705,6 +705,65 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
     (button, arrow)
 }
 
+/// silx `_HorizontalSlider`: a Fusion `QSlider`, an outlined 4px groove with a
+/// raised, framed 11x18 handle. Returns whether the user moved it.
+fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
+    const HANDLE: egui::Vec2 = egui::vec2(11.0, 18.0);
+    let enabled = ui.is_enabled();
+    let size = egui::vec2(ui.spacing().slider_width, HANDLE.y);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let travel = (rect.width() - HANDLE.x).max(1.0);
+    let before = *value;
+    if let Some(p) = response.interact_pointer_pos() {
+        let t = ((p.x - rect.min.x - HANDLE.x / 2.0) / travel).clamp(0.0, 1.0);
+        *value = (t * last as f32).round() as usize;
+    }
+    if response.has_focus() {
+        let (left, right) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+            )
+        });
+        if left {
+            *value = value.saturating_sub(1);
+        }
+        if right {
+            *value = (*value + 1).min(last);
+        }
+    }
+    let changed = *value != before;
+    if changed {
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, *value as f64, "Image index slider"));
+    if ui.is_rect_visible(rect) {
+        let bg = ui.visuals().panel_fill;
+        let groove = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 4.0));
+        ui.painter().add(egui::epaint::RectShape::new(
+            groove,
+            2.0,
+            scaled(bg, 100, 110),
+            egui::Stroke::new(1.0, scaled(bg, 100, 140)),
+            egui::StrokeKind::Inside,
+        ));
+        let frac = if last == 0 {
+            0.0
+        } else {
+            *value as f32 / last as f32
+        };
+        let x = rect.min.x + frac * travel;
+        let handle = egui::Rect::from_min_size(egui::pos2(x, rect.min.y), HANDLE);
+        paint_push_frame(
+            ui,
+            handle,
+            response.is_pointer_button_down_on(),
+            response.hovered(),
+        );
+    }
+    changed
+}
+
 /// silx `FrameBrowser._textInput`: a `QLineEdit`, filled with the palette's
 /// Base colour and outlined `darker(140)`, fixed to the width of
 /// `"%05d" % last`.
@@ -765,10 +824,7 @@ pub(crate) fn navigation_controls(
         // `FrameBrowser` (first, previous, 0-based index edit, limits label,
         // next, last).
         let mut idx = current;
-        if ui
-            .add(egui::Slider::new(&mut idx, 0..=len - 1).show_value(false))
-            .changed()
-        {
+        if frame_slider(ui, &mut idx, len - 1) {
             action = Some(NavAction::Goto(idx));
         }
         if nav_icon_button(ui, "first", "").clicked() {
