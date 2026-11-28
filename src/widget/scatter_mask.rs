@@ -2012,6 +2012,21 @@ mod tests {
         );
     }
 
+    /// silx `BaseMask.historyDepth = 10`: ten snapshots, nine undos.
+    #[test]
+    fn undo_history_keeps_ten_snapshots() {
+        let mut m = ScatterMaskWidget::new(30);
+        for i in 0..20 {
+            m.mask[i] = 1;
+            m.commit();
+        }
+        let mut undos = 0;
+        while m.undo() {
+            undos += 1;
+        }
+        assert_eq!(undos, 9);
+    }
+
     #[test]
     fn pencil_size_label_follows_silx() {
         use egui_kittest::kittest::Queryable;
