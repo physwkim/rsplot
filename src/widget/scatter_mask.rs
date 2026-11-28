@@ -18,7 +18,7 @@ use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS, ThresholdMode,
-    pencil_preview_circle, pencil_preview_cursor, pencil_steps,
+    group_box, pencil_preview_circle, pencil_preview_cursor, pencil_steps,
 };
 use crate::widget::plot_widget::{
     PlotResponse, feed_draw_state, paint_draw_preview, preview_outline_shapes,
@@ -593,173 +593,183 @@ impl ScatterMaskWidget {
         }
     }
 
-    fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
+    pub(crate) fn show_panel(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
         let enabled = !points.x.is_empty();
         ui.add_enabled_ui(enabled, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Mask:");
-                self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
-                self.tool_button(
-                    ui,
-                    MaskTool::Rectangle,
-                    Some("shape-rectangle"),
-                    "Rectangle",
-                    "Rectangle selection tool: (Un)Mask a rectangular region R",
-                );
-                self.tool_button(
-                    ui,
-                    MaskTool::Ellipse,
-                    Some("shape-ellipse"),
-                    "Ellipse",
-                    "Elipse selection tool: (Un)Mask a elipse region R",
-                );
-                self.tool_button(
-                    ui,
-                    MaskTool::Polygon,
-                    Some("shape-polygon"),
-                    "Polygon",
-                    "Polygon selection tool: (Un)Mask a polygonal region S\n\
-                     Left-click to place new polygon corners\n\
-                     Left-click on first corner to close the polygon",
-                );
-                self.tool_button(
-                    ui,
-                    MaskTool::Pencil,
-                    Some("draw-pencil"),
-                    "Pencil",
-                    "Pencil tool: (Un)Mask using a pencil P",
-                );
-                // No silx counterpart: silx erases with the Unmask radio.
-                self.tool_button(
-                    ui,
-                    MaskTool::Eraser,
-                    None,
-                    "Eraser",
-                    "Erase mask (hold Ctrl to draw)",
-                );
-                ui.separator();
-                ui.selectable_value(&mut self.mask_state, true, "Mask")
-                    .on_hover_text("Drawing masks with current level. Press Ctrl to unmask");
-                ui.selectable_value(&mut self.mask_state, false, "Unmask")
-                    .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
-                ui.end_row();
+            group_box(ui, "Mask", |ui| {
+                ui.horizontal(|ui| self.show_mask_actions(ui, points.x.len()));
                 if self.multiple_masks == MultipleMasks::Exclusive {
-                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"))
-                        .on_hover_text(
-                            "Choose which mask level is edited.\n\
-                             A mask can have up to 255 non-overlapping levels.",
-                        );
+                    ui.horizontal(|ui| {
+                        let caption = ui.label("Mask level:");
+                        ui.add(egui::DragValue::new(&mut self.level).range(1..=255))
+                            .labelled_by(caption.id)
+                            .on_hover_text(
+                                "Choose which mask level is edited.\n\
+                                 A mask can have up to 255 non-overlapping levels.",
+                            );
+                    });
                 }
-                let mut c = self.current_mask_color();
-                if ui
-                    .color_edit_button_srgba(&mut c)
-                    .on_hover_text("Overlay color for the current mask level")
-                    .changed()
-                {
-                    let [r, g, b, _] = c.to_srgba_unmultiplied();
-                    self.set_mask_colors([r, g, b], Some(self.level));
-                }
-                if ui.button("Reset color").clicked() {
-                    self.reset_mask_colors(Some(self.level));
-                }
-                ui.end_row();
                 let mut alpha = self.alpha;
-                if ui
-                    .add(egui::Slider::new(&mut alpha, 0.3..=1.0).text("Display:"))
-                    .on_hover_text("Set the transparency of the mask display")
-                    .changed()
-                {
-                    self.set_transparency(alpha);
-                }
-                ui.end_row();
-                ui.label(egui::RichText::new("Transparent").small().strong());
-                ui.label(egui::RichText::new("Opaque").small().strong());
-                if self.tool != MaskTool::None {
-                    ui.end_row();
-                    ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Pencil size"));
-                    ui.add(egui::DragValue::new(&mut self.brush_size).range(1..=1024));
-                }
-                if icons::icon_button(ui, "document-open", false, true, "Load mask from file")
-                    .clicked()
-                {
-                    self.load_dialog(points.x.len());
-                }
-                if icons::icon_button(ui, "document-save", false, true, "Save mask to file")
-                    .clicked()
-                {
-                    self.save_dialog();
-                }
-                if ui
-                    .add_enabled(self.can_undo(), egui::Button::new("Undo"))
-                    .on_hover_text("Undo last mask change Ctrl+Z")
-                    .on_disabled_hover_text("Undo last mask change Ctrl+Z")
-                    .clicked()
-                {
-                    self.undo();
-                }
-                if ui
-                    .add_enabled(self.can_redo(), egui::Button::new("Redo"))
-                    .on_hover_text("Redo last undone mask change Ctrl+Y")
-                    .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
-                    .clicked()
-                {
-                    self.redo();
-                }
-                let invert_key =
-                    ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
-                if icons::icon_button(
-                    ui,
-                    "mask-invert",
-                    false,
-                    true,
-                    "Invert current mask (Ctrl+I)",
-                )
-                .clicked()
-                    || invert_key
-                {
-                    self.invert();
-                    self.commit();
-                }
-                // silx `clearAction` shortcut `QKeySequence.Delete`; a focused text
-                // field keeps its own Delete.
-                let clear_key = !ui.ctx().egui_wants_keyboard_input()
-                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
-                if icons::icon_button(
-                    ui,
-                    "mask-clear",
-                    false,
-                    true,
-                    "Clear current mask level (Del)",
-                )
-                .clicked()
-                    || clear_key
-                {
-                    self.clear();
-                    self.commit();
-                }
-                if self.multiple_masks == MultipleMasks::Exclusive
-                    && icons::icon_button(
+                ui.horizontal(|ui| {
+                    ui.label("Display:");
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut alpha, 0.3..=1.0)
+                                .step_by(0.1)
+                                .show_value(false),
+                        )
+                        .on_hover_text("Set the transparency of the mask display")
+                        .changed()
+                    {
+                        self.set_transparency(alpha);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Transparent").small().strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new("Opaque").small().strong());
+                    });
+                });
+            });
+            group_box(ui, "Draw tools", |ui| {
+                ui.horizontal(|ui| {
+                    self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
+                    self.tool_button(
                         ui,
-                        "mask-clear-all",
-                        false,
-                        true,
-                        "Clear all mask levels",
-                    )
-                    .clicked()
-                {
-                    self.clear_all();
-                    self.commit();
+                        MaskTool::Rectangle,
+                        Some("shape-rectangle"),
+                        "Rectangle",
+                        "Rectangle selection tool: (Un)Mask a rectangular region R",
+                    );
+                    self.tool_button(
+                        ui,
+                        MaskTool::Ellipse,
+                        Some("shape-ellipse"),
+                        "Ellipse",
+                        "Elipse selection tool: (Un)Mask a elipse region R",
+                    );
+                    self.tool_button(
+                        ui,
+                        MaskTool::Polygon,
+                        Some("shape-polygon"),
+                        "Polygon",
+                        "Polygon selection tool: (Un)Mask a polygonal region S\n\
+                         Left-click to place new polygon corners\n\
+                         Left-click on first corner to close the polygon",
+                    );
+                    self.tool_button(
+                        ui,
+                        MaskTool::Pencil,
+                        Some("draw-pencil"),
+                        "Pencil",
+                        "Pencil tool: (Un)Mask using a pencil P",
+                    );
+                });
+                if self.tool != MaskTool::None {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.mask_state, true, "Mask")
+                            .on_hover_text(
+                                "Drawing masks with current level. Press Ctrl to unmask",
+                            );
+                        ui.selectable_value(&mut self.mask_state, false, "Unmask")
+                            .on_hover_text(
+                                "Drawing unmasks with current level. Press Ctrl to mask",
+                            );
+                    });
+                }
+                if self.tool == MaskTool::Pencil {
+                    ui.horizontal(|ui| {
+                        let caption = ui.label("Pencil size:");
+                        ui.add(egui::DragValue::new(&mut self.brush_size).range(1..=1024))
+                            .labelled_by(caption.id);
+                    });
+                    ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).show_value(false));
                 }
             });
             self.show_threshold(ui, points);
+            group_box(ui, "Other tools", |ui| {
+                if ui
+                    .button("Mask not finite values")
+                    .on_hover_text("Mask Not a Number and infinite values")
+                    .clicked()
+                {
+                    self.mask_not_finite(points.values);
+                    self.commit();
+                }
+            });
         });
         if let Some(msg) = &self.status {
             ui.colored_label(egui::Color32::LIGHT_RED, msg);
         }
     }
 
+    /// The silx "Mask" group's action row: load, save, undo, redo, invert,
+    /// clear, clear all.
+    fn show_mask_actions(&mut self, ui: &mut egui::Ui, npoints: usize) {
+        if icons::icon_button(ui, "document-open", false, true, "Load mask from file").clicked() {
+            self.load_dialog(npoints);
+        }
+        if icons::icon_button(ui, "document-save", false, true, "Save mask to file").clicked() {
+            self.save_dialog();
+        }
+        if ui
+            .add_enabled(self.can_undo(), egui::Button::new("Undo"))
+            .on_hover_text("Undo last mask change Ctrl+Z")
+            .on_disabled_hover_text("Undo last mask change Ctrl+Z")
+            .clicked()
+        {
+            self.undo();
+        }
+        if ui
+            .add_enabled(self.can_redo(), egui::Button::new("Redo"))
+            .on_hover_text("Redo last undone mask change Ctrl+Y")
+            .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
+            .clicked()
+        {
+            self.redo();
+        }
+        let invert_key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I));
+        if icons::icon_button(
+            ui,
+            "mask-invert",
+            false,
+            true,
+            "Invert current mask (Ctrl+I)",
+        )
+        .clicked()
+            || invert_key
+        {
+            self.invert();
+            self.commit();
+        }
+        // silx `clearAction` shortcut `QKeySequence.Delete`; a focused text
+        // field keeps its own Delete.
+        let clear_key = !ui.ctx().egui_wants_keyboard_input()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+        if icons::icon_button(
+            ui,
+            "mask-clear",
+            false,
+            true,
+            "Clear current mask level (Del)",
+        )
+        .clicked()
+            || clear_key
+        {
+            self.clear();
+            self.commit();
+        }
+        if self.multiple_masks == MultipleMasks::Exclusive
+            && icons::icon_button(ui, "mask-clear-all", false, true, "Clear all mask levels")
+                .clicked()
+        {
+            self.clear_all();
+            self.commit();
+        }
+    }
+
     fn show_threshold(&mut self, ui: &mut egui::Ui, points: &ScatterPoints<'_>) {
-        ui.collapsing("Threshold", |ui| {
+        group_box(ui, "Threshold", |ui| {
             ui.horizontal(|ui| {
                 for mode in ThresholdMode::ALL {
                     if icons::icon_button(
@@ -796,19 +806,9 @@ impl ScatterMaskWidget {
                     ui.text_edit_singleline(&mut self.threshold.max);
                 }
             });
-            ui.horizontal(|ui| {
-                if ui.button(self.threshold.mode.apply_label()).clicked() {
-                    self.apply_threshold(points.values);
-                }
-                if ui
-                    .button("Mask not finite values")
-                    .on_hover_text("Mask Not a Number and infinite values")
-                    .clicked()
-                {
-                    self.mask_not_finite(points.values);
-                    self.commit();
-                }
-            });
+            if ui.button(self.threshold.mode.apply_label()).clicked() {
+                self.apply_threshold(points.values);
+            }
         });
     }
 
@@ -862,7 +862,7 @@ impl ScatterMaskWidget {
             return;
         }
         match self.tool {
-            MaskTool::Pencil | MaskTool::Eraser => {
+            MaskTool::Pencil => {
                 self.shape_draw = None;
                 self.handle_pencil(ui, plot_response, points);
                 self.paint_brush_preview(ui, plot_response, points);
@@ -927,8 +927,7 @@ impl ScatterMaskWidget {
         for (pos, finished) in steps {
             let (x, y) = pr.transform.pixel_to_data(pos);
             let ctrl = ui.input(|i| i.modifiers.command);
-            // silx `_isMasking()`: the Mask/Unmask state, flipped by Ctrl. The
-            // Eraser is an rsplot tool, always unmasking.
+            // silx `_isMasking()`: the Mask/Unmask state, flipped by Ctrl.
             let base = self.tool == MaskTool::Pencil && self.mask_state;
             let do_mask = base ^ ctrl;
             let level = self.level;

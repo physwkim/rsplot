@@ -1,7 +1,7 @@
 //! Mask Tools Example.
 //!
 //! `Plot2D` owns the mask editor (silx `MaskToolsWidget`): its toolbar's mask
-//! button opens the tool window (pencil / eraser, rectangle / polygon /
+//! button opens the tool window (pencil, rectangle / polygon /
 //! ellipse, threshold), and the plot draws the overlay and routes the primary
 //! drag to the active tool.
 //!

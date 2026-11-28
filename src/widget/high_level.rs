@@ -9220,20 +9220,22 @@ impl PlotWidget {
             .map(|(d, _, _)| d.iter().map(|&v| v as f32).collect())
             .unwrap_or_default();
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
-        // silx "Mask not finite values" button (_BaseMaskToolsWidget.py:296-304).
-        if ui
-            .add_enabled(matches, egui::Button::new("Mask not finite values"))
-            .on_hover_text("Mask Not a Number and infinite values")
-            .clicked()
-        {
-            mask.mask_not_finite(&pixels);
-            mask.commit();
-        }
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         ui.add_enabled_ui(state.threshold_enabled(), |ui| {
             let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
             let range = self.mask_threshold_range(data);
             mask.show_threshold_group(ui, &pixels, matches, range);
+        });
+        // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
+        crate::widget::mask_tools::group_box(ui, "Other tools", |ui| {
+            if ui
+                .add_enabled(matches, egui::Button::new("Mask not finite values"))
+                .on_hover_text("Mask Not a Number and infinite values")
+                .clicked()
+            {
+                mask.mask_not_finite(&pixels);
+                mask.commit();
+            }
         });
     }
 
@@ -13151,12 +13153,12 @@ impl Plot2D {
         self.profile.host.embedded = embedded;
     }
 
-    /// Whether the mask tools window the toolbar's mask button opens is shown.
+    /// Whether the mask panel the toolbar's mask button docks is shown.
     pub fn mask_tools_open(&self) -> bool {
         self.mask_open
     }
 
-    /// Show or hide the mask tools window.
+    /// Show or hide the docked mask panel.
     pub fn set_mask_tools_open(&mut self, open: bool) {
         self.mask_open = open;
     }
@@ -13172,9 +13174,36 @@ impl Plot2D {
         &mut self.mask_tools
     }
 
+    /// The mask panel docked on the right of the plot, shrinking it (silx
+    /// `MaskToolsDockWidget`); drawn before the plot so it takes its width.
+    fn show_mask_dock(&mut self, ui: &mut egui::Ui) {
+        if !self.mask_open {
+            return;
+        }
+        let mut mask = std::mem::replace(
+            &mut self.mask_tools,
+            crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
+        );
+        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("mask_tools_dock"))
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let state = self.inner.mask_panel_state();
+                    mask.set_enabled(state.panel_enabled());
+                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
+                        mask.show_toolbar(ui);
+                        self.inner.show_mask_data_controls(ui, &mut mask, state);
+                    });
+                });
+            });
+        self.mask_tools = mask;
+    }
+
     /// Draw the plot with its position bar below (silx `PlotWindow`'s
     /// `_positionWidget`), then drive the mask tool over it.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        self.show_mask_dock(ui);
         if self.position.visible {
             let (shown, snapped) = self.position.displayed(&self.inner);
             let extra = self.position_extra(shown);
@@ -13487,13 +13516,13 @@ impl Plot2D {
 
     /// Apply the toolbar's tool-button clicks and draw the open tool windows.
     fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
-        self.finish_toolbar_tools(ui, out);
+        self.finish_toolbar_tools(out);
         let mut dialog = std::mem::take(&mut self.colormap_dialog);
         dialog.show(ui.ctx(), self);
         self.colormap_dialog = dialog;
     }
 
-    fn finish_toolbar_tools(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
+    fn finish_toolbar_tools(&mut self, out: &ToolbarResponse) {
         if out.colormap_clicked {
             self.colormap_dialog.open = !self.colormap_dialog.open;
         }
@@ -13511,32 +13540,6 @@ impl Plot2D {
         }
         if let Some(method) = out.profile_method {
             self.profile.host.edit_params(|p| p.method = method);
-        }
-        if self.mask_open {
-            let open_id = egui::Id::new(self.inner.plot().id).with("mask_tools_window");
-            let mut mask = std::mem::replace(
-                &mut self.mask_tools,
-                crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
-            );
-            let signals = crate::widget::detached::show_detached(
-                ui.ctx(),
-                open_id,
-                "Mask",
-                egui::vec2(340.0, 300.0),
-                None,
-                |ui| {
-                    let state = self.inner.mask_panel_state();
-                    mask.set_enabled(state.panel_enabled());
-                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
-                        mask.show_toolbar(ui);
-                        self.inner.show_mask_data_controls(ui, &mut mask, state);
-                    });
-                },
-            );
-            self.mask_tools = mask;
-            if signals.close_requested {
-                self.mask_open = false;
-            }
         }
     }
 
@@ -13575,7 +13578,7 @@ impl Plot2D {
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
         let out = self.inner.show_toolbar_inserting(ui, tools);
-        self.finish_toolbar_tools(ui, &out);
+        self.finish_toolbar_tools(&out);
         out
     }
 
@@ -18360,12 +18363,35 @@ impl ScatterView {
         }
     }
 
-    /// The scatter mask panel and its on-plot drawing (silx `ScatterView` mask
-    /// dock): call after [`Self::show`] with its response. The pencil, eraser,
-    /// shape tools, threshold, undo/redo and save/load are
-    /// [`ScatterMaskWidget::show`]; the mask scatter is redrawn afterwards.
-    ///
-    /// [`ScatterMaskWidget::show`]: crate::widget::scatter_mask::ScatterMaskWidget::show
+    /// The mask panel docked on the right of the plot, shrinking it (silx
+    /// `ScatterView` mask dock); drawn before the plot by [`Self::show`].
+    fn show_mask_dock(&mut self, ui: &mut egui::Ui) {
+        if !self.mask_open {
+            return;
+        }
+        let (x, y) = self.mask_point_coords();
+        let values = self.mask_values();
+        let colormap_range = self
+            .colormap
+            .as_ref()
+            .map(|c| (c.vmin as f32, c.vmax as f32));
+        let points = crate::widget::scatter_mask::ScatterPoints {
+            x: &x,
+            y: &y,
+            values: &values,
+            colormap_range,
+        };
+        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
+            });
+    }
+
+    /// The on-plot mask drawing and the mask scatter overlay (silx
+    /// `ScatterMaskToolsWidget._plotDrawEvent`): call after [`Self::show`]
+    /// with its response, which also docks the panel.
     pub fn show_mask_panel(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
         let (x, y) = self.mask_point_coords();
         let values = self.mask_values();
@@ -18380,7 +18406,7 @@ impl ScatterView {
             colormap_range,
         };
         if self.mask_open {
-            self.mask.show(ui, &points, Some(response));
+            self.mask.handle_draw(ui, response, &points);
         }
         self.sync_mask_overlay();
     }
@@ -18579,6 +18605,7 @@ impl ScatterView {
     /// Render the scatter plot; its side colorbar is the plot's own, following
     /// the scatter item (silx `ScatterView`'s `ColorBarWidget` on the plot).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        self.show_mask_dock(ui);
         let response = self.inner.show(ui);
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).
@@ -18945,8 +18972,8 @@ pub struct StackView {
     /// draw (silx `setOptionVisible`).
     options_visible: bool,
     /// The source 3D volume (`flat data`, `[d0, d1, d2]`) when loaded via
-    /// [`set_volume`](Self::set_volume); `None` in flat-frames mode
-    /// ([`set_stack`](Self::set_stack)). Re-sliced when the perspective changes.
+    /// [`set_volume`](Self::set_volume) or [`set_stack`](Self::set_stack);
+    /// `None` while empty. Re-sliced when the perspective changes.
     volume: Option<(Vec<f32>, [usize; 3])>,
     /// Which volume dimension the frame slider browses (silx perspective).
     perspective: StackPerspective,
@@ -19045,10 +19072,9 @@ impl StackView {
     }
 
     /// [`set_stack`](Self::set_stack) with the other `silx StackView.setStack`
-    /// arguments, as [`set_volume_with`](Self::set_volume_with): `perspective`
-    /// (`None` keeps the current one; the frames are already sliced, so it only
-    /// sets the dimension the frames are taken to run along), `reset` and
-    /// `calibrations` (`None` keeps the current ones).
+    /// arguments. The frames are loaded as the volume `[n, height, width]`
+    /// through [`set_volume_with`](Self::set_volume_with), so the perspective
+    /// reslices them like any other stack.
     pub fn set_stack_with(
         &mut self,
         (width, height): (u32, u32),
@@ -19067,30 +19093,11 @@ impl StackView {
                 });
             }
         }
-        self.width = width;
-        self.height = height;
-        self.frames = frames;
-        self.apply_colormap(colormap);
-        if let Some(perspective) = perspective
-            && perspective != self.perspective
-        {
-            self.perspective = perspective;
-            // silx `setStack(perspective=)` goes through `setPerspective`.
-            self.stack_events
-                .push(StackViewEvent::PlaneSelectionChanged(perspective));
-        }
-        if let Some(calibrations) = calibrations {
-            self.calibrations = calibrations;
-        }
-        self.keep_view_on_add = !reset;
-        self.goto_frame(0);
-        self.mark_dirty();
-        // Pre-sliced frames are not volume-browsable; leave perspective mode.
-        self.volume = None;
-        self.stack_events.push(StackViewEvent::StackChanged(
-            expected.saturating_mul(self.frames.len()),
-        ));
-        Ok(())
+        // silx `setStack` turns a list of 2D frames into a 3D stack
+        // (`ListOfImages`): one representation, the volume `[n, h, w]`.
+        let shape = [frames.len(), height as usize, width as usize];
+        let data = frames.into_iter().flatten().collect();
+        self.set_volume_with(data, shape, colormap, perspective, reset, calibrations)
     }
 
     /// Load a 3D volume and browse it as a stack along the current
@@ -19100,7 +19107,7 @@ impl StackView {
     /// element `(i, j, k)` at offset `(i * d1 + j) * d2 + k`. Unlike
     /// [`set_stack`](Self::set_stack) (which takes already-sliced frames), this
     /// keeps the volume so [`set_perspective`](Self::set_perspective) can
-    /// re-slice it along a different dimension. The axis labels are updated for
+    /// re-slice it along a different dimension (as does `set_stack`). The axis labels are updated for
     /// the current perspective.
     pub fn set_volume(
         &mut self,
@@ -19158,7 +19165,7 @@ impl StackView {
     }
 
     /// The volume dimension currently browsed by the frame slider (silx
-    /// `getPerspective`). Always [`StackPerspective::Axis0`] in flat-frames mode.
+    /// `getPerspective`).
     pub fn perspective(&self) -> StackPerspective {
         self.perspective
     }
@@ -19348,7 +19355,7 @@ impl StackView {
     ///
     /// Operates on the loaded volume under the current
     /// [`perspective`](Self::perspective); see [`stack_aligned_profile`] for the
-    /// band-placement rule. Returns `None` in flat-frames mode (no volume) or on
+    /// band-placement rule. Returns `None` without a loaded stack or on
     /// a shape mismatch. The data-layer half of the 3D-profile tool; rendering the
     /// stacked profile in a side plot is the caller's UI.
     pub fn stack_aligned_profile(
@@ -19372,8 +19379,8 @@ impl StackView {
 
     /// Extract a line-segment profile from every frame along the browsed
     /// dimension and stack them (silx `Profile3DToolBar`'s
-    /// `ProfileImageStackLineROI`). Requires a loaded volume; returns `None` in
-    /// flat-frames mode.
+    /// `ProfileImageStackLineROI`). Requires a loaded volume; returns `None`
+    /// without one.
     pub fn stack_line_profile(
         &self,
         start: (f64, f64),
@@ -19400,19 +19407,13 @@ impl StackView {
     }
 
     /// The volume as the profile manager profiles it (silx `ImageStack`): the
-    /// loaded volume, or the flat frames stacked along dimension 0.
+    /// loaded volume.
     fn profile_stack_item(&self) -> Option<StackItem> {
         if self.frames.is_empty() {
             return None;
         }
-        let (data, shape, perspective) = match &self.volume {
-            Some((data, shape)) => (data.clone(), *shape, self.perspective),
-            None => (
-                self.frames.concat(),
-                [self.frames.len(), self.height as usize, self.width as usize],
-                StackPerspective::Axis0,
-            ),
-        };
+        let (data, shape) = self.volume.as_ref()?;
+        let (data, shape, perspective) = (data.clone(), *shape, self.perspective);
         let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
         Some(StackItem {
             data,
@@ -19770,9 +19771,8 @@ impl StackView {
     }
 
     /// Show a perspective selector — a combo box choosing which volume
-    /// dimension the frame slider browses (silx `PlaneSelectionWidget`). Only
-    /// meaningful after [`set_volume`](Self::set_volume); a no-op in flat-frames
-    /// mode. Typically called before [`Self::show_frame_controls`].
+    /// dimension the frame slider browses (silx `PlaneSelectionWidget`). A no-op
+    /// while no stack is loaded. Typically called before [`Self::show_frame_controls`].
     pub fn perspective_ui(&mut self, ui: &mut egui::Ui) {
         if !self.options_visible || self.volume.is_none() {
             return;

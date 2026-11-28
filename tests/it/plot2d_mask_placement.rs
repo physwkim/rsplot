@@ -65,6 +65,7 @@ fn pencil_stroke_lands_on_the_pixel_under_the_cursor() {
         p.mask_mut().brush_size = 1;
     }
     h.step();
+    h.step();
     // Centre of pixel (col 5, row 4): x = 100 + 2 * 5.5, y = 200 + 3 * 4.5.
     let at = px(&app.borrow(), 111.0, 213.5);
     h.drag_at(at);
