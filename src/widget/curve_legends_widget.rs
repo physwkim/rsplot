@@ -46,7 +46,7 @@ pub fn legend_icon_shapes(entry: &CurveLegendEntry, rect: Rect) -> Vec<Shape> {
         }
     }
     if let Some(symbol) = entry.symbol {
-        shapes.extend(legend_symbol_shapes(symbol, c, 4.0, color));
+        shapes.extend(legend_symbol_shapes(symbol, c, rect.height() / 2.0, color));
     }
     shapes
 }
@@ -142,6 +142,25 @@ mod tests {
         };
         assert_eq!(stroke.width, 5.0);
         assert_eq!((points[0].x, points[1].x), (r.left(), r.right()));
+    }
+
+    #[test]
+    fn symbol_is_drawn_in_a_box_as_high_as_the_icon() {
+        // silx scales its unit symbol box by the icon height (15): a square
+        // spans 0.1..0.9 of it.
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(50.0, 15.0));
+        let square = CurveLegendEntry {
+            line_style: LineStyle::None,
+            symbol: Some(Symbol::Square),
+            ..entry("a")
+        };
+        let shapes = legend_icon_shapes(&square, r);
+        let Shape::Path(path) = &shapes[0] else {
+            panic!("expected a polygon, got {shapes:?}");
+        };
+        let xs = path.points.iter().map(|p| p.x);
+        let width = xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min);
+        assert!((width - 12.0).abs() < 1e-3, "square is {width} px wide");
     }
 
     #[test]
