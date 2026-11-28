@@ -70,7 +70,7 @@ fn config_rows(
                     }
                 });
             let function = ui
-                .button("Configure…")
+                .button("Configure")
                 .on_hover_text("Open a configuration dialog for the selected function")
                 .clicked();
             weight_checkbox(ui, weight_flag);
@@ -87,7 +87,7 @@ fn config_rows(
                     }
                 });
             let bg = ui
-                .button("Configure…")
+                .button("Configure")
                 .on_hover_text("Open a configuration dialog for the selected background")
                 .clicked();
             ui.end_row();
@@ -1875,7 +1875,7 @@ mod tests {
             config_rows(ui, &mut choice, &mut bg, &mut weight);
         });
         assert!(
-            h.get_all_by_label("Configure…")
+            h.get_all_by_label("Configure")
                 .all(|n| !n.accesskit_node().is_disabled())
         );
     }

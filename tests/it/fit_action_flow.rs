@@ -353,7 +353,7 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
 
     // The settings live in silx's FitConfig dialog: edits apply on OK only.
     harness
-        .query_all_by_label("Configure…")
+        .query_all_by_label("Configure")
         .next()
         .unwrap()
         .click();
@@ -389,7 +389,7 @@ fn background_settings_ui_edits_the_config_the_fit_uses() {
 
     // Cancel drops the edits.
     harness
-        .query_all_by_label("Configure…")
+        .query_all_by_label("Configure")
         .next()
         .unwrap()
         .click();
@@ -727,7 +727,7 @@ fn closing_a_configuration_dialog_empties_the_parameter_table() {
     for (nth, button) in [(0, "Cancel"), (0, "OK")] {
         fit.borrow_mut().set_initial_params(Some(vec![1.0, 2.0]));
         harness
-            .query_all_by_label("Configure…")
+            .query_all_by_label("Configure")
             .nth(nth)
             .unwrap()
             .click();
@@ -742,7 +742,7 @@ fn closing_a_configuration_dialog_empties_the_parameter_table() {
     for button in ["Cancel", "OK"] {
         fit.borrow_mut().set_initial_params(Some(vec![1.0, 2.0]));
         harness
-            .query_all_by_label("Configure…")
+            .query_all_by_label("Configure")
             .nth(1)
             .unwrap()
             .click();
@@ -790,7 +790,7 @@ fn the_fit_config_title_bar_close_rejects_it() {
     harness.run();
     fit.borrow_mut().set_initial_params(Some(vec![1.0, 2.0]));
     harness
-        .query_all_by_label("Configure…")
+        .query_all_by_label("Configure")
         .next()
         .unwrap()
         .click();
