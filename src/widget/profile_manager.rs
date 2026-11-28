@@ -1412,6 +1412,9 @@ pub struct ProfileWindows {
     /// `_previousWindowGeometry`, popped when used).
     previous_positions: Vec<egui::Pos2>,
     next_plot_id: PlotId,
+    /// Whether [`Self::show`] pops the windows up (silx `initProfileWindow`'s
+    /// `show()`); a host that embeds them with [`Self::ui`] turns it off.
+    popup: bool,
 }
 
 impl ProfileWindows {
@@ -1421,6 +1424,7 @@ impl ProfileWindows {
             windows: Default::default(),
             previous_positions: Vec::new(),
             next_plot_id: first_plot_id,
+            popup: true,
         }
     }
 
@@ -1592,8 +1596,36 @@ impl ProfileWindows {
         closed
     }
 
-    /// Draw every open window.
+    /// Whether [`Self::show`] pops the windows up (the default).
+    pub fn popup(&self) -> bool {
+        self.popup
+    }
+
+    /// Choose whether [`Self::show`] pops the windows up. A host that draws
+    /// them itself, in a dock or a tab as a `ProfileManager.createProfileWindow`
+    /// override would, turns it off and calls [`Self::ui`] instead.
+    pub fn set_popup(&mut self, popup: bool) {
+        self.popup = popup;
+    }
+
+    /// Draw `roi`'s window content in `ui`, the same content [`Self::show`]
+    /// draws in its viewport; `false` when `roi` has no window.
+    pub fn ui(&mut self, roi: ProfileRoiId, ui: &mut egui::Ui) -> bool {
+        match self.windows.get_mut(&roi) {
+            Some(RoiWindow::Curve(w)) => w.ui(ui),
+            Some(RoiWindow::Image(w)) => {
+                w.plot_mut().show(ui);
+            }
+            None => return false,
+        }
+        true
+    }
+
+    /// Pop up every open window, unless [`Self::set_popup`] turned that off.
     pub fn show(&mut self, ctx: &egui::Context) {
+        if !self.popup {
+            return;
+        }
         for w in self.windows.values_mut() {
             match w {
                 RoiWindow::Curve(w) => w.show(ctx),
