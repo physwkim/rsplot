@@ -148,3 +148,50 @@ fn the_slider_fills_the_width_the_browser_leaves() {
         arrow.max.x
     );
 }
+
+fn row_is_exact(h: &Harness<'_>, width: f32) {
+    let slider = h.get_by_role(egui::accesskit::Role::Slider).rect();
+    let first = h.get_by_label("first").rect();
+    let arrow = h.get_by_label("Play options").rect();
+    assert!(
+        (slider.max.x + 8.0 - first.min.x).abs() < 1.0,
+        "slider {slider:?} first {first:?}"
+    );
+    assert!(
+        (width - arrow.max.x - 8.0).abs() < 12.0,
+        "row ends at {} of {width}",
+        arrow.max.x
+    );
+}
+
+/// The slider width comes from the same frame's layout, not from the previous
+/// one: the very first frame and the first frame after a resize are exact.
+#[test]
+fn the_slider_row_is_exact_on_the_first_frame_and_after_a_resize() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = StackView::new(&rs, 0);
+    v.set_volume(vec![0.0; 40], [10, 2, 2], Colormap::viridis(0.0, 1.0))
+        .unwrap();
+    let app = Rc::new(RefCell::new(v));
+    let app_ui = app.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .build_ui(move |ui| app_ui.borrow_mut().show_frame_controls(ui));
+    h.step();
+    row_is_exact(&h, 1000.0);
+    h.set_size(egui::vec2(700.0, 80.0));
+    h.step();
+    row_is_exact(&h, 700.0);
+    // More frames widen the limits label.
+    app.borrow_mut()
+        .set_volume(
+            vec![0.0; 40_000],
+            [10_000, 2, 2],
+            Colormap::viridis(0.0, 1.0),
+        )
+        .unwrap();
+    h.step();
+    row_is_exact(&h, 700.0);
+}

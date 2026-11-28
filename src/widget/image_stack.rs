@@ -647,15 +647,17 @@ fn nav_icon_button(ui: &mut egui::Ui, name: &'static str, tooltip: &str) -> egui
 
 /// silx `_playButton`: a checkable `QToolButton` in `MenuButtonPopup` mode.
 /// Fusion frames it at rest (it is not auto-raised): the camera button, then
-/// the 12px arrow part glued to its right, both sunken while `playing`.
+/// the 12px arrow part glued to its right, both sunken while `playing`. Called
+/// in a right-to-left row, so it allocates the arrow before the camera.
 fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui::Response) {
     let px = ui.text_style_height(&egui::TextStyle::Body);
     let size = egui::vec2(px, px) + egui::vec2(8.0, 7.0);
     let enabled = ui.is_enabled();
     let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.x);
-    let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
+    // The row is laid out right to left: the arrow part first, then the camera.
     let (arrow_rect, arrow) =
         ui.allocate_exact_size(egui::vec2(12.0, size.y), egui::Sense::click());
+    let (rect, button) = ui.allocate_exact_size(size, egui::Sense::click());
     ui.spacing_mut().item_spacing.x = spacing;
     let button = button.on_hover_text("Display dataset movie.");
     let arrow = arrow.on_hover_text("");
@@ -706,11 +708,11 @@ fn play_split_button(ui: &mut egui::Ui, playing: bool) -> (egui::Response, egui:
 }
 
 /// silx `_HorizontalSlider`: a Fusion `QSlider`, an outlined 4px groove with a
-/// raised, framed 11x18 handle of the given `width`. Returns whether the user moved it.
-fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize, width: f32) -> bool {
+/// raised, framed 11x18 handle, as wide as the room left in the row. Returns whether the user moved it.
+fn frame_slider(ui: &mut egui::Ui, value: &mut usize, last: usize) -> bool {
     const HANDLE: egui::Vec2 = egui::vec2(11.0, 18.0);
     let enabled = ui.is_enabled();
-    let size = egui::vec2(width, HANDLE.y);
+    let size = egui::vec2(ui.available_width().max(HANDLE.x), HANDLE.y);
     let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     let travel = (rect.width() - HANDLE.x).max(1.0);
     let before = *value;
@@ -818,40 +820,12 @@ pub(crate) fn navigation_controls(
     len: usize,
     play: &mut PlayState,
 ) -> Option<NavAction> {
-    let mut action = None;
-    {
-        // silx `HorizontalSliderWithBrowser`: the slider, then the
-        // `FrameBrowser` (first, previous, 0-based index edit, limits label,
-        // next, last).
-        let mut idx = current;
-        // The slider has the layout stretch: it takes what the browser, at its
-        // natural size as measured last frame, leaves of the row.
-        let width_id = ui.id().with("browser_width");
-        let measured_width: Option<f32> = ui.data(|d| d.get_temp(width_id));
-        let width = measured_width.map_or(ui.spacing().slider_width, |b| {
-            (ui.available_width() - b).max(ui.spacing().slider_width)
-        });
-        if frame_slider(ui, &mut idx, len - 1, width) {
-            action = Some(NavAction::Goto(idx));
-        }
-        let browser_left = ui.min_rect().right();
-        if nav_icon_button(ui, "first", "").clicked() {
-            action = Some(NavAction::First);
-        }
-        if nav_icon_button(ui, "previous", "").clicked() {
-            action = Some(NavAction::Previous);
-        }
-        let mut edited = current;
-        if index_edit(ui, &mut edited, len - 1) {
-            action = Some(NavAction::Goto(edited));
-        }
-        ui.label(format!(" limits: 0, {} ", len - 1));
-        if nav_icon_button(ui, "next", "").clicked() {
-            action = Some(NavAction::Next);
-        }
-        if nav_icon_button(ui, "last", "").clicked() {
-            action = Some(NavAction::Last);
-        }
+    // silx `HorizontalSliderWithBrowser`: the slider (stretch 1), then the
+    // `FrameBrowser` (first, previous, 0-based index edit, limits label, next,
+    // last) and the play button. Laid out right to left, the browser takes its
+    // natural width first and the slider the whole remainder, in one frame.
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let mut action = None;
         // silx `_playButton`: a checkable camera button with a popup menu.
         let (button, arrow) = play_split_button(ui, play.playing);
         if button.clicked() {
@@ -871,13 +845,30 @@ pub(crate) fn navigation_controls(
                     .on_hover_text("Step between displayed frames");
             });
         });
-        let measured = ui.min_rect().right() - browser_left + ui.spacing().item_spacing.x;
-        if measured_width.is_none_or(|b| (measured - b).abs() > 0.5) {
-            ui.data_mut(|d| d.insert_temp(width_id, measured));
-            ui.ctx().request_repaint();
+        if nav_icon_button(ui, "last", "").clicked() {
+            action = Some(NavAction::Last);
         }
-    }
-    action
+        if nav_icon_button(ui, "next", "").clicked() {
+            action = Some(NavAction::Next);
+        }
+        ui.label(format!(" limits: 0, {} ", len - 1));
+        let mut edited = current;
+        if index_edit(ui, &mut edited, len - 1) {
+            action = Some(NavAction::Goto(edited));
+        }
+        if nav_icon_button(ui, "previous", "").clicked() {
+            action = Some(NavAction::Previous);
+        }
+        if nav_icon_button(ui, "first", "").clicked() {
+            action = Some(NavAction::First);
+        }
+        let mut idx = current;
+        if frame_slider(ui, &mut idx, len - 1) {
+            action = Some(NavAction::Goto(idx));
+        }
+        action
+    })
+    .inner
 }
 
 /// Browse an in-memory ordered list of 2D frames.
