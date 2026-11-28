@@ -107,6 +107,13 @@ fn plot2d_profile_editor_sets_the_profile_method() {
         .try_add_default_image(4, 3, &[0.0; 12])
         .unwrap();
     p.borrow_mut().set_profile_mode(ProfileMode::Line);
+    p.borrow_mut().profile_manager_mut().add_roi(
+        ManagedKind::Roi(ProfileRoiKind::ImageLine),
+        ManagedGeometry::Segment {
+            start: (0.0, 0.0),
+            end: (3.0, 2.0),
+        },
+    );
     h.run();
     assert_eq!(p.borrow().profile_params().method, ProfileMethod::Mean);
     h.get_by_label("Compute profile mean").click();

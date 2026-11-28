@@ -146,7 +146,6 @@ fn plot2d_order_is_interactive_image_tools_output_profile() {
             ],
             &OUTPUT,
             &["Profile tool", "Profile modes", "Clear the profiles"],
-            &["Compute profile mean"],
         ])
     );
 }

@@ -845,6 +845,7 @@ impl Default for ToolChecks {
             profile: ProfileMode::None,
             profile_chosen: ProfileMode::Horizontal,
             profile_clearable: false,
+            profile_editable: false,
             profile_width: 1,
             profile_method: ProfileOptionToolButton::new(),
         }
@@ -866,6 +867,8 @@ struct ToolChecks {
     profile_chosen: ProfileMode,
     /// Whether there is a profile to clear.
     profile_clearable: bool,
+    /// Whether a profile ROI exists for the editor to edit.
+    profile_editable: bool,
     profile_width: u32,
     profile_method: ProfileOptionToolButton,
 }
@@ -8404,23 +8407,25 @@ impl PlotWidget {
                 }
             }
             ToolbarItem::ProfileEditor => {
-                // silx `ProfileRoiEditorAction`: "W:" line width + method button.
-                let enabled = self.tool_checked.profile != ProfileMode::None;
-                ui.add_enabled_ui(enabled, |ui| {
-                    ui.label("W:").on_hover_text("Line width in pixels");
-                    let mut width = self.tool_checked.profile_width;
-                    if ui
-                        .add(egui::DragValue::new(&mut width).range(1..=1000))
-                        .on_hover_text("Line width in pixels")
-                        .changed()
-                    {
-                        out.profile_width = Some(width);
-                    }
-                    let mut button = self.tool_checked.profile_method;
-                    if let Some(method) = button.ui(ui) {
-                        out.profile_method = Some(method);
-                    }
-                });
+                // silx `ProfileRoiEditorAction`: "W:" line width + method button,
+                // only while a profile ROI exists (else `_NoProfileRoiEditor`).
+                if self.tool_checked.profile_editable {
+                    ui.scope(|ui| {
+                        ui.label("W:").on_hover_text("Line width in pixels");
+                        let mut width = self.tool_checked.profile_width;
+                        if ui
+                            .add(egui::DragValue::new(&mut width).range(1..=1000))
+                            .on_hover_text("Line width in pixels")
+                            .changed()
+                        {
+                            out.profile_width = Some(width);
+                        }
+                        let mut button = self.tool_checked.profile_method;
+                        if let Some(method) = button.ui(ui) {
+                            out.profile_method = Some(method);
+                        }
+                    });
+                }
             }
             ToolbarItem::Mask => {
                 let open = self.tool_checked.mask;
@@ -13400,6 +13405,7 @@ impl Plot2D {
             profile_chosen: self.profile.chosen,
             profile_clearable: self.profile.mode != ProfileMode::None
                 || self.profile.host.has_profile(),
+            profile_editable: self.profile.host.has_profile(),
             profile_width: self.profile.host.params.line_width,
             profile_method: {
                 let mut button = ProfileOptionToolButton::new();
