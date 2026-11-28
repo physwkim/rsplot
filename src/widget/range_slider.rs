@@ -1,11 +1,12 @@
 //! Two-handle range slider (silx `silx.gui.widgets.RangeSlider`).
 //!
 //! The model (range, handle values, optional position count) and the pixel
-//! geometry follow silx integer-for-integer. The optional groove pixmap
-//! (`setGroovePixmap*`) is not ported: `HistogramWidget` does not use it.
+//! geometry follow silx integer-for-integer, including the optional groove
+//! pixmap (`setGroovePixmap*`).
 
 use egui::{Color32, Rect, Response, Sense, Ui, pos2, vec2};
 
+use crate::core::colormap::{Colormap, ColormapName};
 use crate::widget::icons;
 
 /// silx `RangeSlider._SLIDER_WIDTH`: width of one handle, in pixels.
@@ -15,6 +16,18 @@ const MIN_WIDTH: i32 = 50;
 const HEIGHT: i32 = 20;
 /// silx `sizeHint` width.
 const SIZE_HINT_WIDTH: i32 = 200;
+/// silx `RangeSlider._PIXMAP_VOFFSET`: vertical groove pixmap offset.
+const PIXMAP_VOFFSET: i32 = 7;
+
+/// The uploaded groove pixmap (`TextureHandle` has no `Debug`).
+#[derive(Clone)]
+struct GrooveTexture(egui::TextureHandle);
+
+impl std::fmt::Debug for GrooveTexture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GrooveTexture")
+    }
+}
 
 /// The two handles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +70,10 @@ pub struct RangeSlider {
     width: i32,
     moving: Option<Handle>,
     focus: Option<Handle>,
+    /// silx `__pixmap`: the image shown in the groove, if any.
+    pixmap: Option<egui::ColorImage>,
+    /// The uploaded form of [`Self::pixmap`], made on first draw.
+    texture: Option<GrooveTexture>,
 }
 
 impl Default for RangeSlider {
@@ -77,7 +94,62 @@ impl RangeSlider {
             width: SIZE_HINT_WIDTH,
             moving: None,
             focus: None,
+            pixmap: None,
+            texture: None,
         }
+    }
+
+    // ---- groove pixmap ----
+
+    /// silx `getGroovePixmap`.
+    pub fn groove_pixmap(&self) -> Option<&egui::ColorImage> {
+        self.pixmap.as_ref()
+    }
+
+    /// silx `setGroovePixmap`; `None` unsets it.
+    pub fn set_groove_pixmap(&mut self, pixmap: Option<egui::ColorImage>) {
+        self.pixmap = pixmap;
+        self.texture = None;
+    }
+
+    /// silx `setGroovePixmapFromProfile`: one pixel per profile value, coloured
+    /// by `colormap` (default: autoscaled gray). `None` or an empty profile
+    /// unsets the pixmap. (silx calls the nonexistent `setSliderPixmap` there
+    /// and raises; unsetting is its evident intent.)
+    pub fn set_groove_pixmap_from_profile(
+        &mut self,
+        profile: Option<&[f64]>,
+        colormap: Option<&Colormap>,
+    ) {
+        let Some(profile) = profile.filter(|p| !p.is_empty()) else {
+            self.set_groove_pixmap(None);
+            return;
+        };
+        let default;
+        let colormap = match colormap {
+            Some(colormap) => colormap,
+            None => {
+                default = Colormap::autoscale(ColormapName::Gray);
+                &default
+            }
+        };
+        let pixels = colormap
+            .apply_to_data(profile, None)
+            .into_iter()
+            .map(|[r, g, b, _]| Color32::from_rgb(r, g, b))
+            .collect();
+        self.set_groove_pixmap(Some(egui::ColorImage {
+            size: [profile.len(), 1],
+            source_size: vec2(profile.len() as f32, 1.0),
+            pixels,
+        }));
+    }
+
+    /// silx `__pixMapRect`: the inclusive `(left, top, right, bottom)` the
+    /// pixmap frame encloses.
+    fn pixmap_rect(&self) -> (i32, i32, i32, i32) {
+        let (l, r) = self.slider_area();
+        (l, PIXMAP_VOFFSET, r - 1, HEIGHT - 1 - PIXMAP_VOFFSET)
     }
 
     // ---- model ----
@@ -359,6 +431,15 @@ impl RangeSlider {
             Sense::click_and_drag().union(Sense::focusable_noninteractive()),
         );
         let enabled = ui.is_enabled();
+        if self.texture.is_none()
+            && let Some(image) = &self.pixmap
+        {
+            self.texture = Some(GrooveTexture(ui.ctx().load_texture(
+                "rsplot-range-slider-groove",
+                image.clone(),
+                egui::TextureOptions::NEAREST,
+            )));
+        }
         let local_x = |p: egui::Pos2| (p.x - rect.left()).floor() as i32;
         let mut changed = false;
 
@@ -413,6 +494,75 @@ impl RangeSlider {
     }
 
     fn paint(&self, ui: &Ui, rect: Rect, response: &Response, enabled: bool) {
+        if self.pixmap.is_some() {
+            self.paint_groove_pixmap(ui, rect, enabled);
+        } else {
+            self.paint_background(ui, rect);
+        }
+        self.paint_handles(ui, rect, response, enabled);
+    }
+
+    /// silx `paintEvent` with a groove pixmap: a progress-bar groove, a
+    /// one-pixel frame, and (enabled only) the pixmap itself.
+    fn paint_groove_pixmap(&self, ui: &Ui, rect: Rect, enabled: bool) {
+        let painter = ui.painter();
+        let visuals = ui.visuals();
+        let (dl, dr) = self.draw_area();
+        let area = Rect::from_min_max(
+            pos2(rect.left() + dl as f32, rect.top()),
+            pos2(rect.left() + (dr + 1) as f32, rect.bottom()),
+        );
+        painter.rect(
+            area,
+            2.0,
+            visuals.extreme_bg_color,
+            visuals.widgets.noninteractive.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let (l, t, r, b) = self.pixmap_rect();
+        let frame = Rect::from_min_max(
+            pos2(
+                rect.left() + (l - 1) as f32 + 0.5,
+                rect.top() + (t - 1) as f32 + 0.5,
+            ),
+            pos2(
+                rect.left() + (r + 1) as f32 + 0.5,
+                rect.top() + (b + 2) as f32 + 0.5,
+            ),
+        );
+        let color = if enabled {
+            Color32::BLACK
+        } else {
+            Color32::GRAY
+        };
+        painter.rect_stroke(
+            frame,
+            0.0,
+            egui::Stroke::new(1.0, color),
+            egui::StrokeKind::Middle,
+        );
+        if enabled && let Some(texture) = &self.texture {
+            let target = Rect::from_min_max(
+                pos2(
+                    rect.left() + (dl + SLIDER_WIDTH / 2) as f32,
+                    rect.top() + PIXMAP_VOFFSET as f32,
+                ),
+                pos2(
+                    rect.left() + (dr - SLIDER_WIDTH / 2 + 1) as f32,
+                    rect.top() + (HEIGHT - PIXMAP_VOFFSET + 1) as f32,
+                ),
+            );
+            painter.image(
+                texture.0.id(),
+                target,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+
+    /// silx `drawRangeSliderBackground`.
+    fn paint_background(&self, ui: &Ui, rect: Rect) {
         let painter = ui.painter();
         let visuals = ui.visuals();
         let x_at = |x: i32| rect.left() + x as f32;
@@ -455,6 +605,10 @@ impl RangeSlider {
                 egui::StrokeKind::Inside,
             );
         }
+    }
+
+    fn paint_handles(&self, ui: &Ui, rect: Rect, response: &Response, enabled: bool) {
+        let x_at = |x: i32| rect.left() + x as f32;
         let hover_x = response
             .hover_pos()
             .map(|p| (p.x - rect.left()).floor() as i32);
@@ -491,6 +645,52 @@ impl RangeSlider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groove_pixmap_from_profile_colours_one_pixel_per_value() {
+        let mut s = RangeSlider::new();
+        assert!(s.groove_pixmap().is_none());
+        s.set_groove_pixmap_from_profile(Some(&[0.0, 5.0, 10.0]), None);
+        let image = s.groove_pixmap().expect("pixmap set");
+        assert_eq!(image.size, [3, 1]);
+        let gray = |c: Color32| c.r();
+        assert_eq!(gray(image.pixels[0]), 0);
+        assert_eq!(gray(image.pixels[2]), 255);
+        assert!(gray(image.pixels[1]) > 100 && gray(image.pixels[1]) < 160);
+        // None and an empty profile unset it.
+        s.set_groove_pixmap_from_profile(Some(&[]), None);
+        assert!(s.groove_pixmap().is_none());
+        s.set_groove_pixmap_from_profile(Some(&[1.0, 2.0]), None);
+        s.set_groove_pixmap_from_profile(None, None);
+        assert!(s.groove_pixmap().is_none());
+        s.set_groove_pixmap(Some(egui::ColorImage::filled([2, 2], Color32::RED)));
+        assert_eq!(s.groove_pixmap().unwrap().size, [2, 2]);
+        s.set_groove_pixmap(None);
+        assert!(s.groove_pixmap().is_none());
+    }
+
+    // silx __pixMapRect: the slider area less 7px above and below, 1px right.
+    #[test]
+    fn pixmap_rect_follows_the_slider_area() {
+        let s = RangeSlider::new();
+        // width 200: draw area (10, 189), slider area (15, 185).
+        assert_eq!(s.pixmap_rect(), (15, 7, 184, 12));
+    }
+
+    // The pixmap is uploaded and drawn, enabled and disabled, without a panic.
+    #[test]
+    fn shows_with_a_groove_pixmap() {
+        for enabled in [true, false] {
+            let mut s = RangeSlider::new();
+            s.set_groove_pixmap_from_profile(Some(&[0.0, 1.0, 2.0, 3.0]), None);
+            let mut harness = egui_kittest::Harness::new_ui(|ui| {
+                ui.add_enabled_ui(enabled, |ui| s.show(ui));
+            });
+            harness.run();
+            drop(harness);
+            assert!(s.texture.is_some());
+        }
+    }
 
     fn slider(min: f64, max: f64) -> RangeSlider {
         let mut s = RangeSlider::new();
