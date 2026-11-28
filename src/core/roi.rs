@@ -1428,6 +1428,12 @@ pub struct ManagedRoi {
     /// `LineMixIn.setLineGapColor`); `None` leaves the gaps transparent. Has no
     /// visible effect on a solid outline.
     pub gap_color: Option<Color32>,
+    /// Colour of the name label (silx label handle `setColor`); `None` uses the
+    /// ROI colour.
+    pub label_color: Option<Color32>,
+    /// Background of the name label (silx label handle `setBackgroundColor`);
+    /// `None` draws no background.
+    pub label_background: Option<Color32>,
     /// Whether the ROI's interior is filled (silx `setFill`, default `false`).
     pub fill: bool,
     /// Whether the ROI is shown in the plot (silx
@@ -1438,9 +1444,9 @@ pub struct ManagedRoi {
     /// it on re-arm.
     pub visible: bool,
     /// Whether the user may move or resize the ROI (silx `setEditable`,
-    /// `items/_roi_base.py:407-422`). silx defaults to `false` and leaves
-    /// turning it on to the application; rsplot defaults to `true` because every
-    /// ROI its tools create has always been editable.
+    /// `items/_roi_base.py:407-422`, default `false`). A non-editable ROI
+    /// draws no handles and cannot be moved or resized. The ROIs rsplot's
+    /// drawing tools create are made editable by the tool.
     pub editable: bool,
     /// Whether a click or grab on the ROI makes it the current one (silx
     /// `setSelectable`, default `false`; `_roi_base.py:425-441`).
@@ -1483,9 +1489,11 @@ impl ManagedRoi {
             line_width: DEFAULT_ROI_LINE_WIDTH,
             line_style: RoiLineStyle::default(),
             gap_color: None,
+            label_color: None,
+            label_background: None,
             fill: false,
             visible: true,
-            editable: true,
+            editable: false,
             selectable: false,
             focus_proxy: None,
             interaction_mode,
@@ -3762,9 +3770,9 @@ mod tests {
     }
 
     #[test]
-    fn managed_roi_is_editable_by_default() {
+    fn managed_roi_is_not_editable_by_default() {
         assert!(
-            ManagedRoi::new(Roi::Rect {
+            !ManagedRoi::new(Roi::Rect {
                 x: (0.0, 1.0),
                 y: (0.0, 1.0)
             })

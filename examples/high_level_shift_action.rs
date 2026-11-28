@@ -106,7 +106,7 @@ impl eframe::App for ShiftActionApp {
             let status = self.status.clone();
             let (_, shift_clicked) = self.plot.show_toolbar_with(ui, |ui, _plot| {
                 let shift_clicked = ui.button("Shift active curve up").clicked();
-                ui.label(status);
+                ui.label(&status);
                 shift_clicked
             });
             if shift_clicked {

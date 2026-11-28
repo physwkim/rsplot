@@ -1,0 +1,88 @@
+//! silx's Plot2D toolbar is one row at 700 px; the trailing "…" menu stays on it.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use rsplot::Plot2D;
+use rsplot::egui;
+use rsplot::egui_wgpu::RendererOptions;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[test]
+fn the_plot2d_toolbar_is_one_row_ending_with_the_more_menu() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = Plot2D::new(&rs, 0);
+    plot.try_add_default_image(4, 3, &[0.0; 12]).unwrap();
+    let p = Rc::new(RefCell::new(plot));
+    let pc = p.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(700.0, 520.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            pc.borrow_mut().show_toolbar(ui);
+        });
+    h.run();
+    let ys: Vec<f32> = h
+        .get_all_by_role(egui::accesskit::Role::Button)
+        .map(|n| n.rect().center().y)
+        .collect();
+    let more = h.get_by_label("…").rect();
+    let (min, max) = ys
+        .iter()
+        .fold((f32::MAX, f32::MIN), |a, y| (a.0.min(*y), a.1.max(*y)));
+    assert!(max - min < 4.0, "toolbar spans several rows: {ys:?}");
+    assert!(ys.iter().all(|y| *y <= more.center().y + 4.0));
+}
+
+fn toolbar_harness(width: f32) -> Harness<'static> {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = Plot2D::new(&rs, 0);
+    plot.try_add_default_image(4, 3, &[0.0; 12]).unwrap();
+    let p = Rc::new(RefCell::new(plot));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(width, 520.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            p.borrow_mut().show_toolbar(ui);
+        });
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+/// A QToolBar never wraps: what does not fit goes behind the extension button.
+#[test]
+fn a_narrow_toolbar_keeps_one_row_and_moves_the_rest_behind_the_extension_button() {
+    let h = toolbar_harness(300.0);
+    let ys: Vec<f32> = h
+        .get_all_by_role(egui::accesskit::Role::Button)
+        .map(|n| n.rect().center().y)
+        .collect();
+    let (min, max) = ys
+        .iter()
+        .fold((f32::MAX, f32::MIN), |a, y| (a.0.min(*y), a.1.max(*y)));
+    assert!(max - min < 4.0, "toolbar spans several rows: {ys:?}");
+    let ext = h.get_by_label("»").rect();
+    let mut h = h;
+    h.get_by_label("»").click();
+    for _ in 0..4 {
+        h.step();
+    }
+    let in_menu = h
+        .get_all_by_role(egui::accesskit::Role::Button)
+        .filter(|n| n.rect().min.y > ext.max.y)
+        .count();
+    assert!(in_menu > 0, "the hidden items are not in the menu");
+}
+
+#[test]
+fn a_toolbar_that_fits_has_no_extension_button() {
+    let h = toolbar_harness(1400.0);
+    assert!(h.query_by_label("»").is_none());
+}

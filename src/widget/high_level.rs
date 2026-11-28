@@ -393,6 +393,23 @@ impl PlotItemKind {
 
     /// `true` when silx's `_getItem(kind, legend)` treats the two as one
     /// kind: Shape, BoundingRect and the axis extents all share `"item"`.
+    /// silx `PlotWidget.add*` default legend text of this kind and the first
+    /// index tried (only `addMarker` starts at 0).
+    fn default_legend_text(self) -> (&'static str, usize) {
+        match self {
+            Self::Curve => ("Unnamed curve", 1),
+            Self::Histogram => ("Unnamed histogram", 1),
+            Self::Scatter => ("Unnamed scatter", 1),
+            Self::Image => ("Unnamed Image", 1),
+            Self::Mask => ("Unnamed mask", 1),
+            Self::Triangles => ("Unnamed triangles", 1),
+            Self::Shape | Self::XAxisExtent | Self::YAxisExtent | Self::BoundingRect => {
+                ("Unnamed Item", 1)
+            }
+            Self::Marker => ("Unnamed Marker", 0),
+        }
+    }
+
     fn shares_legend_namespace(self, other: Self) -> bool {
         let group = |k: Self| match k {
             Self::Shape | Self::XAxisExtent | Self::YAxisExtent | Self::BoundingRect => Self::Shape,
@@ -617,7 +634,7 @@ pub enum PlotEvent {
     /// (`None` on the axis a line marker leaves free).
     MarkerDragFinished {
         handle: ItemHandle,
-        label: Option<String>,
+        label: String,
         draggable: bool,
         selectable: bool,
         marker: (Option<f64>, Option<f64>),
@@ -630,7 +647,7 @@ pub enum PlotEvent {
     MarkerClicked {
         handle: ItemHandle,
         button: MouseButton,
-        label: Option<String>,
+        label: String,
         draggable: bool,
         selectable: bool,
         marker: (Option<f64>, Option<f64>),
@@ -680,7 +697,7 @@ pub enum PlotEvent {
     ItemHovered {
         handle: ItemHandle,
         kind: PlotItemKind,
-        label: Option<String>,
+        label: String,
         x: f64,
         y: f64,
         xpixel: f32,
@@ -876,6 +893,9 @@ struct ToolChecks {
     profile_method: ProfileOptionToolButton,
 }
 
+/// Actions a window appends to its plot toolbar; they may read the plot.
+type PlotToolsSlot<'a> = &'a mut dyn FnMut(&mut egui::Ui, &PlotWidget);
+
 /// Which silx window the toolbar follows: `PlotWindow` defaults, `Plot1D` or
 /// `Plot2D` (`PlotWindow.py`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -884,6 +904,9 @@ enum ToolbarKind {
     Window,
     Curves,
     Image,
+    /// `StackView`: a `PlotWindow` with the image tools, so no `Plot2D`
+    /// show-axis action.
+    Stack,
     /// `CompareImages`: interactive mode, `ImageToolBar`, then the compare
     /// buttons; everything else is in the "…" menu.
     Compare,
@@ -895,7 +918,7 @@ impl ToolbarKind {
     fn log_icons(self) -> (ToolbarIcon, ToolbarIcon) {
         match self {
             Self::Window => (ToolbarIcon::LogX, ToolbarIcon::LogY),
-            Self::Curves | Self::Image | Self::Compare => {
+            Self::Curves | Self::Image | Self::Stack | Self::Compare => {
                 (ToolbarIcon::ScaleX, ToolbarIcon::ScaleY)
             }
         }
@@ -915,6 +938,10 @@ impl ToolbarKind {
             Self::Image => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
                 Grid, CurveStyle, MinorGrid, Cursor,
+            ],
+            Self::Stack => &[
+                ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
+                Grid, CurveStyle, MinorGrid, Cursor, ShowAxis,
             ],
             Self::Compare => &[
                 ZoomIn, ZoomOut, ZoomBack, Select, ZoomAxes, LogX, LogY, AutoscaleX, AutoscaleY,
@@ -1229,13 +1256,125 @@ fn profile_mode_texts(mode: ProfileMode) -> Option<(&'static str, &'static str)>
     })
 }
 
-/// The wrapped row every plot toolbar lives in; Qt Fusion's `QToolBar` puts
-/// its buttons 1px apart.
-pub(crate) fn toolbar_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        ui.horizontal_wrapped(add);
+/// Width of the extension button at the end of an overflowing toolbar row.
+const TOOLBAR_EXTENSION_WIDTH: f32 = 24.0;
+
+/// What the previous frame learned about a toolbar row (see [`toolbar_row`]).
+#[derive(Clone, Copy, PartialEq)]
+struct ToolbarOverflow {
+    /// Width of the items that stay in the row, from its left edge.
+    cut: f32,
+    /// Where the menu's items start: `cut`, moved past the handles that
+    /// follow the last visible item (QToolBar's extension menu does not open
+    /// on a separator).
+    menu_from: f32,
+    /// Width of every item laid out in one line.
+    total: f32,
+}
+
+/// The row every plot toolbar lives in. Like a `QToolBar` it never wraps (Qt
+/// Fusion puts its buttons 1px apart): the items that do not fit are hidden
+/// and an extension button at the row's end opens them in a menu. `add` is
+/// called again for that menu, so it must be repeatable; the menu shows the
+/// same row shifted so that only the hidden items remain. The result of the
+/// run that is not the default wins, so a click in either place is reported.
+/// The overflow is measured one frame late.
+pub(crate) fn toolbar_row<R: Default + PartialEq>(
+    ui: &mut egui::Ui,
+    mut add: impl FnMut(&mut egui::Ui) -> R,
+) -> R {
+    let state_id = ui.id().with("toolbar_row_overflow");
+    let origin = ui.next_widget_position();
+    let width = ui.available_width();
+    let prev: Option<ToolbarOverflow> = ui.data(|d| d.get_temp(state_id));
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+
+    let initial =
+        egui::Rect::from_min_size(origin, egui::vec2(width, ui.spacing().interact_size.y));
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(initial).layout(layout));
+    row.spacing_mut().item_spacing.x = 1.0;
+    let mut clip = ui.clip_rect();
+    clip.max.x = clip.max.x.min(origin.x + prev.map_or(width, |p| p.cut));
+    row.set_clip_rect(clip);
+    crate::widget::icons::ToolbarGrips::take(ui.ctx());
+    let row_result = add(&mut row);
+    let grips = crate::widget::icons::ToolbarGrips::take(ui.ctx());
+    let used = row.min_rect();
+    ui.allocate_rect(
+        egui::Rect::from_min_size(origin, egui::vec2(used.width().min(width), used.height())),
+        egui::Sense::hover(),
+    );
+
+    let overflowing = used.width() > width + 0.5;
+    let now = overflowing.then(|| {
+        let limit = origin.x + width - TOOLBAR_EXTENSION_WIDTH;
+        let right = ui.ctx().viewport(|v| {
+            v.this_pass
+                .widgets
+                .get_layer(ui.layer_id())
+                .filter(|w| {
+                    w.rect.min.x >= origin.x - 0.5
+                        && w.rect.min.y >= used.min.y - 0.5
+                        && w.rect.max.y <= used.max.y + 0.5
+                        && w.rect.max.x <= limit + 0.01
+                })
+                .map(|w| w.rect.max.x)
+                .fold(origin.x, f32::max)
+        });
+        // A handle that starts where the visible items end belongs behind
+        // the cut, not at the head of the menu.
+        let mut menu_from = right;
+        while let Some(grip) = grips
+            .iter()
+            .find(|g| g.min.x >= menu_from - 0.5 && g.min.x <= menu_from + 1.5)
+        {
+            menu_from = grip.max.x;
+        }
+        ToolbarOverflow {
+            cut: right - origin.x,
+            menu_from: menu_from - origin.x,
+            total: used.width(),
+        }
     });
+    if now != prev {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| match now {
+        Some(state) => {
+            d.insert_temp(state_id, state);
+        }
+        None => d.remove::<ToolbarOverflow>(state_id),
+    });
+    let (Some(state), true) = (prev.filter(|_| overflowing), overflowing) else {
+        return row_result;
+    };
+
+    let button_rect = egui::Rect::from_min_size(
+        egui::pos2(origin.x + width - TOOLBAR_EXTENSION_WIDTH, used.min.y),
+        egui::vec2(TOOLBAR_EXTENSION_WIDTH, used.height()),
+    );
+    let button = ui
+        .put(button_rect, egui::Button::new("»"))
+        .on_hover_text("More");
+    let height = used.height();
+    let menu_result = egui::Popup::menu(&button).show(|menu| {
+        let (area, _) = menu.allocate_exact_size(
+            egui::vec2(state.total - state.menu_from, height),
+            egui::Sense::hover(),
+        );
+        let shifted = egui::Rect::from_min_size(
+            egui::pos2(area.min.x - state.menu_from, area.min.y),
+            egui::vec2(state.total, height),
+        );
+        let mut hidden = menu.new_child(egui::UiBuilder::new().max_rect(shifted).layout(layout));
+        hidden.spacing_mut().item_spacing.x = 1.0;
+        hidden.set_clip_rect(area);
+        add(&mut hidden)
+    });
+    match menu_result {
+        Some(menu_result) if menu_result.inner != R::default() => menu_result.inner,
+        _ => row_result,
+    }
 }
 
 /// silx `XAxisScaleToolButton` / `YAxisScaleToolButton`: the icon follows
@@ -3197,7 +3336,7 @@ struct ItemRecord {
     handle: ItemHandle,
     kind: PlotItemKind,
     bounds: DataBounds,
-    legend: Option<String>,
+    legend: String,
     /// Per-curve X-axis label shown while this item is the active curve (silx
     /// `Curve.getXLabel`). Stored here (not in `CurveData`) so it is preserved
     /// across style/highlight re-applications, exactly like `legend`. `None`
@@ -3212,6 +3351,9 @@ struct ItemRecord {
     /// resolved over its values (silx `Scatter.getColormap`); the side
     /// colorbar shows it while the scatter is active and no image is.
     scatter_colormap: Option<Colormap>,
+    /// The colormap as the caller set it (autoscale flags and all), which the
+    /// colormap dialog edits; `scatter_colormap` is its pinned rendering copy.
+    scatter_user_colormap: Option<Colormap>,
     /// Retained raw data for live stats/fit consumers; `None` for items whose
     /// data is not retained (RGBA images, triangles, shapes, markers).
     data: Option<RetainedItemData>,
@@ -3972,7 +4114,7 @@ impl PlotWidget {
         if let Some(handle) = response.marker_drag_finished {
             self.dragged_marker = None;
             if let Some(marker) = self.backend.marker(handle) {
-                let label = self.item_legend(handle).map(str::to_owned);
+                let label = self.item_legend(handle).unwrap_or_default().to_owned();
                 self.events.push(PlotEvent::MarkerDragFinished {
                     handle,
                     label,
@@ -4720,7 +4862,7 @@ impl PlotWidget {
     fn marker_clicked_event(
         handle: ItemHandle,
         marker: &Marker,
-        label: Option<String>,
+        label: String,
         button: MouseButton,
         pixel: (f32, f32),
     ) -> PlotEvent {
@@ -4764,7 +4906,7 @@ impl PlotWidget {
                         Some(marker) => Self::marker_clicked_event(
                             handle,
                             marker,
-                            self.item_legend(handle).map(str::to_owned),
+                            self.item_legend(handle).unwrap_or_default().to_owned(),
                             button,
                             pixel,
                         ),
@@ -4785,7 +4927,7 @@ impl PlotWidget {
                     // Assemble the silx prepareHoverSignal payload: label from the
                     // item record, data/pixel cursor position from this move, and
                     // draggable from the marker flag (false for non-marker items).
-                    let label = self.item_legend(handle).map(str::to_owned);
+                    let label = self.item_legend(handle).unwrap_or_default().to_owned();
                     let draggable = self.backend.marker(handle).is_some_and(|m| m.is_draggable);
                     let selectable = self.backend.marker(handle).is_some_and(|m| m.is_selectable);
                     self.events.push(PlotEvent::ItemHovered {
@@ -4898,15 +5040,17 @@ impl PlotWidget {
         bounds: DataBounds,
         stats: Option<ItemStats>,
     ) {
+        let legend = self.default_legend(kind);
         self.item_records.push(ItemRecord {
             handle,
             kind,
             bounds,
-            legend: None,
+            legend,
             x_label: None,
             y_label: None,
             stats,
             scatter_colormap: None,
+            scatter_user_colormap: None,
             data: None,
             data_revision: 0,
             rgba: None,
@@ -4945,15 +5089,17 @@ impl PlotWidget {
             // retained data) leaves the existing data in place.
             self.events.push(PlotEvent::ItemUpdated { handle, kind });
         } else {
+            let legend = self.default_legend(kind);
             self.item_records.push(ItemRecord {
                 handle,
                 kind,
                 bounds,
-                legend: None,
+                legend,
                 x_label: None,
                 y_label: None,
                 stats,
                 scatter_colormap: None,
+                scatter_user_colormap: None,
                 data: None,
                 data_revision: 0,
                 rgba: None,
@@ -5118,6 +5264,12 @@ impl PlotWidget {
     fn set_record_curve_data(&mut self, handle: ItemHandle, curve_data: Option<CurveData>) {
         if let Some(record) = self.item_record_mut(handle) {
             record.curve_data = curve_data;
+        }
+        // The backend holds the base style until the highlight is laid over
+        // it: an item activated before its data was retained (`addCurve` in
+        // legacy mode) or just updated is highlighted from here.
+        if self.is_highlighted_curve(handle) {
+            self.sync_curve_highlight(handle);
         }
     }
 
@@ -5463,14 +5615,6 @@ impl PlotWidget {
             if let Some(record) = self.item_record_mut(handle) {
                 record.alpha = alpha;
             }
-            // The base push above renders the new BASE style. If this is the
-            // active (highlighted) curve, re-overlay the highlight through the
-            // single owner so updating it does not silently drop the highlight
-            // (silx re-applies the current style on data/style change). For
-            // non-active curves the base push is already correct, so skip.
-            if self.is_highlighted_curve(handle) {
-                self.sync_curve_highlight(handle);
-            }
             self.apply_auto_limits();
             true
         } else {
@@ -5535,7 +5679,7 @@ impl PlotWidget {
     ) -> ItemHandle {
         assert_eq!(x.len(), y.len(), "one y per scatter point");
         assert_eq!(values.len(), x.len(), "one value per scatter point");
-        let colormap = colormap.unwrap_or(&self.default_colormap);
+        let colormap = &colormap.unwrap_or(&self.default_colormap).clone();
         let (_, rendering) = scatter_rendering_colormap(colormap, values);
         let colors = point_colors(values, &rendering, None);
         let mut spec = scatter_points_spec(x, y, &colors);
@@ -5549,6 +5693,7 @@ impl PlotWidget {
         let handle = self.add_curve_spec_retaining(spec, PlotItemKind::Scatter, Some(retained));
         if let Some(record) = self.item_record_mut(handle) {
             record.scatter_colormap = Some(rendering);
+            record.scatter_user_colormap = Some(colormap.clone());
         }
         self.sync_colorbar_source();
         handle
@@ -6501,8 +6646,7 @@ impl PlotWidget {
         predicate: impl Fn(PlotItemKind) -> bool,
     ) -> Option<ItemHandle> {
         self.item_records.iter().find_map(|record| {
-            (record.legend.as_deref() == Some(legend) && predicate(record.kind))
-                .then_some(record.handle)
+            (record.legend == legend && predicate(record.kind)).then_some(record.handle)
         })
     }
 
@@ -6563,9 +6707,7 @@ impl PlotWidget {
             .item_records
             .iter()
             .filter(|r| {
-                r.handle != handle
-                    && r.kind.shares_legend_namespace(kind)
-                    && r.legend.as_deref() == Some(legend.as_str())
+                r.handle != handle && r.kind.shares_legend_namespace(kind) && r.legend == legend
             })
             .map(|r| r.handle)
             .collect();
@@ -6576,7 +6718,7 @@ impl PlotWidget {
         let Some(record) = self.item_record_mut(handle) else {
             return false;
         };
-        record.legend = Some(legend);
+        record.legend = legend;
         let kind = record.kind;
         if was_active && let Some(active) = kind.active_kind() {
             self.set_active_slot(active, Some(handle));
@@ -6599,21 +6741,26 @@ impl PlotWidget {
         self.apply_auto_limits();
     }
 
-    /// Remove the legend label from an item.
-    pub fn clear_item_legend(&mut self, handle: ItemHandle) -> bool {
-        let Some(record) = self.item_record_mut(handle) else {
-            return false;
-        };
-        record.legend = None;
-        let kind = record.kind;
-        self.events.push(PlotEvent::ItemUpdated { handle, kind });
-        true
-    }
-
     /// Legend label assigned to an item.
     pub fn item_legend(&self, handle: ItemHandle) -> Option<&str> {
         self.item_record(handle)
-            .and_then(|record| record.legend.as_deref())
+            .map(|record| record.legend.as_str())
+    }
+
+    /// silx `PlotWidget.add*` default legend of an unnamed item: the per-kind
+    /// text plus the smallest unused index among the items sharing its legend
+    /// namespace (silx `addMarker` search; markers count from 0).
+    fn default_legend(&self, kind: PlotItemKind) -> String {
+        let (text, first) = kind.default_legend_text();
+        (first..)
+            .map(|index| format!("{text} {index}"))
+            .find(|candidate| {
+                !self
+                    .item_records
+                    .iter()
+                    .any(|r| r.kind.shares_legend_namespace(kind) && &r.legend == candidate)
+            })
+            .expect("an unbounded range always yields an unused index")
     }
 
     /// Set the curve's X-axis label, shown on the X axis while it is the active
@@ -6677,13 +6824,6 @@ impl PlotWidget {
     pub fn curve_y_label(&self, handle: ItemHandle) -> Option<&str> {
         self.item_record(handle)
             .and_then(|record| record.y_label.as_deref())
-    }
-
-    fn legend_label(&self, record: &ItemRecord) -> String {
-        record
-            .legend
-            .clone()
-            .unwrap_or_else(|| format!("{} #{}", record.kind.as_str(), record.handle))
     }
 
     /// The most recently activated item across the curve, image and scatter
@@ -7169,7 +7309,7 @@ impl PlotWidget {
             .filter_map(|record| {
                 let data = record.curve_data.as_ref()?;
                 Some(crate::widget::legend_selector::LegendRow {
-                    legend: self.legend_label(record),
+                    legend: record.legend.clone(),
                     color: curve_legend_icon_color(data),
                     line_style: data.line_style.clone(),
                     line_width: data.width,
@@ -7300,7 +7440,7 @@ impl PlotWidget {
                 Some((
                     record.handle,
                     crate::widget::curve_legends_widget::CurveLegendEntry {
-                        legend: self.legend_label(record),
+                        legend: record.legend.clone(),
                         color: curve_legend_icon_color(data),
                         line_style: data.line_style.clone(),
                         line_width: data.width,
@@ -7324,7 +7464,7 @@ impl PlotWidget {
         let Some(record) = self.item_record(handle) else {
             return false;
         };
-        ui.label(self.legend_label(record));
+        ui.label(record.legend.clone());
         match record.stats {
             Some(ItemStats::Curve(stats)) => {
                 show_value_stats(ui, "x", stats.x);
@@ -7430,7 +7570,7 @@ impl PlotWidget {
                 record
                     .data
                     .as_ref()
-                    .map(|data| (self.legend_label(record), data, visible))
+                    .map(|data| (record.legend.clone(), data, visible))
             })
             .collect()
     }
@@ -7536,7 +7676,7 @@ impl PlotWidget {
                     return Some(row.clone());
                 }
                 Some(roi_stats_row(
-                    self.legend_label(record),
+                    record.legend.clone(),
                     record.kind,
                     roi_stats_label(index, managed),
                     &managed.roi,
@@ -7589,7 +7729,7 @@ impl PlotWidget {
                                 | PlotItemKind::Histogram
                         )
                     })
-                    .map(|r| (r.kind.as_str(), self.legend_label(r)))
+                    .map(|r| (r.kind.as_str(), r.legend.clone()))
                     .collect();
                 let rois: Vec<(String, CoupleRoiKind)> = self
                     .rois()
@@ -7623,7 +7763,7 @@ impl PlotWidget {
                 let item = self
                     .item_records
                     .iter()
-                    .find(|r| r.kind.as_str() == kind && self.legend_label(r) == legend)
+                    .find(|r| r.kind.as_str() == kind && r.legend.clone() == legend)
                     .map(|r| r.handle);
                 let index = self
                     .rois()
@@ -7754,7 +7894,7 @@ impl PlotWidget {
         source: ItemHandle,
     ) -> Option<ItemHandle> {
         let record = self.item_record(source)?;
-        let legend = format!("Fit <{}>", self.legend_label(record));
+        let legend = format!("Fit <{}>", record.legend.clone());
         // The source's Y axis (silx curveParams["yaxis"], fit.py:369-375).
         let y_axis = match &record.stats {
             Some(ItemStats::Curve(stats)) => stats.y_axis,
@@ -7847,7 +7987,7 @@ impl PlotWidget {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, None)
+            self.show_toolbar_controls(ui, &mut out, None, None, None)
         });
         out
     }
@@ -7862,7 +8002,22 @@ impl PlotWidget {
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools), None)
+            self.show_toolbar_controls(ui, &mut out, None, Some(tools), None)
+        });
+        out
+    }
+
+    /// [`Self::show_toolbar_inserting`] with `plot_tools` appended to the plot
+    /// toolbar, ahead of the output toolbar.
+    pub(crate) fn show_toolbar_stacked(
+        &mut self,
+        ui: &mut egui::Ui,
+        plot_tools: PlotToolsSlot<'_>,
+        tools: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        let mut out = ToolbarResponse::default();
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, Some(plot_tools), Some(tools), None)
         });
         out
     }
@@ -7877,7 +8032,7 @@ impl PlotWidget {
     ) -> ToolbarResponse {
         let mut out = ToolbarResponse::default();
         toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, Some(tools), Some(menu))
+            self.show_toolbar_controls(ui, &mut out, None, Some(tools), Some(menu))
         });
         out
     }
@@ -7937,23 +8092,35 @@ impl PlotWidget {
     ///
     /// The closure receives this plot after the built-in controls have been
     /// drawn, so custom actions can mutate plot state while still sharing the
-    /// standard toolbar layout.
-    pub fn show_toolbar_with<R>(
+    /// standard toolbar layout. The row never wraps: items that do not fit
+    /// move behind its extension button, so `add_contents` may run twice in a
+    /// frame (the non-default result wins, hence the bounds on `R`).
+    pub fn show_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_contents: impl FnOnce(&mut egui::Ui, &mut Self) -> R,
+        mut add_contents: impl FnMut(&mut egui::Ui, &mut Self) -> R,
     ) -> (ToolbarResponse, R) {
         let mut out = ToolbarResponse::default();
-        let mut extra = None;
-        toolbar_row(ui, |ui| {
-            self.show_toolbar_controls(ui, &mut out, None, None);
+        let extra = toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, None, None, None);
             icons::toolbar_separator(ui);
-            extra = Some(add_contents(ui, self));
+            add_contents(ui, self)
         });
-        (
-            out,
-            extra.expect("egui horizontal layout closure should run exactly once"),
-        )
+        (out, extra)
+    }
+
+    /// The standard toolbar with `menu` drawn inside its trailing "…" menu,
+    /// where this crate's own controls that silx's toolbar lacks go.
+    pub(crate) fn show_toolbar_menu_with(
+        &mut self,
+        ui: &mut egui::Ui,
+        menu: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        let mut out = ToolbarResponse::default();
+        toolbar_row(ui, |ui| {
+            self.show_toolbar_controls(ui, &mut out, None, None, Some(menu))
+        });
+        out
     }
 
     /// Draw toolbar then plot in the remaining UI.
@@ -7964,10 +8131,10 @@ impl PlotWidget {
     }
 
     /// Draw the standard toolbar plus caller controls, then draw the plot.
-    pub fn show_with_toolbar_with<R>(
+    pub fn show_with_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut Self) -> R,
+        add_toolbar_contents: impl FnMut(&mut egui::Ui, &mut Self) -> R,
     ) -> (PlotWithToolbarResponse, R) {
         let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
         let plot = self.show(ui);
@@ -7981,6 +8148,7 @@ impl PlotWidget {
         &mut self,
         ui: &mut egui::Ui,
         out: &mut ToolbarResponse,
+        plot_tools: Option<PlotToolsSlot<'_>>,
         inserted: Option<&mut dyn FnMut(&mut egui::Ui)>,
         menu: Option<&mut dyn FnMut(&mut egui::Ui)>,
     ) {
@@ -8004,6 +8172,12 @@ impl PlotWidget {
                 self.show_toolbar_item(ui, ToolbarItem::Fit, out);
             }
             ToolbarKind::Compare => image.draw(ui, self, out),
+            ToolbarKind::Stack => {
+                image.draw(ui, self, out);
+                for item in [ToolbarItem::Colorbar, ToolbarItem::Mask] {
+                    self.show_toolbar_item(ui, item, out);
+                }
+            }
             ToolbarKind::Image => {
                 image.draw(ui, self, out);
                 for item in [
@@ -8016,6 +8190,11 @@ impl PlotWidget {
             }
         }
         self.image_toolbar = image;
+        // Actions a window appends to its own "Plot" toolbar (silx
+        // `toolBar().addAction`), ahead of the output toolbar.
+        if let Some(plot_tools) = plot_tools {
+            plot_tools(ui, self);
+        }
         icons::toolbar_separator(ui);
         if kind != ToolbarKind::Compare {
             OutputToolBar::new().draw(ui, self, out);
@@ -9220,20 +9399,22 @@ impl PlotWidget {
             .map(|(d, _, _)| d.iter().map(|&v| v as f32).collect())
             .unwrap_or_default();
         let matches = image.is_some_and(|(_, w, h)| mask.width == w && mask.height == h);
-        // silx "Mask not finite values" button (_BaseMaskToolsWidget.py:296-304).
-        if ui
-            .add_enabled(matches, egui::Button::new("Mask not finite values"))
-            .on_hover_text("Mask Not a Number and infinite values")
-            .clicked()
-        {
-            mask.mask_not_finite(&pixels);
-            mask.commit();
-        }
         // silx `thresholdGroup.setEnabled(data.ndim == 2)`.
         ui.add_enabled_ui(state.threshold_enabled(), |ui| {
             let data: &[f64] = image.map_or(&[], |(d, _, _)| d);
             let range = self.mask_threshold_range(data);
             mask.show_threshold_group(ui, &pixels, matches, range);
+        });
+        // silx "Other tools" group box (_BaseMaskToolsWidget.py:946-956).
+        crate::widget::mask_tools::group_box(ui, "Other tools", |ui| {
+            if ui
+                .add_enabled(matches, egui::Button::new("Mask not finite values"))
+                .on_hover_text("Mask Not a Number and infinite values")
+                .clicked()
+            {
+                mask.mask_not_finite(&pixels);
+                mask.commit();
+            }
         });
     }
 
@@ -9373,18 +9554,54 @@ impl PlotWidget {
     /// The colormap the colormap dialog edits (silx `ColormapAction`): the
     /// active image's, else the plot default.
     pub(crate) fn dialog_colormap(&self) -> Colormap {
-        self.active
+        let image = self
+            .active
             .image
-            .and_then(|handle| self.image_colormap(handle))
+            .and_then(|handle| self.image_colormap(handle));
+        // silx `ColormapAction._updateColormap`: with no image, the active
+        // scatter's colormap.
+        let scatter = || {
+            let record = self.item_record(self.active.scatter?)?;
+            record.scatter_user_colormap.as_ref()
+        };
+        image
+            .or_else(scatter)
             .unwrap_or(&self.default_colormap)
             .clone()
     }
 
     /// Write back what [`Self::dialog_colormap`] loaded.
     pub(crate) fn set_dialog_colormap(&mut self, colormap: Colormap) {
-        if !self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
-            self.set_default_colormap(colormap);
+        if self.edit_active_image_colormap(|cm| *cm = colormap.clone()) {
+            return;
         }
+        if self.active.image.is_none() && self.edit_active_scatter_colormap(&colormap) {
+            return;
+        }
+        self.set_default_colormap(colormap);
+    }
+
+    /// Recolour the active scatter's points with `colormap` (silx
+    /// `Scatter.setColormap`); `false` when there is no such scatter.
+    fn edit_active_scatter_colormap(&mut self, colormap: &Colormap) -> bool {
+        let Some(handle) = self.active.scatter else {
+            return false;
+        };
+        let Some(RetainedItemData::Scatter { values, .. }) = self.retained_data(handle) else {
+            return false;
+        };
+        let values = values.to_vec();
+        let Some(mut curve) = self.record_curve_data(handle).cloned() else {
+            return false;
+        };
+        let (_, rendering) = scatter_rendering_colormap(colormap, &values);
+        curve.colors = Some(point_colors(&values, &rendering, None));
+        self.update_curve_data(handle, &curve);
+        if let Some(record) = self.item_record_mut(handle) {
+            record.scatter_user_colormap = Some(colormap.clone());
+        }
+        self.set_scatter_colormap(handle, rendering);
+        true
     }
 
     /// Re-upload the active scalar image with `edit` applied to its colormap,
@@ -10132,6 +10349,11 @@ impl PlotWidget {
         self.set_roi_color(index, Color32::RED);
         self.set_roi_line_style(index, RoiLineStyle::Dashed);
         self.set_roi_line_gap_color(index, Some(Color32::WHITE));
+        self.set_roi_label_style(
+            index,
+            Some(Color32::BLACK),
+            Some(Color32::from_rgba_unmultiplied(255, 255, 255, 0x60)),
+        );
     }
 
     /// silx `__interactiveModeFinished`: once the interaction is no longer the
@@ -10247,6 +10469,23 @@ impl PlotWidget {
     pub fn set_roi_line_gap_color(&mut self, index: usize, gap_color: Option<Color32>) {
         self.update_roi(index, ItemChangedType::LineGapColor, |r| {
             std::mem::replace(&mut r.gap_color, gap_color) != gap_color
+        });
+    }
+
+    /// Set the colour and background of the name label of the ROI at `index`
+    /// (silx label handle `setColor`/`setBackgroundColor`); `None` keeps the ROI
+    /// colour / no background. An out-of-range index is ignored.
+    pub fn set_roi_label_style(
+        &mut self,
+        index: usize,
+        color: Option<Color32>,
+        background: Option<Color32>,
+    ) {
+        self.update_roi(index, ItemChangedType::Text, |r| {
+            let changed = r.label_color != color || r.label_background != background;
+            r.label_color = color;
+            r.label_background = background;
+            changed
         });
     }
 
@@ -11530,7 +11769,11 @@ impl Plot1D {
                 if !self.inner.is_item_visible(handle) {
                     continue;
                 }
-                let legend = self.inner.item_legend(handle).unwrap_or("").to_owned();
+                let legend = self
+                    .inner
+                    .item_legend(handle)
+                    .unwrap_or_default()
+                    .to_owned();
                 rows.push(SelectableItem::new(legend, kind, false));
                 handles.push(handle);
             }
@@ -12003,10 +12246,10 @@ impl Plot1D {
 
     /// Draw the standard toolbar plus caller controls in the same row, and
     /// the tool windows.
-    pub fn show_toolbar_with<R>(
+    pub fn show_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+        add_contents: impl FnMut(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (ToolbarResponse, R) {
         self.inner.tool_checked = self.tool_checks();
         let (out, extra) = self.inner.show_toolbar_with(ui, add_contents);
@@ -12021,11 +12264,24 @@ impl Plot1D {
         PlotWithToolbarResponse { toolbar, plot }
     }
 
-    /// Draw the toolbar plus caller controls, its tool windows, then the plot.
-    pub fn show_with_toolbar_with<R>(
+    /// Like [`show_toolbar`](Self::show_toolbar) with `menu` drawn inside the
+    /// toolbar's trailing "…" menu.
+    pub(crate) fn show_toolbar_menu_with(
         &mut self,
         ui: &mut egui::Ui,
-        add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+        menu: &mut dyn FnMut(&mut egui::Ui),
+    ) -> ToolbarResponse {
+        self.inner.tool_checked = self.tool_checks();
+        let out = self.inner.show_toolbar_menu_with(ui, menu);
+        self.finish_toolbar(ui, &out);
+        out
+    }
+
+    /// Draw the toolbar plus caller controls, its tool windows, then the plot.
+    pub fn show_with_toolbar_with<R: Default + PartialEq>(
+        &mut self,
+        ui: &mut egui::Ui,
+        add_toolbar_contents: impl FnMut(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (PlotWithToolbarResponse, R) {
         let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
         let plot = self.show(ui);
@@ -13151,12 +13407,12 @@ impl Plot2D {
         self.profile.host.embedded = embedded;
     }
 
-    /// Whether the mask tools window the toolbar's mask button opens is shown.
+    /// Whether the mask panel the toolbar's mask button docks is shown.
     pub fn mask_tools_open(&self) -> bool {
         self.mask_open
     }
 
-    /// Show or hide the mask tools window.
+    /// Show or hide the docked mask panel.
     pub fn set_mask_tools_open(&mut self, open: bool) {
         self.mask_open = open;
     }
@@ -13172,9 +13428,36 @@ impl Plot2D {
         &mut self.mask_tools
     }
 
+    /// The mask panel docked on the right of the plot, shrinking it (silx
+    /// `MaskToolsDockWidget`); drawn before the plot so it takes its width.
+    fn show_mask_dock(&mut self, ui: &mut egui::Ui) {
+        if !self.mask_open {
+            return;
+        }
+        let mut mask = std::mem::replace(
+            &mut self.mask_tools,
+            crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
+        );
+        egui::Panel::right(egui::Id::new(self.inner.plot().id).with("mask_tools_dock"))
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let state = self.inner.mask_panel_state();
+                    mask.set_enabled(state.panel_enabled());
+                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
+                        mask.show_toolbar(ui);
+                        self.inner.show_mask_data_controls(ui, &mut mask, state);
+                    });
+                });
+            });
+        self.mask_tools = mask;
+    }
+
     /// Draw the plot with its position bar below (silx `PlotWindow`'s
     /// `_positionWidget`), then drive the mask tool over it.
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        self.show_mask_dock(ui);
         if self.position.visible {
             let (shown, snapped) = self.position.displayed(&self.inner);
             let extra = self.position_extra(shown);
@@ -13433,10 +13716,10 @@ impl Plot2D {
 
     /// Draw the standard toolbar plus caller controls in the same row, and
     /// the tool windows.
-    pub fn show_toolbar_with<R>(
+    pub fn show_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+        add_contents: impl FnMut(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (ToolbarResponse, R) {
         self.inner.tool_checked = self.tool_checks();
         let (out, extra) = self.inner.show_toolbar_with(ui, add_contents);
@@ -13452,10 +13735,10 @@ impl Plot2D {
     }
 
     /// Draw the toolbar plus caller controls, its tool windows, then the plot.
-    pub fn show_with_toolbar_with<R>(
+    pub fn show_with_toolbar_with<R: Default + PartialEq>(
         &mut self,
         ui: &mut egui::Ui,
-        add_toolbar_contents: impl FnOnce(&mut egui::Ui, &mut PlotWidget) -> R,
+        add_toolbar_contents: impl FnMut(&mut egui::Ui, &mut PlotWidget) -> R,
     ) -> (PlotWithToolbarResponse, R) {
         let (toolbar, extra) = self.show_toolbar_with(ui, add_toolbar_contents);
         let plot = self.show(ui);
@@ -13487,13 +13770,13 @@ impl Plot2D {
 
     /// Apply the toolbar's tool-button clicks and draw the open tool windows.
     fn finish_toolbar(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
-        self.finish_toolbar_tools(ui, out);
+        self.finish_toolbar_tools(out);
         let mut dialog = std::mem::take(&mut self.colormap_dialog);
         dialog.show(ui.ctx(), self);
         self.colormap_dialog = dialog;
     }
 
-    fn finish_toolbar_tools(&mut self, ui: &mut egui::Ui, out: &ToolbarResponse) {
+    fn finish_toolbar_tools(&mut self, out: &ToolbarResponse) {
         if out.colormap_clicked {
             self.colormap_dialog.open = !self.colormap_dialog.open;
         }
@@ -13512,45 +13795,26 @@ impl Plot2D {
         if let Some(method) = out.profile_method {
             self.profile.host.edit_params(|p| p.method = method);
         }
-        if self.mask_open {
-            let open_id = egui::Id::new(self.inner.plot().id).with("mask_tools_window");
-            let mut mask = std::mem::replace(
-                &mut self.mask_tools,
-                crate::widget::mask_tools::MaskToolsWidget::new(0, 0),
-            );
-            let signals = crate::widget::detached::show_detached(
-                ui.ctx(),
-                open_id,
-                "Mask",
-                egui::vec2(340.0, 300.0),
-                None,
-                |ui| {
-                    let state = self.inner.mask_panel_state();
-                    mask.set_enabled(state.panel_enabled());
-                    ui.add_enabled_ui(state.panel_enabled(), |ui| {
-                        mask.show_toolbar(ui);
-                        self.inner.show_mask_data_controls(ui, &mut mask, state);
-                    });
-                },
-            );
-            self.mask_tools = mask;
-            if signals.close_requested {
-                self.mask_open = false;
-            }
-        }
     }
 
-    /// The toolbar and its tool windows except the colormap dialog, which a
-    /// host that owns the displayed colormap (`ComplexImageView`) draws itself.
-    /// [`Self::show_toolbar`] with `tools` between the output buttons and the
-    /// profile tools.
-    fn show_toolbar_inserting(
+    /// [`PlotWidget::show_toolbar_stacked`] with the tool checks refreshed.
+    fn show_toolbar_stacked(
         &mut self,
         ui: &mut egui::Ui,
+        plot_tools: &mut dyn FnMut(&mut egui::Ui),
         tools: &mut dyn FnMut(&mut egui::Ui),
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
-        let out = self.inner.show_toolbar_inserting(ui, tools);
+        // silx `StackView` shows `PixelIntensitiesHistoAction` after the mask.
+        let histogram = &mut self.pixel_histogram;
+        let out = self.inner.show_toolbar_stacked(
+            ui,
+            &mut |ui, plot| {
+                histogram.toolbar_button(ui, true, |widget| widget.set_selected_item(plot));
+                plot_tools(ui);
+            },
+            tools,
+        );
         self.finish_toolbar(ui, &out);
         out
     }
@@ -13575,7 +13839,7 @@ impl Plot2D {
     ) -> ToolbarResponse {
         self.inner.tool_checked = self.tool_checks();
         let out = self.inner.show_toolbar_inserting(ui, tools);
-        self.finish_toolbar_tools(ui, &out);
+        self.finish_toolbar_tools(&out);
         out
     }
 
@@ -14780,10 +15044,19 @@ impl CompareImages {
     /// `compare_aligned_coords`. Each value is `None` when that image has no
     /// data or the mapped position is outside it.
     pub fn raw_pixel_data(&self, x: f64, y: f64) -> (Option<f32>, Option<f32>) {
+        let ((xa, ya), (xb, yb)) = self.raw_pixel_coords(x, y);
+        (
+            compare_pixel_at(self.width_a, self.height_a, &self.data_a, xa, ya),
+            compare_pixel_at(self.width_b, self.height_b, &self.data_b, xb, yb),
+        )
+    }
+
+    /// Display position `(x, y)` mapped into each raw image's own coordinates.
+    fn raw_pixel_coords(&self, x: f64, y: f64) -> ((f64, f64), (f64, f64)) {
         // AUTO maps the display (A-grid) coordinate to B through the estimated
         // affine `(x_b, y_b) = matrix·(x, y) + offset`; A is identity (padded
         // top-left). Every other mode uses the analytic per-mode remap.
-        let ((xa, ya), (xb, yb)) = match (self.alignment, self.auto.as_ref()) {
+        match (self.alignment, self.auto.as_ref()) {
             (CompareAlignment::Auto, Some(al)) => {
                 let [[a, b], [c, d]] = al.matrix;
                 let (tx, ty) = al.offset;
@@ -14798,11 +15071,7 @@ impl CompareImages {
                 self.width_b,
                 self.height_b,
             ),
-        };
-        (
-            compare_pixel_at(self.width_a, self.height_a, &self.data_a, xa, ya),
-            compare_pixel_at(self.width_b, self.height_b, &self.data_b, xb, yb),
-        )
+        }
     }
 
     /// Show a status bar with the raw A / B pixel values under the cursor (silx `CompareImagesStatusBar`, the `ImageA:`/
@@ -14815,13 +15084,18 @@ impl CompareImages {
     /// the tests.
     pub fn show_status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
+            // silx `layout().setSpacing(0)`: the panels touch.
+            ui.spacing_mut().item_spacing.x = 0.0;
             let (a_text, b_text) = self.status_bar_texts(self.cursor);
-            ui.label(a_text);
-            ui.label(b_text);
+            let (a_tip, b_tip) = self.status_bar_tooltips(self.cursor);
+            sunken_panel(ui, a_text, Some(a_tip).filter(|t| !t.is_empty()));
+            sunken_panel(ui, b_text, Some(b_tip).filter(|t| !t.is_empty()));
             if let Some(t) = self.transformation() {
-                ui.label(format!("Align: {}", align_summary(&t)))
-                    .on_hover_text(align_tooltip(&t));
+                sunken_panel(
+                    ui,
+                    format!("Align: {}", align_summary(&t)),
+                    Some(align_tooltip(&t)),
+                );
             }
         });
     }
@@ -14834,17 +15108,63 @@ impl CompareImages {
         let Some([x, y]) = cursor else {
             return ("ImageA: NA".to_owned(), "ImageB: NA".to_owned());
         };
-        let (a, b) = self.raw_pixel_data(x, y);
-        let a_text = match a {
-            Some(v) if !self.data_a.is_empty() => format!("{v:.6}"),
-            _ => "NA".to_owned(),
+        let ((xa, ya), (xb, yb)) = self.raw_pixel_coords(x, y);
+        let a_text = match self.status_pixel(
+            &self.rgba_a,
+            (self.width_a, self.height_a),
+            &self.data_a,
+            xa,
+            ya,
+        ) {
+            _ if self.data_a.is_empty() => "NA".to_owned(),
+            Some(text) => text,
+            None => "NA".to_owned(),
         };
         let b_text = if self.data_b.is_empty() {
             "NA".to_owned()
         } else {
-            b.map_or_else(|| "No data".to_owned(), |v| format!("{v:.6}"))
+            self.status_pixel(
+                &self.rgba_b,
+                (self.width_b, self.height_b),
+                &self.data_b,
+                xb,
+                yb,
+            )
+            .unwrap_or_else(|| "No data".to_owned())
         };
         (format!("ImageA: {a_text}"), format!("ImageB: {b_text}"))
+    }
+
+    /// The tooltips of the `ImageA:` / `ImageB:` fields at `cursor`: silx
+    /// `getRawPixelData` returns a string for a missing image (`No image A` /
+    /// `No image B`), which the status bar shows as `NA` with that tooltip;
+    /// every other case has none.
+    pub fn status_bar_tooltips(&self, cursor: Option<[f64; 2]>) -> (String, String) {
+        let tip = |data: &[f32], text: &str| match cursor {
+            Some(_) if data.is_empty() => text.to_owned(),
+            _ => String::new(),
+        };
+        (
+            tip(&self.data_a, "No image A"),
+            tip(&self.data_b, "No image B"),
+        )
+    }
+
+    /// One readout value (silx `_formatData`): `R:%d G:%d B:%d A:%d` for an
+    /// RGBA image, `%f` for a scalar one; `None` outside the image.
+    fn status_pixel(
+        &self,
+        rgba: &Option<Vec<[u8; 4]>>,
+        (w, h): (u32, u32),
+        data: &[f32],
+        x: f64,
+        y: f64,
+    ) -> Option<String> {
+        if let Some(pixels) = rgba {
+            let [r, g, b, a] = compare_pixel_at_rgba(w, h, pixels, x, y)?;
+            return Some(format!("R:{r} G:{g} B:{b} A:{a}"));
+        }
+        compare_pixel_at(w, h, data, x, y).map(|v| format!("{v:.6}"))
     }
 
     /// Build the composite RGBA pixel array for the current mode and split,
@@ -15099,6 +15419,24 @@ pub fn compare_pixel_at(width: u32, height: u32, data: &[f32], x: f64, y: f64) -
     data.get(row * width as usize + col).copied()
 }
 
+/// [`compare_pixel_at`] for RGBA pixels.
+fn compare_pixel_at_rgba(
+    width: u32,
+    height: u32,
+    data: &[[u8; 4]],
+    x: f64,
+    y: f64,
+) -> Option<[u8; 4]> {
+    if x < 0.0 || y < 0.0 {
+        return None;
+    }
+    let (col, row) = (x as usize, y as usize);
+    if col >= width as usize || row >= height as usize {
+        return None;
+    }
+    data.get(row * width as usize + col).copied()
+}
+
 /// Place a scalar image into a zero-padded `dst_w × dst_h` grid, mirroring silx
 /// `CompareImages.__createMarginImage` (intensity branch:
 /// `data = numpy.zeros(size); data[pos0:.., pos1:..] = image`). When `center`,
@@ -15279,6 +15617,30 @@ fn compare_aligned_coords(
 /// numpy `isclose(a, b)` with its default tolerances (`rtol=1e-5`, `atol=1e-8`).
 fn isclose(a: f64, b: f64, atol: f64) -> bool {
     (a - b).abs() <= atol + 1e-5 * b.abs()
+}
+
+/// A status-bar field in a sunken `QFrame.WinPanel` (silx
+/// `CompareImagesStatusBar`): the text inside a two-tone bevel, dark on the
+/// top and left edges, light on the bottom and right.
+fn sunken_panel(ui: &mut egui::Ui, text: String, tooltip: Option<String>) {
+    let visuals = &ui.visuals().widgets.noninteractive;
+    let dark = egui::Stroke::new(1.0, visuals.bg_stroke.color);
+    let light = egui::Stroke::new(1.0, visuals.bg_fill.gamma_multiply(1.6));
+    let inner = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(4, 2))
+        .show(ui, |ui| {
+            let response = ui.label(text);
+            match tooltip {
+                Some(tip) => response.on_hover_text(tip),
+                None => response,
+            }
+        });
+    let r = inner.response.rect;
+    let p = ui.painter();
+    p.line_segment([r.left_top(), r.right_top()], dark);
+    p.line_segment([r.left_top(), r.left_bottom()], dark);
+    p.line_segment([r.left_bottom(), r.right_bottom()], light);
+    p.line_segment([r.right_top(), r.right_bottom()], light);
 }
 
 /// The status-bar "Align:" summary of a SIFT affine, mirroring silx
@@ -17489,6 +17851,8 @@ pub struct ScatterView {
     pixel_histogram: PixelHistogramWindow,
     /// Whether the mask panel is shown (silx `_maskDock`, hidden at start).
     mask_open: bool,
+    /// The dialog the toolbar's colormap button opens (silx `ColormapAction`).
+    colormap_dialog: crate::widget::colormap_dialog::ColormapDialog,
 }
 
 impl ScatterView {
@@ -17500,6 +17864,7 @@ impl ScatterView {
     pub fn new(render_state: &RenderState, id: PlotId) -> Self {
         let mut inner = PlotWidget::new(render_state, id);
         inner.set_graph_cursor(true);
+        inner.backend.plot_mut().colorbar_background = Some(Color32::WHITE);
         inner.set_graph_x_label("X");
         inner.set_graph_y_label("Y", YAxis::Left);
         // silx `__createEmptyScatter`: the scatter item always exists.
@@ -17527,7 +17892,56 @@ impl ScatterView {
             profile_mode: false,
             pixel_histogram: PixelHistogramWindow::new(render_state, id),
             mask_open: false,
+            colormap_dialog: crate::widget::colormap_dialog::ColormapDialog::for_plot(id),
         }
+    }
+
+    /// Whether the colormap dialog is shown (silx `ColormapAction`, checked
+    /// while the dialog is visible).
+    pub fn colormap_dialog_open(&self) -> bool {
+        self.colormap_dialog.open
+    }
+
+    /// Show or hide the colormap dialog.
+    pub fn set_colormap_dialog_open(&mut self, open: bool) {
+        self.colormap_dialog.open = open;
+    }
+
+    /// The colormap dialog this view owns.
+    pub fn colormap_dialog(&self) -> &crate::widget::colormap_dialog::ColormapDialog {
+        &self.colormap_dialog
+    }
+
+    /// The colormap the scatter shows, else the plot default (silx
+    /// `ColormapAction._updateColormap` on the active scatter).
+    fn scatter_dialog_colormap(&self) -> Colormap {
+        self.colormap
+            .clone()
+            .unwrap_or_else(|| self.inner.default_colormap().clone())
+    }
+
+    /// Draw the colormap dialog over the scatter values; an edit goes to the
+    /// scatter's colormap (silx `ColormapDialog.setItem(scatter)`).
+    fn show_colormap_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.colormap_dialog.open {
+            return;
+        }
+        if self.colormap_dialog.opening() {
+            let colormap = self.scatter_dialog_colormap();
+            self.colormap_dialog.set_colormap(&colormap);
+        }
+        let values: Option<Vec<f64>> = self.points.as_ref().map(|(_, _, v)| v.to_vec());
+        let source = crate::widget::colormap_dialog::ColormapSource {
+            pixels: values.as_deref(),
+            image_width: values.as_ref().map_or(0, Vec::len),
+            ..Default::default()
+        };
+        let mut dialog = std::mem::take(&mut self.colormap_dialog);
+        let mut colormap = self.scatter_dialog_colormap();
+        if dialog.show_colormap(ui.ctx(), &mut colormap, &source) {
+            self.set_colormap(colormap);
+        }
+        self.colormap_dialog = dialog;
     }
 
     /// Whether the mask panel is shown (silx `_maskAction` checked state).
@@ -18360,12 +18774,35 @@ impl ScatterView {
         }
     }
 
-    /// The scatter mask panel and its on-plot drawing (silx `ScatterView` mask
-    /// dock): call after [`Self::show`] with its response. The pencil, eraser,
-    /// shape tools, threshold, undo/redo and save/load are
-    /// [`ScatterMaskWidget::show`]; the mask scatter is redrawn afterwards.
-    ///
-    /// [`ScatterMaskWidget::show`]: crate::widget::scatter_mask::ScatterMaskWidget::show
+    /// The mask panel docked at the bottom of the plot, shrinking it (silx
+    /// `ScatterView` mask dock); drawn before the plot by [`Self::show`].
+    fn show_mask_dock(&mut self, ui: &mut egui::Ui) {
+        if !self.mask_open {
+            return;
+        }
+        let (x, y) = self.mask_point_coords();
+        let values = self.mask_values();
+        let colormap_range = self
+            .colormap
+            .as_ref()
+            .map(|c| (c.vmin as f32, c.vmax as f32));
+        let points = crate::widget::scatter_mask::ScatterPoints {
+            x: &x,
+            y: &y,
+            values: &values,
+            colormap_range,
+        };
+        egui::Panel::bottom(egui::Id::new(self.inner.plot().id).with("scatter_mask_dock"))
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.mask.show_panel(ui, &points));
+            });
+    }
+
+    /// The on-plot mask drawing and the mask scatter overlay (silx
+    /// `ScatterMaskToolsWidget._plotDrawEvent`): call after [`Self::show`]
+    /// with its response, which also docks the panel.
     pub fn show_mask_panel(&mut self, ui: &mut egui::Ui, response: &PlotResponse) {
         let (x, y) = self.mask_point_coords();
         let values = self.mask_values();
@@ -18380,7 +18817,7 @@ impl ScatterView {
             colormap_range,
         };
         if self.mask_open {
-            self.mask.show(ui, &points, Some(response));
+            self.mask.handle_draw(ui, response, &points);
         }
         self.sync_mask_overlay();
     }
@@ -18462,6 +18899,7 @@ impl ScatterView {
         let points = &self.points;
         let scatter_handle = self.scatter_handle;
         let pixel_histogram = &mut self.pixel_histogram;
+        self.inner.tool_checked.colormap = self.colormap_dialog.open;
         let plot: &mut PlotWidget = &mut self.inner;
         toolbar_row(ui, |ui| {
             icons::toolbar_leading_grip(ui);
@@ -18546,6 +18984,10 @@ impl ScatterView {
         if let Some(change) = change {
             self.apply_tool_change(change);
         }
+        if out.colormap_clicked {
+            self.colormap_dialog.open = !self.colormap_dialog.open;
+        }
+        self.show_colormap_dialog(ui);
         out
     }
 
@@ -18579,6 +19021,7 @@ impl ScatterView {
     /// Render the scatter plot; its side colorbar is the plot's own, following
     /// the scatter item (silx `ScatterView`'s `ColorBarWidget` on the plot).
     pub fn show(&mut self, ui: &mut egui::Ui) -> PlotResponse {
+        self.show_mask_dock(ui);
         let response = self.inner.show(ui);
         // Sample the line profile when the profile tool is armed and the user is
         // dragging across the scatter (silx `ScatterProfileToolBar`).
@@ -18945,8 +19388,8 @@ pub struct StackView {
     /// draw (silx `setOptionVisible`).
     options_visible: bool,
     /// The source 3D volume (`flat data`, `[d0, d1, d2]`) when loaded via
-    /// [`set_volume`](Self::set_volume); `None` in flat-frames mode
-    /// ([`set_stack`](Self::set_stack)). Re-sliced when the perspective changes.
+    /// [`set_volume`](Self::set_volume) or [`set_stack`](Self::set_stack);
+    /// `None` while empty. Re-sliced when the perspective changes.
     volume: Option<(Vec<f32>, [usize; 3])>,
     /// Which volume dimension the frame slider browses (silx perspective).
     perspective: StackPerspective,
@@ -19000,6 +19443,7 @@ impl StackView {
         inner.set_keep_data_aspect_ratio(true);
         inner.set_graph_cursor(true);
         inner.inner.image_profile_tools = false;
+        inner.inner.toolbar_kind = ToolbarKind::Stack;
         inner.set_default_colormap(Colormap::viridis(0.0, 1.0));
         let mut view = Self {
             inner,
@@ -19045,10 +19489,9 @@ impl StackView {
     }
 
     /// [`set_stack`](Self::set_stack) with the other `silx StackView.setStack`
-    /// arguments, as [`set_volume_with`](Self::set_volume_with): `perspective`
-    /// (`None` keeps the current one; the frames are already sliced, so it only
-    /// sets the dimension the frames are taken to run along), `reset` and
-    /// `calibrations` (`None` keeps the current ones).
+    /// arguments. The frames are loaded as the volume `[n, height, width]`
+    /// through [`set_volume_with`](Self::set_volume_with), so the perspective
+    /// reslices them like any other stack.
     pub fn set_stack_with(
         &mut self,
         (width, height): (u32, u32),
@@ -19067,30 +19510,11 @@ impl StackView {
                 });
             }
         }
-        self.width = width;
-        self.height = height;
-        self.frames = frames;
-        self.apply_colormap(colormap);
-        if let Some(perspective) = perspective
-            && perspective != self.perspective
-        {
-            self.perspective = perspective;
-            // silx `setStack(perspective=)` goes through `setPerspective`.
-            self.stack_events
-                .push(StackViewEvent::PlaneSelectionChanged(perspective));
-        }
-        if let Some(calibrations) = calibrations {
-            self.calibrations = calibrations;
-        }
-        self.keep_view_on_add = !reset;
-        self.goto_frame(0);
-        self.mark_dirty();
-        // Pre-sliced frames are not volume-browsable; leave perspective mode.
-        self.volume = None;
-        self.stack_events.push(StackViewEvent::StackChanged(
-            expected.saturating_mul(self.frames.len()),
-        ));
-        Ok(())
+        // silx `setStack` turns a list of 2D frames into a 3D stack
+        // (`ListOfImages`): one representation, the volume `[n, h, w]`.
+        let shape = [frames.len(), height as usize, width as usize];
+        let data = frames.into_iter().flatten().collect();
+        self.set_volume_with(data, shape, colormap, perspective, reset, calibrations)
     }
 
     /// Load a 3D volume and browse it as a stack along the current
@@ -19100,7 +19524,7 @@ impl StackView {
     /// element `(i, j, k)` at offset `(i * d1 + j) * d2 + k`. Unlike
     /// [`set_stack`](Self::set_stack) (which takes already-sliced frames), this
     /// keeps the volume so [`set_perspective`](Self::set_perspective) can
-    /// re-slice it along a different dimension. The axis labels are updated for
+    /// re-slice it along a different dimension (as does `set_stack`). The axis labels are updated for
     /// the current perspective.
     pub fn set_volume(
         &mut self,
@@ -19158,7 +19582,7 @@ impl StackView {
     }
 
     /// The volume dimension currently browsed by the frame slider (silx
-    /// `getPerspective`). Always [`StackPerspective::Axis0`] in flat-frames mode.
+    /// `getPerspective`).
     pub fn perspective(&self) -> StackPerspective {
         self.perspective
     }
@@ -19348,7 +19772,7 @@ impl StackView {
     ///
     /// Operates on the loaded volume under the current
     /// [`perspective`](Self::perspective); see [`stack_aligned_profile`] for the
-    /// band-placement rule. Returns `None` in flat-frames mode (no volume) or on
+    /// band-placement rule. Returns `None` without a loaded stack or on
     /// a shape mismatch. The data-layer half of the 3D-profile tool; rendering the
     /// stacked profile in a side plot is the caller's UI.
     pub fn stack_aligned_profile(
@@ -19372,8 +19796,8 @@ impl StackView {
 
     /// Extract a line-segment profile from every frame along the browsed
     /// dimension and stack them (silx `Profile3DToolBar`'s
-    /// `ProfileImageStackLineROI`). Requires a loaded volume; returns `None` in
-    /// flat-frames mode.
+    /// `ProfileImageStackLineROI`). Requires a loaded volume; returns `None`
+    /// without one.
     pub fn stack_line_profile(
         &self,
         start: (f64, f64),
@@ -19400,19 +19824,13 @@ impl StackView {
     }
 
     /// The volume as the profile manager profiles it (silx `ImageStack`): the
-    /// loaded volume, or the flat frames stacked along dimension 0.
+    /// loaded volume.
     fn profile_stack_item(&self) -> Option<StackItem> {
         if self.frames.is_empty() {
             return None;
         }
-        let (data, shape, perspective) = match &self.volume {
-            Some((data, shape)) => (data.clone(), *shape, self.perspective),
-            None => (
-                self.frames.concat(),
-                [self.frames.len(), self.height as usize, self.width as usize],
-                StackPerspective::Axis0,
-            ),
-        };
+        let (data, shape) = self.volume.as_ref()?;
+        let (data, shape, perspective) = (data.clone(), *shape, self.perspective);
         let (origin, scale) = calibrated_image_geometry(self.perspective, &self.calibrations);
         Some(StackItem {
             data,
@@ -19582,11 +20000,11 @@ impl StackView {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         let (mut mode, mut dimension) = (self.profile_mode, self.profile_dimension());
         let mut aggregation = self.aggregation;
-        let out = self.inner.show_toolbar_inserting(ui, &mut |ui| {
-            aggregation_action(ui, &mut aggregation);
-            icons::toolbar_separator(ui);
-            profile3d_controls(ui, &mut mode, &mut dimension);
-        });
+        let out = self.inner.show_toolbar_stacked(
+            ui,
+            &mut |ui| aggregation_action(ui, &mut aggregation),
+            &mut |ui| profile3d_controls(ui, &mut mode, &mut dimension),
+        );
         self.set_aggregation(aggregation);
         self.apply_profile3d(mode, dimension);
         out
@@ -19716,7 +20134,6 @@ impl StackView {
     /// Name the stack in the default title (silx `setStackName`).
     pub fn set_stack_name(&mut self, name: Option<&str>) {
         self.stack_name = name.map(str::to_owned);
-        self.mark_dirty();
     }
 
     /// Generate the plot title from the frame index (silx `setTitleCallback`).
@@ -19733,7 +20150,11 @@ impl StackView {
             Some(callback) => callback(index),
             None => format!(
                 "{} z={}",
-                self.stack_name.as_deref().unwrap_or("Image"),
+                // Python `self._stack_name or "Image"`: an empty name is unset.
+                self.stack_name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Image"),
                 crate::widget::stats_widget::format_g_python(self.image_z(index), 6)
             ),
         }
@@ -19770,11 +20191,11 @@ impl StackView {
     }
 
     /// Show a perspective selector — a combo box choosing which volume
-    /// dimension the frame slider browses (silx `PlaneSelectionWidget`). Only
-    /// meaningful after [`set_volume`](Self::set_volume); a no-op in flat-frames
-    /// mode. Typically called before [`Self::show_frame_controls`].
+    /// dimension the frame slider browses (silx `PlaneSelectionWidget`), shown
+    /// even while no stack is loaded. Typically called before
+    /// [`Self::show_frame_controls`].
     pub fn perspective_ui(&mut self, ui: &mut egui::Ui) {
-        if !self.options_visible || self.volume.is_none() {
+        if !self.options_visible {
             return;
         }
         ui.horizontal(|ui| self.plane_selection_ui(ui));
@@ -19783,27 +20204,31 @@ impl StackView {
     /// silx `PlaneSelectionWidget`: "Axes selection:" and the plane combo, whose
     /// entries name the two displayed dimensions (`Dim1-Dim2` browses Dim0).
     fn plane_selection_ui(&mut self, ui: &mut egui::Ui) {
-        if self.volume.is_none() {
-            return;
-        }
         let first = self.first_stack_dimension;
         let name = |p: StackPerspective| {
             let (y, x) = p.display_axes();
             format!("Dim{}-Dim{}", first + y, first + x)
         };
         ui.label("Axes selection:");
-        let mut selected = self.perspective;
-        egui::ComboBox::from_id_salt("stack_view_plane_selection")
-            .selected_text(name(selected))
-            .show_ui(ui, |ui| {
-                for option in [
-                    StackPerspective::Axis0,
-                    StackPerspective::Axis1,
-                    StackPerspective::Axis2,
-                ] {
-                    ui.selectable_value(&mut selected, option, name(option));
-                }
-            });
+        let planes = [
+            StackPerspective::Axis0,
+            StackPerspective::Axis1,
+            StackPerspective::Axis2,
+        ];
+        // silx `PlanesWidget._setCBChoices`: the view of each plane as its icon.
+        let items = planes.map(|p| {
+            let icon = match p {
+                StackPerspective::Axis0 => "cube-front",
+                StackPerspective::Axis1 => "cube-bottom",
+                StackPerspective::Axis2 => "cube-left",
+            };
+            (icon, name(p))
+        });
+        let current = planes
+            .iter()
+            .position(|&p| p == self.perspective)
+            .unwrap_or(0);
+        let selected = planes[icons::icon_combo(ui, "stack_view_plane_selection", current, &items)];
         self.set_perspective(selected);
     }
 
@@ -19825,17 +20250,19 @@ impl StackView {
         }
     }
 
-    /// Show the silx `StackView` control row: the "Axes selection" plane combo
-    /// (volumes only), the browser label, then the slider with the
-    /// `FrameBrowser` and the play button (`HorizontalSliderWithBrowser`).
+    /// Show the silx `StackView` control row: the "Axes selection" plane combo,
+    /// the browser label, then the slider with the `FrameBrowser` and the play
+    /// button (`HorizontalSliderWithBrowser`). With no stack the browser stays
+    /// on the range 0..0, disabled, as silx `clear` leaves it.
     ///
     /// Typically called before [`Self::show`].
     pub fn show_frame_controls(&mut self, ui: &mut egui::Ui) {
-        if !self.options_visible || self.frames.is_empty() {
+        if !self.options_visible {
             return;
         }
-        let n = self.frames.len();
-        if self.play.playing {
+        let loaded = !self.frames.is_empty();
+        let n = self.frames.len().max(1);
+        if loaded && self.play.playing {
             let dt = ui.input(|i| i.unstable_dt);
             if let Some(next) = self.play.tick(dt, self.current_frame, n - 1) {
                 self.goto_frame(next);
@@ -19850,7 +20277,10 @@ impl StackView {
             .horizontal(|ui| {
                 self.plane_selection_ui(ui);
                 ui.label(label);
-                crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+                ui.add_enabled_ui(loaded, |ui| {
+                    crate::widget::image_stack::navigation_controls(ui, current, n, &mut play)
+                })
+                .inner
             })
             .inner;
         self.play = play;
@@ -20071,6 +20501,58 @@ fn marker_changes(old: &Marker, new: &Marker) -> Vec<ItemChangedType> {
 
 #[cfg(test)]
 mod tests {
+    /// A QToolBar's extension menu starts at the first item that did not fit:
+    /// a separator right after the last visible button stays behind the cut.
+    #[test]
+    fn a_separator_after_the_last_visible_button_does_not_open_the_menu() {
+        use egui_kittest::kittest::Queryable;
+        let id = std::rc::Rc::new(std::cell::Cell::new(None));
+        let ids = id.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(207.0, 100.0))
+            .with_pixels_per_point(1.0)
+            .build_ui(move |ui| {
+                ids.set(Some(ui.id().with("toolbar_row_overflow")));
+                super::toolbar_row(ui, |ui| {
+                    for _ in 0..5 {
+                        super::icons::icon_button(ui, "remove", false, true, "t");
+                    }
+                    super::icons::toolbar_separator(ui);
+                    for _ in 0..5 {
+                        super::icons::icon_button(ui, "remove", false, true, "t");
+                    }
+                });
+            });
+        for _ in 0..4 {
+            h.step();
+        }
+        let key = id.get().unwrap();
+        let state: super::ToolbarOverflow =
+            h.ctx.data(|d| d.get_temp(key)).expect("the row overflows");
+        // Five buttons of 32px and 1px spacing, then the 15px separator: the
+        // menu starts after the separator, 5 * 33 + 15 from the row's edge.
+        assert_eq!(state.cut, 5.0 * 33.0 - 1.0);
+        assert_eq!(state.menu_from, 5.0 * 33.0 + 15.0);
+        let _ = h.query_by_label("»");
+    }
+
+    /// silx `_setActiveItem` highlights whichever curve becomes active, also
+    /// the one `addCurve` activates in legacy mode.
+    #[test]
+    fn a_curve_activated_when_added_in_legacy_mode_is_drawn_highlighted() {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        let mut plot = super::Plot1D::new(&rs, 0);
+        plot.inner
+            .set_active_curve_selection_mode(super::ActiveCurveSelectionMode::Legacy);
+        let h = plot.add_curve_auto(&[0.0, 1.0], &[0.0, 1.0]);
+        assert_eq!(plot.inner.active_curve(), Some(h));
+        assert_eq!(plot.inner.backend.drawn_curve(h).unwrap().width, 2.0);
+    }
+
     /// silx `_initOtherToolsGroupBox`: the button reads "Mask not finite
     /// values".
     #[test]

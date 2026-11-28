@@ -806,6 +806,15 @@ impl WgpuBackend {
         self.items.iter().find(|item| item.handle() == handle)
     }
 
+    /// The curve as drawn, with the active-curve style applied.
+    #[cfg(test)]
+    pub(crate) fn drawn_curve(&self, handle: ItemHandle) -> Option<&CurveData> {
+        match self.find_item(handle)? {
+            BackendItem::Curve { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
     /// Replace the data/style for an existing curve handle.
     pub fn update_curve(&mut self, handle: ItemHandle, curve: CurveSpec<'_>) -> bool {
         let Some(item) = self

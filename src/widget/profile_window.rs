@@ -2,7 +2,7 @@ use egui::Color32;
 use egui_wgpu::RenderState;
 
 use crate::core::backend::ItemHandle;
-use crate::core::plot::PlotId;
+use crate::core::plot::{DataMargins, PlotId};
 use crate::core::roi::Roi;
 use crate::core::transform::YAxis;
 use crate::render::gpu_curve::CurveData;
@@ -451,7 +451,8 @@ pub struct ProfileWindow {
     /// Band reduction: average (silx default) or sum (silx
     /// `ProfileOptionToolButton` method).
     method: ProfileMethod,
-    /// Initial outer size of the profile viewport, in points. Reused for both
+    /// Initial size of the profile viewport, in points (silx: Qt's default
+    /// 640x536 for the window's Plot1D). Reused for both
     /// the viewport builder and the "beside the main window" placement maths.
     size: egui::Vec2,
     /// Position chosen for the *current* open session. Computed once when the
@@ -489,6 +490,12 @@ impl ProfileWindow {
     pub fn new(render_state: &RenderState, plot_id: PlotId) -> Self {
         let mut plot = Plot1D::new(render_state, plot_id);
         plot.set_graph_title("Profile");
+        // silx `ProfileWindow.createPlot1D`: `setDataMargins(yMinMargin=0.1, yMaxMargin=0.1)`.
+        plot.plot_mut().set_data_margins(DataMargins {
+            y_min: 0.1,
+            y_max: 0.1,
+            ..DataMargins::default()
+        });
 
         Self {
             plot,
@@ -498,7 +505,7 @@ impl ProfileWindow {
             open: false,
             line_width: 1,
             method: ProfileMethod::Mean,
-            size: egui::vec2(420.0, 320.0),
+            size: egui::vec2(640.0, 536.0),
             placement: None,
             remembered_pos: None,
             src_x_label: "Columns".to_string(),
@@ -793,6 +800,52 @@ impl ProfileWindow {
         self.plot.reset_zoom_to_data();
     }
 
+    /// The window's content: silx's `Plot1D` toolbar, whose "…" menu also
+    /// holds the width/method controls (not in silx's window; its image
+    /// toolbar owns them), then the plot.
+    ///
+    /// Each edit routes through `set_line_width`/`set_method`, which recompute
+    /// the profile at once from the retained source (silx
+    /// `setProfileLineWidth`/`setProfileMethod` -> `invalidateProfile`).
+    fn show_contents(&mut self, ui: &mut egui::Ui) {
+        let mut width = self.line_width;
+        let mut method = self.method;
+        let options_shown = self.options_shown;
+        self.plot.show_toolbar_menu_with(ui, &mut |ui| {
+            if !options_shown {
+                return;
+            }
+            ui.horizontal(|ui| {
+                ui.label("Width:");
+                ui.add(
+                    egui::DragValue::new(&mut width)
+                        .speed(1.0)
+                        .range(1..=u32::MAX),
+                )
+                .on_hover_text("Profile band width in pixels");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Method:");
+                egui::ComboBox::from_id_salt("profile_method")
+                    .selected_text(match method {
+                        ProfileMethod::Mean => "Mean",
+                        ProfileMethod::Sum => "Sum",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut method, ProfileMethod::Mean, "Mean");
+                        ui.selectable_value(&mut method, ProfileMethod::Sum, "Sum");
+                    });
+            });
+        });
+        if width != self.line_width {
+            self.set_line_width(width);
+        }
+        if method != self.method {
+            self.set_method(method);
+        }
+        self.plot.show(ui);
+    }
+
     /// Show the profile in its own native OS window (a separate egui viewport).
     ///
     /// Using a viewport instead of an [`egui::Window`] lets the profile be
@@ -828,45 +881,7 @@ impl ProfileWindow {
         let mut close_requested = false;
         let mut live_pos = None;
         ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
-            // Line-width + method controls (silx ProfileToolButton / method
-            // option). Each edit routes through `set_line_width`/`set_method`,
-            // which recompute the profile immediately from the retained source
-            // (silx `setProfileLineWidth`/`setProfileMethod` ->
-            // `invalidateProfile`), so it no longer waits for the next drag.
-            if self.options_shown {
-                ui.horizontal(|ui| {
-                    ui.label("Width:");
-                    let mut width = self.line_width;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut width)
-                                .speed(1.0)
-                                .range(1..=u32::MAX),
-                        )
-                        .on_hover_text("Profile band width in pixels")
-                        .changed()
-                    {
-                        self.set_line_width(width);
-                    }
-                    ui.separator();
-                    ui.label("Method:");
-                    let mut method = self.method;
-                    egui::ComboBox::from_id_salt("profile_method")
-                        .selected_text(match method {
-                            ProfileMethod::Mean => "Mean",
-                            ProfileMethod::Sum => "Sum",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut method, ProfileMethod::Mean, "Mean");
-                            ui.selectable_value(&mut method, ProfileMethod::Sum, "Sum");
-                        });
-                    if method != self.method {
-                        self.set_method(method);
-                    }
-                });
-                ui.separator();
-            }
-            self.plot.show(ui);
+            self.show_contents(ui);
             ui.ctx().input(|i| {
                 let vp = i.viewport();
                 if vp.close_requested() {
@@ -891,6 +906,49 @@ impl ProfileWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn window() -> ProfileWindow {
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            egui_wgpu::RendererOptions::default(),
+        );
+        crate::install(&rs);
+        ProfileWindow::new(&rs, 7)
+    }
+
+    #[test]
+    fn window_opens_at_silx_default_size() {
+        let w = window();
+        assert_eq!(w.size, egui::vec2(640.0, 536.0));
+    }
+
+    #[test]
+    fn profile_axes_carry_silx_y_data_margins() {
+        let w = window();
+        let m = w.plot.plot().data_margins();
+        assert_eq!((m.x_min, m.x_max, m.y_min, m.y_max), (0.0, 0.0, 0.1, 0.1));
+    }
+
+    #[test]
+    fn window_shows_the_plot1d_toolbar() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        let mut h = egui_kittest::Harness::new_ui(|ui| w.show_contents(ui));
+        h.run();
+        assert!(h.query_by_label("Open a fit dialog").is_some());
+    }
+
+    #[test]
+    fn width_and_method_live_in_the_overflow_menu() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = window();
+        let mut h = egui_kittest::Harness::new_ui(|ui| w.show_contents(ui));
+        h.run();
+        assert!(h.query_by_label("Width:").is_none());
+        h.get_by_label("…").click();
+        h.run();
+        assert!(h.query_by_label("Width:").is_some());
+    }
 
     #[test]
     fn window_is_titled_like_silx_profile_window() {

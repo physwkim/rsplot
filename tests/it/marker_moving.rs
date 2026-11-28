@@ -83,7 +83,7 @@ fn marker_moved_carries_the_cursor_of_a_drag_and_none_for_a_programmatic_move() 
         panic!("{done:?}");
     };
     assert_eq!(*handle, h);
-    assert_eq!(*label, plot.item_legend(h).map(str::to_owned));
+    assert_eq!(label.as_str(), plot.item_legend(h).unwrap());
     assert!(*draggable && !*selectable);
     let (mx, my) = (marker.0.expect("x"), marker.1.expect("y"));
     assert!(

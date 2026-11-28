@@ -285,3 +285,18 @@ fn the_ruler_label_can_be_redefined() {
     let name = app.borrow().rois()[0].name.clone();
     assert!(name.contains("->"), "got {name:?}");
 }
+
+// silx `_RulerROI._updatedStyle`: the label is black on a translucent white
+// background (`#FFFFFF60`).
+#[test]
+fn the_ruler_label_is_black_on_translucent_white() {
+    let (app, mut harness) = harness();
+    app.borrow_mut().set_ruler_active(true);
+    drag(&mut harness, px(&app, 1.0, 1.0), px(&app, 4.0, 5.0));
+    let roi = app.borrow().rois()[0].clone();
+    assert_eq!(roi.label_color, Some(egui::Color32::BLACK));
+    assert_eq!(
+        roi.label_background,
+        Some(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 0x60))
+    );
+}

@@ -88,11 +88,13 @@ fn the_mask_scatter_is_drawn_one_above_the_data_scatter() {
 fn the_pencil_masks_the_points_it_is_dragged_over() {
     let (app, mut h) = harness();
     app.borrow_mut().set_mask_tools_open(true);
-    h.step();
+    // The docked panel takes a few frames to settle its width.
+    for _ in 0..6 {
+        h.step();
+    }
     h.get_by_label("Pencil tool: (Un)Mask using a pencil P")
         .click();
-    h.step();
-    h.step();
+    h.run();
     let p0 = app
         .borrow()
         .data_to_pixel(4.0, 4.0, YAxis::Left)
@@ -173,4 +175,59 @@ fn the_overlay_colour_follows_the_scatter_colormap() {
         rgb(app.borrow().scatter_mask().current_mask_color()),
         cursor(&gray)
     );
+}
+
+#[test]
+fn scatter_panel_groups_follow_silx_order() {
+    let (app, mut h) = harness();
+    app.borrow_mut().set_mask_tools_open(true);
+    h.step();
+    h.step();
+    let y = |label: &str| {
+        h.query_all_by_label(label)
+            .map(|n| n.rect().min.y)
+            .min_by(f32::total_cmp)
+            .unwrap_or_else(|| panic!("no {label} group"))
+    };
+    let ys = [y("Mask"), y("Draw tools"), y("Threshold"), y("Other tools")];
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+}
+
+#[test]
+fn scatter_panel_docks_at_the_bottom_and_shrinks_the_plot() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut v = ScatterView::new(&rs, 0);
+    v.set_data(
+        &[0.0, 5.0, 10.0],
+        &[0.0, 5.0, 10.0],
+        &[0.0, 0.5, 1.0],
+        Colormap::viridis(0.0, 1.0),
+    )
+    .unwrap();
+    let app = Rc::new(RefCell::new(v));
+    let area = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+    let (ac, rc) = (app.clone(), area.clone());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            let mut v = ac.borrow_mut();
+            let response = v.show(ui);
+            v.show_mask_panel(ui, &response);
+            rc.set(response.transform.area);
+        });
+    h.run();
+    let closed = area.get();
+    app.borrow_mut().set_mask_tools_open(true);
+    h.run();
+    let open = area.get();
+    assert!(
+        open.height() < closed.height() - 100.0,
+        "{closed:?} {open:?}"
+    );
+    assert!(open.width() > closed.width() - 1.0, "{closed:?} {open:?}");
+    let tools = h.get_by_label("Draw tools").rect();
+    assert!(tools.min.y >= open.max.y, "{tools:?} {open:?}");
 }

@@ -46,6 +46,9 @@ fn deselecting_the_mask_tool_returns_to_the_last_zoom_or_pan_mode() {
             app.borrow_mut().show(ui);
         });
     plot.borrow_mut()
+        .try_add_default_image(2, 2, &[0.0; 4])
+        .unwrap();
+    plot.borrow_mut()
         .set_interaction_mode(PlotInteractionMode::Pan);
     plot.borrow_mut().set_mask_tools_open(true);
     plot.borrow_mut().mask_mut().active_tool = MaskTool::Pencil;

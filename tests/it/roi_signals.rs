@@ -21,6 +21,7 @@ fn rect_plot() -> (Rc<RefCell<PlotWidget>>, Harness<'static>) {
         x: (1.0, 9.0),
         y: (1.0, 9.0),
     });
+    plot.rois_mut()[0].editable = true;
     let app = Rc::new(RefCell::new(plot));
     let app_ui = app.clone();
     let mut harness = Harness::builder()

@@ -62,7 +62,7 @@ impl eframe::App for ContextMenuApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let status = self.status.clone();
             self.plot.show_toolbar_with(ui, |ui, _plot| {
-                ui.label(status);
+                ui.label(&status);
             });
             // The closure only renders entries and signals the choices; the
             // owner applies them after `show` returns (it cannot borrow

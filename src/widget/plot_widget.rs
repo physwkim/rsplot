@@ -592,7 +592,18 @@ impl<'a> PlotView<'a> {
         );
         if let Some(bar) = &side_bar {
             let column = Rect::from_min_size(rect.right_top(), egui::vec2(bar_w, rect.height()));
-            bar.show_column(ui, column);
+            match plot.colorbar_background {
+                Some(fill) => {
+                    ui.painter().rect_filled(column, 0.0, fill);
+                    ui.scope(|ui| {
+                        ui.visuals_mut().override_text_color = Some(plot.foreground);
+                        bar.show_column(ui, column);
+                    });
+                }
+                None => {
+                    bar.show_column(ui, column);
+                }
+            }
         }
         cancel_on_mode_change(&response, interaction_mode);
         if let Some(shape) = self.graph_cursor
@@ -4560,6 +4571,25 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_roi_stays_non_editable_until_the_host_asks() {
+        // silx `CreateRoiModeAction.initRoi`/`finalizeRoi` are empty; the
+        // host calls `setEditable` itself.
+        let ctx = egui::Context::default();
+        let mut plot = Plot::new(0);
+        plot.limits = (0.0, 10.0, 0.0, 10.0);
+        let mode = PlotInteractionMode::RoiCreate(RoiDrawKind::Rect);
+        let screen = egui::vec2(200.0, 200.0);
+        let (_r0, area) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
+        let a = area.center() - egui::vec2(20.0, 20.0);
+        let b = area.center() + egui::vec2(20.0, 20.0);
+        let _ = run_mode_frame(&ctx, &mut plot, mode, press_at(screen, a));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, move_to(screen, b));
+        let _ = run_mode_frame(&ctx, &mut plot, mode, release_at(screen, b));
+        assert_eq!(plot.rois.len(), 1);
+        assert!(!plot.rois[0].editable);
+    }
+
+    #[test]
     fn roi_create_surfaces_draw_event_progress_then_finished() {
         // RoiCreate routes the draw state machine's events onto
         // PlotResponse.draw_events: InProgress while dragging (silx
@@ -5146,6 +5176,7 @@ mod tests {
             x: (1.0, 9.0),
             y: (1.0, 9.0),
         }));
+        plot.rois[0].editable = true;
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -5303,6 +5334,7 @@ mod tests {
                 x: (2.0, 8.0),
                 y: (2.0, 8.0),
             }));
+            plot.rois[0].editable = true;
             let _ = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
             let (resp, _) = run_mode_frame(&ctx, &mut plot, mode, screen_input(screen));
             (ctx, plot, resp.transform)
@@ -5451,6 +5483,7 @@ mod tests {
             center: (5.0, 5.0),
             radius: 3.0,
         }));
+        plot.rois[0].editable = true;
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -5504,6 +5537,7 @@ mod tests {
             x: (2.0, 7.0),
             y: (2.0, 7.0),
         }));
+        plot.rois[0].editable = true;
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 
@@ -5551,6 +5585,7 @@ mod tests {
             radii: (3.0, 2.0),
             orientation: 0.0,
         }));
+        plot.rois[0].editable = true;
         let mode = PlotInteractionMode::Select;
         let screen = egui::vec2(200.0, 200.0);
 

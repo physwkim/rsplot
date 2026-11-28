@@ -115,3 +115,29 @@ fn the_image_keeps_its_gradient_while_the_dialog_is_open() {
         colours.len()
     );
 }
+
+/// silx `ColormapAction`: with no active image the dialog edits the active
+/// scatter's colormap, not the plot default.
+#[test]
+fn a_dialog_edit_goes_to_the_active_scatters_colormap() {
+    use egui_kittest::kittest::Queryable;
+    let (p, mut h) = harness();
+    p.borrow_mut()
+        .set_default_colormap(Colormap::viridis(0.0, 1.0));
+    let x: Vec<f64> = (0..20).map(f64::from).collect();
+    let value: Vec<f64> = x.iter().map(|v| 10.0 + v).collect();
+    let scatter = p
+        .borrow_mut()
+        .add_scatter(&x, &x, &value, Some(&Colormap::viridis(0.0, 1.0)));
+    p.borrow_mut().set_active_scatter(Some(scatter));
+    p.borrow_mut().set_colormap_dialog_open(true);
+    h.run();
+    h.get_by_label("Autoscale").click();
+    h.run();
+    let bar = p.borrow().colorbar_colormap().unwrap().clone();
+    assert_eq!((bar.vmin, bar.vmax), (10.0, 29.0), "the scatter autoscaled");
+    assert!(
+        !p.borrow().default_colormap().is_autoscale(),
+        "default untouched"
+    );
+}
