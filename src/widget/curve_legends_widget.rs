@@ -6,6 +6,9 @@ use crate::core::items::{LineStyle, Symbol};
 use crate::widget::legend_symbol::legend_symbol_shapes;
 
 /// Icon size (silx `LegendIconWidget.sizeHint`: 50 x 15).
+/// Qt palette `Disabled`/`WindowText` of the Fusion style.
+const DISABLED_GREY: Color32 = Color32::from_gray(190);
+
 const ICON_SIZE: (f32, f32) = (50.0, 15.0);
 
 /// One curve as the legends row shows it (silx `_LegendWidget`).
@@ -27,7 +30,11 @@ pub struct CurveLegendEntry {
 /// (silx `LegendIcon`).
 pub fn legend_icon_shapes(entry: &CurveLegendEntry, rect: Rect) -> Vec<Shape> {
     let mut shapes = Vec::new();
-    let color = entry.color;
+    let color = if entry.visible {
+        entry.color
+    } else {
+        DISABLED_GREY
+    };
     let c = rect.center();
     if entry.line_style.draws_line() {
         let stroke = Stroke::new(entry.line_width, color);
@@ -46,7 +53,8 @@ pub fn legend_icon_shapes(entry: &CurveLegendEntry, rect: Rect) -> Vec<Shape> {
         }
     }
     if let Some(symbol) = entry.symbol {
-        shapes.extend(legend_symbol_shapes(symbol, c, rect.height() / 2.0, color));
+        let half = rect.height() / 2.0;
+        shapes.extend(legend_symbol_shapes(symbol, c, half, color));
     }
     shapes
 }
@@ -85,7 +93,11 @@ impl CurveLegendsWidget {
                                 vec2(ICON_SIZE.0, ICON_SIZE.1),
                                 egui::Sense::hover(),
                             );
-                            ui.painter().extend(legend_icon_shapes(e, rect));
+                            // Disabled colours are already in the shapes; the disabled
+                            // ui's fade would apply on top of them.
+                            let mut painter = ui.painter().clone();
+                            painter.set_opacity(1.0);
+                            painter.extend(legend_icon_shapes(e, rect));
                             // Not selectable: a selectable label would take the click that
                             // makes the curve active.
                             let label = ui.add(egui::Label::new(&e.legend).selectable(false));
@@ -161,6 +173,27 @@ mod tests {
         let xs = path.points.iter().map(|p| p.x);
         let width = xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min);
         assert!((width - 12.0).abs() < 1e-3, "square is {width} px wide");
+    }
+
+    #[test]
+    fn disabled_icon_is_drawn_in_the_disabled_grey_not_the_curve_colour() {
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(50.0, 15.0));
+        let off = CurveLegendEntry {
+            visible: false,
+            symbol: Some(Symbol::Circle),
+            ..entry("a")
+        };
+        let shapes = legend_icon_shapes(&off, r);
+        let Shape::LineSegment { stroke, .. } = &shapes[0] else {
+            panic!("expected the line first, got {shapes:?}");
+        };
+        assert_eq!(stroke.color, DISABLED_GREY);
+        assert!(
+            shapes
+                .iter()
+                .all(|s| !format!("{s:?}").contains("Color32(255, 0, 0")),
+            "no shape keeps the curve colour: {shapes:?}"
+        );
     }
 
     #[test]
