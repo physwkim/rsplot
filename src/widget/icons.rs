@@ -882,6 +882,22 @@ pub(crate) fn icon_combo(
     picked
 }
 
+/// Width of the glyph ink of a one-row `galley`: Qt's
+/// `QFontMetrics::boundingRect(text).width()`, which excludes the side
+/// bearings that the advance includes.
+fn ink_width(galley: &egui::Galley) -> f32 {
+    let mut ink: Option<(f32, f32)> = None;
+    for glyph in galley.rows.iter().flat_map(|row| &row.glyphs) {
+        if glyph.uv_rect.is_nothing() {
+            continue;
+        }
+        let left = glyph.pos.x + glyph.uv_rect.offset.x;
+        let right = left + glyph.uv_rect.size.x;
+        ink = Some(ink.map_or((left, right), |(l, r)| (l.min(left), r.max(right))));
+    }
+    ink.map_or(0.0, |(left, right)| right - left)
+}
+
 /// A `QComboBox` box showing `text` (after `icon`), whose list `popup` fills;
 /// `width` is its width, else the natural one.
 ///
@@ -901,7 +917,8 @@ pub(crate) fn fusion_combo(
     const HEIGHT: f32 = 25.0;
     const PAD_LEFT: f32 = 6.0;
     const ICON_GAP: f32 = 4.0;
-    const ARROW_AREA: f32 = 25.5;
+    // Qt's `QComboBox::sizeHint` adds this to the text's `boundingRect`.
+    const SIZE_HINT_EXTRA: f32 = 30.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
@@ -911,7 +928,7 @@ pub(crate) fn fusion_combo(
     } else {
         0.0
     };
-    let width = width.unwrap_or(PAD_LEFT + icon_w + galley.size().x + ARROW_AREA);
+    let width = width.unwrap_or(ink_width(&galley) + icon_w + SIZE_HINT_EXTRA);
     let (rect, button) = ui.allocate_exact_size(vec2(width, HEIGHT), egui::Sense::click());
     ui.ctx().accesskit_node_builder(button.id, |node| {
         node.set_role(egui::accesskit::Role::ComboBox);
@@ -1480,6 +1497,44 @@ mod tests {
             "side-histograms",
         ] {
             assert!(svg_source(name).is_some(), "{name} is not bundled");
+        }
+    }
+
+    /// Qt's Fusion `QComboBox::sizeHint`: the text's ink width (its
+    /// `boundingRect`, not the advance) plus 16 + 4 for an icon, plus 30.
+    #[test]
+    fn a_combos_natural_width_is_ink_plus_30_and_plus_20_with_an_icon() {
+        let ctx = Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut widths = Vec::new();
+        let mut inks = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            for text in ["Dim1-Dim2", "Linear", "A"] {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE);
+                inks.push(ink_width(&galley));
+                for icon in [None, Some("cube-front")] {
+                    let scope = ui.scope(|ui| fusion_combo(ui, text, None, icon, text, |_| {}));
+                    widths.push(scope.response.rect.width());
+                }
+            }
+        });
+        out.textures_delta.clear();
+        for (i, ink) in inks.iter().enumerate() {
+            assert!(
+                (widths[2 * i] - (ink + 30.0)).abs() < 0.01,
+                "{widths:?} {inks:?}"
+            );
+            assert!(
+                (widths[2 * i + 1] - (ink + 50.0)).abs() < 0.01,
+                "{widths:?}"
+            );
+            assert!(*ink > 0.0);
         }
     }
 
