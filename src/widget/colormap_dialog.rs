@@ -307,6 +307,19 @@ fn normalization_label(norm: Normalization) -> &'static str {
         .map_or("", |(_, label)| label)
 }
 
+/// Qt `AdaptiveDecimalStepType`, as measured on silx's `_gammaSpinBox`: an
+/// arrow press moves by a hundredth of the value's power of ten (2.0 -> 2.1,
+/// 10 -> 11), and down from an exact power of ten by a tenth of that (1 ->
+/// 0.99); results keep the box's 4 decimals.
+pub(crate) fn gamma_step(value: f32, up: bool) -> f32 {
+    let lg = f64::from(value).log10();
+    let exact = (lg - lg.round()).abs() < 1e-6;
+    let exp = (lg + 1e-6).floor() as i32;
+    let step = 10f64.powi(exp - if exact && !up { 2 } else { 1 });
+    let next = f64::from(value) + if up { step } else { -step };
+    ((next * 1e4).round() / 1e4) as f32
+}
+
 /// Limits of the gamma spin box (silx `_gammaSpinBox.setRange(0.01, 100.0)`).
 const GAMMA_RANGE: (f32, f32) = (0.01, 100.0);
 
@@ -931,18 +944,25 @@ impl ColormapDialog {
 
                     // silx `_gammaSpinBox`: always listed, enabled for Gamma only.
                     ui.horizontal(|ui| {
-                        crate::widget::form::label(ui, LABEL_W, "Gamma:");
+                        let caption = crate::widget::form::label(ui, LABEL_W, "Gamma:").id;
                         let prev = self.gamma;
-                        ui.add_enabled(
-                            self.normalization == Normalization::Gamma,
-                            egui::DragValue::new(&mut self.gamma)
-                                .speed(0.1)
-                                // silx _gammaSpinBox.setDecimals(4).
-                                .fixed_decimals(4)
-                                // silx _gammaSpinBox.setRange(0.01, 100.0)
-                                // (ColormapDialog.py:947).
-                                .range(0.01..=100.0),
-                        );
+                        ui.add_enabled_ui(self.normalization == Normalization::Gamma, |ui| {
+                            // silx _gammaSpinBox: setDecimals(4),
+                            // setRange(0.01, 100.0) (ColormapDialog.py:945-951).
+                            crate::widget::mask_tools::spin_box_by(
+                                ui,
+                                &mut self.gamma,
+                                &crate::widget::mask_tools::SpinSpec {
+                                    range: GAMMA_RANGE.0..=GAMMA_RANGE.1,
+                                    decimals: Some(4),
+                                    step: gamma_step,
+                                    caption,
+                                    tooltip: "Gamma correction exponent",
+                                    up_label: "Increase gamma",
+                                    down_label: "Decrease gamma",
+                                },
+                            );
+                        });
                         if self.gamma != prev {
                             changed = true;
                         }
@@ -2124,6 +2144,25 @@ mod tests {
             DisplayMode::from_name("histogram"),
             Some(DisplayMode::Histogram)
         );
+    }
+
+    /// Measured on a PySide6 Fusion `QDoubleSpinBox(0.01..100, 4 decimals,
+    /// AdaptiveDecimalStepType)`.
+    #[test]
+    fn gamma_steps_adaptively_like_qt() {
+        for (v, up, down) in [
+            (0.05, 0.051, 0.049),
+            (0.1, 0.11, 0.099),
+            (1.0, 1.1, 0.99),
+            (2.0, 2.1, 1.9),
+            (9.9, 10.0, 9.8),
+            (10.0, 11.0, 9.9),
+            (50.0, 51.0, 49.0),
+            (99.0, 100.0, 98.0),
+        ] {
+            assert_eq!(gamma_step(v, true), up, "{v} up");
+            assert_eq!(gamma_step(v, false), down, "{v} down");
+        }
     }
 
     #[test]

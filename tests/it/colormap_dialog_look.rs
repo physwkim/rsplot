@@ -295,3 +295,15 @@ fn the_dialog_buttons_are_fusion_push_buttons() {
         near(px(cx, r.y1 - 2.5).r(), window * 0.9916, 4.0, "bottom");
     }
 }
+
+/// silx `_gammaSpinBox` is a `QDoubleSpinBox`: step arrows beside the field,
+/// each press moving the value by the adaptive decimal step (2.0 -> 2.1).
+#[test]
+fn gamma_is_a_spin_box_with_step_arrows() {
+    let h = open_dialog();
+    assert!(
+        h.query_by_label("Increase gamma").is_some(),
+        "no gamma step arrows"
+    );
+    assert!(h.query_by_label("Decrease gamma").is_some());
+}
