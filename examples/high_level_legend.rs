@@ -16,6 +16,7 @@ const HEIGHT: u32 = 90;
 
 struct LegendDemoApp {
     plot: PlotWidget,
+    legend_selector: rsplot::LegendSelector,
     events: Vec<String>,
 }
 
@@ -150,6 +151,7 @@ impl LegendDemoApp {
         plot.drain_events();
         Self {
             plot,
+            legend_selector: rsplot::LegendSelector::new(),
             events: Vec::new(),
         }
     }
@@ -172,9 +174,11 @@ impl eframe::App for LegendDemoApp {
             .default_size(230.0)
             .show(ui, |ui| {
                 ui.heading("Legends");
-                let response = self.plot.show_legend(ui);
-                if let Some(handle) = response.selected {
-                    self.events.push(format!("selected #{handle}"));
+                for action in self
+                    .plot
+                    .show_legend_selector(ui, &mut self.legend_selector)
+                {
+                    self.events.push(format!("legend {action:?}"));
                 }
 
                 ui.separator();

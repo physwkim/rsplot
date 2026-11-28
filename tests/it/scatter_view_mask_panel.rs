@@ -27,13 +27,15 @@ fn harness() -> (Rc<RefCell<ScatterView>>, Harness<'static>) {
     let app_ui = app.clone();
     let renderer = WgpuTestRenderer::from_render_state(rs.clone());
     let mut h = Harness::builder()
-        .with_size(egui::vec2(900.0, 500.0))
+        .with_size(egui::vec2(900.0, 800.0))
         .with_pixels_per_point(1.0)
         .renderer(renderer)
         .build_ui(move |ui| {
             let mut v = app_ui.borrow_mut();
             v.show_toolbar(ui);
-            let response = v.show(ui);
+            let response = ui
+                .allocate_ui(egui::vec2(900.0, 500.0), |ui| v.show(ui))
+                .inner;
             v.show_mask_panel(ui, &response);
         });
     h.step();
@@ -87,7 +89,8 @@ fn the_pencil_masks_the_points_it_is_dragged_over() {
     let (app, mut h) = harness();
     app.borrow_mut().set_mask_tools_open(true);
     h.step();
-    h.get_by_label("Pencil").click();
+    h.get_by_label("Pencil tool: (Un)Mask using a pencil P")
+        .click();
     h.step();
     h.step();
     let p0 = app
@@ -114,10 +117,16 @@ fn the_pencil_masks_the_points_it_is_dragged_over() {
 fn the_mask_panel_is_hidden_until_the_mask_action_opens_it() {
     let (app, mut h) = harness();
     assert!(!app.borrow().mask_tools_open());
-    assert!(h.query_by_label("Pencil").is_none());
+    assert!(
+        h.query_by_label("Pencil tool: (Un)Mask using a pencil P")
+            .is_none()
+    );
     app.borrow_mut().set_mask_tools_open(true);
     h.step();
-    assert!(h.query_by_label("Pencil").is_some());
+    assert!(
+        h.query_by_label("Pencil tool: (Un)Mask using a pencil P")
+            .is_some()
+    );
 }
 
 #[test]
@@ -127,10 +136,41 @@ fn the_toolbar_mask_button_opens_and_closes_the_panel() {
     h.step();
     h.step();
     assert!(app.borrow().mask_tools_open());
-    assert!(h.query_by_label("Pencil").is_some());
+    assert!(
+        h.query_by_label("Pencil tool: (Un)Mask using a pencil P")
+            .is_some()
+    );
     h.get_by_label("Display/hide mask tools").click();
     h.step();
     h.step();
     assert!(!app.borrow().mask_tools_open());
-    assert!(h.query_by_label("Pencil").is_none());
+    assert!(
+        h.query_by_label("Pencil tool: (Un)Mask using a pencil P")
+            .is_none()
+    );
+}
+
+/// silx `_adjustColorAndBrushSize`: the overlay colour is the scatter
+/// colormap's cursor colour, and follows a colormap change.
+#[test]
+fn the_overlay_colour_follows_the_scatter_colormap() {
+    let (app, mut h) = harness();
+    let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+    let cursor = |cm: &Colormap| {
+        let [r, g, b, _] = cm.cursor_color;
+        [r, g, b]
+    };
+    let viridis = Colormap::viridis(0.0, 1.0);
+    assert_eq!(
+        rgb(app.borrow().scatter_mask().current_mask_color()),
+        cursor(&viridis)
+    );
+    let gray = Colormap::new(rsplot::ColormapName::Blue, 0.0, 1.0);
+    assert_ne!(cursor(&gray), cursor(&viridis));
+    app.borrow_mut().set_colormap(gray.clone());
+    h.step();
+    assert_eq!(
+        rgb(app.borrow().scatter_mask().current_mask_color()),
+        cursor(&gray)
+    );
 }

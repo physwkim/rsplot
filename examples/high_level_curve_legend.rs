@@ -11,7 +11,7 @@
 //! - `sin`    — blue, dotted line (`:`), circle markers (`o`)
 //! - `cos`    — blue, solid line (`-`), no marker
 //!
-//! Click a legend row to make that curve active; click the eye to hide it;
+//! Click a legend row to make that curve active; click the check box to hide it;
 //! right-click for Set Active / Map to Y axis / Points / Lines (silx
 //! `LegendListContextMenu`).
 //!
@@ -28,6 +28,7 @@ const PI: f64 = std::f64::consts::PI;
 
 struct CurveLegendApp {
     plot: PlotWidget,
+    legend_selector: rsplot::LegendSelector,
 }
 
 impl CurveLegendApp {
@@ -88,7 +89,10 @@ impl CurveLegendApp {
         );
 
         plot.drain_events();
-        Self { plot }
+        Self {
+            plot,
+            legend_selector: rsplot::LegendSelector::new(),
+        }
     }
 }
 
@@ -132,11 +136,12 @@ impl eframe::App for CurveLegendApp {
             .default_size(220.0)
             .show(ui, |ui| {
                 ui.heading("Curve legends");
-                self.plot.show_legend(ui);
+                self.plot
+                    .show_legend_selector(ui, &mut self.legend_selector);
 
                 ui.separator();
                 ui.label("Each icon shows the curve's color, line style, and marker.");
-                ui.label("Click a row to activate it; the eye toggles visibility.");
+                ui.label("Click a row to activate it; the check box toggles visibility.");
                 ui.label("Right-click a row for Set Active / Map to Y axis / Points / Lines.");
             });
 

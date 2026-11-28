@@ -2455,8 +2455,7 @@ fn mask_save_filters() -> Vec<MaskFilter> {
     ]
 }
 
-/// The Load dialog filters, in silx `_loadMask` order ("All files" is the
-/// native dialog's own fallback).
+/// The Load dialog filters, in silx `_loadMask` order.
 fn mask_load_filters() -> Vec<MaskFilter> {
     let named = vec![
         ("EDF files", vec!["edf"]),
@@ -2465,9 +2464,10 @@ fn mask_load_filters() -> Vec<MaskFilter> {
         ("HDF5 files", HDF5_EXTENSIONS.to_vec()),
         ("Fit2D mask files", vec!["msk"]),
     ];
-    let all = named.iter().flat_map(|(_, e)| e.iter().copied()).collect();
-    std::iter::once(("All supported files", all))
+    let supported = named.iter().flat_map(|(_, e)| e.iter().copied()).collect();
+    std::iter::once(("All supported files", supported))
         .chain(named)
+        .chain(std::iter::once(("All files", vec!["*"])))
         .collect()
 }
 
@@ -3010,6 +3010,7 @@ mod tests {
                 "NumPy binary files",
                 "HDF5 files",
                 "Fit2D mask files",
+                "All files",
             ]
         );
         assert_eq!(

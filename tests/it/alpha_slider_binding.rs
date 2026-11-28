@@ -65,6 +65,42 @@ fn image_alpha_round_trips_through_the_setter() {
     assert_eq!(plot.active_image_alpha(), Some(0.0));
 }
 
+fn bare_plot() -> PlotWidget {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    PlotWidget::new(&rs, 0)
+}
+
+// silx `ImageRgba` and `ImageComplexData` are `AlphaMixIn` items too.
+#[test]
+fn rgba_and_complex_images_carry_a_re_applicable_alpha() {
+    let mut plot = bare_plot();
+    let rgba = plot.add_rgba_image(2, 1, &[[255, 0, 0, 255], [0, 255, 0, 255]]);
+    assert_eq!(plot.image_alpha(rgba), Some(1.0));
+    assert!(plot.set_image_alpha(rgba, 0.25));
+    assert_eq!(plot.image_alpha(rgba), Some(0.25));
+
+    let complex = plot
+        .add_complex_image(2, 1, &[(1.0, 0.0), (0.0, 1.0)])
+        .unwrap();
+    plot.set_active_image(Some(rgba));
+    assert_eq!(plot.active_image_handle(), Some(rgba));
+    assert!(plot.set_active_image_alpha(0.75));
+    assert_eq!(plot.image_alpha(rgba), Some(0.75));
+    assert!(plot.set_image_alpha(rgba, 0.25));
+
+    assert!(plot.set_image_alpha(complex, 0.5));
+    // A mode switch re-uploads the image; the alpha survives it, in the
+    // scalar and in the colour-wheel (RGBA) modes.
+    for mode in [
+        rsplot::ComplexMode::Phase,
+        rsplot::ComplexMode::AmplitudePhase,
+    ] {
+        assert!(plot.set_complex_mode(complex, mode));
+        assert_eq!(plot.image_alpha(complex), Some(0.5), "{mode:?}");
+    }
+}
+
 #[test]
 fn explicit_level_edit_preserves_alpha() {
     let (mut plot, _handle) = plot_with_image(0.3, None);

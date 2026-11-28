@@ -63,7 +63,9 @@ impl eframe::App for SyncAxesApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Synchronize X axis before rendering so both plots reflect the same
         // pan/zoom even on the first frame after user interaction.
-        self.sync.sync(&mut [&mut self.plot_a, &mut self.plot_b]);
+        self.sync
+            .sync(&mut [&mut self.plot_a, &mut self.plot_b])
+            .expect("limits-only sync cannot fail");
 
         let half = ui.available_size() * egui::vec2(1.0, 0.5);
         ui.vertical(|ui| {

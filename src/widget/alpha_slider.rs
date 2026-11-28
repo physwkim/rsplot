@@ -101,13 +101,11 @@ impl AlphaSlider {
     /// Show the slider; returns its [`egui::Response`]. When the value changes
     /// the response reports `changed()`, matching silx's `valueChanged` signal.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Response {
+        // A bare track, as silx's QSlider: no text label, no value box.
+        let slider = Slider::new(&mut self.value, 0..=255).show_value(false);
         match self.orientation {
-            AlphaSliderOrientation::Horizontal => {
-                ui.add(Slider::new(&mut self.value, 0..=255).text("alpha"))
-            }
-            AlphaSliderOrientation::Vertical => {
-                ui.add(Slider::new(&mut self.value, 0..=255).vertical())
-            }
+            AlphaSliderOrientation::Horizontal => ui.add(slider),
+            AlphaSliderOrientation::Vertical => ui.add(slider.vertical()),
         }
     }
 }
@@ -414,5 +412,30 @@ mod tests {
     fn with_orientation_sets_vertical() {
         let s = AlphaSlider::default().with_orientation(AlphaSliderOrientation::Vertical);
         assert_eq!(s.orientation, AlphaSliderOrientation::Vertical);
+    }
+
+    // silx's QSlider has neither a text label nor a value box.
+    #[test]
+    fn the_slider_shows_no_label_and_no_value_box() {
+        use egui_kittest::kittest::Queryable;
+        for orientation in [
+            AlphaSliderOrientation::Horizontal,
+            AlphaSliderOrientation::Vertical,
+        ] {
+            let mut slider = AlphaSlider::new(10).with_orientation(orientation);
+            let h = egui_kittest::Harness::new_ui(|ui| {
+                slider.ui(ui);
+            });
+            assert_eq!(
+                h.query_all_by_role(egui::accesskit::Role::SpinButton)
+                    .count(),
+                0,
+                "{orientation:?}: value box"
+            );
+            assert!(
+                h.query_by_label("alpha").is_none(),
+                "{orientation:?}: label"
+            );
+        }
     }
 }

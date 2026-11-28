@@ -42,7 +42,6 @@ use crate::widget::complex_image_view::{
 };
 use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawMode, DrawParams, MouseButton, RoiDrawKind};
-use crate::widget::legend_symbol::legend_symbol_shapes;
 use crate::widget::plot_widget::{PlotInteractionMode, PlotResponse, PlotView};
 use crate::widget::position_info::{
     PICK_OFFSET, SNAP_THRESHOLD_DIST, Snap, SnapItem, SnapItemKind, SnappingMode,
@@ -690,43 +689,6 @@ pub enum PlotEvent {
         draggable: bool,
         selectable: bool,
     },
-}
-
-/// A legend right-click context-menu action (silx `LegendListContextMenu`).
-/// The action set mirrors silx: `SetActive` (`setActiveCurve`), `MapToLeft` /
-/// `MapToRight` (move the curve's Y axis), checkable `TogglePoints` /
-/// `ToggleLines` (symbol / line visibility), `Remove`, and `Rename`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LegendAction {
-    /// Make the item the active item (silx `setActiveCurve`).
-    SetActive,
-    /// Move a curve to the left Y axis (silx `Map to left`).
-    MapToLeft,
-    /// Move a curve to the right Y axis (silx `Map to right`).
-    MapToRight,
-    /// Toggle a curve's point markers (silx checkable `Points`).
-    TogglePoints,
-    /// Toggle a curve's connecting line (silx checkable `Lines`).
-    ToggleLines,
-    /// Remove the item from the plot (silx `Remove curve`).
-    Remove,
-    /// Open the rename popup for the item (silx `Rename curve`).
-    Rename,
-}
-
-/// Return value of [`PlotWidget::show_legend`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LegendResponse {
-    /// Item whose row was clicked (single-click select).
-    pub selected: Option<ItemHandle>,
-    /// Item whose row was double-clicked (activation).
-    pub activated: Option<ItemHandle>,
-    /// Handle whose visibility was toggled this frame (eye icon click).
-    pub visibility_changed: Option<ItemHandle>,
-    /// Context-menu action fired this frame, with the item it targeted. The
-    /// action is already self-applied by `show_legend`; this is reported for
-    /// callers that want to observe or react to it.
-    pub context_action: Option<(ItemHandle, LegendAction)>,
 }
 
 /// Return value of [`PlotWidget::show_toolbar`].
@@ -2862,72 +2824,6 @@ fn image_spec_stats(spec: &ImageSpec<'_>) -> ItemStats {
     })
 }
 
-fn rgba_to_color32(rgba: [u8; 4]) -> Color32 {
-    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
-}
-
-fn fallback_legend_color(kind: PlotItemKind) -> Color32 {
-    match kind {
-        PlotItemKind::Curve => Color32::LIGHT_BLUE,
-        PlotItemKind::Histogram => Color32::LIGHT_GREEN,
-        PlotItemKind::Scatter => Color32::LIGHT_BLUE,
-        PlotItemKind::Image => Color32::GRAY,
-        PlotItemKind::Mask => Color32::from_rgba_unmultiplied(255, 80, 80, 160),
-        PlotItemKind::Triangles => Color32::LIGHT_BLUE,
-        PlotItemKind::Shape => Color32::WHITE,
-        PlotItemKind::XAxisExtent | PlotItemKind::YAxisExtent | PlotItemKind::BoundingRect => {
-            Color32::TRANSPARENT
-        }
-        PlotItemKind::Marker => Color32::YELLOW,
-    }
-}
-
-fn curve_spec_legend_visual(spec: &CurveSpec<'_>, kind: PlotItemKind) -> LegendVisual {
-    let color = match spec.color {
-        CurveColor::Uniform(color) => color,
-        CurveColor::PerVertex(colors) => colors
-            .first()
-            .copied()
-            .unwrap_or_else(|| fallback_legend_color(kind)),
-    };
-    LegendVisual::curve(color, spec.line_style.clone(), spec.symbol)
-}
-
-fn image_spec_legend_visual(spec: &ImageSpec<'_>, kind: PlotItemKind) -> LegendVisual {
-    match &spec.pixels {
-        ImagePixelsSpec::Scalar { colormap, .. } => LegendVisual::with_secondary(
-            rgba_to_color32(colormap.sample(48, 256)),
-            rgba_to_color32(colormap.sample(208, 256)),
-        ),
-        ImagePixelsSpec::Rgba { data, .. } => {
-            let color = data
-                .iter()
-                .copied()
-                .find(|rgba| rgba[3] != 0)
-                .map(rgba_to_color32)
-                .unwrap_or_else(|| fallback_legend_color(kind));
-            LegendVisual::new(color)
-        }
-    }
-}
-
-fn triangle_spec_legend_visual(spec: &TriangleSpec<'_>) -> LegendVisual {
-    LegendVisual::new(
-        spec.colors
-            .first()
-            .copied()
-            .unwrap_or_else(|| fallback_legend_color(PlotItemKind::Triangles)),
-    )
-}
-
-fn shape_spec_legend_visual(spec: &ShapeSpec<'_>) -> LegendVisual {
-    LegendVisual::new(spec.color)
-}
-
-fn marker_spec_legend_visual(spec: &MarkerSpec<'_>) -> LegendVisual {
-    LegendVisual::new(spec.color)
-}
-
 /// silx `_BaseExtent.setRange` / `BoundingRect.setBounds` validation.
 fn check_extent(min: f64, max: f64) -> Result<(), PlotDataError> {
     if min.is_finite() && max.is_finite() && min <= max {
@@ -3109,7 +3005,7 @@ fn marker_spec_from_data(marker: &Marker) -> MarkerSpec<'_> {
         bg_color: marker.bgcolor,
         font: marker.font,
         is_draggable: marker.is_draggable,
-        constraint: marker.constraint,
+        constraint: marker.constraint.clone(),
     }
 }
 
@@ -3313,7 +3209,6 @@ struct ItemRecord {
     /// `y_axis`. See [`Self::x_label`].
     y_label: Option<String>,
     stats: Option<ItemStats>,
-    visual: LegendVisual,
     /// The colormap a [`PlotWidget::add_scatter`] scatter is drawn with, as
     /// resolved over its values (silx `Scatter.getColormap`); the side
     /// colorbar shows it while the scatter is active and no image is.
@@ -3440,61 +3335,6 @@ impl InvisibleBounds {
         }
         out
     }
-}
-
-#[derive(Clone, Debug)]
-struct LegendVisual {
-    color: Color32,
-    secondary: Option<Color32>,
-    /// Curve line style, so the legend icon shows dashed / dotted / solid /
-    /// none exactly as the curve draws (silx `LegendIcon.setLineStyle`).
-    /// Non-curve kinds leave this at [`LineStyle::Solid`]; their swatch branches
-    /// ignore it.
-    line_style: LineStyle,
-    /// Curve marker symbol drawn at the icon center (silx
-    /// `LegendIcon.setSymbol`). `None` means no marker, matching a curve created
-    /// with `symbol: None`.
-    symbol: Option<Symbol>,
-}
-
-const LEGEND_ROW_HEIGHT: f32 = 24.0;
-const LEGEND_SWATCH_WIDTH: f32 = 54.0;
-const LEGEND_CHECK_WIDTH: f32 = 22.0;
-const LEGEND_ROW_MIN_WIDTH: f32 = 1.0;
-
-impl LegendVisual {
-    fn new(color: Color32) -> Self {
-        Self {
-            color,
-            secondary: None,
-            line_style: LineStyle::Solid,
-            symbol: None,
-        }
-    }
-
-    fn with_secondary(color: Color32, secondary: Color32) -> Self {
-        Self {
-            color,
-            secondary: Some(secondary),
-            line_style: LineStyle::Solid,
-            symbol: None,
-        }
-    }
-
-    /// Curve icon carrying the curve's line style and marker symbol (silx
-    /// `LegendIcon` built from the curve's `CurveStyle`).
-    fn curve(color: Color32, line_style: LineStyle, symbol: Option<Symbol>) -> Self {
-        Self {
-            color,
-            secondary: None,
-            line_style,
-            symbol,
-        }
-    }
-}
-
-fn legend_row_width(available_width: f32) -> f32 {
-    available_width.max(LEGEND_ROW_MIN_WIDTH)
 }
 
 /// Default symbol restored when "Points" is toggled on for a curve that never
@@ -3659,306 +3499,6 @@ fn current_curve_style(base: &CurveData, highlight: &CurveStyle, highlighted: bo
     resolved
 }
 
-/// What a single legend-row interaction returned.
-struct LegendRowResult {
-    /// Click anywhere in the row body (not the eye icon).
-    row_clicked: bool,
-    /// Click on the visibility eye icon.
-    eye_clicked: bool,
-    /// The row's egui [`Response`](egui::Response), so the caller can attach a
-    /// right-click context menu while holding `&mut self`.
-    row_response: egui::Response,
-}
-
-fn legend_row_response(
-    ui: &mut egui::Ui,
-    width: f32,
-    kind: PlotItemKind,
-    label: &str,
-    active: bool,
-    visible: bool,
-    visual: LegendVisual,
-) -> LegendRowResult {
-    let (rect, row_response) =
-        ui.allocate_exact_size(egui::vec2(width, LEGEND_ROW_HEIGHT), egui::Sense::click());
-    row_response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
-    let eye_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.right() - LEGEND_CHECK_WIDTH, rect.top()),
-        rect.right_bottom(),
-    );
-    let eye_response = ui.interact(eye_rect, row_response.id.with("eye"), egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        draw_legend_row(
-            ui,
-            LegendRowDraw {
-                rect,
-                response: &row_response,
-                kind,
-                label,
-                active,
-                visible,
-                visual,
-            },
-        );
-    }
-    LegendRowResult {
-        row_clicked: row_response.clicked() && !eye_response.clicked(),
-        eye_clicked: eye_response.clicked(),
-        row_response,
-    }
-}
-
-struct LegendRowDraw<'a> {
-    rect: egui::Rect,
-    response: &'a egui::Response,
-    kind: PlotItemKind,
-    label: &'a str,
-    active: bool,
-    visible: bool,
-    visual: LegendVisual,
-}
-
-fn draw_legend_row(ui: &egui::Ui, p: LegendRowDraw<'_>) {
-    let LegendRowDraw {
-        rect,
-        response,
-        kind,
-        label,
-        active,
-        visible,
-        visual,
-    } = p;
-    let visuals = ui.visuals();
-    let row_rect = rect.shrink2(egui::vec2(1.0, 0.0));
-    let row_clip = row_rect.intersect(ui.clip_rect());
-    let painter = ui.painter().with_clip_rect(row_clip);
-
-    let fill = if active {
-        visuals.selection.bg_fill
-    } else if response.hovered() {
-        visuals.widgets.hovered.weak_bg_fill
-    } else {
-        Color32::TRANSPARENT
-    };
-    painter.rect_filled(row_rect, 0.0, fill);
-
-    let check_rect = egui::Rect::from_min_max(
-        egui::pos2(row_rect.right() - LEGEND_CHECK_WIDTH, row_rect.top()),
-        row_rect.right_bottom(),
-    );
-    let swatch_right = (row_rect.left() + 4.0 + LEGEND_SWATCH_WIDTH)
-        .min(check_rect.left() - 4.0)
-        .max(row_rect.left() + 4.0);
-    let swatch_rect = egui::Rect::from_min_max(
-        egui::pos2(row_rect.left() + 4.0, row_rect.top() + 4.0),
-        egui::pos2(swatch_right, row_rect.bottom() - 4.0),
-    );
-    if swatch_rect.width() >= 8.0 {
-        draw_legend_swatch(&painter, swatch_rect, kind, visual);
-    }
-
-    let text_color = if active {
-        visuals.selection.stroke.color
-    } else {
-        visuals.text_color()
-    };
-    let text_left = swatch_rect.right() + 6.0;
-    let text_right = check_rect.left() - 2.0;
-    if text_right > text_left {
-        let text_clip = egui::Rect::from_min_max(
-            egui::pos2(text_left, row_rect.top()),
-            egui::pos2(text_right, row_rect.bottom()),
-        )
-        .intersect(row_clip);
-        painter.with_clip_rect(text_clip).text(
-            egui::pos2(text_left, row_rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(12.0),
-            text_color,
-        );
-    }
-
-    draw_legend_eye(
-        &painter,
-        check_rect,
-        visible,
-        active,
-        visuals.widgets.inactive.fg_stroke.color,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(row_rect.left(), row_rect.bottom()),
-            egui::pos2(row_rect.right(), row_rect.bottom()),
-        ],
-        egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
-    );
-}
-
-fn draw_legend_swatch(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    kind: PlotItemKind,
-    visual: LegendVisual,
-) {
-    // No bounding box around the icon (silx LegendIcon draws none): the line,
-    // marker, color, or fill alone identifies the item.
-    match kind {
-        PlotItemKind::Curve => {
-            // silx `LegendIcon`: a full-width line in the curve's style, plus the
-            // curve's marker symbol centered on it.
-            let y = rect.center().y;
-            let a = egui::pos2(rect.left() + 4.0, y);
-            let b = egui::pos2(rect.right() - 4.0, y);
-            if visual.line_style.draws_line() {
-                let stroke = egui::Stroke::new(2.0_f32, visual.color);
-                match visual.line_style.painter_dashes(stroke.width) {
-                    None => {
-                        painter.line_segment([a, b], stroke);
-                    }
-                    Some((dashes, gaps, offset)) => {
-                        for shape in egui::Shape::dashed_line_with_offset(
-                            &[a, b],
-                            stroke,
-                            &dashes,
-                            &gaps,
-                            offset,
-                        ) {
-                            painter.add(shape);
-                        }
-                    }
-                }
-            }
-            if let Some(symbol) = visual.symbol {
-                painter.extend(legend_symbol_shapes(
-                    symbol,
-                    rect.center(),
-                    4.0,
-                    visual.color,
-                ));
-            }
-        }
-        PlotItemKind::Histogram => {
-            let fill = visual.color.linear_multiply(0.45);
-            let bar_width = rect.width() / 5.0;
-            for (index, height) in [0.35, 0.65, 0.9, 0.55].iter().copied().enumerate() {
-                let left = rect.left() + 4.0 + index as f32 * bar_width;
-                let right = left + bar_width * 0.7;
-                let top = rect.bottom() - 3.0 - rect.height() * height;
-                let bar = egui::Rect::from_min_max(
-                    egui::pos2(left, top),
-                    egui::pos2(right, rect.bottom() - 3.0),
-                );
-                painter.rect_filled(bar, 0.0, fill);
-                painter.rect_stroke(
-                    bar,
-                    0.0,
-                    egui::Stroke::new(1.0_f32, visual.color),
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
-        PlotItemKind::Scatter => {
-            for t in [0.25, 0.5, 0.75] {
-                let center = egui::pos2(
-                    egui::lerp(rect.left() + 6.0..=rect.right() - 6.0, t),
-                    egui::lerp(rect.bottom() - 4.0..=rect.top() + 4.0, t),
-                );
-                painter.circle_filled(center, 3.0, visual.color);
-            }
-        }
-        PlotItemKind::Image | PlotItemKind::Mask => {
-            if let Some(secondary) = visual.secondary {
-                let split = rect.center().x;
-                painter.rect_filled(
-                    egui::Rect::from_min_max(rect.left_top(), egui::pos2(split, rect.bottom())),
-                    0.0,
-                    visual.color,
-                );
-                painter.rect_filled(
-                    egui::Rect::from_min_max(egui::pos2(split, rect.top()), rect.right_bottom()),
-                    0.0,
-                    secondary,
-                );
-            } else {
-                painter.rect_filled(rect.shrink(2.0), 0.0, visual.color);
-            }
-        }
-        PlotItemKind::Triangles => {
-            let points = vec![
-                egui::pos2(rect.left() + 7.0, rect.bottom() - 4.0),
-                egui::pos2(rect.center().x, rect.top() + 4.0),
-                egui::pos2(rect.right() - 7.0, rect.bottom() - 4.0),
-            ];
-            painter.add(egui::Shape::convex_polygon(
-                points,
-                visual.color.linear_multiply(0.45),
-                egui::Stroke::new(1.0_f32, visual.color),
-            ));
-        }
-        PlotItemKind::Shape
-        | PlotItemKind::XAxisExtent
-        | PlotItemKind::YAxisExtent
-        | PlotItemKind::BoundingRect => {
-            let shape = rect.shrink2(egui::vec2(12.0, 3.0));
-            painter.rect_stroke(
-                shape,
-                0.0,
-                egui::Stroke::new(1.5_f32, visual.color),
-                egui::StrokeKind::Inside,
-            );
-        }
-        PlotItemKind::Marker => {
-            let center = rect.center();
-            let stroke = egui::Stroke::new(1.8_f32, visual.color);
-            painter.line_segment(
-                [
-                    egui::pos2(center.x - 7.0, center.y),
-                    egui::pos2(center.x + 7.0, center.y),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    egui::pos2(center.x, center.y - 7.0),
-                    egui::pos2(center.x, center.y + 7.0),
-                ],
-                stroke,
-            );
-        }
-    }
-}
-
-/// Draw an eye icon in `rect` to indicate visibility. An open eye = visible;
-/// a closed eye (dash through center) = hidden. Active items get the accent color.
-fn draw_legend_eye(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    visible: bool,
-    active: bool,
-    color: Color32,
-) {
-    let cx = rect.center().x;
-    let cy = rect.center().y;
-    let r = 3.5_f32;
-    let eye_color = if active {
-        color
-    } else {
-        crate::core::color::with_alpha(color, 180)
-    };
-    if visible {
-        painter.circle_stroke(egui::pos2(cx, cy), r, egui::Stroke::new(1.5_f32, eye_color));
-        painter.circle_filled(egui::pos2(cx, cy), r * 0.45, eye_color);
-    } else {
-        let dim = crate::core::color::with_alpha(color, 80);
-        painter.circle_stroke(egui::pos2(cx, cy), r, egui::Stroke::new(1.5_f32, dim));
-        painter.line_segment(
-            [egui::pos2(cx - r * 1.3, cy), egui::pos2(cx + r * 1.3, cy)],
-            egui::Stroke::new(1.5_f32, dim),
-        );
-    }
-}
-
 type LimitsSnapshot = ((f64, f64, f64, f64), Option<(f64, f64)>);
 
 /// High-level plot widget matching silx `PlotWidget`'s role.
@@ -4021,7 +3561,6 @@ pub struct PlotWidget {
     dragged_marker: Option<ItemHandle>,
     /// Open legend rename popup: the item being renamed and its edit buffer
     /// (silx `RenameCurveDialog`). `None` when no rename is in progress.
-    rename_state: Option<(ItemHandle, String, Option<String>)>,
     /// Printer-selection dialog opened by the toolbar Print button (silx
     /// `PrintAction`'s `QPrintDialog` analogue).
     print_dialog: crate::widget::print_dialog::PrintDialog,
@@ -4162,7 +3701,6 @@ impl PlotWidget {
             watched: None,
             watched_changes: Vec::new(),
             dragged_marker: None,
-            rename_state: None,
             print_dialog: crate::widget::print_dialog::PrintDialog::new(),
             roi_manager: Default::default(),
             roi_editing: None,
@@ -5347,7 +4885,6 @@ impl PlotWidget {
         kind: PlotItemKind,
         bounds: DataBounds,
         stats: Option<ItemStats>,
-        visual: LegendVisual,
     ) {
         self.item_records.push(ItemRecord {
             handle,
@@ -5357,7 +4894,6 @@ impl PlotWidget {
             x_label: None,
             y_label: None,
             stats,
-            visual,
             scatter_colormap: None,
             data: None,
             data_revision: 0,
@@ -5382,7 +4918,6 @@ impl PlotWidget {
         kind: PlotItemKind,
         bounds: DataBounds,
         stats: Option<ItemStats>,
-        visual: LegendVisual,
     ) {
         if let Some(record) = self
             .item_records
@@ -5392,7 +4927,6 @@ impl PlotWidget {
             record.kind = kind;
             record.bounds = bounds;
             record.stats = stats;
-            record.visual = visual;
             // `data` is set by the typed entry points after this call; an
             // untyped update (e.g. via update_item_record from a path with no
             // retained data) leaves the existing data in place.
@@ -5406,7 +4940,6 @@ impl PlotWidget {
                 x_label: None,
                 y_label: None,
                 stats,
-                visual,
                 scatter_colormap: None,
                 data: None,
                 data_revision: 0,
@@ -5871,7 +5404,6 @@ impl PlotWidget {
     ) -> ItemHandle {
         let bounds = curve_spec_bounds(&spec);
         let stats = Some(curve_spec_stats(&spec));
-        let visual = curve_spec_legend_visual(&spec, kind);
         let data = retained.unwrap_or_else(|| curve_spec_retained_data(&spec));
         let curve_data = curve_data_from_spec_hl(&spec);
         // Per-curve axis labels (silx `addCurve(xlabel=, ylabel=)`): capture
@@ -5880,7 +5412,7 @@ impl PlotWidget {
         let x_label = spec.x_label.map(ToOwned::to_owned);
         let y_label = spec.y_label.map(ToOwned::to_owned);
         let handle = self.backend.add_curve(spec);
-        self.record_item(handle, kind, bounds, stats, visual);
+        self.record_item(handle, kind, bounds, stats);
         self.set_retained_data(handle, Some(data));
         self.set_record_curve_data(handle, Some(curve_data));
         if let Some(record) = self.item_record_mut(handle) {
@@ -5899,7 +5431,6 @@ impl PlotWidget {
             .item_kind(handle)
             .filter(|kind| kind.is_curve_like())
             .unwrap_or(PlotItemKind::Curve);
-        let visual = curve_spec_legend_visual(&spec, kind);
         let data = curve_spec_retained_data(&spec);
         let curve_data = curve_data_from_spec_hl(&spec);
         let changes = self.record_curve_data(handle).map_or_else(
@@ -5908,7 +5439,7 @@ impl PlotWidget {
         );
         if self.backend.update_curve(handle, spec) {
             self.emit_item_changes(handle, changes);
-            self.update_item_record(handle, kind, bounds, stats, visual);
+            self.update_item_record(handle, kind, bounds, stats);
             self.set_retained_data(handle, Some(data));
             self.set_record_curve_data(handle, Some(curve_data));
             // The base push above renders the new BASE style. If this is the
@@ -6232,11 +5763,10 @@ impl PlotWidget {
     fn add_image_spec_as_kind(&mut self, spec: ImageSpec<'_>, kind: PlotItemKind) -> ItemHandle {
         let bounds = image_spec_bounds(&spec);
         let stats = Some(image_spec_stats(&spec));
-        let visual = image_spec_legend_visual(&spec, kind);
         let data = image_spec_retained_data(&spec);
         let rgba = RgbaImageState::from_spec(&spec);
         let handle = self.backend.add_image(spec);
-        self.record_item(handle, kind, bounds, stats, visual);
+        self.record_item(handle, kind, bounds, stats);
         self.set_retained_data(handle, data);
         if let Some(record) = self.item_record_mut(handle) {
             record.rgba = rgba;
@@ -6275,7 +5805,6 @@ impl PlotWidget {
             .item_kind(handle)
             .filter(|kind| kind.is_image_like())
             .unwrap_or(PlotItemKind::Image);
-        let visual = image_spec_legend_visual(&spec, kind);
         let data = image_spec_retained_data(&spec);
         let rgba = RgbaImageState::from_spec(&spec);
         let changes = image_changes(
@@ -6287,7 +5816,7 @@ impl PlotWidget {
         if !self.backend.update_image(handle, spec) {
             return None;
         }
-        self.update_item_record(handle, kind, bounds, stats, visual);
+        self.update_item_record(handle, kind, bounds, stats);
         self.set_retained_data(handle, data);
         if let Some(record) = self.item_record_mut(handle) {
             record.rgba = rgba;
@@ -6420,9 +5949,8 @@ impl PlotWidget {
     /// Add a triangle mesh.
     pub fn add_triangles(&mut self, spec: TriangleSpec<'_>) -> ItemHandle {
         let bounds = xy_bounds(spec.x, spec.y, YAxis::Left);
-        let visual = triangle_spec_legend_visual(&spec);
         let handle = self.backend.add_triangles(spec);
-        self.record_item(handle, PlotItemKind::Triangles, bounds, None, visual);
+        self.record_item(handle, PlotItemKind::Triangles, bounds, None);
         self.apply_auto_limits();
         handle
     }
@@ -6446,9 +5974,8 @@ impl PlotWidget {
     /// Add a shape overlay.
     pub fn add_shape(&mut self, spec: ShapeSpec<'_>) -> ItemHandle {
         let bounds = xy_bounds(spec.x, spec.y, YAxis::Left);
-        let visual = shape_spec_legend_visual(&spec);
         let handle = self.backend.add_shape(spec);
-        self.record_item(handle, PlotItemKind::Shape, bounds, None, visual);
+        self.record_item(handle, PlotItemKind::Shape, bounds, None);
         self.apply_auto_limits();
         handle
     }
@@ -6552,18 +6079,7 @@ impl PlotWidget {
             line_width: 1.0,
             gap_color: None,
         });
-        self.record_item(
-            handle,
-            kind,
-            DataBounds::default(),
-            None,
-            LegendVisual {
-                color: Color32::TRANSPARENT,
-                secondary: None,
-                line_style: LineStyle::Solid,
-                symbol: None,
-            },
-        );
+        self.record_item(handle, kind, DataBounds::default(), None);
         if let Some(record) = self.item_record_mut(handle) {
             record.invisible = Some(invisible);
         }
@@ -6628,15 +6144,8 @@ impl PlotWidget {
 
     /// Add a point or line marker.
     pub fn add_marker(&mut self, spec: MarkerSpec<'_>) -> ItemHandle {
-        let visual = marker_spec_legend_visual(&spec);
         let handle = self.backend.add_marker(spec);
-        self.record_item(
-            handle,
-            PlotItemKind::Marker,
-            DataBounds::default(),
-            None,
-            visual,
-        );
+        self.record_item(handle, PlotItemKind::Marker, DataBounds::default(), None);
         self.apply_auto_limits();
         handle
     }
@@ -7622,66 +7131,6 @@ impl PlotWidget {
         }
     }
 
-    /// Draw a selectable legend list. Clicking a row body makes it active;
-    /// clicking the eye icon toggles visibility.
-    pub fn show_legend(&mut self, ui: &mut egui::Ui) -> LegendResponse {
-        let rows: Vec<(ItemHandle, PlotItemKind, String, bool, bool, LegendVisual)> = self
-            .item_records
-            .iter()
-            .map(|record| {
-                let visible = self.backend.is_item_visible(record.handle);
-                (
-                    record.handle,
-                    record.kind,
-                    self.legend_label(record),
-                    self.active.contains(record.handle),
-                    visible,
-                    record.visual.clone(),
-                )
-            })
-            .collect();
-
-        let mut out = LegendResponse::default();
-        if rows.is_empty() {
-            ui.label("no items");
-            return out;
-        }
-
-        egui::Frame::new()
-            .inner_margin(1)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                let width = legend_row_width(ui.available_width());
-                for (handle, kind, label, active, visible, visual) in rows {
-                    let result =
-                        legend_row_response(ui, width, kind, &label, active, visible, visual);
-                    if result.row_clicked {
-                        out.selected = Some(handle);
-                        if self.set_active_item(Some(handle)) {
-                            out.activated = Some(handle);
-                        }
-                    }
-                    if result.eye_clicked {
-                        self.set_item_visible(handle, !visible);
-                        out.visibility_changed = Some(handle);
-                    }
-                    // Right-click context menu (silx LegendListContextMenu).
-                    // The closure both self-applies the action and records it.
-                    result.row_response.context_menu(|ui| {
-                        if let Some(action) = self.legend_context_menu_ui(ui, handle, kind) {
-                            out.context_action = Some((handle, action));
-                        }
-                    });
-                }
-            });
-        // The rename popup (silx RenameCurveDialog) is rendered after the rows
-        // so it floats above the legend, and from inside show_legend so the
-        // legend stays self-contained.
-        self.show_rename_popup(ui);
-        out
-    }
-
     /// One [`LegendRow`](crate::widget::legend_selector::LegendRow) per curve
     /// (silx `LegendsDockWidget.updateLegends`).
     pub fn legend_selector_rows(&self) -> Vec<crate::widget::legend_selector::LegendRow> {
@@ -7766,21 +7215,6 @@ impl PlotWidget {
         true
     }
 
-    /// silx `RenameCurveDialog.preAccept`: why `new` is not a valid legend for
-    /// `handle`: empty, or taken by another item of its kind.
-    pub fn validate_item_rename(&self, handle: ItemHandle, new: &str) -> Result<(), String> {
-        let Some(kind) = self.item_record(handle).map(|r| r.kind) else {
-            return Err("Invalid Curve Name".into());
-        };
-        let existing: Vec<String> = self
-            .item_records
-            .iter()
-            .filter(|r| r.kind == kind)
-            .map(|r| self.legend_label(r))
-            .collect();
-        crate::widget::legend_selector::validate_rename(new, &existing)
-    }
-
     /// Rename an item's legend. A curve goes through the legend action
     /// ([`Self::apply_legend_action`]'s `Rename`); other items only have
     /// their label replaced.
@@ -7832,181 +7266,26 @@ impl PlotWidget {
             .item_records
             .iter()
             .filter(|record| record.kind == PlotItemKind::Curve)
-            .map(|record| {
-                (
+            .filter_map(|record| {
+                let data = record.curve_data.as_ref()?;
+                Some((
                     record.handle,
                     crate::widget::curve_legends_widget::CurveLegendEntry {
                         legend: self.legend_label(record),
-                        color: record
-                            .curve_data
-                            .as_ref()
-                            .map_or(record.visual.color, curve_legend_icon_color),
-                        line_style: record.visual.line_style.clone(),
-                        line_width: record.curve_data.as_ref().map_or(1.0, |data| data.width),
-                        symbol: record.visual.symbol,
+                        color: curve_legend_icon_color(data),
+                        line_style: data.line_style.clone(),
+                        line_width: data.width,
+                        symbol: data.symbol,
                         visible: self.backend.is_item_visible(record.handle),
                         highlighted: self.active.contains(record.handle),
                     },
-                )
+                ))
             })
             .collect();
         let shown: Vec<_> = entries.iter().map(|(_, e)| e.clone()).collect();
         let handle = entries[legends.show(ui, &shown)?].0;
         self.set_active_curve(Some(handle));
         Some(handle)
-    }
-
-    /// Build the legend right-click context menu for one row, self-applying the
-    /// chosen action and returning the [`LegendAction`] that fired (if any).
-    /// Checkable / current-axis state is re-read from the record on every call
-    /// so a reopened menu reflects the up-to-date Points/Lines/axis state.
-    fn legend_context_menu_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        handle: ItemHandle,
-        kind: PlotItemKind,
-    ) -> Option<LegendAction> {
-        let mut fired: Option<LegendAction> = None;
-
-        // silx `LegendListContextMenu` enables every entry: Set Active on the
-        // active curve and Map to the axis the curve is already on do nothing.
-        if ui.button("Set Active").clicked() {
-            self.set_active_item(Some(handle));
-            fired = Some(LegendAction::SetActive);
-            ui.close();
-        }
-
-        let is_curve = matches!(kind, PlotItemKind::Curve);
-        if is_curve {
-            let (symbol_visible, line_visible) = self
-                .record_curve_data(handle)
-                .map(|data| (data.symbol.is_some(), data.line_style.draws_line()))
-                .unwrap_or((false, false));
-
-            if ui.button("Map to left").clicked() {
-                self.set_curve_y_axis(handle, YAxis::Left);
-                fired = Some(LegendAction::MapToLeft);
-                ui.close();
-            }
-            if ui.button("Map to right").clicked() {
-                self.set_curve_y_axis(handle, YAxis::Right);
-                fired = Some(LegendAction::MapToRight);
-                ui.close();
-            }
-
-            let mut points = symbol_visible;
-            if ui.checkbox(&mut points, "Points").clicked() {
-                self.set_curve_points_visible(handle, points);
-                fired = Some(LegendAction::TogglePoints);
-                ui.close();
-            }
-            let mut lines = line_visible;
-            if ui.checkbox(&mut lines, "Lines").clicked() {
-                self.set_curve_lines_visible(handle, lines);
-                fired = Some(LegendAction::ToggleLines);
-                ui.close();
-            }
-        }
-        // Non-curve items only offer Set Active / Remove / Rename: Points,
-        // Lines and Map-Y are curve-only (silx's legend is curve-centric).
-
-        // silx order: Remove, then Rename.
-        if ui
-            .button(if is_curve { "Remove curve" } else { "Remove" })
-            .clicked()
-        {
-            self.remove(handle);
-            fired = Some(LegendAction::Remove);
-            ui.close();
-        }
-        if ui
-            .button(if is_curve { "Rename curve" } else { "Rename" })
-            .clicked()
-        {
-            // Seed the edit buffer with the current label so the popup opens
-            // pre-filled (silx RenameCurveDialog sets the line edit text).
-            let current = self
-                .item_record(handle)
-                .map(|record| self.legend_label(record))
-                .unwrap_or_default();
-            self.rename_state = Some((handle, current, None));
-            fired = Some(LegendAction::Rename);
-            ui.close();
-        }
-
-        fired
-    }
-
-    /// Render the legend rename popup (silx `RenameCurveDialog`) when a rename
-    /// is in progress: a single-line text field with OK / Cancel. OK
-    /// commits a name [`Self::validate_item_rename`] accepts and clears the state;
-    /// Cancel or Escape clears it without committing. No-op when no rename is
-    /// pending.
-    fn show_rename_popup(&mut self, ui: &mut egui::Ui) {
-        let Some((handle, mut buffer, mut error)) = self.rename_state.take() else {
-            return;
-        };
-        // `keep_open` decides whether the popup state survives this frame; any
-        // terminal action (OK / Cancel / Escape / window close) leaves it
-        // false so `rename_state` stays cleared.
-        let mut keep_open = true;
-        let mut apply = false;
-        let title = format!(
-            "Rename Curve {}",
-            self.item_record(handle)
-                .map(|r| self.legend_label(r))
-                .unwrap_or_default()
-        );
-        let id = ui.id().with(("legend_rename", handle));
-        let signals = crate::widget::detached::show_detached(
-            ui.ctx(),
-            id,
-            &title,
-            egui::vec2(260.0, 130.0),
-            None,
-            |ui| {
-                // span the dialog width (a fixed width leaves a ragged gap)
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut buffer).desired_width(ui.available_width()),
-                );
-                // Enter in the field applies, matching a dialog's default button.
-                if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    apply = true;
-                }
-                if let Some(e) = &error {
-                    ui.colored_label(egui::Color32::RED, e);
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
-                        apply = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        keep_open = false;
-                    }
-                });
-            },
-        );
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            keep_open = false;
-        }
-        if apply {
-            // silx `RenameCurveDialog.preAccept`: a rejected name keeps the
-            // dialog open with the reason.
-            match self.validate_item_rename(handle, &buffer) {
-                Ok(()) => {
-                    self.rename_item(handle, buffer.clone());
-                    keep_open = false;
-                }
-                Err(e) => error = Some(e),
-            }
-        }
-        // The detached window's own close button is a Cancel.
-        if signals.close_requested {
-            keep_open = false;
-        }
-        if keep_open {
-            self.rename_state = Some((handle, buffer, error));
-        }
     }
 
     /// Draw retained statistics for an item. Returns `false` if the handle is unknown.
@@ -10054,30 +9333,37 @@ impl PlotWidget {
         self.update_image_spec(handle, spec)
     }
 
-    /// The global opacity of the scalar image at `handle` (silx image
-    /// `getAlpha`, `AlphaMixIn`), or `None` when the item is not a scalar image
-    /// with retained data.
+    /// The global opacity of the image at `handle` (silx image `getAlpha`,
+    /// `AlphaMixIn`; scalar, RGBA, mask or complex), or `None` when the item
+    /// is not an image.
     ///
     /// This is the read side of the [`AlphaSlider`](crate::widget::alpha_slider::AlphaSlider)
     /// item bindings ([`ActiveImageAlphaSlider`]/[`NamedItemAlphaSlider`]):
-    /// `getItem().getAlpha()`. Only images carry a retained, re-applicable
-    /// alpha — curves bake opacity into their color and scatters retain no
-    /// data, so neither is addressable here (the bindings disable for them,
-    /// mirroring silx's "no item → disabled" rule).
+    /// `getItem().getAlpha()`.
     ///
     /// [`ActiveImageAlphaSlider`]: crate::widget::alpha_slider::ActiveImageAlphaSlider
     /// [`NamedItemAlphaSlider`]: crate::widget::alpha_slider::NamedItemAlphaSlider
     pub fn image_alpha(&self, handle: ItemHandle) -> Option<f32> {
-        match self.retained_data(handle) {
-            Some(RetainedItemData::Image { alpha, .. }) => Some(*alpha),
-            _ => None,
+        self.image_display_attrs(handle).map(|attrs| attrs.alpha)
+    }
+
+    /// The display attributes a re-upload of the image at `handle` carries
+    /// over: those of its RGBA state, else of its retained scalar data.
+    fn image_display_attrs(&self, handle: ItemHandle) -> Option<ImageDisplayAttrs> {
+        let record = self.item_record(handle)?;
+        match &record.rgba {
+            Some(rgba) => Some(rgba.attrs.clone()),
+            None => record
+                .data
+                .as_ref()
+                .and_then(RetainedItemData::image_display_attrs),
         }
     }
 
-    /// Set the global opacity of the scalar image at `handle`, re-uploading it
-    /// with the new alpha and the same pixels / geometry / colormap (silx image
-    /// `setAlpha`, `AlphaMixIn`). Returns `true` when a scalar image with
-    /// retained data was updated, `false` otherwise.
+    /// Set the global opacity of the image at `handle` (scalar, RGBA, mask or
+    /// complex), re-uploading it with the new alpha and the same pixels /
+    /// geometry / colormap (silx image `setAlpha`, `AlphaMixIn`). Returns
+    /// `true` when an image was updated, `false` otherwise.
     ///
     /// `alpha` is clamped to `[0, 1]` (silx `AlphaMixIn.setAlpha`). This is the
     /// write side of the [`ActiveImageAlphaSlider`]/[`NamedItemAlphaSlider`]
@@ -10086,27 +9372,29 @@ impl PlotWidget {
     /// [`ActiveImageAlphaSlider`]: crate::widget::alpha_slider::ActiveImageAlphaSlider
     /// [`NamedItemAlphaSlider`]: crate::widget::alpha_slider::NamedItemAlphaSlider
     pub fn set_image_alpha(&mut self, handle: ItemHandle, alpha: f32) -> bool {
-        let (data, width, height, cm, mut attrs) = match self.retained_data(handle) {
-            Some(
-                retained @ RetainedItemData::Image {
-                    data,
-                    width,
-                    height,
-                    colormap,
-                    ..
-                },
-            ) => (
-                data.clone(),
-                *width,
-                *height,
-                (**colormap).clone(),
-                retained.image_display_attrs().expect("image has attrs"),
-            ),
-            _ => return false,
+        let Some(mut attrs) = self.image_display_attrs(handle) else {
+            return false;
         };
         // Override only the opacity; every other display attribute is carried
         // over unchanged (silx setAlpha leaves interpolation/aggregation intact).
         attrs.alpha = alpha.clamp(0.0, 1.0);
+        if let Some(rgba) = self.item_record(handle).and_then(|r| r.rgba.clone()) {
+            let mut spec = ImageSpec::rgba(rgba.width, rgba.height, &rgba.data);
+            spec.alpha_channel = rgba.alpha_channel;
+            attrs.apply(&mut spec);
+            return self.update_image_spec(handle, spec);
+        }
+        let Some(RetainedItemData::Image {
+            data,
+            width,
+            height,
+            colormap,
+            ..
+        }) = self.retained_data(handle)
+        else {
+            return false;
+        };
+        let (width, height, cm) = (*width, *height, (**colormap).clone());
         let pixels: Vec<f32> = data.iter().map(|&v| v as f32).collect();
         let mut spec = ImageSpec::scalar(width as u32, height as u32, &pixels, cm);
         attrs.apply(&mut spec);
@@ -10151,19 +9439,14 @@ impl PlotWidget {
         self.update_image_spec(handle, spec)
     }
 
-    /// The active item's handle when it is a scalar image with retained data,
-    /// else `None` (silx `getActiveImage()` restricted to images that carry an
-    /// addressable alpha). Used by [`ActiveImageAlphaSlider`] to detect when the
+    /// The active image's handle (silx `getActiveImage()`), or `None` when
+    /// there is none. Used by [`ActiveImageAlphaSlider`] to detect when the
     /// active-image binding changes and re-seed the slider from the new item.
     ///
     /// [`ActiveImageAlphaSlider`]: crate::widget::alpha_slider::ActiveImageAlphaSlider
     pub fn active_image_handle(&self) -> Option<ItemHandle> {
         let handle = self.active.image?;
-        matches!(
-            self.retained_data(handle),
-            Some(RetainedItemData::Image { .. })
-        )
-        .then_some(handle)
+        self.image_display_attrs(handle).map(|_| handle)
     }
 
     /// The active image the profile tools read: a scalar image, or an RGB(A)
@@ -13610,6 +12893,10 @@ impl Plot2D {
         inner.set_graph_x_label("Columns");
         inner.set_graph_y_label("Rows", YAxis::Left);
         inner.toolbar_kind = ToolbarKind::Image;
+        // silx `ColorBarWidget._connectPlot`: with nothing active the bar
+        // shows the plot's default colormap.
+        let default = inner.default_colormap().clone();
+        inner.set_default_colormap(default);
         Self {
             inner,
             colormap_dialog: crate::widget::colormap_dialog::ColormapDialog::for_plot(id),
@@ -17102,10 +16389,14 @@ impl ImageView {
         let histo_v_w = side_histogram_extent(show_histos, histo_width.unwrap_or(200.0));
 
         // Synchronise axes before rendering.
+        // Limits-only sync: the log-scale error is reachable only with
+        // `syncCenter`/`syncZoom`, which these two never enable.
         self.sync_x
-            .sync(&mut [self.image_plot.plot_mut(), self.histo_h.plot_mut()]);
+            .sync(&mut [self.image_plot.plot_mut(), self.histo_h.plot_mut()])
+            .expect("limits-only sync cannot fail");
         self.sync_y
-            .sync(&mut [self.image_plot.plot_mut(), self.histo_v.plot_mut()]);
+            .sync(&mut [self.image_plot.plot_mut(), self.histo_v.plot_mut()])
+            .expect("limits-only sync cannot fail");
 
         // Mirror the image's top title gutter onto histo_v so its data-area top
         // tracks the image's. The image title is caller-set and may change at
@@ -18480,6 +17771,9 @@ impl ScatterView {
         // The grid image must not be re-ranged over its own (f32, NaN-padded)
         // pixels, so it is drawn with the pinned copy.
         let (resolved, colormap) = scatter_rendering_colormap(&colormap, colormapped);
+        // silx `_adjustColorAndBrushSize`: the overlay colour is the colormap's
+        // cursor colour.
+        self.mask.set_overlay_color_for_colormap(&resolved);
         self.colormap = Some(resolved);
         self.inner
             .set_scatter_colormap(self.scatter_handle, colormap.clone());
@@ -21086,38 +20380,6 @@ mod tests {
         let shown = set_line_visibility(hidden, true, &mut cache);
         assert_eq!(shown, LineStyle::Dashed);
         assert_eq!(cache, None);
-    }
-
-    #[test]
-    fn curve_legend_visual_carries_line_style_and_symbol() {
-        // The legend icon must reflect the curve's own line style and marker
-        // (silx LegendIcon built from the curve's CurveStyle), so the side panel
-        // shows dashed / dotted / solid + the symbol, not just the color.
-        let x = [0.0, 1.0];
-        let y = [0.0, 1.0];
-
-        let mut dashed = CurveSpec::new(&x, &y, Color32::RED);
-        dashed.line_style = LineStyle::Dashed;
-        dashed.symbol = Some(Symbol::Square);
-        let v = curve_spec_legend_visual(&dashed, PlotItemKind::Curve);
-        assert_eq!(v.color, Color32::RED);
-        assert_eq!(v.line_style, LineStyle::Dashed);
-        assert_eq!(v.symbol, Some(Symbol::Square));
-
-        // Marker-only (no line): the icon draws no line and shows the marker.
-        let mut markers = CurveSpec::new(&x, &y, Color32::BLUE);
-        markers.line_style = LineStyle::None;
-        markers.symbol = Some(Symbol::Circle);
-        let v = curve_spec_legend_visual(&markers, PlotItemKind::Scatter);
-        assert_eq!(v.line_style, LineStyle::None);
-        assert!(!v.line_style.draws_line());
-        assert_eq!(v.symbol, Some(Symbol::Circle));
-
-        // A plain solid curve: solid line, no marker (the CurveSpec defaults).
-        let v =
-            curve_spec_legend_visual(&CurveSpec::new(&x, &y, Color32::GREEN), PlotItemKind::Curve);
-        assert_eq!(v.line_style, LineStyle::Solid);
-        assert_eq!(v.symbol, None);
     }
 
     #[test]
@@ -23772,13 +23034,6 @@ mod tests {
         let pixels = mask_rgba_pixels(&[true, false, true], color);
         let rgba = color.to_srgba_unmultiplied();
         assert_eq!(pixels, vec![rgba, [0, 0, 0, 0], rgba]);
-    }
-
-    #[test]
-    fn legend_row_width_stays_within_parent_width() {
-        assert_eq!(legend_row_width(180.0), 180.0);
-        assert_eq!(legend_row_width(80.0), 80.0);
-        assert_eq!(legend_row_width(0.0), LEGEND_ROW_MIN_WIDTH);
     }
 
     #[test]

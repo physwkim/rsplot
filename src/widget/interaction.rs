@@ -3739,7 +3739,7 @@ mod tests {
             crate::core::marker::MarkerConstraint::Horizontal,
             crate::core::marker::MarkerConstraint::Vertical,
         ] {
-            let m = Marker::point(1.0, 2.0).with_constraint(c);
+            let m = Marker::point(1.0, 2.0).with_constraint(c.clone());
             assert_eq!(marker_cursor(&m), CursorShape::SizeAll, "{c:?}");
         }
     }

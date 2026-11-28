@@ -77,11 +77,35 @@ fn removing_the_active_image_empties_the_colorbar() {
 }
 
 #[test]
-fn a_plot_without_image_events_has_no_colorbar() {
+fn a_plain_plot_widget_has_no_colorbar_until_it_is_asked_for() {
+    // silx `PlotWidget` has no `ColorBarWidget`; only widgets that carry one
+    // (Plot2D, ImageView, ScatterView, StackView) follow the plot.
     let (mut h, plot) = shown();
     h.run();
     assert!(!plot.borrow().colorbar_is_empty());
     assert!(plot.borrow().colorbar_colormap().is_none());
+}
+
+#[test]
+fn plot2d_colorbar_shows_the_default_colormap_with_nothing_active() {
+    // silx `ColorBarWidget._connectPlot`: no active image or scatter shows the
+    // plot's default colormap.
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let plot = Rc::new(RefCell::new(rsplot::Plot2D::new(&rs, 0)));
+    let app = plot.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(400.0, 300.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(rs))
+        .build_ui(move |ui| {
+            app.borrow_mut().show(ui);
+        });
+    h.run();
+    assert_eq!(
+        plot.borrow().colorbar_colormap().unwrap().name(),
+        Some("gray".to_owned())
+    );
 }
 
 #[test]
@@ -153,4 +177,43 @@ fn active_scatter_drives_the_bar_when_no_image_is_active() {
     h.run();
     assert!(plot.borrow().colorbar_colormap().is_none());
     assert!(plot.borrow().colorbar_is_empty());
+}
+
+#[test]
+fn changing_the_active_image_colormap_updates_the_bar() {
+    // silx `ColorBarWidget._colormapHasChanged`: the bar re-syncs on sigChanged.
+    let (mut h, plot) = shown();
+    let px = [0.0_f32, 1.0, 2.0, 3.0];
+    let img =
+        plot.borrow_mut()
+            .add_image(2, 2, &px, Colormap::new(ColormapName::Viridis, 0.0, 3.0));
+    h.run();
+    plot.borrow_mut().update_image_spec(
+        img,
+        rsplot::ImageSpec::scalar(2, 2, &px, Colormap::new(ColormapName::Magma, 1.0, 2.0)),
+    );
+    h.run();
+    let p = plot.borrow();
+    let cm = p.colorbar_colormap().unwrap();
+    assert_eq!(cm.name(), Some("magma".to_owned()));
+    assert_eq!((cm.vmin, cm.vmax), (1.0, 2.0));
+}
+
+#[test]
+fn an_rgba_active_image_does_not_fall_back_to_the_scatter() {
+    // silx `_activeImageChanged`: RGB(A) gives `setColormap(None)` even when a
+    // scatter is active; only a missing image defers to the scatter.
+    let (mut h, plot) = shown();
+    plot.borrow_mut().add_scatter(
+        &[0.0, 1.0],
+        &[0.0, 1.0],
+        &[0.0, 5.0],
+        Some(&Colormap::new(ColormapName::Viridis, 0.0, 5.0)),
+    );
+    plot.borrow_mut()
+        .add_image_spec(rsplot::ImageSpec::rgba(1, 1, &[[255, 0, 0, 255]]));
+    h.run();
+    let p = plot.borrow();
+    assert!(p.colorbar_colormap().is_none());
+    assert!(p.colorbar_is_empty());
 }

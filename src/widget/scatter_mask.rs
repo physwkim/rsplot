@@ -580,12 +580,15 @@ impl ScatterMaskWidget {
         self.show_panel(ui, points);
     }
 
-    fn tool_button(&mut self, ui: &mut egui::Ui, tool: MaskTool, text: &str, tip: &str) {
-        if ui
-            .selectable_label(self.tool == tool, text)
-            .on_hover_text(tip)
-            .clicked()
-        {
+    fn tool_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        tool: MaskTool,
+        icon: Option<&'static str>,
+        text: &str,
+        tip: &str,
+    ) {
+        if icons::icon_or_text_button(ui, icon, text, self.tool == tool, tip).clicked() {
             self.tool = tool;
         }
     }
@@ -595,31 +598,44 @@ impl ScatterMaskWidget {
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Mask:");
-                self.tool_button(ui, MaskTool::None, "○", "Disable masking");
-                self.tool_button(
-                    ui,
-                    MaskTool::Pencil,
-                    "Pencil",
-                    "Draw mask (hold Ctrl to erase)",
-                );
-                self.tool_button(
-                    ui,
-                    MaskTool::Eraser,
-                    "Eraser",
-                    "Erase mask (hold Ctrl to draw)",
-                );
+                self.tool_button(ui, MaskTool::None, Some("pan"), "○", "Disable masking");
                 self.tool_button(
                     ui,
                     MaskTool::Rectangle,
+                    Some("shape-rectangle"),
                     "Rectangle",
-                    "Draw a rectangular region",
+                    "Rectangle selection tool: (Un)Mask a rectangular region R",
                 );
-                self.tool_button(ui, MaskTool::Polygon, "Polygon", "Draw a polygonal region");
                 self.tool_button(
                     ui,
                     MaskTool::Ellipse,
+                    Some("shape-ellipse"),
                     "Ellipse",
-                    "Draw an elliptical region",
+                    "Elipse selection tool: (Un)Mask a elipse region R",
+                );
+                self.tool_button(
+                    ui,
+                    MaskTool::Polygon,
+                    Some("shape-polygon"),
+                    "Polygon",
+                    "Polygon selection tool: (Un)Mask a polygonal region S\n\
+                     Left-click to place new polygon corners\n\
+                     Left-click on first corner to close the polygon",
+                );
+                self.tool_button(
+                    ui,
+                    MaskTool::Pencil,
+                    Some("draw-pencil"),
+                    "Pencil",
+                    "Pencil tool: (Un)Mask using a pencil P",
+                );
+                // No silx counterpart: silx erases with the Unmask radio.
+                self.tool_button(
+                    ui,
+                    MaskTool::Eraser,
+                    None,
+                    "Eraser",
+                    "Erase mask (hold Ctrl to draw)",
                 );
                 ui.separator();
                 ui.selectable_value(&mut self.mask_state, true, "Mask")
@@ -628,7 +644,11 @@ impl ScatterMaskWidget {
                     .on_hover_text("Drawing unmasks with current level. Press Ctrl to mask");
                 ui.end_row();
                 if self.multiple_masks == MultipleMasks::Exclusive {
-                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"));
+                    ui.add(egui::Slider::new(&mut self.level, 1..=255).text("Mask level:"))
+                        .on_hover_text(
+                            "Choose which mask level is edited.\n\
+                             A mask can have up to 255 non-overlapping levels.",
+                        );
                 }
                 let mut c = self.current_mask_color();
                 if ui
@@ -651,19 +671,36 @@ impl ScatterMaskWidget {
                 {
                     self.set_transparency(alpha);
                 }
+                ui.end_row();
+                ui.label(egui::RichText::new("Transparent").small().strong());
+                ui.label(egui::RichText::new("Opaque").small().strong());
                 if self.tool != MaskTool::None {
                     ui.end_row();
                     ui.add(egui::Slider::new(&mut self.brush_size, 1..=50).text("Pencil size"));
                     ui.add(egui::DragValue::new(&mut self.brush_size).range(1..=1024));
                 }
+                if icons::icon_button(ui, "document-open", false, true, "Load mask from file")
+                    .clicked()
+                {
+                    self.load_dialog(points.x.len());
+                }
+                if icons::icon_button(ui, "document-save", false, true, "Save mask to file")
+                    .clicked()
+                {
+                    self.save_dialog();
+                }
                 if ui
                     .add_enabled(self.can_undo(), egui::Button::new("Undo"))
+                    .on_hover_text("Undo last mask change Ctrl+Z")
+                    .on_disabled_hover_text("Undo last mask change Ctrl+Z")
                     .clicked()
                 {
                     self.undo();
                 }
                 if ui
                     .add_enabled(self.can_redo(), egui::Button::new("Redo"))
+                    .on_hover_text("Redo last undone mask change Ctrl+Y")
+                    .on_disabled_hover_text("Redo last undone mask change Ctrl+Y")
                     .clicked()
                 {
                     self.redo();
@@ -712,19 +749,6 @@ impl ScatterMaskWidget {
                 {
                     self.clear_all();
                     self.commit();
-                }
-                ui.separator();
-                if icons::icon_button(ui, "document-open", false, true, "Load mask from file")
-                    .clicked()
-                {
-                    self.load_dialog(points.x.len());
-                }
-                if ui
-                    .button("Save...")
-                    .on_hover_text("Save mask to file")
-                    .clicked()
-                {
-                    self.save_dialog();
                 }
             });
             self.show_threshold(ui, points);
@@ -778,7 +802,7 @@ impl ScatterMaskWidget {
                 }
                 if ui
                     .button("Mask not finite values")
-                    .on_hover_text("Mask NaNs and infinite values")
+                    .on_hover_text("Mask Not a Number and infinite values")
                     .clicked()
                 {
                     self.mask_not_finite(points.values);
@@ -1898,6 +1922,109 @@ mod tests {
             });
         h.run();
         h
+    }
+
+    /// silx `_initDrawGroupBox`: browse, rectangle, ellipse, polygon, pencil,
+    /// each with its silx tooltip.
+    #[test]
+    fn draw_tools_follow_the_silx_order_and_tooltips() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let h = panel_harness(&m);
+        let tips = [
+            "Rectangle selection tool: (Un)Mask a rectangular region R",
+            "Elipse selection tool: (Un)Mask a elipse region R",
+            "Polygon selection tool: (Un)Mask a polygonal region S\n\
+             Left-click to place new polygon corners\n\
+             Left-click on first corner to close the polygon",
+            "Pencil tool: (Un)Mask using a pencil P",
+        ];
+        let xs: Vec<f32> = tips
+            .iter()
+            .map(|t| h.get_by_label(t).rect().left())
+            .collect();
+        assert!(xs.windows(2).all(|p| p[0] < p[1]), "tool order: {xs:?}");
+    }
+
+    /// silx `_initMaskGroupBox`: Load, Save (icon), Undo, Redo, Invert, Clear,
+    /// Clear all, with the silx Undo/Redo tooltips.
+    #[test]
+    fn mask_actions_follow_the_silx_order() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = panel_harness(&m);
+        assert!(h.query_by_label("Save...").is_none(), "Save is icon-only");
+        let xs: Vec<f32> = [
+            "Load mask from file",
+            "Save mask to file",
+            "Undo",
+            "Redo",
+            "Invert current mask (Ctrl+I)",
+            "Clear current mask level (Del)",
+            "Clear all mask levels",
+        ]
+        .iter()
+        .map(|t| h.get_by_label(t).rect().left())
+        .collect();
+        assert!(xs.windows(2).all(|p| p[0] < p[1]), "action order: {xs:?}");
+        for (button, tip) in [
+            ("Undo", "Undo last mask change Ctrl+Z"),
+            ("Redo", "Redo last undone mask change Ctrl+Y"),
+        ] {
+            h.get_by_label(button).hover();
+            h.run();
+            assert!(h.query_by_label(tip).is_some(), "{button}");
+        }
+    }
+
+    /// silx `levelSpinBox` tooltip and `_initTransparencyWidget` captions.
+    #[test]
+    fn level_tooltip_and_transparency_captions_are_silx() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = panel_harness(&m);
+        assert!(h.query_by_label("Transparent").is_some());
+        assert!(h.query_by_label("Opaque").is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Mask level:")
+            .hover();
+        h.run();
+        assert!(
+            h.query_by_label(
+                "Choose which mask level is edited.\nA mask can have up to 255 non-overlapping levels."
+            )
+            .is_some()
+        );
+    }
+
+    /// silx `maskNanBtn` tooltip.
+    #[test]
+    fn mask_not_finite_button_has_the_silx_tooltip() {
+        use egui_kittest::kittest::Queryable;
+        let m = std::rc::Rc::new(std::cell::RefCell::new(ScatterMaskWidget::new(2)));
+        let mut h = panel_harness(&m);
+        h.get_by_label("Threshold").click();
+        h.run();
+        h.get_by_label("Mask not finite values").hover();
+        h.run();
+        assert!(
+            h.query_by_label("Mask Not a Number and infinite values")
+                .is_some()
+        );
+    }
+
+    /// silx `BaseMask.historyDepth = 10`: ten snapshots, nine undos.
+    #[test]
+    fn undo_history_keeps_ten_snapshots() {
+        let mut m = ScatterMaskWidget::new(30);
+        for i in 0..20 {
+            m.mask[i] = 1;
+            m.commit();
+        }
+        let mut undos = 0;
+        while m.undo() {
+            undos += 1;
+        }
+        assert_eq!(undos, 9);
     }
 
     #[test]
