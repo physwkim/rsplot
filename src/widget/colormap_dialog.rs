@@ -158,6 +158,8 @@ pub struct ColormapDialog {
     /// Data area of the histogram plot on the last frame, to aim a test's drag.
     #[cfg(test)]
     histogram_area: egui::Rect,
+    /// Pixel height of the histogram plot as last drawn: silx symbols are sized in pixels.
+    histogram_height_px: f64,
     /// The marker whose drag ended this frame, for [`Self::release_bound`].
     released: Option<Bound>,
 }
@@ -336,6 +338,7 @@ impl Default for ColormapDialog {
             histogram_plot: Plot::new(0),
             #[cfg(test)]
             histogram_area: egui::Rect::NOTHING,
+            histogram_height_px: 200.0,
             released: None,
         }
     }
@@ -1206,6 +1209,7 @@ impl ColormapDialog {
                 )
             })
             .inner;
+        self.histogram_height_px = f64::from(response.transform.area.height()).max(1.0);
         #[cfg(test)]
         {
             self.histogram_area = response.transform.area;
@@ -1253,7 +1257,12 @@ impl ColormapDialog {
 
         plot.triangles = vec![bars];
         plot.triangles.extend(histogram_strip_triangles(
-            &self.lut, norm, self.gamma, vmin, vmax,
+            &self.lut,
+            norm,
+            self.gamma,
+            vmin,
+            vmax,
+            self.histogram_height_px,
         ));
 
         // Min / Max / Gamma markers, blue and labelled as silx `addXMarker`;
@@ -1362,6 +1371,9 @@ const HISTOGRAM_MARGINS: DataMargins = DataMargins {
 /// `_bound`, `-0.1..1`).
 const HISTOGRAM_Y_MIN: f64 = -0.1;
 
+/// Y span of the fitted histogram plot: `-0.1..1` plus the 0.01 data margin each side.
+const HISTOGRAM_Y_SPAN: f64 = (1.0 - HISTOGRAM_Y_MIN) * 1.02;
+
 /// Marker handle of each bound in the histogram plot, in draw order.
 const HISTOGRAM_MARKERS: [(ItemHandle, Bound); 3] =
     [(1, Bound::Min), (2, Bound::Gamma), (3, Bound::Max)];
@@ -1416,6 +1428,7 @@ fn histogram_strip_triangles(
     gamma: f32,
     vmin: f64,
     vmax: f64,
+    height_px: f64,
 ) -> Option<Triangles> {
     const STEPS: usize = 256;
     if !(vmin.is_finite() && vmax.is_finite())
@@ -1424,7 +1437,14 @@ fn histogram_strip_triangles(
     {
         return None;
     }
-    let (y0, y1) = (HISTOGRAM_Y_MIN + 0.01, HISTOGRAM_Y_MIN + 0.09);
+    // Linear is silx's image over -0.09..-0.01; the other norms are `|`
+    // symbols at y = -0.05, 7 px tall (symbol size 6, made odd).
+    let (y0, y1) = if norm == Normalization::Linear {
+        (HISTOGRAM_Y_MIN + 0.01, HISTOGRAM_Y_MIN + 0.09)
+    } else {
+        let half = 3.5 * HISTOGRAM_Y_SPAN / height_px;
+        (-0.05 - half, -0.05 + half)
+    };
     // Linear: the image's 256 equal cells. Otherwise 256 ticks on
     // `linspace`/`geomspace` (`i / 255`), each drawn up to the midpoints to
     // its neighbours.
@@ -1992,13 +2012,18 @@ mod tests {
         // silx `_updateLutItem` places the LUT between posMin and posMax; outside
         // that span no colour is drawn.
         let lut = Colormap::new(ColormapName::Gray, 0.0, 1.0).lut;
-        let strip = histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 2.0, 6.0).unwrap();
+        let strip =
+            histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 2.0, 6.0, 200.0).unwrap();
         let min = strip.x.iter().copied().fold(f64::INFINITY, f64::min);
         let max = strip.x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         assert_eq!((min, max), (2.0, 6.0));
         // A log axis cannot show a range reaching 0 or below.
-        assert!(histogram_strip_triangles(&lut, Normalization::Log, 2.0, -1.0, 100.0).is_none());
-        assert!(histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 5.0, 5.0).is_none());
+        assert!(
+            histogram_strip_triangles(&lut, Normalization::Log, 2.0, -1.0, 100.0, 200.0).is_none()
+        );
+        assert!(
+            histogram_strip_triangles(&lut, Normalization::Linear, 2.0, 5.0, 5.0, 200.0).is_none()
+        );
     }
 
     #[test]
@@ -2195,6 +2220,29 @@ mod tests {
     }
 
     #[test]
+    fn non_linear_strip_is_a_7_px_band_centred_at_minus_0_05() {
+        // silx draws Log and the other norms as a scatter of `|` symbols at
+        // y = -0.05: size 6 -> 7 px tall. Linear stays the image (-0.09..-0.01).
+        let lut = Colormap::new(ColormapName::Viridis, 0.0, 1.0).lut;
+        let extent = |norm, px| {
+            let t = histogram_strip_triangles(&lut, norm, 2.0, 1.0, 100.0, px).unwrap();
+            let lo = t.y.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = t.y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (lo, hi)
+        };
+        let (lo, hi) = extent(Normalization::Linear, 200.0);
+        assert!((lo + 0.09).abs() < 1e-12 && (hi + 0.01).abs() < 1e-12);
+        let half = 3.5 * HISTOGRAM_Y_SPAN / 200.0;
+        for norm in [Normalization::Log, Normalization::Sqrt] {
+            let (lo, hi) = extent(norm, 200.0);
+            assert!(
+                (lo + 0.05 + half).abs() < 1e-12 && (hi + 0.05 - half).abs() < 1e-12,
+                "{norm:?} {lo} {hi}"
+            );
+        }
+    }
+
+    #[test]
     fn histogram_strip_cell_i_is_the_colormap_of_value_i_as_silx() {
         // silx `_updateLutItem` colours entry `i` of a 0..255 ramp through the
         // 0..255 colormap (the normalization too, except Linear/Log): the cell
@@ -2206,7 +2254,7 @@ mod tests {
             Normalization::Log,
             Normalization::Sqrt,
         ] {
-            let strip = histogram_strip_triangles(&lut, norm, 2.0, 1.0, 100.0).unwrap();
+            let strip = histogram_strip_triangles(&lut, norm, 2.0, 1.0, 100.0, 200.0).unwrap();
             let cmap_norm = if norm == Normalization::Log {
                 Normalization::Linear
             } else {
