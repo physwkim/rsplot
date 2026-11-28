@@ -43,6 +43,7 @@ pub use crate::core::colormap::{
 pub use crate::core::colormap_io::{
     ColormapIoError, decode_colormap, encode_colormap, load_colormap, save_colormap,
 };
+pub use crate::core::curve_pick::DataPrecision;
 pub use crate::core::decimate::min_max_decimate;
 pub use crate::core::dtime_ticks::{
     DateTime, DtUnit, TimeZone, best_unit, calc_ticks, calc_ticks_adaptive, calc_ticks_adaptive_tz,

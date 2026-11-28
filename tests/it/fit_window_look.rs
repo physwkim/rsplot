@@ -81,7 +81,7 @@ fn the_parameter_table_has_grid_lines() {
         .accesskit_node()
         .raw_bounds()
         .unwrap();
-    // (the cell content starts 4 px inside the cell)
+    // (the cell content starts 3 px inside the cell)
     let col_line = darkest(&img, est.x0 - 6.0, est.x0 - 3.0, r1.y0, r1.y0);
     assert!(col_line + 60 < blank, "column line {col_line} vs {blank}");
 }

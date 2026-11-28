@@ -10,21 +10,14 @@
 //! identical while drawing far fewer vertices (silx min/max decimation,
 //! `doc/design.md` §13 D1).
 
-/// Emit a column's representative point(s) into `out`, lowest-x first.
-fn emit(out_x: &mut Vec<f64>, out_y: &mut Vec<f64>, x: &[f64], y: &[f64], lo: usize, hi: usize) {
+/// Emit a column's representative point index(es) into `out`, lowest-x first.
+fn emit(out: &mut Vec<usize>, x: &[f64], lo: usize, hi: usize) {
     if lo == hi {
-        out_x.push(x[lo]);
-        out_y.push(y[lo]);
+        out.push(lo);
     } else if x[lo] <= x[hi] {
-        out_x.push(x[lo]);
-        out_y.push(y[lo]);
-        out_x.push(x[hi]);
-        out_y.push(y[hi]);
+        out.extend([lo, hi]);
     } else {
-        out_x.push(x[hi]);
-        out_y.push(y[hi]);
-        out_x.push(x[lo]);
-        out_y.push(y[lo]);
+        out.extend([hi, lo]);
     }
 }
 
@@ -49,20 +42,34 @@ pub fn min_max_decimate(
     x_max: f64,
     columns: u32,
 ) -> (Vec<f64>, Vec<f64>) {
+    min_max_decimate_indices(x, y, x_min, x_max, columns)
+        .into_iter()
+        .map(|i| (x[i], y[i]))
+        .unzip()
+}
+
+/// The indices of the points [`min_max_decimate`] keeps, in its order; every
+/// index when it is a no-op.
+pub(crate) fn min_max_decimate_indices(
+    x: &[f64],
+    y: &[f64],
+    x_min: f64,
+    x_max: f64,
+    columns: u32,
+) -> Vec<usize> {
     assert_eq!(x.len(), y.len(), "x and y must have equal length");
     let n = x.len();
     // Positive form so a NaN bound makes `valid_window` false (and we no-op),
     // and so we negate a bool rather than a partial-ord comparison.
     let valid_window = x_max > x_min;
     if columns == 0 || n == 0 || !valid_window {
-        return (x.to_vec(), y.to_vec());
+        return (0..n).collect();
     }
 
     let width = (x_max - x_min) / columns as f64;
     let last_col = columns as i64 - 1;
 
-    let mut out_x: Vec<f64> = Vec::new();
-    let mut out_y: Vec<f64> = Vec::new();
+    let mut out: Vec<usize> = Vec::new();
     // Last index strictly left of the window (anchor for the entry segment).
     let mut before: Option<usize> = None;
     // First index strictly right of the window (anchor for the exit segment).
@@ -87,7 +94,7 @@ pub fn min_max_decimate(
         let col = (((xi - x_min) / width).floor() as i64).clamp(0, last_col);
         if col != cur_col {
             if cur_col >= 0 {
-                emit(&mut out_x, &mut out_y, x, y, lo, hi);
+                emit(&mut out, x, lo, hi);
             }
             cur_col = col;
             lo = i;
@@ -102,21 +109,18 @@ pub fn min_max_decimate(
         }
     }
     if cur_col >= 0 {
-        emit(&mut out_x, &mut out_y, x, y, lo, hi);
+        emit(&mut out, x, lo, hi);
     }
 
     // Prepend / append the boundary anchors so the polyline still reaches the
     // viewport edges. Both preserve ascending-x order.
     if let Some(b) = before {
-        out_x.insert(0, x[b]);
-        out_y.insert(0, y[b]);
+        out.insert(0, b);
     }
     if let Some(a) = after {
-        out_x.push(x[a]);
-        out_y.push(y[a]);
+        out.push(a);
     }
-
-    (out_x, out_y)
+    out
 }
 
 #[cfg(test)]

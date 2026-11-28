@@ -2227,8 +2227,9 @@ pub fn nearest_point(
 
 /// Image pixel `(col, row)` under `cursor` (screen pixels), or `None` if the
 /// cursor maps outside the image. `origin` is the data coordinate of pixel
-/// `(0, 0)`'s lower-left corner and `scale` is data units per pixel (matching
-/// [`crate::ImageData`]); row 0 is at the bottom.
+/// `(0, 0)`'s outer corner and `scale` is data units per pixel (matching
+/// [`crate::ImageData`]); a negative scale flips that axis, as silx
+/// `GLPlotImage.pick` allows.
 pub fn image_index(
     transform: &Transform,
     origin: (f64, f64),
@@ -2236,16 +2237,11 @@ pub fn image_index(
     dims: (u32, u32),
     cursor: Pos2,
 ) -> Option<(u32, u32)> {
-    if scale.0 <= 0.0 || scale.1 <= 0.0 {
-        return None;
-    }
     let (x, y) = transform.pixel_to_data(cursor);
-    if !x.is_finite() || !y.is_finite() {
-        return None;
-    }
     let col = ((x - origin.0) / scale.0).floor();
     let row = ((y - origin.1) / scale.1).floor();
-    if col < 0.0 || row < 0.0 {
+    // NaN fails here; the infinite index of a zero scale fails the bounds check.
+    if !(col >= 0.0 && row >= 0.0) {
         return None;
     }
     // Saturating f64->u32 cast handles huge values; the bounds check rejects them.
@@ -3648,6 +3644,26 @@ mod tests {
     }
 
     #[test]
+    fn clamp_axis_expands_spans_too_narrow_to_project() {
+        // Boundary: a linear span of exactly FLOAT32_MINPOS is kept.
+        assert_eq!(
+            clamp_axis_limits(0.0, FLOAT32_MINPOS, false),
+            (0.0, FLOAT32_MINPOS)
+        );
+        // Below it, unequal bounds expand by 10% about their middle.
+        let (lo, hi) = clamp_axis_limits(1e-30, 1e-30 + 1e-39, false);
+        assert!(
+            (lo / 0.9e-30 - 1.0).abs() < 1e-8 && (hi / 1.1e-30 - 1.0).abs() < 1e-8,
+            "{lo},{hi}"
+        );
+        // A middle whose 10% is itself too narrow expands as 0.
+        assert_eq!(clamp_axis_limits(1e-300, 2e-300, false), (-0.1, 0.1));
+        // On a log axis the span is measured in log10, so a tiny but wide-ratio
+        // range is kept.
+        assert_eq!(clamp_axis_limits(1.2e-38, 2e-38, true), (1.2e-38, 2e-38));
+    }
+
+    #[test]
     fn clamp_axis_nan_falls_to_lower_bound() {
         // Boundary: a NaN bound maps to the lower bound, keeping the range finite.
         let (lo, hi) = clamp_axis_limits(f64::NAN, 5.0, false);
@@ -3684,6 +3700,16 @@ mod tests {
         );
         // Outside the data area maps outside the image.
         assert!(image_index(&t, (0.0, 0.0), (1.0, 1.0), (10, 10), pos2(-5.0, 50.0)).is_none());
+        // A negative scale puts pixel 0 at the origin's high side.
+        assert_eq!(
+            image_index(&t, (10.0, 10.0), (-1.0, -1.0), (10, 10), pos2(5.0, 95.0)),
+            Some((9, 9))
+        );
+        assert_eq!(
+            image_index(&t, (10.0, 0.0), (-1.0, 1.0), (10, 10), pos2(15.0, 95.0)),
+            Some((8, 0))
+        );
+        assert!(image_index(&t, (0.0, 0.0), (0.0, 1.0), (10, 10), pos2(5.0, 95.0)).is_none());
     }
 
     #[test]

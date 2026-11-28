@@ -27,7 +27,6 @@ struct Params {
     color: vec4<f32>,
     gap_color: vec4<f32>,       // dashed-gap fill (premultiplied); used if use_gap_color
     dash_cum: vec4<f32>,        // cumulative dash boundaries; .w = period (0 = solid)
-    axis_scale: vec2<u32>, // per axis: 0 linear, 1 log10, 2 asinh
     viewport_px: vec2<f32>,     // data-area size in physical pixels
     half_width_px: f32,         // half the line width, in physical pixels
     use_vertex_color: f32,      // >0.5 to take color from `vcolors` per vertex
@@ -44,12 +43,10 @@ struct Params {
 // is solid (never sampled for the dash test, but the binding must be present).
 @group(0) @binding(3) var<storage, read> arclen: array<f32>;
 
-fn apply_scale(p: vec2<f32>) -> vec2<f32> {
-    return axis_apply(p, params.axis_scale);
-}
-
+// The points are already in the axes' scaled space (silx scales curves on
+// the CPU), so the map to clip space is linear.
 fn to_ndc(p: vec2<f32>) -> vec2<f32> {
-    let clip = params.ortho * vec4<f32>(apply_scale(p), 0.0, 1.0);
+    let clip = params.ortho * vec4<f32>(p, 0.0, 1.0);
     return clip.xy / clip.w;
 }
 

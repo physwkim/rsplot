@@ -10,7 +10,6 @@
 struct Params {
     ortho: mat4x4<f32>,
     color: vec4<f32>,        // premultiplied RGBA (target encoding)
-    axis_scale: vec2<u32>, // per axis: 0 linear, 1 log10, 2 asinh
 };
 
 @group(0) @binding(0) var<storage, read> params: Params;
@@ -32,17 +31,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
     let pt = points[seg + ep];
     // Clamp guards the 1-element placeholder bound when a curve is not filled.
     let bi = min(seg + ep, arrayLength(&baseline) - 1u);
-    let base = baseline[bi];
-    // silx deduce_baseline: on a log y axis a baseline <= 0 sits at -38 in log
-    // space (GLPlotCurve.py:1213), so the fill still reaches the bottom.
-    var base_y = axis_apply_one(base, params.axis_scale.y);
-    if (params.axis_scale.y == 1u && base <= 0.0) {
-        base_y = -38.0;
-    }
-    let sx = axis_apply_one(pt.x, params.axis_scale.x);
-    let sy = select(axis_apply_one(pt.y, params.axis_scale.y), base_y, is_base[corner] == 1u);
+    let yv = select(pt.y, baseline[bi], is_base[corner] == 1u);
 
-    return params.ortho * vec4<f32>(sx, sy, 0.0, 1.0);
+    // Curve and baseline are already in the axes' scaled space.
+    return params.ortho * vec4<f32>(pt.x, yv, 0.0, 1.0);
 }
 
 @fragment
