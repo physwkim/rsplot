@@ -198,7 +198,7 @@ fn prefetch_loads_neighbours_without_navigating() {
     stack.set_loader(loader.clone());
     stack.set_n_prefetch(1); // one neighbour each side.
     stack.set_sources((0..5).map(|_| "2x2".to_string()).collect());
-    stack.set_current(2); // middle slot.
+    stack.set_current(2).unwrap(); // middle slot.
 
     let app = Rc::new(RefCell::new(stack));
     let app_ui = app.clone();

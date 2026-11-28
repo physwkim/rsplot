@@ -389,6 +389,20 @@ impl FrameNav {
         }
     }
 
+    /// Jump to frame `index` from a programmatic call: `Err` past the last
+    /// frame (silx `setCurrentUrlIndex` raises `ValueError`); an empty stack
+    /// ignores it (silx `_urls is None`).
+    fn go_to(&mut self, index: usize) -> Result<(), String> {
+        if !self.frames.is_empty() && index >= self.frames.len() {
+            return Err(format!(
+                "index {index} out of bounds for {} frames",
+                self.frames.len()
+            ));
+        }
+        self.set_current(index);
+        Ok(())
+    }
+
     /// Step to the next frame, clamping at the last (silx `_nextClicked`).
     fn next_frame(&mut self) {
         if self.frames.is_empty() {
@@ -950,9 +964,10 @@ impl ImageStack {
         self.nav.current
     }
 
-    /// Jump to frame `index`, clamped to `[0, len)`. An empty stack is a no-op.
-    pub fn set_current(&mut self, index: usize) {
-        self.nav.set_current(index);
+    /// Show frame `index` (silx `setCurrentUrlIndex`); `Err` when it is past
+    /// the last frame (silx `ValueError`). An empty stack ignores the call.
+    pub fn set_current(&mut self, index: usize) -> Result<(), String> {
+        self.nav.go_to(index)
     }
 
     /// Step to the next frame, clamping at the last. No-op at the last frame.
@@ -1391,6 +1406,16 @@ mod tests {
         let mut n = nav(vec![frame("a"), frame("b"), frame("c")]);
         n.set_current(99);
         assert_eq!(n.current, 2); // clamped to len-1.
+    }
+
+    #[test]
+    fn go_to_past_the_last_frame_is_an_error_and_keeps_the_current_one() {
+        let mut n = nav(vec![frame("a"), frame("b"), frame("c")]);
+        assert!(n.go_to(1).is_ok());
+        assert_eq!(n.current, 1);
+        assert!(n.go_to(3).is_err());
+        assert_eq!(n.current, 1);
+        assert!(nav(vec![]).go_to(5).is_ok());
     }
 
     #[test]
