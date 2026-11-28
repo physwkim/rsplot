@@ -18,7 +18,7 @@ use crate::widget::icons;
 use crate::widget::interaction::{DrawEvent, DrawParams, DrawState, FillMode, SelectionStyle};
 use crate::widget::mask_tools::{
     MaskAction, MaskEvent, MaskHistory, MaskTool, MultipleMasks, PENCIL_PREVIEW_SEGMENTS,
-    ThresholdMode, group_box, level_row, mask_action_row, pencil_preview_circle,
+    ThresholdMode, display_rows, group_box, level_row, mask_action_row, pencil_preview_circle,
     pencil_preview_cursor, pencil_rows, pencil_steps,
 };
 use crate::widget::plot_widget::{
@@ -606,26 +606,9 @@ impl ScatterMaskWidget {
                     }
                 }
                 let mut alpha = self.alpha;
-                ui.horizontal(|ui| {
-                    ui.label("Display:");
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut alpha, 0.3..=1.0)
-                                .step_by(0.1)
-                                .show_value(false),
-                        )
-                        .on_hover_text("Set the transparency of the mask display")
-                        .changed()
-                    {
-                        self.set_transparency(alpha);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Transparent").small().strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new("Opaque").small().strong());
-                    });
-                });
+                if display_rows(ui, &mut alpha) {
+                    self.set_transparency(alpha);
+                }
             });
             group_box(ui, "Draw tools", |ui| {
                 ui.horizontal(|ui| {

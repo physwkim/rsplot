@@ -703,8 +703,55 @@ pub(crate) fn pencil_rows(ui: &mut egui::Ui, size: &mut u32) {
         };
         spin_box_by(ui, size, &spec);
     });
-    ui.add(egui::Slider::new(size, 1..=50).show_value(false))
-        .on_hover_text(TIP);
+    fusion_slider(ui, size, 1..=50, None).on_hover_text(TIP);
+}
+
+/// silx's Fusion `QSlider`: the groove is filled with the highlight colour
+/// left of the handle.
+pub(crate) fn fusion_slider<N: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    step: Option<f64>,
+) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(67, 163, 224);
+        let mut slider = egui::Slider::new(value, range)
+            .trailing_fill(true)
+            .show_value(false);
+        if let Some(step) = step {
+            slider = slider.step_by(step);
+        }
+        ui.add(slider)
+    })
+    .inner
+}
+
+/// silx `_initTransparencyWidget` (`_BaseMaskToolsWidget.py:554-579`): the
+/// "Display:" slider over the group's width with `<small><b>` "Transparent" /
+/// "Opaque" captions under its ends. Returns whether `alpha` changed.
+pub(crate) fn display_rows(ui: &mut egui::Ui, alpha: &mut f32) -> bool {
+    let mut changed = false;
+    let mut label_width = 0.0;
+    ui.horizontal(|ui| {
+        label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
+        ui.spacing_mut().slider_width = ui.available_width();
+        changed = fusion_slider(ui, alpha, 0.3..=1.0, Some(0.1))
+            .on_hover_text("Set the transparency of the mask display")
+            .changed();
+    });
+    // The labels sit under the slider's two ends (grid columns 1 and 3).
+    ui.horizontal(|ui| {
+        ui.add_space(label_width);
+        // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
+        let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
+        let caption = |t| egui::RichText::new(t).font(font.clone());
+        ui.label(caption("Transparent"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(caption("Opaque"));
+        });
+    });
+    changed
 }
 
 /// One of the `_BaseMaskToolsWidget` "Mask" group's actions.
@@ -1450,40 +1497,12 @@ impl MaskToolsWidget {
                 }
             }
             // Overlay transparency (silx `transparencySlider` -> `_setMaskColors`,
-            // _BaseMaskToolsWidget.py:554-577): the selected level renders at this
-            // alpha, other masked levels at half. Routed through `set_transparency`
+            // _BaseMaskToolsWidget.py:554-577), routed through `set_transparency`
             // so the change clamps and re-renders the overlay LUT.
             let mut alpha = self.alpha;
-            let mut label_width = 0.0;
-            ui.horizontal(|ui| {
-                label_width = ui.label("Display:").rect.width() + ui.spacing().item_spacing.x;
-                ui.spacing_mut().slider_width = ui.available_width();
-                // Fusion fills the groove with the highlight colour left of the handle.
-                ui.visuals_mut().selection.bg_fill = egui::Color32::from_rgb(67, 163, 224);
-                if ui
-                    .add(
-                        egui::Slider::new(&mut alpha, 0.3..=1.0)
-                            .step_by(0.1)
-                            .trailing_fill(true)
-                            .show_value(false),
-                    )
-                    .on_hover_text("Set the transparency of the mask display")
-                    .changed()
-                {
-                    self.set_transparency(alpha);
-                }
-            });
-            // The labels sit under the slider's two ends (grid columns 1 and 3).
-            ui.horizontal(|ui| {
-                ui.add_space(label_width);
-                // `<small><b>`: bold, measured 61 px for "Transparent" on silx's dock.
-                let font = crate::widget::plot_font::bold_font_id(ui.ctx(), 9.0);
-                let caption = |t| egui::RichText::new(t).font(font.clone());
-                ui.label(caption("Transparent"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(caption("Opaque"));
-                });
-            });
+            if display_rows(ui, &mut alpha) {
+                self.set_transparency(alpha);
+            }
         });
 
         group_box(ui, "Draw tools", |ui| {

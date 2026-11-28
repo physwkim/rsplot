@@ -266,3 +266,24 @@ fn scatter_level_and_pencil_size_are_spin_boxes() {
     h.run();
     assert!(h.query_by_value("2").is_some());
 }
+
+/// The `transparencySlider` and `pencilSlider` are Fusion `QSlider`s: the groove
+/// is filled with the highlight colour left of the handle, and the
+/// "Transparent"/"Opaque" captions are `<small><b>` (61 and 39 px).
+#[test]
+fn scatter_sliders_fill_the_groove_and_captions_are_bold() {
+    let mut h = open_panel();
+    let img = h.render().expect("render");
+    let r = h
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .next()
+        .unwrap()
+        .rect();
+    let y = r.center().y.round() as u32;
+    let left = img
+        .get_pixel((r.min.x + r.width() * 0.2).round() as u32, y)
+        .0;
+    assert!(i32::from(left[2]) - i32::from(left[0]) > 80, "{left:?}");
+    let t = h.get_by_label("Transparent").rect().width();
+    assert!((t - 61.2).abs() < 1.5, "Transparent {t}");
+}
