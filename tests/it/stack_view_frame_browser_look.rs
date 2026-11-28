@@ -3,7 +3,7 @@
 //! framed play split button.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
@@ -194,4 +194,48 @@ fn the_slider_row_is_exact_on_the_first_frame_and_after_a_resize() {
         .unwrap();
     h.step();
     row_is_exact(&h, 700.0);
+}
+
+/// Qt's focus order follows creation order: slider, first, previous, index
+/// box, next, last, play.
+#[test]
+fn tab_moves_focus_through_the_frame_row_left_to_right() {
+    let mut h = harness();
+    let mut seen: Vec<&str> = Vec::new();
+    for _ in 0..16 {
+        h.key_press(egui::Key::Tab);
+        h.run();
+        let focused = |h: &Harness<'_>, label: &str| {
+            h.query_by_label(label)
+                .is_some_and(|n| n.accesskit_node().is_focused())
+        };
+        let name = ["Image index slider", "first", "previous", "next", "last"]
+            .into_iter()
+            .chain(["Display dataset movie.", "Play options"])
+            .find(|l| focused(&h, l))
+            .or_else(|| {
+                h.query_by_role(egui::accesskit::Role::SpinButton)
+                    .filter(|n| n.accesskit_node().is_focused())
+                    .map(|_| "index")
+            });
+        if let Some(n) = name
+            && seen.last() != Some(&n)
+        {
+            seen.push(n);
+        }
+    }
+    let order = [
+        "Image index slider",
+        "first",
+        "previous",
+        "index",
+        "next",
+        "last",
+        "Display dataset movie.",
+    ];
+    let start = seen
+        .iter()
+        .position(|n| *n == order[0])
+        .expect("slider focused");
+    assert_eq!(&seen[start..start + order.len()], order, "{seen:?}");
 }
