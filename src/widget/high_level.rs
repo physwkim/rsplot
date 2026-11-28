@@ -18336,7 +18336,12 @@ impl ScatterView {
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         use crate::widget::toolbars::{InteractiveModeToolBar, OutputToolBar};
         let mask_open = self.mask_open;
+        let profile_armed = self.profile_mode;
+        let profile_clearable = profile_armed || self.profile.has_profile();
         let mut toggle_mask = false;
+        let mut toggle_profile = false;
+        let mut arm_profile = false;
+        let mut clear_profile = false;
         let mut change = None;
         let mut out = ToolbarResponse::default();
         let mut scatter_toolbar = self.scatter_toolbar;
@@ -18361,10 +18366,66 @@ impl ScatterView {
                 )
             });
             icons::toolbar_separator(ui);
+            // silx `ScatterProfileToolBar`: the profile tool with its mode
+            // menu, then clear.
+            if icons::icon_button(
+                ui,
+                profile_mode_icon(ProfileMode::Line),
+                profile_armed,
+                true,
+                "Profile tool",
+            )
+            .clicked()
+            {
+                toggle_profile = true;
+            }
+            let arrow = icons::dropdown_arrow_button(
+                ui,
+                profile_armed,
+                "Profile modes",
+                "Choose the profile mode",
+            );
+            egui::Popup::menu(&arrow).show(|ui| {
+                if let Some((text, tooltip)) = profile_mode_texts(ProfileMode::Line)
+                    && icons::icon_or_text_button(
+                        ui,
+                        Some(profile_mode_icon(ProfileMode::Line)),
+                        text,
+                        profile_armed,
+                        tooltip,
+                    )
+                    .clicked()
+                {
+                    arm_profile = true;
+                    ui.close();
+                }
+            });
+            if icons::icon_button(
+                ui,
+                "profile-clear",
+                false,
+                profile_clearable,
+                "Clear the profiles",
+            )
+            .clicked()
+            {
+                clear_profile = true;
+            }
+            icons::toolbar_separator(ui);
             OutputToolBar::new().draw(ui, plot, &mut out);
         });
         plot.pump_print_dialog(ui);
         self.scatter_toolbar = scatter_toolbar;
+        if toggle_profile {
+            self.set_profile_mode(!profile_armed);
+        }
+        if arm_profile {
+            self.set_profile_mode(true);
+        }
+        if clear_profile {
+            self.set_profile_mode(false);
+            self.profile.clear();
+        }
         if toggle_mask {
             self.mask_open = !self.mask_open;
         }

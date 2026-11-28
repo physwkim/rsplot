@@ -225,6 +225,30 @@ fn scatter_view_has_no_colorbar_button() {
 }
 
 #[test]
+fn scatter_view_profile_group_sits_before_output_and_arms_the_tool() {
+    // silx ScatterProfileToolBar (profile tool, its modes, clear) precedes the
+    // OutputToolBar; the tool button arms the line profile.
+    let (mut h, w) = harness(
+        |rs| ScatterView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    let n = l.len();
+    assert_eq!(
+        &l[n - 6..n - 3],
+        &["Profile tool", "Profile modes", "Clear the profiles"],
+        "{l:?}"
+    );
+    assert!(!w.borrow().profile_mode());
+    click(&mut h, &w, "Profile tool");
+    assert!(w.borrow().profile_mode());
+    click(&mut h, &w, "Profile tool");
+    assert!(!w.borrow().profile_mode());
+}
+
+#[test]
 fn plot_window_buttons_trigger_their_actions() {
     let (mut h, w) = harness(
         |rs| PlotWidget::new(rs, 0),
