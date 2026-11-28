@@ -59,50 +59,59 @@ fn config_rows(
     background: &mut Background,
     weight_flag: &mut bool,
 ) -> (bool, bool) {
-    egui::Grid::new("fit_config_grid")
-        .num_columns(4)
-        .show(ui, |ui| {
-            ui.label("Function");
-            icons::fusion_combo(
-                ui,
-                "fit_function_combo",
-                Some(COMBO_WIDTH),
-                None,
-                choice.label(),
-                |ui| {
-                    for c in FitModelChoice::ALL {
-                        ui.selectable_value(choice, c, c.label())
-                            .on_hover_text(c.description());
-                    }
-                },
-            );
-            let function = icons::push_button(ui, "Configure", None, false, false)
-                .on_hover_text("Open a configuration dialog for the selected function")
-                .clicked();
-            weight_checkbox(ui, weight_flag);
-            ui.end_row();
+    // The checkbox spans both rows (`addWidget(.., 0, 3, 2, 1)`), so it sits
+    // beside the grid, centred on its height.
+    ui.horizontal(|ui| {
+        let grid = egui::Grid::new("fit_config_grid")
+            .num_columns(3)
+            .show(ui, |ui| {
+                ui.label("Function");
+                icons::fusion_combo(
+                    ui,
+                    "fit_function_combo",
+                    Some(COMBO_WIDTH),
+                    None,
+                    choice.label(),
+                    |ui| {
+                        for c in FitModelChoice::ALL {
+                            ui.selectable_value(choice, c, c.label())
+                                .on_hover_text(c.description());
+                        }
+                    },
+                );
+                let function = icons::push_button(ui, "Configure", None, false, false)
+                    .on_hover_text("Open a configuration dialog for the selected function")
+                    .clicked();
+                ui.end_row();
 
-            ui.label("Background");
-            icons::fusion_combo(
-                ui,
-                "fit_background_combo",
-                Some(COMBO_WIDTH),
-                None,
-                background_label(*background),
-                |ui| {
-                    for (bg, label) in BACKGROUND_CHOICES {
-                        ui.selectable_value(background, bg, label)
-                            .on_hover_text(background_description(bg));
-                    }
-                },
-            );
-            let bg = icons::push_button(ui, "Configure", None, false, false)
-                .on_hover_text("Open a configuration dialog for the selected background")
-                .clicked();
-            ui.end_row();
-            (function, bg)
-        })
-        .inner
+                ui.label("Background");
+                icons::fusion_combo(
+                    ui,
+                    "fit_background_combo",
+                    Some(COMBO_WIDTH),
+                    None,
+                    background_label(*background),
+                    |ui| {
+                        for (bg, label) in BACKGROUND_CHOICES {
+                            ui.selectable_value(background, bg, label)
+                                .on_hover_text(background_description(bg));
+                        }
+                    },
+                );
+                let bg = icons::push_button(ui, "Configure", None, false, false)
+                    .on_hover_text("Open a configuration dialog for the selected background")
+                    .clicked();
+                ui.end_row();
+                (function, bg)
+            });
+        ui.allocate_ui_with_layout(
+            egui::vec2(0.0, grid.response.rect.height()),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| weight_checkbox(ui, weight_flag),
+        );
+        grid.inner
+    })
+    .inner
 }
 
 /// silx `FitStatusLines`: the read-only "Status:" and "Reduced chisq:" fields.
@@ -2445,6 +2454,26 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    /// silx adds the weight checkbox to grid rows 0-1 (`addWidget(.., 0, 3, 2, 1)`),
+    /// so it is centred between the Function and Background rows, not on the first.
+    #[test]
+    fn weighted_fit_is_centred_across_both_config_rows() {
+        use egui_kittest::kittest::Queryable;
+        let mut choice = FitModelChoice::ALL[0];
+        let mut bg = Background::Strip;
+        let mut weight = false;
+        let h = row_harness(move |ui| {
+            config_rows(ui, &mut choice, &mut bg, &mut weight);
+        });
+        let mid = |label: &str| {
+            let r = h.get_by_label(label).rect();
+            r.center().y
+        };
+        let rows = (mid("Function") + mid("Background")) / 2.0;
+        let check = mid("Weighted fit");
+        assert!((check - rows).abs() <= 1.0, "checkbox {check}, rows {rows}");
     }
 
     /// silx `FitActionsButtons`: the three buttons keep their own size and are
