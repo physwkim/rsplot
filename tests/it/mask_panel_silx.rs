@@ -484,3 +484,32 @@ fn group_titles_sit_12_px_below_the_previous_frame_and_15_above_their_own() {
         );
     }
 }
+
+/// silx's Fusion slider handle is a 14 x 14 rounded white box (measured on
+/// silx's capture: white fill rows 164-173 across x 932-941 around a 6 px
+/// groove); rsplot drew an 11 x 14 rectangle outlined in black.
+#[test]
+fn display_slider_handle_is_a_14_px_white_rounded_box() {
+    let (mut h, _) = plot2d();
+    let img = h.render().expect("render");
+    let slider = h
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .next()
+        .unwrap()
+        .rect();
+    let cy = slider.center().y.round() as u32;
+    let white = |x: u32, y: u32| img.get_pixel(x, y).0[..3].iter().all(|&c| c >= 245);
+    let xs: Vec<u32> = (slider.min.x as u32..slider.max.x as u32)
+        .filter(|&x| white(x, cy))
+        .collect();
+    let (x0, x1) = (*xs.first().unwrap(), *xs.last().unwrap());
+    // 14 px box less its two outline rings: 10 white columns, 10 white rows.
+    assert_eq!(x1 - x0 + 1, 10, "{xs:?}");
+    let ys: Vec<u32> = (cy - 12..cy + 12).filter(|&y| white(x0 + 4, y)).collect();
+    assert_eq!(ys.last().unwrap() - ys.first().unwrap() + 1, 10, "{ys:?}");
+    let dark = |x: u32, y: u32| img.get_pixel(x, y).0[..3].iter().all(|&c| c <= 8);
+    assert!(
+        !(x0 - 4..x1 + 4).any(|x| (cy - 9..cy + 9).any(|y| dark(x, y))),
+        "no black outline around the handle"
+    );
+}
