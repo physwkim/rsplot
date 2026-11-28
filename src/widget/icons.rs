@@ -922,6 +922,72 @@ pub(crate) fn fusion_combo(
         .show(popup);
 }
 
+/// A `QCheckBox` in Qt Fusion, measured over window 239: a 14 px box outlined
+/// at `darker(140)` (the window colour times 100/127), white with a one pixel
+/// lighter top row, the label 6 px to its right.
+pub(crate) fn fusion_checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
+    const BOX: f32 = 14.0;
+    const GAP: f32 = 6.0;
+    let enabled = ui.is_enabled();
+    let color = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let height = galley.size().y.max(BOX);
+    let size = vec2(BOX + GAP + galley.size().x, height);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *value, text)
+    });
+    if ui.is_rect_visible(rect) {
+        let bg = ui.visuals().panel_fill;
+        let indicator = Rect::from_min_size(
+            pos2(rect.min.x, rect.center().y - BOX / 2.0),
+            vec2(BOX, BOX),
+        );
+        let painter = ui.painter();
+        painter.rect_filled(indicator, 2.0, Color32::WHITE);
+        painter.rect_filled(
+            Rect::from_min_size(indicator.min + vec2(1.0, 1.0), vec2(BOX - 2.0, 1.0)),
+            0.0,
+            scaled(bg, 240, 239),
+        );
+        painter.rect_stroke(
+            indicator,
+            2.0,
+            egui::Stroke::new(1.0, scaled(bg, 100, 127)),
+            egui::StrokeKind::Inside,
+        );
+        if *value {
+            let c = indicator.center();
+            painter.add(egui::Shape::line(
+                vec![
+                    c + vec2(-3.0, 0.0),
+                    c + vec2(-1.0, 3.0),
+                    c + vec2(3.5, -3.5),
+                ],
+                egui::Stroke::new(1.8, color),
+            ));
+        }
+        painter.galley(
+            pos2(
+                indicator.max.x + GAP,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            color,
+        );
+    }
+    response
+}
+
 /// An icon button when silx shows an icon for this action, else the text
 /// button (silx has no icon file for it).
 pub(crate) fn icon_or_text_button(

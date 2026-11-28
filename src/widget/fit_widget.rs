@@ -218,7 +218,7 @@ fn action_buttons(ui: &mut egui::Ui, has_data: bool) -> ActionClicks {
 
 /// silx `FitConfigWidget.WeightCheckBox`.
 fn weight_checkbox(ui: &mut egui::Ui, flag: &mut bool) {
-    ui.checkbox(flag, "Weighted fit").on_hover_text(
+    icons::fusion_checkbox(ui, flag, "Weighted fit").on_hover_text(
         "Enable usage of weights in the least-square problem.\n Use the \
          uncertainties (sigma) if provided, else use sqrt(y).",
     );
@@ -2420,6 +2420,33 @@ mod tests {
                 assert_eq!(r.y1 - r.y0, 25.0, "{label}");
             }
         }
+    }
+
+    /// silx's "Weighted fit" is a `QCheckBox`: Fusion draws a 14 px white box
+    /// with a grey outline, and the label 6 px to its right.
+    #[test]
+    fn weighted_fit_is_a_fusion_checkbox() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut flag = false;
+        let mut out = ctx.run_ui(input, |ui| weight_checkbox(ui, &mut flag));
+        out.textures_delta.clear();
+        let boxes: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::WHITE => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes.len(), 1, "{boxes:?}");
+        assert_eq!(boxes[0].size(), egui::vec2(14.0, 14.0));
     }
 
     /// silx `BgConfigureButton` is never disabled, whatever the background.
