@@ -273,28 +273,100 @@ fn histogram_left_ticks(area: egui::Rect) -> [f32; 6] {
     })
 }
 
-/// Qt `QSlider.TicksBelow` under the percentile slider: a tick every 10 (the
-/// default page step) from 0 to 100, `strip` being the slider's own rect. The
-/// groove spans the slider rect less the handle radius at each end.
-fn percentile_tick_marks(ui: &mut egui::Ui, slider: egui::Rect) {
-    const LENGTH: f32 = 4.0;
-    let (strip, _) = ui.allocate_exact_size(
-        egui::vec2(slider.width(), LENGTH + 2.0),
-        egui::Sense::hover(),
+/// Fusion `QSlider` handle: 15 px wide, 14 px high.
+const PERCENTILE_HANDLE: egui::Vec2 = egui::vec2(15.0, 14.0);
+
+/// silx's percentile `QSlider` (Fusion, `TicksBelow`): a 6 px high groove over
+/// the whole `width`, a 15 x 14 handle travelling from one end to the other,
+/// and a tick every 10 under the handle. Returns whether the user moved it.
+fn percentile_slider(ui: &mut egui::Ui, value: &mut u8, width: f32) -> egui::Response {
+    const TICK: f32 = 4.0;
+    let enabled = ui.is_enabled();
+    let (rect, mut response) = ui.allocate_exact_size(
+        egui::vec2(width, PERCENTILE_HANDLE.y + 4.0),
+        egui::Sense::click_and_drag(),
     );
-    let radius = slider.height() / 2.5;
-    let (left, right) = (slider.left() + radius, slider.right() - radius);
-    let stroke = egui::Stroke::new(1.0, ui.visuals().text_color());
-    for i in 0..=10 {
-        let x = egui::lerp(left..=right, i as f32 / 10.0).round() + 0.5;
-        ui.painter().line_segment(
-            [
-                egui::pos2(x, strip.top() + 1.0),
-                egui::pos2(x, strip.top() + 1.0 + LENGTH),
-            ],
-            stroke,
-        );
+    // The ticks hang below the handle, past the slider's own rect.
+    ui.allocate_space(egui::vec2(width, 4.0));
+    let half = PERCENTILE_HANDLE.x / 2.0;
+    let (left, right) = (rect.left() + half, rect.right() - half);
+    let before = *value;
+    if let Some(p) = response.interact_pointer_pos() {
+        *value = (((p.x - left) / (right - left)).clamp(0.0, 1.0) * 100.0).round() as u8;
     }
+    if response.has_focus() {
+        let (down, up) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp),
+            )
+        });
+        if down {
+            *value = value.saturating_sub(1);
+        }
+        if up {
+            *value = (*value + 1).min(100);
+        }
+    }
+    if *value != before {
+        response.mark_changed();
+    }
+    response
+        .widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(*value), "Percentile slider"));
+    if ui.is_rect_visible(rect) {
+        // Fusion shades the groove and handle from the window colour; a
+        // disabled slider is the measured one, an enabled one 15% darker.
+        let k = if enabled { 0.85 } else { 1.0 };
+        let shade = |g: f32| {
+            let g = (g * k).round() as u8;
+            egui::Color32::from_gray(g)
+        };
+        // The colours are already Fusion's disabled ones: no egui fade on top.
+        let mut painter = ui.painter().clone();
+        painter.set_opacity(1.0);
+        let top = (rect.center().y - 3.0).round();
+        for (i, g) in [138.0, 137.0, 168.0, 175.0, 148.0, 171.0]
+            .into_iter()
+            .enumerate()
+        {
+            let y = top + i as f32;
+            painter.add(egui::Shape::mesh({
+                let mut mesh = egui::Mesh::default();
+                mesh.add_colored_rect(
+                    egui::Rect::from_min_max(
+                        egui::pos2(rect.left() + 1.0, y),
+                        egui::pos2(rect.right() - 1.0, y + 1.0),
+                    ),
+                    shade(g),
+                );
+                mesh
+            }));
+        }
+        let x = egui::lerp(left..=right, f32::from(*value) / 100.0);
+        let handle = egui::Rect::from_center_size(
+            egui::pos2(x.round(), rect.center().y.round()),
+            PERCENTILE_HANDLE,
+        );
+        painter.rect(
+            handle,
+            3.0,
+            egui::Color32::from_gray(252),
+            egui::Stroke::new(1.0, shade(190.0)),
+            egui::StrokeKind::Inside,
+        );
+        let stroke = egui::Stroke::new(1.0, shade(171.0));
+        for i in 0..=10 {
+            let tx = egui::lerp(left..=right, i as f32 / 10.0).round() + 0.5;
+            painter.line_segment(
+                [
+                    egui::pos2(tx, handle.bottom() + 1.0),
+                    egui::pos2(tx, handle.bottom() + 1.0 + TICK),
+                ],
+                stroke,
+            );
+        }
+    }
+    response
 }
 
 /// silx `_AutoscaleModeComboBox.DATA` tooltips.
@@ -1166,7 +1238,7 @@ impl ColormapDialog {
                         ui.add_space(mode_left - ui.cursor().left());
                         let mut saturation = self.saturation_drag.unwrap_or(self.saturation());
                         // Leave room for the 42 px spin box and its gap.
-                        ui.spacing_mut().slider_width =
+                        let slider_width =
                             (ui.available_width() - 42.0 - ui.spacing().item_spacing.x - 12.0)
                                 .max(50.0);
                         let slider = ui
@@ -1174,10 +1246,9 @@ impl ColormapDialog {
                                 ui.set_min_height(42.0);
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.add_space(12.0);
-                                let slider = ui.add(
-                                    egui::Slider::new(&mut saturation, 0..=100).show_value(false),
-                                );
-                                percentile_tick_marks(ui, slider.rect);
+                                let mut value = saturation;
+                                let slider = percentile_slider(ui, &mut value, slider_width);
+                                saturation = value;
                                 slider
                             })
                             .inner;

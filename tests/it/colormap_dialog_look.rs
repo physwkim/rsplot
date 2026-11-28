@@ -628,3 +628,25 @@ fn the_range_fill_is_silx_gray() {
     let c = img.pixels[y * img.width() + x];
     assert_eq!([c.r(), c.g(), c.b()], [160, 160, 164]);
 }
+
+/// silx's percentile slider (capture): a 6 px groove across the whole slider,
+/// shaded 138, 137, 168, 175, 148, 171 from its top, and a light handle at
+/// 98 %, 15 px wide, at the slider's right end.
+#[test]
+fn the_percentile_slider_draws_a_groove_and_a_handle() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let r = h
+        .get_by_role(rsplot::egui::accesskit::Role::Slider)
+        .accesskit_node()
+        .raw_bounds()
+        .unwrap();
+    let px = |x: f64, y: f64| img.pixels[y.round() as usize * img.width() + x.round() as usize].r();
+    let top = ((r.y0 + r.y1) / 2.0).round() - 3.0;
+    let groove: Vec<u8> = (0..6)
+        .map(|i| px(r.x0 + 30.0, top + f64::from(i)))
+        .collect();
+    assert_eq!(groove, [138, 137, 168, 175, 148, 171]);
+    assert!(px(r.x1 - 9.0, top + 3.0) >= 245, "handle");
+    assert_eq!(px(r.x1 - 18.0, top + 3.0), 175, "groove left of the handle");
+}
