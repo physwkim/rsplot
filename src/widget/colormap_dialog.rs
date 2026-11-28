@@ -432,7 +432,7 @@ impl Default for ColormapDialog {
             was_open: false,
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new("colormap_dialog"),
-                egui::vec2(320.0, 420.0),
+                egui::vec2(352.0, 499.0),
             ),
             open: false,
             modal: false,
@@ -461,7 +461,7 @@ impl ColormapDialog {
         Self {
             win: crate::widget::detached::DetachedWindow::new(
                 egui::Id::new(("colormap_dialog", plot)),
-                egui::vec2(320.0, 420.0),
+                egui::vec2(352.0, 499.0),
             ),
             ..Self::default()
         }
@@ -1773,6 +1773,15 @@ mod tests {
     use super::*;
 
     // ── Item 1: NaN color control ───────────────────────────────────────────
+
+    /// silx `ColormapDialog` opens at its layout size, 352 x 499 (measured on
+    /// the `QDialog` capture), for a standalone dialog and one built per plot.
+    #[test]
+    fn dialog_opens_at_silx_size() {
+        let want = egui::vec2(352.0, 499.0);
+        assert_eq!(ColormapDialog::new().win.size(), want);
+        assert_eq!(ColormapDialog::for_plot(1).win.size(), want);
+    }
 
     #[test]
     fn nan_color_defaults_to_silx_transparent_white() {
