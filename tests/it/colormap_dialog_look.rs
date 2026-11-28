@@ -217,3 +217,21 @@ fn the_percentile_slider_has_tick_marks_below() {
         .unwrap();
     assert_eq!(best, 11, "tick marks under the slider");
 }
+
+/// silx lays the dialog out with no separator lines between its sections.
+#[test]
+fn the_dialog_has_no_separator_lines() {
+    let mut h = open_dialog();
+    let img = image(&mut h);
+    let top = bounds(&h, "Colormap:").y0.round() as usize;
+    let bottom = bounds(&h, "Close").y1.round() as usize;
+    let (x0, x1) = (40, 300);
+    let at = |x: usize, y: usize| img.pixels[y * img.width() + x];
+    let lines: Vec<usize> = (top..bottom)
+        .filter(|&y| {
+            (x0..x1).all(|x| at(x, y) == at(x0, y))
+                && (x0..x1).all(|x| at(x, y) != at(x, y - 1) && at(x, y) != at(x, y + 1))
+        })
+        .collect();
+    assert!(lines.is_empty(), "separator rows at y = {lines:?}");
+}

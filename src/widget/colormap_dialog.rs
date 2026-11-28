@@ -948,15 +948,12 @@ impl ColormapDialog {
                             changed = true;
                         }
                     });
-
-                    ui.separator();
                 });
 
                 // Data-distribution histogram behind the colormap range (silx
                 // ColormapDialog histogram mode). Only shown when a histogram is
                 // available (user-set or auto-derived from the active image).
                 if self.histogram.is_some() || self.data_range.is_some() {
-                    ui.separator();
                     // silx `_plotToolbar`: a vertical toolbar of two exclusive
                     // 8 px icon actions at the left of the histogram plot,
                     // 2 px apart (`plotBoxLayout.setSpacing(2)`).
@@ -1128,7 +1125,6 @@ impl ColormapDialog {
                     self.selecting = false;
                 }
 
-                ui.separator();
                 ui.horizontal(|ui| {
                     if self.modal {
                         if ui.button("OK").clicked() {
