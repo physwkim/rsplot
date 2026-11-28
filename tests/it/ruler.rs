@@ -218,3 +218,70 @@ fn ruler_tracking_survives_other_roi_removals() {
     app.borrow_mut().clear_rois();
     assert_eq!(app.borrow().ruler_roi(), None);
 }
+
+// silx `_RulerROI._updatedStyle`: a red line whose dash gaps are white.
+#[test]
+fn the_ruler_line_is_red_dashed_with_white_gaps() {
+    let (app, mut harness) = harness();
+    app.borrow_mut().set_ruler_active(true);
+    drag(&mut harness, px(&app, 1.0, 1.0), px(&app, 4.0, 5.0));
+    let roi = app.borrow().rois()[0].clone();
+    assert_eq!(roi.color, Some(egui::Color32::RED));
+    assert_eq!(roi.line_style, rsplot::RoiLineStyle::Dashed);
+    assert_eq!(roi.gap_color, Some(egui::Color32::WHITE));
+}
+
+// silx adds the ruler ROI when the draw starts: the previous measurement is
+// gone and the label follows the line while it is being drawn.
+#[test]
+fn the_label_is_live_and_the_old_line_goes_when_a_draw_starts() {
+    let (app, mut harness) = harness();
+    app.borrow_mut().set_ruler_active(true);
+    drag(&mut harness, px(&app, 1.0, 1.0), px(&app, 4.0, 5.0));
+
+    let (p0, p1) = (px(&app, 0.0, 0.0), px(&app, 8.0, 0.0));
+    harness.drag_at(p0);
+    harness.step();
+    for t in [0.0f32, 0.25, 0.5, 0.75] {
+        harness.hover_at(p0 + (p1 - p0) * t);
+        harness.step();
+    }
+    // Still drawing: one ROI, labelled with its current length.
+    assert_eq!(app.borrow().rois().len(), 1);
+    let roi = app.borrow().rois()[0].clone();
+    assert!(roi.is_being_created());
+    let Roi::Line { start, end } = roi.roi else {
+        panic!("ruler ROI must be a line");
+    };
+    assert_eq!(
+        roi.name,
+        RulerToolButton::distance_text([start.0, start.1], [end.0, end.1])
+    );
+    harness.drop_at(p1);
+    harness.step();
+}
+
+// silx `__interactiveModeFinished`: leaving the ruler's interaction unchecks it.
+#[test]
+fn leaving_the_ruler_interaction_disarms_it() {
+    let (app, mut harness) = harness();
+    app.borrow_mut().set_ruler_active(true);
+    drag(&mut harness, px(&app, 1.0, 1.0), px(&app, 4.0, 5.0));
+    app.borrow_mut()
+        .set_interaction_mode(PlotInteractionMode::Pan);
+    assert!(!app.borrow().ruler_active());
+    assert!(!app.borrow().rois()[0].visible, "the measurement is hidden");
+    assert_eq!(app.borrow().interaction_mode(), PlotInteractionMode::Pan);
+}
+
+// silx redefines `buildDistanceText` in a subclass.
+#[test]
+fn the_ruler_label_can_be_redefined() {
+    let (app, mut harness) = harness();
+    app.borrow_mut()
+        .set_ruler_distance_format(Some(Box::new(|a, b| format!("{:.0}->{:.0}", a[0], b[0]))));
+    app.borrow_mut().set_ruler_active(true);
+    drag(&mut harness, px(&app, 1.0, 1.0), px(&app, 4.0, 5.0));
+    let name = app.borrow().rois()[0].name.clone();
+    assert!(name.contains("->"), "got {name:?}");
+}

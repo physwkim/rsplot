@@ -5,19 +5,15 @@
 //! opacity as a float in `[0.0, 1.0]` with a step of `1/255`. silx's concrete
 //! subclasses bind the value to a specific plot item:
 //! [`ActiveImageAlphaSlider`] (silx `ActiveImageAlphaSlider`, the active image)
-//! and [`NamedItemAlphaSlider`] (silx `NamedImageAlphaSlider`, an image by
-//! legend) drive a [`PlotWidget`]'s image alpha through its retained
-//! [`set_image_alpha`](PlotWidget::set_image_alpha) path. silx's curve/scatter
-//! named bindings are not mirrored: rsplot retains a re-applicable per-item
-//! alpha only for scalar images (a curve bakes opacity into its color and a
-//! scatter retains no data), so those sliders would have nothing to drive — the
-//! bindings disable when the named item is absent or carries no addressable
-//! alpha, mirroring silx's "no item → disabled" rule.
+//! and [`NamedItemAlphaSlider`] (silx `NamedItemAlphaSlider`, with its image
+//! and scatter forms) drive a [`PlotWidget`]'s per-item alpha through
+//! [`set_item_alpha`](PlotWidget::set_item_alpha). The bindings disable when
+//! the item is absent, mirroring silx's "no item → disabled" rule.
 
 use egui::{Response, Slider};
 
 use crate::core::backend::ItemHandle;
-use crate::widget::high_level::PlotWidget;
+use crate::widget::high_level::{PlotItemKind, PlotWidget};
 
 /// Orientation of the slider track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -200,42 +196,54 @@ impl ActiveImageAlphaSlider {
     }
 }
 
-/// An [`AlphaSlider`] bound to a [`PlotWidget`]'s **image identified by legend**
-/// (silx `NamedItemAlphaSlider` / `NamedImageAlphaSlider`,
-/// `AlphaSlider.py:196-285`).
+/// An [`AlphaSlider`] bound to the item of a given kind and legend (silx
+/// `NamedItemAlphaSlider`, `AlphaSlider.py:196-285`): an image, scatter, curve
+/// or histogram, whatever carries an alpha in the plot.
 ///
-/// silx's `NamedItemAlphaSlider` is addressed by `(kind, legend)` and can target
-/// an image, scatter, or curve. rsplot retains a re-applicable per-item alpha
-/// only for scalar images, so this binds to the image carrying `legend`
-/// (silx `NamedImageAlphaSlider`); the scatter/curve named bindings are deferred
-/// (those items carry no addressable per-item alpha here). The slider disables
-/// when no image with that legend exists, mirroring silx's
-/// `_updateState`/`_onContentChanged` enable/disable on item add/remove.
-#[derive(Clone, Debug, Default)]
+/// The slider disables while no item of that kind and legend exists, and seeds
+/// from the item once, on its first look (silx `__init__`); later retargeting
+/// or item adds only enable or disable it. [`NamedImageAlphaSlider`] and
+/// [`NamedScatterAlphaSlider`] are the silx subclasses fixed to one kind; build
+/// them with [`image`](Self::image) and [`scatter`](Self::scatter).
+#[derive(Clone, Debug)]
 pub struct NamedItemAlphaSlider {
     slider: AlphaSlider,
-    /// Legend of the image whose opacity this slider controls (silx
-    /// `_item_legend`).
+    /// Kind of the controlled item (silx `_item_kind`).
+    kind: PlotItemKind,
+    /// Legend of the controlled item (silx `_item_legend`).
     legend: String,
-    /// The resolved image handle the slider is currently seeded from, so a
+    /// The resolved item handle the slider is currently seeded from, so a
     /// change of target (new legend, item add/remove) triggers a re-seed.
     bound: Option<ItemHandle>,
-    /// Whether the constructor-time seeding (first `show`) has happened: silx
-    /// seeds from the item once, in `__init__`; later `setLegend` or item
-    /// adds only enable/disable the slider.
+    /// Whether the constructor-time seeding (first `show`) has happened.
     seeded: bool,
 }
 
+/// silx `NamedImageAlphaSlider`: a [`NamedItemAlphaSlider`] on an image.
+pub type NamedImageAlphaSlider = NamedItemAlphaSlider;
+/// silx `NamedScatterAlphaSlider`: a [`NamedItemAlphaSlider`] on a scatter.
+pub type NamedScatterAlphaSlider = NamedItemAlphaSlider;
+
 impl NamedItemAlphaSlider {
-    /// A slider controlling the opacity of the image with `legend` (silx
-    /// `NamedImageAlphaSlider(legend=...)`).
-    pub fn new(legend: impl Into<String>) -> Self {
+    /// A slider controlling the opacity of the `kind` item with `legend`.
+    pub fn new(kind: PlotItemKind, legend: impl Into<String>) -> Self {
         Self {
             slider: AlphaSlider::default(),
+            kind,
             legend: legend.into(),
             bound: None,
             seeded: false,
         }
+    }
+
+    /// silx `NamedImageAlphaSlider(legend=...)`.
+    pub fn image(legend: impl Into<String>) -> Self {
+        Self::new(PlotItemKind::Image, legend)
+    }
+
+    /// silx `NamedScatterAlphaSlider(legend=...)`.
+    pub fn scatter(legend: impl Into<String>) -> Self {
+        Self::new(PlotItemKind::Scatter, legend)
     }
 
     /// Track the resolved target; seed the slider value from `alpha` on the
@@ -255,16 +263,26 @@ impl NamedItemAlphaSlider {
         self
     }
 
-    /// The legend of the image currently controlled by this slider (silx
-    /// `getLegend`).
+    /// The legend of the controlled item (silx `getLegend`).
     pub fn legend(&self) -> &str {
         &self.legend
     }
 
-    /// Associate a different image legend with the slider (silx `setLegend`);
-    /// the next [`show`](Self::show) re-seeds from the new target.
+    /// Associate a different item of the same kind with the slider (silx
+    /// `setLegend`).
     pub fn set_legend(&mut self, legend: impl Into<String>) {
         self.legend = legend.into();
+    }
+
+    /// The kind of the controlled item (silx `getItemKind`).
+    pub fn item_kind(&self) -> PlotItemKind {
+        self.kind
+    }
+
+    /// Associate an item of another kind, with the same legend, with the
+    /// slider (silx `setItemKind`).
+    pub fn set_item_kind(&mut self, kind: PlotItemKind) {
+        self.kind = kind;
     }
 
     /// The current opacity as a float in `[0.0, 1.0]` (silx `getAlpha`).
@@ -277,14 +295,19 @@ impl NamedItemAlphaSlider {
         self.slider.value()
     }
 
-    /// Show the slider bound to the image named [`legend`](Self::legend) in
-    /// `plot`; returns its [`Response`]. Seeds from the bound image on
-    /// (re)binding, disables when no such image exists, and applies a value
-    /// change to that image (silx `_updateItem` → `item.setAlpha`).
+    /// Show the slider bound to the item named by [`item_kind`](Self::item_kind)
+    /// and [`legend`](Self::legend) in `plot`; returns its [`Response`].
+    /// Disables when no such item exists, and applies a value change to the
+    /// item (silx `_updateItem` → `item.setAlpha`).
     pub fn show(&mut self, ui: &mut egui::Ui, plot: &mut PlotWidget) -> Response {
-        let item = plot.image_by_legend(&self.legend);
+        // silx kind "image" is every image item: data, RGBA, mask, complex.
+        let item = match self.kind {
+            PlotItemKind::Image => plot.image_by_legend(&self.legend),
+            kind => plot.item_by_legend_and_kind(&self.legend, kind),
+        }
+        .filter(|&handle| plot.item_alpha(handle).is_some());
         if item != self.bound || !self.seeded {
-            self.rebind(item, item.and_then(|h| plot.image_alpha(h)));
+            self.rebind(item, item.and_then(|h| plot.item_alpha(h)));
         }
         let enabled = item.is_some();
         let response = ui.add_enabled_ui(enabled, |ui| self.slider.ui(ui)).inner;
@@ -292,7 +315,7 @@ impl NamedItemAlphaSlider {
             && response.changed()
             && let Some(handle) = item
         {
-            plot.set_image_alpha(handle, self.slider.alpha());
+            plot.set_item_alpha(handle, self.slider.alpha());
         }
         response
     }
@@ -346,7 +369,7 @@ mod tests {
 
     #[test]
     fn named_slider_seeds_once_and_keeps_its_value_when_an_image_appears_later() {
-        let mut s = NamedItemAlphaSlider::new("img");
+        let mut s = NamedItemAlphaSlider::image("img");
         // Constructed while the image does not exist: stays opaque, disabled.
         s.rebind(None, None);
         assert_eq!(s.value(), 255);
@@ -357,7 +380,7 @@ mod tests {
 
     #[test]
     fn named_slider_seeds_from_an_existing_image() {
-        let mut s = NamedItemAlphaSlider::new("img");
+        let mut s = NamedItemAlphaSlider::image("img");
         s.rebind(Some(7), Some(0.2));
         assert_eq!(s.value(), 51);
     }

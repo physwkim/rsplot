@@ -25,7 +25,8 @@ use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_set
 use rsplot::egui;
 use rsplot::egui_wgpu::RendererOptions;
 use rsplot::{
-    ActiveImageAlphaSlider, Colormap, ImageSpec, ItemHandle, NamedItemAlphaSlider, PlotWidget,
+    ActiveImageAlphaSlider, Colormap, ImageSpec, ItemHandle, NamedImageAlphaSlider,
+    NamedItemAlphaSlider, NamedScatterAlphaSlider, PlotItemKind, PlotWidget,
 };
 
 /// A 3×2 scalar ramp image, added to a fresh `PlotWidget`, made active, at the
@@ -99,6 +100,110 @@ fn rgba_and_complex_images_carry_a_re_applicable_alpha() {
         assert!(plot.set_complex_mode(complex, mode));
         assert_eq!(plot.image_alpha(complex), Some(0.5), "{mode:?}");
     }
+}
+
+// silx `Curve`, `Histogram` and `Scatter` are `PointsBase`/`AlphaMixIn` items.
+#[test]
+fn curve_histogram_and_scatter_carry_a_re_applicable_alpha() {
+    let mut plot = bare_plot();
+    let red = rsplot::egui::Color32::from_rgb(200, 40, 40);
+    let curve = plot.add_curve(&[0.0, 1.0, 2.0], &[0.0, 1.0, 0.5], red);
+    let histogram = plot
+        .add_histogram(&[0.0, 1.0, 2.0], &[3.0, 4.0], red)
+        .unwrap();
+    let scatter = plot.add_scatter(&[0.0, 1.0, 2.0], &[0.0, 1.0, 0.5], &[1.0, 2.0, 3.0], None);
+    for handle in [curve, histogram, scatter] {
+        assert_eq!(plot.item_alpha(handle), Some(1.0));
+        let before = plot.curve_data(handle).unwrap().clone();
+        assert!(plot.set_item_alpha(handle, 0.5));
+        assert_eq!(plot.item_alpha(handle), Some(0.5));
+        // Alpha is clamped, and a second change starts from the item's own
+        // colours: nothing is baked into them.
+        assert!(plot.set_item_alpha(handle, 3.0));
+        assert_eq!(plot.item_alpha(handle), Some(1.0));
+        let after = plot.curve_data(handle).unwrap();
+        assert_eq!((after.color, &after.colors), (before.color, &before.colors));
+        // A data update keeps the alpha (silx `setData` leaves it alone).
+        assert!(plot.set_item_alpha(handle, 0.25));
+        let data = plot.curve_data(handle).unwrap().clone();
+        assert!(plot.update_curve_data(handle, &data));
+        assert_eq!(plot.item_alpha(handle), Some(0.25));
+    }
+    // Images answer to the same call.
+    let image = plot.add_rgba_image(1, 1, &[[1, 2, 3, 255]]);
+    assert!(plot.set_item_alpha(image, 0.5));
+    assert_eq!(plot.item_alpha(image), Some(0.5));
+}
+
+#[test]
+fn named_scatter_slider_seeds_drives_and_retargets() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    let scatter = plot.add_scatter(&[0.0, 1.0], &[0.0, 1.0], &[1.0, 2.0], None);
+    plot.set_item_legend(scatter, "pts");
+    assert!(plot.set_item_alpha(scatter, 0.2));
+    let curve = plot.add_curve(&[0.0, 1.0], &[0.0, 1.0], rsplot::egui::Color32::RED);
+    plot.set_item_legend(curve, "pts");
+
+    let plot = Rc::new(RefCell::new(plot));
+    let slider = Rc::new(RefCell::new(NamedScatterAlphaSlider::scatter("pts")));
+    let (plot_ui, slider_ui) = (plot.clone(), slider.clone());
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(400.0, 100.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            slider_ui.borrow_mut().show(ui, &mut plot_ui.borrow_mut());
+        });
+    harness.step();
+    harness.step();
+    // Seeded from the scatter, not from the curve sharing its legend.
+    assert_eq!(slider.borrow().value(), 51);
+    // getLegend gives the legend and setItemKind sets the kind (silx has the
+    // two swapped).
+    assert_eq!(slider.borrow().legend(), "pts");
+    slider.borrow_mut().set_item_kind(PlotItemKind::Curve);
+    assert_eq!(slider.borrow().item_kind(), PlotItemKind::Curve);
+    assert_eq!(slider.borrow().legend(), "pts");
+    harness.step();
+    harness.step();
+    // The retargeted slider keeps its value; the curve is untouched until moved.
+    assert_eq!(slider.borrow().value(), 51);
+    assert_eq!(plot.borrow().item_alpha(curve), Some(1.0));
+}
+
+// silx kind "image" covers data, RGBA and mask images alike.
+#[test]
+fn named_image_slider_binds_rgba_and_mask_images() {
+    let rs = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    rsplot::install(&rs);
+    let mut plot = PlotWidget::new(&rs, 0);
+    let rgba = plot.add_rgba_image(1, 1, &[[1, 2, 3, 255]]);
+    plot.set_item_legend(rgba, "rgba");
+    assert!(plot.set_item_alpha(rgba, 0.2));
+    let mask = plot.add_rgba_mask(1, 1, &[[1, 2, 3, 255]]).unwrap();
+    plot.set_item_legend(mask, "mask");
+    assert!(plot.set_item_alpha(mask, 0.6));
+
+    let plot = Rc::new(RefCell::new(plot));
+    let a = Rc::new(RefCell::new(NamedImageAlphaSlider::image("rgba")));
+    let b = Rc::new(RefCell::new(NamedImageAlphaSlider::image("mask")));
+    let (plot_ui, a_ui, b_ui) = (plot.clone(), a.clone(), b.clone());
+    let renderer = WgpuTestRenderer::from_render_state(rs.clone());
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(400.0, 100.0))
+        .with_pixels_per_point(1.0)
+        .renderer(renderer)
+        .build_ui(move |ui| {
+            a_ui.borrow_mut().show(ui, &mut plot_ui.borrow_mut());
+            b_ui.borrow_mut().show(ui, &mut plot_ui.borrow_mut());
+        });
+    harness.step();
+    harness.step();
+    assert_eq!(a.borrow().value(), 51);
+    assert_eq!(b.borrow().value(), 153);
 }
 
 #[test]
@@ -281,8 +386,8 @@ fn named_item_slider_binds_by_legend_and_disables_for_unknown() {
 
     let plot = Rc::new(RefCell::new(plot));
     // Two named sliders: one targets the real legend, one an unknown legend.
-    let bound = Rc::new(RefCell::new(NamedItemAlphaSlider::new("img")));
-    let unbound = Rc::new(RefCell::new(NamedItemAlphaSlider::new("nope")));
+    let bound = Rc::new(RefCell::new(NamedItemAlphaSlider::image("img")));
+    let unbound = Rc::new(RefCell::new(NamedItemAlphaSlider::image("nope")));
 
     let plot_ui = plot.clone();
     let bound_ui = bound.clone();
