@@ -18330,15 +18330,12 @@ impl ScatterView {
     }
 
     /// Draw silx `ScatterView`'s toolbars in one row: interactive mode, the
-    /// `ScatterToolBar`, the colorbar toggle (silx `ColorBarAction`, which
-    /// flips whether [`Self::show`] reserves the side colorbar column) and
+    /// `ScatterToolBar`, the mask tools toggle and
     /// the pixel-intensity histogram (`PixelIntensitiesHistoAction`,
     /// ScatterView.py:128), then output.
     pub fn show_toolbar(&mut self, ui: &mut egui::Ui) -> ToolbarResponse {
         use crate::widget::toolbars::{InteractiveModeToolBar, OutputToolBar};
-        let show_colorbar = self.inner.show_colorbar();
         let mask_open = self.mask_open;
-        let mut toggle = false;
         let mut toggle_mask = false;
         let mut change = None;
         let mut out = ToolbarResponse::default();
@@ -18352,17 +18349,6 @@ impl ScatterView {
             InteractiveModeToolBar::new().draw(ui, plot, &mut out);
             icons::toolbar_separator(ui);
             change = scatter_toolbar.draw(ui, plot, &mut out);
-            if icons::icon_button(
-                ui,
-                "colorbar",
-                show_colorbar,
-                true,
-                "Show/hide the colorbar",
-            )
-            .clicked()
-            {
-                toggle = true;
-            }
             if icons::icon_button(ui, "image-mask", mask_open, true, "Display/hide mask tools")
                 .clicked()
             {
@@ -18379,9 +18365,6 @@ impl ScatterView {
         });
         plot.pump_print_dialog(ui);
         self.scatter_toolbar = scatter_toolbar;
-        if toggle {
-            crate::widget::actions::control::scatter_colorbar_toggle(self);
-        }
         if toggle_mask {
             self.mask_open = !self.mask_open;
         }
@@ -21166,8 +21149,8 @@ mod tests {
 
     #[test]
     fn colorbar_toggle_frees_and_restores_the_column() {
-        // image_colorbar_toggle / scatter_colorbar_toggle (actions::control) are
-        // `set_show_colorbar(!show_colorbar())` on an ImageView/ScatterView, which
+        // image_colorbar_toggle (actions::control) is
+        // `set_show_colorbar(!show_colorbar())` on an ImageView, which
         // require a RenderState to construct. Their observable effect — whether the
         // side colorbar column is reserved — is the show_colorbar transition fed to
         // colorbar_column_width, exercised here without a GPU (the analog of

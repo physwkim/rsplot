@@ -8,7 +8,7 @@
 
 use crate::core::plot::EnabledAxes;
 use crate::core::transform::{Scale, YAxis};
-use crate::widget::high_level::{ImageView, PlotWidget, ScatterView};
+use crate::widget::high_level::{ImageView, PlotWidget};
 use crate::widget::interaction::{ViewLimits, zoom_view_about};
 use egui::{Pos2, Rect, pos2};
 
@@ -219,14 +219,6 @@ pub fn toggle_y_autoscale(plot: &mut PlotWidget) -> bool {
 /// `ColorBarAction`: its `_actionTriggered(checked)` sets the `ColorBarWidget`'s
 /// visibility. Returns the new `show_colorbar` value.
 pub fn image_colorbar_toggle(view: &mut ImageView) -> bool {
-    let next = !view.show_colorbar();
-    view.set_show_colorbar(next);
-    next
-}
-
-/// Toggle the [`ScatterView`] side colorbar's visibility, mirroring silx
-/// `ColorBarAction`. Returns the new `show_colorbar` value.
-pub fn scatter_colorbar_toggle(view: &mut ScatterView) -> bool {
     let next = !view.show_colorbar();
     view.set_show_colorbar(next);
     next

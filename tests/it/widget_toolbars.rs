@@ -212,6 +212,19 @@ fn scatter_view_order_is_interactive_scatter_extras_output() {
 }
 
 #[test]
+fn scatter_view_has_no_colorbar_button() {
+    // silx ScatterView has no ColorBarAction: its colorbar is always shown.
+    let (h, _) = harness(
+        |rs| ScatterView::new(rs, 0),
+        |ui, v| {
+            v.show_toolbar(ui);
+        },
+    );
+    let l = main_row(&h);
+    assert!(l.iter().all(|s| !s.contains("colorbar")), "{l:?}");
+}
+
+#[test]
 fn plot_window_buttons_trigger_their_actions() {
     let (mut h, w) = harness(
         |rs| PlotWidget::new(rs, 0),
