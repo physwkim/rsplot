@@ -1730,11 +1730,17 @@ impl FitWidget {
             return;
         };
         let mut outcome = None;
+        let mut open = true;
         egui::Window::new("Fit configuration")
+            .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
                 outcome = fit_config_dialog_ui(ui, &mut state.tab, &mut state.draft, &state.opened);
             });
+        // The title-bar close button is QDialog's reject.
+        if !open {
+            outcome = Some(false);
+        }
         match outcome {
             Some(true) => {
                 let draft = state.draft.clone();
