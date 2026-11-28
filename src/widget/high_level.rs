@@ -16092,6 +16092,121 @@ fn cross_centre(p: (f64, f64), origin: (f64, f64), scale: (f64, f64)) -> (f64, f
     (c(p.0, origin.0, scale.0), c(p.1, origin.1, scale.1))
 }
 
+/// The pixels a profile ROI integrates, as the four corners silx's
+/// `core.createProfile` reports (`area`), in plot coordinates: a whole-image
+/// row or column band, the rectangle of an axis-aligned free line, or the
+/// half-pixel-extended rectangle of a general line. `None` for the kinds
+/// without an area.
+fn profile_area(roi: &Roi, geom: OverlayImage, line_width: u32) -> Option<[(f64, f64); 4]> {
+    use crate::widget::profile_window::aligned_band;
+    let OverlayImage {
+        origin: (ox, oy),
+        scale: (sx, sy),
+        dims: (w, h),
+    } = geom;
+    let width = line_width.max(1);
+    let row_band = |y: f64| {
+        let (lo, hi) = aligned_band((y - oy) / sy, h, width);
+        let (x0, x1) = (ox, w as f64 * sx + ox);
+        let (y0, y1) = (lo as f64 * sy + oy, (hi + 1) as f64 * sy + oy);
+        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    };
+    let col_band = |x: f64| {
+        let (lo, hi) = aligned_band((x - ox) / sx, w, width);
+        let (x0, x1) = (lo as f64 * sx + ox, (hi + 1) as f64 * sx + ox);
+        let (y0, y1) = (oy, h as f64 * sy + oy);
+        [(x0, y0), (x0, y1), (x1, y1), (x1, y0)]
+    };
+    match roi {
+        Roi::HRange { y } => Some(row_band((y.0 + y.1) * 0.5)),
+        Roi::VRange { x } => Some(col_band((x.0 + x.1) * 0.5)),
+        Roi::Line { start, end } => {
+            // (row, col) in image pixels, as silx's `startPt` / `endPt`.
+            let (mut s, mut e) = (
+                ((start.1 - oy) / sy, (start.0 - ox) / sx),
+                ((end.1 - oy) / sy, (end.0 - ox) / sx),
+            );
+            let w = f64::from(width);
+            if s.0 as i64 == e.0 as i64 || s.1 as i64 == e.1 as i64 {
+                let (mut si, mut ei) = ((s.0 as i64, s.1 as i64), (e.0 as i64, e.1 as i64));
+                if si.0 > ei.0 || si.1 > ei.1 {
+                    std::mem::swap(&mut si, &mut ei);
+                }
+                let band = |c: i64| {
+                    (
+                        (c as f64 + 0.5 - 0.5 * w) as i64,
+                        (c as f64 + 0.5 + 0.5 * w) as i64,
+                    )
+                };
+                let (rows, cols) = if si.0 == ei.0 {
+                    (band(si.0), (si.1, ei.1 + 1))
+                } else {
+                    ((si.0, ei.0 + 1), band(si.1))
+                };
+                let (x0, x1) = (cols.0 as f64 * sx + ox, cols.1 as f64 * sx + ox);
+                let (y0, y1) = (rows.0 as f64 * sy + oy, rows.1 as f64 * sy + oy);
+                return Some([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
+            }
+            if s.1 > e.1 || (s.1 == e.1 && s.0 > e.0) {
+                std::mem::swap(&mut s, &mut e);
+            }
+            let length = ((e.0 - s.0).powi(2) + (e.1 - s.1).powi(2)).sqrt();
+            let (d_row, d_col) = ((e.0 - s.0) / length, (e.1 - s.1) / length);
+            let a = (s.0 - 0.5 * d_row, s.1 - 0.5 * d_col);
+            let b = (e.0 + 0.5 * d_row, e.1 + 0.5 * d_col);
+            // The width runs along the perpendicular (dRow, dCol) = (dCol, -dRow).
+            let (p_row, p_col) = (0.5 * w * d_col, -0.5 * w * d_row);
+            let corner = |p: (f64, f64), sign: f64| {
+                (
+                    (p.1 + sign * p_col) * sx + ox,
+                    (p.0 + sign * p_row) * sy + oy,
+                )
+            };
+            Some([
+                corner(a, -1.0),
+                corner(a, 1.0),
+                corner(b, 1.0),
+                corner(b, -1.0),
+            ])
+        }
+        _ => None,
+    }
+}
+
+/// The areas silx draws for a profile ROI (`_ImageProfileArea`): a dashed,
+/// hatched polygon in the ROI colour per ROI of the class; the two lines of a
+/// cross each have one.
+fn profile_area_shapes(
+    roi: &Roi,
+    geom: OverlayImage,
+    line_width: u32,
+    color: egui::Color32,
+) -> Vec<Shape> {
+    let rois = match roi {
+        Roi::Cross { center } => vec![
+            Roi::HRange {
+                y: (center.1, center.1),
+            },
+            Roi::VRange {
+                x: (center.0, center.0),
+            },
+        ],
+        other => vec![other.clone()],
+    };
+    rois.iter()
+        .filter_map(|r| profile_area(r, geom, line_width))
+        .map(|corners| {
+            Shape::polygon(
+                corners.iter().map(|c| c.0).collect(),
+                corners.iter().map(|c| c.1).collect(),
+            )
+            .with_color(color)
+            .with_fill(true)
+            .with_line_style(LineStyle::Dashed)
+        })
+        .collect()
+}
+
 fn draw_profile_roi_overlay(
     painter: &egui::Painter,
     t: &Transform,
@@ -16101,12 +16216,25 @@ fn draw_profile_roi_overlay(
     stroke: egui::Stroke,
     mode: ProfileMode,
 ) {
-    let band_fill = egui::Color32::from_rgba_unmultiplied(
-        stroke.color.r(),
-        stroke.color.g(),
-        stroke.color.b(),
-        48,
+    crate::widget::chrome::draw_shapes(
+        painter,
+        t,
+        &profile_area_shapes(roi, geom, line_width, stroke.color),
+        true,
     );
+    draw_profile_roi_marks(painter, t, roi, geom, line_width, stroke, mode);
+}
+
+/// The lines and handles of a profile ROI, over its area.
+fn draw_profile_roi_marks(
+    painter: &egui::Painter,
+    t: &Transform,
+    roi: &Roi,
+    geom: OverlayImage,
+    line_width: u32,
+    stroke: egui::Stroke,
+    mode: ProfileMode,
+) {
     let OverlayImage {
         origin,
         scale,
@@ -16122,13 +16250,6 @@ fn draw_profile_roi_overlay(
             let bot = t
                 .data_to_pixel(t.x.min, origin.1 + (hi + 1) as f64 * scale.1)
                 .y;
-            if line_width > 1 {
-                let band = egui::Rect::from_x_y_ranges(
-                    t.area.x_range(),
-                    egui::Rangef::new(top.min(bot), top.max(bot)),
-                );
-                painter.rect_filled(band, egui::CornerRadius::ZERO, band_fill);
-            }
             painter.hline(t.area.x_range(), (top + bot) * 0.5, stroke);
         }
         Roi::VRange { x } => {
@@ -16138,13 +16259,6 @@ fn draw_profile_roi_overlay(
             let right = t
                 .data_to_pixel(origin.0 + (hi + 1) as f64 * scale.0, t.y.min)
                 .x;
-            if line_width > 1 {
-                let band = egui::Rect::from_x_y_ranges(
-                    egui::Rangef::new(left.min(right), left.max(right)),
-                    t.area.y_range(),
-                );
-                painter.rect_filled(band, egui::CornerRadius::ZERO, band_fill);
-            }
             painter.vline((left + right) * 0.5, t.area.y_range(), stroke);
         }
         Roi::Line { start, end } => {
@@ -24157,7 +24271,7 @@ mod tests {
         let t = Transform::new(0.0, 10.0, 0.0, 10.0, area);
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            draw_profile_roi_overlay(
+            draw_profile_roi_marks(
                 ui.painter(),
                 &t,
                 roi,
@@ -24229,7 +24343,7 @@ mod tests {
         let t = Transform::new(0.0, 10.0, 0.0, 100.0, area);
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            draw_profile_roi_overlay(
+            draw_profile_roi_marks(
                 ui.painter(),
                 &t,
                 &Roi::HRange { y: (33.5, 33.5) },
@@ -24255,6 +24369,186 @@ mod tests {
             })
             .collect();
         assert_eq!(ys, vec![want]);
+    }
+
+    const AREA_IMAGE: OverlayImage = OverlayImage {
+        origin: (0.0, 20.0),
+        scale: (1.0, 3.0),
+        dims: (10, 10),
+    };
+
+    fn assert_corners(got: Option<[(f64, f64); 4]>, want: [(f64, f64); 4]) {
+        let got = got.expect("an area");
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g.0 - w.0).abs() < 1e-9 && (g.1 - w.1).abs() < 1e-9,
+                "{got:?} != {want:?}"
+            );
+        }
+    }
+
+    /// silx `_alignedFullProfile`: the band of rows the horizontal profile
+    /// averages, over the whole image width.
+    #[test]
+    fn profile_area_of_a_row_profile_is_its_band_of_rows() {
+        let at = |y: f64, width: u32| profile_area(&Roi::HRange { y: (y, y) }, AREA_IMAGE, width);
+        // Row 4 spans plot y 32..35.
+        assert_corners(
+            at(33.5, 1),
+            [(0.0, 32.0), (10.0, 32.0), (10.0, 35.0), (0.0, 35.0)],
+        );
+        // Three rows centred on row 4: rows 3..=5.
+        assert_corners(
+            at(33.5, 3),
+            [(0.0, 29.0), (10.0, 29.0), (10.0, 38.0), (0.0, 38.0)],
+        );
+    }
+
+    #[test]
+    fn profile_area_of_a_column_profile_is_its_band_of_columns() {
+        let at = |x: f64, width: u32| profile_area(&Roi::VRange { x: (x, x) }, AREA_IMAGE, width);
+        // Column 4, then columns 3..=5; y spans the whole image (20..50).
+        assert_corners(
+            at(4.5, 1),
+            [(4.0, 20.0), (4.0, 50.0), (5.0, 50.0), (5.0, 20.0)],
+        );
+        assert_corners(
+            at(4.5, 3),
+            [(3.0, 20.0), (3.0, 50.0), (6.0, 50.0), (6.0, 20.0)],
+        );
+    }
+
+    /// silx `createProfile`, free line aligned with a row: the integer
+    /// rectangle `int(row + 0.5 -+ 0.5 * width)` by `[col0, col1 + 1)`.
+    #[test]
+    fn profile_area_of_a_row_aligned_line_is_an_integer_rectangle() {
+        let line = Roi::Line {
+            start: (6.8, 34.9),
+            end: (2.2, 34.9),
+        };
+        // Row (34.9 - 20) / 3 = 4.97 -> 4, columns 2..=6.
+        assert_corners(
+            profile_area(&line, AREA_IMAGE, 1),
+            [(2.0, 32.0), (7.0, 32.0), (7.0, 35.0), (2.0, 35.0)],
+        );
+        // Width 2: rows int(4.5 - 1) = 3 .. int(4.5 + 1) = 5.
+        assert_corners(
+            profile_area(&line, AREA_IMAGE, 2),
+            [(2.0, 29.0), (7.0, 29.0), (7.0, 35.0), (2.0, 35.0)],
+        );
+    }
+
+    #[test]
+    fn profile_area_of_a_column_aligned_line_is_an_integer_rectangle() {
+        let line = Roi::Line {
+            start: (3.5, 20.0 + 3.0 * 7.5),
+            end: (3.9, 20.0 + 3.0 * 2.5),
+        };
+        // Column 3, rows 2..=7 (the ends are ordered).
+        assert_corners(
+            profile_area(&line, AREA_IMAGE, 1),
+            [(3.0, 26.0), (4.0, 26.0), (4.0, 44.0), (3.0, 44.0)],
+        );
+    }
+
+    /// silx `createProfile`, general line: half a pixel longer at each end and
+    /// `width` wide across it.
+    #[test]
+    fn profile_area_of_a_diagonal_line_extends_half_a_pixel_and_spans_the_width() {
+        let ident = OverlayImage {
+            origin: (0.0, 0.0),
+            scale: (1.0, 1.0),
+            dims: (10, 10),
+        };
+        let line = Roi::Line {
+            start: (0.5, 0.5),
+            end: (4.5, 4.5),
+        };
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let a = 0.5 - 0.5 * h;
+        let b = 4.5 + 0.5 * h;
+        assert_corners(
+            profile_area(&line, ident, 2),
+            [
+                (a + h, a - h),
+                (a - h, a + h),
+                (b - h, b + h),
+                (b + h, b - h),
+            ],
+        );
+    }
+
+    #[test]
+    fn profile_area_follows_the_kinds_silx_gives_one() {
+        let color = egui::Color32::RED;
+        let count = |roi: &Roi| profile_area_shapes(roi, AREA_IMAGE, 1, color).len();
+        assert_eq!(count(&Roi::HRange { y: (33.5, 33.5) }), 1);
+        assert_eq!(count(&Roi::VRange { x: (4.5, 4.5) }), 1);
+        assert_eq!(
+            count(&Roi::Line {
+                start: (1.0, 25.0),
+                end: (6.0, 40.0)
+            }),
+            1
+        );
+        // A cross is a horizontal and a vertical profile line.
+        assert_eq!(
+            count(&Roi::Cross {
+                center: (4.5, 33.5)
+            }),
+            2
+        );
+        assert_eq!(
+            count(&Roi::Rect {
+                x: (1.0, 4.0),
+                y: (2.0, 5.0)
+            }),
+            0
+        );
+    }
+
+    /// silx `_ImageProfileArea`: a filled polygon, dashed, in the ROI colour,
+    /// for any line width.
+    #[test]
+    fn profile_area_is_a_filled_dashed_polygon_in_the_roi_colour() {
+        let color = egui::Color32::from_rgb(255, 64, 192);
+        for width in [1, 3] {
+            let shapes =
+                profile_area_shapes(&Roi::HRange { y: (33.5, 33.5) }, AREA_IMAGE, width, color);
+            assert_eq!(shapes.len(), 1, "width {width}");
+            let s = &shapes[0];
+            assert_eq!(s.kind, ShapeKind::Polygon);
+            assert!(s.fill && s.is_overlay);
+            assert_eq!(s.line_style, LineStyle::Dashed);
+            assert_eq!(s.color, color);
+        }
+    }
+
+    /// The overlay draws the area under its marks, for a line of width 1 too.
+    #[test]
+    fn profile_overlay_hatches_the_area_of_a_width_one_line() {
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let t = Transform::new(0.0, 10.0, 20.0, 50.0, area);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            draw_profile_roi_overlay(
+                ui.painter(),
+                &t,
+                &Roi::HRange { y: (33.5, 33.5) },
+                AREA_IMAGE,
+                1,
+                egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                ProfileMode::Horizontal,
+            );
+        });
+        out.textures_delta.clear();
+        // The hatch is 1 px wide; the ROI line is 1.5.
+        let hatch = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::LineSegment { stroke, .. } if stroke.width == 1.0))
+            .count();
+        assert!(hatch > 0, "no hatch drawn");
     }
 
     /// The rectangle profile mode drags out an `ImageRect` ROI whose overlay is
