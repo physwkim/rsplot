@@ -11,6 +11,13 @@ const SMOOTHING_WIDTH_MIN: usize = 3;
 const SMOOTHING_WIDTH_MAX: usize = 99;
 const ANCHOR_MAX: u32 = 16384 * 4;
 
+/// One press of the smoothing `QSpinBox` arrow (`setSingleStep(2)`).
+fn step_smoothing_width(width: usize, direction: i32) -> usize {
+    width
+        .saturating_add_signed(2 * direction as isize)
+        .clamp(SMOOTHING_WIDTH_MIN, SMOOTHING_WIDTH_MAX)
+}
+
 /// Parameter panel plus a live preview of the strip and SNIP backgrounds
 /// (silx `BackgroundWidget`).
 #[derive(Default)]
@@ -108,11 +115,21 @@ impl BackgroundWidget {
             );
             ui.end_row();
             ui.checkbox(&mut p.smoothing, "Smoothing Width (Savitsky-Golay)");
-            ui.add_enabled(
-                p.smoothing,
-                egui::DragValue::new(&mut p.smoothing_width)
-                    .range(SMOOTHING_WIDTH_MIN..=SMOOTHING_WIDTH_MAX),
-            );
+            ui.add_enabled_ui(p.smoothing, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut p.smoothing_width)
+                            .range(SMOOTHING_WIDTH_MIN..=SMOOTHING_WIDTH_MAX),
+                    );
+                    // The QSpinBox arrows: singleStep 2.
+                    if ui.small_button("−").clicked() {
+                        p.smoothing_width = step_smoothing_width(p.smoothing_width, -1);
+                    }
+                    if ui.small_button("+").clicked() {
+                        p.smoothing_width = step_smoothing_width(p.smoothing_width, 1);
+                    }
+                });
+            });
             ui.end_row();
         });
         ui.horizontal(|ui| {
@@ -332,6 +349,36 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(w.parameters().smoothing_width, 99);
+    }
+
+    #[test]
+    fn the_smoothing_spin_arrows_step_by_two() {
+        use egui_kittest::kittest::Queryable;
+        let mut w = BackgroundWidget::new();
+        w.set_parameters(BackgroundParams {
+            smoothing: true,
+            ..Default::default()
+        });
+        let w = std::rc::Rc::new(std::cell::RefCell::new(w));
+        let ui_w = w.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .build_ui(move |ui| {
+                ui_w.borrow_mut().show(ui);
+            });
+        h.run();
+        h.get_by_label("+").click();
+        h.run();
+        assert_eq!(w.borrow().parameters().smoothing_width, 5);
+        h.get_by_label("−").click();
+        h.run();
+        h.get_by_label("−").click();
+        h.run();
+        assert_eq!(
+            w.borrow().parameters().smoothing_width,
+            3,
+            "stops at the minimum"
+        );
     }
 
     #[test]
